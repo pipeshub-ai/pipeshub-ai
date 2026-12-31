@@ -43,7 +43,9 @@ def _stated(config: object) -> list[object]:
 
 
 def _refuse_unknown(config: object) -> None:
-    if any(mode not in (ACCESS_MODE_PER_USER, ACCESS_MODE_WORKSPACE) for mode in _stated(config)):
+    # Only null and "" leave the mode out: the form takes an empty list or object for a value.
+    given = [s[ACCESS_MODE_FIELD] for s in _sources(config) if s.get(ACCESS_MODE_FIELD) not in (None, "")]
+    if any(mode not in (ACCESS_MODE_PER_USER, ACCESS_MODE_WORKSPACE) for mode in given):
         raise HTTPException(
             status_code=400,
             detail=f"{ACCESS_MODE_FIELD} must be {ACCESS_MODE_PER_USER} or {ACCESS_MODE_WORKSPACE}",

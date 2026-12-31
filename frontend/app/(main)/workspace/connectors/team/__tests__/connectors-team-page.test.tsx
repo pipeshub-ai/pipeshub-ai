@@ -633,6 +633,22 @@ describe("Team connectors page: a notice's link to one connector's settings", ()
     expect(api.getActiveConnectors).toHaveBeenCalledTimes(2);
   });
 
+  it('says when that read failed, and Try again opens the settings', async () => {
+    nav.params = new URLSearchParams('connectorType=Jira&settingsFor=c2');
+    api.getActiveConnectors
+      .mockResolvedValueOnce({ connectors: [makeInstance({ _key: 'c1' })] })
+      .mockRejectedValueOnce({ type: 'SERVER_ERROR', message: 'down', statusCode: 500 })
+      .mockResolvedValue({ connectors: [makeInstance({ _key: 'c1' }), makeInstance({ _key: 'c2' })] });
+    renderInTheme(<TeamConnectorsPage />);
+
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0].title).toBe('Failed to load connectors');
+    expect(useConnectorsStore.getState().selectedInstance).toBeNull();
+    toasts()[0].action?.onClick();
+
+    await waitFor(() => expect(useConnectorsStore.getState().selectedInstance?._key).toBe('c2'));
+  });
+
   it('opens nothing for an id that is not one of these connectors', async () => {
     nav.params = new URLSearchParams('connectorType=Jira&settingsFor=elsewhere');
     api.getActiveConnectors.mockResolvedValue({ connectors: [makeInstance({ _key: 'c1' })] });

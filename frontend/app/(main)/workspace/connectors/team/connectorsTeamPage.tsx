@@ -10,6 +10,7 @@ import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/s
 import { useFeatureFlagsStore, selectCustomSourcesEnabled, selectFeatureFlagsKnown, selectFeatureFlagsLoaded, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { CONNECTOR_LISTS_ITEM, refreshListsThenInstances, toastItemFailures } from '../utils/failure-messages';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -477,6 +478,17 @@ function TeamConnectorsPageContent() {
     params.delete('settingsFor');
     router.replace(`/workspace/connectors/team/?${params.toString()}`);
   }, [settingsFor, instances, teamList, rereadTeamList, openInstancePanel, setInstancePanelTab, searchParams, router]);
+
+  // That read is quiet and is not repeated, so a failure is told here, with a way to try again.
+  useEffect(() => {
+    if (!settingsFor || !teamList || !teamListError || isUntoldFailure(teamListError)) return;
+    addToast({
+      variant: 'error',
+      title: t('workspace.connectors.toasts.loadError'),
+      description: describeFailure(teamListError, t('errorToast.somethingWentWrongDescription')),
+      action: { label: t('action.tryAgain'), onClick: () => void rereadTeamList() },
+    });
+  }, [settingsFor, teamList, teamListError, rereadTeamList, addToast, t]);
 
   const handleToggleSyncActive = useCallback(
     async (instance: ConnectorInstance) => {

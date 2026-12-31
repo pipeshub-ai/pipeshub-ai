@@ -395,10 +395,15 @@ async def test_a_replacement_of_unreadable_settings_that_names_the_workspace_is_
     notices.assert_awaited_once()
 
 
+@pytest.mark.parametrize("sync", [
+    {"accessMode": "per_user", "customValues": {"accessMode": "everyone"}},
+    {"accessMode": [], "customValues": {"accessMode": "per_user"}},
+    {"accessMode": {}, "customValues": {"accessMode": "per_user"}},
+], ids=["unknown", "empty-list", "empty-object"])
 async def test_a_create_naming_an_unknown_mode_in_any_copy_is_refused(
-    config: ConfigurationService, graph: Graph, notices: AsyncMock,  # noqa: F811
+    config: ConfigurationService, graph: Graph, notices: AsyncMock, sync: dict,  # noqa: F811
 ) -> None:
-    sent = {"sync": {"accessMode": "per_user", "customValues": {"accessMode": "everyone"}}}
+    sent = {"sync": sync}
     answer = await _create(config, graph, notices, sent)
     assert isinstance(answer, HTTPException) and answer.status_code == 400
     assert graph.created == []
