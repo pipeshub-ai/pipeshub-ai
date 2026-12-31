@@ -245,7 +245,9 @@ export class ChildInteractions {
       if (event.type === 'run.suspended') {
         state.paused =
           data['reason'] === 'approval' &&
-          [...state.open.values()].some((card) => card.kind !== 'unknown_effect');
+          [...state.open.values()].some(
+            (card) => card.kind !== 'unknown_effect',
+          );
       } else if (event.type === 'run.claimed') {
         state.paused = false;
       } else if (NOTICE_EVENTS.has(event.type)) {
@@ -566,7 +568,8 @@ export class ChildInteractions {
       const status = state.builder.connect(interactionId)?.status;
       return this.custom(CONNECT_RESOLVED_FRAME, {
         interactionId,
-        status: status === undefined || status === 'pending' ? 'expired' : status,
+        status:
+          status === undefined || status === 'pending' ? 'expired' : status,
         childRunId,
       });
     }
