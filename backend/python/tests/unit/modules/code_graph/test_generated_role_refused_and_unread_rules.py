@@ -224,3 +224,46 @@ async def test_gitlab_a_failed_walk_stamp_clear_raises_so_the_run_falls_back() -
     c.runtime.ds_call = AsyncMock(return_value=SimpleNamespace(success=True, data={"diffs": diffs}, error=None))
     with pytest.raises(RuntimeError):
         await sync._sync_repo_incremental(10, "ns/p", "old", "new")
+
+
+def _walk_stamp_written(c) -> bool:
+    from app.connectors.sources.gitlab.code_scheme import (
+        FIELD_WALKED_RULES,
+        code_scheme_key,
+    )
+
+    return any(call.args[0] == code_scheme_key(10) and call.args[1].get(FIELD_WALKED_RULES)
+               for call in c.record_sync_point.update_sync_point.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_gitlab_a_walk_under_unread_root_rules_leaves_the_next_run_to_walk() -> None:
+    """A walk whose root rules could not be read does not stamp ``walkedRules``; it clears it before the checkpoint."""
+    c, sync = _gitlab_sync()
+    sync._rules_stale.add(10)
+    sync._rules_known = False
+    await sync._update_code_repo_checkpoint(10, "new", "ns/p", "main")
+    assert _walk_stamp_cleared(c)
+    assert not _walk_stamp_written(c)
+    first = c.record_sync_point.update_sync_point.await_args_list[0]
+    from app.connectors.sources.gitlab.code_scheme import code_scheme_key
+
+    assert first.args[0] == code_scheme_key(10), "cleared before the checkpoint advances"
+
+
+@pytest.mark.asyncio
+async def test_gitlab_an_incremental_run_under_unread_root_rules_leaves_the_next_run_to_walk() -> None:
+    """A file first created under unread rules has no role: the next run walks, under readable rules, and gives it one."""
+    c, sync = _gitlab_sync()
+    sync._rules_known = False
+    await sync._update_code_repo_checkpoint(10, "new", "ns/p", "main")
+    assert _walk_stamp_cleared(c)
+
+
+@pytest.mark.asyncio
+async def test_gitlab_a_walk_under_read_root_rules_stamps_it() -> None:
+    c, sync = _gitlab_sync()
+    sync._rules_stale.add(10)
+    await sync._update_code_repo_checkpoint(10, "new", "ns/p", "main")
+    assert _walk_stamp_written(c)
+    assert not _walk_stamp_cleared(c)

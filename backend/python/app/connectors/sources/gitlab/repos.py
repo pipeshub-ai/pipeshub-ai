@@ -1454,6 +1454,10 @@ class ReposSync:
         ``stamp``: the code ids are known to be raw at this commit (see ``CODE_ID_SCHEME``)."""
         # Every write carries a fresh nonce. The keep-point's scheme stamp (which says the stored ids are raw, so git may list) is
         # written after it and only when earned: a write that does not earn it leaves a nonce the stamp has never seen.
+        if not self._rules_known:
+            # Unread root rules left roles as stored and gave new files none: the next run walks under readable rules. Cleared before
+            # the checkpoint advances (a failed write raises and the run is retried), as ``_walk_next_run`` does.
+            await write_code_scheme(self.c.record_sync_point, project_id, **{FIELD_WALKED_RULES: ""})
         nonce = new_nonce()
         data: dict[str, Any] = {
             GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch,
@@ -1468,7 +1472,7 @@ class ReposSync:
                 self.c.record_sync_point, project_id, stampV=STAMP_VERSION, stampNonce=nonce, stampSha=commit_sha,
                 stampPath=project_path,
             )
-        if project_id in self._rules_stale:
+        if project_id in self._rules_stale and self._rules_known:
             # A run that found the stamp stale walked in full before any checkpoint write (a walk that does not complete writes none).
             stamp: dict[str, str] = {FIELD_WALKED_RULES: rules_key(self._policy)}
             if project_id in self._nested_now:
