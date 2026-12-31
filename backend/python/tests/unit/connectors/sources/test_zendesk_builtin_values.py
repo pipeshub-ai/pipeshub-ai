@@ -21,8 +21,8 @@ from app.connectors.core.attributes.kit import AttributeKit, source_field_id
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     SavedRecords,
 )
-from app.connectors.sources.zendesk import custom_fields
 from app.connectors.sources.zendesk import connector as zd
+from app.connectors.sources.zendesk import custom_fields
 from app.connectors.sources.zendesk.connector import SYNC_POINT_KEY, TICKET_VALUES_MODEL
 from app.connectors.sources.zendesk.custom_fields import (
     BUILTIN_DEFINITIONS,
@@ -31,7 +31,10 @@ from app.connectors.sources.zendesk.custom_fields import (
     TicketNames,
     builtin_values,
 )
-from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION, ZENDESK_DUE_DECLARATION
+from app.connectors.sources.zendesk.declaration import (
+    ZENDESK_DECLARATION,
+    ZENDESK_DUE_DECLARATION,
+)
 from app.models import entities
 from app.models.entities import TicketRecord
 from app.modules.attributes.claims import Unreadable, is_unreadable, unreadable_reason
