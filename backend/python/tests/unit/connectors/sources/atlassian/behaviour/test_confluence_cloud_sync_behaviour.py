@@ -2989,8 +2989,7 @@ class TestAFailedListingPageIsAskedForOnceMore:
         for line in lines:
             assert "at position 2 (HTTP 400, 400: Could not parse cql for" in line
             assert len(line) < 400
-            for private in ("Ana", "Lima", "acme", "CUR9", "T0P", "type%3Duser"):
-                assert private not in line
+        assert_not_logged(caplog.records, "Ana Lima", "acme", "CUR9", "T0P", "type%3Duser")
 
     @pytest.mark.parametrize("quoted", [
         '"Ana Lima ana@acme.com"', "'Ana Lima ana%40acme.com'", '"Ana Lima https://acme.atlassian.net/x"', "'Ana O'Lima'",
