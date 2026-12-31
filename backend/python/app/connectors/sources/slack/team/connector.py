@@ -134,6 +134,7 @@ from app.connectors.sources.slack.common.stream_errors import (
     sanitize_retry_after,
     slack_stream_error,
 )
+from app.connectors.sources.slack.common.threads import is_thread_reply
 from app.connectors.sources.slack.common.token_renewal import (
     PASTED_ROTATING_TOKEN_MESSAGE,
     RENEWABLE_ERRORS,
@@ -2125,6 +2126,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     for m in burst.messages
                 ),
                 is_reply=True,
+                in_thread=True,
                 mentioned_user_ids=list(mentioned_user_ids),
                 mentioned_group_ids=list(mentioned_group_ids),
                 start_ts=first_ts,
@@ -2570,6 +2572,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 content=aggregated_text,
                 mentioned_user_ids=list(mentioned_user_ids),
                 mentioned_group_ids=list(mentioned_group_ids),
+                in_thread=all(is_thread_reply(m) for m in burst.messages),
                 # True when any message in the burst started a thread, as the
                 # deferred-thread loop below decides it.
                 has_replies=any(
@@ -2734,6 +2737,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 source_updated_at=upd_ts_ms,
                 content=text,
                 thread_id=thread_ts,
+                in_thread=is_thread_reply(msg),
                 has_replies=has_replies,
                 mentioned_user_ids=mentioned_user_ids,
                 mentioned_group_ids=mentioned_group_ids,
@@ -3100,6 +3104,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # Content (with mentions replaced)
                 content=content_with_mentions,
                 thread_id=thread_ts,
+                in_thread=is_thread_reply(msg),
                 has_replies=(
                     (thread_ts == ts if thread_ts else False)
                     and msg.get("reply_count", 0) > 0
@@ -4072,6 +4077,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 source_created_at=existing_base.source_created_at or src_ts_ms,
                 source_updated_at=upd_ts_ms,
                 content=text,
+                in_thread=is_thread_reply(md),
                 is_edited=is_edited,
                 start_ts=ts,
                 end_ts=ts,

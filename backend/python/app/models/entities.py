@@ -1426,6 +1426,9 @@ class MessageRecord(Record):
     thread_id: str | None = None
     has_replies: bool = False
     is_reply: bool = False
+    # Whether the record is part of a thread at its source; None when this save did not read it, and then not written.
+    # Kept apart from is_reply, which older records hold as a False they never read.
+    in_thread: bool | None = None
     mentioned_user_ids: list[str] = Field(default_factory=list)
     mentioned_group_ids: list[str] = Field(default_factory=list)
     is_edited: bool = False
@@ -1475,6 +1478,7 @@ class MessageRecord(Record):
             "threadId": self.thread_id,
             "hasReplies": self.has_replies,
             "isReply": self.is_reply,
+            **({"inThread": self.in_thread} if self.in_thread is not None else {}),
             "isEdited": self.is_edited,
             "authorId": self.author_id,
             "authorEmail": self.author_email,
@@ -1531,6 +1535,7 @@ class MessageRecord(Record):
                 "hasReplies", message_doc.get("isThreadParent", False)
             ),
             is_reply=message_doc.get("isReply", False),
+            in_thread=message_doc.get("inThread"),
             is_edited=message_doc.get("isEdited", False),
             author_id=message_doc.get("authorId"),
             author_email=message_doc.get("authorEmail"),

@@ -31786,7 +31786,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   }}),
                   message: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
-                    RETURN {{isReply: mg.isReply}} LIMIT 1
+                    RETURN {{inThread: mg.inThread}} LIMIT 1
                   }}),
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id

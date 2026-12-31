@@ -28447,7 +28447,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         }},
                         "mail": ml == null ? null : {{subject: ml.subject}},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
-                        "message": mg == null ? null : {{isReply: mg.isReply}},
+                        "message": mg == null ? null : {{inThread: mg.inThread}},
                         "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
