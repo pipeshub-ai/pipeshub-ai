@@ -433,8 +433,10 @@ def test_the_postgresql_prune_binds_every_value_and_reads_lists_as_lists() -> No
     assert f">= {MAIL_LIST_CUT_AT}" in sql
     # A record of a connector that answers no mail field stays, and a record with no Mail node stays.
     assert sql.startswith("(r.doc->>'connectorName' = ANY(") and " OR NOT EXISTS (" in sql
-    # No aggregate, no ORDER BY: a per-record predicate only.
-    assert not re.search(r"\b(count|sum|max|min)\s*\(|ORDER BY|GROUP BY", sql, re.IGNORECASE)
+    # No aggregate or grouping: a per-record predicate only. The edge seek's ``ORDER BY ... OFFSET 0`` is a planner
+    # fence (``_edge_exists``), not an order of the answer.
+    assert not re.search(r"\b(count|sum|max|min)\s*\(|GROUP BY", sql, re.IGNORECASE)
+    assert re.findall(r"ORDER BY [^)]*", sql) == ["ORDER BY e.from_id OFFSET 0"] * sql.count("ORDER BY")
     assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(5, len(p.values) + 1))
 
 
