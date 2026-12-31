@@ -469,9 +469,9 @@ async def run_record_query(
     return result
 
 
-# What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the other of
+# What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the others of
 # records the answer counts as undecided.
-_NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED})
+_NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, policy.ROLES_NOT_JUDGED})
 
 
 def _tells_of_rows_alone(query: RecordQuery) -> bool:
