@@ -372,9 +372,12 @@ class CodeGraph:
             ])
         except SelectionTooLargeError as exc:
             return {"error": selection_error(exc, agent_limit=not self._selection)[1]}
-        except Exception:
-            self._log.warning("codegraph: knowledge sources could not be resolved", exc_info=True)
-            return {"error": "This agent's knowledge sources could not be read; try again."}
+        except Exception as exc:
+            log_failure(self._log, "code_graph.sources_unresolved", exc, include_error_text=False)
+            failed: dict[str, Any] = {"error": "This agent's knowledge sources could not be read; try again."}
+            if retry_later(exc):
+                failed[UNAVAILABLE_KEY] = True
+            return failed
         self._allowed_connector_ids = tuple(
             app_id for app_id in self._derived_apps if all(app_id in scope.connector_ids for scope in scopes))
         self._held = (user_key, scopes)

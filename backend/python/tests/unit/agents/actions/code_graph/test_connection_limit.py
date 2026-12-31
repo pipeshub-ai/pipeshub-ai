@@ -4,6 +4,7 @@ The universal agent's sources are every source the user can read, so the
 repositories the toolset may open have to be cut to the turn's bounds: a
 connected app's limit, a saved agent's or a project's sources.
 """
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -158,6 +159,22 @@ async def test_a_bound_too_large_to_resolve_says_so(monkeypatch) -> None:
     monkeypatch.setattr(selection_scope, "resolve_selection_scope", too_large)
     tool = _agent_tool({"allowedApps": [], "allowedRecordGroups": ["g-in"], "allowedRecords": []})
     assert (await tool._in_scope("repo-in") or {}).get("error") == selection_scope.AGENT_LIMIT_TOO_LARGE_MESSAGE
+
+
+async def test_a_bound_unreadable_in_an_outage_asks_to_retry(monkeypatch) -> None:
+    """A graph outage while the sources resolve is an outage (the REST route answers 503), never a narrower scope."""
+    async def user_key(*_a: object) -> str:
+        raise ConnectionError("graph down")
+
+    monkeypatch.setattr(selection_scope, "resolve_user_key", user_key)
+    tool = _agent_tool({"allowedApps": [], "allowedRecordGroups": ["g-in"], "allowedRecords": []})
+
+    @cg._counted
+    async def call(self: cg.CodeGraph) -> tuple[bool, str]:
+        raise AssertionError("the tool must not run unheld")
+
+    ok, out = await call(tool)
+    assert not ok and json.loads(out)[cg.UNAVAILABLE_KEY] is True
 
 
 async def test_a_turn_that_picks_one_repository_holds_every_read_to_it(monkeypatch) -> None:
