@@ -131,6 +131,7 @@ class UsersSync:
         # Who this run could not link, for the connector page, and the ids whose email it could not read.
         self.unlinked = UnlinkedPeople()
         self._unread_ids: set[int] = set()
+        self._all_orgs_excluded = False
 
     @property
     def listing(self) -> SourceUserListing:
@@ -158,6 +159,7 @@ class UsersSync:
         c = self.c
         self._listing = SourceUserListing(includes_inactive=True)
         self.unlinked, self._unread_ids = UnlinkedPeople(), set()
+        self._all_orgs_excluded = False
         if not c.data_source:
             raise Exception("GitHub data source not initialized")
         # Here rather than at the profile lookups, which a sync that resolves
@@ -172,7 +174,8 @@ class UsersSync:
             )
         if not orgs:
             self.logger.warning("No GitHub organizations resolved; skipping user sync.")
-            self.unlinked.unread("every organization")
+            if not self._all_orgs_excluded:
+                self.unlinked.unread("every organization")
             return
         self.logger.info("User sync: %s org(s)", len(orgs))
 
@@ -475,7 +478,10 @@ class UsersSync:
         logins = [getattr(o, "login", None) for o in (res.data or [])]
         logins = [login for login in logins if login]
         if excluded:
-            logins = [login for login in logins if login not in excluded]
+            kept = [login for login in logins if login not in excluded]
+            # Nobody is left to read: the filter says so, not a listing that failed or showed nothing.
+            self._all_orgs_excluded = bool(logins) and not kept
+            logins = kept
         return logins, True
 
     # ------------------------------------------------------------------

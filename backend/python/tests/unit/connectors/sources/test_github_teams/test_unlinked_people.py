@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
+from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.connectors.sources.github_teams import users as users_mod
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.github_teams.unlinked_people import (
@@ -56,6 +61,7 @@ class GitHub:
 
     def __init__(self, members: dict[str, str | None], outside: dict[str, str | None] | None = None) -> None:
         self.members, self.outside = members, outside or {}
+        self.orgs = ["acme"]
         self.refuses: dict[str, int] = {}
         self.verified: dict[str, str] = {}
         self.stored: str | None = None
@@ -65,8 +71,10 @@ class GitHub:
         return ok_response([make_named_user(user_id=self.ids.setdefault(login, len(self.ids) + 1), login=login) for login in people])
 
     def answer(self, name: str, args: tuple[object, ...]) -> MagicMock:
-        if status := self.refuses.get(str(args[0])) or self.refuses.get(name):
+        if status := self.refuses.get(str(args[0]) if args else "") or self.refuses.get(name):
             return refused(status)
+        if name == "list_user_orgs":
+            return ok_response([SimpleNamespace(login=login) for login in self.orgs])
         if name == "list_org_members":
             return self._rows(self.members)
         if name == "list_org_outside_collaborators":
@@ -76,7 +84,8 @@ class GitHub:
             return ok_response(make_named_user(user_id=self.ids[login], login=login, email={**self.members, **self.outside}[login]))
         return refused(422)  # the verified-domain query of an account that is no owner
 
-    async def sync(self, *, orgs: tuple[str, ...] = ("acme",), user_owned: list[SimpleNamespace] | None = None) -> MagicMock:
+    async def sync(self, *, orgs: tuple[str, ...] = ("acme",), user_owned: list[SimpleNamespace] | None = None,
+                   excluding: list[str] | None = None) -> MagicMock:
         """One run: the people, the collaborators of a repository a user account owns, then the report."""
         c = make_mock_connector()
         c.last_permission_warnings = None
@@ -85,8 +94,19 @@ class GitHub:
         c.runtime.ds_call = AsyncMock(side_effect=lambda method, *args: self.answer(by_method[method], args))
         c.graph = c.data_entities_processor.data_store_provider.graph_provider
         c.graph.get_document = AsyncMock(side_effect=lambda *_a, **_k: {"permissionWarnings": self.stored})
+        c.data_entities_processor.stored_permission_warnings = partial(
+            DataSourceEntitiesProcessor.stored_permission_warnings, c.data_entities_processor,
+        )
         c.users = UsersSync(c)
-        c.users._resolve_target_orgs = AsyncMock(return_value=(list(orgs), True))
+        if excluding is None:
+            c.users._resolve_target_orgs = AsyncMock(return_value=(list(orgs), True))
+        else:
+            c.data_source.list_user_orgs = AsyncMock()
+            by_method[c.data_source.list_user_orgs] = "list_user_orgs"
+            c.sync_filters = MagicMock()
+            c.sync_filters.get = lambda key: SimpleNamespace(
+                value=excluding, operator_value=FilterOperator.NOT_IN, is_empty=lambda: False,
+            ) if key == SyncFilterKey.ORG_IDS else None
         await c.users.sync_users()
         if user_owned is not None:
             await c.users.resolve_collaborator_principals({u.id: u for u in user_owned}, owner=orgs[0])
@@ -169,6 +189,18 @@ async def test_an_organization_the_account_cannot_see_is_unread() -> None:
     gh = GitHub({"ann": None})
     gh.refuses["list_org_members"] = 404
     assert (await gh.sync()).last_permission_warnings == [UNREAD]
+
+
+@pytest.mark.parametrize(("sees", "expected"), [
+    (["acme"], []),  # the admin excluded the only one: nobody of it is asked about any more
+    ([], [not_linked("bob"), UNREAD]),  # the account sees none: that says nothing about anybody
+    (["acme", "other"], [not_linked("bob")]),
+])
+async def test_only_organizations_the_filter_leaves_out_take_their_people_off(sees: list[str], expected: list[dict[str, object]]) -> None:
+    gh = GitHub({"bob": None})
+    await gh.sync()
+    gh.orgs = sees
+    assert (await gh.sync(excluding=["acme"])).last_permission_warnings == expected
 
 
 async def test_a_stored_notice_that_cannot_be_read_stays_as_it_is() -> None:
