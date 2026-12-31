@@ -259,6 +259,26 @@ class TestFailure:
         assert _one(records, "task.failed")[0].levelno == logging.DEBUG
         assert not [r for r in records if r.levelno >= logging.ERROR]
 
+    @pytest.mark.parametrize("threshold", [logging.DEBUG, logging.ERROR])
+    async def test_a_refused_google_sign_in_is_no_error_through_the_task_callback_at_any_log_level(self, records, threshold: int) -> None:
+        for name in (RUN_LOGGER, TASK_LOGGER):
+            logging.getLogger(name).setLevel(threshold)
+        coordinator = LocalSyncCoordinator(_log())
+        _, lease = await coordinator.begin("c1")
+        refused = RefreshError("invalid_grant: Token has been expired or revoked.", {"error": "invalid_grant"})
+        task = await coordinator.spawn(
+            lease,
+            run_sync_task(_connector(AsyncMock(side_effect=refused)), "c1", _gp(), _log(), lease=lease, coordinator=coordinator),
+        )
+        with pytest.raises(RefreshError):
+            await task
+        await join_cleanup_tasks()
+        await asyncio.sleep(0)  # the done callback
+
+        assert not [r for r in records if r.levelno >= logging.ERROR]
+        if threshold == logging.DEBUG:
+            assert _one(records, "task.failed")[1]["error_class"] == _one(records, "sync_run.end")[1]["error_class"] == "auth_expired"
+
     async def test_the_count_that_kept_the_line_a_warning_is_the_one_stored(self, records) -> None:
         """A second read that failed left the count unmoved under a WARNING, so the connector never escalated."""
         class DriveSyncIncomplete(RuntimeError):

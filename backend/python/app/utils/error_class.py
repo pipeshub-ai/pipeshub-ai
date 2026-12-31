@@ -320,7 +320,7 @@ def classify_error(exc_or_status: BaseException | int) -> str:
 def google_sign_in_class(exc: BaseException) -> str | None:
     """``auth_expired`` or ``misconfigured`` when Google's token endpoint refused the credential behind ``exc``, else None.
 
-    For a connector's sync only, whose credential is its owner's. :func:`classify_error` leaves the same error ``internal``: a
+    For a connector's background task only, whose credential is its owner's. :func:`classify_error` leaves the same error ``internal``: a
     Vertex AI model raises it for a refused service account key, which can be ours and must alert. Never raises."""
     with contextlib.suppress(Exception):      # an exception whose own attributes raise: log_failure falls back by itself
         for link in _chain(exc):
