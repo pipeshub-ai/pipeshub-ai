@@ -84,7 +84,8 @@ def test_one_table_names_each_roles_mark_and_every_store_derives_its_index_from_
     )
     from app.services.graph_db.postgres import record_query as pg
 
-    assert dict(PARTIAL_MARK_OF) == {EntityRelations.COMMENTED_BY.value: "commentersPartial"}
+    assert dict(PARTIAL_MARK_OF) == {EntityRelations.COMMENTED_BY.value: "commentersPartial",
+                                    EntityRelations.AUTHORED_BY.value: "authorsPartial"}
     assert mark_name("commentersPartial") == "commenters_partial"
     for spelled in ("commenterCount", "rec.x = true OR true", ""):
         with pytest.raises(ValueError):

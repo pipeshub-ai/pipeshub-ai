@@ -21,8 +21,13 @@ from app.connectors.core.base.data_processor.commenters import COMMENTERS_PARTIA
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+# A chat record's authors (``record_people.MULTI_AUTHOR_RECORD_TYPES``): true while a human writer of this org may have
+# no ``AUTHORED_BY`` edge. Absent (a record stored before the field) reads as true.
+AUTHORS_PARTIAL_FIELD = "authorsPartial"
+
 PARTIAL_MARK_OF: Mapping[str, str] = MappingProxyType({
     EntityRelations.COMMENTED_BY.value: COMMENTERS_PARTIAL_FIELD,
+    EntityRelations.AUTHORED_BY.value: AUTHORS_PARTIAL_FIELD,
 })
 PARTIAL_MARKS: frozenset[str] = frozenset(PARTIAL_MARK_OF.values())
 
@@ -39,4 +44,4 @@ def mark_name(field: str) -> str:
     return re.sub(r"(?<!^)(?=[A-Z])", "_", partial_mark(field)).lower()
 
 
-__all__ = ["PARTIAL_MARKS", "PARTIAL_MARK_OF", "mark_name", "partial_mark"]
+__all__ = ["AUTHORS_PARTIAL_FIELD", "PARTIAL_MARKS", "PARTIAL_MARK_OF", "mark_name", "partial_mark"]

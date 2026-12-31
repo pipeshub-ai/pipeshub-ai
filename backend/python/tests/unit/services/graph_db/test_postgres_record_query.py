@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.core.base.data_processor.partial_marks import mark_name
 from app.core.org_context import OrgContext, bind
 from app.modules.attributes.claims import (
     UNREADABLE_NEEDLE,
@@ -73,21 +74,24 @@ def test_the_seed_of_records_not_classified_yet_asks_for_an_order_only_its_index
     # and filter (a PostgreSQL 17 run did, with the statistics of a first sync). ucs_basic order is given by no index whose predicate the seed's conditions imply but its own.
     assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._UNDECIDED_SEED), pg._UNDECIDED_SEED
     same_order = {name for name, ix in _online_indexes().items() if ix["table"] == "graph.nodes" and ix["cols"] == "org_id, (id COLLATE ucs_basic)"}
-    assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent", "nodes_record_commenters_partial"}
+    assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent", "nodes_record_commenters_partial",
+                          "nodes_record_authors_partial"}
     assert "refreshIntentId' IS NOT NULL" in _online_indexes()["nodes_record_refresh_intent"]["where"]      # a condition the seed does not state
-    assert "commentersPartial" in _online_indexes()["nodes_record_commenters_partial"]["where"] and "commentersPartial" not in pg._UNDECIDED_SEED
+    for mark in ("commentersPartial", "authorsPartial"):
+        assert mark in _online_indexes()[f"nodes_record_{mark_name(mark)}"]["where"] and mark not in pg._UNDECIDED_SEED
 
 
-def test_the_seed_of_marked_records_is_spelled_as_its_index_and_asks_for_its_order() -> None:
+@pytest.mark.parametrize("mark", ["commentersPartial", "authorsPartial"])
+def test_the_seed_of_marked_records_is_spelled_as_its_index_and_asks_for_its_order(mark: str) -> None:
     # The planner takes the partial index only for a condition that implies its predicate; row-level security keeps every other document condition out.
-    ix = _online_indexes()["nodes_record_commenters_partial"]
+    ix = _online_indexes()[f"nodes_record_{mark_name(mark)}"]
     kind, marked = ix["where"].split(" AND ", 1)
     assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, (id COLLATE ucs_basic)")
-    assert marked.replace("doc->", "r.doc->") == pg._partially_marked("commentersPartial")
-    assert pg._partially_marked("commentersPartial") in pg._PARTIAL_MARK_SEEDS["commentersPartial"] and "r.coll = 'records'" in pg._PARTIAL_MARK_SEEDS["commentersPartial"]
-    assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._PARTIAL_MARK_SEEDS["commentersPartial"]), pg._PARTIAL_MARK_SEEDS["commentersPartial"]
+    assert marked.replace("doc->", "r.doc->") == pg._partially_marked(mark)
+    assert pg._partially_marked(mark) in pg._PARTIAL_MARK_SEEDS[mark] and "r.coll = 'records'" in pg._PARTIAL_MARK_SEEDS[mark]
+    assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._PARTIAL_MARK_SEEDS[mark]), pg._PARTIAL_MARK_SEEDS[mark]
     # No aggregate beside the ORDER BY of its own level (PostgreSQL refuses one without a GROUP BY).
-    assert not re.search(r"\b(count|sum|max|min|array_agg)\s*\(", pg._PARTIAL_MARK_SEEDS["commentersPartial"], re.IGNORECASE)
+    assert not re.search(r"\b(count|sum|max|min|array_agg)\s*\(", pg._PARTIAL_MARK_SEEDS[mark], re.IGNORECASE)
 
 
 def test_the_marked_records_go_down_as_a_condition_too() -> None:
