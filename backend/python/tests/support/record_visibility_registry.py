@@ -158,6 +158,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_parent_record_ids_by_relation_type": (Rule.ALL, _FK_NEIGHBOURS),
     # The people a record names; returns no record.
     "get_record_people": (Rule.ALL, _STRUCTURE),
+    "get_record_grants": (Rule.ALL, _STRUCTURE),
     "find_people_linked_to_records": (
         Rule.ALL, "people of records the caller already checked the reader may read (the access check is LIVE)",
     ),

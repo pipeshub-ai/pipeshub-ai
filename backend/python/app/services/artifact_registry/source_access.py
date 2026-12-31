@@ -81,13 +81,15 @@ async def withheld_versions(
     artifacts: Iterable[str | Mapping[str, Any]],
     *,
     owned: Collection[str] | None = None,
+    beside: Collection[str] = (),
 ) -> dict[str, Container[int]]:
     """Per artifact, the versions `actor` may not be given: for its owner the closed ones (no entry when there are
     none), for anyone else all but the open ones (`AllBut`).
 
     `artifacts` are artifact ids, or `artifacts` documents the caller already read; `owned` those of them `actor` holds
-    the OWNER edge on, when the caller has read that. It says nothing of who may open the artifact at all: callers
-    check that as before."""
+    the OWNER edge on, when the caller has read that. `beside`: ids that are asked about with the sources and change no
+    answer, so that the same reads are made where nothing has a source. It says nothing of who may open the artifact at
+    all: callers check that as before."""
     docs: dict[str, Mapping[str, Any]] = {}
     unread: list[str] = []
     for item in artifacts:
@@ -116,7 +118,7 @@ async def withheld_versions(
     from app.services.record_content.authorizer import TieredRecordAuthorizer
 
     authorizer = TieredRecordAuthorizer(graph_provider)
-    named = sorted({rid for made in entries.values() for entry in made for rid in every_source(entry)})
+    named = sorted({*beside, *(rid for made in entries.values() for entry in made for rid in every_source(entry))})
     opened = await authorizer.openable_sources(actor, named) if named else set()
     mine = await AccessPolicy(graph_provider).owned_by(actor, sorted(docs)) if owned is None else owned
 

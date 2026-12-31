@@ -7,6 +7,7 @@ answers the same cases. Storage is the unit tests' fake: what is asked here is w
 
 from __future__ import annotations
 
+import uuid
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -20,6 +21,7 @@ from app.services.artifact_registry.access import (
     ARTIFACT_SHARE_GRANT,
     AccessDeniedError,
     ArtifactNotFoundError,
+    reader_edge,
 )
 from app.services.artifact_registry.gallery import (
     ArtifactGalleryService,
@@ -28,6 +30,7 @@ from app.services.artifact_registry.gallery import (
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.shared_chats import SharedChats
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore
 
 if TYPE_CHECKING:
@@ -68,7 +71,7 @@ class SourceWorld:
             C.FILES.value: records,
             C.ARTIFACTS.value: self.artifacts,
             C.APPS.value: [self.id("app")],
-            C.USERS.value: [self.key(who) for who in PEOPLE],
+            C.USERS.value: [self.key(who) for who in (*PEOPLE, "second")],
         }
 
     async def edge(self, collection: str, frm: tuple[str, str], to: tuple[str, str], **extra: object) -> None:
@@ -359,3 +362,55 @@ async def a_file_is_found_by_name_with_one_read_a_hundred(w: SourceWorld, monkey
         )
     w.artifacts.extend(more)
     assert await look_up() == (only, ["get_documents_paginated"] * 4 + ["get_nodes_by_field_in"])
+
+
+async def every_grant_on_a_file_is_read_with_many(w: SourceWorld) -> None:
+    """One that was dropped would change who opens the file, the owner's most of all."""
+    second = w.key("second")
+    assert await w.graph.batch_upsert_nodes(
+        [{"id": second, "userId": f"uid-second-{w.run}", "orgId": w.org_id, "email": f"second-{w.run}@example.com", "isActive": True}],
+        C.USERS.value,
+    )
+    shared, own = await w.make(["src"]), await w.make(["src"])
+    for key in (w.key("reader"), second):
+        assert await w.graph.batch_create_edges([reader_edge(key, shared, direct=False, chat=True, now=1)], C.PERMISSION.value)
+
+    def held(edges: list[dict[str, Any]]) -> list[tuple[str, str]]:
+        return sorted((str(e.get("from_id") or e["_from"].partition("/")[2]), e["role"]) for e in edges)
+
+    many = await w.graph.get_record_grants([shared, "never there", own])
+    for record_id in (shared, own):
+        alone = await w.graph.get_edges_to_node(f"{C.RECORDS.value}/{record_id}", C.PERMISSION.value, raise_on_error=True)
+        assert held(many[record_id]) == held(alone)
+    assert held(many[shared]) == sorted([(w.key("maker"), "OWNER"), (w.key("reader"), "READER"), (second, "READER")])
+    assert not many.get("never there")
+
+
+async def opening_many_files_costs_the_statements_of_one(
+    w: SourceWorld, asked: Callable[[], int], monkeypatch: pytest.MonkeyPatch, *, above_a_source: int = 3,
+) -> None:
+    """The reads are made for all of them together, never for each.
+    ``asked``: how many statements the store was asked so far; ``above_a_source``: the most it takes to look at what is
+    above a source that is there, however many there are."""
+    SharedChats(monkeypatch)
+    await w.record("closed")
+    await w.lose(w.id("closed"), "reader")
+    fates: dict[str, list[str]] = {"gone": [str(uuid.uuid4()) for _ in range(6)], "chat taken away": [], "source closed": []}
+    for _ in range(6):
+        fates["chat taken away"].append(await w.make(["src"]))
+        fates["source closed"].append(await w.make(["closed"]))
+    for fate, by_chat in (("chat taken away", True), ("source closed", False)):
+        for artifact_id in fates[fate]:
+            edge = reader_edge(w.key("reader"), artifact_id, direct=not by_chat, chat=by_chat, now=1)
+            assert await w.graph.batch_create_edges([edge], C.PERMISSION.value)
+    gallery, cost = ArtifactGalleryService(w.graph), {}
+    await gallery.open_among(w.reader, fates["gone"])  # what a process reads once is read
+    for fate, ids in fates.items():
+        for n in (1, 6):
+            before = asked()
+            assert await gallery.open_among(w.reader, ids[:n]) == []
+            cost[fate, n] = asked() - before
+    assert cost["gone", 1] > 0
+    assert len({cost[fate, n] for fate in ("gone", "chat taken away") for n in (1, 6)}) == 1, cost
+    # Only the containers above a source that is there are read besides.
+    assert cost["source closed", 1] == cost["source closed", 6] <= cost["gone", 1] + above_a_source, cost

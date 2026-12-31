@@ -5529,6 +5529,21 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """``get_artifact_detail`` for each of ``artifact_ids``, in no order, one that it hides left out. A store reads them in
+        one statement, however many of them are there."""
+        found = [await self.get_artifact_detail(user_id, org_id, artifact_id) for artifact_id in dict.fromkeys(artifact_ids)]
+        return [row for row in found if row]
+
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """The permission edges onto each of these records, as ``get_edges_to_node`` gives them; a record without any may be
+        left out. In one statement on each store. A failed read raises."""
+        return {
+            record_id: await self.get_edges_to_node(
+                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.PERMISSION.value, transaction, raise_on_error=True)
+            for record_id in dict.fromkeys(record_ids)
+        }
+
     # ==================== Group Operations ====================
 
     @abstractmethod

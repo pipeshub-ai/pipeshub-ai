@@ -518,6 +518,20 @@
       "hint": "由于其来源已被删除，内容已移除。重新运行聊天即可重新生成。"
     }
   },
+  "pins": {
+    "title": "置顶的文件和仪表板",
+    "seeAll": "查看全部",
+    "pin": "置顶",
+    "unpin": "取消置顶",
+    "pinNamed": "置顶 {{name}}",
+    "unpinNamed": "取消置顶 {{name}}",
+    "pinFailed": "无法置顶",
+    "unpinFailed": "无法取消置顶",
+    "incomplete": "部分置顶项目无法加载，它们仍处于置顶状态。",
+    "loadFailed": "无法加载您的置顶项目",
+    "dashboard": "仪表板",
+    "file": "文件"
+  },
   "notifications": {
     "title": "通知",
     "close": "关闭通知",

@@ -529,6 +529,20 @@
       "hint": "Il suo contenuto è stato rimosso perché una fonte da cui proveniva è stata eliminata. Esegui di nuovo la chat per ricrearlo."
     }
   },
+  "pins": {
+    "title": "File e dashboard fissati",
+    "seeAll": "Mostra tutto",
+    "pin": "Fissa",
+    "unpin": "Rimuovi dai fissati",
+    "pinNamed": "Fissa {{name}}",
+    "unpinNamed": "Rimuovi {{name}} dai fissati",
+    "pinFailed": "Impossibile fissare",
+    "unpinFailed": "Impossibile rimuovere dai fissati",
+    "incomplete": "Impossibile caricare alcuni elementi fissati. Restano fissati.",
+    "loadFailed": "Impossibile caricare gli elementi fissati",
+    "dashboard": "Dashboard",
+    "file": "File"
+  },
   "notifications": {
     "title": "Notifiche",
     "close": "Chiudi notifiche",

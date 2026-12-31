@@ -518,6 +518,20 @@
       "hint": "이 파일을 만든 출처가 삭제되어 내용이 제거되었습니다. 다시 만들려면 채팅을 다시 실행하세요."
     }
   },
+  "pins": {
+    "title": "고정된 파일 및 대시보드",
+    "seeAll": "모두 보기",
+    "pin": "고정",
+    "unpin": "고정 해제",
+    "pinNamed": "{{name}} 고정",
+    "unpinNamed": "{{name}} 고정 해제",
+    "pinFailed": "고정하지 못했습니다",
+    "unpinFailed": "고정을 해제하지 못했습니다",
+    "incomplete": "고정된 항목 일부를 불러오지 못했습니다. 항목은 계속 고정되어 있습니다.",
+    "loadFailed": "고정된 항목을 불러오지 못했습니다",
+    "dashboard": "대시보드",
+    "file": "파일"
+  },
   "notifications": {
     "title": "알림",
     "close": "알림 닫기",

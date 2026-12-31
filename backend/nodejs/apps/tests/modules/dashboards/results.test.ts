@@ -2,11 +2,13 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { setDashboardRepository } from '../../../src/libs/repositories/dashboard';
+import { setItemPinRepository } from '../../../src/libs/repositories/item-pin';
 import { getUserRepository } from '../../../src/libs/repositories/user';
 import { checkStored } from '../../../src/modules/dashboards/contract/reader';
 import { PROBE } from '../../../src/modules/dashboards/controller/dashboards.controller';
 import { DashboardsFeature } from '../../../src/modules/dashboards/feature';
 import { DESCRIBE_WAIT_MS, TILE_WAIT_MS } from '../../../src/modules/dashboards/services/tile-service';
+import { MemoryPins } from '../pins/support/memory-pins';
 import { DashboardsHttp, OPERATIONS, refusalOf, type Answer, type Json, type TileAnswer } from './support/dashboards-http';
 import { ADA, as, DASHBOARD, dashboard, oneDashboard, ORG, twoTiles } from './support/fake-dashboards';
 
@@ -250,6 +252,15 @@ describe('dashboards API: what is counted', () => {
         const got = await api.call(method, path, headers, body);
         expect(got.headers['cache-control'], `${method} ${path} ${String(got.status)}`).to.equal('no-store');
       }
+  });
+
+  it("deleting one changes nobody's pins: a gap in a list would tell the others that it was deleted, not closed to them", async () => {
+    const pins = new MemoryPins();
+    setItemPinRepository(pins);
+    for (const userId of [ADA, '64f0c0ffee0000000000000c']) await pins.pin({ orgId: ORG, userId }, { kind: 'dashboard', id: DASHBOARD }, { hidden: [], unread: [] });
+    expect((await api.call('DELETE', `/${DASHBOARD}`, as())).status).to.equal(204);
+    expect(pins.rows.map((r) => r.id)).to.deep.equal([DASHBOARD, DASHBOARD]);
+    setItemPinRepository();
   });
 
   it('keeps no answer itself: each question is counted again, as whoever asks', async () => {

@@ -512,6 +512,20 @@
       "hint": "Su contenido se eliminó porque se eliminó una fuente de la que procedía. Vuelve a ejecutar el chat para crearlo de nuevo."
     }
   },
+  "pins": {
+    "title": "Archivos y paneles fijados",
+    "seeAll": "Ver todo",
+    "pin": "Fijar",
+    "unpin": "Desfijar",
+    "pinNamed": "Fijar {{name}}",
+    "unpinNamed": "Desfijar {{name}}",
+    "pinFailed": "No se pudo fijar",
+    "unpinFailed": "No se pudo desfijar",
+    "incomplete": "No se pudieron cargar algunos elementos fijados. Siguen fijados.",
+    "loadFailed": "No se pudieron cargar sus elementos fijados",
+    "dashboard": "Panel",
+    "file": "Archivo"
+  },
   "notifications": {
     "title": "Notificaciones",
     "close": "Cerrar notificaciones",

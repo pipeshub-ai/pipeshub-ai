@@ -37,7 +37,7 @@ from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.user_lookup import get_caller_user
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Iterable
+    from collections.abc import Container, Iterable, Mapping, Sequence
 
 __all__ = [
     "ALLOWED_GALLERY_ARTIFACT_TYPES",
@@ -187,6 +187,10 @@ def _owned(rows: Iterable[dict]) -> set[str]:
     return {str(row.get("id") or "") for row in rows if (row.get("permission") or {}).get("role") == "OWNER"}
 
 
+# An id that no record has, as none is made with a blank in it.
+_NO_RECORD = "no record {}"
+
+
 class ArtifactGalleryService:
     def __init__(self, graph: Any, chat_access: ChatContentAccess | None = None) -> None:
         self._graph = graph
@@ -290,32 +294,74 @@ class ArtifactGalleryService:
             self._graph, user_id=actor.user_id, org_id=actor.org_id, record=str(row["id"]), version=1,
         )
 
+    async def open_among(self, actor: Actor, artifact_ids: Sequence[str]) -> list[ArtifactDetail]:
+        """Those of `artifact_ids` that `get` opens, in their order; nothing is said of the rest. Each read is one statement
+        about all of them, the one of what the files were made from too. A file whose chats could not all be looked through is
+        left out without a word. A failed read raises."""
+        ids = list(dict.fromkeys(artifact_ids))
+        user_key = await self._resolve_user_key(actor)
+        if not ids:
+            return []
+        closed: set[str] = set()
+        if self._access().graph_grants_chat_content:
+            closed = (await closed_chat_files(self._graph, user_key, actor.org_id, ids, ask_about_all=True)).closed
+        # Asked also when no id is left, as for a missing file.
+        rows = await self._graph.get_artifact_details(user_key, actor.org_id, [i for i in ids if i not in closed])
+        # A person can have two edges onto one file: the first counts, as in `get`.
+        held = {str(row["id"]): row for row in reversed(rows)}
+        opened = await self._opened_among(actor, {artifact_id: held.get(artifact_id) for artifact_id in ids}, alike=True)
+        return [opened[artifact_id] for artifact_id in ids if artifact_id in opened]
+
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
         user_key = await self._resolve_user_key(actor)
         row = await self._graph.get_artifact_detail(user_key, actor.org_id, artifact_id)
         row = next(iter(await self._still_open(user_key, actor, [row] if row else [], opening=True)), None)
-        readable: list[int] | None
-        if row:
-            readable = await self._readable_versions(actor, row)
-        else:
-            # No edge of the reader's own: only the versions chat-content access opens to them, as the file's
-            # download does (`resolve_read_access`), so the two never disagree.
-            row = await self._row_without_edge(actor, artifact_id)
-            if not row:
-                raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-            readable = await self._access().readable_chat_versions(
-                self._graph, user_id=actor.user_id, org_id=actor.org_id, record=str(row["id"]),
-            )
-        artifact_doc = row.get("artifactDoc") or {}
-        if not ArtifactDisplayPolicy.is_user_visible_doc(artifact_doc):
+        opened = await self._opened_among(actor, {artifact_id: row})
+        if artifact_id not in opened:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        withheld = (await withheld_versions(self._graph, actor, [artifact_id], owned=_owned([row]))).get(artifact_id)
-        if withheld is not None:
-            every = range(1, int(row.get("version") or 1) + 1)
-            readable = [v for v in (every if readable is None else readable) if v not in withheld]
-        if readable is not None and not readable:
-            raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        return self._to_detail(row, readable)
+        return opened[artifact_id]
+
+    async def _opened_among(
+        self, actor: Actor, asked: Mapping[str, dict | None], *, alike: bool = False,
+    ) -> dict[str, ArtifactDetail]:
+        """What the reader is given of these artifacts: each with its row where their own edge opens it, else None.
+        ``alike``: the sources are checked by the same statements when none of them is opened."""
+        gate = asyncio.Semaphore(_LIST_CONCURRENCY)
+
+        async def one(artifact_id: str, row: dict | None) -> tuple[dict, list[int] | None] | None:
+            async with gate:
+                # No edge of the reader's own: only the versions chat-content access opens to them, as the file's
+                # download does (`resolve_read_access`), so the two never disagree. It is asked before the file is read, as
+                # whether there is a file changes nothing for a reader it opens none to.
+                readable = await self._readable_versions(actor, row) if row else await self._access().readable_chat_versions(
+                    self._graph, user_id=actor.user_id, org_id=actor.org_id, record=artifact_id,
+                )
+                if readable is not None and not readable:
+                    return None
+                row = row or await self._row_without_edge(actor, artifact_id)
+                if not row or not ArtifactDisplayPolicy.is_user_visible_doc(row.get("artifactDoc") or {}):
+                    return None
+                return row, readable
+
+        found = await asyncio.gather(*(one(artifact_id, row) for artifact_id, row in asked.items()))
+        kept = {artifact_id: got for artifact_id, got in zip(asked, found, strict=True) if got is not None}
+        if not kept and not alike:
+            return {}
+        # One more than were asked: a store may check a single id in another way than several. Only the sources of files that are
+        # still open are asked about.
+        none = [_NO_RECORD.format(n) for n in range(len(asked) + 1)] if alike else []
+        withheld = await withheld_versions(
+            self._graph, actor, [*kept, *none], owned=_owned(row for row, _ in kept.values()), beside=none,
+        )
+        opened: dict[str, ArtifactDetail] = {}
+        for artifact_id, (row, readable) in kept.items():
+            given = readable
+            if (closed := withheld.get(artifact_id)) is not None:
+                every = range(1, int(row.get("version") or 1) + 1)
+                given = [v for v in (every if readable is None else readable) if v not in closed]
+            if given is None or given:
+                opened[artifact_id] = self._to_detail(row, given)
+        return opened
 
     async def list_versions(self, actor: Actor, artifact_id: str) -> list[ArtifactGalleryVersion]:
         detail = await self.get(actor, artifact_id)

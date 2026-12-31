@@ -8143,6 +8143,18 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_edges_to_node")
             return []
 
+    async def get_record_grants(self, record_ids: Sequence[str], transaction: str | None = None) -> dict[str, list[dict]]:
+        """See :meth:`IGraphDBProvider.get_record_grants`."""
+        prefix = f"{CollectionNames.RECORDS.value}/"
+        edges = await self.http_client.execute_aql(
+            f"FOR edge IN {CollectionNames.PERMISSION.value} FILTER edge._to IN @record_refs RETURN edge",
+            bind_vars={"record_refs": [prefix + record_id for record_id in dict.fromkeys(record_ids)]}, txn_id=transaction,
+        )
+        grants: dict[str, list[dict]] = {}
+        for edge in edges or []:
+            grants.setdefault(edge["_to"].removeprefix(prefix), []).append(edge)
+        return grants
+
     async def get_edges_from_node(
         self,
         node_id: str,
@@ -23449,18 +23461,19 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         extra = ("\n                FILTER " + " AND ".join(conditions)) if conditions else ""
         return extra, bind
 
-    def _artifact_gallery_walk_aql(self, extra_filter: str, artifact_id: str | None = None) -> str:
-        id_filter = "FILTER record._key == @artifact_id\n                " if artifact_id else ""
+    def _artifact_gallery_walk_aql(self, extra_filter: str, *, named: bool = False) -> str:
+        """``named``: only the records in ``@record_refs``, picked before any of the person's other records is read."""
+        id_filter = "FILTER permissionEdge._to IN @record_refs\n                " if named else ""
         return f"""
             FOR permissionEdge IN @@permission
                 FILTER permissionEdge._from == @user_from
-                FILTER permissionEdge.type == "USER"
+                {id_filter}FILTER permissionEdge.type == "USER"
                 LET record = DOCUMENT(permissionEdge._to)
                 FILTER record != null
                 FILTER record.isDeleted != true
                 FILTER record.orgId == @org_id
                 FILTER record.recordType == "ARTIFACT"
-                {id_filter}LET artifactDoc = FIRST(
+                LET artifactDoc = FIRST(
                     FOR edge IN @@is_of_type
                         FILTER edge._from == record._id
                         LET art = DOCUMENT(edge._to)
@@ -23568,29 +23581,22 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         except Exception:
             raise
 
-    async def get_artifact_detail(
-        self,
-        user_id: str,
-        org_id: str,
-        artifact_id: str,
-    ) -> dict | None:
+    async def get_artifact_detail(self, user_id: str, org_id: str, artifact_id: str) -> dict | None:
         """Permission-first single-artifact fetch. ``user_id`` is the graph user key."""
-        try:
-            walk = self._artifact_gallery_walk_aql("", artifact_id=artifact_id)
-            query = walk + f"\n                RETURN {self._artifact_gallery_return_aql()}\n            "
-            bind = {
+        return next(iter(await self.get_artifact_details(user_id, org_id, [artifact_id])), None)
+
+    async def get_artifact_details(self, user_id: str, org_id: str, artifact_ids: Sequence[str]) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_artifact_details`."""
+        return await self.execute_query(
+            f"{self._artifact_gallery_walk_aql('', named=True)}\n                RETURN {self._artifact_gallery_return_aql()}\n            ",
+            bind_vars={
                 "user_from": f"users/{user_id}",
                 "org_id": org_id,
-                "artifact_id": artifact_id,
+                "record_refs": [f"{CollectionNames.RECORDS.value}/{artifact_id}" for artifact_id in dict.fromkeys(artifact_ids)],
                 "@permission": CollectionNames.PERMISSION.value,
                 "@is_of_type": CollectionNames.IS_OF_TYPE.value,
-            }
-            results = await self.execute_query(query, bind_vars=bind)
-            if not results:
-                return None
-            return results[0]
-        except Exception:
-            raise
+            },
+        ) or []
 
     def _validation_error(self, code: int, reason: str) -> dict:
         """Helper to create validation error response."""

@@ -109,6 +109,16 @@ async def test_a_file_the_person_has_another_way_needs_no_chat(chats: SharedChat
     assert chats.asked == []
 
 
+@pytest.mark.parametrize("ask_about_all", [False, True])
+@pytest.mark.parametrize(("role", "other"), [("OWNER", "READER"), ("READER", "OWNER")])
+async def test_of_two_edges_of_one_person_the_first_counts(chats: SharedChats, role: str, other: str, ask_about_all: bool) -> None:
+    edges = [_edge(BOB, "OWNER"), _edge(CAROL, role), _edge(CAROL, other)]
+    provider = _provider({FILE: edges})
+    provider.get_record_grants = AsyncMock(return_value={FILE: edges})
+    found = await closed_chat_files(provider, CAROL, ORG, [FILE], ask_about_all=ask_about_all)
+    assert found.closed == (set() if role == "OWNER" else {FILE})
+
+
 async def test_an_edge_as_arangodb_returns_it_is_read_the_same(chats: SharedChats) -> None:
     edges = [{"_from": f"users/{BOB}", "role": "OWNER"}, {"_from": f"users/{CAROL}", "role": "READER"}]
     assert not await _opens(_provider({FILE: edges}))

@@ -14,6 +14,7 @@ from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db import artifact_source_access_support as cases
 from tests.integration.graph_db.authenticator_link_support import failing
 
+from .pg_support import round_trips
 from .test_grants import in_org
 from .test_identity import w  # noqa: F401  (the fixture)
 
@@ -96,3 +97,16 @@ async def test_a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world:
 
 async def test_a_file_is_found_by_name_with_one_read_a_hundred(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     await cases.a_file_is_found_by_name_with_one_read_a_hundred(world, monkeypatch)
+
+
+async def test_every_grant_on_a_file_is_read_with_many(world: cases.SourceWorld) -> None:
+    await cases.every_grant_on_a_file_is_read_with_many(world)
+
+
+async def test_opening_many_files_costs_the_statements_of_one(
+    world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with round_trips(monkeypatch) as trips:
+        await cases.opening_many_files_costs_the_statements_of_one(
+            world, trips.total, monkeypatch, above_a_source=5,
+        )

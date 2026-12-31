@@ -9,7 +9,9 @@ ARANGO_IT_PASSWORD; without them each case skips.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import logging
+import re
 import uuid
 from functools import partial
 from typing import TYPE_CHECKING
@@ -17,6 +19,8 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.services.artifact_registry.access import ArtifactNotFoundError, reader_edge
+from app.services.artifact_registry.gallery import ArtifactGalleryService
 from tests.integration.graph_db import artifact_source_access_support as cases
 from tests.integration.graph_db.authenticator_link_support import failing
 from tests.integration.real_graph import (
@@ -24,9 +28,10 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.shared_chats import SharedChats
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -116,3 +121,65 @@ async def test_a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world:
 
 async def test_a_file_is_found_by_name_with_one_read_a_hundred(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     await cases.a_file_is_found_by_name_with_one_read_a_hundred(world, monkeypatch)
+
+
+async def test_every_grant_on_a_file_is_read_with_many(world: cases.SourceWorld) -> None:
+    await cases.every_grant_on_a_file_is_read_with_many(world)
+
+
+async def _one_more_edge(w: cases.SourceWorld, edge: dict[str, object]) -> None:
+    """Beside the one that is there. No write of the product makes a second, and nothing in these stores forbids one."""
+    ends = {"u": edge["from_id"], "r": edge["to_id"]}
+    doc = {k: v for k, v in edge.items() if v is not None and k not in ("from_id", "from_collection", "to_id", "to_collection")}
+    if hasattr(w.graph, "http_client"):
+        await w.graph.http_client.execute_aql(
+            "INSERT MERGE(@doc, {_from: CONCAT('users/', @u), _to: CONCAT('records/', @r)}) INTO permission", bind_vars={**ends, "doc": doc},
+        )
+    else:
+        await w.graph.client.execute_query(
+            "MATCH (u:User {id: $u}), (r:Record {id: $r}) CREATE (u)-[e:PERMISSION]->(r) SET e = $doc", parameters={**ends, "doc": doc},
+        )
+
+
+async def test_a_file_held_by_two_edges_is_the_same_among_many_as_alone(
+    world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w, held, unlike = world, {}, {}
+    SharedChats(monkeypatch)
+    for first, then in itertools.permutations(("chat", "direct", "owner"), 2):
+        artifact_id = held[first, then] = await w.make(["src"])
+        for how in (first, then):
+            edge = reader_edge(w.key("reader"), artifact_id, direct=how == "direct", chat=how == "chat", now=1)
+            await _one_more_edge(w, {**edge, "role": "OWNER"} if how == "owner" else edge)
+    gallery = ArtifactGalleryService(w.graph)
+    many = {detail.artifact_id: detail for detail in await gallery.open_among(w.reader, list(held.values()))}
+    for edges, artifact_id in held.items():
+        try:
+            alone = await gallery.get(w.reader, artifact_id)
+        except ArtifactNotFoundError:
+            alone = None
+        if many.get(artifact_id) != alone:
+            unlike[edges] = many.get(artifact_id), alone
+    assert not unlike
+
+
+@pytest.fixture
+def statements(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the store is asked from here on."""
+    asked: list[str] = []
+    client = world.graph.http_client if hasattr(world.graph, "http_client") else world.graph.client
+    for name in ("execute_aql", "execute_query", "get_document"):
+        if real := getattr(client, name, None):
+            async def recorded(statement: str, *args: object, _real: Callable[..., Awaitable[object]] = real, **kwargs: object) -> object:
+                # Neo4j is also asked now and then, whatever the request, for a plan and for when it was started.
+                if not re.search(r"^(CYPHER .*)?EXPLAIN|dbms\.queryJmx", statement):
+                    asked.append(statement)
+                return await _real(statement, *args, **kwargs)
+            monkeypatch.setattr(client, name, recorded)
+    return asked
+
+
+async def test_opening_many_files_costs_the_statements_of_one(
+    world: cases.SourceWorld, statements: list[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await cases.opening_many_files_costs_the_statements_of_one(world, lambda: len(statements), monkeypatch)

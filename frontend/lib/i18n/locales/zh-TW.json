@@ -518,6 +518,20 @@
       "hint": "由於其來源已被刪除，內容已移除。重新執行聊天即可重新產生。"
     }
   },
+  "pins": {
+    "title": "置頂的檔案和儀表板",
+    "seeAll": "查看全部",
+    "pin": "置頂",
+    "unpin": "取消置頂",
+    "pinNamed": "置頂 {{name}}",
+    "unpinNamed": "取消置頂 {{name}}",
+    "pinFailed": "無法置頂",
+    "unpinFailed": "無法取消置頂",
+    "incomplete": "部分置頂項目無法載入，它們仍處於置頂狀態。",
+    "loadFailed": "無法載入您的置頂項目",
+    "dashboard": "儀表板",
+    "file": "檔案"
+  },
   "notifications": {
     "title": "通知",
     "close": "關閉通知",

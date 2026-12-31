@@ -539,6 +539,20 @@
       "hint": "Obsah byl odstraněn, protože byl smazán zdroj, ze kterého vznikl. Spusťte chat znovu a vytvořte ho znovu."
     }
   },
+  "pins": {
+    "title": "Připnuté soubory a přehledy",
+    "seeAll": "Zobrazit vše",
+    "pin": "Připnout",
+    "unpin": "Odepnout",
+    "pinNamed": "Připnout: {{name}}",
+    "unpinNamed": "Odepnout: {{name}}",
+    "pinFailed": "Nepodařilo se připnout",
+    "unpinFailed": "Nepodařilo se odepnout",
+    "incomplete": "Některé připnuté položky se nepodařilo načíst. Zůstávají připnuté.",
+    "loadFailed": "Vaše připnuté položky se nepodařilo načíst",
+    "dashboard": "Přehled",
+    "file": "Soubor"
+  },
   "notifications": {
     "title": "Oznámení",
     "close": "Zavřít oznámení",

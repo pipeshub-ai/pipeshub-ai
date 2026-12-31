@@ -42,6 +42,9 @@ A route that changes something stored takes `requireAppSession` straight after `
 **What is not theirs does not exist.**
 A dashboard of another person, of another organisation, a missing one and an id that is no id get the same 404. The repository takes the person with every call; do not read first and check after. Do not validate the id in the address: a 400 would tell the two apart.
 
+**A pin tells nobody anything.**
+`modules/pins` lists what a person pinned, dashboards and files, and is mounted behind the same switch. Nothing about files needs that switch: it is there because both kinds are shown as one group, so it can be lifted for files alone. Each item is asked for with the ordinary check of its own store, as the person, and what they cannot open now is left out. Closed or deleted is not to be told, so nothing stored may differ by it: **what becomes of an item never changes a pin.** Do not remove the pins of a deleted item: the room it leaves, the order and the limit would tell. Do not ask a store what is gone, and do not report a failure that only a closed item can have. The limit counts the pins the person sees; all of them have a second bound that nobody is told of, at which the oldest hidden one makes room (`room.ts`). Pinned by `tests/modules/pins/pins.test.ts`, which runs both fates side by side.
+
 **Off means an unknown address.**
 `whenDashboardsAreOn` is the only place that asks whether dashboards are served: the constant of the build and the organisation's flag, and a flag that cannot be read is off. The router itself always holds every route, so the scans of routes see them. `app.test.ts` asks the whole app: it fails when the router is mounted without the switch. A build that keeps settings per organisation calls `setDashboardsSettingsSource`.
 

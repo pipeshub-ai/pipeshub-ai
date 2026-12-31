@@ -74,14 +74,16 @@ async def without_closed_chat_files(
 
 async def closed_chat_files(
     graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: Iterable[str], transaction: str | None = None,
-    *, timeout: float | None = None,
+    *, timeout: float | None = None, ask_about_all: bool = False,
 ) -> ClosedChatFiles:
     """Of chat files the user holds a grant on, those only a chat gave them and no chat opens to them now. ``timeout``:
     seconds to wait for each read and for each answer of Node's (a transaction's reads keep its own limit).
+    ``ask_about_all``: every read and the question to Node are about every id, each in one statement, for a caller with many. The
+    answer is the same.
 
     Raises ``PermissionVerificationUnavailableError`` when the graph or Node can't say: never an answer."""
     try:
-        found = await _closed(graph, user_key, org_id, list(dict.fromkeys(record_ids)), transaction, timeout)
+        found = await _closed(graph, user_key, org_id, list(dict.fromkeys(record_ids)), transaction, timeout, ask_about_all=ask_about_all)
     except PermissionVerificationUnavailableError:
         raise
     except Exception as exc:
@@ -98,8 +100,10 @@ async def _read(statement: Awaitable[_T], transaction: str | None, timeout: floa
 
 async def _held_through_a_chat(
     graph: IGraphDBProvider, user_key: str, record_ids: list[str], transaction: str | None, timeout: float | None,
+    *, in_one: bool = False,
 ) -> dict[str, str | None]:
-    """Of ``record_ids``, those the user's own grant on is a chat's, each with its owner's key."""
+    """Of ``record_ids``, those the user's own grant on is a chat's, each with its owner's key. ``in_one``: read by one
+    statement and not by one for each."""
     from app.services.artifact_registry.access import is_direct_share
 
     def edges_of(record_id: str) -> Awaitable[list[dict[str, Any]]]:
@@ -107,11 +111,16 @@ async def _held_through_a_chat(
             f"{_RECORDS}/{record_id}", CollectionNames.PERMISSION.value, transaction, raise_on_error=True,
         ), transaction, timeout)
 
-    # One transaction's statements can't run side by side.
-    found = await gather_with_concurrency(1 if transaction else GRAPH_FANOUT_CONCURRENCY, *map(edges_of, record_ids))
+    if in_one:
+        grants = await _read(graph.get_record_grants(record_ids, transaction), transaction, timeout)
+        found = [grants.get(record_id) or [] for record_id in record_ids]
+    else:
+        # One transaction's statements can't run side by side.
+        found = await gather_with_concurrency(1 if transaction else GRAPH_FANOUT_CONCURRENCY, *map(edges_of, record_ids))
     owners: dict[str, str | None] = {}
     for record_id, edges in zip(record_ids, found, strict=True):
-        by_user = {key: edge for edge in edges if (key := _user_key_of(edge))}
+        # Of two edges of one person the first counts, as for the row that opens the file.
+        by_user = {key: edge for edge in reversed(edges) if (key := _user_key_of(edge))}
         own = by_user.get(user_key)
         if own and own.get("role") == "READER" and not is_direct_share(own):
             owners[record_id] = next((key for key, edge in by_user.items() if edge.get("role") == "OWNER"), None)
@@ -120,15 +129,15 @@ async def _held_through_a_chat(
 
 async def _closed(
     graph: IGraphDBProvider, user_key: str, org_id: str, record_ids: list[str], transaction: str | None,
-    timeout: float | None,
+    timeout: float | None, *, ask_about_all: bool,
 ) -> ClosedChatFiles:
     from app.services.chat_attachments.uploads import (
         UPLOADER_USER_FIELD,
         recorded_uploader,
     )
 
-    owners = await _held_through_a_chat(graph, user_key, record_ids, transaction, timeout)
-    if not owners:
+    owners = await _held_through_a_chat(graph, user_key, record_ids, transaction, timeout, in_one=ask_about_all)
+    if not owners and not ask_about_all:
         return ClosedChatFiles(set(), set())
 
     people = {
@@ -140,13 +149,14 @@ async def _closed(
     }
     made_in = {
         str(row["id"]): row["conversationId"]
-        for row in await _by_id(graph, CollectionNames.ARTIFACTS.value, owners, "conversationId", transaction, timeout)
+        for row in await _by_id(graph, CollectionNames.ARTIFACTS.value, record_ids if ask_about_all else owners, "conversationId", transaction, timeout)
         if row.get("conversationId")
     }
     owner_ids = {record_id: people[owner] for record_id, owner in owners.items() if owner in people}
     # Once a removed person's account is gone, only the record still says whose file it was.
-    for row in await _by_id(graph, _RECORDS, owners.keys() - owner_ids.keys(), UPLOADER_USER_FIELD, transaction, timeout):
-        if uploader := recorded_uploader(row):
+    unnamed = owners.keys() - owner_ids.keys()
+    for row in await _by_id(graph, _RECORDS, record_ids if ask_about_all else unnamed, UPLOADER_USER_FIELD, transaction, timeout):
+        if str(row["id"]) in unnamed and (uploader := recorded_uploader(row)):
             owner_ids[str(row["id"])] = uploader
     files = [
         {
@@ -156,12 +166,14 @@ async def _closed(
         }
         for record_id, owner_id in owner_ids.items()
     ]
+    if ask_about_all:  # as the reader's own; what Node says of them is not used
+        files += [{"recordId": rid, "ownerId": people.get(user_key, user_key)} for rid in record_ids if rid not in owner_ids]
     if user_key not in people or not files:
         return ClosedChatFiles(set(owners), set())
     roles = await _read(graph.get_user_team_roles(user_key, org_id, transaction=transaction), transaction, timeout)
     teams = [str(row["teamId"]) for row in roles]
     readable, undecided = await _open_now(graph, org_id, people[user_key], teams, files, timeout)
-    return ClosedChatFiles(set(owners) - readable, undecided - readable)
+    return ClosedChatFiles(set(owners) - readable, (undecided & owners.keys()) - readable)
 
 
 async def _open_now(
