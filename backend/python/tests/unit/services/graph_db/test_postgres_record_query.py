@@ -106,7 +106,7 @@ def test_no_value_of_a_query_is_written_into_its_statement() -> None:
     p = Params([ORG, None, None, None])
     where = pg._conditions(EVERY, p, [f"{MARK}app"], [{"apps": [f"{MARK}a"], "groups": [f"{MARK}g"], "records": [f"{MARK}r"]}], [f"{MARK}group"])
     assert where is not None and "DROP" not in where and "4100000" not in where and "904" not in where
-    bound = str(p.values).upper()      # a list's values are compared in upper case
+    bound = " ".join(str(v) for v in p.values).upper()      # a list's values are compared in upper case; a mail's go as JSON text
     for text in ("source", "type", "edge", "person", "role", "company", "link", "relation", "state", "topic", "named_entity", "labels", "needle", "value", "two", "v2", "app", "group",
                  "fromAddress", "threadId", "from", "to"):
         assert f"{MARK}{text}".upper() in bound, text
