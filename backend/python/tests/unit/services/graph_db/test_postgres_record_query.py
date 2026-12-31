@@ -83,18 +83,18 @@ def test_the_seed_of_marked_records_is_spelled_as_its_index_and_asks_for_its_ord
     ix = _online_indexes()["nodes_record_commenters_partial"]
     kind, marked = ix["where"].split(" AND ", 1)
     assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, (id COLLATE ucs_basic)")
-    assert marked.replace("doc->", "r.doc->") == pg._COMMENTERS_PARTIAL
-    assert pg._COMMENTERS_PARTIAL in pg._COMMENTERS_PARTIAL_SEED and "r.coll = 'records'" in pg._COMMENTERS_PARTIAL_SEED
-    assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._COMMENTERS_PARTIAL_SEED), pg._COMMENTERS_PARTIAL_SEED
+    assert marked.replace("doc->", "r.doc->") == pg._partially_marked("commentersPartial")
+    assert pg._partially_marked("commentersPartial") in pg._PARTIAL_MARK_SEEDS["commentersPartial"] and "r.coll = 'records'" in pg._PARTIAL_MARK_SEEDS["commentersPartial"]
+    assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._PARTIAL_MARK_SEEDS["commentersPartial"]), pg._PARTIAL_MARK_SEEDS["commentersPartial"]
     # No aggregate beside the ORDER BY of its own level (PostgreSQL refuses one without a GROUP BY).
-    assert not re.search(r"\b(count|sum|max|min|array_agg)\s*\(", pg._COMMENTERS_PARTIAL_SEED, re.IGNORECASE)
+    assert not re.search(r"\b(count|sum|max|min|array_agg)\s*\(", pg._PARTIAL_MARK_SEEDS["commentersPartial"], re.IGNORECASE)
 
 
 def test_the_marked_records_go_down_as_a_condition_too() -> None:
     p = Params([ORG, None, None, None])
-    where = pg._conditions(Pushdown(commenters_partial=True, record_types=["TICKET"]), p, ["app"], None, None)
-    assert where is not None and pg._COMMENTERS_PARTIAL in where
-    assert pg._COMMENTERS_PARTIAL not in (pg._conditions(Pushdown(record_types=["TICKET"]), Params([ORG, None, None, None]), ["app"], None, None) or "")
+    where = pg._conditions(Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]), p, ["app"], None, None)
+    assert where is not None and pg._partially_marked("commentersPartial") in where
+    assert pg._partially_marked("commentersPartial") not in (pg._conditions(Pushdown(record_types=["TICKET"]), Params([ORG, None, None, None]), ["app"], None, None) or "")
 
 
 def test_the_index_the_seed_no_longer_reads_is_dropped() -> None:

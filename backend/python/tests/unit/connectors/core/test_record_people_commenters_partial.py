@@ -146,6 +146,23 @@ async def test_another_orgs_member_is_counted_and_leaves_nothing_out() -> None:
     assert _settled(store) == {"id": "rec-1", COMMENTER_COUNT_FIELD: 2, COMMENTERS_PARTIAL_FIELD: False}
 
 
+async def test_an_app_and_another_orgs_member_never_set_the_mark_only_a_person_left_without_an_edge_does() -> None:
+    app = Commenter(source_id="src-bot", email="bot@acme.com", is_service_account=True)
+    elsewhere = Commenter(source_id="src-elsewhere")
+    store = _store()
+    await link_record_people(_ticket([Commenter(source_id="src-1"), app, elsewhere]), store, LOG)
+    assert _settled(store)[COMMENTERS_PARTIAL_FIELD] is False
+    # An app alone, even many of them past the cap, is nobody.
+    store = _store()
+    await link_record_people(_ticket([Commenter(source_id=f"src-bot-{i}", is_service_account=True)
+                                      for i in range(MAX_COMMENTERS_PER_RECORD + 1)]), store, LOG)
+    assert _settled(store) == {"id": "rec-1", COMMENTER_COUNT_FIELD: 0, COMMENTERS_PARTIAL_FIELD: False}
+    # A person shown with neither an id nor an email is a person of the source without an edge.
+    store = _store()
+    await link_record_people(_ticket([Commenter(source_id="src-1"), app, elsewhere, Commenter()]), store, LOG)
+    assert _settled(store)[COMMENTERS_PARTIAL_FIELD] is True
+
+
 async def test_an_edge_the_store_refused_makes_it_partial() -> None:
     store = _store()
     store.replace_record_entity_relations = AsyncMock(side_effect=[SchemaValidationError("records", "schema"), None])

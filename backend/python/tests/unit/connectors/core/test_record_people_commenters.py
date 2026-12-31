@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from tests.support.log_capture import assert_text_free, failure_line
 
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -29,7 +30,6 @@ from app.connectors.core.base.data_processor.record_people import (
 from app.models.entities import Commenter, RecordType, SourcePerson, TicketRecord
 from app.schema.node_validator import SchemaValidationError
 from app.utils.error_class import classify_error
-from tests.support.log_capture import assert_text_free, failure_line
 
 COMMENTED_BY = EntityRelations.COMMENTED_BY.value
 BASE = {
@@ -204,7 +204,7 @@ async def test_a_store_that_refuses_the_count_logs_it_and_keeps_the_edges(writes
         await link_record_people(_ticket([Commenter(source_id="src-ann")]), store, logging.getLogger("t"))
     assert [e["_to"] for e in _commenter_edges(store)] == ["users/u-ann"]
     # The mark before the edges and the count after them are each refused, and each logged once.
-    for event in ("record_people.commenters_partial_not_written", "record_people.commenter_count_not_written"):
+    for event in ("record_people.partial_mark_not_written", "record_people.commenter_count_not_written"):
         fields = failure_line(caplog.records, event, classify_error(SchemaValidationError("records", "schema")),
                               logging.WARNING)
         assert fields["record_id"] == "rec-1"

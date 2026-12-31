@@ -3265,11 +3265,11 @@ async def test_a_scan_of_marked_records_returns_those_of_the_org_alone(seeded: G
     if g.store != "postgres":      # another org's record, written by this org's provider; PostgreSQL keeps orgs apart by partition
         await g.graph.batch_update_nodes([{"id": g.rid("foreign"), "commentersPartial": True}], C.RECORDS.value)
     found = await g.graph.get_record_query_candidates(
-        g.org, connector_ids=sorted(g.connectors.values()), pushdown=Pushdown(commenters_partial=True, record_types=["TICKET"]),
+        g.org, connector_ids=sorted(g.connectors.values()), pushdown=Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
         scan_cap=10, timeout_seconds=30)
     assert {k.id for k in found.keys} == {g.rid("t2"), g.rid("t4")} and not found.capped
     none = await g.graph.get_record_query_candidates(
-        g.org, connector_ids=[g.connectors[JIRA]], pushdown=Pushdown(commenters_partial=True, record_types=["TICKET"]),
+        g.org, connector_ids=[g.connectors[JIRA]], pushdown=Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
         scan_cap=10, timeout_seconds=30)
     assert none.keys == []
 

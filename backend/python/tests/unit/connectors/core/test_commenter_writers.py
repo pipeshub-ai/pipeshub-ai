@@ -91,7 +91,7 @@ def _processor(stamped: bool = False, pages: list[list[Record]] | None = None, c
     processor.link_record_commenters = AsyncMock()
     processor.records_with_commenter_count = AsyncMock(side_effect=lambda ids: {i for i in ids if i in (counted or set())})
     processor.settle_commenters_partial = AsyncMock()
-    processor.mark_commenters_partial = AsyncMock()
+    processor.mark_partial = AsyncMock()
     remaining = list(pages or [])
 
     async def page(connector_id: str, status: object, limit: int | None = None, after_key: str | None = None) -> list:
@@ -384,7 +384,7 @@ async def test_the_pass_settles_counted_records_from_the_store_and_marks_the_res
     order: list[str] = []
     processor = _processor(pages=[[_rec("a"), _rec("b"), _rec("c", RecordType.FILE)]], counted={"a"})
     processor.settle_commenters_partial = AsyncMock(side_effect=lambda ids: order.append(f"settle:{ids}"))
-    processor.mark_commenters_partial = AsyncMock(side_effect=lambda ids: order.append(f"mark:{ids}"))
+    processor.mark_partial = AsyncMock(side_effect=lambda ids, _role: order.append(f"mark:{ids}"))
 
     async def read(records: list[Record]) -> dict:
         order.append(f"read:{[r.id for r in records]}")
@@ -399,7 +399,7 @@ async def test_a_record_the_reader_cannot_settle_stays_marked() -> None:
     processor = _processor(pages=[[_rec("a"), _rec("b")]])
     read = AsyncMock(return_value={"a": SETTLED})
     await _backfill(processor, read, _Cursor()).run()
-    processor.mark_commenters_partial.assert_awaited_once_with(["a", "b"])
+    processor.mark_partial.assert_awaited_once_with(["a", "b"], EntityRelations.COMMENTED_BY)
     # Neither was written, so neither mark is cleared; b was left unread and the pass will start again.
     processor.link_record_commenters.assert_not_awaited()
 
@@ -444,4 +444,4 @@ async def test_a_failed_edge_read_or_a_refused_mark_raises() -> None:
         await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["a"])
     graph.batch_update_nodes = AsyncMock(return_value=False)
     with pytest.raises(GraphWriteError):
-        await DataSourceEntitiesProcessor.mark_commenters_partial(fake, ["a"])
+        await DataSourceEntitiesProcessor.mark_partial(fake, ["a"], EntityRelations.COMMENTED_BY)

@@ -124,7 +124,7 @@ async def test_a_named_person_over_stamped_writers_is_exact_when_no_readable_rec
     (call,) = graph.get_record_query_candidates.await_args_list
     pushed = call.kwargs["pushdown"]
     # The question's scan with its people dropped, over the writer's comment-bearing types and the marked records.
-    assert pushed["commenters_partial"] is True and pushed["record_types"] == ["TICKET"]
+    assert pushed["partial_mark"] == "commentersPartial" and pushed["record_types"] == ["TICKET"]
     assert "people" not in pushed and "entities" not in pushed
     assert call.kwargs["connector_ids"] == ["jira"]
 

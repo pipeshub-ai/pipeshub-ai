@@ -47,8 +47,7 @@ def test_neo4j_indexes_the_mark_by_org() -> None:
 
 
 def test_arangodb_indexes_the_mark_by_org_sparse() -> None:
-    assert arango.RECORDS_COMMENTERS_PARTIAL_FIELDS == ("orgId", COMMENTERS_PARTIAL_FIELD)
-    assert arango.RECORDS_COMMENTERS_PARTIAL_INDEX == "records_commenters_partial"
+    assert arango.partial_mark_index(COMMENTERS_PARTIAL_FIELD) == ("records_commenters_partial", ["orgId", COMMENTERS_PARTIAL_FIELD])
 
 
 def test_postgresql_builds_a_partial_index_of_the_marked_records() -> None:
