@@ -190,6 +190,14 @@ class GetUserProfileInput(BaseModel):
     user_id: Optional[str] = Field(default="me", description="The user ID (use 'me' for authenticated user)")
 
 
+# Every call is made for ``me``, so whose mailbox is used is never a choice. Each tool that sends or saves something says
+# so, and what the search finds says whose it is. Without it the assistant saved a draft in the person's own mailbox when
+# asked for one in a shared mailbox, and said that a shared mailbox got no new mail after looking in the person's own.
+_OWN_ACCOUNT_ONLY = (
+    " Uses only the mailbox of the Gmail account that is signed in. It can't open a shared or delegated mailbox or "
+    "somebody else's, or send as them: when asked for that, say so instead of using the signed-in account."
+)
+
 # Register Gmail toolset
 @ToolsetBuilder("Gmail", provider=ToolProvider.CONNECTOR)\
     .in_group("Google Workspace")\
@@ -332,7 +340,7 @@ class Gmail:
         description=(
             "Reply to an email message in Gmail. Sends a reply to an existing email thread. "
             "Optionally attach PipesHub records (chat uploads, artifacts, KB files) by passing "
-            "their record IDs in attachment_record_ids."
+            "their record IDs in attachment_record_ids." + _OWN_ACCOUNT_ONLY
         ),
         parameters=[
             ToolParameter(name="message_id", type=ParameterType.STRING, description="The ID of the email to reply to", required=True),
@@ -395,7 +403,7 @@ class Gmail:
         short_description="Create a draft email",
         description=(
             "Create a draft email in Gmail. The draft is saved but not sent. "
-            "Optionally attach PipesHub records by passing their record IDs in attachment_record_ids."
+            "Optionally attach PipesHub records by passing their record IDs in attachment_record_ids." + _OWN_ACCOUNT_ONLY
         ),
         parameters=[
             ToolParameter(name="mail_to", type=ParameterType.ARRAY, description="List of email addresses to send the email to", required=True, items={"type": "string"}),
@@ -450,7 +458,7 @@ class Gmail:
         description=(
             "Send an email via Gmail. Composes and delivers the message immediately. "
             "Optionally attach PipesHub records (chat uploads, artifacts, KB files) by passing "
-            "their record IDs in attachment_record_ids."
+            "their record IDs in attachment_record_ids." + _OWN_ACCOUNT_ONLY
         ),
         parameters=[
             ToolParameter(name="mail_to", type=ParameterType.ARRAY, description="List of email addresses to send the email to", required=True, items={"type": "string"}),
@@ -595,6 +603,7 @@ class Gmail:
 
             enriched = [m for m in await asyncio.gather(*[fetch_metadata(m) for m in messages]) if m is not None]
             payload: dict[str, Any] = {
+                "read_from": "only the mailbox of the signed-in Gmail account, no other shared or delegated one or anybody else's",
                 "messages": enriched,
                 "nextPageToken": next_page_token,
                 "resultSizeEstimate": result_size_estimate,

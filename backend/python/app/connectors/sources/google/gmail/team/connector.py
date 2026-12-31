@@ -17,6 +17,7 @@ from googleapiclient.http import MediaIoBaseDownload
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
+    AccessRule,
     CollectionNames,
     PermissionModel,
     Connectors,
@@ -66,9 +67,12 @@ from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
     FilterField,
+    FilterOption,
     FilterOptionsResponse,
     FilterType,
     IndexingFilterKey,
+    MultiselectOperator,
+    OptionSourceType,
     SyncFilterKey,
     load_connector_filters,
 )
@@ -85,7 +89,7 @@ from app.connectors.sources.google.common.directory_listing import partial_direc
 from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
 from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
-from app.connectors.sources.google.common.gmail_errors import GmailFailure, classify
+from app.connectors.sources.google.common.gmail_errors import GmailFailure, classify, is_refusal
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
@@ -143,6 +147,9 @@ _GMAIL_TEAM_MAX_CONCURRENCY = 4
 
 # The mailboxes the last complete directory listing had, kept in the users sync point.
 _MAILBOXES_SYNC_POINT_KEY = "mailboxes"
+
+# With a mailbox's key after it: the Drive files stored for this delegated mailbox are its owner's alone. Kept there too.
+_DRIVE_FILES_SYNC_POINT_KEY = "driveFilesOwnerOnly/"
 
 # How many of the people an incomplete directory listing leaves out are looked up in one run.
 _MAX_ACCOUNTS_LOOKED_UP = 50
@@ -261,6 +268,16 @@ def _service_account_client_id(auth: dict) -> str | None:
             default_operator=DatetimeOperator.LAST_90_DAYS.value,
             default_value=None
         ))
+        .add_filter_field(FilterField(
+            name=SyncFilterKey.USERS.value,
+            display_name="Mailboxes",
+            filter_type=FilterType.MULTISELECT,
+            category=FilterCategory.SYNC,
+            description="Select the mailboxes to sync, such as a shared helpdesk@ account. "
+            "Leave empty to sync all mailboxes.",
+            option_source_type=OptionSourceType.DYNAMIC,
+            default_operator=MultiselectOperator.IN.value
+        ))
         .add_filter_field(CommonFields.enable_manual_sync_filter())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.MAILS.value,
@@ -349,6 +366,9 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         # one is the admin), so a creator the directory lists is never linked to the admin.
         self._user_listing: SourceUserListing | None = None
         self.synced_user_emails: set[str] = set()  # confirmed workspace members, used to prioritize impersonation candidates
+        # The delegates' grants of each mailbox this run found delegated (Gmail mail delegation). Such a mailbox is synced
+        # for its delegates even when its owner has no PipesHub account, as a shared helpdesk@ account usually has none.
+        self._delegates: dict[str, list[Permission]] = {}
 
         # What the current run could not do; decides its outcome and what a full sync may remove.
         self._sync_health = GmailSyncHealth()
@@ -1055,6 +1075,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 extension=extension,
                 is_file=True,
                 is_dependent_node=True,
+                access_rule=AccessRule.PARENT_AND_GRANT if is_drive_file else AccessRule.OPEN,
             )
 
             # Check indexing filter for attachments
@@ -1063,7 +1084,13 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
 
             # An attachment inherits from its message. The copied grant is not written.
             del parent_mail_permissions
-            attachment_permissions: list[Permission] = []
+            # A Drive file is not part of the mail: a mailbox's delegates may "manage your email only"
+            # (https://support.google.com/mail/answer/138350), and Drive shares the file by its own list. So reading
+            # the mail is not enough (the access rule above): it takes this grant too, which only the owner gets.
+            # shortcut: a delegate who may open the file in Drive does not read it here either.
+            scoped = parse_drive_attachment_record_id(stable_attachment_id)
+            attachment_permissions: list[Permission] = (
+                [self._create_owner_permission(user_email, scoped[0] if scoped else None)] if is_drive_file else [])
 
             attachment_identifier = drive_file_id if is_drive_file else attachment_id
             self.logger.debug(
@@ -1212,11 +1239,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         all_active_users = await self.data_entities_processor.get_all_active_users()
         active_user_emails = {active_user.email.lower() for active_user in all_active_users}
 
-        # A suspended or archived account's owner cannot read that mailbox in Gmail, so it is not read here.
-        active_users = [
-            user for user in users
-            if user.email and user.email.lower() in active_user_emails and user.is_active is not False
-        ]
+        active_users = self._mailboxes_to_read(users, active_user_emails)
         self.logger.info(f"Found {len(active_users)} active users out of {len(users)} total users")
         if not active_users:
             self.logger.warning("No active users to process")
@@ -1656,10 +1679,102 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         local, at, domain = owner.rpartition("@")
         return f"{local}{at}{domain.partition('#')[0]}" or None
 
+    def _mailbox_selected(self, email: str) -> bool:
+        """Whether the Mailboxes filter keeps this mailbox (no filter: every mailbox)."""
+        mailboxes = self.sync_filters.get(SyncFilterKey.USERS)
+        if not mailboxes or mailboxes.is_empty():
+            return True
+        selected = {e.lower() for e in mailboxes.get_value()}
+        return (email.lower() in selected) != (mailboxes.get_operator() == MultiselectOperator.NOT_IN)
+
+    def _mailboxes_to_read(self, users: list[AppUser], readers: set[str]) -> list[AppUser]:
+        """The accounts whose mailbox a run reads: selected, and its owner or a delegate is among ``readers`` (who uses
+        PipesHub). A delegated group counts: its members are not looked up here. A suspended or archived account's owner
+        cannot read that mailbox in Gmail, so it is not read here."""
+        def has_reader(mailbox: str) -> bool:
+            return mailbox in readers or any(
+                p.entity_type == EntityType.GROUP or p.email in readers for p in self._delegates.get(mailbox, []))
+
+        return [u for u in users if u.email and u.is_active is not False
+                and has_reader(u.email.lower()) and self._mailbox_selected(u.email)]
+
+    async def _mailbox_audiences(self, users: list[AppUser]) -> dict[str, list[Permission] | None]:
+        """Each mailbox's grants: its owner and accepted delegates. None keeps the stored grants (the delegates could
+        not be read; the run is then incomplete). [] for a mailbox nobody may read: its account is suspended or
+        archived, or the Mailboxes filter leaves it out (a full sync then unlinks its mail).
+
+        Where Google refuses the list, the owner is alone: it is asked for every account of the directory, also one
+        without Gmail, and an admin who turns mail delegation off closes every mailbox to its delegates
+        (https://support.google.com/a/answer/7223765; what the API answers then is not documented)."""
+        active = {u.email.lower(): u.source_user_id for u in users if u.email and u.is_active is not False}
+        audiences: dict[str, list[Permission] | None] = {}
+        refused: list[str] = []
+        semaphore = asyncio.Semaphore(10)
+
+        async def read(user: AppUser) -> None:
+            if user.is_active is False or not self._mailbox_selected(user.email):
+                audiences[user.email] = []
+                return
+            async with semaphore:
+                try:
+                    delegates = await self._mailbox_delegates(user.email, active)
+                    if delegates:
+                        await self._keep_drive_files_to_owner(user)
+                except Exception as e:
+                    if not is_refusal(e):
+                        self._sync_health.record(user.email, e, "mailbox delegates")
+                        log_skipped_part(self.logger, e, "Could not read the delegates of a mailbox; it keeps its stored access")
+                        audiences[user.email] = None
+                        return
+                    refused.append(http_error_summary(e))
+                    delegates = []
+            self._delegates[user.email.lower()] = delegates
+            audiences[user.email] = [self._create_owner_permission(user.email, user.source_user_id), *delegates]
+
+        await asyncio.gather(*(read(u) for u in users if u.email))
+        if refused:
+            self.logger.info(f"Google lists no delegates for {len(refused)} mailboxes, so only their owners read them "
+                             f"({', '.join(sorted(set(refused)))})")
+        return audiences
+
+    async def _keep_drive_files_to_owner(self, user: AppUser) -> None:
+        """Before a mailbox's delegates are let in: the Drive files its mail links to, stored before this connector read
+        delegates, are open to whoever reads the mail. They get the access ``_process_gmail_attachment`` writes now.
+        Once per mailbox, and again after a full sync, which then finds nothing left to change."""
+        owner = await self._mailbox_owner(user.email)
+        done_key = f"{_DRIVE_FILES_SYNC_POINT_KEY}{owner}"
+        skips = self.data_entities_processor.skips_permission_writes
+        if await skips(self.connector_id) or await self.user_sync_point.read_sync_point(done_key):
+            return
+        for label in ("INBOX", "SENT", "OTHERS"):
+            after: str | None = None
+            while page := await self.data_entities_processor.get_records_in_record_group(
+                self.connector_id, f"{owner}:{label}", 500, after
+            ):
+                after = page[-1].id
+                for record in page:
+                    # A file inside the mail is "<message>~<part>"; every other one is a Drive file.
+                    if (record.record_type == RecordType.FILE and "~" not in record.external_record_id
+                            and record.access_rule != AccessRule.PARENT_AND_GRANT):
+                        record.access_rule = AccessRule.PARENT_AND_GRANT
+                        await self.data_entities_processor.on_updated_record_permissions(
+                            record, [self._create_owner_permission(user.email, user.source_user_id)], read_at_source=False)
+        if not await skips(self.connector_id):      # it can begin part-way; then some file was not written
+            await self.user_sync_point.update_sync_point(done_key, {"done": True})
+
+    def _owner_first(self, record: Record, candidates: list[User]) -> list[User]:
+        """Impersonation candidates with the mailbox owner first: the message is read from the owner's mailbox,
+        which a delegate's own "me" does not reach (Gmail has no API to open a delegated mailbox as the delegate).
+        The caller's access to the record is checked before this."""
+        owner = self._owner_email_from_group(record.external_record_group_id)
+        if not owner:
+            return candidates
+        return [User(email=owner)] + [c for c in candidates if (c.email or "").lower() != owner.lower()]
+
     async def _sync_record_groups(self, users: List[AppUser]) -> None:
         """One mailbox record group per user, with Inbox, Sent and Others under it.
 
-        The owner grant sits on the mailbox. The three labels inherit it. Gmail
+        The owner and delegate grants sit on the mailbox. The three labels inherit them. Gmail
         labels are not separate audiences.
         """
         try:
@@ -1671,6 +1786,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             self.logger.info(f"Syncing record groups (INBOX and SENT) for {len(users)} users...")
             total_record_groups_processed = 0
             await self._remember_mailboxes_ahead(users)
+            self._delegates = {}
+            audiences = await self._mailbox_audiences(users)
 
             for user in users:
                 try:
@@ -1679,6 +1796,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                         continue
 
                     self.logger.debug(f"Creating record groups for user: {user.email}")
+                    audience = audiences.get(user.email)
                     owner = await self._mailbox_owner(user.email)
                     mailbox_id = f"mailbox:{owner}"
                     mailbox = RecordGroup(
@@ -1693,6 +1811,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                         inherit_permissions=False,
                         source_created_at=user.source_created_at,
                     )
+                    # Delegates do not read the Drive files its mail links to, so search has to check each record.
+                    # No audience: its stored grants stay, and may name delegates.
+                    if audience is None or len(audience) > 1:
+                        mailbox.permission_model = None
                     labels = [
                         RecordGroup(
                             name=f"{user.full_name} - {label_name}",
@@ -1709,14 +1831,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                         for label_name in ["INBOX", "SENT", "OTHERS"]
                     ]
 
-                    # A suspended or archived account cannot read its mail in Gmail: its grant is taken off the
-                    # mailbox (the records stay, and the grant comes back when the account is reinstated).
-                    owner_grant = (
-                        [self._create_owner_permission(user.email, user.source_user_id)]
-                        if user.is_active is not False else []
-                    )
+                    # A suspended or archived account cannot read its mail in Gmail: its grants are taken off the
+                    # mailbox (the records stay, and the grants come back when the account is reinstated).
                     await self.data_entities_processor.on_new_record_groups(
-                        [(mailbox, owner_grant)]
+                        [(mailbox, audience)]
                         + [(label, []) for label in labels]
                     )
                     total_record_groups_processed += 1 + len(labels)
@@ -1753,16 +1871,19 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         if self._listing_may_leave_people_out():
             gone, looked_up_to = await self._accounts_google_does_not_find({e: known[e] for e in gone if known[e]}, looked_up_to)
         kept = known.keys() - current.keys() - gone
+        # The Mailboxes filter closes a mailbox whether or not this listing shows its owner.
+        excluded = {email for email in kept if not self._mailbox_selected(email)}
+        closing = gone | excluded
         stored: dict[str, str] | None = None
-        if gone:
+        if closing:
             try:        # by lower case: a group is stored under the address as Google wrote it
                 stored = {group_id.lower(): group_id for group_id in await self._stored_mailbox_groups()}
             except Exception as e:      # the grants are taken off by the address alone, and again next run
                 kept |= gone
                 log_skipped_part(self.logger, e, f"Could not read which mailboxes are stored: {e}")
                 self._sync_health.record("", e, "departed mailbox")
-        for email in sorted(gone):
-            self.logger.debug(f"{email} is no longer in the Workspace directory; removing their mailbox grant")
+        for email in sorted(closing):
+            self.logger.debug("Removing the grants of a mailbox whose owner is gone or that the filter leaves out")
             try:
                 group_id = await self._mailbox_record_group_id(email)
                 if stored is not None:
@@ -1772,10 +1893,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     await self._grant_mailbox_to_nobody(email, group_id)
             except Exception as e:
                 kept.add(email)         # still known, so the next run tries it again
-                log_skipped_part(self.logger, e, f"Could not take the grant off the mailbox of a departed user: {e}")
+                log_skipped_part(self.logger, e, f"Could not take the grant off a departed or left-out mailbox: {e}")
                 self._sync_health.record(email, e, "departed mailbox")
         await self._save_remembered_mailboxes({**{email: known[email] for email in kept}, **current}, looked_up_to, whole=whole)
-        await self._keep_mailboxes_left_out(kept)
+        await self._keep_mailboxes_left_out(kept - excluded)
         await self._remove_earlier_mailboxes(users)
 
     async def _remember_mailboxes_ahead(self, users: list[AppUser]) -> None:
@@ -1927,7 +2048,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             try:
                 readers = {u.email.lower() for u in await self.data_entities_processor.get_all_active_users(raise_on_error=True)
                            if u.email}
-                waiting = {u.email.lower() for u in users if u.email and u.is_active is not False} & readers
+                waiting = {u.email.lower() for u in self._mailboxes_to_read(users, readers)}
             except Exception as e:
                 # Not known whose mailbox is read: each address's own mailbox grants nobody and none is removed unread.
                 log_skipped_part(self.logger, e, f"Could not read who uses PipesHub; earlier mailboxes wait: {e}")
@@ -2460,14 +2581,9 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 candidates = await get_impersonation_candidates(
                     self.data_entities_processor, record.id, self.synced_user_emails, self.logger
                 )
-                if not candidates:
-                    # The grant lives on the mailbox, not the message. Indexing
-                    # streams with no caller, so impersonate the mailbox owner.
-                    owner_email = self._owner_email_from_group(record.external_record_group_id)
-                    if owner_email:
-                        candidates = [User(email=owner_email)]
-                if not candidates:
-                    self.logger.warning(f"No user found with permission to node: {record.id}, falling back to service account")
+            candidates = self._owner_first(record, candidates)
+            if not candidates:
+                self.logger.warning(f"No user found with permission to node: {record.id}, falling back to service account")
 
             # Route to appropriate handler based on record type
             if record_type == RecordTypes.MAIL.value:
@@ -2569,9 +2685,9 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 self.logger.warning(f"Missing external_record_id for record {record.id}")
                 return None
 
-            candidates = await get_impersonation_candidates(
+            candidates = self._owner_first(record, await get_impersonation_candidates(
                 self.data_entities_processor, record.id, self.synced_user_emails, self.logger
-            )
+            ))
             if not candidates:
                 self.logger.warning(f"No user found with permission to node: {record.id}")
                 return None
@@ -2901,8 +3017,43 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         search: Optional[str] = None,
         cursor: Optional[str] = None
     ) -> FilterOptionsResponse:
-        """Google Gmail workspace connector does not support dynamic filter options."""
-        raise NotImplementedError("Google Gmail workspace connector does not support dynamic filter options")
+        """The Workspace's mailboxes for the Mailboxes filter: a page of the directory, or who a search finds."""
+        if filter_key != SyncFilterKey.USERS.value:
+            raise ValueError(f"Unsupported filter key: {filter_key}")
+        cap = max(1, min(limit, 100))
+        if not self.admin_data_source:
+            return FilterOptionsResponse(success=False, options=[], page=page, limit=cap, has_more=False,
+                                         message="Gmail connector is not initialized")
+        words = (search or "").lower().split()
+        # Google documents "starts with" for one field at a time, and clauses can only be joined with AND, so each field
+        # is asked for the first word (https://developers.google.com/workspace/admin/directory/v1/guides/search-users).
+        start = words[0].replace("'", "\\'") if words else ""
+        queries = [f"{field}:{start}*" for field in ("email", "givenName", "familyName")] if words else [None]
+        if len(words) > 1:  # a full name, found also when more people share its first name than one page holds
+            last = words[-1].replace("'", "\\'")
+            queries.append(f"givenName:{start}* familyName:{last}*")
+        try:
+            pages = [
+                await self.admin_data_source.users_list(
+                    customer="my_customer", orderBy="email", query=query,
+                    maxResults=100 if words else cap, pageToken=None if words else cursor or None,
+                ) for query in queries
+            ]
+        except Exception as e:
+            self.logger.error("Could not list mailboxes for the filter: %s", error_text(e))
+            return FilterOptionsResponse(success=False, options=[], page=page, limit=cap, has_more=False,
+                                         message="Could not list mailboxes")
+        labels: dict[str, str] = {}
+        for user in (u for found in pages for u in found.get("users", [])):
+            if email := user.get("primaryEmail"):
+                name = (user.get("name") or {}).get("fullName")
+                labels[email] = f"{name} ({email})" if name else email
+        options = [FilterOption(id=email, label=label) for email, label in sorted(labels.items())
+                   if all(word in label.lower() for word in words)]
+        # shortcut: a search shows its first matches only; more letters narrow it.
+        next_token = None if words else pages[0].get("nextPageToken")
+        return FilterOptionsResponse(success=True, options=options[:cap], page=page, limit=cap,
+                                     has_more=bool(next_token), cursor=next_token)
 
     async def cleanup(self) -> None:
         """Cleanup resources when shutting down the connector."""

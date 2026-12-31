@@ -267,6 +267,8 @@ class TestSearch:
         ok, data = result(await gmail.search_emails(query="nothing"))
 
         assert ok is True and data["messages"] == []
+        # "Any new mail in the shared mailbox?" was answered "no" after a look in the person's own mailbox.
+        assert data["read_from"].startswith("only the mailbox of the signed-in Gmail account, no other shared")
 
     async def test_messages_whose_details_could_not_be_read_are_called_out(self, gmail, http) -> None:
         http.on("GET", MESSAGES, {"messages": [{"id": "m-1"}, {"id": "m-2"}]}, base=GMAIL)
