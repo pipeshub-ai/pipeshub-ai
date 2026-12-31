@@ -176,7 +176,7 @@
       },
       "image": "pxh-dsh-tools:0.2.2-rc.1-l4-ph7",
       "variants": {
-        "_comment": "As the native engines' (E0b): every run uses the tools image; the engine-only image is built for the tools layer's licence scan and is not a run image. The -l<N> in the tags (now -l3) is the dependency lock's revision: change it whenever asset.lock changes, so a host never runs an image built from an earlier lock under the same tag.",
+        "_comment": "As the native engines' (E0b): every run uses the tools image; the engine-only image is built for the tools layer's licence scan and is not a run image. The -l<N> in the tags (now -l4) is the dependency lock's revision: change it whenever asset.lock changes, so a host never runs an image built from an earlier lock under the same tag.",
         "engine": "pxh-dsh:0.2.2-rc.1-l4",
         "tools": "pxh-dsh-tools:0.2.2-rc.1-l4-ph7"
       },
