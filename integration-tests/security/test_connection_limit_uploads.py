@@ -21,12 +21,15 @@ from typing import Any
 
 import pytest
 import requests
+from helper.clients.kb_client import KBClient, parse_kb_upload_response
+from helper.mcp_oauth import (
+    authorization_code_token,
+    create_oauth_app,
+    delete_oauth_app,
+)
+from helper.second_user import SecondUser, create_second_user, delete_second_user
 from neo4j import GraphDatabase
 from pipeshub_client import PipeshubClientError
-
-from helper.clients.kb_client import KBClient, parse_kb_upload_response
-from helper.mcp_oauth import authorization_code_token, create_oauth_app, delete_oauth_app
-from helper.second_user import SecondUser, create_second_user, delete_second_user
 from security.test_connection_limits import (  # noqa: F401 - fixtures
     OUTSIDE_MESSAGE,
     PATS,
@@ -206,6 +209,8 @@ class TestInsideTheFolder:
         content = f"# second {uuid.uuid4().hex}\n".encode()
         resp = replace(base_url, folder_token, tree["picked_file"], content)
         assert resp.status_code == 200, f"{resp.status_code} {resp.text[:400]}"
+        # What a task's metadata row is filed under when the answer hides the collection.
+        assert resp.json()["record"].get("connectorId") == tree["kb_a"]
         assert read_once_readable(base_url, folder_token, tree["picked_file"]).content == content
 
 
@@ -261,23 +266,34 @@ class TestOutsideTheFolder:
         was = read(base_url, user_jwt, tree["picked_file"]).content
         for folder in (tree["picked"], tree["picked_file"], None):
             status, text, ids = upload(base_url, token, tree["kb_a"], folder)
-            assert status in (403, 404) and not ids, f"{status} {text[:300]}"
+            # 403 exactly, and without the collection's name: the limit hides it.
+            assert_refused(status, text, OUTSIDE_MESSAGE)
+            assert not ids and tree["tag"] not in text, text[:300]
         resp = replace(base_url, token, tree["picked_file"], b"# changed\n")
         assert_refused(resp.status_code, resp.text, OUTSIDE_MESSAGE)
         assert read(base_url, user_jwt, tree["picked_file"]).content == was
         assert records_of(kb_client, tree) == before
 
-    def test_a_folder_moved_out_stops_working(self, base_url, kind, mint, tree, kb_client) -> None:  # noqa: F811
-        moving = _folder_id(kb_client.create_folder(tree["kb_a"], f"moving-{kind}", parent_id=tree["picked"]))
+    def test_a_folder_moved_out_or_in_counts_at_once(self, base_url, kind, mint, tree, kb_client) -> None:  # noqa: F811
         token = mint(kind, {"records": [tree["picked"]]})
-        # A folder made a moment ago may not be in the limit's memory yet.
-        time.sleep(MEMO_SECONDS + 2)
+        # Made after the limit's folders were last read, and used with no wait.
+        status, text, _ = upload(base_url, token, tree["kb_a"], tree["picked"])
+        assert status == 200, f"{status} {text[:300]}"
+        moving = _folder_id(kb_client.create_folder(tree["kb_a"], f"moving-{kind}", parent_id=tree["picked"]))
         status, text, ids = upload(base_url, token, tree["kb_a"], moving)
         assert status == 200 and ids, f"{status} {text[:300]}"
+        # Now a read by this token remembers the file as inside.
+        assert read_once_readable(base_url, token, ids[0]).status_code == 200
         kb_client.move_record(tree["kb_a"], moving, None)
-        time.sleep(MEMO_SECONDS + 2)
+        before = records_of(kb_client, tree)
         status, text, _ = upload(base_url, token, tree["kb_a"], moving)
         assert_refused(status, text, OUTSIDE_MESSAGE)
+        resp = replace(base_url, token, ids[0], b"# changed\n")
+        assert_refused(resp.status_code, resp.text, OUTSIDE_MESSAGE)
+        assert records_of(kb_client, tree) == before
+        kb_client.move_record(tree["kb_a"], moving, tree["picked"])
+        status, text, ids = upload(base_url, token, tree["kb_a"], moving)
+        assert status == 200 and ids, f"{status} {text[:300]}"
 
     def test_the_upload_tool_only_reaches_the_root(self, base_url, folder_token, tree, kb_client) -> None:  # noqa: F811
         before = records_of(kb_client, tree)
@@ -321,13 +337,11 @@ class TestTheOwnersOwnRights:
         status, text, _ = attempt()
         assert status in (403, 404), f"{status} {text[:300]}"
         self._grant(kb_client, tree, other, "READER")
-        time.sleep(MEMO_SECONDS + 2)
         status, text, _ = attempt()
         assert_refused(status, text, NO_UPLOAD)
         assert records_of(kb_client, tree) == before
         kb_client.delete(f"/{tree['kb_a']}/permissions", json={"userIds": [other.user_id]})
         self._grant(kb_client, tree, other, "WRITER")
-        time.sleep(MEMO_SECONDS + 2)
         status, text, ids = attempt()
         assert status == 200 and ids, f"{status} {text[:300]}"
 

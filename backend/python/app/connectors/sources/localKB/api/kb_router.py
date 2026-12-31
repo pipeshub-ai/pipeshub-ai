@@ -1770,6 +1770,7 @@ async def move_record(
         new_parent_id = body.get("newParentId")  # None for KB root, folder_id for folder
         await refuse_outside_connection(
             request, request.app.state.graph_provider, request.state.user.get("orgId"), user_id, new_parent_id or kb_id,
+            fresh=True,
         )
 
         result = await kb_service.move_record(

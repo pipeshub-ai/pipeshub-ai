@@ -49,10 +49,13 @@ async def _resolved(work: Awaitable[_T]) -> _T:
 
 async def ids_outside_connection(
     request: Request, graph_provider: IGraphDBProvider, org_id: str, user_id: str, node_ids: Iterable[str],
+    *, fresh: bool = False,
 ) -> set[str]:
-    """Of ``node_ids``, those the calling app may not see; none without a limit."""
+    """Of ``node_ids``, those the calling app may not see; none without a limit.
+    A change passes ``fresh``: what a limit's folders hold is remembered for a
+    while, and an item moved out of them must not be written to meanwhile."""
     return await _resolved(outside_connection(
-        graph_provider, user_id, org_id, node_ids, connection_limit(request.state.user),
+        graph_provider, user_id, org_id, node_ids, connection_limit(request.state.user), use_memo=not fresh,
     ))
 
 
@@ -116,7 +119,9 @@ async def ids_outside_connection_on_restore(
     by_id = {item["record"]["_key"]: item for item in trashed}
     named = {*(limit.get("recordGroups") or ()), *(limit.get("records") or ())}
     anchors = {item.get("parentId") or kb_id for item in trashed if item.get("parentId") not in by_id}
-    outside = await ids_outside_connection(request, graph_provider, org_id, user_id, [*live_ids, *anchors])
+    outside = await ids_outside_connection(
+        request, graph_provider, org_id, user_id, [*live_ids, *anchors], fresh=True,
+    )
 
     def inside(key: str) -> bool:
         for _ in range(len(by_id)):
@@ -133,9 +138,10 @@ async def ids_outside_connection_on_restore(
 
 async def refuse_outside_connection(
     request: Request, graph_provider: IGraphDBProvider, org_id: str, user_id: str, node_id: str,
+    *, fresh: bool = False,
 ) -> None:
     """403 when the calling app may not see ``node_id``."""
-    if await ids_outside_connection(request, graph_provider, org_id, user_id, [node_id]):
+    if await ids_outside_connection(request, graph_provider, org_id, user_id, [node_id], fresh=fresh):
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
 
 
@@ -246,14 +252,19 @@ async def keep_path_inside_connection(request: Request) -> None:
     record outside its limit by id, to read it or to change it."""
     # A restore names an item in the trash, which check_access never returns;
     # the restore itself checks everything it brings back.
-    if str(getattr(request.scope.get("route"), "path", "")).endswith("/restore"):
+    route = str(getattr(request.scope.get("route"), "path", ""))
+    if route.endswith("/restore"):
         return
     ids = [str(request.path_params[key]) for key in _NODE_PATH_PARAMS if request.path_params.get(key)]
     if not ids:
         return
     user = request.state.user
     graph_provider = request.app.state.graph_provider
-    outside = await ids_outside_connection(request, graph_provider, user.get("orgId"), user.get("userId"), ids)
+    # /validate is the check an upload makes before it stores a file.
+    fresh = request.method != "GET" or route.endswith("/validate")
+    outside = await ids_outside_connection(
+        request, graph_provider, user.get("orgId"), user.get("userId"), ids, fresh=fresh,
+    )
     if outside and not await _only_the_collection_outside(request, graph_provider, outside):
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
 

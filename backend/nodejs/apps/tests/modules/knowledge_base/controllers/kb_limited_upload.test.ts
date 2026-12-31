@@ -2,7 +2,7 @@
  * Uploads by a connected app (personal access token or OAuth app) whose limit
  * names a folder but not the whole collection. The connector service decides;
  * these pin which of its answers the gateway acts on. The real decision is
- * covered by integration-tests/security/test_connection_limits.py.
+ * covered by integration-tests/security/test_connection_limit_uploads.py.
  */
 import 'reflect-metadata'
 import { expect } from 'chai'
@@ -126,7 +126,12 @@ for (const [token, user] of Object.entries(TOKENS)) {
       await refused({ [KB]: OUTSIDE, [FOLDER]: NO_ROLE }, 403, NO_UPLOAD, 'folder-1')
     })
 
-    for (const [why, status] of [['missing', 404], ['in the trash', 409], ['unreadable', 503]] as const) {
+    it('does not name the collection when the folder is not found, as for a file id sent as the folder', async () => {
+      const notFound = { statusCode: 404, data: { detail: "The folder was not found in knowledge base 'Secret'" } }
+      await refused({ [KB]: OUTSIDE, [FOLDER]: notFound }, 403, CONNECTION_OUTSIDE_MESSAGE, 'folder-1')
+    })
+
+    for (const [why, status] of [['in the trash', 409], ['unreadable', 503]] as const) {
       it(`does not upload when the folder is ${why}`, async () => {
         await refused({ [KB]: OUTSIDE, [FOLDER]: { statusCode: status } }, status, undefined, 'folder-1')
       })

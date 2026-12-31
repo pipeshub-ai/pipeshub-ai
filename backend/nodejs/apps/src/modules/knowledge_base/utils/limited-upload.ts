@@ -24,7 +24,8 @@ const assertAllowed = (
   operation: string,
 ): void => {
   if (response.statusCode >= 200 && response.statusCode < 300) return;
-  if (isOutsideConnectionLimit(response)) {
+  // A 404 names the collection, which the limit hides: a file the limit names, sent as the folder, gets this far.
+  if (response.statusCode === 404 || isOutsideConnectionLimit(response)) {
     throw new ForbiddenError(CONNECTION_OUTSIDE_MESSAGE);
   }
   if (response.statusCode === 403) throw new ForbiddenError(refused);
