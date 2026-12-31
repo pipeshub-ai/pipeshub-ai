@@ -58,3 +58,20 @@ def test_only_people_are_found_bare_and_copied() -> None:
         sql = _sent(tag)
         assert "coalesce(u.doc->>'kind', '') <> 'service'" in sql, tag
         assert "<> '@service.pipeshub.internal'" in sql, tag
+
+
+async def test_the_page_reads_its_edges_under_the_by_key_settings() -> None:
+    """Every edge read of the page goes through ``sql_edges_at``, which keeps its endpoint lookup on the index only under
+    ``_BY_KEY``: without it a page run on stale statistics can scan the org's edges for each record."""
+    from unittest.mock import AsyncMock
+
+    from app.core.org_context import for_org
+    from app.services.graph_db.postgres import record_query as rq
+
+    provider = object.__new__(rq.RecordQueryMixin)
+    provider._q = AsyncMock(side_effect=[{"done": False, "free": True, "after": None}, 0])  # type: ignore[method-assign]
+    with for_org("org-1", job="chat_authors"):
+        assert await provider.backfill_chat_authors("org-1", "app-1", limit=10) is True
+    claim, page = provider._q.await_args_list
+    assert claim.kwargs.get("write") is True
+    assert page.kwargs.get("write") is True and page.kwargs.get("settings") == rq._BY_KEY
