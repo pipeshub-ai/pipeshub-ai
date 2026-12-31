@@ -66,6 +66,8 @@ graph providers, or the `find_records` agent tool.
 | `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
 | `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
+| `channel_type` | value: PUBLIC, PRIVATE, DM, GROUP_DM | chat message | `RecordGroup.channelType` of the record's root group (`Record.rootRecordGroupId`, its channel); absent is unknown |
+| `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`) or, for the assignee, where the source tells of every one (`STATED_ASSIGNEES`) and the record's own node names nobody; an assignee the node names decides it like an edge; else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -335,7 +337,11 @@ their writers only as involved. `backfill_chat_authors` copies those members to
 author, page by page and with no call to the source, on every chat record that has
 no author edge yet, and stamps the connector (`chatAuthorsVersion`) with its last
 page. The Slack connectors start it beside each sync. Until the stamp is there, an
-author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`). No role means any of them. A
+author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`), except one the copy can
+make false: "nobody wrote it" or an author condition under `not` counts records a copied author takes out, so it says
+"not exact" and is no lower bound (`policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND`); a count of it that also stops early
+is never shown as "at least" either (`policy.NO_LOWER_BOUND`). The stamps are read in a share of the question's
+deadline, and one not read in time is read as not stamped. No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -347,6 +353,17 @@ keeps a record group's `MENTIONED_IN` out: record query, and the person
 listings (`person_query_ref` puts every asked type in both the record ->
 person `outTypes` and the person -> record `inTypes` of each provider's
 person branch), so the two never disagree on one edge.
+
+A chat record's channel fields are read from its channel, the record group named by its `rootRecordGroupId`. Both
+Slack connectors decide them with one function each (`slack/common/channel_fields.py`) from the conversation object:
+the kind by `is_im`, then `is_mpim`, then `is_private` (PRIVATE when true), PUBLIC when `is_private` is false or
+`is_channel` is true, and left out (unknown) otherwise; the sharing as EXTERNAL when `is_ext_shared`,
+ORG when `is_org_shared`, NONE when `is_shared` is false, and left out otherwise. A channel group stored before they
+were read holds neither, so its records are unknown for both, and a save of the group that did not read them leaves
+them as they were (every store merges a group update). Only a chat record carries them: an attachment's root group is
+its channel too, and it reads neither. A top-level condition, grouping or aggregate on either field scans chat
+messages only, unless the question names a record type anywhere; a condition nested in `not`, `any_of` or `all_of`
+does not narrow the scan (`pushdown._fields_that_narrow`).
 
 **A person is an email.** A human can be several graph nodes: one `users`
 node per account and, for someone outside the org, a `person` node that

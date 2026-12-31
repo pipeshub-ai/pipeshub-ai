@@ -67,6 +67,8 @@ class Store(str, Enum):
     # admits it: a parent the asker cannot open reads as no parent.
     PARENT = "parent"
     DERIVED = "derived"  # computed from other fields, never stored
+    # The record's root record group (a chat record's channel), found by the record's rootRecordGroupId.
+    CHANNEL = "channel"
 
 
 @dataclass(frozen=True)
@@ -119,8 +121,22 @@ MAIL_FIELDS_NOT_ANSWERED = frozenset({Connectors.GOOGLE_MAIL.value, Connectors.G
 # The records whose labels, milestone and resolved date are read: tickets and pull requests. A pull request's status is
 # not among them: GitLab stores its own words there, so its state is ``state_category``.
 TICKET_OR_PULL_REQUEST_TYPES = TICKET_TYPES | PULL_REQUEST_TYPES
+CHAT_TYPES = frozenset({"MESSAGE"})
+CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
+CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
 
-FIELDS: dict[str, RecordField] = {f.name: f for f in (
+def by_name(fields: tuple[RecordField, ...]) -> dict[str, RecordField]:
+    """The registry, keyed by name. A taken name raises: a dict built from the tuple would keep the later field and
+    drop the earlier one unseen."""
+    out: dict[str, RecordField] = {}
+    for f in fields:
+        if f.name in out:
+            raise ValueError(f"record field {f.name!r} is registered twice")
+        out[f.name] = f
+    return out
+
+
+FIELDS: dict[str, RecordField] = by_name((
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
                 description="the system the record came from, e.g. JIRA, ZENDESK, SALESFORCE"),
     RecordField("record_type", FieldKind.VALUE, Store.RECORD, "recordType", None,
@@ -235,6 +251,17 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
                 description="a file's media type as its source reports it, lower case: application/pdf, image/png, "
                             "...; a source's own document types keep their own (application/vnd.google-apps.document)"),
+    # Every channel has a kind and a sharing at its source: a channel group stored before they were read holds none, and
+    # that is not known, never "none".
+    RecordField("channel_type", FieldKind.VALUE, Store.CHANNEL, "channelType", CHAT_TYPES, CHANNEL_TYPES,
+                missing_is_unknown=True,
+                description="the kind of chat conversation a message is in: PUBLIC or PRIVATE channel, DM (two people) "
+                            "or GROUP_DM; not known for a channel stored before it was read"),
+    RecordField("shared_channel", FieldKind.VALUE, Store.CHANNEL, "channelSharing", CHAT_TYPES, CHANNEL_SHARINGS,
+                missing_is_unknown=True,
+                description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
+                            "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
+                            "it was read"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -245,15 +272,17 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="the record directly above this one in its source's hierarchy (a story's epic, a "
                             'sub-task\'s story, a page\'s parent page): "in": [record ids] is their direct children '
                             '(as inside at depth 1), "missing": true is records with no parent you can open'),
-)}
+))
 
 # Fields only an extension's resolution names, never offered to the model. They
 # are kept out of FIELDS, so the find_records description, describe, the record
 # index and domain-pack aliases never list them; only their exact name reaches them.
-INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
+INTERNAL_FIELDS: dict[str, RecordField] = by_name((
     RecordField("iteration_id", FieldKind.VALUE, Store.TICKET, "iterationIds", TICKET_TYPES, multi=True,
                 description="the external record ids of the ITERATION records a ticket's iterations name"),
-)}
+))
+if _shared := set(FIELDS) & set(INTERNAL_FIELDS):
+    raise ValueError(f"record fields {sorted(_shared)!r} are both offered and internal")
 
 # A file's own facts: a question on one is about files, so it scans FILE records only (``pushdown``).
 FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
@@ -294,7 +323,10 @@ def recipients_partial_stored() -> bool:
 THREAD_KEY_SEPARATOR = ":"
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
-ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail"}
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail",
+                                  Store.CHANNEL: "channel"}
+# A chat record's channel fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
+CHANNEL_FIELDS: frozenset[str] = frozenset({"channel_type", "shared_channel"})
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
@@ -515,6 +547,8 @@ __all__ = [
     "ROLE_OF_EDGE",
     "ROW_SECTIONS",
     "TICKET_OR_PULL_REQUEST_TYPES",
+    "CHANNEL_FIELDS",
+    "CHAT_TYPES",
     "VALUE_ALIASES",
     "FieldKind",
     "RecordField",

@@ -2,6 +2,8 @@
 to their authors yet: until its backfill stamps it, a total over it is a lower bound and "none" is not known."""
 from __future__ import annotations
 
+import asyncio
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 from app.config.constants.arangodb import Connectors
@@ -32,8 +34,9 @@ def _graph(stamps: dict[str, int | None] | Exception | None = None) -> MagicMock
     return graph
 
 
-async def _note(query: dict, graph: MagicMock, **types: Connectors) -> list[str]:
-    return await engine._chat_authors_not_all_read(graph, _context(**types), RecordQuery.model_validate(query), sorted(types))
+async def _note(query: dict, graph: MagicMock, *, wait_seconds: float = 5.0, **types: Connectors) -> list[str]:
+    return await engine._chat_authors_not_all_read(graph, _context(**types), RecordQuery.model_validate(query), sorted(types),
+                                                   wait_seconds=wait_seconds)
 
 
 async def test_an_author_question_over_an_unstamped_chat_connector_is_at_least() -> None:
@@ -55,6 +58,19 @@ async def test_one_unstamped_connector_among_stamped_ones_is_at_least() -> None:
 
 async def test_a_failed_read_of_the_stamps_reads_as_not_stamped() -> None:
     assert await _note(AUTHOR, _graph(RuntimeError("down")), s=Connectors.SLACK_WORKSPACE) == NOTE
+
+
+async def test_a_stalled_read_of_the_stamps_gives_up_in_its_share_of_the_deadline() -> None:
+    # The read runs before the scan: a stalled store must not hold the question past its deadline.
+    async def stalled(*_: object) -> dict:
+        await asyncio.sleep(30)
+        return {}
+
+    graph = MagicMock()
+    graph.get_chat_author_stamps = stalled
+    started = time.monotonic()
+    assert await _note(AUTHOR, graph, wait_seconds=0.05, s=Connectors.SLACK_WORKSPACE) == NOTE
+    assert time.monotonic() - started < 5
 
 
 async def test_another_role_or_another_connector_reads_nothing() -> None:
