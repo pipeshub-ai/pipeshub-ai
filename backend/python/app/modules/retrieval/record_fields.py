@@ -224,7 +224,9 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
                             "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
                             "it was read"),
+    # Every chat record is in a thread or not at its source: a message node stored before that was read is not known.
     RecordField("in_thread", FieldKind.VALUE, Store.MESSAGE, "isReply", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
                 description="TRUE for a chat record that is part of a thread (its replies, and the thread's copy of "
                             "the message that started it), FALSE for one posted in the channel itself"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
