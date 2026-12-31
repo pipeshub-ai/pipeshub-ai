@@ -1,4 +1,4 @@
-"""CG38: a Go receiver is typed by the declaration that reaches it, block by block, never by another function's
+"""A Go receiver is typed by the declaration that reaches it, block by block, never by another function's
 same-named parameter (`func users(r *http.Request)` does not type `r := gin.Default()` in `main`). A value from a
 plain function call is marked `=F()` / `=pkg.F()`, which the builder types from F's declared result
 (test_go_packages.py)."""
@@ -112,5 +112,5 @@ def test_the_type_table_records_each_functions_first_named_result() -> None:
     pytest.param(b"package p\nfunc A() *T { return nil }\nfunc f() { A := func() *U { return nil }; A().M() }\n",
                  [("A()", "M", None)], id="shadowed-callee-chain"),
 ])
-def test_review_gaps(source: bytes, expected: list) -> None:
+def test_a_redeclared_assigned_or_shadowed_name_keeps_the_right_type(source: bytes, expected: list) -> None:
     assert _types(source) == expected

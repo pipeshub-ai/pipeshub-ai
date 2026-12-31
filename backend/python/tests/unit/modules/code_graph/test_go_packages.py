@@ -78,7 +78,7 @@ async def test_a_receiver_is_typed_by_its_own_method_not_the_file(graph, go_repo
 
 @pytest.mark.asyncio
 async def test_a_local_from_a_call_is_typed_by_the_callees_declared_result(graph, go_repo) -> None:
-    """CG38: `x := NewStore()` takes NewStore's written result type from another file of the package, and
+    """`x := NewStore()` takes NewStore's written result type from another file of the package, and
     `pkg.New()` from the imported package; never another function's same-named parameter."""
     await go_repo({
         "cache/store.go": b"package cache\n\ntype Store struct{}\n\nfunc (s *Store) List() int { return 0 }\n\n"

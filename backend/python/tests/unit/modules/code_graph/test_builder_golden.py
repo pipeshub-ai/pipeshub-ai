@@ -10,7 +10,7 @@ The java worlds 7700, 7701 and 7702 were re-recorded when a JVM file came to see
 10 -> 12, 9 -> 10, 10 -> 12, alongside the Kotlin type table): in 7700 and 7702 a Kotlin `s.go()` typed by
 `val s = Svc()` (`Svc` imported from another package, its `go` unique in the repo: receiver-type, INFERRED), and in
 all three `Helper.help -> Base.util` in the same package under another source root, INFERRED as it crosses modules.
-The go worlds were re-recorded again when a Go local took its callee's declared result type (CG38: 5 -> 6 each):
+The go worlds were re-recorded again when a Go local took its callee's declared result type (5 -> 6 each):
 `s := store.New(); s.Get()` is `Store.Get` (receiver-type, INFERRED).
 """
 import hashlib

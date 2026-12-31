@@ -1,4 +1,4 @@
-"""Go receiver types from the declaration that reaches the call (CG38).
+"""Go receiver types from the declaration that reaches the call.
 
 Go scopes are blocks, and a name's scope starts after its declaration. A receiver `r` in `r.GET()` is typed by the
 nearest declaration of `r` before the call, block by block outward, then the enclosing function's receiver,

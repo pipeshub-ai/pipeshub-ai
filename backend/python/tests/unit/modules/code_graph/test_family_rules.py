@@ -22,7 +22,7 @@ def test_the_rows_reproduce_the_former_family_branches() -> None:
     assert rules_for("csharp").bare_call_reaches_method == "same_class"
     go = rules_for("go")
     assert go.bare_call_reaches_method == "never" and not go.bare_names_from_imported_modules
-    assert not go.file_wide_receiver_types   # CG38: the parser's scoped type or none (test_go_receiver_scope)
+    assert not go.file_wide_receiver_types   # the parser's scoped type or none (test_go_receiver_scope)
     js = rules_for("js")
     assert js.lexical_module_scope and js.bare_call_reaches_method == "any"
     # The rust row: test_rust_resolution; php's: test_php_resolution.
