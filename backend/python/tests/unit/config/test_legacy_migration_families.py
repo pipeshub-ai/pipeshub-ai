@@ -168,6 +168,8 @@ KNOWN = {
         "custom_sources_restored_v1",
         # The generated-code requeue's per-org records and outbox: unreleased, so never written encrypted.
         "generated_code_requeue/", "generated_code_requeue_outbox/",
+        # The Linear "No priority" rewrite's done flag (``done`` and a count): new with the registry in place too.
+        "linear_no_priority_v1",
     )},
 }
 # String literals only (comments quote example keys in backticks).
