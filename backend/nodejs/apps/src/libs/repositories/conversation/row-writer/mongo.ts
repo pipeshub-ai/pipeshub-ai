@@ -34,7 +34,12 @@ import {
   type QuestionFiles,
 } from '../chat-files';
 import { handedOverChats } from '../hand-overs/mongo';
-import type { MessageDto, NewMessage, QuestionWriter } from '../types';
+import type {
+  MessageDto,
+  NewMessage,
+  QuestionCardReply,
+  QuestionWriter,
+} from '../types';
 import { appendChanges, inChangeUnit } from '../change-rows/mongo';
 
 type Session = ClientSession | null | undefined;
@@ -515,6 +520,7 @@ export async function rewriteQuestion(
   /** Told whether its words, or whose question it is, changed. */
   onRewritten?: (changed: boolean) => void,
   writer?: QuestionWriter,
+  cardReply?: QuestionCardReply,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // Only a session of the org takes the stamp: an id from elsewhere changes nothing.
@@ -585,9 +591,11 @@ export async function rewriteQuestion(
   /** The write, with whose words they are when they are new or the question is somebody else's now. */
   const writeOf = (newText: boolean): Record<string, unknown> => {
     const noted = becomes || (newText && saidBy !== undefined);
+    const open = newText ? cardReply?.openCardReply : undefined;
     const $unset = {
-      // New words are a new reply: the option ids the old words named no longer say what it picked.
+      // New words are a new message: the ids and the decision stored with the old words say nothing of them.
       ...(newText && { answers: 1 }),
+      ...(newText && open === undefined && { openCardReply: 1 }),
       ...(noted && !saidBy && { [note]: 1 }),
       ...(becomes && {
         senderId: 1,
@@ -596,7 +604,11 @@ export async function rewriteQuestion(
       }),
     };
     return {
-      $set: noted && saidBy ? { ...$set, [note]: saidBy } : $set,
+      $set: {
+        ...$set,
+        ...(noted && saidBy ? { [note]: saidBy } : {}),
+        ...(open !== undefined && { openCardReply: open }),
+      },
       ...(Object.keys($unset).length > 0 && { $unset }),
       ...(newText && { $inc: { contentRev: 1 } }),
     };

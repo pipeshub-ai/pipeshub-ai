@@ -7,6 +7,10 @@ import {
 } from '../../agent-harness/domain/sources-given';
 import { joinLabels } from '../../agent-harness/domain/turn-labels';
 import { carriesThreadText } from '../../../libs/utils/thread-text';
+import {
+  openCardReply,
+  rowsBefore,
+} from '../../../libs/utils/card-options-access';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   checkOnView,
@@ -3331,6 +3335,15 @@ async function regenerateAnswersInternal(
       askedQuestion.seq,
       { orgId: String(existingConversation.orgId), withLabels: true },
     );
+    const newWords =
+      editedQuery !== null && editedQuery !== storedQuestion.content;
+    const newWordsOpenCardReply = newWords
+      ? openCardReply(
+          rowsBefore(regenHistory, regenHistory.length).rows,
+          editedQuery,
+          Date.now(),
+        )
+      : undefined;
     // Only the history that goes to the model is checked, not the turn being redone: a hidden answer is never repeated.
     const accessMemo = newReadable();
     const ofAgent = {
@@ -3510,6 +3523,7 @@ async function regenerateAnswersInternal(
           tx,
           files && { attachments: files, putBy: String(userId) },
           asksNow,
+          { openCardReply: newWordsOpenCardReply },
         );
         if (!edited) {
           throw new InternalServerError('Failed to save the edited question');
@@ -3702,13 +3716,18 @@ async function regenerateAnswersInternal(
       ...(isAGUI(protocol) ? { protocol: AGUI_PROTOCOL } : {}),
     };
     assignTurnDatesToPayload(aiPayload, req.body as Record<string, unknown>);
-    // A question asked again in its stored words keeps what was decided when it was stored: the ids it picked and
-    // whether its text answered an open card. The clock now would call a reply to a since-expired card a new request.
-    if (editedQuery === null && replacementAnswers === undefined)
-      assignCardAnswersToPayload(
-        aiPayload,
-        storedQuestion as unknown as Record<string, unknown>,
-      );
+    // A question asked again in its stored words (new files alone change none) keeps what was decided when it was
+    // stored: the ids it picked and whether its text answered an open card. The clock now would call a reply to a
+    // since-expired card a new request. New words are decided now, as a message sent now is, and stored so.
+    if (replacementAnswers === undefined) {
+      if (!newWords)
+        assignCardAnswersToPayload(
+          aiPayload,
+          storedQuestion as unknown as Record<string, unknown>,
+        );
+      else if (newWordsOpenCardReply !== undefined)
+        aiPayload.openCardReply = newWordsOpenCardReply;
+    }
     if (regenGuest !== undefined || agentKey) {
       // As the turn it answers again (`buildAiChatRequest`), read off its stored question.
       const brought = broughtWithQuestion({

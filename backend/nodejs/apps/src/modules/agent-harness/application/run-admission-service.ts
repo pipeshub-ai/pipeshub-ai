@@ -235,6 +235,14 @@ function recordDecisions(
     'cardAnswersRead',
     decided.cardAnswers === true ? true : undefined,
   );
+  // Taken before the input loses them, and kept when the command is decided again with an input that already has.
+  setOrClear(
+    command,
+    'withheldCardAnswers',
+    decided.cardAnswers === true
+      ? undefined
+      : (command.input.cardAnswers ?? command.withheldCardAnswers),
+  );
   command.input = withoutGuardedFields(
     withOutputLocale(command.input, decided.outputLocale),
     (feature) =>

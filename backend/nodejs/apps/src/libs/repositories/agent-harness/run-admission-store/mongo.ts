@@ -586,12 +586,14 @@ export class MongoRunAdmissionStore
               storedTurns,
             ),
           ),
+          askedAgain === undefined ? command.withheldCardAnswers : undefined,
         ));
-        // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
+        // After a card of records the reply is stored, and read by the run, as the ids its turn keeps say it, read by the
+        // worker or not: never a client's text.
         const replyText = storedHistoryCardReply(
           previousConversations,
           input.query,
-          input.cardAnswers,
+          turn.answers,
         );
         if (replyText !== input.query) {
           input = { ...input, query: replyText };
