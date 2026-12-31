@@ -28,6 +28,10 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import EntityRelations
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_VERSION,
+    writes_chat_authors,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILL_VERSION,
     comment_record_types,
@@ -38,6 +42,7 @@ from app.connectors.core.base.data_processor.record_people import (
     PARTIAL_ROLE_WRITERS,
 )
 from app.models.content_state import ContentState
+from app.models.entities import RecordType
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.definition import (
     ANY_SOURCE,
@@ -311,6 +316,7 @@ async def run_record_query(
     carriers = await _role_carriers(graph_provider, context, query, connector_ids,
                                     wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4))
     commenters_note = await _commenters_not_all_read(graph_provider, context, query, connector_ids)
+    chat_authors_note = await _chat_authors_not_all_read(graph_provider, context, query, connector_ids)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
@@ -421,7 +427,7 @@ async def run_record_query(
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
                      not_exact=[*_qualifiers(query, walk), *([policy.ROLES_STILL_CHECKED] if unchecked else []), *commenters_note,
-                                *_partly_written_roles(context, query, connector_ids)],
+                                *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
     result.roles_unchecked = dict(unchecked)
     if not result.total and not result.not_exact and not ROLE_EDGES.keys().isdisjoint(result.unknown):
@@ -800,6 +806,59 @@ async def _commenters_not_all_read(
         return [policy.COMMENTERS_NOT_ALL_READ]
     if any(stamps.get(app) != COMMENTERS_BACKFILL_VERSION for app in writers):
         return [policy.COMMENTERS_NOT_ALL_READ]
+    return []
+
+
+def _author_bounds(conditions: list[Condition], *, negated: bool = False) -> set[bool]:
+    """For each author condition in ``conditions``: whether an author edge added later can only make it match more
+    (True: a named author, or "has an author"), or can make it stop matching (False: "nobody wrote it", or either
+    under a ``not``)."""
+    authored = EntityRelations.AUTHORED_BY.value
+    out: set[bool] = set()
+    for cond in conditions:
+        if isinstance(cond, AllOf):
+            out |= _author_bounds(cond.all_of, negated=negated)
+        elif isinstance(cond, AnyOf):
+            out |= _author_bounds(cond.any_of, negated=negated)
+        elif isinstance(cond, Not):
+            out |= _author_bounds([cond.not_], negated=not negated)
+        elif isinstance(cond, PersonCondition) and cond.person.role is not None and authored in role_edges(cond.person.role):
+            out.add((cond.person.missing is not True) != negated)
+    return out
+
+
+async def _chat_authors_not_all_read(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+) -> list[str]:
+    """The one fixed line that withholds "exact" from an author question over a chat connector whose older records are not
+    all linked to their authors yet (``chat_authors``), until its backfill stamps it. A total over it is a lower bound
+    while every author condition can only match more once the authors are copied, and a grouping by author likewise;
+    a condition the copy can make false ("nobody wrote it", one under ``not``) leaves no bound. A connector the
+    question's own sources or record types leave out (top-level conditions, as ``_partly_written_roles`` reads them)
+    does not count. A failed read of the stamps reads as not stamped."""
+    authored = EntityRelations.AUTHORED_BY.value
+    by = query.group_by
+    bounds = _author_bounds(query.where)
+    if by is not None and by.person_role is not None and authored in role_edges(by.person_role):
+        bounds.add(True)
+    if not bounds:
+        return []
+    pushed = pushdown(query)
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    if not _admits(kinds, RecordType.MESSAGE.value):
+        return []
+    writers = [app for app in connector_ids
+               if writes_chat_authors(kind := context.app_types.get(app)) and _admits(sources, str(kind))]
+    if not writers:
+        return []
+    line = policy.CHAT_AUTHORS_NOT_ALL_READ if bounds == {True} else policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND
+    try:
+        stamps = await graph_provider.get_chat_author_stamps(context.org_id, writers)
+    except Exception as exc:  # the answer then says it may miss authors
+        log_failure(logger, "record_query.chat_author_stamps_not_read", exc, level=logging.INFO, include_error_text=False)
+        return [line]
+    if any(stamps.get(app) != CHAT_AUTHORS_VERSION for app in writers):
+        return [line]
     return []
 
 
