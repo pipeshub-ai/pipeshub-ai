@@ -164,8 +164,11 @@ def test_a_branch_change_alone_is_no_full_resync() -> None:
     assert not sync_filters_changed_beyond_branch(old, {"values": {**repos, **branch("release")}})
     assert not sync_filters_changed_beyond_branch(old, {"values": dict(repos)})
     assert not sync_filters_changed_beyond_branch({"values": dict(repos)}, old)
+    # A repository swap is each repository's own: the added one syncs in full, the scope reconcilers remove the other.
     other = {"values": {"repo_ids": {"operator": "in", "value": ["acme/gadgets"]}, **branch("release")}}
-    assert sync_filters_changed_beyond_branch(old, other)
+    assert not sync_filters_changed_beyond_branch(old, other)
+    excluded = {"values": {**old["values"], "exclude_paths": {"operator": "in", "type": "list", "value": ["docs/"]}}}
+    assert sync_filters_changed_beyond_branch(old, excluded)
 
 
 def test_an_include_entry_change_alone_is_no_scope_change() -> None:
