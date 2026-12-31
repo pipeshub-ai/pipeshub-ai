@@ -74,6 +74,7 @@ from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
+from app.sources.external.common.atlassian import ALLOWED_SITE_HOSTS_ENV
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_neo4j,
@@ -359,6 +360,8 @@ async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
     if not SIM:
         pytest.skip("set CONNSIM_URL to a simulator serving jira and confluence (rtest-remote.sh --sim)")
     Router(monkeypatch).install()
+    # The operator opt-in for a simulator as a Jira Cloud site (``atlassian_cloud_site_root``).
+    monkeypatch.setenv(ALLOWED_SITE_HOSTS_ENV, urlsplit(SIM).hostname or "")
     async with contextlib.AsyncExitStack() as stack:
         if request.param == "postgres":
             provider, _db, org_id = await stack.enter_async_context(connect_postgres(logger))
