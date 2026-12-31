@@ -10,7 +10,14 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS, Store
-from app.modules.retrieval.record_query.evaluate import evaluate_all, field_value, groups, may_be_in_another_group
+from app.modules.retrieval.record_query.evaluate import (
+    VALUE_UNKNOWN,
+    evaluate_all,
+    field_value,
+    groups,
+    may_be_in_another_group,
+    unassigned,
+)
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 
@@ -66,3 +73,9 @@ def test_a_group_by_the_flag_has_a_group_each_and_the_not_known_apart() -> None:
 
 def test_a_question_on_the_flag_scans_chat_messages_only() -> None:
     assert pushdown(q(where=[{"field": "in_thread", "in": ["TRUE"]}])).get("record_types") == ["MESSAGE"]
+
+
+def test_a_message_not_read_yet_is_grouped_as_not_known_never_as_none() -> None:
+    rows = [_message("a", {"isReply": True}), _message("b", None), _message("c", {})]
+    lines = [(g.key, g.label, g.count) for g in unassigned(q(group_by={"field": "in_thread"}), rows)]
+    assert lines == [(VALUE_UNKNOWN, "unknown (in_thread not stored)", 2)]
