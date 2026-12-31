@@ -74,6 +74,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     get_entity_access_context,
 )
+from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
@@ -296,13 +297,20 @@ class Org:
         return [{**d, "id": d.get("id") or d.get("_key")} for d in docs
                 if not d.get("isDeleted") and not d.get("isPlaceholder")]
 
-    async def unsettled(self, apps: list[str]) -> list[tuple[Any, ...]]:
-        """Every stored record of ``apps`` but a file whose commenter mark is not false, placeholders and deleted ones
-        included: what the record query's probe may find."""
-        docs = [d for app in apps for d in await self.p.get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": app})]
-        return [(d.get("recordType"), d.get("externalRecordId"), d.get("isPlaceholder"), d.get("isDeleted"),
-                 d.get(COMMENTERS_PARTIAL_FIELD), d.get(COMMENTER_COUNT_FIELD))
-                for d in docs if d.get(COMMENTERS_PARTIAL_FIELD) is not False and d.get("recordType") != "FILE"]
+    async def marked(self, email: str, apps: list[str], *where: dict[str, Any]) -> list[tuple[Any, ...]]:
+        """The records the commenter probe of this question finds and the asker opens, as the record query runs it: what
+        keeps the commenter line."""
+        context = await self.context(email)
+        query = RecordQuery.model_validate({"where": list(where), "limit": 50})
+        pushed = engine._probe_pushdown(query, {"TICKET"}, COMMENTERS_PARTIAL_FIELD)
+        found = await self.p.get_record_query_candidates(self.org, connector_ids=sorted(apps), pushdown=pushed,
+                                                         scan_cap=engine.PROBE_SCAN_CAP,
+                                                         within=engine.candidate_filters(context.row_scopes))
+        ids = [k.id for k in found.keys]
+        admitted = (await engine.admit(self.p, context, ids)).ids if ids else []
+        docs = [await self.doc(i) for i in admitted[:5]]
+        return [(len(ids), len(admitted))] + [(d.get("recordType"), d.get("externalRecordId"), d.get("connectorId"),
+                                              d.get(COMMENTERS_PARTIAL_FIELD), d.get(COMMENTER_COUNT_FIELD)) for d in docs]
 
     async def stream(self, connector: Any, external_id: str) -> str:  # noqa: ANN401
         """The record's text as indexing streams it (which is when Confluence writes commenters)."""
@@ -528,7 +536,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         uk = org.user_key[person["email"].lower()]
         # Scoped to project B, which holds no record past the cap (project A's capped issue would say "at least").
         total, said, rows = await org.ask(SA, B, _commenter(uk))
-        assert (total, said) == (0, False), (person["account_id"], total, said, await org.unsettled(B))
+        assert (total, said) == (0, False), (person["account_id"], total, said, await org.marked(SA, B, _commenter(uk)))
         total, said, rows = await org.ask(SA, B, {"person": {"ids": [uk]}})
         assert said is False and hushed_doc["id"] not in rows, (person["account_id"], said)
 
