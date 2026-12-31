@@ -1501,6 +1501,21 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.deleteMessages([b!._id], org, undefined, s1._id)).to.equal(0);
     });
 
+    it('updateUserQueryContent drops a reply\'s option ids with its old words, and keeps them while the words stay', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const ids = [{ questionUuid: 'q-1', optionIds: ['opt-a'] }];
+      const [q] = await repo.appendMessages(s._id, org, [{ ...userMsg('User selections:\n1. "Which?" → A'), answers: ids } as never, botMsg('answer')]);
+      const stored = async () => (await repo.findMessage(s._id, org, q!._id)) as { answers?: unknown } | null;
+      expect((await stored())!.answers).to.deep.equal(ids);
+      await repo.updateUserQueryContent(q!._id, org, s._id, null, { attachments: [{ recordId: 'rec-1', recordName: 'a.pdf' }], putBy: user });
+      expect((await stored())!.answers, 'files only').to.deep.equal(ids);
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'User selections:\n1. "Which?" → A');
+      expect((await stored())!.answers, 'the same words').to.deep.equal(ids);
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'User selections:\n1. "Which?" → B');
+      expect((await stored())!.answers, 'new words').to.equal(undefined);
+    });
+
     it('updateUserQueryContent rewrites a question’s text, and its files only when given', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

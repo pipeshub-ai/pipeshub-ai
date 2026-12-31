@@ -136,6 +136,13 @@ describe('the choices a card reply names by id', () => {
     ]);
   });
 
+  it('names nothing when one question has two typed choices: its text keeps both', () => {
+    const multi = ask('q-m', 'Which outputs?', [{ id: 'm-own', label: 'Your own', isUserInput: true }, { id: 'm-1', label: 'Chart' }], true);
+    const payload = card(multi);
+    const answers = { 'q-m': pick('q-m', ['m-own', SOMETHING_ELSE], { 'm-own': 'CSV', [SOMETHING_ELSE]: 'Include totals' }) };
+    expect(buildCardAnswers(payload, answers, buildAnswerMessage(payload, answers))).toEqual([]);
+  });
+
   it('carries the card\'s own "no preference" id', () => {
     const payload = card(which);
     const answers = { 'q-which': pick('q-which', [NO_PREFERENCE]) };

@@ -586,6 +586,8 @@ export async function rewriteQuestion(
   const writeOf = (newText: boolean): Record<string, unknown> => {
     const noted = becomes || (newText && saidBy !== undefined);
     const $unset = {
+      // New words are a new reply: the option ids the old words named no longer say what it picked.
+      ...(newText && { answers: 1 }),
       ...(noted && !saidBy && { [note]: 1 }),
       ...(becomes && {
         senderId: 1,
