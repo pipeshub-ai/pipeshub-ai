@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 JOB = "graph-to-pg"
-_NO_TARGET = "{}: the node it links to is not in PostgreSQL: the source does not have it (delete the link there and copy again), or it was refused too"
+_NO_TARGET = "{}: the node it links to is not in PostgreSQL: the source does not have it (delete the link there, clear the copy with reset --wipe-target, then copy again), or it was refused too"
 
 _CENSUS_NODES = "/* pipeshub:graph_to_pg.census_nodes */ SELECT n.coll, count(*) AS n FROM graph.nodes n WHERE n.org_id = $1 GROUP BY n.coll"
 _CENSUS_EDGES = "/* pipeshub:graph_to_pg.census_edges */ SELECT e.coll, count(*) AS n FROM graph.edges e WHERE e.org_id = $1 GROUP BY e.coll"
