@@ -92,6 +92,43 @@ describe('authorIds from a pasted link (fix round 1)', () => {
   });
 });
 
+describe.each([
+  ['Collections', (query: string) => parseCollectionsParams(new URLSearchParams(query)).filter],
+  ['All records', (query: string) => parseAllRecordsParams(new URLSearchParams(query)).filter],
+])('dates from a link (%s)', (_mode, parse) => {
+  it.each(['created', 'updated'])('keeps real days and their type (%s)', (field) => {
+    expect(parse(`${field}After=2028-02-29&${field}Before=2028-03-01&${field}DateType=between`)).toEqual({
+      [`${field}After`]: '2028-02-29',
+      [`${field}Before`]: '2028-03-01',
+      [`${field}DateType`]: 'between',
+    });
+    expect(parse(`${field}Before=2026-12-16&${field}DateType=before`)).toEqual({
+      [`${field}Before`]: '2026-12-16',
+      [`${field}DateType`]: 'before',
+    });
+  });
+
+  it.each(['1735689600000', 'yesterday', '2026-12', '2026-13-01', '2026-02-30', '2026-1-5', '2026-12-16T10:00'])(
+    'drops the filter when a date is not a real day: %s',
+    (bad) => {
+      for (const field of ['created', 'updated']) {
+        expect(parse(`${field}After=${bad}&${field}DateType=after&recordTypes=FILE`)).toEqual({ recordTypes: ['FILE'] });
+        expect(parse(`${field}Before=${bad}&${field}DateType=before`)).toEqual({});
+        // Never half a range: it would narrow the list with no date on the chip.
+        expect(parse(`${field}After=2026-12-01&${field}Before=${bad}&${field}DateType=between`)).toEqual({});
+      }
+    },
+  );
+
+  it('a bad date in one filter leaves the other, and a type without a date is dropped', () => {
+    expect(parse('createdAfter=1735689600000&createdDateType=after&updatedAfter=2026-12-01&updatedDateType=after')).toEqual({
+      updatedAfter: '2026-12-01',
+      updatedDateType: 'after',
+    });
+    expect(parse('createdDateType=on')).toEqual({});
+  });
+});
+
 describe("the Overview's count", () => {
   const opened = new URLSearchParams('view=all-records&connectorIds=c1&indexingStatus=EMPTY,FILE_TYPE_NOT_SUPPORTED&expected=2');
   const filter = { connectorIds: ['c1'], indexingStatus: ['EMPTY', 'FILE_TYPE_NOT_SUPPORTED'] } as Parameters<typeof listsFewerThanOverview>[1];

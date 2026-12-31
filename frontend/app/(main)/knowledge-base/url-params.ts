@@ -143,6 +143,23 @@ function parseCommaSeparatedIds(value: string | null, max = MAX_FILTER_IDS): str
   return items.length > 0 ? items : undefined;
 }
 
+/** True for a day that exists, written `YYYY-MM-DD`: the only form the date filter stores and can show. */
+function isCalendarDay(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  // A day past the end of its month (30 February) is either invalid or moved into the next month.
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+/**
+ * True when a date filter from the URL has a date and every date it has is a real day. One bad date drops the whole
+ * filter: half of a range would narrow the list while its chip shows no date.
+ */
+function areUsableDates(after: string | null, before: string | null): boolean {
+  const dates = [after, before].filter(Boolean);
+  return dates.length > 0 && dates.every(isCalendarDay);
+}
+
 // ============================================================================
 // Serialization (Store → URL params)
 // ============================================================================
@@ -271,18 +288,22 @@ function parseCommonFilter(searchParams: URLSearchParams): {
   if (sizeRanges && sizeRanges.length > 0) result.sizeRange = sizeRanges[0];
 
   const ca = searchParams.get(PARAM.CREATED_AFTER);
-  if (ca) result.createdAfter = ca;
   const cb = searchParams.get(PARAM.CREATED_BEFORE);
-  if (cb) result.createdBefore = cb;
-  const cdt = searchParams.get(PARAM.CREATED_DATE_TYPE);
-  if (cdt && VALID_DATE_TYPES.has(cdt)) result.createdDateType = cdt as DateFilterType;
+  if (areUsableDates(ca, cb)) {
+    if (ca) result.createdAfter = ca;
+    if (cb) result.createdBefore = cb;
+    const cdt = searchParams.get(PARAM.CREATED_DATE_TYPE);
+    if (cdt && VALID_DATE_TYPES.has(cdt)) result.createdDateType = cdt as DateFilterType;
+  }
 
   const ua = searchParams.get(PARAM.UPDATED_AFTER);
-  if (ua) result.updatedAfter = ua;
   const ub = searchParams.get(PARAM.UPDATED_BEFORE);
-  if (ub) result.updatedBefore = ub;
-  const udt = searchParams.get(PARAM.UPDATED_DATE_TYPE);
-  if (udt && VALID_DATE_TYPES.has(udt)) result.updatedDateType = udt as DateFilterType;
+  if (areUsableDates(ua, ub)) {
+    if (ua) result.updatedAfter = ua;
+    if (ub) result.updatedBefore = ub;
+    const udt = searchParams.get(PARAM.UPDATED_DATE_TYPE);
+    if (udt && VALID_DATE_TYPES.has(udt)) result.updatedDateType = udt as DateFilterType;
+  }
 
   return result;
 }
