@@ -60,6 +60,18 @@ def test_a_channel_stored_before_its_sharing_was_is_not_known_either_way(channel
         assert evaluate_all(q(where=[{"field": "shared_channel", "in": wanted}]).where, _message("a", channel)).value is None
 
 
+def test_a_file_shared_in_a_channel_carries_no_channel_values() -> None:
+    # A Slack attachment's root group is its channel, so the store hydrates the channel part on its row too.
+    attachment = {**_message("f", {"channelType": "PUBLIC", "channelSharing": "EXTERNAL"}), "recordType": "FILE"}
+    assert field_value(attachment, "channel_type") is None
+    assert field_value(attachment, "shared_channel") is None
+    public_files = q(where=[{"field": "record_type", "in": ["FILE"]}, {"field": "channel_type", "in": ["PUBLIC"]}]).where
+    assert evaluate_all(public_files, attachment).value is False
+    by_kind = q(group_by={"field": "channel_type"})
+    assert groups(by_kind, [attachment]) == []
+    assert may_be_in_another_group(by_kind, attachment) is False
+
+
 def test_a_record_that_is_not_a_chat_message_is_in_no_channel() -> None:
     assert evaluate_all(q(where=[{"field": "channel_type", "in": ["PUBLIC"]}]).where, _mail("m")).value is False
     assert field_value(_mail("m"), "channel_type") is None

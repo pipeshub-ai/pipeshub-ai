@@ -133,6 +133,7 @@ from app.modules.retrieval.record_query.policy import (
     CONTAINER_NOT_A_RECORD,
     CONTAINER_TAKES_IDS,
     HIERARCHY_GUIDE,
+    NO_LOWER_BOUND,
     OPEN_LEFT_OUT,
     RECORDS_TAKE_IDS,
     ROLE_NOT_CHECKED,
@@ -1262,6 +1263,32 @@ def _of_kinds(query: RecordQuery, result: RecordQueryResult, counted: str, of: s
     return f": {', '.join(named)}" if named else ""
 
 
+# A stopped count whose qualifiers say it is no lower bound (``NO_LOWER_BOUND``): how far the count got, without "lower bound".
+_STOPPED_NO_BOUND = {
+    "limit": "the count also stopped at its limit",
+    "incomplete": "the count also stopped at its time or size limit",
+}
+_NARROWER = "add a narrower condition such as a date window, a container or a person"
+
+
+def _unbounded(result: RecordQueryResult) -> list[str]:
+    """The qualifiers of ``result`` that say its total may count records that do not match."""
+    return [line for line in result.not_exact if line in NO_LOWER_BOUND]
+
+
+def _at_least(result: RecordQueryResult) -> bool:
+    """Whether ``result``'s counts are lower bounds: the count stopped early and no qualifier says it may count too many."""
+    return result.approximate and not _unbounded(result)
+
+
+def _total_note(result: RecordQueryResult, exact: str) -> str:
+    if result.approximate and (unbounded := _unbounded(result)):
+        return f" ({'; '.join(unbounded)}; {_STOPPED_NO_BOUND[result.stopped or 'limit']}; {_NARROWER})"
+    if result.approximate:
+        return _APPROXIMATE_NOTE[result.stopped or "limit"]
+    return f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
+
+
 _APPROXIMATE_NOTE = {
     "limit": (" (approximate: the count stopped at its limit; add a narrower condition such as a date window, "
               "a container or a person)"),
@@ -1317,16 +1344,13 @@ def render(
     keeps its end."""
     cite_refs = cite_refs or {}
     named = attributes.label if attributes is not None else (lambda key: key)
-    total = f"at least {result.total}" if result.approximate else str(result.total)
+    total = f"at least {result.total}" if _at_least(result) else str(result.total)
     exact = number_label(NumberClass.INCLUDES_EXTRACTED_VALUES if result.includes_extracted else NumberClass.EXACT)
     if result.stopped_before_any:
         lines = [STOPPED_BEFORE_ANY_MSG]
     else:
         lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not result.not_exact else []
-        lines += [f"Total: {total} matching records you can open" + (
-            _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate
-            else f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
-        )]
+        lines += [f"Total: {total} matching records you can open" + _total_note(result, exact)]
     if left_out:
         lines.append(left_out)
     if kinds := _of_kinds(query, result, "total"):
@@ -1373,7 +1397,7 @@ def render(
         several = f", {LIST_GROUP_NOTE}" if by.field in LIST_FIELDS else ""
         top = TOP_GROUPS_CAPPED if result.groups_capped else f"top {len(result.groups)}"
         lines.append(f"Groups by {label} ({top}, {kind} counts{several}):")
-        lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
+        lines += [f"- {g.label}: {'at least ' if _at_least(result) else ''}{g.count}"
                   + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "")
                   + (f", {g.value_unknown} with {named(str(query.aggregate.field))} not known"
                      if g.value_unknown else "") + f" ({_value_kind(kind, g.value_unknown)})"
@@ -1532,7 +1556,7 @@ def _text_lines(
         return [TEXT_ON_FIRST_PAGE]
     lines = [OWN_TEXT_NOTE]
     about = text.about or ""
-    total = f"at least {result.total}" if result.approximate else str(result.total)
+    total = f"at least {result.total}" if _at_least(result) else str(result.total)
     unsearchable = result.no_searchable_text
     searchable = result.total - unsearchable
     if query.where and result.total and not searchable:
