@@ -23,7 +23,7 @@ from typing import Any, TypeVar
 
 from app.utils.error_class import is_stamped, level_for, mark_error
 from app.utils.logging_fields import event_fields
-from app.utils.store_timing import note_store_failure
+from app.utils.store_timing import note_store_failure, note_store_success
 
 DEFAULT_SLOW_QUERY_MS = 500
 Describe = Callable[[Exception], tuple[str | int | None, str, Mapping[str, object], bool]]
@@ -245,6 +245,7 @@ def query_ended(
             return
         duration_ms = int((time.perf_counter() - started) * 1000)
         if exc is None:
+            note_store_success()
             threshold = slow_query_ms()
             if not threshold or duration_ms < threshold or _SLOW_UNTOLD.get():
                 return
@@ -353,6 +354,7 @@ def query_logged(
             finally:
                 _server_ms.reset(token)
                 _facts.reset(noted)
+            note_store_success()
             threshold = slow_query_ms()
             if threshold and (time.perf_counter() - started) * 1000 >= threshold:
                 extra: dict[str, object] = {"server_ms": sum(holder)} if holder else {}

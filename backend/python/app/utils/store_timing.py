@@ -60,6 +60,14 @@ def note_store_failure(error_class: str) -> None:
         holder.append(error_class)
 
 
+def note_store_success() -> None:
+    """Called by a database client whose call succeeded: the store answers, so a failure noted before it in the same port
+    call (a first try the provider repeated) does not make that call a failed one."""
+    holder = _failures.get()
+    if holder:
+        holder.clear()
+
+
 def _class_of(exc: BaseException) -> str:
     # Only a failed call pays for the import.
     from app.utils.error_class import classify_error

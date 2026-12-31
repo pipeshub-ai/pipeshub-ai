@@ -123,6 +123,27 @@ def test_a_failure_the_provider_answers_with_a_default_is_still_a_failed_call(mo
     assert [e["error_class"] for e in _announced(monkeypatch, S(), "listed")] == ["unavailable"]
 
 
+@pytest.mark.parametrize(("outcomes", "error_class"), [("fail ok", None), ("ok fail", "unavailable"), ("fail fail", "unavailable")])
+def test_a_first_try_that_failed_and_was_repeated_well_is_no_failed_call(monkeypatch, outcomes, error_class) -> None:
+    from app.utils.db_query_log import query_logged
+
+    class Client:
+        logger = logging.getLogger("t")
+
+        @query_logged("neo4j", "execute_query", describe=lambda _e: ("X", "unavailable", {}, True), skip=())
+        async def run(self, outcome: str) -> None:
+            if outcome == "fail":
+                raise OSError("down")
+
+    class S:
+        async def written(self) -> None:
+            for outcome in outcomes.split():
+                with contextlib.suppress(OSError):
+                    await Client().run(outcome)
+
+    assert [e["error_class"] for e in _announced(monkeypatch, S(), "written")] == [error_class]
+
+
 def test_a_failure_the_caller_expects_is_no_failed_call(monkeypatch) -> None:
     from app.utils.db_query_log import expecting, query_logged
 
