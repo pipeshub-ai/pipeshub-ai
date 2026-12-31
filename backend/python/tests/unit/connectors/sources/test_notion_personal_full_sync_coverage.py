@@ -720,6 +720,95 @@ class TestAnswersThatCannotBeRead:
         assert "new" in store.records
 
 
+COMMENT_FILE = "ca_c-home_home.pdf"
+COMMENTS_FORBIDDEN = 'Notion refused to show the comments of a page; the "Read comments" capability may be missing.'
+
+
+def _comment_notices(conn: NotionPersonalConnector) -> list[str]:
+    return [c.kwargs["message"] for c in conn.notify.await_args_list if "comments" in c.kwargs["title"]]
+
+
+class TestCommentsNotionRefuses:
+    """A 403 for a page's comments says they may not be read, not that there are none."""
+
+    @pytest.mark.asyncio
+    async def test_an_edited_page_is_saved_keeps_its_comment_files_and_the_run_says_so_once(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = notion.pages["notes"]["last_edited_time"] = T3
+        notion.failures["comments", "home"] = notion.failures["comments", "notes"] = 403
+
+        await _next_sync(conn, store)
+
+        assert {"home", "notes"} <= set(store.indexed)
+        assert COMMENT_FILE in store.records and store.deleted == []
+        assert conn.full_sync_coverage().read_failed is True
+        assert conn.last_sync_summary == {"skipped": f"{COMMENTS_FORBIDDEN} (2 times)"}
+        (message,) = _comment_notices(conn)
+        assert 'Enable "Read comments"' in message
+
+        notion.failures.clear()
+        await _next_sync(conn, store)
+
+        assert "home" in store.indexed, "indexed again with the comments it can read now"
+        assert conn.full_sync_coverage().read_failed is False
+        assert len(_comment_notices(conn)) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_full_sync_keeps_the_comment_files_linked_and_still_unlinks_the_rest(self) -> None:
+        notion = _workspace()
+        conn, store, before = await _first_sync(notion)
+        notion.edit("home")
+        notion.failures["comments", "home"] = 403
+        notion.blocks["home"].clear()
+        del notion.pages["gone-page"]
+
+        unlinked = await _full_sync(conn, store)
+
+        coverage = conn.full_sync_coverage()
+        assert (coverage.complete, coverage.read_failed) == (True, True)
+        assert _removed(store, notion, before, unlinked) == ([], ["blk-home", "gone-page"])
+
+    @pytest.mark.asyncio
+    async def test_an_unchanged_page_is_not_indexed_again_without_its_comments(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        stored = store.records["home"].external_revision_id
+        assert "|comments:" in stored
+        notion.failures["comments", "home"] = 403
+
+        await _next_sync(conn, store)
+
+        assert store.records["home"].external_revision_id == stored
+        assert store.indexed == [] and store.deleted == []
+        assert len(_comment_notices(conn)) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_for_one_block_counts_for_its_page(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        notion.failures["comments", "blk-home"] = 403
+
+        await _next_sync(conn, store)
+
+        assert COMMENT_FILE in store.records
+        assert conn.last_sync_summary == {"skipped": COMMENTS_FORBIDDEN}
+
+    @pytest.mark.asyncio
+    async def test_comments_that_are_not_found_are_none_to_read(self) -> None:
+        notion = _workspace()
+        conn, store = await _synced_past_t1(notion)
+        notion.pages["home"]["last_edited_time"] = T3
+        notion.failures["comments", "home"] = 404
+
+        await _next_sync(conn, store)
+
+        assert [r.external_record_id for r in store.deleted] == [COMMENT_FILE]
+        assert conn.full_sync_coverage().read_failed is False
+        assert _comment_notices(conn) == []
+
+
 class TestNewPageNotionWillNotShowInFull:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("part", [("blocks", "toggle", 404), ("blocks", "toggle", 403), ("blocks", "toggle", 400),

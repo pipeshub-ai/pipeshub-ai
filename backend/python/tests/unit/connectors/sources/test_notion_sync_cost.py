@@ -12,6 +12,7 @@ import pytest
 
 from app.connectors.core.base.user_access import METHOD_CONNECTOR
 from app.connectors.sources.notion.connector import (
+    _COMMENTS_FORBIDDEN,
     NotionConnector,
     _DatabaseUnavailable,
 )
@@ -589,6 +590,36 @@ async def test_a_recheck_refused_the_comments_does_not_count_the_page_as_read() 
     await connector._recheck_page_comments(_objects("a"), {"a"})
     assert connector._comments_saved == set()
     assert connector.pages_sync_point.point["retry"] == ["a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("views", "told"), [
+    ({"u1": ["a"]}, True),
+    ({"u1": ["a"], "u2": ["a"]}, False),  # u2 may read the comments u1 may not
+    ({"u1": ["a", "b"], "u2": ["a"]}, True),
+], ids=["nobody_else", "read_by_another", "one_page_left"])
+async def test_a_run_says_once_that_comments_nobody_could_read_were_refused(views: dict, told: bool) -> None:
+    connector, (p1, p2, p3) = _per_user_run(views, ["a", "b"])
+    _reading(connector)
+
+    async def comments(**_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(status_code=403 if active_connection().user_id == "u1" else 200)
+
+    connector._get_fresh_datasource.return_value.retrieve_comments = AsyncMock(side_effect=comments)
+    connector.drop_authenticator_link_if_listed = AsyncMock()
+    connector._load_access_mode = AsyncMock(return_value=True)
+    connector._per_user = True
+    # Per-user mode reads a page confirmed by id again, so its answer needs the id.
+    connector._fetch_placeholder_object = AsyncMock(side_effect=lambda r: ("in_scope", {"id": r.external_record_id}))
+    connector.notify = AsyncMock()
+    with p1, p2, p3:
+        await connector._run_sync_once()
+
+    assert connector.notify.await_count == int(told)
+    assert connector.full_sync_coverage().read_failed is told
+    if told:
+        assert "ask them to reconnect their Notion account" in connector.notify.await_args.kwargs["message"]
+        assert connector.last_sync_summary == {"skipped": _COMMENTS_FORBIDDEN}, "one page, counted once"
 
 
 # ---- a pass that is interrupted ------------------------------------------------------------------------

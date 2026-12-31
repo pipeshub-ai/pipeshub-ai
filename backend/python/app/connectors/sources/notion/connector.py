@@ -347,6 +347,8 @@ _PLACEHOLDER_UNCHECKED = "Some pages whose parent page was not synced yet could 
 _ROW_VALUES_UNSTORED = "Some database row values could not be stored; they read as unknown until read again."
 # A page moved out of a database whose old values could not be cleared, nor the page marked to be read again.
 _CLEARS_UNSAVED = "Some pages moved out of a database could not be cleared of their old values."
+# The reason a run shows, counted per page, when Notion answers 403 for comments.
+_COMMENTS_FORBIDDEN = 'Notion refused to show the comments of a page; the "Read comments" capability may be missing.'
 
 
 def _as_unread(revision: str | None) -> str:
@@ -742,6 +744,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_saved: set[str] = set()
         # Ids whose comments the reader of the last walk was not allowed to see: not read, not "none".
         self._comments_refused: set[str] = set()
+        # The ids among them Notion answered 403 for, and the pages those belong to: there may be comments.
+        self._comments_forbidden: set[str] = set()
+        self._pages_comments_forbidden: set[str] = set()
         self._recheck: _CommentRecheck | None = None
         self._recheck_tries: Counter[str] = Counter()
         # Counts and ids of the person's pass now running, for its log line.
@@ -1086,6 +1091,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         if await self._load_access_mode():
             await self._run_per_user_sync()
+            await self._report_forbidden_comments()
             self._report_incomplete_reasons()
             return
 
@@ -1178,7 +1184,33 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     "or reindexing it, reads it again."
                 ),
             )
+        await self._report_forbidden_comments()
         self._report_incomplete_reasons()
+
+    async def _report_forbidden_comments(self) -> None:
+        """Once per run: say that Notion refused the comments of some pages, unless another person's pass read them.
+
+        Not :meth:`_mark_incomplete`: what is stored of them was kept, so a full sync may unlink the rest."""
+        pages = self._pages_comments_forbidden - self._comments_saved
+        if not pages:
+            return
+        for _ in pages:
+            self._mark_read_failed(_COMMENTS_FORBIDDEN)
+        note_unread_parts()
+        # No page count: the platform holds back a repeat of the same text, and a count changes from run to run.
+        await self.notify(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=f"{self.display_name}: couldn't read some comments",
+            message=(
+                "Notion refused to show the comments of some pages, so those comments may be missing from search "
+                "or out of date. "
+                + ('A connected person\'s Notion access may lack "Read comments": enable it on the integration or '
+                   "token they connected with, or ask them to reconnect their Notion account."
+                   if self._per_user else
+                   'Enable "Read comments" on the integration in Notion, or reconnect this connector.')
+            ),
+        )
 
     # ==================== Per-user access ====================
     #
@@ -2528,6 +2560,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._failed_this_pass = set()
         self._comments_saved = set()
         self._comments_refused = set()
+        self._comments_forbidden = set()
+        self._pages_comments_forbidden = set()
         self._recheck = None
         self._recheck_tries = Counter()
         self._property_read = _PropertyRead()
@@ -2558,6 +2592,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         ]
         # A person's token may lack "Read comments": it would read every page as having none.
         if todo and active_connection() is not None and not await self._token_reads_comments(todo[0]):
+            self._pages_comments_forbidden.update(todo)  # reported unless someone else's pass reads them
             todo = []
         read: list[str] = []
         batch: list[tuple[Record, list[Permission]]] = []
@@ -4532,6 +4567,18 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         record.external_revision_id = with_row_mark(_with_comment_digest(
             _edit_part(record.external_revision_id), comments_by_block
         ), mark)
+        # Comments Notion refused are unread, not gone: what is stored of them stays.
+        unread_files: dict[str, str] = {}
+        if existing is not None and obj_id in self._pages_comments_forbidden:
+            unread_files = await self._stored_comment_files(obj_id)
+            # Without its digest the page would be indexed again, and lose the comments it is indexed with. Not
+            # kept when the page is indexed again anyway: the digest would then stand for comments it lost.
+            if (
+                same_edit and not _is_unread(existing.external_revision_id)
+                and with_row_mark(existing.external_revision_id, mark) == existing.external_revision_id
+                and not _indexing_status_outdated(existing, enabled=indexing_enabled)
+            ):
+                record.external_revision_id = existing.external_revision_id
         self._walked_pages.add(obj_id)
         self._sync_comments.pop(obj_id, None)
         files_indexing_enabled = self._indexing_wanted(RecordType.FILE)
@@ -4547,11 +4594,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 and not _indexing_status_outdated(stored[f.external_record_id], enabled=files_indexing_enabled)
                 for f in files
             ):
-                current = {f.external_record_id for f in files}
+                current = {f.external_record_id for f in files} | unread_files.keys()
                 # Notion's edit time has minute precision, so a file removed within the minute
                 # leaves the revision as it was.
                 await self._prune_removed_files(obj_id, current)
-                kept = [existing.id, *(stored[i].id for i in current)]
+                kept = [existing.id, *(stored[i].id for i in current if i in stored)]
                 if is_live_record(existing):
                     self.progress.note_unchanged(kept)
                 if self.data_entities_processor.full_sync_running(self.connector_id):
@@ -4572,7 +4619,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 file_record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
             out.append((file_record, []))
         if existing is not None:
-            await self._prune_removed_files(obj_id, {f.external_record_id for f in files})
+            await self._prune_removed_files(obj_id, {f.external_record_id for f in files} | unread_files.keys())
+        if unread_files and self.data_entities_processor.full_sync_running(self.connector_id):
+            self._note_kept(list(unread_files.values()))
         return out
 
     def _note_kept(self, record_ids: list[str]) -> None:
@@ -4601,11 +4650,20 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._note_kept(kept)
         return kept
 
+    async def _stored_comment_files(self, page_id: str) -> dict[str, str]:
+        """The stored files of a page's comments: external id -> record id."""
+        children = await self.data_entities_processor.get_records_by_parent(self.connector_id, page_id)
+        return {
+            c.external_record_id: c.id for c in children or []
+            if c.record_type == RecordType.FILE and c.external_record_id.startswith(("ca_", "comment_attachment_"))
+        }
+
     async def _prune_removed_files(self, page_id: str, current_ids: set) -> None:
         """Delete the file records of a page whose attachment or comment attachment is gone.
 
         Called only after the page's attachments and comments were read in full, so a file
-        missing from them is gone from the page, not unread.
+        missing from them is gone from the page, not unread. When Notion refused the comments,
+        ``current_ids`` holds the stored comment files too.
         """
         children = await self.data_entities_processor.get_records_by_parent(self.connector_id, page_id)
         for child in children or []:
@@ -4895,7 +4953,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         # Fetch comments for page and all collected block IDs
         self._comments_refused.discard(page_id)
+        self._pages_comments_forbidden.discard(page_id)
+        asked = {page_id, *all_block_ids}
+        self._comments_forbidden -= asked
         all_comments = await self._fetch_comments_for_blocks(page_id, all_block_ids)
+        if not self._comments_forbidden.isdisjoint(asked):
+            self._pages_comments_forbidden.add(page_id)
+            self._comments_refused.add(page_id)  # one block's refusal too: the page's comments were not all read
 
         # Group comments by block_id
         comments_by_block: Dict[str, List[Tuple[Dict[str, Any], str]]] = {}
@@ -5046,11 +5110,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
                 if not response.success:
                     # 404 is Notion's answer for both "deleted" and "not shared with this
-                    # integration", and 403 for an integration without the Read comments
-                    # capability: no comments to read. Anything else (429, 5xx, 401) is a
+                    # integration": no comments to read. 403 is its answer without the Read
+                    # comments capability: the page is saved without them, and the run says so
+                    # (_report_forbidden_comments). Anything else (429, 5xx, 401) is a
                     # failure the caller must see, or the page indexes without its comments.
                     if self._comments_unavailable(response):
                         self._comments_refused.add(block_id)
+                        if self._comments_forbidden_by(response):
+                            self._comments_forbidden.add(block_id)
                         self.logger.debug(
                             "Comments unavailable for block %s (status %s); skipping",
                             block_id, response.status_code,
@@ -5082,6 +5149,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     error_code = data.get("code", "unknown")
                     if error_code in ("object_not_found", "restricted_resource"):
                         self._comments_refused.add(block_id)
+                        if error_code == "restricted_resource":
+                            self._comments_forbidden.add(block_id)
                         self.logger.debug(
                             "Comments unavailable for block %s (%s); skipping", block_id, error_code,
                         )
@@ -5115,18 +5184,29 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         return hide_page_references(all_comments) if self._per_user else all_comments
 
     def _comments_unavailable(self, response: object) -> bool:
-        """A failed comments call that means "there are none to read": not found, or the
-        integration lacks the Read comments capability (403 restricted_resource)."""
-        if self._is_definitive_not_found(response):
-            return True
+        """A failed comments call the page is still saved after: not found, or refused (``_comments_forbidden_by``)."""
+        return (
+            self._is_definitive_not_found(response)
+            or self._comments_forbidden_by(response)
+            or self._error_code(response) == "object_not_found"
+        )
+
+    def _comments_forbidden_by(self, response: object) -> bool:
+        """Notion refused the comments (403 restricted_resource: no Read comments capability). There may be some."""
         statuses = (getattr(response, "status_code", None), getattr(getattr(response, "data", None), "status", None))
-        if any(isinstance(st, int) and st == HTTPStatus.FORBIDDEN for st in statuses):
-            return True
+        return (
+            any(isinstance(st, int) and st == HTTPStatus.FORBIDDEN for st in statuses)
+            or self._error_code(response) == "restricted_resource"
+        )
+
+    @staticmethod
+    def _error_code(response: object) -> str | None:
+        """The ``code`` of a Notion error body; None when there is none to read."""
         try:
             body = response.data.json() if response.data is not None else None
         except Exception:
-            return False
-        return isinstance(body, dict) and body.get("code") in ("object_not_found", "restricted_resource")
+            return None
+        return body.get("code") if isinstance(body, dict) else None
 
     async def _fetch_comments_for_blocks(
         self,
