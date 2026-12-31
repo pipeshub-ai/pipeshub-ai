@@ -5,7 +5,14 @@ Unix socket; see web_behaviour_fakes for what is faked and why.
 """
 
 import pytest
-from web_behaviour_fakes import START_URL, FakeRecordsDb, FakeWeb, MakeConnector, Page, html_page
+from web_behaviour_fakes import (
+    START_URL,
+    FakeRecordsDb,
+    FakeWeb,
+    MakeConnector,
+    Page,
+    html_page,
+)
 
 
 def _page_urls(db: FakeRecordsDb) -> set[str]:
