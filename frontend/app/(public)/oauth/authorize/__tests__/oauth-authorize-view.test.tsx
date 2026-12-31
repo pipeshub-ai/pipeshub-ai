@@ -21,7 +21,8 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => params,
 }));
 
-vi.mock('@/config', () => ({
+vi.mock('@/config', async () => ({
+  ConsentWorkspace: (await import('../../components/consent-workspace')).ConsentWorkspace,
   useAuthStore: (fn: (s: { isHydrated: boolean; isAuthenticated: boolean }) => unknown) =>
     fn({ isHydrated: true, isAuthenticated: true }),
 }));
@@ -120,6 +121,16 @@ describe('OAuthAuthorizeView not-granted scopes', () => {
 
     expect(await screen.findByText(NOT_GRANTED_HEADING)).toBeTruthy();
     expect(screen.queryByText(OWNER_HINT)).toBeNull();
+  });
+
+  it('names the workspace being connected', async () => {
+    const response = consentResponse([]);
+    (response.data.consentData as { workspace?: { name: string } }).workspace = { name: 'Acme' };
+    get.mockResolvedValue(response);
+
+    render(h(Theme, null, h(OAuthAuthorizeView, null)));
+
+    expect(await screen.findByText('Workspace: Acme')).toBeTruthy();
   });
 
   it('names the host of a metadata document client, since the app picks its own name', async () => {
