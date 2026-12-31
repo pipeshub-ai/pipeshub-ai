@@ -296,6 +296,17 @@ class Org:
         return [{**d, "id": d.get("id") or d.get("_key")} for d in docs
                 if not d.get("isDeleted") and not d.get("isPlaceholder")]
 
+    async def unsettled(self, apps: list[str]) -> list[tuple[Any, ...]]:
+        """Every stored record of ``apps`` whose commenter mark is not false, placeholders and deleted ones included:
+        what the record query's probe may find."""
+        out = []
+        for app in apps:
+            for d in await self.p.get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": app}):
+                if d.get(COMMENTERS_PARTIAL_FIELD) is not False:
+                    out.append((d.get("recordType"), d.get("externalRecordId"), d.get("isPlaceholder"), d.get("isDeleted"),
+                                d.get(COMMENTERS_PARTIAL_FIELD), d.get(COMMENTER_COUNT_FIELD)))
+        return out
+
     async def stream(self, connector: Any, external_id: str) -> str:  # noqa: ANN401
         """The record's text as indexing streams it (which is when Confluence writes commenters)."""
         record = await self.processor.get_record_by_external_id(connector.connector_id, external_id)
@@ -520,7 +531,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         uk = org.user_key[person["email"].lower()]
         # Scoped to project B, which holds no record past the cap (project A's capped issue would say "at least").
         total, said, rows = await org.ask(SA, B, _commenter(uk))
-        assert (total, said) == (0, False), (person["account_id"], total, said)
+        assert (total, said) == (0, False), (person["account_id"], total, said, await org.unsettled(B))
         total, said, rows = await org.ask(SA, B, {"person": {"ids": [uk]}})
         assert said is False and hushed_doc["id"] not in rows, (person["account_id"], said)
 
