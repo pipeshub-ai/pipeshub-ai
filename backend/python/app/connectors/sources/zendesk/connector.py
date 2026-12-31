@@ -2061,10 +2061,24 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             try:
                 zone = await self._account_zone()
             except AccountTimeZoneUnread:
+                kept = await self._stored_due_date(ticket_id, existing)
                 self._due_dates_unread.add(ticket_id)
-                return getattr(existing, "due_date", None)
+                return kept
             day = parsed.astimezone(zone).date()
         return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
+
+    async def _stored_due_date(self, ticket_id: str, existing: Record | None) -> int | None:
+        """The due date the stored ticket holds. The external-id lookup gives a base ``Record``, which carries none, so
+        the typed ticket is read. A read that fails raises: the ticket is then set aside, never saved without its date."""
+        if existing is None:
+            return None
+        typed = await self.data_entities_processor.get_typed_record_by_external_id(
+            self.connector_id, ticket_id, raise_on_error=True)
+        if typed is None:
+            return None
+        if not isinstance(typed, TicketRecord):
+            raise TypeError("the stored record of a ticket is not a ticket")
+        return typed.due_date
 
     async def _account_zone_readable(self) -> bool:
         try:
@@ -2088,19 +2102,29 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return self._account_time_zone
         if self._account_time_zone is False:
             raise AccountTimeZoneUnread
+        # Which step failed, and Zendesk's status: a refused read (403, a token without account_settings:read) needs
+        # an admin, a settings answer naming no zone does not. Zendesk's own error text stays out of the log.
+        reason, status = "unanswered", None
         try:
             response = await self._call_api_with_retry(self._show_account_settings, "zendesk/account_settings")
-            data = response.data if response.success and isinstance(response.data, dict) else {}
+            status = response.status_code
+            if not response.success:
+                reason = "refused"
+                raise AccountTimeZoneUnread("the account settings read was refused")
+            data = response.data if isinstance(response.data, dict) else {}
             name = ((data.get("settings") or {}).get("localization") or {}).get("iana_time_zone")
             if not isinstance(name, str) or not name.strip():
+                reason = "no_zone"
                 raise AccountTimeZoneUnread("the account settings name no time zone")
+            reason = "unknown_zone"
             zone = ZoneInfo(name.strip())
         except ZendeskAuthError:
             raise
         except Exception as e:
             self._account_time_zone = False
             error_class.log_failure(self.logger, "zendesk.account_time_zone.unread", e, level=logging.WARNING,
-                                    include_error_text=False, connector_id=self.connector_id)
+                                    include_error_text=False, connector_id=self.connector_id, reason=reason,
+                                    status_code=status)
             raise AccountTimeZoneUnread from e
         self._account_time_zone = zone
         return zone
@@ -2488,8 +2512,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if remaining:
             # Zendesk does not touch a deleted group's tickets, so the export never
             # re-files them; re-read them here or the folder outlives its group.
-            await self._retry_pending_tickets(await self._ticket_ids_in_groups(remaining))
-            await self._save_due_dates_unread()
+            ticket_ids = await self._ticket_ids_in_groups(remaining)
+            await self._keep_due_dates_for_reread(ticket_ids)
+            await self._retry_pending_tickets(ticket_ids)
             remaining = await self._delete_empty_record_groups(
                 remaining, with_customer_groups=True
             )
@@ -2501,18 +2526,21 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             },
         )
 
-    async def _save_due_dates_unread(self) -> None:
-        """Add to the sync point the tickets saved without their due date after ``_sync_tickets`` recorded them (the
-        group cleanup's re-read): left off, nothing would read them again for it."""
-        if not self._due_dates_unread:
+    async def _keep_due_dates_for_reread(self, ticket_ids: list[str]) -> None:
+        """While the account's zone is unread, put the tickets the group cleanup is about to re-read on
+        ``dueDatePendingIds`` first. The re-read saves each one under its new group with its stored due date; recorded
+        only after it, a run stopped in between would leave a ticket no later run reads again (its group is gone, and
+        it is unchanged). A ticket without a due date costs one read once the zone reads."""
+        if not (entities.SOURCE_ATTRIBUTES_WRITE and ticket_ids) or await self._account_zone_readable():
             return
         state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
         carried = {str(ticket_id) for ticket_id in state.get("dueDatePendingIds") or []}
-        if self._due_dates_unread <= carried:
+        if set(ticket_ids) <= carried:
             return
         await self.records_sync_point.update_sync_point(
             SYNC_POINT_KEY,
-            {**state, **self._due_date_state(carried, beyond=bool(state.get("dueDatesBeyondRetry")))},
+            {**state, **self._due_date_state(carried | set(ticket_ids),
+                                             beyond=bool(state.get("dueDatesBeyondRetry")))},
         )
 
     async def _ticket_ids_in_groups(self, external_group_ids: list[str]) -> list[str]:
