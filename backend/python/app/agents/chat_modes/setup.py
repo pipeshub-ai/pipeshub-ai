@@ -68,6 +68,7 @@ from app.agents.chat_modes.prefetch import (
     PrefetchResult,
     filter_notice_constraint,
     prefetch_retrieval,
+    review_notice_constraint,
     search_failure_constraint,
     search_incomplete_constraint,
 )
@@ -564,6 +565,7 @@ def start_prefetch(
             read_in_full=bool(context.tool_state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
             time_range=query_info.get(TURN_TIME_RANGE_KEY),
             code_vector_scope=query_info.get("codeVectorScope"),
+            review_context=context.tool_state,
             # The turn's people: the graph context added to the hits names only what they admit.
             admit_ids=lambda ids: ids_by_turn_filters(context.tool_state, graph_provider, context.org_id, ids),
             choice=get_chat_extension().hit_choice(context.tool_state),
@@ -605,6 +607,8 @@ def apply_prefetch(
         goal.constraints.append(filter_notice_constraint(prefetch_result.filter_notice))
     elif prefetch_result is not None and prefetch_result.failure_notice:
         goal.constraints.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
+    if prefetch_result is not None and prefetch_result.review_notice:
+        goal.constraints.append(review_notice_constraint(prefetch_result.review_notice))
     if prefetch_result is None or prefetch_result.is_empty:
         if prefetch_result is not None and prefetch_result.chosen_note:
             goal.constraints.append(prefetch_result.chosen_note.strip())

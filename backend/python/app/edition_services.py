@@ -311,6 +311,8 @@ if TYPE_CHECKING:
     from app.connectors.sources.localKB.handlers.kh_listing_ext import (
         KnowledgeHubListing,
     )
+    from app.modules.retrieval.retrieved_review import RetrievalReview, RetrievedResults
+    from app.modules.retrieval.search_admission import SearchAdmission
     from app.modules.retrieval.selection_scope import VectorNarrowing
     from app.services.graph_db.interface.graph_db_provider import (
         IGraphDBProvider,
@@ -333,6 +335,47 @@ if TYPE_CHECKING:
 def register_extra_toolsets(registry: "ToolsetRegistry") -> None:
     """Register edition-specific agent toolsets. OSS: no-op."""
     pass
+
+
+def review_search_budget(admission: "SearchAdmission") -> float | None:
+    """Seconds a knowledge search gives ``review_search``, counted from the moment its admitted hits are known, or
+    None when the search is not reviewed (it starts nothing and waits for nothing). OSS: None."""
+    return None
+
+
+async def review_search(
+    admission: "SearchAdmission", hits: "list[dict[str, Any]]", call_id: str, deadline: float,
+) -> "tuple[Any, float] | None":
+    """Called by a knowledge search once its admitted hits are known, when ``review_search_budget`` gives it time:
+    ``admission`` answers what else this request would admit (``SearchAdmission.admit``), ``call_id`` names the call
+    and ``deadline`` (on ``retrieved_review.review_clock``) is when the search goes on. Answers ``(answer,
+    completed_at)``, stamped with ``review_clock`` once the answer is built; the search keeps an answer stamped by the
+    deadline on the admission (``SearchAdmission.review``) and cancels a review still running then. It must not
+    change ``hits``; the search's result never depends on it, and an error here is logged and ignored. OSS: nothing
+    to review."""
+    return None
+
+
+def review_budget(context: "Mapping[str, Any]") -> float | None:
+    """Seconds one review of a knowledge call's results (``review_retrieved``) may take for this request, counted
+    from the moment everything the call found is known, or None when the request has none (nothing is reviewed and
+    nothing is paid). Every reviewed call goes on at that moment plus the budget, whatever the review did, so how
+    quickly it answered or failed shows nothing. ``context`` is the request's chat state. OSS: None."""
+    return None
+
+
+async def review_retrieved(
+    context: "Mapping[str, Any]", call_id: str, results: "RetrievedResults", deadline: float,
+) -> "tuple[RetrievalReview, float] | None":
+    """Called by the knowledge search, the timeline search and the first-turn prefetch once everything a call found
+    is known and before any of it is shown: which of the records to keep, which to search again, which to
+    disclose and which copy of a record to cite (``app.modules.retrieval.retrieved_review``). Answers
+    ``(review, completed_at)``, stamped with ``retrieved_review.review_clock`` once the answer is built; the call uses
+    it only when stamped by ``deadline`` and cancels a review still running then. A copy to cite is read through
+    ``results.admission.read_cited`` before answering: the call reads nothing itself. It asks the person nothing. An
+    error, a late answer or one that does not hold up leaves the call's results as they are, or, in a request whose
+    state sets ``review_strict``, drops them. OSS: None, which keeps everything."""
+    return None
 
 
 def register_extra_agent_hooks(hooks: "HookRegistry", context: "AgentContext") -> None:
