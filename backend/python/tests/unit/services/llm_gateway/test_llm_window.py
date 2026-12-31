@@ -686,6 +686,109 @@ async def test_a_cancelled_trial_keeps_its_place_until_its_request_ends(
     assert w._seen[pk].limit == 2  # its 429 counted
 
 
+# -- slow servers, people on the key, two lanes --
+
+
+async def _rounds(w: LLMWindow, fleet: FleetRedis, clock: SimClock, prefix: str, latency: float, n: int, *, chat: bool = False) -> None:
+    for i in range(n):
+        assert int((await w._run(fleet, lua.ACQUIRE, PK, f"{prefix}{i}", 660_000, 100, "1", "0", "chat" if chat else ""))[0])
+        clock.advance_s(latency)
+        await w._settle(fleet, PK, f"{prefix}{i}", _ticket(), 100, latency)
+
+
+async def _grown(w: LLMWindow, fleet: FleetRedis, clock: SimClock) -> None:
+    for i in range(3):
+        await _clean_round(w, fleet, clock, f"grow{i}")
+    assert await _limit(w, fleet) == 7
+
+
+async def test_answers_that_slow_down_twice_send_it_back_to_the_start(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet, cap=7)
+    await _grown(w, fleet, sim_clock)
+    await _rounds(w, fleet, sim_clock, "same", 5.5, 48)
+    assert await _limit(w, fleet) == 7
+    await fleet.client().hset(fleet.key(f"llmw:{{{PK}}}:state"), mapping={"rn": 0, "rs": 0})  # a round starts here
+    await _rounds(w, fleet, sim_clock, "slow", 10.0, 24)
+    assert await _limit(w, fleet) == 7  # one slow round can be chance
+    await _rounds(w, fleet, sim_clock, "slower", 10.0, 24)
+    assert await _limit(w, fleet) == 4
+
+
+async def test_slow_answers_mean_nothing_when_the_provider_states_its_limits(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet, cap=7)
+    await _grown(w, fleet, sim_clock)
+    hints = RateHints(60_000, None, 0.9, 30)
+    for i in range(60):
+        assert (await _ask(w, fleet, f"s{i}"))[0]
+        sim_clock.advance_s(12)
+        await w._settle(fleet, PK, f"s{i}", _ticket(hints=hints), 100, 12.0)
+    assert await _limit(w, fleet) == 7
+
+
+async def test_people_on_the_key_keep_an_unstated_window_at_its_start(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet, cap=7)
+    await _grown(w, fleet, sim_clock)
+
+    async def limit(token: str, chat: str) -> int:
+        return int((await w._run(fleet, lua.ACQUIRE, PK, token, 1, 100, "0", "0", chat))[2])
+
+    assert await limit("a", "chat") == 4
+    assert await limit("b", "") == 7
+
+
+async def test_people_on_the_key_leave_a_stated_window_alone(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet, cap=7)
+    await _grown(w, fleet, sim_clock)
+    assert (await _ask(w, fleet, "s"))[0]
+    sim_clock.advance_s(5)
+    await w._settle(fleet, PK, "s", _ticket(hints=RateHints(60_000, None, 0.9, 30)), 100, 5.0)
+    assert int((await w._run(fleet, lua.ACQUIRE, PK, "c", 1, 100, "0", "0", "chat"))[2]) == 7
+
+
+async def test_later_work_lets_the_first_lane_go_first_but_not_for_ever(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet, start=1, cap=1)
+
+    async def ask(token: str, later: str) -> bool:
+        return bool(int((await w._run(fleet, lua.ACQUIRE, PK, token, 660_000, 100, "0", later, ""))[0]))
+
+    async def done(token: str) -> None:
+        await w._settle(fleet, PK, token, _ticket(), 100, 1.0)
+
+    assert await ask("classify1", "1")
+    assert not await ask("index1", "0")
+    await done("classify1")
+    assert not await ask("classify2", "1")
+    assert await ask("index1", "0")
+    await done("index1")
+    assert await ask("classify2", "1")  # nobody waits in the first lane
+    sim_clock.advance_s(11)
+    assert not await ask("index2", "0")
+    await done("classify2")
+    assert await ask("classify3", "1")  # its last turn was over ten seconds ago
+
+
+async def test_stage_jobs_and_classification_are_the_later_lane(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = _window(fleet)
+    seen: list[bool] = []
+    slot = w.slot
+
+    def spy(*args: object, later: bool = False, **kw: object) -> object:
+        seen.append(later)
+        return slot(*args, later=later, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(w, "slot", spy)
+    gateway = LLMGateway(4, window=w)
+
+    async def send() -> str:
+        return "ok"
+
+    await gateway.call(send, provider="p", credential="c")
+    await gateway.call(send, provider="p", credential="c", call_site="classify")
+    with llm_job("job"):
+        await gateway.call(send, provider="p", credential="c")
+    assert seen == [False, True, True]
+
+
 # -- simulated providers: a sliding one-minute limit, an endless backlog, a clock the test moves --
 
 

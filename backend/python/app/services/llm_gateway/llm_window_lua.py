@@ -6,7 +6,11 @@ The state hash: ``limit`` calls at once; ``ceil`` / ``ceil_until`` the level a r
 ``next_at`` the earliest next start, ``next_by`` the call that reserved it, ``gap`` the spacing it took and ``base`` the part of
 that not due to the stated request rate; ``lgap`` the learned spacing (ms); ``rreq`` / ``rtok`` the stated request and token
 rates we may use (per ms) and ``rreq_at`` / ``rtok_at`` when each was last stated; ``lat`` / ``tok`` the average duration (ms)
-and size of a call.
+and size of a call; ``base_first`` / ``base_later`` the usual duration at the starting size or below, per lane, and ``rn`` / ``rs``
+/ ``slow`` the answers of this round, the sum of their durations relative to it and the slow rounds in a row; ``first_at`` when
+a first-lane call last had to wait and ``later_at`` the last start of a later-lane one.
+
+The last argument is ``chat`` while people use the same provider key.
 """
 
 _PRELUDE = """
@@ -24,6 +28,7 @@ local flat = redis.call('HGETALL', st)
 for i = 1, #flat, 2 do s[flat[i]] = tonumber(flat[i + 1]) end
 local now = now_ms(ARGV[1])
 local start, cap = tonumber(ARGV[2]), tonumber(ARGV[3])
+local chatting = ARGV[#ARGV] == 'chat'
 for _, name in ipairs({'rreq', 'rtok'}) do
   if s[name] and (s[name .. '_at'] or 0) < now - RATE_TTL then
     s[name] = nil
@@ -40,16 +45,21 @@ local function needed()
   if rate == nil or s.lat == nil then return cap end
   return math.max(1, math.ceil(rate * s.lat * 1.2))
 end
+-- Stated rates leave chat its share. Without them the starting size is all that is known to leave it room.
+local function ceiling_now()
+  if chatting and not s.rreq and not s.rtok then return math.min(cap, start) end
+  return cap
+end
 local function effective()
-  return math.max(1, math.min(s.limit or start, cap, needed()))
+  return math.max(1, math.min(s.limit or start, ceiling_now(), needed()))
 end
 """
 
-# ARGV: now, start, cap, token, lease_ms, tokens, force
+# ARGV: now, start, cap, token, lease_ms, tokens, force, later (1: work that others go before), chat
 # -> {granted, wait_ms, limit, in flight}
 ACQUIRE = _PRELUDE + """
 local token, lease = ARGV[4], tonumber(ARGV[5])
-local tokens, force = tonumber(ARGV[6]), ARGV[7] == '1'
+local tokens, force, later = tonumber(ARGV[6]), ARGV[7] == '1', ARGV[8] == '1'
 redis.call('ZREMRANGEBYSCORE', leases, '-inf', now)
 local inflight = redis.call('ZCARD', leases)
 local limit = effective()
@@ -60,10 +70,18 @@ redis.call('EXPIRE', st, STATE_TTL)
 -- At one place that would be any lone caller, so there a second call has to ask.
 if inflight + ((force or limit > 1) and 1 or 0) >= limit or (not force and (s.next_at or 0) > now) then redis.call('HSET', st, 'full_at', now) end
 if not force then
-  if (s.block_until or 0) > now then return {0, math.ceil(s.block_until - now), limit, inflight} end
-  if (s.next_at or 0) > now then return {0, math.ceil(s.next_at - now), limit, inflight} end
-  if inflight >= limit then return {0, 250, limit, inflight} end
+  local wait = 0
+  if (s.block_until or 0) > now then wait = math.ceil(s.block_until - now)
+  elseif (s.next_at or 0) > now then wait = math.ceil(s.next_at - now)
+  elseif inflight >= limit then wait = 250
+  -- A first-lane call asked in the last moments and is still waiting: it goes first, but not for ever.
+  elseif later and (s.first_at or 0) > now - 3000 and (s.later_at or 0) > now - 10000 then wait = 250 end
+  if wait > 0 then
+    if not later then redis.call('HSET', st, 'first_at', now) end
+    return {0, wait, limit, inflight}
+  end
 end
+redis.call('HSET', st, later and 'later_at' or 'first_at', later and now or 0)
 local base = s.lgap or 0
 if tokens <= 0 then tokens = s.tok or 0 end
 -- A call of up to a whole minute's stated tokens needs two minutes at half the rate. A larger one is an estimate gone wrong or
@@ -80,14 +98,16 @@ return {1, 0, limit, inflight + 1}
 
 # ARGV: now, start, cap, token, lease_ms, verdict (ok | throttle | none | unsent), retry_after_ms (-1 not sent), latency_ms, tokens,
 #       requests/min we may use (0 not stated), tokens/min we may use, share left (-1 not stated), its reset_ms (-1),
-#       grow_ms, grow_stated_ms, hold_ms, ceiling_ms, low_share, empty_share
-# -> {limit, what changed ('' | cut | grow), rates stated (0 | 1), in flight}
+#       grow_ms, grow_stated_ms, hold_ms, ceiling_ms, low_share, empty_share, later, slower, round_calls, chat
+# -> {limit, what changed ('' | cut | slow | grow), rates stated (0 | 1), in flight}
 SETTLE = _PRELUDE + """
 local token, lease, verdict = ARGV[4], tonumber(ARGV[5]), ARGV[6]
 local retry_after, latency, tokens = tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9])
 local rpm, tpm, left, reset = tonumber(ARGV[10]), tonumber(ARGV[11]), tonumber(ARGV[12]), tonumber(ARGV[13])
 local grow, grow_stated, hold, ceiling = tonumber(ARGV[14]), tonumber(ARGV[15]), tonumber(ARGV[16]), tonumber(ARGV[17])
 local low, empty = tonumber(ARGV[18]), tonumber(ARGV[19])
+local lane = ARGV[20] == '1' and 'base_later' or 'base_first'
+local slower, round = tonumber(ARGV[21]), tonumber(ARGV[22])
 local expiry = redis.call('ZSCORE', leases, token)
 local started = expiry and (tonumber(expiry) - lease) or (now - latency)
 redis.call('ZREM', leases, token)
@@ -115,6 +135,20 @@ local stated = s.rreq ~= nil or s.rtok ~= nil
 local limit, changed = math.min(s.limit or start, cap), ''
 s.grew_at = s.grew_at or now
 local throttled = verdict == 'throttle'
+-- A server that queues never refuses: past what it serves at once, every answer only takes longer, chat's too. A hosted provider
+-- that states its rates says when to stop, so this is for the others.
+if verdict == 'ok' and not stated and not chatting then
+  if limit <= start then
+    -- Calls sent before a cut still carry the load it ended.
+    if started > (s.cut_at or -1) then s[lane] = s[lane] and (s[lane] * 0.9 + latency * 0.1) or latency end
+  elseif (s[lane] or 0) > 0 then
+    s.rn, s.rs = (s.rn or 0) + 1, (s.rs or 0) + latency / s[lane]
+    if s.rn >= math.max(round, limit) then
+      s.slow = s.rs / s.rn > slower and (s.slow or 0) + 1 or 0
+      s.rn, s.rs = 0, 0
+    end
+  end
+end
 local scarce = left >= 0 and left < low
 
 if throttled or scarce then
@@ -127,21 +161,28 @@ if throttled or scarce then
     end
     limit = math.max(1, math.floor(math.min(limit, effective()) / 2))
     s.cut_at, s.grew_at, s.hold_until = now, now, now + hold
+    s.rn, s.rs, s.slow = 0, 0, 0
     changed = 'cut'
   end
   local wait = 0
   if throttled then wait = retry_after >= 0 and retry_after or 2000 end
   if scarce and left < empty then wait = math.max(wait, reset >= 0 and reset or 5000) end
   if wait > 0 then s.block_until = math.max(s.block_until or 0, now + math.min(wait, 60000)) end
+elseif (s.slow or 0) >= 2 then
+  -- One round can be slow by chance; two are the server.
+  s.ceil, s.ceil_until = math.max(1, limit - 1), now + ceiling
+  limit = math.min(limit, start)
+  s.cut_at, s.grew_at, s.hold_until, s.slow = now, now, now + hold, 0
+  changed = 'slow'
 else
   local every = stated and grow_stated or grow
-  if now >= (s.hold_until or 0) and now - s.grew_at >= every and (s.full_at or -1) >= now - every then
+  if (s.slow or 0) == 0 and now >= (s.hold_until or 0) and now - s.grew_at >= every and (s.full_at or -1) >= now - every then
     if (s.lgap or 0) > 0 then
       s.lgap = s.lgap / 2
       if s.lgap < 1000 then s.lgap = 0 end
       s.grew_at, changed = now, 'grow'
     else
-      local top = math.min(cap, needed())
+      local top = math.min(ceiling_now(), needed())
       if (s.ceil_until or 0) > now then top = math.min(top, s.ceil) end
       if limit < top then
         limit = limit + 1
@@ -151,7 +192,8 @@ else
   end
 end
 s.limit = limit
-for _, name in ipairs({'limit', 'ceil', 'ceil_until', 'hold_until', 'cut_at', 'grew_at', 'block_until', 'lgap', 'rreq', 'rtok', 'rreq_at', 'rtok_at', 'lat', 'tok'}) do
+for _, name in ipairs({'limit', 'ceil', 'ceil_until', 'hold_until', 'cut_at', 'grew_at', 'block_until', 'lgap', 'rreq', 'rtok', 'rreq_at', 'rtok_at', 'lat', 'tok',
+  'base_first', 'base_later', 'rn', 'rs', 'slow'}) do
   if s[name] ~= nil then redis.call('HSET', st, name, string.format('%.17g', s[name])) end
 end
 redis.call('EXPIRE', st, STATE_TTL)

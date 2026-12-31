@@ -511,7 +511,8 @@ class LLMGateway:
 
     @contextlib.asynccontextmanager
     async def _call_slot(
-        self, provider: str, pk: str, cls: str, est_tokens: int, *, sent_any: bool = False, requests: int = 0, charged: int = 0
+        self, provider: str, pk: str, cls: str, est_tokens: int, *, later: bool = False, sent_any: bool = False,
+        requests: int = 0, charged: int = 0,
     ) -> AsyncIterator[Ticket]:
         """A place among the calls in flight: the fixed cap's, or the key's window when calls are sized automatically."""
         if self._window is None:
@@ -521,7 +522,9 @@ class LLMGateway:
         max_wait_s = MAX_WAIT_S if _job_trace.get() is None else MAX_WAIT_JOB_S
         # Only this call's own waits raise it: a body that raises ``WindowBusy`` lost its place before anything was sent.
         try:
-            async with self._window.slot(pk, est_tokens, self._limiter.slot, max_wait_s=max_wait_s) as ticket:
+            async with self._window.slot(
+                pk, est_tokens, self._limiter.slot, max_wait_s=max_wait_s, later=later
+            ) as ticket:
                 yield ticket
         except WindowBusy as exc:
             # The outage callers already handle: nothing was sent, so the job waits without a slot and is not charged.
@@ -654,7 +657,8 @@ class LLMGateway:
             lease = None
             try:
                 async with self._call_slot(
-                    provider, pk, cls, est_tokens, sent_any=sent_any, requests=requests_total, charged=charged_total
+                    provider, pk, cls, est_tokens, later=trace is not None or site == "classify", sent_any=sent_any,
+                    requests=requests_total, charged=charged_total,
                 ) as ticket, self._member_slot(
                     provider, pk, cls, sent_any=sent_any, requests=requests_total, charged=charged_total
                 ):

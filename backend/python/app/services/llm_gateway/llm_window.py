@@ -13,6 +13,12 @@ The window of a key (model, endpoint and credential) lives in Redis and is share
 * **A 429, or little of a stated limit left,** halves the window at once and stops growth for ``HOLD_S``. After a 429 it also
   stays below the refused level for ``CEILING_S``. A key refused even at one call at a time has its calls spaced out.
 
+* **Answers that take longer** (``SLOWER``) than at the starting size, two rounds in a row and with no stated limits, mean a server
+  that queues instead of refusing: back to the starting size.
+* **People using the same provider key** (``chat_presence``) keep a window without stated limits at its starting size, and no
+  call starts while the provider refuses theirs.
+* **Two lanes.** What makes a file searchable goes before what comes after it (``later``: classification, named entities).
+
 It never grows past ``INDEXING_LLM_AUTO_MAX`` (16). When Redis cannot answer, a call takes the fixed cap instead. A call that
 would wait longer than its caller can spend is refused with nothing sent (``WindowBusy``), so its job pauses without a slot.
 
@@ -38,6 +44,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from app.core.org_context import spawn_detached, spawn_in_request
 from app.services.llm_gateway import llm_window_lua as lua
 from app.services.llm_gateway import wire
+from app.services.llm_gateway.chat_presence import chat_state
 from app.services.llm_gateway.fleet_redis import get_fleet_redis
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
 from app.utils.env_utils import env_int
@@ -67,6 +74,11 @@ HOLD_S = 600.0
 CEILING_S = 3600.0
 LOW_SHARE = 0.2
 EMPTY_SHARE = 0.05
+SLOWER = 1.5
+#: Calls differ in length, so a round is judged by this many answers.
+ROUND_CALLS = 24
+#: How long an answer about people using the key is good for.
+CHAT_FRESH_S = 3.0
 #: Token limits count the answer too, and only the input is known before a call.
 OUTPUT_ALLOWANCE = 1.25
 REDIS_OP_TIMEOUT_S = 2.0
@@ -130,6 +142,7 @@ class Ticket:
     #: Settles the call and gives its lease back. Whoever sets ``handed_over`` calls it, once the request has ended.
     finish: Callable[[], Awaitable[None]] | None = None
     handed_over: bool = False
+    later: bool = False
 
     async def confirm(self) -> None:
         """After another wait: raises ``WindowBusy`` when the lease ran out meanwhile, as the place may be another call's now."""
@@ -160,6 +173,9 @@ class _Seen:
     published_at: float = 0.0
     published: int = 0
     stated: tuple[float | None, float | None] | None = None
+    origin: wire.Origin | None = None
+    chat: tuple[bool, bool] = (False, False)
+    chat_at: float | None = None
 
 
 class LLMWindow:
@@ -195,12 +211,13 @@ class LLMWindow:
     @contextlib.asynccontextmanager
     async def slot(
         self, pk: str, tokens: int, fallback: Callable[[], contextlib.AbstractAsyncContextManager[None]],
-        *, max_wait_s: float = MAX_WAIT_S,
+        *, max_wait_s: float = MAX_WAIT_S, later: bool = False,
     ) -> AsyncGenerator[Ticket, None]:
         """Hold a place in the key's window for one call. ``fallback`` is the fixed cap: it is what admits the call in
-        ``observe`` mode and whenever the window's Redis cannot be read. Raises ``WindowBusy`` past ``max_wait_s``."""
+        ``observe`` mode and whenever the window's Redis cannot be read. Raises ``WindowBusy`` past ``max_wait_s``. ``later`` lets the
+        key's other waiting calls go first."""
         fleet = self._fleet()
-        ticket = Ticket()
+        ticket = Ticket(later=later)
         if fleet is None:
             async with fallback():
                 yield ticket
@@ -208,7 +225,7 @@ class LLMWindow:
         size = int(max(0, tokens) * OUTPUT_ALLOWANCE)
         if self.mode != "on":
             async with fallback():
-                token = await self._acquire(fleet, pk, size, force=True)
+                token = await self._acquire(fleet, pk, size, force=True, later=later)
                 self._start(fleet, pk, token, ticket)
                 ticket.finish = functools.partial(self._finish, fleet, pk, token, ticket, size)
                 try:
@@ -218,7 +235,7 @@ class LLMWindow:
                         await ticket.finish()
             return
         give_up_at = self._monotonic() + max_wait_s
-        token = await self._acquire(fleet, pk, size, force=False, max_wait_s=max_wait_s)
+        token = await self._acquire(fleet, pk, size, force=False, max_wait_s=max_wait_s, later=later)
         if token is None:
             async with fallback():
                 yield ticket
@@ -252,7 +269,7 @@ class LLMWindow:
         ticket.renew = renew
 
     async def _acquire(
-        self, fleet: FleetRedis, pk: str, tokens: int, *, force: bool, max_wait_s: float = MAX_WAIT_S
+        self, fleet: FleetRedis, pk: str, tokens: int, *, force: bool, max_wait_s: float = MAX_WAIT_S, later: bool = False
     ) -> str | None:
         """A lease on the key's window, or None when Redis could not say. Waits for room unless ``force``."""
         token = uuid.uuid4().hex
@@ -264,13 +281,21 @@ class LLMWindow:
                 if not force:
                     try:
                         async with asyncio.timeout(max_wait_s):
-                            await stack.enter_async_context(self._turn(pk).slot())
+                            await stack.enter_async_context(self._turn(f"{pk}:later" if later else pk).slot())
                     except TimeoutError:
                         raise WindowBusy(BUSY_RETRY_AFTER_S) from None
                 while True:
+                    chatting, refused = await self._chat(fleet, pk)
+                    if refused and not force:
+                        # The provider is refusing people: nothing of ours goes out meanwhile.
+                        if self._monotonic() + _POLL_MAX_S > give_up_at:
+                            raise WindowBusy(BUSY_RETRY_AFTER_S)
+                        await self._sleep(_POLL_MAX_S * random.uniform(1.0, 1.1))
+                        continue
                     asked = True
                     granted, wait_ms, limit, in_flight = await self._run(
-                        fleet, lua.ACQUIRE, pk, token, self._lease_ms, tokens, "1" if force else "0"
+                        fleet, lua.ACQUIRE, pk, token, self._lease_ms, tokens, "1" if force else "0", "1" if later else "0",
+                        "chat" if chatting else "",
                     )
                     self._note(pk, int(limit), int(in_flight))
                     if int(granted):
@@ -321,6 +346,8 @@ class LLMWindow:
             verdict = "ok"
         if seen is not None:
             hints = seen.rate_hints
+            if seen.origin is not None:
+                self._note_origin(pk, seen.origin)
             retry_after = -1.0 if seen.retry_after is None else seen.retry_after * 1000
         try:
             limit, changed, stated, in_flight = await self._run(
@@ -330,7 +357,7 @@ class LLMWindow:
                 hints.left if hints and hints.left is not None else -1,
                 int(hints.left_reset_s * 1000) if hints and hints.left_reset_s is not None else -1,
                 int(GROW_EVERY_S * 1000), int(GROW_EVERY_STATED_S * 1000), int(HOLD_S * 1000), int(CEILING_S * 1000),
-                LOW_SHARE, EMPTY_SHARE,
+                LOW_SHARE, EMPTY_SHARE, "1" if ticket.later else "0", SLOWER, ROUND_CALLS, "chat" if self._chatting(pk) else "",
             )
         except Exception as exc:
             self._log_unavailable(exc)
@@ -366,6 +393,32 @@ class LLMWindow:
         # The loop keeps only weak references to its tasks.
         self._releases.add(task)
         task.add_done_callback(self._releases.discard)
+
+    def _note_origin(self, pk: str, origin: wire.Origin) -> None:
+        with self._lock:
+            entry = self._entry_locked(pk)
+            if entry.origin != origin:
+                entry.origin, entry.chat_at = origin, None
+
+    def _chatting(self, pk: str) -> bool:
+        with self._lock:
+            return self._entry_locked(pk).chat[0]
+
+    async def _chat(self, fleet: FleetRedis, pk: str) -> tuple[bool, bool]:
+        """Whether people use the key, and whether it is refusing them. Unknown before this process's first answer from it, and
+        read as no when Redis cannot say: the window's own rules still hold."""
+        with self._lock:
+            entry = self._entry_locked(pk)
+            origin, now = entry.origin, self._monotonic()
+            if origin is None or (entry.chat_at is not None and now - entry.chat_at < CHAT_FRESH_S):
+                return entry.chat
+            entry.chat_at = now
+        state = (False, False)
+        with contextlib.suppress(Exception):
+            state = await chat_state(fleet, origin)
+        with self._lock:
+            entry.chat = state
+        return state
 
     def _note_stated(self, pk: str, hints: RateHints) -> None:
         """Say once per process and value what a provider states, so an operator can see it (``observe``)."""

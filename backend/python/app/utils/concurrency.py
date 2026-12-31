@@ -132,12 +132,16 @@ async def indexing_llm_slot(provider: str = "", credential: str = "", est_tokens
             yield
         return
     from app.services.llm_gateway.fleet_breaker import provider_pk
+    from app.services.llm_gateway.gateway import current_job_trace
     from app.utils.llm import LLMUnavailableError
 
     async with AsyncExitStack() as stack:
         try:
             ticket = await stack.enter_async_context(
-                window.slot(provider_pk(provider, credential), est_tokens, _indexing_llm_semaphore().slot)
+                window.slot(
+                    provider_pk(provider, credential), est_tokens, _indexing_llm_semaphore().slot,
+                    later=current_job_trace() is not None,
+                )
             )
         except WindowBusy as exc:
             raise LLMUnavailableError(
