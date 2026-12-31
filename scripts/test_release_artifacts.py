@@ -244,12 +244,15 @@ esac""")
         release_jobs = jobs("release-publish.yml")
         build = "${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}"
         # A fork that signs with a key keeps it in release-signing, behind the reviewers.
-        sign = "${{ github.ref_type != 'tag' && 'release-rehearsal' || vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}"
+        # A partial re-run keeps the result of `approve`, so from the second attempt on the reviewers are asked by the jobs themselves.
+        sign = ("${{ github.ref_type != 'tag' && 'release-rehearsal' || (vars.RELEASE_SIGNING == 'key' || github.run_attempt != '1') "
+                "&& 'release-signing' || 'release-build' }}")
+        promote = "${{ github.event_name == 'push' && github.run_attempt == '1' && 'release-build' || 'dockerhub-publish' }}"
         after = "${{ vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}"
         # The preflight only asks whether the token is set where it must not be.
         holders = {name for name, job in release_jobs.items() if "secrets.DOCKERHUB_TOKEN }}" in str(job)}
         self.assertEqual({name: release_jobs[name].get("environment") for name in holders}, {
-            "build": build, "build-sandbox": build, "build-stores": build, "promote": build, "sign": sign,
+            "build": build, "build-sandbox": build, "build-stores": build, "promote": promote, "sign": sign,
             "mirror-ghcr": "release-build", "chart": after, "offline-bundle": after})
         # Another workflow on a tagged commit would give the token to whoever can start it from the tag.
         self.assertEqual([p.name for p in sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
@@ -274,6 +277,16 @@ esac""")
             self.assertLessEqual({"sign", "promote"}, set(job["needs"]), name)
             self.assertIn("needs.promote.outputs.published == 'true'", job["if"], name)
             self.assertNotRegex(job["if"], r"always\(\)|cancelled\(\)|failure\(\)", name)
+
+    def test_a_run_whose_tag_has_moved_signs_nothing(self) -> None:
+        steps = jobs("release-publish.yml")["sign"]["steps"]
+        self.assertEqual((steps[0]["name"], steps[0]["if"]), ("The tag still names this commit", "github.ref_type == 'tag'"))
+        self.assertNotIn("continue-on-error", steps[0])
+        for answer, code in (("echo aaa", 0), ("echo bbb", 1), ("exit 1", 1), ("true", 1)):
+            with self.subTest(answer=answer):
+                self.stub("gh", f'[ "$2" = repos/o/r/commits/tags/v1.4.0 ] || exit 9\n{answer}')
+                done = self.bash(steps[0]["run"], GITHUB_REPOSITORY="o/r", GITHUB_REF_NAME="v1.4.0", GITHUB_SHA="aaa")
+                self.assertEqual(done.returncode, code, done.stdout + done.stderr)
 
     def test_the_workflow_step_fails_closed(self) -> None:
         tree = self.tagged_tree("1.4.0", "1.4.0")

@@ -231,6 +231,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # The one approval of a pushed tag: the go-ahead to sign and publish if every check passes. It is asked for at the start and
   # the builds do not wait for it, so it can be given at any time. `sign` and `promote` need it, and every gate besides.
+  # It counts for the first attempt only: a partial re-run keeps this job's result, so there both ask the reviewers themselves.
   # A rehearsal from a branch signs nothing, so it asks nobody (release-signing accepts only release tags).
   approve:
     name: Approve signing and publishing
@@ -801,9 +802,9 @@ jobs:
     needs: [resolve, preflight, approve, verify, verify-stores, security, scan, scan-sandbox, scan-stores]
     # No job-level `if`: promote needs this job to succeed, and a skipped job must never stand in for a gate.
     runs-on: ubuntu-latest
-    # A tag run signs, after `approve`; a key is kept in release-signing, whose reviewers are asked again. A branch
-    # rehearsal signs nothing, so it must not need these environments, which only release tags may use.
-    environment: ${{ github.ref_type != 'tag' && 'release-rehearsal' || vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}
+    # A tag run signs, after `approve`. The reviewers of release-signing are asked again on a re-run, and for a key, which is
+    # kept there. A branch rehearsal signs nothing, so it must not need these environments, which only release tags may use.
+    environment: ${{ github.ref_type != 'tag' && 'release-rehearsal' || (vars.RELEASE_SIGNING == 'key' || github.run_attempt != '1') && 'release-signing' || 'release-build' }}
     permissions:
       contents: read
       id-token: write
@@ -844,6 +845,19 @@ jobs:
             prefix: '17-'
             suffix: ''
     steps:
+      # An early approval may outlive its tag: one deleted and put on a corrected commit starts a run of its own.
+      - name: The tag still names this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          now="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)" || now="unknown"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. Nothing is signed or published. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Is signing on for this run
         id: plan
         env:
@@ -987,7 +1001,7 @@ jobs:
     name: Publish release tags
     needs: [resolve, preflight, approve, verify, verify-stores, security, scan, scan-sandbox, scan-stores, sign]
     runs-on: ubuntu-latest
-    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
+    environment: ${{ github.event_name == 'push' && github.run_attempt == '1' && 'release-build' || 'dockerhub-publish' }}
     permissions:
       contents: read
     outputs:

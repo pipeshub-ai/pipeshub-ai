@@ -176,12 +176,18 @@ builds do not wait for it, so give it whenever you like. It means: sign and
 publish if every check passes. Once approved, signing, the release tags, the
 chart, the GHCR copies and the offline bundles follow on their own
 (`release-build`, which has no reviewer and accepts only `v*` tags). To stop an
-approved release, cancel its run before "Publish release tags". A run started with "Run workflow"
-waits for an approval before it builds and again before it publishes (`dockerhub-publish`).
-**Re-run failed jobs** does not ask again once `approve` has passed; re-running all
-jobs does. A fork that signs with a key (kept in `release-signing`) approves the
-signing, the chart and the offline bundles too. Tag only commits on `main` or `release/*`: a
-tagged commit runs its own copy of the workflow, with the Docker Hub token.
+approved release, cancel its run before "Publish release tags".
+
+The approval counts for the first attempt only. When a run is re-run, whole or in
+part, `sign` (`release-signing`) and `promote` (`dockerhub-publish`) each ask
+again; the chart, the GHCR copies and the offline bundles do not, because they publish only
+what `promote` has published. A run started with "Run workflow" also waits before it
+builds and before it publishes (`dockerhub-publish`). A fork that signs with a key
+(kept in `release-signing`) approves the signing and the offline bundles too.
+
+Tag only commits on `main` or `release/*`: a tagged commit runs its own copy of
+the workflow, with the Docker Hub token. If a tag is moved, the run it started
+before signs nothing.
 
 A stable release is refused before anything is built unless it runs from its
 own tag, `RELEASE_SIGNING` is set, the `release-signing` environment has a
