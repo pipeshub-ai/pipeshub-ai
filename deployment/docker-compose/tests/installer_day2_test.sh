@@ -2319,7 +2319,10 @@ check_exact "the engine-only path writes it before it restarts the app" "$(val "
 
 echo "== The one-line upgrade of an install made by a released installer =="
 real="$TMP_ROOT/real-release"; mkdir -p "$real"; cp -R "$COMPOSE_DIR/." "$real/"; rm -rf "$real/tests"
-compose_release() { bash -c "$(fn_text compose_is_1x)"$'\n''if compose_is_1x "$1"; then echo 1.x; else echo 2.x; fi' _ "$1"; } # args: the file's text
+# On its input: Linux takes no single argument of 128 KB, which the Compose file is over.
+compose_release() { # args: the file's text
+  bash -c "$(fn_text compose_is_1x)"$'\n''if compose_is_1x "$(cat)"; then echo 1.x; else echo 2.x; fi' <<<"$1"
+}
 released_tags_missing() { # args: repository-folder -> the release tags this test installs from that it lacks
   local tag missing=""
   for tag in v1.0.0 v1.2.0 v1.3.0; do
