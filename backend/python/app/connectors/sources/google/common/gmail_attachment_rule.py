@@ -38,16 +38,19 @@ GMAIL_ATTACHMENT_RULE_VERSION = 1
 _OPAQUE = frozenset({"application/pkcs7-mime", "application/x-pkcs7-mime", "multipart/encrypted"})
 _SIGNATURES = frozenset({"application/pkcs7-signature", "application/x-pkcs7-signature", "application/pgp-signature"})
 # The body is the sender's, and the scan runs on the sync's event loop. A pattern that searches to the end for every
-# opener that never closes ("<a", "<style>", "url(") costs time quadratic in the body, so the scanners below move only
-# forward. A tag is read in order, as HTML reads one: a quoted attribute value (after "=") may hold ">", and a tag that
-# never ends, or a quoted value never closed, takes the rest of the body. A style block is what
-# ``<style\b[^>]*>(.*?)</style\s*>`` finds as findall. Possessive quantifiers (``*+``) do not change what a pattern
-# matches here, only that it does not backtrack into a run it cannot use.
-_TAG_START = re.compile(r"<[a-z]", re.IGNORECASE)
+# opener that never closes ("<a", "<style>", "url(") costs time quadratic in the body, so the scanner below moves only
+# forward. It reads the body in order, as HTML does: a comment (``<!-- ... -->``, ``--!>``, or the short ``<!-->`` and
+# ``<!--->``), a bogus comment (``<!...>``, ``<?...>``, ``</`` with no tag name) and an end tag hold no tag; a quoted
+# attribute value (after "=") may hold ">"; a style element's content is raw text up to ``</style>``. A construct that
+# never ends takes the rest of the body, so nothing after it is read. Possessive quantifiers (``*+``) do not change what
+# a pattern matches here, only that it does not backtrack into a run it cannot use.
+_MARKUP = re.compile(r"<(?:(!--)|([!?])|(/)|[a-z])", re.IGNORECASE)
+_COMMENT_END = re.compile(r"--!?>")
+_LETTER = re.compile(r"[a-z]", re.IGNORECASE)
 _TAG_STOP = re.compile(r"""[>=]""")
 _QUOTE_AFTER_EQUALS = re.compile(r"""\s*+(["'])""")
+_STYLE_TAG_NAME = re.compile(r"style[\s/>]", re.IGNORECASE)
 _ATTRIBUTE_VALUE = re.compile(r"""=\s*+(?:"([^"]*+)"|'([^']*+)'|([^\s"'=<>`]++))""")
-_STYLE_START = re.compile(r"<style\b", re.IGNORECASE)
 _STYLE_END = re.compile(r"</style\s*+>", re.IGNORECASE)
 _CSS_URL_START = re.compile(r"url\(", re.IGNORECASE)
 _CSS_URL = re.compile(r"""url\(\s*+(?:"([^"]*+)"|'([^']*+)'|([^)\s]*+))\s*+\)""", re.IGNORECASE)
@@ -77,36 +80,58 @@ def _cid(value: str) -> str | None:
     return unquote(value[4:]).strip().lower()
 
 
-def _tags(text: str) -> Iterator[str]:
+def _tag_end(text: str, cursor: int) -> int | None:
+    """Where the tag whose name starts before ``cursor`` ends (after its ">"); ``None`` when it never does."""
+    while stop := _TAG_STOP.search(text, cursor):
+        cursor = stop.end()
+        if stop.group() == ">":
+            return cursor
+        quote = _QUOTE_AFTER_EQUALS.match(text, cursor)
+        if quote:
+            closing = text.find(quote.group(1), quote.end())
+            if closing < 0:
+                return None
+            cursor = closing + 1
+    return None
+
+
+def _markup(text: str) -> Iterator[tuple[str, str]]:
+    """Each start tag of ``text`` as ``("tag", its text)`` and each style element's content as ``("style", it)``."""
     position = 0
-    while start := _TAG_START.search(text, position):
-        cursor = start.end()
-        while True:
-            stop = _TAG_STOP.search(text, cursor)
-            if stop is None:  # the tag never ends: the rest of the body is in it
+    while start := _MARKUP.search(text, position):
+        comment, bogus, closing = start.group(1), start.group(2), start.group(3)
+        after = start.end()
+        if comment:
+            if text.startswith(">", after) or text.startswith("->", after):  # <!--> and <!---> end at once
+                position = text.find(">", after) + 1
+                continue
+            end = _COMMENT_END.search(text, after)
+            if end is None:
                 return
-            cursor = stop.end()
-            if stop.group() == ">":
-                break
-            quote = _QUOTE_AFTER_EQUALS.match(text, cursor)
-            if quote:
-                closing = text.find(quote.group(1), quote.end())
-                if closing < 0:  # a value never closed holds the rest of the body
-                    return
-                cursor = closing + 1
-        yield text[start.start():cursor]
-        position = cursor
-
-
-def _style_blocks(text: str) -> Iterator[str]:
-    position = 0
-    while start := _STYLE_START.search(text, position):
-        opened = text.find(">", start.end())
-        closing = _STYLE_END.search(text, opened + 1) if opened >= 0 else None
-        if closing is None:  # no later block can close either
+            position = end.end()
+            continue
+        if closing and text.startswith(">", after):
+            position = after + 1
+            continue
+        if bogus or (closing and not _LETTER.match(text, after)):
+            end = text.find(">", after)
+            if end < 0:
+                return
+            position = end + 1
+            continue
+        end = _tag_end(text, after + 1 if closing else after)
+        if end is None:
             return
-        yield text[opened + 1:closing.start()]
-        position = closing.end()
+        position = end
+        if closing:
+            continue
+        yield "tag", text[start.start():end]
+        if _STYLE_TAG_NAME.match(text, start.start() + 1):
+            style_end = _STYLE_END.search(text, end)
+            if style_end is None:
+                return
+            yield "style", text[end:style_end.start()]
+            position = style_end.end()
 
 
 def _css_urls(text: str) -> Iterator[str]:
@@ -129,13 +154,14 @@ def _css_urls(text: str) -> Iterator[str]:
 
 def _cid_references(text: str) -> set[str]:
     values: list[str] = []
-    for tag in _tags(text):
-        for match in _ATTRIBUTE_VALUE.finditer(tag):
+    for kind, part in _markup(text):
+        if kind == "style":
+            values.extend(_css_urls(part))
+            continue
+        for match in _ATTRIBUTE_VALUE.finditer(part):
             value = next(group for group in match.groups() if group is not None)
             values.append(value)
             values.extend(_css_urls(html_lib.unescape(value)))
-    for block in _style_blocks(text):
-        values.extend(_css_urls(block))
     return {cid for cid in map(_cid, values) if cid}
 
 
