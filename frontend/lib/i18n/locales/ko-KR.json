@@ -5354,6 +5354,8 @@
         "stopped": "마지막 동기화가 완료되기 전에 중지되었습니다",
         "partial": "마지막 동기화가 끝났지만 일부는 포함되지 않았습니다",
         "stoppedAfterFailure": "마지막 동기화가 중지되었습니다. 그 전 동기화는 실패했습니다: {{reason}}",
+        "unpublished_one": "마지막으로 전체를 읽을 때 SharePoint에 게시되지 않은 파일과 페이지 {{count, number}}개가 제외되었습니다. 추가하려면 SharePoint에서 게시하거나 필터에서 “Include unpublished files”를 켜세요.",
+        "unpublished_other": "마지막으로 전체를 읽을 때 SharePoint에 게시되지 않은 파일과 페이지 {{count, number}}개가 제외되었습니다. 추가하려면 SharePoint에서 게시하거나 필터에서 “Include unpublished files”를 켜세요.",
         "approximate": "이번 동기화는 규모가 너무 커서 모든 항목을 정확히 셀 수 없으므로 개수를 표시하지 않습니다.",
         "viewRecords": "레코드 보기",
         "run": {
@@ -5363,6 +5365,7 @@
           "content": "{{source}}에서 읽는 중 · {{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개",
           "finishing": "마무리 중: {{source}}에 더 이상 없는 항목을 제거하는 중",
           "units": "{{source}}에서 읽는 중 · {{unitName}}: {{total, number}}개 중 {{done, number}}개 · {{found, number}}개 찾음",
+          "unpublished": "게시되지 않음: {{n, number}}개",
           "leftOut": "필터로 제외됨: {{n, number}}개",
           "ofTotal": "{{source}}에서 읽는 중 · {{total, number}}개 중 {{found, number}}개",
           "throttled": "일시 중지됨: {{source}}에서 속도를 줄여 달라고 요청함 · 약 {{time}} 재개",
@@ -5394,6 +5397,7 @@
           "changed": "신규 또는 변경",
           "unchanged": "변경 없음",
           "removed": "제거됨",
+          "unpublished": "게시되지 않음",
           "filtered": "필터로 제외됨",
           "failed": "인덱싱 실패"
         },

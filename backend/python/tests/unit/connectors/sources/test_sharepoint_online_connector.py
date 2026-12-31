@@ -76,7 +76,7 @@ def _make_mock_deps():
 
     dsp = MagicMock()
     cs = MagicMock()
-    cs.get_config = AsyncMock()
+    cs.get_config = AsyncMock(return_value={})
 
     return logger, dep, dsp, cs
 

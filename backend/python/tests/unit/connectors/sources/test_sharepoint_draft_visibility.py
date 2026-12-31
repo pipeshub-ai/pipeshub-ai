@@ -127,6 +127,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Callable[..., object]:
         c.logger = logging.getLogger("test.sharepoint.drafts")
         c.rate_limiter = asyncio.Semaphore(1)
         c.connector_name = "SharePoint Online"
+        c.connector_id = "conn-1"
+        c.config_service = SimpleNamespace(get_config=AsyncMock(return_value={}))  # "Include unpublished files" was never saved
         c.msgraph_client = MSGraphClient("SharePoint Online", "conn-1", source.graph(), c.logger)
         library_ids = SimpleNamespace(share_point_ids=SimpleNamespace(site_url=SITE, list_id="list-1"))
         c.client = SimpleNamespace(
