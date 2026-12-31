@@ -30,12 +30,17 @@ seconds.
 The pointer lives in the config store and the stamps in the graph store, so a lost pointer must not lose the bound on
 the stamps. A save given a ``TypeGenFloor`` (a connector's scope, whose records carry stamps) keeps one beside the
 records: it raises the floor to the count it is about to publish before the pointer swap, so floor >= count >= every
-stamp, a writer that took its number before the loss included. A save that finds no pointer but a floor reads it as a
-lost history: every key takes a new number above ``max(floor, now)``, so every key's ``type_gen`` is above 0, the check
-is on and every old stamp is below it. With no pointer and no floor the scope is new and starts at the time, as before.
-A floor read or raise the store did not serve fails the save: an outage is not "no floor". Residual: a scope whose
-pointer and floor are both lost while its records stay starts again at the time; a save with no floor (a scope no
-connector stamps) keeps that clock seed.
+stamp, a writer that took its number before the loss included. A save that finds a floor under no pointer, or under a
+pointer with no count (a build from before the floor saved the scope and dropped every number), reads it as a lost
+history: every key takes a new number above ``max(floor, now)``, so every key's ``type_gen`` is above 0, the check is
+on and every old stamp is below it; with no pointer, every key's epoch is raised too, since the projector still holds
+the epochs the lost pointer named. With no pointer and no floor the save cannot tell a lost scope from a new one and
+starts at the time, as before. A floor read or raise the store did not serve fails the save (an outage is not "no
+floor"), except a save over a pointer that holds a count and publishes that same count: it needs no floor, so a
+visibility change is never held back by the graph store, and the floor is checked again by the next save. Residual: a
+scope whose pointer and floor are both lost while its records stay starts again at the time with every key at 0, so its
+old values read as current until each key is retyped; a save with no floor (a scope no connector stamps) keeps that
+clock seed.
 
 v1 (``V1_ROOT``, pages rewritten in place) is read only for a scope with no pointer, and never written. No release tag
 holds code that reads it (it first exists in ``V1_FIRST_COMMIT``), but an untagged main build from before the seal may
@@ -91,6 +96,7 @@ from app.modules.record_index.stores import CATALOG_ROOT as V1_ROOT
 from app.modules.record_index.stores import StoreWriteFailed
 from app.modules.record_index.stores import paginate as paginate
 from app.modules.record_index.stores import stored_page_bytes as stored_page_bytes
+from app.utils import error_class
 from app.utils.logging_fields import log_event
 from harness_core.contracts.canonical_json import canonical_digest
 
@@ -258,6 +264,20 @@ def _next_type_gens(old: Sequence[AttributeDefinition], kept: Sequence[Attribute
     gens = {d.key: count if d.key in retyped else (old_by_key[d.key].type_gen if d.key in old_by_key else 0)
             for d in kept}
     return gens, count
+
+
+async def _read_floor(floor: TypeGenFloor | None, held_count: int | None) -> tuple[int | None, Exception | None]:
+    """The floor, and the error of a read the store did not serve when the save may still go on without it: over a
+    pointer that holds a count, a save that publishes the same count leaves floor >= count >= every stamp as it found
+    it, so a visibility change (a field made staff-only) is not held back by the graph store. Any other save raises."""
+    if floor is None:
+        return None, None
+    try:
+        return await floor.read(), None
+    except Exception as e:
+        if held_count is None:
+            raise
+        return None, e
 
 
 async def _keep_floor(floor: TypeGenFloor | None, held: int | None, count: int | None) -> None:
@@ -565,13 +585,19 @@ class GenerationalCatalogStore:
             pointer = await self._pointer(org_id, scope)
             if only_over is not None and (NO_GENERATION if pointer is None else pointer["gen"]) != only_over:
                 raise CatalogScopeMoved(f"catalog scope {scope} of org {org_id} was saved since it was read")
-            held_floor = await gen_floor.read() if gen_floor is not None else None
+            held_count = _count_of((pointer or {}).get(TYPE_GEN))
+            held_floor, floor_unread = await _read_floor(gen_floor, held_count)
             listed = set(await self._list(org_id, self._v1_dir(org_id, scope)))
             sealed = pointer is not None and _V1_SEALED in pointer
             rolled_back = sealed and await self._rolled_back(org_id, scope, pointer, listed)
-            if pointer is not None and pointer.get("digest") == digest and not rolled_back and not rebuild:
+            # A floor under no count: what an older build saved must take new numbers even when it saved these definitions.
+            uncounted = held_floor is not None and held_count is None
+            if (pointer is not None and pointer.get("digest") == digest and not rolled_back and not rebuild
+                    and not uncounted):
                 # A floor lost on its own (the sync point deleted) is put back under the count before anything else.
-                await _keep_floor(gen_floor, held_floor, _count_of(pointer.get(TYPE_GEN)))
+                if floor_unread is not None:
+                    raise floor_unread
+                await _keep_floor(gen_floor, held_floor, held_count)
                 if sealed:
                     # Writes nothing unless a generation is past its grace: a settled scope's syncs are its only
                     # collection trigger.
@@ -603,25 +629,35 @@ class GenerationalCatalogStore:
             stored = old if pointer is not None else ()
             if expected is not None and _rows_of(stored) != _rows_of(expected):
                 raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id} changed since it was read")
-            old_floor = (pointer or {}).get("epoch_floor")
-            epochs, floor = _next_epochs(old, new_shapes, None if old_floor is None else int(old_floor))
-            if rolled_back or lost:
-                # The v1 build may have projected documents under shapes no generation recorded, and lost pages held
-                # epochs no one can read: no epoch is trusted. The time in seconds is above any count of saves.
-                seen = [d.key_epoch for d in old] + [int(old_floor or 0), floor or 0]
-                above = max(seen + ([self._now_ms() // 1000] if lost else [])) + 1
-                epochs = dict.fromkeys(epochs, above)
-                floor = above
             now = self._now_ms()
-            # No pointer over a floor: the pointer was lost while records keep stamps up to the floor.
-            lost_history = pointer is None and held_floor is not None
+            # A floor under no pointer, or under one with no count (a build from before the floor wrote it over this
+            # build's): records keep stamps up to the floor that no pointer bounds.
+            lost_history = uncounted
             seed_s = max(held_floor or 0, now // 1000)
             if lost_history:
                 log_event(logger, "attribute_catalog.type_gen_floor_recovered", level=logging.WARNING,
-                          target_org_id=org_id, scope=scope, floor=held_floor)
+                          target_org_id=org_id, scope=scope, floor=held_floor, had_pointer=pointer is not None)
+            old_floor = (pointer or {}).get("epoch_floor")
+            epochs, floor = _next_epochs(old, new_shapes, None if old_floor is None else int(old_floor))
+            # A lost pointer took the epochs with it while the projector kept the ones it last saw, and read as empty
+            # the scope would restart at 0: an unchanged key's documents would keep values read under its old type.
+            epochs_lost = lost or (lost_history and pointer is None)
+            if rolled_back or epochs_lost:
+                # The v1 build may have projected documents under shapes no generation recorded, and lost pages held
+                # epochs no one can read: no epoch is trusted. The time in seconds is above any count of saves.
+                seen = [d.key_epoch for d in old] + [int(old_floor or 0), floor or 0]
+                above = max(seen + ([now // 1000, held_floor or 0] if epochs_lost else [])) + 1
+                epochs = dict.fromkeys(epochs, above)
+                floor = above
             type_gens, type_gen = _next_type_gens(old, kept, (pointer or {}).get(TYPE_GEN), seed_s,
                                                   every_key=rolled_back or lost or lost_history,
                                                   joined_count=pointer is not None)
+            if floor_unread is not None:
+                if type_gen != held_count:
+                    raise floor_unread
+                error_class.log_failure(logger, "attribute_catalog.type_gen_floor_unread", floor_unread,
+                                        level=logging.WARNING, include_error_text=False, target_org_id=org_id,
+                                        scope=scope)
             pages = paginate([_page_row(row, epochs[row["key"]], type_gens[row["key"]]) for row in rows])
             gen = f"{now:013d}-{secrets.token_hex(4)}"
             await self._write_pages(org_id, scope, gen, pages)
@@ -641,7 +677,8 @@ class GenerationalCatalogStore:
                 new_pointer[_V1_SEALED] = pointer[_V1_SEALED]
             # Before the swap: once the pointer names the count, writers stamp it, and the floor must already hold it.
             # A swap that then loses leaves the floor higher than any count, which only costs a larger number later.
-            await _keep_floor(gen_floor, held_floor, type_gen)
+            if floor_unread is None:
+                await _keep_floor(gen_floor, held_floor, type_gen)
             if await self._config.compare_and_set_config(directory + _POINTER, copy.deepcopy(pointer), new_pointer):
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,

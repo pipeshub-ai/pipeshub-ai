@@ -27,7 +27,6 @@ from app.connectors.core.attributes.visibility import field_visibility
 from app.core.org_context import spawn_in_request
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
-    NO_GENERATION,
     CatalogRolledBack,
     CatalogScopeMoved,
     GenerationalCatalogStore,
@@ -57,7 +56,7 @@ from app.utils import error_class
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping, Sequence
 
     from app.config.configuration_service import ConfigurationService
     from app.connectors.core.attributes.source import AttributeSource, FieldSpec
@@ -306,7 +305,9 @@ class AttributeKit:
 
     async def register(self, config: ConfigurationService, org_id: str, fields: Iterable[Mapping[str, Any]],
                        fetch_within: Callable[[Mapping[str, AttributeDefinition]], Mapping[str, AttributeDefinition]]
-                       | None = None, *, floor: TypeGenFloor | None = None, **bounds: int) -> DefinitionsPass:
+                       | None = None, *, floor: TypeGenFloor | None = None,
+                       before_retype: Callable[[frozenset[str]], Awaitable[None]] | None = None,
+                       **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
         coverage write fails, those keys keep the chunk they were saved with and are placed again next run, and one
@@ -319,7 +320,9 @@ class AttributeKit:
         every stored value and the caller must treat the values as unread. A catalog read or save that fails raises: read as empty, the scope would place every key again.
         ``floor``: the scope's type generation floor beside its records (``type_gen_floor``); every connector whose
         values the claim writer stores passes it. A scope with a floor and no pointer lost its history: every key is
-        demoted as on a heal, since the save gives every key a new type generation."""
+        demoted as on a heal, since the save gives every key a new type generation; so is one whose pointer holds no count
+        (a build from before the floor saved it). ``before_retype``: called with the keys this save will retype, before
+        the save and with their demotion; when it raises nothing is saved, so the next pass sees the change again."""
         store = GenerationalCatalogStore(config)
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
@@ -334,7 +337,8 @@ class AttributeKit:
         else:
             prior = await store.stored_generation(org_id, self.connector_id)
             heals = await store.rolled_back(org_id, self.connector_id)
-        if floor is not None and not heals and await store.generation(org_id, self.connector_id) == NO_GENERATION:
+        if floor is not None and not heals and await store.type_gen(org_id, self.connector_id) == 0:
+            # No pointer, or one a build from before the floor saved: either way no count bounds the records' stamps.
             heals = await floor.read() is not None
         held = {d.key: d.values_chunk for d in prior if d.values_chunk > 0}
         found = self.definitions(fields, stored_chunks=held, **bounds)
@@ -359,6 +363,8 @@ class AttributeKit:
         removed_keys = ({d.key for d in stored} | set(held)) - live
         # A retyped key's records hold values read under the old type: none is current until it is read again.
         demoted = placed | removed_keys | cut | retyped | joined
+        if retyped and before_retype is not None:
+            await before_retype(retyped)
         if demoted:
             # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
             # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it

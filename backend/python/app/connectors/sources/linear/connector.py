@@ -2192,7 +2192,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if writes:
                 await self._reopen_changed_groups(definitions, labels)
             found = await kit.register(config, org_id, groups, floor=type_gen_floor(
-                self.data_entities_processor.data_store_provider, self.connector_id, org_id))
+                self.data_entities_processor.data_store_provider, self.connector_id, org_id),
+                before_retype=self._owe_retyped_values if writes else None)
         except Exception as e:
             # Not even a spent allowance stops the sync here: the issues decide who may read them, and their own requests
             # tell whether Linear still answers.
@@ -2296,11 +2297,20 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         return True
 
     def _label_groups_read_as(self) -> str:
-        """Names the groups whose values this run stores, for a listing to remember what its issues were read as. Empty
-        while the labels are not known. A group's options are not part of it: see ``_reopen_changed_groups``."""
+        """Names the groups whose values this run stores and the type generation they are read under, for a listing to
+        remember what its issues were read as: values read under an older generation read as unknown, so a listing
+        made then does not make the groups whole. Empty while the labels are not known. A group's options are not part
+        of it: see ``_reopen_changed_groups``."""
         if self._group_of_label is None:
             return ""
-        return hashlib.sha256("\n".join(sorted(d.key for d in self._label_groups.fetched.values())).encode()).hexdigest()[:16]
+        names = sorted(d.key for d in self._label_groups.fetched.values())
+        return hashlib.sha256("\n".join([*names, f"g{self._label_groups.read_gen}"]).encode()).hexdigest()[:16]
+
+    async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
+        """Before a save retypes groups (a catalog healed or rebuilt after its history was lost): their values on every
+        issue then read as unknown, and only a listing of every issue reads them again, which an incremental run would
+        not do while nothing changed in Linear. Owed before the save, so a run cut off after it still owes them."""
+        await self._owe_every_value(self._label_group_team_ids)
 
     async def _owe_every_value(self, team_ids: Iterable[str]) -> None:
         for team_id in team_ids:
@@ -2353,7 +2363,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         ticket.source_version = ticket.source_updated_at
         if groups is not None:
             ticket.source_attributes = self._label_group_kit().values(groups, self._label_groups.fetched)
-            self._values_read_under[ticket.external_record_id] = self._label_groups
+            if entities.writes_claims(self.connector_name):
+                # Only the claim writer takes it back, after the upsert.
+                self._values_read_under[ticket.external_record_id] = self._label_groups
             return
         self._values_read_under.pop(ticket.external_record_id, None)
         self._label_values_missing = True

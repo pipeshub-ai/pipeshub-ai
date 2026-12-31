@@ -49,6 +49,10 @@ class LabelAttributes:
     def __init__(self, connector: Any) -> None:  # noqa: ANN401
         self.c = connector
         self._reindexed: dict[str, TicketRecord] = {}  # changed issues a reindex is storing, by external id
+        # The pass each issue's values were read under, until its claims are written: a sync that starts meanwhile
+        # replaces ``found``, and a claim stamped with its generation would pass a read made before a retype as current.
+        # Not cleared by ``reset``, which is that sync starting.
+        self._read_under: dict[str, DefinitionsPass] = {}
         self.reset()
 
     def reset(self) -> None:
@@ -176,11 +180,16 @@ class LabelAttributes:
             return False
 
     def set_values(self, repo: GhObject, issue_payload: Mapping[str, Any], ticket: TicketRecord) -> None:
+        found = self.found
         values = self.values(repo, issue_payload)
-        if values is None and entities.writes_claims(ticket.connector_name):
+        claims = entities.writes_claims(ticket.connector_name)
+        self._read_under.pop(ticket.external_record_id, None)
+        if values is None and claims:
             # The upsert then records this read's version and no claim follows: the values read as unknown.
             values = {}
             self._unvalued.add(ticket.external_record_id)
+        elif values is not None and claims and found is not None:
+            self._read_under[ticket.external_record_id] = found
         ticket.source_attributes = values
 
     async def write_claims(self, records: Iterable[Record]) -> bool:
@@ -190,14 +199,21 @@ class LabelAttributes:
                    and entities.writes_claims(r.connector_name)]
         read = [t for t in tickets if t.external_record_id not in self._unvalued]
         self._unvalued.difference_update(t.external_record_id for t in tickets)
-        if not read or self.found is None:
-            return True
-        written = await self.kit().write_first_chunk(
-            self.c.data_entities_processor.data_store_provider, self.found.fetched.values(),
-            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0),
-                       self.found.read_gen) for t in read],
-            self.c.logger,
-        )
+        # Each issue with the keys and generation of the pass its values were read under, never the current one.
+        by_pass: dict[int, tuple[DefinitionsPass, list[TicketRecord]]] = {}
+        for ticket in read:
+            found = self._read_under.pop(ticket.external_record_id, None)
+            if found is not None:
+                by_pass.setdefault(id(found), (found, []))[1].append(ticket)
+        written = True
+        for found, batch in by_pass.values():
+            if not await self.kit().write_first_chunk(
+                self.c.data_entities_processor.data_store_provider, found.fetched.values(),
+                [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0),
+                           found.read_gen) for t in batch],
+                self.c.logger,
+            ):
+                written = False
         if not written:
             self.claims_unwritten = True
         return written
