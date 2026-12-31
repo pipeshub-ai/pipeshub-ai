@@ -1296,6 +1296,16 @@ class ConnectorRegistry:
 
         return connector_info
 
+    async def _as_told_to(self, connector_info: dict[str, Any], user_id: str, *, is_admin: bool) -> dict[str, Any]:
+        """The lists name a team connector to every member. How much of its source is not published is for those only who may
+        see its stats."""
+        summary = connector_info.get('lastSyncSummary') or {}
+        if 'unpublished' in summary and not await self.can_user_view_connector(
+            connector_info['_key'], connector_info, user_id, is_admin=is_admin
+        ):
+            connector_info['lastSyncSummary'] = {k: v for k, v in summary.items() if k != 'unpublished'}
+        return connector_info
+
     async def _get_all_connector_instances(self, user_id: str, org_id: str, *, is_admin: bool = False) -> list[dict[str, Any]]:
         """
         Get all connector instances from the database.
@@ -1326,12 +1336,12 @@ class ConnectorRegistry:
             )
             if registry_key in self._connectors:
                 connectors.append(
-                    self._build_connector_info(
+                    await self._as_told_to(self._build_connector_info(
                         doc_type,
                         self._connectors[registry_key],
                         document,
                         include_config=False,
-                    )
+                    ), user_id, is_admin=is_admin)
                 )
         return connectors
 
@@ -1562,7 +1572,7 @@ class ConnectorRegistry:
                 document,
                 include_config=False,
             )
-            connector_instances.append(connector_info)
+            connector_instances.append(await self._as_told_to(connector_info, user_id, is_admin=is_admin))
 
         total_pages = (total_count + limit - 1) // limit if total_count > 0 else 0
         has_prev = page > 1

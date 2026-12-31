@@ -38,6 +38,7 @@ from app.connectors.sources.atlassian.jira_data_center.connector import (
     JiraDataCenterConnector,
 )
 from app.connectors.sources.dropbox.connector import DropboxConnector
+from app.connectors.sources.dropbox.team_directory import TeamMembers
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.google.drive.individual.connector import (
@@ -207,7 +208,7 @@ class TestDropboxSyncOrder:
         assert conn.register_authenticated_source_user.await_args.kwargs["listing"] is None
 
     async def test_auth_error_listing_never_links(self) -> None:
-        members = SimpleNamespace(raw=[], complete=False, error="expired_access_token", auth_error=True)
+        members = TeamMembers(raw=[], complete=False, error="expired_access_token", auth_error=True)
         conn = _connector(
             DropboxConnector, data_source=MagicMock(), _health=MagicMock(), _user_listing=_finished("a@corp.com"),
         )
@@ -227,8 +228,7 @@ class TestDropboxSyncOrder:
             name=SimpleNamespace(display_name="C"),
         )
         member = SimpleNamespace(profile=creator, role=SimpleNamespace(_tag="member_only"))
-        members = SimpleNamespace(raw=[member], complete=True, error=None, auth_error=False,
-                                  active_ids=lambda: set())
+        members = TeamMembers(raw=[member], complete=True)
         processor = MagicMock()
         processor.on_new_app_users = AsyncMock()
         processor.get_all_app_users = AsyncMock(return_value=[AppUser(
@@ -267,10 +267,7 @@ class TestDropboxSyncOrder:
             status=SimpleNamespace(_tag="active", is_active=lambda: True),
             name=SimpleNamespace(display_name="M"),
         )
-        members = SimpleNamespace(
-            raw=[SimpleNamespace(profile=profile, role=SimpleNamespace(_tag="member_only"))],
-            complete=True, error=None, auth_error=False, active_ids=lambda: {"dbmid:M"},
-        )
+        members = TeamMembers(raw=[SimpleNamespace(profile=profile, role=SimpleNamespace(_tag="member_only"))], complete=True)
         processor = MagicMock(
             on_new_app_users=AsyncMock(), get_all_app_users=AsyncMock(return_value=[]),
             withdraw_app_user_access=AsyncMock(),
