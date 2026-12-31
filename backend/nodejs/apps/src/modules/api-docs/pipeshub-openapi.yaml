@@ -25468,8 +25468,9 @@ components:
         tasks:
           type: object
           description: |
-            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task not listed
-            uses its own defaults
+            Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task with no stored
+            switches uses its own defaults. A save merges by task name: a task not sent keeps its stored switches,
+            so send `{}` for each task to put back on its defaults
           additionalProperties:
             type: object
             additionalProperties: false
