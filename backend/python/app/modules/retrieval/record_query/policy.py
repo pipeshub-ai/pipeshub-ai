@@ -88,9 +88,14 @@ SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an
 # Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
 # asker can open waits for the answer.
 ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
-ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type or for that "
-                    "record, or has not been checked for it yet: whether anyone holds it is unknown, neither a match nor "
-                    "a miss.")
+# The same for a zero beside records whose source has no such role: none matched, but none of those was judged either.
+ROLES_NOT_JUDGED = "not exact: the records named below were not judged"
+ROLE_NOT_CHECKED = ("Not checked yet: {n} records. Which roles their source records is still being read, so whether anyone is "
+                    "their {role} is not known. Say that {n} records are not checked yet, and to ask again in a minute.")
+COMMENTERS_NOT_READ = ("Not counted: {n} records whose commenters were not read: whether anyone commented there is unknown, "
+                       "neither a match nor a miss.")
+ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source records no {role} for their record type or for that record: whether "
+                    "anyone holds it is unknown, neither a match nor a miss.")
 
 # --- breakdowns -----------------------------------------------------------------------------------------------------
 
@@ -191,7 +196,10 @@ __all__ = [
     "EITHER_DIRECTION",
     "OTHER_GROUP",
     "RECORDS_TAKE_IDS",
+    "ROLES_NOT_JUDGED",
     "ROLES_STILL_CHECKED",
+    "COMMENTERS_NOT_READ",
+    "ROLE_NOT_CHECKED",
     "ROLE_NOT_WRITTEN",
     "SOURCES_AMONG_CONTAINERS",
     "SOURCE_NOT_A_RECORD",
