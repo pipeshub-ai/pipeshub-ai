@@ -85,6 +85,7 @@ import {
   type NewMessage,
   type NewSessionError,
   type QuestionFiles,
+  type QuestionCardReply,
   type QuestionWriter,
   type SessionActor,
   type SessionLookup,
@@ -620,7 +621,7 @@ export const updateMessageById = async (
  * `content` changes, and the files when the edit replaced them (omitted keeps the stored ones); mentions and seq
  * stay as they were. Scoped to the conversation, so an id from anywhere else matches nothing. The row gets a fresh
  * change stamp, so a reader that already holds it learns of the edit. `writer`: whose words these are, in a chat that
- * was handed over. `content` null changes the files only.
+ * was handed over. `content` null changes the files only. `cardReply`: what new words decide of the card before them.
  */
 export const updateUserQueryContent = (
   messageId: { toString(): string } | string,
@@ -630,6 +631,7 @@ export const updateUserQueryContent = (
   tx?: Tx | null,
   files?: QuestionFiles,
   writer?: QuestionWriter,
+  cardReply?: QuestionCardReply,
 ): Promise<MessageDto | null> =>
   getConversationRepository().updateUserQueryContent(
     String(messageId),
@@ -639,6 +641,7 @@ export const updateUserQueryContent = (
     files,
     tx ?? undefined,
     writer,
+    cardReply,
   );
 
 export const hasAskUserQuestionTool = (msg: IMessage | undefined): boolean =>

@@ -1519,6 +1519,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await stored())!.answers, 'new words').to.equal(undefined);
     });
 
+    it('updateUserQueryContent stores new words with their own open-card decision, and drops the old one', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const [q] = await repo.appendMessages(s._id, org, [{ ...userMsg('the European one'), openCardReply: true } as never, botMsg('answer')]);
+      const decision = async () => ((await repo.findMessage(s._id, org, q!._id)) as { openCardReply?: unknown } | null)!.openCardReply;
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'the European one', undefined, undefined, undefined, { openCardReply: false });
+      expect(await decision(), 'the same words').to.equal(true);
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'the Asian one', undefined, undefined, undefined, { openCardReply: false });
+      expect(await decision(), 'decided now').to.equal(false);
+      await repo.updateUserQueryContent(q!._id, org, s._id, 'the African one');
+      expect(await decision(), 'nothing to decide').to.equal(undefined);
+    });
+
     it('updateUserQueryContent rewrites a question’s text, and its files only when given', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
