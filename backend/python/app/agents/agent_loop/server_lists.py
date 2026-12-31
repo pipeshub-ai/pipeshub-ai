@@ -77,9 +77,10 @@ _FIRST_ROWS_MSG = (
 
 _OFFER = re.compile(
     # On a line of its own and in our own words: a record may be named like the first of them.
-    # A step's preview is cut at a length: an offer cut there goes to its end.
+    # A step's preview is cut at a length and says so (``tool_loop._result_preview``): an offer cut there goes to its end.
     r"(?:\A|\n)Listing these \d+ records in your answer: "
-    rf"(?:{re.escape(_OFFER_LEAD)}(?:.*? or a grouping\.(?: An answer holds .*?\| from=\d+| [^\n]*\Z)?|.*)|(?P<cut>[^\n]*)\Z)",
+    rf"(?:{re.escape(_OFFER_LEAD)}(?:.*? or a grouping\.(?: An answer holds .*?\| from=\d+| [^\n]*\Z)?|.*)"
+    r"|(?P<cut>[^\n…]*)(?:… \[truncated: \d+ chars total\])?\Z)",
     re.DOTALL,
 )
 

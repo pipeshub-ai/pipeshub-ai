@@ -33,6 +33,10 @@ from app.agents.agent_loop.server_lists import (
     with_server_lists,
     without_list_offer,
 )
+from harness_core.kernel.agent.tool_loop import (
+    RESULT_PREVIEW_CHARS,
+    _result_preview,  # pyright: ignore[reportPrivateUsage]
+)
 from tests.support.log_capture import assert_not_logged, failure_line
 
 
@@ -565,6 +569,15 @@ async def test_a_preview_cut_inside_the_offer_shows_none_of_it(n: int) -> None:
     reply = told + "\n" + _Run().offer([_row(i) for i in range(n)])
     begun = reply.index("in your answer: ") + len("in your answer: ")
     assert {without_list_offer(reply[:end]) for end in range(begun, len(reply) + 1)} == {told}
+
+
+async def test_the_live_preview_of_a_step_shows_none_of_an_offer_it_cuts() -> None:
+    offer = _Run().offer([_row(i) for i in range(12)])
+    begun = offer.index("in your answer: ") + len("in your answer: ")
+    for told in range(RESULT_PREVIEW_CHARS - len(offer), RESULT_PREVIEW_CHARS - begun - len("\n… [truncated: 9999 chars total]")):
+        preview = _result_preview(f"{'x' * told}\n{offer}")
+        assert preview.endswith(" chars total]")
+        assert without_list_offer(preview) == "x" * told
 
 
 @pytest.mark.parametrize("before", ["- ", "| ", ""])
