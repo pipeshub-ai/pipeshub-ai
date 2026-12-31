@@ -106,7 +106,7 @@ def test_no_released_head_is_gone():
 def test_released_heads_records_the_tree_heads(tmp_path):
     """The release step's writer, and the check the release workflow runs on the tagged tree."""
     out = tmp_path / "released_heads.json"
-    released_heads.write("v9.9.9", out)
+    released_heads.write("v9.9.9", path=out)
     heads, _ = epoch_lint.expected_heads(locations.version_locations())
     assert json.loads(out.read_text()) == {"release": "v9.9.9", "epochs": {b: e for b, (e, _) in heads.items()}, "edited": []}   # the edits ship
     assert released_heads.check(out) == ""
@@ -185,6 +185,31 @@ def test_check_release_compares_the_file_with_the_tags_it_names_and_the_newest(t
     git("tag", "v1.2.0-rc.1")
     assert "v1.2.0-rc.1 ships {'a': 3}" in _recorded(db, "v1.1.0", {"a": 2})
     assert _recorded(db, "v1.2.0-rc.1", {"a": 3}) == ""
+
+
+def test_a_release_prepared_once_still_reports_a_revision_changed_since_its_newest_candidate(tmp_path):
+    """The file names the final release while its candidates are tagged: a revision a candidate shipped is not edited unseen."""
+    git, db = _repo(tmp_path)
+    one = _write_rev(db / "versions" / "a", "a", 1)
+    git("add", ".")
+    git("commit", "-qm", "a_0001")
+    git("tag", "v1.0.0")
+    git("tag", "v1.1.0-rc.1")
+    assert _recorded(db, "v1.1.0", {"a": 1}) == ""
+    one.write_text(one.read_text() + "ONLINE_INDEXES = []\n")
+    assert "db.released_heads v1.1.0)" in _recorded(db, "v1.1.0", {"a": 1})
+    released_heads.write("v1.1.0", db)                                         # what the message says to run, and the prepare workflow runs
+    assert json.loads((db / "released_heads.json").read_text()) == {"release": "v1.1.0", "epochs": {"a": 1}, "edited": ["a_0001"]}
+    assert released_heads.check_release(db) == ""
+    git("add", ".")
+    git("commit", "-qm", "recorded")
+    for tag in ("v1.1.0-rc.2", "v1.1.0"):                                      # both ship what the file already lists: it stays valid
+        git("tag", tag)
+        assert released_heads.check_release(db) == ""
+        assert "a_0002" in _recorded(db, "v1.1.0", {"a": 1}, edited=["a_0001", "a_0002"])   # but nothing else may be listed
+        git("checkout", "-q", "--", ".")
+    git("tag", "-d", "v1.1.0", "v1.1.0-rc.2")
+    assert _recorded(db, "v1.2.0", {"a": 1}) == ""                             # another release's candidate says nothing about this one
 
 
 def test_a_release_cut_on_another_branch_is_recorded_from_its_tag(tmp_path):

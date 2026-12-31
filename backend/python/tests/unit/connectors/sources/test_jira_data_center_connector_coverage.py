@@ -5176,3 +5176,16 @@ def test_extract_issue_data_keeps_resolution_and_due_dates() -> None:
     )
     assert open_row["resolved_at"] is None
     assert open_row["due_date"] is None
+
+
+@pytest.mark.parametrize(("sent", "stored"), [
+    (None, None), ({"name": None}, None), ({"name": "High"}, "HIGH"), ({"name": "None"}, "UNKNOWN"),
+    ({"name": "P0"}, "UNKNOWN"), ({"name": "0"}, "UNKNOWN"), ({"name": "Showstopper"}, "Showstopper"),
+])
+def test_priority_as_stored_today(sent, stored) -> None:
+    """Pinned: what the shared priority mapper makes of an issue's priority name here, "None" and "P0" included.
+    Changing Linear's "No priority" must not move it."""
+    conn = _make_connector()
+    issue = {"id": "1", "key": "K-1", "fields": {"summary": "S", "issuetype": {"name": "Task"}, "priority": sent}}
+    priority = conn._extract_issue_data(issue, {})["priority"]
+    assert (priority.value if hasattr(priority, "value") else priority) == stored

@@ -5711,10 +5711,10 @@
           "connectedOf": "{{total}} 人中已有 {{connected}} 人连接",
           "needReconnect_other": "{{count}} 人需要重新连接",
           "search": "按姓名或邮箱搜索",
-          "inviteEveryoneHint": "所有尚未连接的人",
           "inviteEveryone": "全部邀请（{{count}}）",
           "noMatches": "没有与“{{q}}”匹配的人",
-          "nobody": "暂时没有人。下次同步后会显示。"
+          "nobody": "暂时没有人。下次同步后会显示。",
+          "peopleList": "可以连接的人员"
         },
         "link": {
           "title": "连接你的 {{source}} 账户",
@@ -5736,7 +5736,21 @@
           "rateLimited": "尝试次数过多，请一分钟后重试。",
           "cancelled": "你取消了登录。",
           "signInFailed": "登录未完成。请重试。"
-        }
+        },
+        "mine": {
+          "title": "需要你账号的连接器",
+          "description": "连接你的账号，即可在搜索和聊天中看到你在那里可以打开的内容。",
+          "loadError": "无法加载需要你账号的连接器。"
+        },
+        "disconnect": "断开连接",
+        "disconnectWho": "断开你在 {{name}} 上的账号",
+        "disconnectDialog": {
+          "title": "要断开你在 {{name}} 上的账号吗？",
+          "message": "重新连接之前，你将看不到此连接器的结果。",
+          "pickAgain": "要重新连接，请登录 {{source}} 并重新选择页面。",
+          "confirming": "正在断开…"
+        },
+        "disconnected": "已断开与 {{name}} 的连接"
       },
       "indexPriorityNotice": "为此连接器优先建立索引",
       "indexPriorityNoticeEnterprise": "索引优先级属于企业版。"

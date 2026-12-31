@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Final, Literal
 
 # Other names of a word, as `kind:other name:word`. Never accepted: a refusal names the word.
-Alias = Literal["field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET"]
-ALIASES: Final[tuple[Alias, ...]] = ("field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET")
+Alias = Literal["field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "field:size:size_bytes", "field:file_size:size_bytes", "field:file_extension:extension", "field:media_type:mime_type", "field:content_type:mime_type", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET"]
+ALIASES: Final[tuple[Alias, ...]] = ("field:issue_type:item_type", "field:label:labels", "field:components:component", "field:fix_version:release", "field:fix_versions:release", "field:releases:release", "field:sprint:iteration", "field:cycle:iteration", "field:iterations:iteration", "field:size:size_bytes", "field:file_size:size_bytes", "field:file_extension:extension", "field:media_type:mime_type", "field:content_type:mime_type", "role:participant:involved", "role:commented:commenter", "record_type:ISSUE:TICKET")
 
 # The date fields that hold a day of the calendar for most sources. A bound on one is a day too: `now` would be a day off for a person far from Greenwich.
 CalendarDateField = Literal["due", "start_date", "target_date", "close_date"]
@@ -45,8 +45,8 @@ MomentField = Literal["created", "updated", "resolved", "completed"]
 MOMENT_FIELDS: Final[tuple[MomentField, ...]] = ("created", "updated", "resolved", "completed")
 
 # Conditions and fields the record query has and a definition does not: refused by name.
-NotOffered = Literal["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "channel_type", "shared_channel", "in_thread", "has_attachment", "has_link", "edited"]
-NOT_OFFERED: Final[tuple[NotOffered, ...]] = ("organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "channel_type", "shared_channel", "in_thread", "has_attachment", "has_link", "edited")
+NotOffered = Literal["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject", "channel_type", "shared_channel", "in_thread", "has_attachment", "has_link", "edited"]
+NOT_OFFERED: Final[tuple[NotOffered, ...]] = ("organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state", "extension", "size_bytes", "mime_type", "subject", "channel_type", "shared_channel", "in_thread", "has_attachment", "has_link", "edited")
 
 # Fields that hold a number. A deal's amount is refused by name: beside another currency it filters, sorts and adds up wrongly.
 NumberField = Literal["points", "progress", "resolution_days"]

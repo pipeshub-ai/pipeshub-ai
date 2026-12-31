@@ -12,11 +12,16 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from google.auth.exceptions import RefreshError
 
 from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.connector.connector_service import (
     ConnectorSyncSkippedError,
     IncompleteSyncError,
+)
+from app.connectors.core.base.connector.failure_notices import (
+    ProductAccessLostError,
+    ReconnectRequiredError,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -27,6 +32,14 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_coordinator import Admission, LocalSyncCoordinator
 from app.connectors.core.sync.sync_runner import join_cleanup_tasks, run_sync_task
 from app.connectors.core.sync.task_manager import SyncTaskManager
+from app.connectors.sources.dropbox.sync_health import DropboxAuthFailed
+from app.connectors.sources.drupal_wiki.vocabulary import DrupalWikiAuthError
+from app.connectors.sources.linear.api_gateway import LinearAuthError
+from app.connectors.sources.nextcloud.connector import NextcloudAppPasswordRejectedError
+from app.connectors.sources.zendesk.connector import (
+    ZendeskAuthError,
+    ZendeskNotAdminError,
+)
 from app.exceptions.non_retryable import NonRetryableError
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.utils import error_class
@@ -187,6 +200,26 @@ class TestFailure:
         assert record.levelno == logging.WARNING and record.exc_info is None
         assert end["error_class"] == "auth_expired"
         assert _one(records, "task.failed")[0].levelno == logging.DEBUG
+        assert not [r for r in records if r.levelno >= logging.ERROR]
+
+    @pytest.mark.parametrize(("refusal", "cls"), [
+        (ReconnectRequiredError("Reconnect it"), "auth_expired"),
+        (ProductAccessLostError("no product access"), "forbidden"),
+        (DropboxAuthFailed("refused"), "auth_expired"),
+        (DrupalWikiAuthError("refused"), "auth_expired"),
+        (LinearAuthError("No access token available"), "auth_expired"),
+        (NextcloudAppPasswordRejectedError("refused"), "auth_expired"),
+        (ZendeskAuthError("refused"), "auth_expired"),
+        (ZendeskNotAdminError("not an admin"), "forbidden"),
+        (RefreshError("invalid_grant: Token has been expired or revoked.", {"error": "invalid_grant"}), "auth_expired"),
+    ], ids=lambda value: type(value).__name__ if isinstance(value, Exception) else None)
+    async def test_a_sign_in_only_the_owner_can_repair_never_alerts_us(self, records, refusal: Exception, cls: str) -> None:
+        with pytest.raises(type(refusal)):
+            await _run(_connector(AsyncMock(side_effect=refusal)))
+
+        record, end = _one(records, "sync_run.end")
+        assert end["outcome"] == "failure" and end["error_class"] == cls
+        assert record.levelno == logging.WARNING and record.exc_info is None
         assert not [r for r in records if r.levelno >= logging.ERROR]
 
     async def test_a_finalizer_error_that_replaces_the_logged_one_is_still_logged(self, records) -> None:

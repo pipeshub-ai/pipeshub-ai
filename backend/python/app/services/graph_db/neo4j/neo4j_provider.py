@@ -31769,11 +31769,21 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   }}),
                   pullRequest: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pr:Prs)
-                    RETURN {{status: pr.status, stateCategory: pr.stateCategory}} LIMIT 1
+                    RETURN {{status: pr.status, stateCategory: pr.stateCategory, labels: pr.labels,
+                            milestone: pr.milestone, closedAt: pr.closedAtTimestamp,
+                            mergedAt: pr.mergedAtTimestamp}} LIMIT 1
                   }}),
                   deal: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)
                     RETURN {{amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed}} LIMIT 1
+                  }}),
+                  mail: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(ml:Mail)
+                    RETURN {{subject: ml.subject}} LIMIT 1
+                  }}),
+                  file: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
+                    RETURN {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}} LIMIT 1
                   }}),
                   message: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
@@ -31795,6 +31805,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   extractionStatus: rec.extractionStatus, indexingStatus: rec.indexingStatus,
                   hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
+                  sizeInBytes: rec.sizeInBytes,
                   commenterCount: rec.commenterCount,
                   assigneeStated: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
@@ -31937,7 +31948,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             prop = pushed_list_property(entry)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
             where.append(
-                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket) WHERE t.{prop} IS NOT NULL "
+                # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
+                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR (t:Prs AND NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(:Ticket) }})) "
+                f"AND t.{prop} IS NOT NULL "
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )
