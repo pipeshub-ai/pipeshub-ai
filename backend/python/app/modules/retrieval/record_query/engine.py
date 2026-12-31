@@ -33,6 +33,7 @@ from app.connectors.core.base.data_processor.commenters import (
     comment_record_types,
     writes_commenters,
 )
+from app.connectors.core.base.data_processor.partial_marks import PARTIAL_MARK_OF
 from app.connectors.core.base.data_processor.record_people import (
     PARTIAL_ROLE_NOTES,
     PARTIAL_ROLE_WRITERS,
@@ -172,7 +173,7 @@ SELF_ID = "me"
 # Names no node: a node key never holds a space. A person condition whose name matched no one carries it, so it
 # matches nothing while the conditions around it are still evaluated.
 NO_PERSON_ID = "no person"
-# The commenter probe (``_marked_commenters_readable``): candidates read per scan at first, how much a capped scan grows,
+# The commenter probe (``marked_readable``): candidates read per scan at first, how much a capped scan grows,
 # and the most it reads before it gives up and the answer keeps its line.
 PROBE_SCAN_CAP = 500
 PROBE_CANDIDATE_CEILING = 8_000
@@ -724,7 +725,7 @@ async def _commenters_not_all_read(
     can carry comments and which does not write commenters, or which declares nothing, always says it (the scan reads
     only the edges, so their records never reach the evaluator). Over writers only, it is said while a writer's commenter
     backfill is not stamped at this version, and, for a named person (in the commenter role or in no role), when a record
-    the asker can open in the question's scope is marked ``commentersPartial`` (``_marked_commenters_readable``): past
+    the asker can open in the question's scope is marked ``commentersPartial`` (``marked_readable``): past
     ``MAX_COMMENTERS_PER_RECORD``, shown without a name, or not read yet. Whether anyone commented, over stamped writers,
     reads the counts on its rows instead. In no role, only a writer counts: a connector that does not write commenters
     answers as it always has. A failed read of the stamps, or a probe that failed or did not finish, says the line."""
@@ -754,24 +755,24 @@ async def _commenters_not_all_read(
         return []
     kinds = {app: comment_record_types(types[app]) or frozenset() for app in writers}
     try:
-        marked = await _marked_commenters_readable(graph_provider, context, query, kinds, deadline=deadline)
+        marked = await marked_readable(graph_provider, context, query, kinds, EntityRelations.COMMENTED_BY, deadline=deadline)
     except Exception as exc:  # an outage is not an absence: a probe that did not answer keeps the line
-        log_failure(logger, "record_query.commenters_partial_probe_failed", exc, level=logging.INFO,
-                    include_error_text=False, query_id=query_id)
+        log_failure(logger, "record_query.partial_mark_probe_failed", exc, level=logging.INFO,
+                    include_error_text=False, query_id=query_id, role=EntityRelations.COMMENTED_BY.value)
         return [policy.COMMENTERS_NOT_ALL_READ]
-    log_event(logger, "record_query.commenters_partial_probe", level=logging.DEBUG, query_id=query_id,
-              writers=len(writers), marked=marked)
+    log_event(logger, "record_query.partial_mark_probe", level=logging.DEBUG, query_id=query_id,
+              role=EntityRelations.COMMENTED_BY.value, writers=len(writers), marked=marked)
     return [policy.COMMENTERS_NOT_ALL_READ] if marked else []
 
 
-class CommenterProbeUnfinished(Exception):
-    """The commenter probe stopped before it could say whether a marked record is readable: the line stays."""
+class PartialMarkProbeUnfinished(Exception):
+    """The probe of a role's mark stopped before it could say whether a marked record is readable: the line stays."""
 
 
-def _probe_pushdown(query: RecordQuery, kinds: Iterable[str]) -> Pushdown | None:
+def _probe_pushdown(query: RecordQuery, kinds: Iterable[str], field: str) -> Pushdown | None:
     """The question's own scan, as ``pushdown`` builds it, without the people it names and without its walk (both only
-    widen it), restricted to the comment-bearing ``kinds`` and to marked records. None when the question's record
-    types leave none of ``kinds``: no record it could count carries comments."""
+    widen it), restricted to ``kinds`` (the record types that may hold the role) and to records whose mark ``field`` is
+    true. None when the question's record types leave none of ``kinds``: no record it could count holds the role."""
     kept = [c for c in query.where if not isinstance(c, PersonCondition)
             and not (isinstance(c, EntityCondition) and c.entity.type == "person")]
     widened = query.model_copy(update={"where": kept}) if len(kept) < len(query.where) else query
@@ -782,33 +783,34 @@ def _probe_pushdown(query: RecordQuery, kinds: Iterable[str]) -> Pushdown | None
     if not wanted:
         return None
     pushed["record_types"] = sorted(wanted)
-    pushed["commenters_partial"] = True
+    pushed["partial_mark"] = field
     return Pushdown(**pushed)
 
 
-async def _marked_commenters_readable(
+async def marked_readable(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery,
-    kinds: Mapping[str, frozenset[str]], *, deadline: float | None = None,
+    kinds: Mapping[str, frozenset[str]], role: EntityRelations, *, deadline: float | None = None,
 ) -> bool:
-    """Whether a record of the writers ``kinds`` names (connector id -> its comment-bearing record types), in the
-    question's scope (``_probe_pushdown``), is marked ``commentersPartial`` and readable by the asker. The scan is the
-    question's own, through the same access check, and stops at the first record admitted; a record the asker cannot
-    open never changes the answer. Raises ``CommenterProbeUnfinished`` when the candidates outgrow
+    """Whether a record of the writers ``kinds`` names (connector id -> the record types that may hold ``role``), in the
+    question's scope (``_probe_pushdown``), carries ``role``'s mark (``PARTIAL_MARK_OF``) and is readable by the asker.
+    The scan is the question's own, through the same access check, and stops at the first record admitted; a record the
+    asker cannot open never changes the answer. Raises ``PartialMarkProbeUnfinished`` when the candidates outgrow
     ``PROBE_CANDIDATE_CEILING`` or the deadline before one is admitted, and whatever the store or the check raises."""
+    field = PARTIAL_MARK_OF[role.value]
     by_kinds: dict[frozenset[str], list[str]] = {}
     for app, declared in kinds.items():
         if declared:
             by_kinds.setdefault(frozenset(declared), []).append(app)
     checked: set[str] = set()
     for declared, apps in sorted(by_kinds.items(), key=lambda kv: sorted(kv[1])):
-        pushed = _probe_pushdown(query, declared)
+        pushed = _probe_pushdown(query, declared, field)
         if pushed is None or matches_nothing_pushed(pushed):
             continue
         cap = PROBE_SCAN_CAP
         while True:
             left = None if deadline is None else deadline - clock.monotonic()
             if left is not None and left <= 0:
-                raise CommenterProbeUnfinished("deadline")
+                raise PartialMarkProbeUnfinished("deadline")
             found = await graph_provider.get_record_query_candidates(
                 context.org_id, connector_ids=sorted(apps), pushdown=pushed, scan_cap=cap,
                 timeout_seconds=None if left is None else left + _SERVER_GRACE_SECONDS,
@@ -823,7 +825,7 @@ async def _marked_commenters_readable(
             if not found.capped:
                 break
             if cap >= PROBE_CANDIDATE_CEILING:
-                raise CommenterProbeUnfinished("ceiling")
+                raise PartialMarkProbeUnfinished("ceiling")
             cap = min(cap * RESCAN_GROWTH, PROBE_CANDIDATE_CEILING)
     return False
 

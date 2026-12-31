@@ -1428,7 +1428,7 @@ record never read (no `commenterCount`).
   (`settle_commenters_partial`: partial when the count differs from its
   commenter edges, which may also read another org's member as partial: a
   lower bound said too often, never too rarely); every other record is marked
-  before it is read (`mark_commenters_partial`), so one the source changed
+  before it is read (`mark_partial`), so one the source changed
   since, or that fails, stays marked until a write settles it. A record
   that stores a `commenterCount` owes nothing and is not read
   (`DataSourceEntitiesProcessor.records_with_commenter_count`): the stored
@@ -1453,15 +1453,19 @@ record never read (no `commenterCount`).
   a lower bound only while such a record is in its scope and readable.
 - **The mark.** `commentersPartial` (a boolean on the record, never null,
   record schema generation 28) is true while the record may have a commenter
-  every reader can see whom no edge names. `link_record_people` is its one
+  every reader can see whom no edge names. It is the commenter row of
+  `PARTIAL_MARK_OF` (`connectors/core/base/data_processor/partial_marks.py`),
+  one boolean per person role: the mark writer, the probe and each store's
+  index take the property from that table, so another role adds a row, its
+  property and its index. `link_record_people` is its one
   writer: true when a writer creates a record of a comment-bearing type
   (its commenters are read later: at indexing for Confluence, by the
   backfill); true before a commenters write replaces the edges, then written
   with the count: true exactly when a commenter the source named got no edge
-  (past the cap, shown without a name and counted in `commenters_unlinked`, a
-  person that could not be written, an edge the store refused). Another
-  org's member is nobody here and leaves nothing out, as in every other role:
-  the person asked about is this org's, so not them. A write with
+  (past the cap, shown without a name or with neither an id nor an email, or
+  counted in `commenters_unlinked`, a person that could not be written, an
+  edge the store refused). An app and another org's member never set it:
+  neither is a person of this org a question can name. A write with
   `commenters=None` leaves the mark as stored, and so does an upsert from a
   build that does not know it. Each store indexes the org's marked records:
   Neo4j `record_org_commenters_partial` (orgId, commentersPartial), ArangoDB
@@ -1504,10 +1508,10 @@ record never read (no `commenterCount`).
   marked and readable: the store's filter drops a record without the
   person's edge before its count is read, so the mark, not the row, says
   the person may be missing. One probe decides it
-  (`engine._marked_commenters_readable`): the question's own scan
+  (`engine.marked_readable`, given the role): the question's own scan
   (`get_record_query_candidates`, the same top-level pushdown with the
   people and the walk dropped, which only widens it), restricted to the
-  writers' comment-bearing types and to `commenters_partial`, through the
+  writers' comment-bearing types and to the role's mark (`partial_mark`), through the
   access check every row goes through, stopping at the first record
   admitted. A marked record the asker cannot open changes nothing. Its
   scans start at `PROBE_SCAN_CAP` (500) candidates and grow to

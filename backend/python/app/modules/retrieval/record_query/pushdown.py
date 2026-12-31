@@ -134,9 +134,10 @@ class Pushdown(TypedDict, total=False):
     - ``role_missing``: each entry is a list of person-role edge types; a
       record with an edge of one of them to a person of the org is dropped
       (a known miss for "nobody holds the role"), every other record stays.
-    - ``commenters_partial``: only records whose ``commentersPartial`` is
-      true (the record query's commenter probe, never a question's own
-      condition); the scan starts from them, by each store's index of them.
+    - ``partial_mark``: a record property of ``PARTIAL_MARK_OF``; only
+      records where it is true (the record query's probe of a role's lower
+      bound, never a question's own condition); the scan starts from them,
+      by each store's index of them.
     - ``any_attributes``: each entry is a list of key-only
       ``PushedAttribute``, any of which must keep the record by the same rule
       (an ``any_of`` of attribute conditions that each need their key).
@@ -158,7 +159,7 @@ class Pushdown(TypedDict, total=False):
     role_missing: list[list[str]]
     attributes: list[PushedAttribute]
     any_attributes: list[list[PushedAttribute]]
-    commenters_partial: bool
+    partial_mark: str
     facts: PushedFacts
 
 

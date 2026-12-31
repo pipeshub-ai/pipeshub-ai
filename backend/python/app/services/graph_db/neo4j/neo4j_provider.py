@@ -136,6 +136,11 @@ from app.config.constants.service_accounts import cypher_not_a_service_account
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
+from app.connectors.core.base.data_processor.partial_marks import (
+    PARTIAL_MARKS,
+    mark_name,
+    partial_mark,
+)
 from app.core.org_context import (
     MissingOrgContext,
     current_org_id,
@@ -1448,9 +1453,18 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 # SEEK, because a plain hint lets it scan the whole index (every org's records) and filter.
 _RECORD_UNDECIDED_INDEX = "record_org_extraction_status"
 _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
-_RECORD_COMMENTERS_PARTIAL_INDEX = "record_org_commenters_partial"
-# SEEK, as for the undecided records: a plain hint lets the planner scan every org's entries and filter.
-_RECORD_COMMENTERS_PARTIAL_HINT = "USING INDEX SEEK rec:Record(orgId, commentersPartial)"
+
+
+def _partial_mark_index(field: str) -> str:
+    """The (orgId, mark) index of one ``PARTIAL_MARK_OF`` mark, for the record query's probe of the org's marked records."""
+    return f"record_org_{mark_name(field)}"
+
+
+def _partial_mark_hint(field: str) -> str:
+    # SEEK, as for the undecided records: a plain hint lets the planner scan every org's entries and filter.
+    return f"USING INDEX SEEK rec:Record(orgId, {partial_mark(field)})"
+
+
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The unique id index of records (``_unique_id_constraint``): a by-id read of a page names it so the org tested beside the id cannot move the seek to (orgId, id).
 _RECORD_ID_INDEX = "record_id_unique"
@@ -2746,11 +2760,11 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             "FOR (n:Record) ON (n.orgId, n.extractionStatus)"
         )
 
-        # COMPOSITE: orgId + commentersPartial. The record query's commenter probe seeks the org's records whose
-        # commenters may be a lower bound (commenters.COMMENTERS_PARTIAL_FIELD): few once a connector's backfill ran.
-        indexes.append(
-            f"CREATE INDEX {_RECORD_COMMENTERS_PARTIAL_INDEX} IF NOT EXISTS "
-            "FOR (n:Record) ON (n.orgId, n.commentersPartial)"
+        # COMPOSITE: orgId + each partial mark. The record query's probe seeks the org's records whose edges of a role
+        # may be a lower bound (partial_marks.PARTIAL_MARK_OF): few once a connector's backfill ran.
+        indexes.extend(
+            f"CREATE INDEX {_partial_mark_index(field)} IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.{field})"
+            for field in sorted(PARTIAL_MARKS)
         )
 
         # SINGLE: parsingStatus. The indexing service's stale-record recovery
@@ -31803,8 +31817,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         for i, edges in enumerate(pushed.get("role_missing", [])):
             params[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
-        if pushed.get("commenters_partial"):
-            where.append("rec.commentersPartial = true")
+        if pushed.get("partial_mark"):
+            where.append(f"rec.{partial_mark(pushed['partial_mark'])} = true")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification
@@ -31900,9 +31914,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             WITH DISTINCT {carry} WHERE"""
         elif seed.key == "containers":
             scan = "MATCH (rec:Record) WHERE rec.recordGroupId IN container_groups AND"
-        elif seed.key == "commenters_partial":
-            scan = (f"MATCH (rec:Record) {_RECORD_COMMENTERS_PARTIAL_HINT if hinted else ''} "
-                    "WHERE rec.orgId = $org_id AND rec.commentersPartial = true AND")
+        elif seed.key == "partial_mark":
+            scan = (f"MATCH (rec:Record) {_partial_mark_hint(seed.entry) if hinted else ''} "
+                    f"WHERE rec.orgId = $org_id AND rec.{partial_mark(seed.entry)} = true AND")
         else:
             scan = "MATCH (rec:Record) WHERE"
         filters = "\n                AND ".join(where)
@@ -31972,8 +31986,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
         if unhinted is not None and unhinted[0] != query:
-            hinted_index = (_RECORD_COMMENTERS_PARTIAL_INDEX if record_query_seed(pushdown).key == "commenters_partial"
-                            else _RECORD_UNDECIDED_INDEX)
+            seed = record_query_seed(pushdown)
+            hinted_index = _partial_mark_index(seed.entry) if seed.key == "partial_mark" else _RECORD_UNDECIDED_INDEX
             rows = await self._execute_hinted(
                 query, unhinted[0], parameters, None, index=hinted_index,
                 **options,

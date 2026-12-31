@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor.commenters import writes_commenters
 from app.utils.error_class import log_failure
 
@@ -182,7 +183,7 @@ class CommenterBackfill:
             counted = await self._processor.records_with_commenter_count([r.id for r in wanted]) if wanted else set()
             await self._processor.settle_commenters_partial(sorted(counted))
             owed = [r for r in wanted if r.id not in counted]
-            await self._processor.mark_commenters_partial([r.id for r in owed])
+            await self._processor.mark_partial([r.id for r in owed], EntityRelations.COMMENTED_BY)
             for start in range(0, len(owed), self._chunk):
                 # Not before the run's first chunk, so every run moves the cursor however slow one chunk is.
                 if (outcome.chunks or start) and self._clock() >= deadline:

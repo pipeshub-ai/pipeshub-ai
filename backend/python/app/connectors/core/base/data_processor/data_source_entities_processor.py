@@ -52,7 +52,6 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     COMMENTERS_BACKFILL_VERSION,
     COMMENTERS_BACKFILLED_FIELD,
-    COMMENTERS_PARTIAL_FIELD,
     writes_commenters,
 )
 from app.connectors.core.base.data_processor.indexing_off_deindex import (
@@ -71,6 +70,7 @@ from app.connectors.core.base.data_processor.link_phase2 import (
     current_link_work,
 )
 from app.connectors.core.base.data_processor.permission_sync_gate import (
+from app.connectors.core.base.data_processor.partial_marks import PARTIAL_MARK_OF
     AccessLimitOwed,
     note_limited,
     permission_sync_licensed,
@@ -4080,22 +4080,22 @@ class DataSourceEntitiesProcessor:
             )
             linked = sum(1 for e in edges or [] if e.get("edgeType") == EntityRelations.COMMENTED_BY.value
                          and str(e.get("_to") or "").split("/", 1)[0] in _PERSON_COLLECTIONS)
-            marks.append({"id": key, COMMENTERS_PARTIAL_FIELD: count != linked})
+            marks.append({"id": key, PARTIAL_MARK_OF[EntityRelations.COMMENTED_BY.value]: count != linked})
         if marks:
             ensure_written(
                 await graph.batch_update_nodes(marks, CollectionNames.RECORDS.value),
                 "the commenter marks of a backfill page",
             )
 
-    async def mark_commenters_partial(self, record_ids: list[str]) -> None:
-        """Mark ``record_ids``' commenters a lower bound before the backfill reads them: one it cannot read, or that the
-        source has changed since, stays marked until a write settles it. A failed write raises."""
+    async def mark_partial(self, record_ids: list[str], role: EntityRelations) -> None:
+        """Mark ``record_ids``' ``role`` edges a lower bound (``PARTIAL_MARK_OF``) before a backfill reads them: one it
+        cannot read, or that the source has changed since, stays marked until a write settles it. A failed write raises."""
         if record_ids:
             ensure_written(
                 await self.data_store_provider.graph_provider.batch_update_nodes(
-                    [{"id": i, COMMENTERS_PARTIAL_FIELD: True} for i in record_ids], CollectionNames.RECORDS.value,
+                    [{"id": i, PARTIAL_MARK_OF[role.value]: True} for i in record_ids], CollectionNames.RECORDS.value,
                 ),
-                "the commenter marks of a backfill page",
+                "the partial marks of a backfill page",
             )
 
     async def commenters_backfilled(self, connector_id: str) -> bool:

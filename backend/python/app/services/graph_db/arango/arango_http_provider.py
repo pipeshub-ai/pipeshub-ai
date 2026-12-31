@@ -64,6 +64,11 @@ from app.config.custom_source_stores import CustomSourcesNotSupported, offered_o
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
+from app.connectors.core.base.data_processor.partial_marks import (
+    PARTIAL_MARKS,
+    mark_name,
+    partial_mark,
+)
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
@@ -1770,10 +1775,12 @@ def owed_due_index_name(due_field: str) -> str:
     return f"records_{due_field.lower()}_page"
 
 
-# The record query's commenter probe: the org's records whose commenters may be a lower bound (commenters.COMMENTERS_PARTIAL_FIELD).
-# Sparse, so a record stored before the field holds no entry; the probe binds both fields by equality, which a sparse index serves.
-RECORDS_COMMENTERS_PARTIAL_INDEX = "records_commenters_partial"
-RECORDS_COMMENTERS_PARTIAL_FIELDS = ("orgId", "commentersPartial")
+def partial_mark_index(field: str) -> tuple[str, list[str]]:
+    """The name and fields of the index of one ``PARTIAL_MARK_OF`` mark, for the record query's probe of the org's marked records.
+    Sparse, so a record stored before the field holds no entry; the probe binds both fields by equality, which a sparse index serves."""
+    return f"records_{mark_name(field)}", ["orgId", partial_mark(field)]
+
+
 EXTRACTION_WAITING_INDEXES = {
     "queued": ("records_extraction_waiting", ["orgId", "indexingStatus", "extractionStatus", "_key"]),
     "deferred": ("records_extraction_deferred_waiting", ["orgId", "indexingStatus", "extractionDeferred", "extractionStatus", "_key"]),
@@ -2513,7 +2520,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         # not built is an error (the next start builds it again).
         record_indexes = [(["orgId", due], True, owed_due_index_name(due)) for _marker, due in OWED_FIELDS.values()] + [
             (fields, kind == "deferred", name) for kind, (name, fields) in EXTRACTION_WAITING_INDEXES.items()
-        ] + [(list(RECORDS_COMMENTERS_PARTIAL_FIELDS), True, RECORDS_COMMENTERS_PARTIAL_INDEX)]
+        ] + [(fields, True, name) for name, fields in map(partial_mark_index, sorted(PARTIAL_MARKS))]
         for fields, sparse, name in record_indexes:
             if not await self.http_client.ensure_persistent_index(
                 CollectionNames.RECORDS.value, fields, sparse=sparse, name=name, in_background=True,
@@ -28520,9 +28527,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{records}", rec)"""
         if seed.key == "containers":
             return f"FOR rec IN {records} FILTER rec.orgId == @org_id AND rec.recordGroupId IN container_groups"
-        if seed.key == "commenters_partial":
-            return (f'FOR rec IN {records} OPTIONS {{indexHint: "{RECORDS_COMMENTERS_PARTIAL_INDEX}"}} '
-                    "FILTER rec.orgId == @org_id AND rec.commentersPartial == true")
+        if seed.key == "partial_mark":
+            return (f'FOR rec IN {records} OPTIONS {{indexHint: "{partial_mark_index(seed.entry)[0]}"}} '
+                    f"FILTER rec.orgId == @org_id AND rec.{partial_mark(seed.entry)} == true")
         return f"FOR rec IN {records} FILTER rec.orgId == @org_id"
 
     _RECORD_QUERY_UNDECIDED = "(rec.extractionStatus == null OR rec.extractionStatus IN @undecided_extraction)"
@@ -28590,8 +28597,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         for i, edges in enumerate(pushed.get("role_missing", [])):
             bind_vars[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.AQL).role_missing("rec", f"role_missing_{i}", "org_id"))
-        if pushed.get("commenters_partial"):
-            where.append("rec.commentersPartial == true")
+        if pushed.get("partial_mark"):
+            where.append(f"rec.{partial_mark(pushed['partial_mark'])} == true")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             bind_vars[f"orgs_{i}"], bind_vars["org_edges"] = list(org_ids), list(ORGANIZATION_EDGES)
             bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)

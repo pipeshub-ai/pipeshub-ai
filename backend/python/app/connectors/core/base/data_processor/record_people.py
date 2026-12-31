@@ -31,11 +31,11 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
-    COMMENTERS_PARTIAL_FIELD,
     MAX_COMMENTERS_PER_RECORD,
     comment_record_types,
     writes_commenters,
 )
+from app.connectors.core.base.data_processor.partial_marks import PARTIAL_MARK_OF
 from app.connectors.core.interfaces.connector.identity import (
     legacy_source_key,
     person_source_key,
@@ -543,7 +543,7 @@ async def link_record_people(
     # read as whole. A record created without its commenters (read later, at indexing or by the backfill) has none of
     # their edges yet.
     if commenters is not None or (not may_have_edges and _bears_comments(record)):
-        await _mark_commenters_partial(record, store, logger, propagate)
+        await _mark_partial(record, EntityRelations.COMMENTED_BY, store, logger, propagate)
     keep = list(dict.fromkeys([
         *record.people_unknown, *([EntityRelations.SHARED_WITH.value] if record.shared_with is None else []),
         *([EntityRelations.COMMENTED_BY.value] if commenters is None else []),
@@ -702,18 +702,18 @@ def _bears_comments(record: Record) -> bool:
     return kind in (comment_record_types(getattr(record.connector_name, "value", record.connector_name)) or ())
 
 
-async def _mark_commenters_partial(
-    record: Record, store: PeopleStore, logger: Logger, propagate: Callable[[Exception], bool],
+async def _mark_partial(
+    record: Record, role: EntityRelations, store: PeopleStore, logger: Logger, propagate: Callable[[Exception], bool],
 ) -> None:
-    """Mark the record's commenters a lower bound until a write settles them. A store that refuses the field (an older
-    pod's schema during a rolling deploy) leaves the record as it was, as for the count."""
+    """Mark the record's ``role`` edges a lower bound (``PARTIAL_MARK_OF``) until a write settles them. A store that
+    refuses the field (an older pod's schema during a rolling deploy) leaves the record as it was, as for the count."""
     try:
-        await store.batch_update_nodes([{"id": record.id, COMMENTERS_PARTIAL_FIELD: True}], CollectionNames.RECORDS.value)
+        await store.batch_update_nodes([{"id": record.id, PARTIAL_MARK_OF[role.value]: True}], CollectionNames.RECORDS.value)
     except Exception as exc:
         if propagate(exc) or is_programming_error(exc) or store.is_transient_error(exc) is True or not _rejects_edge_type(exc):
             raise
-        log_failure(logger, "record_people.commenters_partial_not_written", exc, level=logging.WARNING,
-                    include_error_text=False, record_id=record.id)
+        log_failure(logger, "record_people.partial_mark_not_written", exc, level=logging.WARNING,
+                    include_error_text=False, record_id=record.id, role=role.value)
 
 
 async def _write_commenter_count(
@@ -727,10 +727,12 @@ async def _write_commenter_count(
     kept = {tuple(str(e["_to"]).split("/", 1)) for e in written if e["edgeType"] == EntityRelations.COMMENTED_BY.value}
     linked = {identity: target for identity, target in targets.items() if target in kept}
     count = commenter_count(commenters, linked, unlinked=record.commenters_unlinked)
-    partial = commenters_partial(commenters, linked, unlinked=record.commenters_unlinked, elsewhere=elsewhere)
+    # A person the source shows with neither an id nor an email never reaches ``commenters``; an app is nobody.
+    nameless = sum(1 for p in record.commenters or () if not p.is_service_account and not p.identifiable)
+    partial = commenters_partial(commenters, linked, unlinked=record.commenters_unlinked + nameless, elsewhere=elsewhere)
     try:
         await store.batch_update_nodes(
-            [{"id": record.id, COMMENTER_COUNT_FIELD: count, COMMENTERS_PARTIAL_FIELD: partial}],
+            [{"id": record.id, COMMENTER_COUNT_FIELD: count, PARTIAL_MARK_OF[EntityRelations.COMMENTED_BY.value]: partial}],
             CollectionNames.RECORDS.value,
         )
     except Exception as exc:
