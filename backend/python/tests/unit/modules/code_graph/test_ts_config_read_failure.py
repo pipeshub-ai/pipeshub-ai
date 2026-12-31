@@ -26,6 +26,7 @@ from app.modules.transformers.blob_storage import (
     DocumentRetiredError,
     StorageDocumentNotFoundError,
 )
+from tests.support.log_capture import assert_not_logged, failure_line
 
 from .conftest import GROUP_ID, ORG_ID, FakeGraphProvider
 from .partition_worlds import edge_rows, project
@@ -307,7 +308,7 @@ async def test_one_unreadable_go_file_does_not_stop_a_go_only_repo(monkeypatch, 
                                   source=_blob_source(graph, {_rid(graph, "cmd/z0/main.go")}))
             assert set(result.skipped_files) == go
     assert edge_rows(graph) == before
-    assert not [r for r in caplog.records if "No usable stored facts" in r.getMessage()]
+    assert_not_logged(caplog.records, "No usable stored facts")
 
 
 @pytest.mark.asyncio
@@ -392,5 +393,59 @@ async def test_a_relookup_outage_after_an_object_404_is_read_failed(vendor, capl
         out = await _load_through(_real_reader(vendor, relookup_down=True), log)
     assert out["a"].read_failed and not out["a"].recognised
     mine = [r for r in caplog.records if r.name == "code-facts-test"]
-    assert len(mine) == 1 and not getattr(mine[0], "error_message", None)
-    assert "sig=secret" not in mine[0].getMessage() + str(mine[0].__dict__)
+    failure_line(mine, "code_facts.read_failed", "unavailable", logging.WARNING, "sig=secret", "graph down")
+    assert len(mine) == 1
+
+
+_FAILED = RecordFacts(recognised=False, read_failed=True)
+
+
+async def _held(paths: dict[str, str], loaded: dict[str, RecordFacts]) -> set[str]:
+    source = MagicMock()
+    source.load = AsyncMock(return_value=loaded)
+    return (await _load_ts_configs(source, ORG_ID, paths))[1]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_jsconfig_beside_a_readable_tsconfig_holds_nothing() -> None:
+    """The folder resolves under its tsconfig; the jsconfig beside it is never read."""
+    paths = {"ts": "tsconfig.json", "js": "jsconfig.json", "a": "src/a.ts"}
+    assert await _held(paths, {"ts": RecordFacts(structured_fields={"compilerOptions.baseUrl": "."}), "js": _FAILED}) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_root_tsconfig_leaves_a_nested_config_subtree_alone() -> None:
+    paths = {"root": "tsconfig.json", "web": "web/tsconfig.json", "a": "web/a.ts", "b": "src/b.ts"}
+    assert await _held(paths, {"root": _FAILED, "web": RecordFacts(structured_fields={"compilerOptions.baseUrl": "."})}) \
+        == {"root", "b"}
+
+
+class _GoIndex:
+    """The two fields the Go vote reads: block rows and their families."""
+
+    def __init__(self, records: list[str]) -> None:
+        self.rows = {f"b-{r}": MagicMock(record_id=r) for r in records}
+        self.family_by_block = dict.fromkeys(self.rows, "go")
+
+
+@pytest.mark.asyncio
+async def test_a_go_file_failing_then_found_absent_is_not_held() -> None:
+    from app.modules.code_graph.repo_globals import _go_specifiers
+
+    source = MagicMock()
+    first = [{"a": RecordFacts(), "b": _FAILED}]   # then every retry finds b absent
+    source.load = AsyncMock(side_effect=lambda org, wanted: first.pop() if first else {})
+    _, held, _ = await _go_specifiers(_GoIndex(["a", "b"]), ORG_ID, source)
+    assert held == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_only_go_files_with_usable_facts_are_exempt_from_the_abort_threshold() -> None:
+    from app.modules.code_graph.repo_globals import _go_specifiers
+
+    source = MagicMock()
+    answers = {"ok": RecordFacts(), "bad": _FAILED, "old": RecordFacts(recognised=False)}   # "gone" is absent
+    source.load = AsyncMock(side_effect=lambda org, wanted: {r: answers[r] for r in wanted if r in answers})
+    _, held, exempt = await _go_specifiers(_GoIndex(["ok", "bad", "old", "gone"]), ORG_ID, source)
+    assert held == {"ok", "bad", "old", "gone"}
+    assert exempt == {"ok"}

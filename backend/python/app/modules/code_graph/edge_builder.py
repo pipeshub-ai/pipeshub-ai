@@ -4158,9 +4158,11 @@ async def _load_ts_configs(source: CodeFactsSource | None, org_id: str,
     # A read that failed is not a repo without the config: resolving its folders by default rules would remove right edges.
     if not (failed := {record_id for record_id, facts in loaded.items() if facts.read_failed}):
         return ts_configs, set()
-    # Only JS/TS resolution reads a tsconfig: a file of another language under it is built as usual.
-    held = {record_id for record_id in _under_changed_ts_configs(ts_configs, paths, failed, set())
-            if lang_family(None, paths[record_id]) in ("js", None)}
+    # Only JS/TS resolution reads a tsconfig, and only the one nearest the file (with what it extends): a file of another
+    # language, or under another config (a jsconfig beside a tsconfig is never selected), is built as usual.
+    failed_paths = {configs[record_id] for record_id in failed if record_id in configs}
+    held = {record_id for record_id, path in paths.items()
+            if lang_family(None, path) in ("js", None) and ts_configs.nearest_reads(path, failed_paths)}
     logger.warning("%d tsconfig(s) unreadable; keeping the edges of %d file(s) under them", len(failed), len(held))
     return ts_configs, held
 

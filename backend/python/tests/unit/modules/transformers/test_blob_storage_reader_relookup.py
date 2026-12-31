@@ -154,6 +154,24 @@ class TestGatewayNotFound:
 
         assert not isinstance(raised.value, StorageDocumentNotFoundError)
 
+    async def test_a_graph_outage_the_provider_would_hide_is_unavailable_not_a_404(self) -> None:
+        """The real mapping lookup over a provider that reads a failure as "no document" unless asked to raise."""
+        async def suppressed(*args: object, raise_on_error: bool = False, **kwargs: object) -> None:
+            if raise_on_error:
+                raise RuntimeError("graph down")
+
+        bs = _bs()
+        del bs.get_document_id_by_virtual_record_id   # the real helper, below which the read fails
+        bs.graph_provider.get_document = AsyncMock(side_effect=suppressed)
+        bs.graph_provider.get_nodes_by_filters = AsyncMock(side_effect=suppressed)
+        _envelopes(bs, {"old": _signed("https://blob/old")})
+        bs._record_from_signed_url = AsyncMock(side_effect=SignedUrlReadError("Failed to retrieve record: status 404", 404))
+
+        with pytest.raises(StorageLookupUnavailableError) as raised:
+            await bs.get_record_from_storage(VRID, ORG, lookup_result=_lookup("old"))
+
+        assert not isinstance(raised.value, StorageDocumentNotFoundError)
+
     @pytest.mark.parametrize("ranged", [False, True])
     @pytest.mark.parametrize("mapping", ["unchanged", "gone"])
     async def test_a_signed_url_404_under_the_mapped_document_is_not_found(self, ranged: bool, mapping: str) -> None:

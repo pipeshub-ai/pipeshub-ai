@@ -3068,7 +3068,7 @@ class BlobStorage(Transformer):
                 return str(doc["_id"])
         return None
 
-    async def get_document_id_by_virtual_record_id(self, virtual_record_id: str) -> dict | None:
+    async def get_document_id_by_virtual_record_id(self, virtual_record_id: str, *, strict: bool = False) -> dict | None:
         """
         Get the document ID(s) and file size by virtual record ID from ArangoDB.
 
@@ -3087,15 +3087,18 @@ class BlobStorage(Transformer):
             # f"{vrid}_{documentId}", one node per upload, reachable only by the
             # field; a metadata write since may have left a keyed node with no
             # document id beside them.
+            # ``strict``: a failed graph read raises instead of reading as no mapping.
             doc = await self.graph_provider.get_document(
                 virtual_record_id,
-                collection_name
+                collection_name,
+                **({"raise_on_error": True} if strict else {}),
             )
             if doc and self._mapped_document_id(doc):
                 return self._shape_document_lookup(doc)
             nodes = await self.graph_provider.get_nodes_by_filters(
                 collection_name,
-                {"virtualRecordId": virtual_record_id}
+                {"virtualRecordId": virtual_record_id},
+                **({"raise_on_error": True} if strict else {}),
             ) or []
             node = self._current_mapping([doc, *nodes] if doc else nodes)
             if node:
@@ -3487,7 +3490,8 @@ class BlobStorage(Transformer):
         document may have been replaced, so the 404 does not show it is gone.
         """
         try:
-            fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id)
+            # Strict: an outage must not read as "no mapping", which after a 404 says the object is gone.
+            fresh = await self.get_document_id_by_virtual_record_id(virtual_record_id, strict=True)
         except Exception as e:
             platform_events.emit("record.reader.relooked_up", outcome="lookup_failed", trigger=trigger)
             if trigger == "not_found" or after_404:

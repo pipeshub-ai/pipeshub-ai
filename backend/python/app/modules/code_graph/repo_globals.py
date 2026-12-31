@@ -59,14 +59,17 @@ async def _go_specifiers(index: SymbolIndex, org_id: str,
                 if fact.get("relation") == RecordRelations.IMPORTS_FROM.value], frozenset(), frozenset()
     specifiers: set[str] = set()
     unreadable: set[str] = set()
+    usable: set[str] = set()
     for start in range(0, len(go_records), _VOTE_BATCH):
         wanted = set(go_records[start:start + _VOTE_BATCH])
         loaded = await facts_source.load(org_id, wanted)
         for _ in range(_VOTE_RETRIES):
             if not (left_out := {r for r in wanted if r not in loaded or loaded[r].read_failed}):
                 break
-            loaded = {**loaded, **await facts_source.load(org_id, left_out)}
+            # The retry's answer replaces each retried entry: a failure it now finds absent is no longer a failure.
+            loaded = {r: f for r, f in loaded.items() if r not in left_out} | await facts_source.load(org_id, left_out)
         unreadable.update(record_id for record_id, facts in loaded.items() if facts.read_failed)
+        usable.update(record_id for record_id, facts in loaded.items() if facts.recognised and not facts.read_failed)
         for facts in loaded.values():
             for edges in facts.pending_edges.values():
                 specifiers.update(fact.get("toName") or "" for fact in edges
@@ -76,7 +79,8 @@ async def _go_specifiers(index: SymbolIndex, org_id: str,
     # A vote missing a file it could not read can pin another module path: no Go file is resolved against it this build.
     logger.warning("%d Go file(s) unreadable for the module vote; keeping the edges of all %d Go file(s)",
                    len(unreadable), len(go_records))
-    return specifiers, frozenset(go_records), frozenset(go_records) - unreadable
+    # Exempt from the abort threshold only files whose facts were usable: absent or unrecognised ones count as they always did.
+    return specifiers, frozenset(go_records), frozenset(usable)
 
 
 async def take_repo_globals(index: SymbolIndex, imports: ImportResolution, org_id: str,
