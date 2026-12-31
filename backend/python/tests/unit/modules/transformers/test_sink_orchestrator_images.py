@@ -8,14 +8,16 @@ would never reach it.
 
 from __future__ import annotations
 
+import base64
 import logging
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import Connectors
 from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat, ImageMetadata
 from app.models.entities import MimeTypes, OriginTypes, Record, RecordType
+from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import IMAGE_DESCRIPTION_BUDGET_S, TransformContext
 
@@ -84,6 +86,25 @@ class TestDescribeBeforeStoring:
         await orchestrator.index(_ctx(_image_block()))
 
         assert order == ["describe", "store"]
+
+    async def test_an_inline_svg_is_described_and_stored_as_a_png(self) -> None:
+        """Models refuse SVG: left as it is, it gets no description and classification skips it."""
+        orchestrator = _make_orchestrator()
+        seen: dict[str, str] = {}
+        block = _image_block()
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"></svg>'
+        block.data = {"uri": "data:image/svg+xml;base64," + base64.b64encode(svg).decode()}
+        orchestrator.image_describer.annotate = AsyncMock(
+            side_effect=lambda containers, **kw: seen.update(described=containers.blocks[0].data["uri"]) or 1,
+        )
+        orchestrator.blob_storage.apply = AsyncMock(
+            side_effect=lambda ctx: seen.update(stored=ctx.record.block_containers.blocks[0].data["uri"]),
+        )
+
+        with patch.object(ImageParser, "svg_base64_to_png_base64", return_value="UE5H"):
+            await orchestrator.index(_ctx(block))
+
+        assert seen == {"described": "data:image/png;base64,UE5H", "stored": "data:image/png;base64,UE5H"}
 
     async def test_a_record_without_images_skips_the_pass(self) -> None:
         orchestrator = _make_orchestrator()
