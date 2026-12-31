@@ -1,15 +1,20 @@
-"""``chatAbandonedUploads``: chat uploads no message ever carried.
+"""``chatAbandonedUploads``: chat uploads no message ever carried, and those only deleted chats carry.
 
 An upload written untracked (no ``awaitingSend`` field: the org's harness is off, or it predates the field) is
 never collected by the unsent-upload collector, so one that was uploaded and never sent stays in the graph and
 storage for good. This task walks each org's chat uploads by key, takes the untracked ones older than
-``abandonedUploadHours``, asks Node which of them a message carries (a deleted conversation's included: those go
-with its purge) and erases the rest, bytes first and the record last. When Node cannot answer, nothing of that
-page is erased. Ships in dry-run.
+``abandonedUploadHours``, asks Node which of them a message carries (a deleted conversation's included) and erases
+the rest, bytes first and the record last. When Node cannot answer, nothing of that page is erased. Ships in dry-run.
+
+An upload, tracked or not, that only deleted chats carry is erased too: a chat's delete takes its files along, and
+this finds what that left (it failed, somebody else than the chat's owner uploaded it, the chat went with its agent
+or project, or was deleted by a release that kept the files). Its person asked for that delete, so it does not wait
+for the task's dry run to be turned off; a dry run that is asked for keeps it.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import httpx
@@ -45,12 +50,26 @@ class CarriedLookupError(Exception):
     """Node did not say which uploads a message carries; nothing may be erased on its silence."""
 
 
+@dataclass(frozen=True)
+class UploadUse:
+    """Which of the asked uploads a message carries, and which of those only messages of deleted chats carry."""
+
+    carried: frozenset[str]
+    deleted_only: frozenset[str]
+
+
 class CarriedLookup(Protocol):
     """Which of the records a message carries. A file someone else is noted to have put there is not."""
 
     async def __call__(
         self, org_id: str, record_ids: list[str], uploaders: Mapping[str, str] | None = None,
     ) -> set[str]: ...
+
+
+class UseLookup(Protocol):
+    """As ``CarriedLookup``, with the uploads that go with their deleted chats told apart."""
+
+    async def __call__(self, org_id: str, record_ids: list[str], uploaders: Mapping[str, str]) -> UploadUse: ...
 
 
 class EraseRecord(Protocol):
@@ -64,6 +83,11 @@ class NodeCarriedLookup:
     async def __call__(
         self, org_id: str, record_ids: list[str], uploaders: Mapping[str, str] | None = None,
     ) -> set[str]:
+        return set((await self.uses(org_id, record_ids, uploaders)).carried)
+
+    async def uses(
+        self, org_id: str, record_ids: list[str], uploaders: Mapping[str, str] | None = None,
+    ) -> UploadUse:
         keys = await self._config.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True)
         secret = keys.get("scopedJwtSecret") if isinstance(keys, dict) else None
         if not isinstance(secret, str) or not secret:
@@ -89,7 +113,11 @@ class NodeCarriedLookup:
         carried = answer.get("carried") if isinstance(answer, dict) else None
         if not isinstance(carried, list):
             raise CarriedLookupError("malformed answer")
-        return {str(record_id) for record_id in carried}
+        # A Node of the release before does not say: nothing goes with a deleted chat until it does.
+        deleted_only = answer.get("deletedOnly") or []
+        if not isinstance(deleted_only, list):
+            raise CarriedLookupError("malformed answer")
+        return UploadUse(frozenset(map(str, carried)), frozenset(map(str, deleted_only)))
 
 
 def recorded_uploaders(records: Iterable[tuple[str, Mapping[str, Any]]]) -> dict[str, str]:
@@ -114,12 +142,12 @@ class ChatAbandonedUploadsTask:
     default_dry_run = True
     setting_keys: tuple[str, ...] = ("abandonedUploadHours",)
 
-    def __init__(self, carried: CarriedLookup | None = None, erase: EraseRecord | None = None) -> None:
-        self._carried = carried
+    def __init__(self, uses: UseLookup | None = None, erase: EraseRecord | None = None) -> None:
+        self._uses = uses
         self._erase = erase
 
-    def _lookup(self, ctx: JanitorContext) -> CarriedLookup:
-        return self._carried or NodeCarriedLookup(ctx.raw_config_service)
+    def _lookup(self, ctx: JanitorContext) -> UseLookup:
+        return self._uses or NodeCarriedLookup(ctx.raw_config_service).uses
 
     def _eraser(self, ctx: JanitorContext) -> EraseRecord:
         if self._erase is not None:
@@ -166,13 +194,12 @@ class ChatAbandonedUploadsTask:
             for record in records:
                 key = _key(record)
                 result.processed += 1
-                # A tracked upload is the unsent collector's, sent or not.
-                if key is None or AWAITING_SEND_FIELD in record or int(record.get("createdAtTimestamp") or 0) >= cutoff:
+                if key is None or int(record.get("createdAtTimestamp") or 0) >= cutoff:
                     continue
                 candidates[key] = record
             if candidates:
                 try:
-                    carried = await self._lookup(ctx)(
+                    use = await self._lookup(ctx)(
                         org_id, list(candidates), recorded_uploaders(candidates.items()),
                     )
                 except CarriedLookupError as exc:
@@ -181,7 +208,7 @@ class ChatAbandonedUploadsTask:
                     result.failed = len(candidates)
                     result.cursor = {"orgs": orgs, "index": index, "after": after}
                     return result
-                await self._erase_uncarried(ctx, org_id, candidates, carried, result)
+                await self._erase_unused(ctx, org_id, candidates, use, result)
         last = _key(records[-1]) if records else None
         if len(records) == PAGE and last is not None:
             result.more = True
@@ -193,19 +220,24 @@ class ChatAbandonedUploadsTask:
             result.cursor = {}
         return result
 
-    async def _erase_uncarried(
-        self, ctx: JanitorContext, org_id: str, candidates: dict[str, dict[str, Any]], carried: set[str],
+    async def _erase_unused(
+        self, ctx: JanitorContext, org_id: str, candidates: dict[str, dict[str, Any]], use: UploadUse,
         result: BatchResult,
     ) -> None:
-        erase = None if ctx.dry_run else self._eraser(ctx)
+        kept = ctx.settings.task(self.name, default_enabled=True, default_dry_run=False).dry_run
+        erase = self._eraser(ctx)
+        with_chat = 0
         for key, record in candidates.items():
-            if key in carried:
+            gone_chat = key in use.deleted_only
+            # A tracked upload no message carries is the unsent collector's.
+            if not gone_chat and (key in use.carried or AWAITING_SEND_FIELD in record):
                 continue
+            dry_run = kept if gone_chat else ctx.dry_run
             item = f"upload:{key}"
             if ctx.attempts.blocked(item):
                 result.skipped += 1
                 continue
-            if erase is None:
+            if dry_run:
                 result.deleted += 1
                 continue
             try:
@@ -217,7 +249,11 @@ class ChatAbandonedUploadsTask:
                                    type(exc).__name__)
                 continue
             ctx.attempts.ok(item)
-            result.deleted += 1
+            with_chat += gone_chat
+            # In a dry run ``deleted`` counts what would go, and the runner says so; what did go is logged below.
+            result.deleted += not (gone_chat and ctx.dry_run)
+        if with_chat:
+            ctx.logger.info("Janitor %s: erased %d uploads of deleted chats of org %s", self.name, with_chat, org_id)
 
 
 __all__ = [
@@ -226,5 +262,6 @@ __all__ = [
     "CarriedLookupError",
     "ChatAbandonedUploadsTask",
     "NodeCarriedLookup",
+    "UploadUse",
     "recorded_uploaders",
 ]

@@ -12,6 +12,7 @@ import {
   TEMPORARY_CHAT_TTL_MS,
 } from '../../../../src/modules/enterprise_search/utils/temporary-chat'
 import * as temporaryChatCleanup from '../../../../src/modules/enterprise_search/utils/temporary-chat-cleanup'
+import * as accessRevocation from '../../../../src/modules/enterprise_search/lifecycle/access-revocation'
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import {
@@ -460,7 +461,7 @@ describe('es_controller temporary chat', () => {
     beforeEach(() => {
       outputs = sinon.stub().resolves({ remaining: false })
       folders = sinon.stub().resolves()
-      files = sinon.stub(temporaryChatCleanup, 'deleteTemporaryChatAttachments').resolves()
+      files = sinon.stub(temporaryChatCleanup, 'deleteChatAttachments').resolves()
     })
     const task = () =>
       createTemporaryChatSweepTask(appConfig, { artifacts: { eraseConversation: outputs }, purgeFolders: folders })
@@ -889,6 +890,60 @@ describe('es_controller temporary chat', () => {
 
       expect([...service.files.keys()].sort()).to.deep.equal(['cited-only', 'other-org', 'other-person'])
       expect(rows.size).to.equal(0)
+    })
+
+    describe('a chat deleted where no erasure job takes it', () => {
+      const deleting = (handler: JsonHandler, over: Record<string, unknown> = {}, params: Record<string, string> = {}) => {
+        const chat = fresh().addSession({ orgId: ORG, userId: OWNER, initiator: OWNER, title: 'kept no longer', ...over })
+        sinon.stub(conversationArtifacts, 'deleteConversationArtifacts').resolves()
+        const revoked = sinon.stub(accessRevocation, 'revokeDeletedConversationAccess').resolves(true)
+        const id = String(chat._id)
+        return { id, revoked, run: () => call(handler, { params: { conversationId: id, ...params } }) }
+      }
+      const erasing = { enqueue: async () => undefined } as never
+      const guarded = (handler: unknown, kind?: 'agent') => behindGuard(realGuards(), 'delete', handler as never, kind) as JsonHandler
+
+      it('takes its files along, but for one another live chat carries', async () => {
+        const { service, carried } = chatWith(['att-1', 'shared'], ['shared'])
+        const chat = deleting(guarded(controller.deleteConversationById(appConfig)))
+
+        const out = await chat.run()
+
+        expect(out.error).to.equal(undefined)
+        expect(out.status).to.equal(200)
+        expect([...service.files.keys()].sort()).to.deep.equal(['cited-only', 'shared'])
+        expect(service.erases[0]?.claims).to.deep.include({ orgId: actor.orgId, scopes: ['conversation:erase'] })
+        expect(carried.firstCall.args).to.deep.equal([actor.orgId, ['att-1', 'shared'], chat.id, { liveOnly: true }])
+      })
+
+      it('an agent chat does too', async () => {
+        const { service } = chatWith(['att-1'])
+        const chat = deleting(
+          guarded(controller.deleteAgentConversationById(appConfig), 'agent'),
+          { sessionType: 'agent', agentKey: 'agent-1' },
+          { agentKey: 'agent-1' },
+        )
+
+        const out = await chat.run()
+
+        expect(out.error).to.equal(undefined)
+        expect(service.files.has('att-1')).to.equal(false)
+      })
+
+      it('is deleted all the same when its files cannot be erased', async () => {
+        const { service } = chatWith(['att-1'])
+        service.failing = 503
+        const out = await deleting(guarded(controller.deleteConversationById(appConfig))).run()
+        expect(out.status).to.equal(200)
+        expect(service.files.has('att-1')).to.equal(true)
+      })
+
+      it('leaves them to the erasure job where there is one', async () => {
+        const { service } = chatWith(['att-1'])
+        const out = await deleting(guarded(controller.deleteConversationByIdWith(appConfig, erasing))).run()
+        expect(out.status).to.equal(200)
+        expect(service.erases).to.deep.equal([])
+      })
     })
 
     it('a chat without files asks nothing of the query service', async () => {

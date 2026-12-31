@@ -4,6 +4,7 @@ import {
   markClientSafe,
   serverFailureMessage,
 } from '../../../libs/errors/reader-friendly';
+import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { Logger } from '../../../libs/services/logger.service';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { eraseConversationAttachments } from '../../agent-harness/application/conversation-attachments';
@@ -30,14 +31,14 @@ export const newCleanupProgress = (): CleanupProgress => ({
 });
 
 /**
- * Erases the uploads this temporary chat's messages carry, the way a deleted chat's erasure does: as the chat's org and
+ * Erases the uploads the messages of a temporary or deleted chat carry, the way a deleted chat's erasure does: as the chat's org and
  * owner, leaving what another live chat carries. The person's own delete of an upload cannot serve here: it refuses
  * one a stored message carries, and the messages must outlive the files so that a retry still finds them. Throws when
  * the files could not be erased. A file the query service refuses (not this owner's upload) stays and is no failure. An
  * aborted `signal` ends it before the next page, also with a throw; what is left is found again. `done` collects
  * the uploads finished with, and those are not asked for again: an interrupted caller passes it once more.
  */
-export async function deleteTemporaryChatAttachments(
+export async function deleteChatAttachments(
   appConfig: AppConfig,
   conversationId: string,
   owner: { orgId: string; userId: string },
@@ -91,13 +92,10 @@ export async function deleteTemporaryChatAttachments(
       page.forEach((id) => done.sent.add(id));
     }
     if (erased.attachmentsRefused !== undefined) {
-      logger.warn(
-        'Temporary chat attachments kept: not uploaded by its owner',
-        {
-          conversationId,
-          refused: erased.attachmentsRefused,
-        },
-      );
+      logger.warn('Chat attachments kept: not uploaded by its owner', {
+        conversationId,
+        refused: erased.attachmentsRefused,
+      });
     }
   } catch (error: unknown) {
     // Passed on, a 404 (no such route there) would read as the purge's own: the chat is gone.
@@ -118,6 +116,29 @@ export async function deleteTemporaryChatAttachments(
 }
 
 /**
+ * After the delete of a chat that no erasure job takes: its files go with it, but for those another live chat carries.
+ * A failure is only logged, as the chat is gone already: the `chatAbandonedUploads` sweep finds what is left, and what
+ * somebody else than the owner uploaded into the chat.
+ */
+export async function deleteDeletedChatAttachments(
+  appConfig: AppConfig,
+  chat: { _id: unknown; orgId: unknown; userId: unknown },
+): Promise<void> {
+  const conversationId = String(chat._id);
+  const owner = { orgId: String(chat.orgId), userId: String(chat.userId) };
+  try {
+    await forEnumeratedOrg(owner.orgId, 'conversation-delete-attachments', () =>
+      deleteChatAttachments(appConfig, conversationId, owner),
+    );
+  } catch (error: unknown) {
+    logger.warn('Deleted chat attachments not erased; left to the sweep', {
+      conversationId,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+  }
+}
+
+/**
  * Chat attachments, then artifacts. Throws when either could not be deleted, so the caller keeps the chat for a retry.
  * For the owner's own close: the artifact delete acts as them. The expiry sweep, which has no caller, erases with the
  * org's service tokens instead.
@@ -127,6 +148,6 @@ export async function purgeTemporaryChatSideEffects(
   conversationId: string,
   owner: { authorization: string; orgId: string; userId: string },
 ): Promise<void> {
-  await deleteTemporaryChatAttachments(appConfig, conversationId, owner);
+  await deleteChatAttachments(appConfig, conversationId, owner);
   await deleteConversationArtifactsOwnedBy(appConfig, conversationId, owner);
 }
