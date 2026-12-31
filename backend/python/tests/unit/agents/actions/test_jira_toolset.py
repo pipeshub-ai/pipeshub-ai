@@ -969,6 +969,13 @@ class TestCreateIssue:
         assert "may already have been created" in payload and "not assignable" not in payload
 
     @pytest.mark.asyncio
+    async def test_a_create_cut_off_while_sending_may_have_been_created(self) -> None:
+        jira = _build_jira()
+        jira.client.create_issue = AsyncMock(side_effect=httpx.WriteTimeout(""))
+        ok, payload = await jira.create_issue("P", "s", "Task")
+        assert ok is False and "may already have been created" in payload
+
+    @pytest.mark.asyncio
     async def test_a_create_that_never_reached_jira_is_not_called_possibly_created(self) -> None:
         jira = _build_jira()
         jira.client.create_issue = AsyncMock(side_effect=httpx.ConnectError("down"))

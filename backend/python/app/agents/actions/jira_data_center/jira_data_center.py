@@ -26,6 +26,7 @@ from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.jira.create_outcome import (
     CREATE_UNCONFIRMED,
     create_unconfirmed,
+    failure_text,
 )
 from app.agents.actions.response_transformer import ResponseTransformer
 from app.agents.actions.util.attachment_delivery import (
@@ -1339,7 +1340,7 @@ class JiraDataCenter:
             return self._handle_response(response, "Issue created successfully", include_guidance=True)
         except Exception as e:
             logger.error(f"Error creating issue: {_error_text(e)}")
-            return False, json.dumps({"error": CREATE_UNCONFIRMED if create_unconfirmed(e) else str(e)})
+            return False, json.dumps({"error": CREATE_UNCONFIRMED if create_unconfirmed(e) else failure_text("creating issue", e)})
 
     @tool(
         path="/tools/jira_data_center/update_issue",
@@ -1654,7 +1655,7 @@ class JiraDataCenter:
             return True, json.dumps(result)
         except Exception as e:
             logger.error(f"Error updating issue: {_error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return False, json.dumps({"error": failure_text("updating issue", e)})
 
     @tool(
         path="/tools/jira_data_center/get_projects",

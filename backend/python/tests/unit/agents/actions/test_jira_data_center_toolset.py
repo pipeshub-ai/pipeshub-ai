@@ -1303,10 +1303,17 @@ class TestCreateIssue:
         assert "warning" in json.loads(payload)
 
     @pytest.mark.asyncio
+    async def test_a_create_that_never_reached_jira_says_so(self) -> None:
+        jira = _build_jira()
+        jira.client.create_issue_v2 = AsyncMock(side_effect=httpx.ConnectTimeout(""))
+        ok, payload = await jira.create_issue("P", "s", "Task")
+        assert ok is False and "could not be reached" in payload
+
+    @pytest.mark.asyncio
     async def test_a_retry_that_times_out_is_not_reported_as_the_first_refusal(self) -> None:
         jira = _build_jira()
         refused = _mock_response(400, {"errors": {"assignee": "not assignable"}})
-        jira.client.create_issue_v2 = AsyncMock(side_effect=[refused, httpx.ReadTimeout("slow")])
+        jira.client.create_issue_v2 = AsyncMock(side_effect=[refused, httpx.ReadTimeout("")])
         ok, payload = await jira.create_issue("P", "s", "Task", assignee_name="jdoe")
         assert ok is False
         assert "may already have been created" in payload and "not assignable" not in payload
@@ -1546,10 +1553,10 @@ class TestUpdateIssue:
         jira = _build_jira()
         jira.client.get_issue_v2 = AsyncMock(return_value=_mock_response(200, {"fields": {"project": {"key": "P"}}}))
         refused = _mock_response(400, {"errors": {"reporter": "not allowed"}})
-        jira.client.edit_issue_v2 = AsyncMock(side_effect=[refused, httpx.ConnectError("down")])
+        jira.client.edit_issue_v2 = AsyncMock(side_effect=[refused, httpx.ReadTimeout("")])
         ok, payload = await jira.update_issue("P-1", summary="x", reporter_name="bob")
         assert ok is False
-        assert "down" in payload and "not allowed" not in payload
+        assert "could not be reached" in payload and "not allowed" not in payload
 
     @pytest.mark.asyncio
     async def test_retry_without_reporter_on_400(self):
