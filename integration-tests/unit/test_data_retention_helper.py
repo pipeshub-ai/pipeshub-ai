@@ -21,7 +21,7 @@ LIVE = {"enabled": True, "dryRun": False}
 
 
 class _Deployment:
-    """The platform settings route: a save replaces ``dataRetention``, and one without ``tasks`` keeps them."""
+    """The platform settings route: a save replaces ``dataRetention`` except ``tasks``, which merge by task name."""
 
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url
@@ -31,8 +31,14 @@ class _Deployment:
     def request(self, method: str, _path: str, json: dict[str, Any] | None = None) -> SimpleNamespace:
         if method == "POST":
             assert json is not None
-            self.stored = copy.deepcopy({"tasks": self.stored["tasks"], **json["dataRetention"]})
+            sent = json["dataRetention"]
+            self.stored = copy.deepcopy({**sent, "tasks": {**self.stored["tasks"], **sent.get("tasks", {})}})
         return SimpleNamespace(status_code=200, text="", json=lambda: {"dataRetention": copy.deepcopy(self.stored)})
+
+
+def _on_defaults_dropped(stored: dict[str, Any]) -> dict[str, Any]:
+    """``stored`` without the tasks put back on their defaults (``{}``), which the save keeps as entries."""
+    return {**stored, "tasks": {name: switches for name, switches in stored["tasks"].items() if switches}}
 
 
 @pytest.fixture
@@ -48,9 +54,9 @@ def test_one_test_putting_its_task_back_leaves_the_task_of_another_live(deployme
     second.__enter__()
     first.__exit__(None, None, None)
     assert deployment.stored["tasks"]["projectPurge"] == LIVE
-    assert "chatAbandonedUploads" not in deployment.stored["tasks"]
+    assert not deployment.stored["tasks"].get("chatAbandonedUploads")
     second.__exit__(None, None, None)
-    assert deployment.stored == before
+    assert _on_defaults_dropped(deployment.stored) == before
 
 
 def test_a_second_change_of_one_setting_waits_for_the_first(deployment: _Deployment) -> None:
@@ -67,7 +73,7 @@ def test_a_second_change_of_one_setting_waits_for_the_first(deployment: _Deploym
         assert deployment.stored["tasks"]["userPurge"] == LIVE
     assert entered.wait(10)
     worker.join(10)
-    assert "userPurge" not in deployment.stored["tasks"]
+    assert not deployment.stored["tasks"].get("userPurge")
 
 
 def test_blocks_nest_and_each_puts_back_what_it_found(deployment: _Deployment) -> None:
