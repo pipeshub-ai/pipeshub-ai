@@ -5,7 +5,7 @@ import { contrastRatio } from '@/lib/utils/contrast';
 
 const css = readFileSync(path.join(__dirname, '..', 'globals.css'), 'utf8');
 const olive = (name: string) => readFileSync(path.join(__dirname, '../../node_modules/@radix-ui/colors', name), 'utf8');
-const hex = (text: string, token: string) => new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})`).exec(text)![1];
+const hex = (text: string, token: string) => /^\s*(#[0-9a-fA-F]{6})/.exec(text.slice(text.indexOf(`${token}:`) + token.length + 1))![1];
 
 describe('the colour of chart marks', () => {
   it.each([

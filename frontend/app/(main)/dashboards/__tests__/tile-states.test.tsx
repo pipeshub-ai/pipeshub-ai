@@ -296,7 +296,7 @@ async function choose(action: string) {
   const trigger = screen.getByRole('button', { name: 'Options for Past due' });
   trigger.focus();
   fireEvent.keyDown(trigger, { key: 'Enter' });
-  fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: new RegExp(`${action}$`) }));
+  fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: (name) => name.endsWith(action) }));
 }
 
 const cellsOf = (table: HTMLElement) =>
