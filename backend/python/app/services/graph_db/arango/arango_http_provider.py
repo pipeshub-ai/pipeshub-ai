@@ -1770,6 +1770,10 @@ def owed_due_index_name(due_field: str) -> str:
     return f"records_{due_field.lower()}_page"
 
 
+# The record query's commenter probe: the org's records whose commenters may be a lower bound (commenters.COMMENTERS_PARTIAL_FIELD).
+# Sparse, so a record stored before the field holds no entry; the probe binds both fields by equality, which a sparse index serves.
+RECORDS_COMMENTERS_PARTIAL_INDEX = "records_commenters_partial"
+RECORDS_COMMENTERS_PARTIAL_FIELDS = ("orgId", "commentersPartial")
 EXTRACTION_WAITING_INDEXES = {
     "queued": ("records_extraction_waiting", ["orgId", "indexingStatus", "extractionStatus", "_key"]),
     "deferred": ("records_extraction_deferred_waiting", ["orgId", "indexingStatus", "extractionDeferred", "extractionStatus", "_key"]),
@@ -2509,7 +2513,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         # not built is an error (the next start builds it again).
         record_indexes = [(["orgId", due], True, owed_due_index_name(due)) for _marker, due in OWED_FIELDS.values()] + [
             (fields, kind == "deferred", name) for kind, (name, fields) in EXTRACTION_WAITING_INDEXES.items()
-        ]
+        ] + [(list(RECORDS_COMMENTERS_PARTIAL_FIELDS), True, RECORDS_COMMENTERS_PARTIAL_INDEX)]
         for fields, sparse, name in record_indexes:
             if not await self.http_client.ensure_persistent_index(
                 CollectionNames.RECORDS.value, fields, sparse=sparse, name=name, in_background=True,

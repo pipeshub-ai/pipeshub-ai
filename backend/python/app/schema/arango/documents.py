@@ -736,6 +736,10 @@ record_schema = {
             # How many people wrote a comment on the record that every reader of it can see, linked or not
             # (data_processor/commenters.py). Absent until the connector reads them; never written as null.
             "commenterCount": {"type": "integer", "minimum": 0},
+            # True while the record may have a commenter every reader can see and no COMMENTED_BY edge names (past the
+            # per-record cap, shown without a name, or not written); false once its commenters were written whole
+            # (data_processor/commenters.py). Never written as null.
+            "commentersPartial": {"type": "boolean"},
         },
         "required": [
             "recordName",
@@ -754,7 +758,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 27
+RECORD_SCHEMA_GENERATION = 28
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
