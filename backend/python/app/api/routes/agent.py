@@ -2512,7 +2512,7 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
 # Node's run admission and first-send check (HarnessAgentAccessPolicy, ACCESS_CHECK_TIMEOUT_MS 10 s, one budget for both
 # attempts) waits on this before any stream opens: a hung store answers 503 + Retry-After here first on Neo4j/ArangoDB;
 # PostgreSQL adds ABORT_TIMEOUT_S (5 s) for the rollback. Covers the MCP listing too (its own 5 s bound sits inside).
-# shortcut: a copy of code_graph's deadline guard with no env knob; fold into CG29's within_deadline once it lands.
+# shortcut: a copy of code_graph's deadline guard with no env knob; fold into a shared deadline helper once one exists.
 _RUN_DEFINITION_S = 8.0
 
 
