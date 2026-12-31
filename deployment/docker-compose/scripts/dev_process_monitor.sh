@@ -1,5 +1,7 @@
 #!/bin/bash
 set -e
+# Next.js sends anonymous usage data to Vercel from `next dev` unless this is set.
+export NEXT_TELEMETRY_DISABLED=1
 
 export PYTHONPATH="/app/python"
 
