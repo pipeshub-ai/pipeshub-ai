@@ -39,6 +39,7 @@ env_val() { eval "printf '%s' \"\${$1:-}\"" | grep . || env_get "$1"; }   # as C
 
 # ── can this install move at all ──────────────────────────────────────────────
 if has_override "$GRAPH_FILE" || has_override docker-compose.postgres-only.yml; then
+  [ "$BACK" = 0 ] || die "PipesHub already runs on PostgreSQL, and what people added since is only there, so this command cannot take it back. To go back and lose that, restore the backup made before the move (BACKUP.md)."
   die "This install already keeps its graph in PostgreSQL. Nothing to do."
 fi
 [ "$(env_val DATA_STORE)" = arangodb ] || die "This install does not keep its graph in ArangoDB (DATA_STORE in $ENV_FILE is '$(env_val DATA_STORE)'), so there is nothing to move."

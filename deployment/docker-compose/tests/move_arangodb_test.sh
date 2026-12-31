@@ -138,5 +138,6 @@ install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; FENCE=r
 check_eq "documents that were on PostgreSQL before the move stay there" "$RC $(steps)" "0 stop|restart-arango|start-old"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml; run --back
 check_eq "a move that ended is not undone" "$RC $(steps)" "1 "
+check "a finished move cannot be taken back, and it says what can" "$OUT" "restore the backup made before the move"
 
 [ "$FAILED" = 0 ] && echo "all passed"; exit "$FAILED"

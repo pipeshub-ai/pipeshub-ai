@@ -2296,22 +2296,33 @@ STUB
   for needed in move-arangodb-to-postgres.sh $(grep -oE '(\$SCRIPTS|scripts)/[a-z-]+\.sh' "$COMPOSE_DIR/scripts/move-arangodb-to-postgres.sh" | sed 's|.*/||' | sort -u); do
     check "the installer downloads $needed for the move" "$downloads" "/scripts/$needed"
   done
-  # The answers: the deployment type's default, "2" to choose each component, then every default.
+  rc=0; out="$(reuse bash ./install.sh --upgrade)" || rc=$?
+  check_exact "an upgrade of it finishes, says so once and keeps ArangoDB" "$rc $(grep -c "$retiring" <<<"$out") $(saved DATA_STORE)" "0 1 DATA_STORE=arangodb"
+  # The answers: go on below the recommended memory where the machine asks, the deployment type's default, "2" to choose each
+  # component, then every default.
+  low_ram=""; ! grep -q "Low RAM" <<<"$out" || low_ram='y\n'
   asked() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES -u PIPESHUB_DEPLOY_TYPE PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
-    PIPESHUB_STORES=classic bash ./install.sh --print-env-only "$@" 2>&1 < <(printf '\n2\n'; for _ in {1..20}; do echo; done)); }
-  out="$(asked --reconfigure)" || true
+    PIPESHUB_STORES=classic bash ./install.sh --print-env-only "$@" 2>&1 < <(printf "$low_ram"'\n2\n'; for _ in {1..20}; do echo; done)); }
+  rc=0; out="$(asked --reconfigure)" || rc=$?
   check "an install on ArangoDB is still offered it" "$out" "arango (default)"
-  check_exact "and keeps it" "$(saved DATA_STORE)" "DATA_STORE=arangodb"
+  check_exact "and keeps it" "$rc $(saved DATA_STORE)" "0 DATA_STORE=arangodb"
   rm -f "$work/.env"
-  out="$(asked)" || true
+  rc=0; out="$(asked)" || rc=$?
   check "a new install that chooses each component is asked for the broker" "$out" "Message broker?"
-  check_exact "but is not offered ArangoDB" "$(grep -ci arango <<<"$out")" "0"
+  check_exact "but is not offered ArangoDB" "$rc $(grep -ci arango <<<"$out")" "0 0"
   check_exact "and gets Neo4j" "$(saved DATA_STORE)" "DATA_STORE=neo4j"
+  # An .env that names no graph store beside the data of both: the installer sends its owner to --reconfigure to choose.
+  sed -i.bak '/^DATA_STORE=/d' "$work/.env" && rm -f "$work/.env.bak"
+  project="$(saved PROJECT_NAME)"; project="${project#*=}"
+  export VOLUMES="${project:-pipeshub-ai}_arango_data ${project:-pipeshub-ai}_neo4j_data"
+  rc=0; out="$(asked --reconfigure)" || rc=$?
+  unset VOLUMES
+  check "an install with the data of both graph stores is asked which one it runs" "$rc $out" "Graph DB?"
   out="$(fresh)"
   sed -i.bak 's/^DATA_STORE=.*/DATA_STORE=arangodb/' "$work/.env" && rm -f "$work/.env.bak"
-  out="$(reuse bash ./install.sh)" || true
-  check_exact "an install whose graph moved to PostgreSQL still names ArangoDB in .env" "$(saved DATA_STORE)" "DATA_STORE=arangodb"
-  check_exact "and is not told" "$(grep -c "$retiring" <<<"$out")" "0"
+  rc=0; out="$(reuse bash ./install.sh)" || rc=$?
+  check "an install whose graph moved to PostgreSQL has a summary that says so" "$rc $(grep 'Graph DB:' <<<"$out")" "postgres"
+  check_exact "still names ArangoDB in .env, and is not told" "$rc $(saved DATA_STORE) $(grep -c "$retiring" <<<"$out")" "0 DATA_STORE=arangodb 0"
   if docker compose version >/dev/null 2>&1; then
     fresh PIPESHUB_GRAPH_DB=arango >/dev/null
     printf 'services:\n  pipeshub-ai:\n    environment:\n      - DATA_STORE=postgres\n' >"$work/custom-pg-graph.yml"
