@@ -2287,8 +2287,8 @@ class WebConnector(BaseConnector):
                         and self._pages_left()
                     ):
                         queue.append((link, depth + 1, final_url))
-            except Exception:
-                pass
+            except Exception as e:
+                self.logger.warning("Could not read the links of %s, so pages only it links to may be missed: %s", final_url, e)
 
         if "noindex" in directives:
             self._noindex_skipped += 1
@@ -3514,7 +3514,10 @@ class WebConnector(BaseConnector):
             if self.respect_robots_txt and "nofollow" in [r.lower() for r in anchor.get("rel") or []]:
                 continue
             # "/guide#install" is a link to /guide; a bare "#top" resolves to this page.
-            absolute_url = self._fetch_url(urljoin(base_url, anchor["href"]))
+            try:
+                absolute_url = self._fetch_url(urljoin(base_url, anchor["href"]))
+            except ValueError:  # "http://[your-server]/": one malformed link must not cost the page its others
+                continue
             if self._is_valid_url(absolute_url, base_url):
                 links.append(absolute_url)
         return links
@@ -3976,7 +3979,10 @@ class WebConnector(BaseConnector):
             return None
         for link in links.find_all("link", href=True):
             if "canonical" in [r.lower() for r in link.get("rel") or []]:
-                canonical = self._fetch_url(urljoin(page_url, link["href"]))
+                try:
+                    canonical = self._fetch_url(urljoin(page_url, link["href"]))
+                except ValueError:
+                    return None
                 return canonical if is_same_page(canonical, page_url) else None
         return None
 

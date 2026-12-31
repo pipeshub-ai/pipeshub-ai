@@ -5,7 +5,7 @@ Unix socket; see web_behaviour_fakes for what is faked and why.
 """
 
 import pytest
-from web_behaviour_fakes import START_URL, FakeRecordsDb, FakeWeb, MakeConnector, Page
+from web_behaviour_fakes import START_URL, FakeRecordsDb, FakeWeb, MakeConnector, Page, html_page
 
 
 def _page_urls(db: FakeRecordsDb) -> set[str]:
@@ -349,3 +349,27 @@ async def test_html_sitemap_pages_are_stored_like_any_page(
     await (await make_connector()).run_sync()
 
     assert _page_urls(db) == {START_URL, *(f"http://site.test{path}" for path in pages)}
+
+
+async def test_a_malformed_link_does_not_cost_the_page_its_other_links(
+    site: FakeWeb, db: FakeRecordsDb, make_connector: MakeConnector
+) -> None:
+    site.html(START_URL, "Home", "/before", "http://[your-server]/setup", "/after")
+    site.html("http://site.test/before", "Before")
+    site.html("http://site.test/after", "After")
+
+    await (await make_connector()).run_sync()
+
+    assert _page_urls(db) == {START_URL, "http://site.test/before", "http://site.test/after"}
+
+
+async def test_a_malformed_canonical_link_does_not_fail_the_page(
+    site: FakeWeb, db: FakeRecordsDb, make_connector: MakeConnector
+) -> None:
+    page = html_page("Home", "/after", body='<link rel="canonical" href="http://[your-server]/">')
+    site.add(START_URL, Page(body=page))
+    site.html("http://site.test/after", "After")
+
+    await (await make_connector()).run_sync()
+
+    assert _page_urls(db) == {START_URL, "http://site.test/after"}
