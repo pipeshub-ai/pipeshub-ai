@@ -1,0 +1,592 @@
+"""The commenter gate: the real Jira Cloud and Confluence Cloud connectors against the connectors simulator, on a real
+graph store, with the simulator's own account of who commented as the truth.
+
+Only the configuration store (a dict), the broker (a recorder) and notifications are stand-ins; the connectors, the
+entities processor, the graph provider and the record query run as they ship. Indexing is played by calling the
+connector's ``stream_record`` inside ``streaming_for_indexing``, as the indexing service does.
+
+The truth is ``GET /_sim/jira/commenters`` (per issue: authors of an unrestricted comment, and those whose every comment
+is restricted to a group or a role or is a Service Management internal note) and ``GET /_sim/confluence/commenters``
+(per page: every comment's author, footer and inline, replies included, with the account type). An app account is
+nobody: no edge, no count.
+
+What it checks, per store:
+
+- Records stored before the connector wrote commenters say "at least" until the commenter backfill stamps the connector
+  at ``COMMENTERS_BACKFILL_VERSION``, and are exact after it; the backfill and a later full sync write the same edges.
+- Every Jira issue and every streamed Confluence page: ``COMMENTED_BY`` edges and ``commenterCount`` equal the truth,
+  and ``commentersPartial`` is true exactly where a commenter has no edge (the 51-commenter issue).
+- A person whose only comments are restricted (or an internal note) has no edge, no count, is not named in the issue's
+  text, and a question about them is exact without those issues. An app account gets no edge and no count.
+- The cap: 51 commenters on one issue of project A. Scoped to project B, a named commenter question is exact and equals
+  the truth; scoped to A it says "at least" and its total is at most the truth; an asker who cannot open that issue
+  gets an exact answer. The assignee role never carries the line.
+- Confluence: a page not streamed yet keeps the line while its connector is in scope and only then; a connector with
+  "Index page comments" off writes no count and keeps the line; Jira alone stays exact.
+- A comment deleted and one restricted, then a full sync: their authors' edges go and the issue's revision changes.
+
+Needs a simulator serving Jira and Confluence on one port (CONNSIM_URL) and a store:
+
+  rtest-remote.sh --stores neo4j,postgres --sim <ref> --sim-serve jira,confluence \\
+    --sim-env CONNSIM_JIRA_ISSUES=80 --sim-env CONNSIM_PAGES=60 --sim-env CONNSIM_PEOPLE=90 \\
+    oss <branch> <label> -- tests/integration/graph_db/test_commenters_simulator_gate.py -m integration
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import json
+import logging
+import os
+import uuid
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit, urlunsplit
+
+import aiohttp
+import httpx
+import pytest
+
+from app.config.constants.arangodb import CollectionNames, Connectors, EntityRelations
+from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
+from app.connectors.core.base.data_processor import commenters as commenters_module
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
+    COMMENTERS_BACKFILL_VERSION,
+    COMMENTERS_PARTIAL_FIELD,
+    MAX_COMMENTERS_PER_RECORD,
+)
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.sync import sync_runner
+from app.connectors.core.sync.sync_runner import (
+    _begin_full_sync_run,
+    _unlink_what_full_sync_missed,
+)
+from app.connectors.sources.atlassian.confluence_cloud.connector import (
+    ConfluenceConnector,
+)
+from app.connectors.sources.atlassian.jira_cloud.connector import JiraConnector
+from app.core import org_context
+from app.models.entities import RecordType
+from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
+from tests.integration.real_graph import (
+    backend_unavailable,
+    connect_neo4j,
+    connect_postgres,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(3000)]
+
+logger = logging.getLogger("commenters-sim-gate")
+SIM = os.environ.get("CONNSIM_URL", "").rstrip("/")
+SA = "svc-pipeshub-sync@simcorp.example.com"
+# The Confluence connector reaches a site by its Atlassian host name; the router below sends it to the simulator.
+SITE = "http://confluence-sim.atlassian.net"
+TS = 1_700_000_000_000
+PAGE_TYPES = {RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value}
+COMMENTS_OFF = {"page_comments": {"operator": "is", "value": False},
+                "blogpost_comments": {"operator": "is", "value": False}}
+
+
+def _basic(email: str) -> dict[str, str]:
+    return {"Authorization": "Basic " + base64.b64encode(f"{email}:sim-token".encode()).decode()}
+
+
+class Sim:
+    """The simulator, over HTTP: its REST API as the sync account, and its control routes."""
+
+    def __init__(self) -> None:
+        self.http = httpx.AsyncClient(base_url=SIM, timeout=600)
+
+    async def call(self, method: str, path: str, body: Any = None, *, ok: tuple[int, ...] = ()) -> Any:  # noqa: ANN401
+        headers = _basic(SA) if path.startswith(("/rest", "/wiki")) else {}
+        r = await self.http.request(method, path, json=body, headers=headers)
+        if r.status_code >= 400 and r.status_code not in ok:
+            raise AssertionError(f"simulator {method} {path}: {r.status_code} {r.text[:300]}")
+        return r.json() if r.content and r.status_code != 204 else None
+
+    async def mutate(self, *steps: dict[str, Any]) -> list[dict[str, Any]]:
+        out = await self.call("POST", "/_sim/jira/mutate", list(steps))
+        return out["done"] if isinstance(out, dict) and "done" in out else out
+
+    async def jira_truth(self, keys: list[str]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for i in range(0, len(keys), 50):
+            out.update(await self.call("GET", f"/_sim/jira/commenters?keys={','.join(keys[i:i + 50])}"))
+        return out
+
+    async def confluence_truth(self, ids: list[str]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for i in range(0, len(ids), 50):
+            out.update(await self.call("GET", f"/_sim/confluence/commenters?ids={','.join(ids[i:i + 50])}"))
+        return out
+
+    async def issues(self) -> list[dict[str, Any]]:
+        """Every issue the sync account is served: id, key, project, reporter, assignee, creator."""
+        out, token = [], None
+        while True:
+            page = await self.call("POST", "/rest/api/3/search/jql", {
+                "jql": "order by id", "fields": ["project", "reporter", "assignee", "creator"], "maxResults": 100,
+                **({"nextPageToken": token} if token else {})})
+            out += page["issues"]
+            token = page.get("nextPageToken")
+            if not token:
+                return out
+
+    async def jira_readable(self, email: str) -> set[str]:
+        return {str(i) for i in (await self.call("GET", f"/_sim/jira/access?email={email}&ids=true"))["jira_ids"]}
+
+
+class Router:
+    """Sends the connectors' Atlassian host names to the simulator, keeping the Host header; refuses every other
+    host that is not local, so a test never reaches a real site."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        parts = urlsplit(SIM)
+        self.host, self.port = parts.hostname or "127.0.0.1", parts.port or 80
+        self.monkeypatch = monkeypatch
+
+    @staticmethod
+    def routes(host: str) -> bool:
+        host = (host or "").lower()
+        return host.endswith(".atlassian.net") or host in ("api.atlassian.com", "auth.atlassian.com")
+
+    def install(self) -> None:
+        router = self
+        local = {"127.0.0.1", "localhost", "::1", router.host}
+        original_httpx = httpx.AsyncHTTPTransport.handle_async_request
+
+        async def handle(transport: httpx.AsyncHTTPTransport, req: httpx.Request) -> httpx.Response:
+            host = req.url.host if router.routes(req.url.host) else req.headers.get("host", "").split(":")[0] or req.url.host
+            if router.routes(host):
+                req.headers["Host"] = host
+                req.url = req.url.copy_with(scheme="http", host=router.host, port=router.port)
+            elif host not in local:
+                raise ConnectionRefusedError(f"gate: request to {req.url.host} refused (not a simulated host)")
+            return await original_httpx(transport, req)
+
+        original_aiohttp = aiohttp.ClientSession._request
+
+        async def request(session: aiohttp.ClientSession, method: str, url: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            text = str(url)
+            host = (urlsplit(text).hostname or "").lower()
+            if router.routes(host):
+                parts = urlsplit(text)
+                text = urlunsplit(("http", f"{router.host}:{router.port}", parts.path, parts.query, ""))
+                kwargs["headers"] = {**dict(kwargs.pop("headers", None) or {}), "Host": host}
+                kwargs.pop("ssl", None)
+            elif host and host not in local:
+                raise ConnectionRefusedError(f"gate: request to {host} refused (not a simulated host)")
+            return await original_aiohttp(session, method, text, **kwargs)
+
+        self.monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+        self.monkeypatch.setattr(aiohttp.ClientSession, "_request", request)
+
+
+class Producer:
+    async def initialize(self) -> None:
+        return None
+
+    async def send_message(self, topic: str, payload: Any, key: str | None = None) -> bool:  # noqa: ANN401
+        return True
+
+    async def send_messages(self, topic: str, messages: list, **_: Any) -> list[bool]:  # noqa: ANN401
+        return [True] * len(messages)
+
+    async def cleanup(self) -> None:
+        return None
+
+
+class Notifications:
+    async def publish_notification(self, **_: Any) -> bool:  # noqa: ANN401
+        return True
+
+
+class Config:
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+
+    async def get_config(self, key: str, default: Any = None, use_cache: bool = True, **_: Any) -> Any:  # noqa: ANN401
+        value = self.values.get(key)
+        return json.loads(json.dumps(value)) if value is not None else default
+
+    async def set_config(self, key: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        self.values[key] = json.loads(json.dumps(value))
+        return True
+
+
+class Org:
+    """One org on one store: its users (every human account of the simulated site), its connectors, and reads."""
+
+    def __init__(self, provider: Any, org: str) -> None:  # noqa: ANN401
+        self.p, self.org = provider, org
+        self.config = Config()
+        self.user_key: dict[str, str] = {}  # email -> user node id
+        self.email_of: dict[str, str] = {}  # user node id -> email
+        self.processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, provider), self.config)
+        self.processor.org_id = org
+        self.processor.messaging_producer = Producer()
+        self.kinds: dict[str, str] = {}
+
+    async def setup(self, people: list[dict[str, Any]]) -> None:
+        await self.config.set_config("/services/platform/settings", {"featureFlags": {"ENABLE_SOFT_DELETE": False}})
+        assert await self.p.batch_upsert_nodes([{"id": self.org, "name": "Gate", "accountType": "enterprise",
+                                                 "isActive": True, "createdAtTimestamp": TS, "updatedAtTimestamp": TS}],
+                                               collection=CollectionNames.ORGS.value)
+        for person in [*people, {"email": SA, "display_name": "Sync"}]:
+            email = person["email"].lower()
+            key = f"u-{uuid.uuid4().hex[:12]}"
+            assert await self.p.batch_upsert_nodes([{
+                "id": key, "userId": f"user-{key}", "orgId": self.org, "email": email, "fullName": person["display_name"],
+                "isActive": True, "createdAtTimestamp": TS, "updatedAtTimestamp": TS}], collection=CollectionNames.USERS.value)
+            assert await self.p.batch_create_edges([{
+                "from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": self.org,
+                "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
+                "createdAtTimestamp": TS, "updatedAtTimestamp": TS}], collection=CollectionNames.BELONGS_TO.value)
+            with contextlib.suppress(Exception):
+                await self.p.add_user_to_all_team(self.org, key)
+            self.user_key[email], self.email_of[key] = key, email
+
+    async def add_connector(self, kind: str, *, base_url: str, indexing: dict[str, Any] | None = None) -> Any:  # noqa: ANN401
+        app_id = f"{kind.lower()}-{uuid.uuid4().hex[:8]}"
+        await self.config.set_config(f"/services/connectors/{app_id}/config", {
+            "auth": {"authType": "API_TOKEN", "baseUrl": base_url, "email": SA, "apiToken": "sim-token"},
+            "credentials": {}, "filters": {"sync": {"values": {}}, "indexing": {"values": indexing or {}}}})
+        assert await self.p.batch_upsert_nodes([{
+            "id": app_id, "orgId": self.org, "name": kind, "type": kind, "appGroup": "Atlassian", "scope": "team",
+            "permissionModel": "RECORD_LEVEL", "isActive": True, "isConfigured": True, "isAuthenticated": True,
+            "authType": "API_TOKEN", "createdBy": "it-admin", "createdAtTimestamp": TS, "updatedAtTimestamp": TS}],
+            collection=CollectionNames.APPS.value)
+        cls = JiraConnector if kind == Connectors.JIRA.value else ConfluenceConnector
+        connector = cls(logger, self.processor, GraphDataStore(logger, self.p), self.config, app_id, "team", "it-admin")
+
+        async def notify(**_: Any) -> None:  # noqa: ANN401
+            return None
+
+        connector.notify = notify
+        connector._notification_service = Notifications()
+        await connector.init()
+        self.kinds[app_id] = kind
+        return connector
+
+    async def full_sync(self, connector: Any) -> None:  # noqa: ANN401
+        """A full sync as the platform runs one: sync points forgotten, then what the sync did not see is unlinked."""
+        app_id = connector.connector_id
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING = set()
+        await self.p.delete_sync_points_by_connector_id(connector_id=app_id)
+        processor, seen = _begin_full_sync_run(connector, app_id)
+        try:
+            await connector.run_sync()
+            await _unlink_what_full_sync_missed(connector, app_id, self.p, logger, seen)
+        finally:
+            with contextlib.suppress(Exception):
+                processor.end_full_sync_run(app_id, seen)
+        for doc in await self.records(app_id):
+            await self.p.update_node(doc["id"], CollectionNames.RECORDS.value, {
+                "indexingStatus": "COMPLETED", "virtualRecordId": doc.get("virtualRecordId") or f"vr-{doc['id']}"})
+
+    async def records(self, app_id: str) -> list[dict[str, Any]]:
+        docs = await self.p.get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": app_id})
+        return [{**d, "id": d.get("id") or d.get("_key")} for d in docs
+                if not d.get("isDeleted") and not d.get("isPlaceholder")]
+
+    async def stream(self, connector: Any, external_id: str) -> str:  # noqa: ANN401
+        """The record's text as indexing streams it (which is when Confluence writes commenters)."""
+        record = await self.processor.get_record_by_external_id(connector.connector_id, external_id)
+        assert record is not None, external_id
+        with streaming_for_indexing():
+            response = await connector.stream_record(record)
+            chunks = [c async for c in response.body_iterator]
+        return b"".join(c if isinstance(c, bytes) else c.encode() for c in chunks).decode()
+
+    async def commenters(self, record_id: str) -> set[str]:
+        """Emails of the users the record's COMMENTED_BY edges name (another target is kept as its node id)."""
+        edges = await self.p.get_edges_from_node(f"{CollectionNames.RECORDS.value}/{record_id}",
+                                                 CollectionNames.ENTITY_RELATIONS.value, raise_on_error=True)
+        out = set()
+        for e in edges:
+            if e.get("edgeType") != EntityRelations.COMMENTED_BY.value:
+                continue
+            target = str(e.get("_to") or e.get("to_id") or "")
+            key = target.split("/", 1)[-1]
+            out.add(self.email_of.get(key, target))
+        return out
+
+    async def doc(self, record_id: str) -> dict[str, Any]:
+        return await self.p.get_document(record_id, CollectionNames.RECORDS.value) or {}
+
+    async def group_of(self, app_id: str, short_name: str) -> str:
+        groups = await self.p.get_nodes_by_filters(CollectionNames.RECORD_GROUPS.value, {"connectorId": app_id})
+        found = [g for g in groups if short_name in (g.get("shortName"), g.get("externalGroupId"))]
+        assert found, f"no record group {short_name} of {app_id}"
+        return str(found[0].get("id") or found[0].get("_key"))
+
+    def context(self, email: str, apps: list[str]) -> EntityAccessContext:
+        types = {a: self.kinds[a] for a in apps}
+        return EntityAccessContext(
+            org_id=self.org, user_key=self.user_key[email.lower()], app_level_app_ids=frozenset(),
+            record_level_app_ids=frozenset(apps), record_group_ids=frozenset(), app_names=types, app_types=types)
+
+    async def ask(self, email: str, apps: list[str], *where: dict[str, Any]) -> tuple[int, bool, set[str]]:
+        """(total, whether the commenter line was said, record ids of the rows) of a question asked as ``email``."""
+        result = await run_record_query(self.p, self.context(email, apps),
+                                        RecordQuery.model_validate({"where": list(where), "limit": 50}),
+                                        deadline_seconds=120)
+        rows = {str(r.get("record_id")) for r in result.rows}
+        return result.total, COMMENTERS_NOT_ALL_READ in result.not_exact, rows
+
+
+def _people_in(entries: list[dict[str, Any]]) -> set[str]:
+    """Emails of the people among truth entries (an app is nobody)."""
+    return {e["email"].lower() for e in entries if e["account_type"] != "app" and e["email"]}
+
+
+def _commenter(uk: str) -> dict[str, Any]:
+    return {"person": {"role": "commenter", "ids": [uk]}}
+
+
+@pytest.fixture(params=["neo4j", "postgres"])
+async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Org]:
+    if not SIM:
+        pytest.skip("set CONNSIM_URL to a simulator serving jira and confluence (rtest-remote.sh --sim)")
+    Router(monkeypatch).install()
+    async with contextlib.AsyncExitStack() as stack:
+        if request.param == "postgres":
+            provider, _db, org_id = await stack.enter_async_context(connect_postgres(logger))
+            provider = provider._p
+        else:
+            try:
+                provider = await connect_neo4j(logger, monkeypatch)
+            except pytest.skip.Exception:
+                raise
+            except Exception as exc:
+                backend_unavailable("neo4j", exc)
+            org_id = f"org-gate-{uuid.uuid4().hex[:10]}"
+
+            async def wipe() -> None:
+                await provider.client.execute_query(
+                    "MATCH (n) WHERE n.orgId = $org OR (n:Organization AND n.id = $org) DETACH DELETE n",
+                    parameters={"org": org_id})
+            stack.push_async_callback(wipe)
+        with org_context.for_org(org_id, job="commenters-sim-gate"):
+            yield Org(provider, org_id)
+
+
+async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
+    org: Org, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sim = Sim()
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("POST", "/_sim/reset")
+    people = [p for p in await sim.call("GET", "/_sim/users?detail=true") if p["email"] and p["account_type"] != "app"]
+    await sim.mutate(*({"op": "user_email", "user": p["email"], "visible": True} for p in people))
+    humans = [p for p in people if p["active"] and p["account_type"] == "atlassian"]
+    by_email = {p["email"].lower(): p for p in people}
+    await org.setup(people)
+
+    # ---- the Jira world: the cases made at the source before the first sync -----------------------------------
+    issues = await sim.issues()
+    by_project: dict[str, list[dict[str, Any]]] = {}
+    for i in issues:
+        by_project.setdefault(i["fields"]["project"]["key"], []).append(i)
+    projects = sorted((k for k, v in by_project.items() if v), key=lambda k: -len(by_project[k]))
+    assert len(projects) >= 2, f"the gate needs two projects with issues; the site has {projects}"
+    a_key, b_key = projects[0], projects[1]
+    capped = by_project[a_key][0]
+    sa_groups = await sim.call("GET", f"/rest/api/3/user/groups?accountId="
+                                      f"{(await sim.call('GET', '/rest/api/3/myself'))['accountId']}")
+    group = next(g["name"] for g in sa_groups if g["name"].startswith("jira-"))
+
+    truth0 = await sim.jira_truth([i["key"] for i in issues])
+    anywhere = set().union(*(_people_in(t["open"]) | _people_in(t["restricted_only"]) for t in truth0.values() if t))
+    roles_of = {i["key"]: {(i["fields"].get(f) or {}).get("emailAddress", "").lower()
+                           for f in ("reporter", "assignee", "creator")} for i in issues}
+    quiet = [p for p in humans if p["email"].lower() not in anywhere]
+    assert len(quiet) >= 4, "the gate needs people who have not commented yet"
+    restricted_person, deleted_person, restricted_later, internal_person = quiet[:4]
+    hushed = next(i for i in by_project[b_key][::-1] if restricted_person["email"].lower() not in roles_of[i["key"]])
+    edited = by_project[b_key][0]
+    app = (await sim.mutate({"op": "app_account", "name": "Build Robot"}))[0]["account_id"]
+    fifty_one = [p for p in humans if p["email"].lower() != restricted_person["email"].lower()][:51]
+    assert len(fifty_one) == 51, "the gate needs 51 active people (CONNSIM_PEOPLE)"
+    steps: list[dict[str, Any]] = [{"op": "comment", "issue": capped["key"], "author": p["account_id"]} for p in fifty_one]
+    steps += [
+        {"op": "comment", "issue": hushed["key"], "author": restricted_person["account_id"], "visibility": ["group", group]},
+        {"op": "comment", "issue": hushed["key"], "author": restricted_person["account_id"], "visibility": ["role", "Developers"]},
+        {"op": "comment", "issue": hushed["key"], "author": internal_person["account_id"], "internal": True},
+        {"op": "comment", "issue": hushed["key"], "author": app},
+    ]
+    await sim.mutate(*steps)
+    delete_me = (await sim.mutate({"op": "comment", "issue": edited["key"], "author": deleted_person["account_id"]}))[0]
+    restrict_me = (await sim.mutate({"op": "comment", "issue": edited["key"], "author": restricted_later["account_id"]}))[0]
+
+    # ---- 1. Stored before the connector wrote commenters: "at least" until the backfill's stamp ---------------
+    monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset())
+    jira = await org.add_connector(Connectors.JIRA.value, base_url=SIM)
+    jira_id = jira.connector_id
+    await org.full_sync(jira)
+    stored = {d["externalRecordId"]: d for d in await org.records(jira_id) if d.get("recordType") == "TICKET"}
+    assert stored and all(COMMENTER_COUNT_FIELD not in d or d[COMMENTER_COUNT_FIELD] is None for d in stored.values())
+    monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({Connectors.JIRA, Connectors.CONFLUENCE}))
+    some = fifty_one[-1]["email"].lower()
+    in_b = {"field": "container", "in": [await org.group_of(jira_id, b_key)]}
+    in_a = {"field": "container", "in": [await org.group_of(jira_id, a_key)]}
+    assert (await org.ask(SA, [jira_id], _commenter(org.user_key[some]), in_b))[1] is True, "before the stamp"
+    backfill = await jira._commenter_backfill().run()
+    assert backfill.done, backfill
+    stamps = await org.p.get_commenter_backfill_stamps(org.org, [jira_id])
+    assert stamps.get(jira_id) == COMMENTERS_BACKFILL_VERSION
+
+    async def check_jira(stage: str) -> dict[str, Any]:
+        truth = await sim.jira_truth([i["key"] for i in issues])
+        records = {d["externalRecordId"]: d for d in await org.records(jira_id) if d.get("recordType") == "TICKET"}
+        partial = []
+        for issue in issues:
+            want = _people_in(truth[issue["key"]]["open"])
+            doc = records[str(issue["id"])]
+            got = await org.commenters(doc["id"])
+            stored_doc = await org.doc(doc["id"])
+            assert stored_doc.get(COMMENTER_COUNT_FIELD) == len(want), (stage, issue["key"])
+            if len(want) <= MAX_COMMENTERS_PER_RECORD:
+                assert got == want, (stage, issue["key"], sorted(got ^ want))
+                assert stored_doc.get(COMMENTERS_PARTIAL_FIELD) is False, (stage, issue["key"])
+            else:
+                assert len(got) == MAX_COMMENTERS_PER_RECORD and got <= want, (stage, issue["key"])
+                assert stored_doc.get(COMMENTERS_PARTIAL_FIELD) is True, (stage, issue["key"])
+                partial.append(issue["key"])
+        assert partial == [capped["key"]], (stage, partial)
+        return {"truth": truth, "records": records}
+
+    seen = await check_jira("backfill")
+    await org.full_sync(jira)
+    seen = await check_jira("full sync")
+    truth, records = seen["truth"], seen["records"]
+
+    # ---- 2. Restricted only, an internal note, an app: nobody -------------------------------------------------
+    hushed_doc = records[str(hushed["id"])]
+    hushed_truth = truth[hushed["key"]]
+    for person in (restricted_person, internal_person):
+        email = person["email"].lower()
+        assert email in _people_in(hushed_truth["restricted_only"]) and email not in _people_in(hushed_truth["open"])
+        assert email not in await org.commenters(hushed_doc["id"])
+    assert app in {e["account_id"] for e in hushed_truth["open"]}
+    assert (await org.doc(hushed_doc["id"]))[COMMENTER_COUNT_FIELD] == len(_people_in(hushed_truth["open"]))
+    text = await org.stream(jira, str(hushed["id"]))
+    for person in (restricted_person, internal_person):
+        assert person["display_name"] not in text, person["account_id"]
+        uk = org.user_key[person["email"].lower()]
+        total, said, rows = await org.ask(SA, [jira_id], _commenter(uk))
+        assert (total, said) == (0, False), (person["account_id"], total, said)
+        total, said, rows = await org.ask(SA, [jira_id], {"person": {"ids": [uk]}})
+        assert said is False and hushed_doc["id"] not in rows, (person["account_id"], said)
+
+    # ---- 3. The cap, and the scope of "at least" --------------------------------------------------------------
+    capped_doc = records[str(capped["id"])]
+    linked = await org.commenters(capped_doc["id"])
+    beyond = sorted(_people_in(truth[capped["key"]]["open"]) - linked)
+    assert beyond, "the 51-commenter issue links every commenter"
+    named = beyond[0]
+    uk = org.user_key[named]
+    readers = {p["email"].lower(): await sim.jira_readable(p["email"]) for p in humans}
+
+    def truth_count(email: str, project: str, reader: str) -> int:
+        return sum(1 for i in by_project[project] if email in _people_in(truth[i["key"]]["open"])
+                   and str(i["id"]) in readers[reader])
+
+    reader = next((e for e, ids in readers.items() if str(capped["id"]) in ids
+                   and all(str(i["id"]) in ids for i in by_project[b_key])), None)
+    assert reader, "the gate needs a person who can open the capped issue and every issue of the other project"
+    # A named commenter of the capped issue also on project B, so B's exact answer is not a trivial zero.
+    await sim.mutate({"op": "comment", "issue": by_project[b_key][-1]["key"], "author": by_email[named]["account_id"]})
+    await org.full_sync(jira)
+    truth = (await check_jira("after one more comment"))["truth"]
+    total, said, _ = await org.ask(reader, [jira_id], _commenter(uk), in_b)
+    assert said is False and total == truth_count(named, b_key, reader) >= 1, (total, said)
+    total, said, _ = await org.ask(reader, [jira_id], _commenter(uk), in_a)
+    assert said is True and total <= truth_count(named, a_key, reader), (total, said)
+    total, said, _ = await org.ask(reader, [jira_id], {"person": {"ids": [uk]}}, in_a)
+    assert said is True
+    total, said, _ = await org.ask(reader, [jira_id], {"person": {"role": "assignee", "ids": [uk]}}, in_a)
+    assert said is False, "the assignee role carries the commenter line"
+    outsider = next((e for e, ids in readers.items() if str(capped["id"]) not in ids and e in org.user_key), None)
+    assert outsider, "the gate needs a person who cannot open the capped issue"
+    total, said, _ = await org.ask(outsider, [jira_id], _commenter(uk), in_a)
+    assert said is False and total == truth_count(named, a_key, outsider), (outsider, total, said)
+
+    # ---- 4. Confluence: commenters at indexing, a page not streamed, comments not indexed ----------------------
+    confluence = await org.add_connector(Connectors.CONFLUENCE.value, base_url=SITE)
+    conf_id = confluence.connector_id
+    pages = [d for d in await org.records(conf_id) if d.get("recordType") in PAGE_TYPES]
+    assert not pages
+    await org.full_sync(confluence)
+    assert (await org.p.get_commenter_backfill_stamps(org.org, [conf_id])).get(conf_id) == COMMENTERS_BACKFILL_VERSION
+    pages = [d for d in await org.records(conf_id) if d.get("recordType") in PAGE_TYPES]
+    ctruth = await sim.confluence_truth([d["externalRecordId"] for d in pages])
+    commented = [d for d in pages if ctruth[d["externalRecordId"]] and ctruth[d["externalRecordId"]]["commenters"]]
+    assert len(commented) >= 2, "the gate needs two commented pages (CONNSIM_PAGES)"
+    held_back, app_page = commented[0], commented[1]
+    conf_app = (await sim.call("POST", "/_sim/confluence/app-accounts", {"name": "Page Robot"}))["accountId"]
+    await sim.call("POST", "/_sim/confluence/comments", {"page": app_page["externalRecordId"], "author": conf_app})
+    gone_person = quiet[4] if len(quiet) > 4 else quiet[0]
+    gone = await sim.call("POST", "/_sim/confluence/comments", {"page": app_page["externalRecordId"],
+                                                                 "author": gone_person["account_id"], "location": "inline"})
+    for d in pages:
+        if d["id"] != held_back["id"]:
+            await org.stream(confluence, d["externalRecordId"])
+    ctruth = await sim.confluence_truth([d["externalRecordId"] for d in pages])
+    for d in pages:
+        stored_doc = await org.doc(d["id"])
+        if d["id"] == held_back["id"]:
+            assert stored_doc.get(COMMENTER_COUNT_FIELD) is None and stored_doc.get(COMMENTERS_PARTIAL_FIELD) is True
+            continue
+        want = _people_in(ctruth[d["externalRecordId"]]["commenters"])
+        assert stored_doc.get(COMMENTER_COUNT_FIELD) == len(want), d["externalRecordId"]
+        assert await org.commenters(d["id"]) == want, d["externalRecordId"]
+        assert stored_doc.get(COMMENTERS_PARTIAL_FIELD) is False, d["externalRecordId"]
+    assert conf_app in {e["account_id"] for e in ctruth[app_page["externalRecordId"]]["commenters"]}
+    assert gone_person["email"].lower() in await org.commenters(app_page["id"])
+    asker = SA
+    anyone = org.user_key[sorted(_people_in(ctruth[held_back["externalRecordId"]]["commenters"]))[0]]
+    assert (await org.ask(asker, [conf_id], {"person": {"ids": [anyone]}}))[1] is True, "a page not streamed yet"
+    assert (await org.ask(asker, [jira_id], _commenter(uk), in_b))[1] is False, "Jira alone"
+    await org.stream(confluence, held_back["externalRecordId"])
+    want = _people_in(ctruth[held_back["externalRecordId"]]["commenters"])
+    assert await org.commenters(held_back["id"]) == want
+    assert (await org.ask(asker, [conf_id], {"person": {"ids": [anyone]}}))[1] is False, "every page streamed"
+
+    # A comment removed at the source: the next stream takes its author out.
+    await sim.call("DELETE", f"/wiki/api/v2/inline-comments/{gone['id']}")
+    await org.full_sync(confluence)
+    await org.stream(confluence, app_page["externalRecordId"])
+    assert gone_person["email"].lower() not in await org.commenters(app_page["id"])
+
+    off = await org.add_connector(Connectors.CONFLUENCE.value, base_url=SITE, indexing=COMMENTS_OFF)
+    await org.full_sync(off)
+    for d in [d for d in await org.records(off.connector_id) if d.get("recordType") in PAGE_TYPES][:10]:
+        await org.stream(off, d["externalRecordId"])
+        assert (await org.doc(d["id"])).get(COMMENTER_COUNT_FIELD) is None, d["externalRecordId"]
+    assert (await org.ask(asker, [off.connector_id], {"person": {"ids": [anyone]}}))[1] is True, "comments off"
+    assert (await org.ask(asker, [jira_id], _commenter(uk), in_b))[1] is False, "Jira alone, comments off elsewhere"
+
+    # ---- 5. A comment deleted and one restricted, then a full sync: their edges go ----------------------------
+    edited_doc = records[str(edited["id"])]
+    before = await org.commenters(edited_doc["id"])
+    revision = (await org.doc(edited_doc["id"])).get("externalRevisionId")
+    assert {deleted_person["email"].lower(), restricted_later["email"].lower()} <= before
+    await sim.call("DELETE", f"/rest/api/3/issue/{edited['key']}/comment/{delete_me['comment']}")
+    await sim.call("PUT", f"/rest/api/3/issue/{edited['key']}/comment/{restrict_me['comment']}", {
+        "body": {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [{"type": "text", "text": "x"}]}]},
+        "visibility": {"type": "group", "value": group}})
+    await org.full_sync(jira)
+    after = await org.commenters(edited_doc["id"])
+    assert after == before - {deleted_person["email"].lower(), restricted_later["email"].lower()}, sorted(after ^ before)
+    assert (await org.doc(edited_doc["id"])).get("externalRevisionId") != revision
+    await check_jira("after the delete and the restriction")
