@@ -62,7 +62,8 @@ def test_tool_enum_equals_registry() -> None:
     assert roles.items["enum"] == list(OFFERED_ROLE_NAMES)
     # Built from the registry, so the list the description names is the enum's.
     assert all(name in roles.description for name in OFFERED_ROLE_NAMES)
-    assert "commenter" not in roles.description
+    # Offered once a connector writes commenters.
+    assert "commenter" in roles.description
 
 
 def test_catalog_is_current() -> None:

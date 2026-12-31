@@ -316,14 +316,21 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   (`attributeTypeGenFloor`, `{"floor": n}`, kept on a full sync, removed with the connector), raised to the count a save
   publishes before its pointer swap (`connectors/core/attributes/type_gen_floor.py`, `catalog_store.TypeGenFloor`). A
   save that finds a floor under no pointer, or under a pointer with no count (a build from before the floor saved the
-  scope, see [Rollback](#rollback)), gives every key a number above `max(floor, now)` and the kit demotes every key; with
-  no pointer it also raises every key's epoch, so the projector re-projects documents it projected under the lost
-  pointer. With neither a pointer nor a floor the save cannot tell a lost scope from a new one and treats it as new:
+  scope, see [Rollback](#rollback)), gives every key a number above `max(floor, now)` and the kit demotes every key. It
+  also raises every key's epoch, so the projector re-projects documents it projected under the lost pointer, or that
+  the older build's projector, which has no guard, projected with a value read under an old type as current. With neither a pointer nor a floor the save cannot tell a lost scope from a new one and treats it as new:
   every key starts at `type_gen` 0, so when both were lost while the records stay (the config store wiped and the floor's
   sync point deleted by hand), old values read as current until their key is retyped. Delete a connector's records with
-  the connector, never its floor alone. A floor read or write the store did not serve fails the save, except a save over
-  a pointer with a count that publishes that same count (a visibility change such as a field made staff-only): it needs
-  no floor, so a restriction is never held back by the graph store. Every connector in `CLAIM_WRITING_CONNECTORS`
+  the connector, never its floor alone. A floor read or write the store did not serve fails the save, with one
+  exception: a save over a pointer with a count that publishes that same count (a visibility change such as a field
+  made staff-only, or a save that changes nothing). It issues no number, so the floor decides nothing in it. A read the
+  store did not serve is logged (`attribute_catalog.type_gen_floor_unread`) and the save goes on without raising the
+  floor; a floor read as missing or below the count is still raised, and a write the store did not serve is logged
+  (`attribute_catalog.type_gen_floor_unraised`) and the save goes on too. The gap was there before the save and stays
+  after it; failing would only keep a field made staff-only open (a restriction's only write is that save), or make a
+  run whose fields did not change fail its register and restrict every field. A save that publishes a higher count
+  (a retype, a joined key, a lost history) fails when the floor cannot be read or raised. Every save tries the raise,
+  so a floor lost on its own is put back by the next save the store serves. Every connector in `CLAIM_WRITING_CONNECTORS`
   registers and restricts with the floor (`test_type_gen_floor_writers.py`). A listing that remembers what its records
   were read as names the generation too (Linear's whole-read mark), and a connector that only re-reads changed records
   owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`).
@@ -431,8 +438,15 @@ A build from before the type generation guard keeps the v2 layout and the seal, 
 saves. It saves no `type_gen` on a row or the pointer, so while it runs every key reads at 0 and the guard is off: a
 record whose values were read before a retype reads as current for that key, on that build. This matters only while
 attribute value writes are on (`SOURCE_ATTRIBUTES_WRITE`). Rolling forward, the next save of a claim-writing connector
-finds its floor under a pointer with no count, gives every key a new number above the floor and demotes every key, so
-every value read before is unknown until read again. Operator step: do not roll back past the guard while a retyped key
+finds its floor under a pointer with no count, gives every key a new number above the floor, raises every key's epoch (the
+older build's projector may have projected a value read under an old type as current, and `type_gen` is not part of
+the shape the projector compares) and demotes every key, so every value read before is unknown until read again. On
+the graph path that holds from the save on (`values_pass.connector_stale` compares stamps with the saved number at
+read time). The save does not rewrite stored projections: the projector sees the moved epochs and projects the scope's
+documents and nodes again later, page by page, and until it reaches a document that document keeps what the older
+build's projector wrote. Between the roll forward and that connector's next save the keys still read at 0: a reader
+has no floor to consult. That lasts until a register of that connector saves, which has no time bound: a connector
+synced only by hand saves when someone starts a sync, and a register that fails saves nothing. Operator step: do not roll back past the guard while a retyped key
 is still `building`, and turn off `SOURCE_ATTRIBUTES_WRITE` and `ATTR_REV_WRITE` before rolling back, as for stored
 chunks, so the older build writes no value it cannot stamp. Values read before the rollback still read as current on the
 older build until the roll forward.
