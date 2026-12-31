@@ -52,6 +52,7 @@ import {
 } from '../../../libs/utils/image.utils';
 import { Response, NextFunction } from 'express';
 import { refuseIfDraining } from '../../../libs/repositories/drain';
+import { textAsStored } from '../../../libs/repositories/strip-nul';
 import { createScheduleStore } from '../../../libs/repositories/agent-harness/schedules';
 import { detachAgentFromSlackBots } from '../../configuration_manager/controller/cm_controller';
 import {
@@ -3335,8 +3336,10 @@ async function regenerateAnswersInternal(
       askedQuestion.seq,
       { orgId: String(existingConversation.orgId), withLabels: true },
     );
+    // Compared as the stores compare it: words they keep as the same keep their stored decision here too.
     const newWords =
-      editedQuery !== null && editedQuery !== storedQuestion.content;
+      editedQuery !== null &&
+      textAsStored(editedQuery) !== textAsStored(storedQuestion.content);
     const newWordsOpenCardReply = newWords
       ? openCardReply(
           rowsBefore(regenHistory, regenHistory.length).rows,
