@@ -254,3 +254,24 @@ async def test_a_sweep_whose_own_claim_write_failed_is_not_marked_listed_whole()
     await sync.fetch_issues_batched(repo)
 
     assert not store.data[API].get(la.LISTED_WHOLE)
+
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("windowed", [True, False])
+async def test_a_retype_sweep_under_a_modified_window_stays_out_of_coverage(
+    monkeypatch: pytest.MonkeyPatch, windowed: bool,
+) -> None:
+    from datetime import datetime, timezone
+
+    from app.connectors.sources.github import connector as gh
+
+    window = datetime(2024, 1, 1, tzinfo=timezone.utc) if windowed else None
+    monkeypatch.setattr(gh, "sync_window_start", lambda _filters: window)
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.REREAD_OWED: True})
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    assert ("901" in c.label_attributes.listed_whole) is not windowed
+    assert bool(store.data[API].get(la.LISTED_WHOLE)) is not windowed
+    assert store.data[API][la.REREAD_OWED] is None
