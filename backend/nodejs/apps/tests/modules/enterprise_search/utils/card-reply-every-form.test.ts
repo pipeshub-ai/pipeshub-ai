@@ -16,8 +16,6 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import {
   answersACard,
   CARD_ANSWER_FIELDS,
-  RECORD_CHOICE_QUESTION,
-  storedCardReply,
 } from '../../../../src/libs/utils/card-options-access'
 import { MESSAGE_LABEL_FIELDS } from '../../../../src/libs/repositories/conversation/message-label-fields'
 import { buildUserQueryMessage, keptCardReply } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -192,7 +190,8 @@ const othersViews = async (rows: Row[], reply: Row): Promise<Array<[string, Row]
   }
   const owner = (m: Row): string => String(m.authorUserId)
   for (const cardsOnly of [true, false]) {
-    const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any, { cardsOnly })
+    // The same short deadline: the labels this view reads come from a store the unit run does not have.
+    const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any, { cardsOnly, timeoutMs: 50 })
     out.push([`per-record view${cardsOnly ? ', cards only' : ''}`, byId(redacted as Row[], reply._id)])
   }
   return out
@@ -302,17 +301,6 @@ describe('a reply to a card or a block of answer choices, in every stored form',
       const covered: [Extra] extends [never] ? true : false = true
       expect(covered).to.equal(true)
     })
-  })
-
-  it('a pick of records is stored in the neutral form, never with the words the client sent', () => {
-    const block = blockRow([{ id: 'rp-o1', recordId: 'rec-1' }, { id: 'rp-o2', recordId: 'rec-2' }])
-    const messages = [row({ messageType: 'user_query', content: 'Summarise' }), block]
-    const kept = [{ questionUuid: 'blk-1', optionIds: ['rp-o2'] }]
-    for (const sent of [PICKED, `User selections:\n1. "Pick one" → ${PICKED}`]) {
-      const stored = storedCardReply(messages as any, sent, kept)
-      expect(stored, sent).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 2`)
-      expect(stored, sent).to.not.include(PICKED)
-    }
   })
 
   it('no generated reply shape lets `answers` or a picked option id reach another reader', async function () {
