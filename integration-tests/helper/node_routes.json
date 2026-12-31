@@ -1766,6 +1766,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-mode",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -1776,6 +1777,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/ai-mode",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1788,6 +1790,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/ai-mode/preview",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1800,6 +1803,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -1810,6 +1814,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models/:modelType",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -1821,6 +1826,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models/available/:modelType",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -1831,6 +1837,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/ai-models/connections/:connectionId/credentials",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1843,6 +1850,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/ai-models/connections/:connectionId/identity-forwarding",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1855,6 +1863,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/ai-models/default/:modelType/:modelKey",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1867,6 +1876,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/ai-models/discover",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1879,6 +1889,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models/download-progress",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -1889,6 +1900,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models/identity-policy",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -1899,6 +1911,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/ai-models/identity-policy",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1911,6 +1924,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/ai-models/identity/preview",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -1922,6 +1936,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/ai-models/prepare-model",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1933,6 +1948,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/ai-models/providers",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1946,6 +1962,7 @@
    "method": "DELETE",
    "path": "/api/v1/configurationManager/ai-models/providers/:modelType/:modelKey",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1958,6 +1975,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/ai-models/providers/:modelType/:modelKey",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1970,6 +1988,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/ai-models/providers/batch",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -1983,6 +2002,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models/registry",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -1993,6 +2013,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models/registry/:providerId/schema",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2003,6 +2024,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models/registry/capabilities",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2013,6 +2035,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-models/roles",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2023,6 +2046,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/ai-models/roles",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2034,6 +2058,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/aiModelsConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2044,6 +2069,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/aiModelsConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2056,6 +2082,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/authConfig/google",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2066,6 +2093,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/authConfig/google",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2078,6 +2106,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/authConfig/microsoft",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2088,6 +2117,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/authConfig/microsoft",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2122,6 +2152,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/connectorPublicUrl",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes"
@@ -2131,6 +2162,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/connectorPublicUrl",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2143,6 +2175,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/connectors/atlassian/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2153,6 +2186,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/connectors/atlassian/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2165,6 +2199,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/connectors/googleWorkspaceCredentials",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2175,6 +2210,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/connectors/googleWorkspaceCredentials",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2187,6 +2223,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/connectors/googleWorkspaceOauthConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2197,6 +2234,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/connectors/googleWorkspaceOauthConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2209,6 +2247,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/connectors/onedrive/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2219,6 +2258,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/connectors/onedrive/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2231,6 +2271,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/connectors/sharepoint/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2241,6 +2282,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/connectors/sharepoint/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2253,6 +2295,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/frontendPublicUrl",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes"
@@ -2262,6 +2305,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/frontendPublicUrl",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2274,6 +2318,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/aiModelsConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2282,6 +2327,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/authConfig/google",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2290,6 +2336,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/authConfig/microsoft",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2305,6 +2352,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/connectors/:connector/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2313,6 +2361,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/connectors/atlassian/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2321,6 +2370,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/internal/connectors/atlassian/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator",
     "validateRequest"
@@ -2330,6 +2380,7 @@
    "method": "DELETE",
    "path": "/api/v1/configurationManager/internal/connectors/business/googleWorkspaceCredentials",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2338,6 +2389,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/connectors/business/googleWorkspaceCredentials",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2346,6 +2398,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/internal/connectors/googleWorkspaceCredentials",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator",
     "<anonymous>"
@@ -2355,6 +2408,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/connectors/googleWorkspaceOauthConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2363,6 +2417,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/internal/connectors/googleWorkspaceOauthConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator",
     "validateRequest"
@@ -2372,6 +2427,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/connectors/individual/googleWorkspaceCredentials",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2380,6 +2436,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/internal/connectors/onedrive/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator",
     "validateRequest"
@@ -2389,6 +2446,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/internal/connectors/sharepoint/config",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator",
     "validateRequest"
@@ -2407,6 +2465,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/slack-bot",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2415,6 +2474,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/internal/slack-bot/identity",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator",
     "validateRequest"
@@ -2424,6 +2484,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/smtpConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2432,6 +2493,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/internal/storageConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "scopedTokenValidator"
    ]
@@ -2440,6 +2502,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/mcp/access",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2450,6 +2513,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/mcp/access",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2462,16 +2526,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/mcp/access/tools",
    "middleware": [
-    "<anonymous>",
-    "authenticate",
-    "requireScopes",
-    "userAdminCheck"
-   ]
-  },
-  {
-   "method": "GET",
-   "path": "/api/v1/configurationManager/metricsCollection",
-   "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2483,6 +2538,17 @@
    "path": "/api/v1/configurationManager/metricsCollection",
    "middleware": [
     "noStore",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/metricsCollection",
+   "middleware": [
+    "reportsLostSignInLock",
+    "<anonymous>",
     "authenticate",
     "requireScopes",
     "userAdminCheck"
@@ -2528,6 +2594,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/platform/feature-flags/available",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2538,6 +2605,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/platform/feature-flags/effective",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate"
    ]
@@ -2546,6 +2614,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/platform/janitor",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2556,6 +2625,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/platform/settings",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2566,6 +2636,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/platform/settings",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2579,6 +2650,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/prompts/system",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2589,6 +2661,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/prompts/system",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2600,6 +2673,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/public/desktopFrontendUrl",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>"
    ]
   },
@@ -2607,6 +2681,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/secretReveal",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2617,6 +2692,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/slack-bot",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2627,6 +2703,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/slack-bot",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2640,6 +2717,7 @@
    "method": "DELETE",
    "path": "/api/v1/configurationManager/slack-bot/:configId",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2652,6 +2730,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/slack-bot/:configId",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2665,6 +2744,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/slack-bot/identity-links",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2675,6 +2755,7 @@
    "method": "DELETE",
    "path": "/api/v1/configurationManager/slack-bot/identity-links/:teamId/:slackUserId",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2686,6 +2767,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/slack-bot/identity-links/requests/decide",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2696,6 +2778,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/slack-bot/identity-links/requests/inspect",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2706,6 +2789,7 @@
    "method": "DELETE",
    "path": "/api/v1/configurationManager/smtpConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2717,6 +2801,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/smtpConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes",
@@ -2727,6 +2812,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/smtpConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2740,6 +2826,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/smtpConfig/enabled",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2752,6 +2839,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/smtpConfig/status",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate"
    ]
@@ -2760,6 +2848,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/storageConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2771,6 +2860,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/storageConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2783,6 +2873,7 @@
    "method": "GET",
    "path": "/api/v1/configurationManager/web-search",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireScopes"
@@ -2792,6 +2883,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/web-search/default/:providerKey",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2804,6 +2896,7 @@
    "method": "POST",
    "path": "/api/v1/configurationManager/web-search/providers",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2816,6 +2909,7 @@
    "method": "DELETE",
    "path": "/api/v1/configurationManager/web-search/providers/:providerKey",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2828,6 +2922,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/web-search/providers/:providerKey",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -2840,6 +2935,7 @@
    "method": "PUT",
    "path": "/api/v1/configurationManager/web-search/settings",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -6647,6 +6743,7 @@
    "method": "POST",
    "path": "/api/v1/orgAuthConfig",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -6657,6 +6754,7 @@
    "method": "GET",
    "path": "/api/v1/orgAuthConfig/authMethods",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -6667,6 +6765,7 @@
    "method": "GET",
    "path": "/api/v1/orgAuthConfig/signInRemoval",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
@@ -6677,6 +6776,7 @@
    "method": "POST",
    "path": "/api/v1/orgAuthConfig/updateAuthMethod",
    "middleware": [
+    "reportsLostSignInLock",
     "<anonymous>",
     "authenticate",
     "requireSessionAuth",
