@@ -5,7 +5,10 @@ import {
 } from '../../../../modules/agent-harness/domain/session-audience';
 import { answersOnlyTurns } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import type { UserTurn } from '../../../../modules/agent-harness/ports/conversation-writer';
-import { checkedHistoryCardAnswers } from '../../../utils/card-options-access';
+import {
+  checkedHistoryCardAnswers,
+  historyOpenCardReply,
+} from '../../../utils/card-options-access';
 
 type CardAnswer = NonNullable<UserTurn['answers']>[number];
 
@@ -55,4 +58,22 @@ export const withCheckedCardAnswers = <
         input: { ...input, cardAnswers: kept },
         turn: { ...restTurn, answers: kept },
       };
+};
+
+/**
+ * Whether `query`, typed after the history's last card, answers it, as of the run's admission (`nowMs`). A question
+ * asked again (`askedAgain`, the regenerated turn as stored) keeps the decision it was stored with, never one made
+ * against the later clock: a reply typed while its card was open stays the card's reply after the card expires. One
+ * stored before that was decided is the card's reply, as every reader of the history counts it (`isCardReply`).
+ * Undefined when there is nothing to decide (`historyOpenCardReply`).
+ */
+export const admittedOpenCardReply = (
+  turns: ReadonlyArray<Record<string, unknown>>,
+  query: string,
+  nowMs: number,
+  askedAgain: Pick<UserTurn, 'openCardReply'> | undefined,
+): boolean | undefined => {
+  const fresh = historyOpenCardReply(turns, query, nowMs);
+  if (fresh === undefined || askedAgain === undefined) return fresh;
+  return askedAgain.openCardReply ?? true;
 };

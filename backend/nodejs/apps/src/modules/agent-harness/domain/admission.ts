@@ -120,6 +120,11 @@ export interface AdmitRunCommand {
    */
   chosenRecords?: boolean;
   /**
+   * A live worker reads a card reply's option ids (`card_answers`): a regenerate asks its question again with the ids
+   * it was saved with. Absent: they stay off its run's input, which then reads the reply's text.
+   */
+  cardAnswersRead?: boolean;
+  /**
    * Only join the session's active run (T2): with none, RUN_NOT_ACTIVE and
    * nothing written, so a client that meant to steer never starts a run.
    */

@@ -287,6 +287,22 @@ function cardExpired(card: AskUserQuestionPayload, now: number): boolean {
   return Number.isNaN(until) || until <= now;
 }
 
+/**
+ * Puts a card's text in front of the person, then saves the card for a numbered reply (`save`): in place of the
+ * activity message when there is one (`update`, true once Slack took it), else, or when that update did not land, as a
+ * new message (`post`, which throws when Slack refuses it). A card is saved only once Slack took its text: a numbered
+ * reply is never read against a card the person did not see.
+ */
+export async function showThenSaveCard(
+  text: string,
+  update: ((text: string) => Promise<boolean>) | undefined,
+  post: (text: string) => Promise<void>,
+  save: () => void,
+): Promise<void> {
+  if (update === undefined || !(await update(text))) await post(text);
+  save();
+}
+
 export function closeOpenCard(key: string): void {
   savedCards.delete(key);
 }

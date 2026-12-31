@@ -586,6 +586,7 @@ async def _agent_environment(
         usable_mcp_servers,
     )
     from app.api.routes.chatbot import load_system_prompts
+    from app.harness.assembly.card_reply import card_reply_query_fields
     from app.harness.assembly.items.credentials import bound_installations
     from app.harness.assembly.items.pins import pinned_items
     from app.harness.credentials.tool_credentials import unavailable_reference
@@ -765,8 +766,7 @@ async def _agent_environment(
         "keywordSearchBudget": run.keyword_search_budget,
         # The card reply's checked option ids and the pick a re-answer applies (the loop state's `card_answers` and
         # `answer_choice`); absent: the reply's text is read, and the run is no pick.
-        "answers": list(run.card_answers) or None,
-        "openCardReply": run.open_card_reply,
+        **card_reply_query_fields(run),
         "answerChoice": run.answer_choice,
         TURN_TIME_RANGE_KEY: run.turn_time_range,
         "toolsets": toolsets,

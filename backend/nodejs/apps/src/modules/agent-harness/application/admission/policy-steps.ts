@@ -1313,7 +1313,8 @@ export class KeywordSearchBudgetStep implements PolicyStep {
 /**
  * A card reply's option ids (`cardAnswers`) stay in the run's input while a live worker reads them (`card_answers`);
  * otherwise the run is admitted without them and the worker reads the reply's text, as before. With no availability
- * wired they are off.
+ * wired they are off. A regenerate is decided too: the store asks its question again with the ids it was saved with
+ * (`turnAskedAgain`), which the browser never sends.
  */
 export class CardAnswersStep implements PolicyStep {
   readonly name = 'card_answers';
@@ -1328,7 +1329,8 @@ export class CardAnswersStep implements PolicyStep {
   async run(context: PolicyContext): Promise<void> {
     if (
       this.workerFeatures === undefined ||
-      context.request.input.cardAnswers === undefined
+      (context.request.input.cardAnswers === undefined &&
+        context.request.regenerate === undefined)
     ) {
       return;
     }

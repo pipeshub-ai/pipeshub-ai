@@ -62,6 +62,7 @@ async def build_chat_environment(
         _load_org_doc,
         load_system_prompts,
     )
+    from app.harness.assembly.card_reply import card_reply_query_fields
     from app.harness.assembly.scope import requested_filters
     from app.harness.assembly.tool_environment import ToolEnvironment, _attachment, _log
     from app.modules.retrieval.chosen_records import apply_carried_chosen_records
@@ -135,6 +136,7 @@ async def build_chat_environment(
         "keywordSearchBudget": run.keyword_search_budget,
         # The pick a re-answer applies; absent, the run is no pick (as on the agent path).
         "answerChoice": run.answer_choice,
+        **card_reply_query_fields(run),
         TURN_TIME_RANGE_KEY: run.turn_time_range,
     }
     try:

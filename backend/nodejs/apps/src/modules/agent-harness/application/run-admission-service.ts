@@ -236,6 +236,11 @@ function recordDecisions(
     'notices',
     decided.notices?.length ? decided.notices : undefined,
   );
+  setOrClear(
+    command,
+    'cardAnswersRead',
+    decided.cardAnswers === true ? true : undefined,
+  );
   // What this admission read is what the claim pins; a request's own value is never kept.
   const { chosenRecords: _sent, ...input } = command.input;
   command.input = withoutGuardedFields(

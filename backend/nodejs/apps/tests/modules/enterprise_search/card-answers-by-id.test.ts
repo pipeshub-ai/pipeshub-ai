@@ -12,12 +12,15 @@ import { buildAiChatRequest } from '../../../src/modules/enterprise_search/utils
 import { buildUserQueryMessage, formatPreviousConversations, historyTurns } from '../../../src/modules/enterprise_search/utils/utils'
 import { chatTurnFieldRole, chatTurnInput } from '../../../src/modules/agent-harness/transport/chat-turn-route'
 import {
+  cardOptionRecordIds,
   checkedCardAnswers,
   hiddenCardReply,
   checkedHistoryCardAnswers,
   isCardReply,
+  NO_RECORD_OPTIONS,
   rowsBefore,
   RECORD_CHOICE_QUESTION,
+  withReadableCardOptions,
 } from '../../../src/libs/utils/card-options-access'
 import { redactMessagesFor } from '../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command'
@@ -173,6 +176,8 @@ describe('card replies carry option ids', () => {
         [{ questionUuid: 'q-3', optionIds: ['a'] }],
         [{ questionUuid: 'blk-1', optionIds: ['__something_else__'] }],
         [{ questionUuid: 'q-1', optionIds: ['a'] }, { questionUuid: 'q-2', optionIds: ['a'] }],
+        // One question answered twice: Python refuses the whole set, so Node keeps none of it either.
+        [{ questionUuid: 'q-1', optionIds: ['a'] }, { questionUuid: 'q-1', optionIds: ['b'] }],
       ]) {
         expect(keep(bad), JSON.stringify(bad)).to.equal(undefined)
       }
@@ -201,6 +206,44 @@ describe('card replies carry option ids', () => {
       { id: 'rec-a', label: 'Q3 report', recordId: 'rec-a' },
       { id: 'rec-b', label: 'Q3 report', recordId: 'rec-b' },
     ]
+
+    it('lists the records the options name', () => {
+      expect(cardOptionRecordIds(card(opts))).to.deep.equal(['rec-a', 'rec-b'])
+      expect(cardOptionRecordIds(card(opts, true))).to.deep.equal(['rec-a', 'rec-b'])
+      expect(cardOptionRecordIds({ messageType: 'bot_response', tools: [{ toolName: 'search', toolResult: { questions: [{ options: opts }] } }] })).to.deep.equal([])
+    })
+
+    it('drops an option whose record the reader cannot read, as object or as JSON text', () => {
+      for (const asText of [false, true]) {
+        const view = withReadableCardOptions(card(opts, asText), (id) => id === 'rec-b')
+        const result = (view.tools![0] as any).toolResult
+        const payload = typeof result === 'string' ? JSON.parse(result) : result
+        expect(payload.questions[0].options.map((o: any) => o.id)).to.deep.equal(['rec-b'])
+        expect(payload.questions[1].options).to.have.length(1)
+      }
+    })
+
+    it('drops a question left with no option, and a card left with no question', () => {
+      const one = withReadableCardOptions(card(opts), () => false)
+      expect((one.tools![0] as any).toolResult.questions.map((q: any) => q.uuid)).to.deep.equal(['q-2'])
+      const only = { messageType: 'tool_call', tools: [{ toolName: 'internaltools__ask_user_question', toolResult: { questions: [{ uuid: 'q', options: opts }] } }] }
+      expect(withReadableCardOptions(only, () => false).tools).to.deep.equal([])
+    })
+
+    it('leaves a card whose options name no record exactly as stored', () => {
+      const plain = card([{ id: 'opt_yes', label: 'Yes' }])
+      expect(withReadableCardOptions(plain, () => false)).to.equal(plain)
+      expect(withReadableCardOptions(plain, () => false, undefined, () => true)).to.equal(plain)
+    })
+
+    it('drops an option whose record could not be checked, and keeps a card that check left empty', () => {
+      const view = withReadableCardOptions(card(opts), (id) => id === 'rec-b', undefined, (id) => id === 'rec-a')
+      expect((view.tools![0] as any).toolResult.questions[0].options.map((o: any) => o.id)).to.deep.equal(['rec-b'])
+      const only = { messageType: 'tool_call', tools: [{ toolName: 'internaltools__ask_user_question', toolResult: { questions: [{ uuid: 'q', options: opts }] } }] }
+      const kept = withReadableCardOptions(only, () => false, undefined, () => true)
+      expect(kept.tools).to.have.length(1)
+      expect(JSON.stringify(kept.tools)).to.not.contain('rec-a')
+    })
 
     it('hides a card reply, text and ids, from a reader who does not own it', () => {
       const reply = { messageType: 'user_query', content: TEXT, answers: ANSWERS }
@@ -446,6 +489,47 @@ describe('a card turn as it is stored', () => {
     // Read with its siblings, the saved card is found as before.
     const all = askRowsOf(formatPreviousConversations(longCardTurn(false) as any) as any[])
     expect(JSON.parse(all[0].result)).to.deep.equal(longCard())
+  })
+
+  it('a history built without a reader\'s access shows no option that names a record', () => {
+    const records = {
+      name: 'ask_user_question',
+      questions: [{ uuid: 'q-r', question: 'Which plan?', options: [{ id: 'o1', label: 'Plan North', recordId: 'rec-north' }] }],
+    }
+    const msgs = [
+      { messageType: 'user_query', content: 'Find the plan' },
+      { messageType: 'tool_call', content: '', tools: [{ toolName: 'ask_user_question', toolResult: records }] },
+      { messageType: 'bot_response', content: '', tools: [{ toolName: 'ask_user_question', toolResult: records }] },
+    ]
+    const left = formatPreviousConversations(msgs as any)
+    expect(left).to.deep.equal(formatPreviousConversations(msgs as any, NO_RECORD_OPTIONS))
+    expect(JSON.stringify(left)).to.not.match(/rec-north|Plan North/)
+    expect(historyTurns(msgs[2] as any)).to.deep.equal(historyTurns(msgs[2] as any, NO_RECORD_OPTIONS))
+    expect(JSON.stringify(historyTurns(msgs[2] as any))).to.not.match(/rec-north|Plan North/)
+  })
+
+  it('gives the saved card to the question call that ran, not to a later one that failed', () => {
+    const turn = longCardTurn(true)
+    turn[2].parts.push({
+      type: 'tool_call', toolCallId: 'call-ask-bad', toolName: 'internaltools__ask_user_question', status: 'failed',
+      args: '{"questions": []}', resultPreview: 'invalid questions', resultSummary: 'Failed',
+    })
+    const rows = askRowsOf(formatPreviousConversations(turn as any) as any[])
+    const ran = rows.find((r: any) => r.tool_id === 'call-ask')
+    const failed = rows.find((r: any) => r.tool_id === 'call-ask-bad')
+    expect(JSON.parse(ran.result)).to.deep.equal(longCard())
+    expect(failed.status).to.equal('error')
+    expect(failed.result).to.not.contain('q-long')
+  })
+
+  it('adds the saved card as a row of its own when every question call of the turn failed', () => {
+    const turn = longCardTurn(true)
+    turn[2].parts[0].status = 'failed'
+    const rows = askRowsOf(formatPreviousConversations(turn as any) as any[])
+    expect(rows.find((r: any) => r.tool_id === 'call-ask').status).to.equal('error')
+    const card = rows.filter((r: any) => r.status !== 'error')
+    expect(card).to.have.length(1)
+    expect(JSON.parse(card[0].result)).to.deep.equal(longCard())
   })
 
   it('checks a reply\'s ids against the cards the history a run reads showed', () => {

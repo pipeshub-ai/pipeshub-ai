@@ -897,11 +897,20 @@ class PipesHubAgentFactory:
         approval_resume = bool(context.previous_conversations) and begin_resume(context, query)
         chat_extension = get_chat_extension()
         # The reply's option ids, used only once they check against a card the history showed. The resume reads them
-        # from the context, to find the card by its questions' ids rather than their wording.
+        # from the context, to find the card by its questions' ids rather than their wording. Text typed while the card
+        # is open keeps its ids too (Node stores them, `idsMayAnswerACard`), and then reads as they say, as a durable
+        # run's request does (`context._reply_as_its_ids_say`): one request gets one answer on either path.
+        typed_open = is_open_card_reply(
+            context.previous_conversations, query, open_card_reply=getattr(context, "open_card_reply", None),
+        )
         context.card_answers = request_card_answers(
             context,
-            tapped=is_ask_user_question_resume_query(query) and any_card_shown(context.previous_conversations),
+            tapped=typed_open or (
+                is_ask_user_question_resume_query(query) and any_card_shown(context.previous_conversations)
+            ),
         )
+        if typed_open and context.card_answers:
+            query = card_selections_text(context.previous_conversations, context.card_answers, query)
         resume_answers, goal_query = chat_extension.resolve_resume(query, context, approval_resume=approval_resume)
         typed_reply = is_typed_card_reply(resume_answers)
         if not resume_answers or typed_reply:
@@ -1287,7 +1296,7 @@ class PipesHubAgentFactory:
             await parked_turn.restore_question(context, agent.context)
             # A resumed run adds no goal message (`_skip_start`), so files sent with the reply ride on it.
             await inject_ask_user_question_resume(
-                agent, resume_answers, typed=typed_reply, files=goal.attachment_text if typed_reply else "",
+                agent, resume_answers, typed=typed_reply, files=goal.attachment_text,
                 question_uuids=card_uuids or None,
             )
 
@@ -1948,7 +1957,13 @@ def _resume_result(answers: str, *, typed: bool, files: str = "") -> dict[str, s
             "and say in one line which you chose. Not for who a write goes to: a skip does not confirm a person or "
             "an address, so do not write to them."
         )
-    return {"status": "answered", "answers": answers, "next": next_step}
+    result = {"status": "answered", "answers": answers}
+    # Files sent with a reply ride on it whichever way it was read: a typed reply its ids turned into selections too.
+    if files.strip():
+        result["files"] = files.strip()
+        next_step += ' They attached files with it, in "files".'
+    result["next"] = next_step
+    return result
 
 
 async def inject_ask_user_question_resume(

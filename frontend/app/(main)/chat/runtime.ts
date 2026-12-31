@@ -1321,7 +1321,7 @@ export function loadHistoricalMessages(
           (options.runInProgress === true || !history.cardIsAnswerable(cardOfRow.get(last.id) ?? {}));
         const taken = hasFollowUpAfterResume(messages, i) || followUpAsksAgain(messages, i) || resumesOnServer;
         mergeNextBotIntoId = nextResumeFollowUpIsBot(messages, i) ? last.id : null;
-        const parsed = payload ? parseAnswerMessage(msg.content, payload) : {};
+        const parsed = payload ? parseAnswerMessage(msg.content, payload, msg.answers) : {};
         const prevAnswers = (
           (prevCustom.persistedAskUserQuestionAnswers as Record<string, AskUserQuestionAnswer> | undefined)
           ?? (forOpenCard ? lastUnansweredAnswers : {})

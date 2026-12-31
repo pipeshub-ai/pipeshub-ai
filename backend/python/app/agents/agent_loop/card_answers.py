@@ -235,9 +235,10 @@ def card_selections_text(
 def checked_against(
     answers: Sequence[CardAnswer], questions: Mapping[str, frozenset[str]], records: Collection[str] = (),
 ) -> tuple[CardAnswer, ...]:
-    """``answers`` when every one names a question of ``questions`` and only that question's options; else empty.
-    An answer to a question of ``records`` (one whose options name records) keeps no typed words: they may name one."""
-    if not answers:
+    """``answers`` when every one names a question of ``questions`` and only that question's options, and no question
+    twice (as ``parse_card_answers`` and Node's ``checkedCardAnswers`` refuse); else empty. An answer to a question of
+    ``records`` (one whose options name records) keeps no typed words: they may name one."""
+    if not answers or len({a.question_uuid for a in answers}) != len(answers):
         return ()
     for answer in answers:
         options = questions.get(answer.question_uuid)
