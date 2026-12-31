@@ -406,6 +406,8 @@ Keep memory bounded: process page by page, write batch by batch, and do not hold
 
 `build_progress_view` (`connectors/core/sync/progress_view.py`) answers what one connector is doing, for its card and panel: the running sync's snapshot, the run history and counts of records not yet searchable.
 
+The run history (`syncRuns`) keeps the newest 10 runs. `merged_run_history` (`connectors/core/sync/sync_progress.py`) makes one exception: when none of them is a full run that succeeded or was partial, the latest such run takes the last place. Only a full run lists the whole source, so only its `filteredByReason` says how much each filter leaves out, and the page shows that breakdown for full runs only.
+
 `indexing.onHold` says that indexing is paused for the connector by a `work_hold` plug-in (`services/messaging/work_hold.py`). `_on_hold` asks on every request, outside the cache that holds the counts, with a short deadline of its own. If the plug-in raises or does not answer in time, the field is `false` and the rest of the answer is returned, so `false` does not prove that nothing is held.
 
 ### Resuming connectors at boot
