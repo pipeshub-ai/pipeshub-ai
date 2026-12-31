@@ -146,6 +146,8 @@ export function OAuthAuthorizeView() {
   const [errorCode, setErrorCode] = useState('');
   const [outcome, setOutcome] = useState<ConsentOutcome>({ type: 'idle' });
   const [consentData, setConsentData] = useState<ConsentData | null>(null);
+  // A logo that does not load shows the generic app icon instead of a broken image.
+  const [logoFailed, setLogoFailed] = useState(false);
   const [codeChallenge, setCodeChallenge] = useState('');
   const [codeChallengeMethod, setCodeChallengeMethod] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
@@ -572,7 +574,7 @@ export function OAuthAuthorizeView() {
       >
         <Flex direction="column" gap="4">
           <Flex align="center" gap="2">
-            {consentData.app.logoUrl ? (
+            {consentData.app.logoUrl && !logoFailed ? (
               <Box
                 style={{
                   width: 24,
@@ -585,6 +587,7 @@ export function OAuthAuthorizeView() {
                 <img
                   src={consentData.app.logoUrl}
                   alt=""
+                  onError={() => setLogoFailed(true)}
                   style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                 />
               </Box>

@@ -74,6 +74,7 @@ import {
   JWT_BEARER_GRANT,
 } from '../constants/agent-auth.constants';
 import { TokenExchangeService } from '../services/token-exchange.service';
+import { clientLogoDataUri } from '../services/client-logo';
 import {
   CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE,
   clientCredentialsKnowledgeLimit,
@@ -245,12 +246,14 @@ export class OAuthProviderController {
               ])
             )[0];
       const registeredByLabel = registeredBy?.fullName || registeredBy?.email;
+      // Served inline, so a deployment's image policy cannot block the app's logo host.
+      const logoUrl = await clientLogoDataUri(app.logoUrl);
 
       const consentData: ConsentData = {
         app: {
           name: app.name,
           description: app.description,
-          logoUrl: app.logoUrl,
+          logoUrl,
           homepageUrl: app.homepageUrl,
           privacyPolicyUrl: app.privacyPolicyUrl,
           isDynamic: app.isDynamic === true,

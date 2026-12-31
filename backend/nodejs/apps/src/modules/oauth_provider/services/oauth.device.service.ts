@@ -33,6 +33,7 @@ import { getOrgRepository } from '../../../libs/repositories/org'
 import { TokenResponse, ConsentData } from '../types/oauth.types'
 import { FirstPartyDeviceAppService } from './oauth.first_party_device.service'
 import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../constants/constants'
+import { clientLogoDataUri } from './client-logo'
 
 const DEVICE_CODE_BYTES = 32
 const USER_CODE_LENGTH = 8
@@ -148,7 +149,8 @@ export class OAuthDeviceService {
       app: {
         name: app.name,
         description: app.description,
-        logoUrl: app.logoUrl,
+        // Served inline, so a deployment's image policy cannot block the app's logo host.
+        logoUrl: await clientLogoDataUri(app.logoUrl),
         homepageUrl: app.homepageUrl,
         privacyPolicyUrl: app.privacyPolicyUrl,
         isDynamic: app.isDynamic === true,
