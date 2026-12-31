@@ -218,6 +218,26 @@ class TestLinksAndStreaming:
         assert unpinned.weburl == "https://github.com/acme/widgets/blob/release/2.x/src/a.py"
         assert pinned.weburl == "https://github.com/acme/widgets/blob/c0ffee/src/a.py"
 
+    @pytest.mark.parametrize(("path", "written"), [
+        ("docs/C# notes.md", "docs/C%23%20notes.md"),
+        ("docs/what next?.md", "docs/what%20next%3F.md"),
+        ("docs/100% done.md", "docs/100%25%20done.md"),
+        ("docs/a%20b.md", "docs/a%2520b.md"),
+        ("src/[id]/page (copy).tsx", "src/%5Bid%5D/page%20%28copy%29.tsx"),
+        ("docs/größe.md", "docs/gr%C3%B6%C3%9Fe.md"),
+        ("src/@scope/a_b-c.d+e~1.py", "src/@scope/a_b-c.d+e~1.py"),
+    ])
+    def test_links_write_a_path_as_github_does_and_ids_keep_it_raw(self, path: str, written: str) -> None:
+        c = make_mock_connector()
+        c.sync_filters = _branch_filters(["fix/#12"])
+        sync, repo = ReposSync(c), make_repo(repo_id=7)
+        file = sync._build_code_file_record(repo, path, "blob-sha", True, False)
+        folder = sync._build_folder_record(repo, path, "tree-sha", code_files_enabled=True)
+        assert file.weburl == f"https://github.com/acme/widgets/blob/fix/%2312/{written}"
+        assert folder.weburl == f"https://github.com/acme/widgets/tree/fix/%2312/{written}"
+        assert (file.external_record_id, folder.external_record_id) == (f"/7/blob/{path}", f"/7/tree/{path}")
+        assert file.file_path == path
+
     async def test_unpinned_record_streams_from_the_chosen_branch(self) -> None:
         c = make_mock_connector()
         c.sync_filters = _branch_filters(["release/2.x"])

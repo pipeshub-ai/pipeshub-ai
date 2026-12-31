@@ -33,6 +33,7 @@ from app.modules.dashboards.plan import (
     TileNotRunnable,
     plan_runs,
     to_record_query,
+    without_places,
 )
 from app.modules.dashboards.words import (
     date_bound,
@@ -521,7 +522,7 @@ def test_the_words_of_a_tile_say_how_its_run_is_read(raw: dict[str, Any], names:
             by = asked.group_by
             assert before == "The number of "
             if by.month:
-                assert after == f", for each month of {by.month.replace('_', ' ')} (UTC); at most the {asked.top} with the most records"
+                assert after == f", for each month of {by.month.replace('_', ' ')} (UTC); at most {asked.top} months in a row, the latest"
             else:
                 several = by.person_role or FIELDS[str(by.field)].multi
                 assert after == (
@@ -545,7 +546,7 @@ def test_a_sentence_as_a_person_reads_it() -> None:
     assert f"it is inside one of {OPEN}Payments{CLOSE}, something you can't open and it is directly under {OPEN}Checkout{CLOSE}" in said
     assert f"labels is one of {OPEN}bug{CLOSE}, {OPEN}Störung{CLOSE} (capital letters ignored)" in said
     assert "c-2" not in said and "p-2" not in said
-    assert render(tile_words(definition, "t7"), name_of).endswith(", for each month of created (UTC); at most the 20 with the most records")
+    assert render(tile_words(definition, "t7"), name_of).endswith(", for each month of created (UTC); at most 20 months in a row, the latest")
 
 
 def _asked_and_said(tile: dict[str, Any], where: list[dict[str, Any]] | None = None) -> tuple[RecordQuery, str]:
@@ -579,6 +580,28 @@ def test_a_line_shows_the_months_its_sentence_promises(quiet: tuple[int, ...]) -
     promised = names[-GROUPS:] if "latest" in said else [name for n, name in enumerate(names) if n not in quiet]
     kept = bounded_groups(asked, rows).shown
     assert sorted(g.key for g in kept) == promised, said
+
+
+def test_a_place_that_is_not_shown_leaves_the_question_as_if_it_did_not_exist() -> None:
+    seen, hidden = {"container": {"ids": ["seen"]}}, {"container": {"ids": ["hidden"]}}
+    both, under = {"container": {"ids": ["seen", "hidden"]}}, {"parent": {"ids": ["hidden", "seen"]}}
+    urgent = {"field": "priority", "in": ["HIGH"]}
+
+    def left(*where: dict[str, Any]) -> list[dict[str, Any]] | None:
+        return without_places(where, lambda key: key.id == "seen")
+
+    assert left(urgent, both, under) == [urgent, seen, {"parent": {"ids": ["seen"]}}]
+    assert left(urgent, hidden) is None
+    assert left({"any_of": [hidden, urgent]}) == [{"any_of": [urgent]}]
+    assert left({"any_of": [hidden, hidden]}) is None
+    assert left(urgent, {"all_of": [hidden, urgent]}) is None
+    # Not in something that does not exist: every record is.
+    assert left(urgent, {"not": hidden}) == [urgent]
+    assert left({"not": hidden}) == []
+    assert left({"any_of": [{"not": hidden}, urgent]}) == []
+    assert left({"not": {"any_of": [hidden, seen]}}) == [{"not": {"any_of": [seen]}}]
+    assert left({"parent": {"missing": True}}, {"person": {"role": "assignee", "ids": ["hidden"]}}) == [
+        {"parent": {"missing": True}}, {"person": {"role": "assignee", "ids": ["hidden"]}}]
 
 
 async def test_no_key_of_a_person_means_whoever_looks() -> None:

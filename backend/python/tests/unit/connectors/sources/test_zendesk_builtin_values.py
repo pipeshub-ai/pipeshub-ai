@@ -1,0 +1,315 @@
+"""Zendesk ticket properties kept as attributes beside the custom fields.
+
+Who sees each built-in value is read from Zendesk's end-user view of a ticket (the Requests API): the channel is open
+to every reader, everything else is staff-only and so served to nobody until a staff grant exists. A value the pages
+did not name is unknown, never none. Internal notes and their authors never reach a value.
+"""
+
+# ruff: noqa: F811 - the connector fixtures are imported from the connector's suite and taken as arguments
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.connectors.core.attributes.kit import AttributeKit, source_field_id
+from app.connectors.sources.zendesk import custom_fields
+from app.connectors.sources.zendesk.custom_fields import (
+    BUILTIN_DEFINITIONS,
+    BUILTIN_SPECS,
+    SOURCE,
+    TicketNames,
+    builtin_values,
+)
+from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
+from app.models import entities
+from app.modules.attributes.claims import Unreadable, is_unreadable, unreadable_reason
+from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
+from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
+from app.modules.retrieval.record_query import attributes as attr
+from app.services.graph_db import attr_rev
+from tests.unit.connectors.attributes import zendesk_world
+from tests.unit.connectors.sources.test_zendesk_connector import (  # noqa: F401 - fixtures
+    mock_config_service,
+    mock_data_entities_processor,
+    mock_data_store_provider,
+    mock_logger,
+    mock_tx_store,
+    zendesk_connector,
+)
+from tests.unit.connectors.sources.test_zendesk_custom_fields import (
+    _fields_page,
+    _ticket_record,
+    _wire,
+)
+from tests.unit.modules.retrieval.test_record_query_attributes import q
+
+CONN = "zd-conn-1"
+ORG = "org-zd-1"
+STAFF_ONLY = frozenset({"organization", "tags", "brand", "ticket_form", "satisfaction", "solved_at"})
+NAMES = TicketNames(
+    organizations={"77": "Acme Rockets"}, brands={"5": "Rocket Support"}, forms={"9": "Hardware fault"},
+    metric_sets={"501": {"ticket_id": 501, "solved_at": "2026-02-03T10:00:00Z"}, "502": {"ticket_id": 502,
+                                                                                         "solved_at": None}},
+)
+TICKET = {
+    "id": 501, "via": {"channel": "email", "source": {"from": {"address": "someone@example.com"}}},
+    "tags": ["vip", "hardware", ""], "organization_id": 77, "brand_id": 5, "ticket_form_id": 9,
+    "satisfaction_rating": {"id": 3, "score": "good", "comment": "the agent Wilma Quill was rude"},
+}
+
+
+def _key(field_id: str) -> str:
+    return f"{CONN}/{field_id}"
+
+
+@pytest.fixture
+def values_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+
+
+@pytest.fixture
+def claims_on(monkeypatch: pytest.MonkeyPatch, values_on: None) -> None:
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+
+
+# ---------------------------------------------------------------------------------------------------- the catalog map
+
+class TestBuiltinMap:
+    def _defs(self) -> dict[str, Any]:
+        found = AttributeKit(SOURCE, CONN, "ZENDESK").definitions([*zendesk_world.TICKET_FIELDS, *BUILTIN_DEFINITIONS])
+        return {source_field_id(d): d for d in found.definitions}
+
+    def test_each_builtin_is_keyed_by_its_word_beside_the_custom_fields(self) -> None:
+        defs = self._defs()
+        assert set(defs) == zendesk_world.ATTRIBUTE_IDS | set(BUILTIN_SPECS)
+        assert defs["tags"].cardinality is Cardinality.MANY
+        assert defs["solved_at"].type is AttributeType.DATE
+        assert defs["satisfaction"].type is AttributeType.ENUM
+        assert {v for v, _ in defs["satisfaction"].enum_values} == {"offered", "unoffered", "good", "bad"}
+
+    def test_only_the_channel_is_open_and_the_rest_are_staff_only(self) -> None:
+        defs = self._defs()
+        assert defs["via_channel"].visibility is Visibility.RECORD
+        assert {f for f in BUILTIN_SPECS if defs[f].visibility is Visibility.RESTRICTED} == STAFF_ONLY
+
+    def test_a_field_list_item_without_the_mark_is_never_a_builtin(self) -> None:
+        # Zendesk's own items never carry the mark; one that only shares a word id is judged as a custom field.
+        assert SOURCE.field_spec({"id": "tags", "title": "Tags"}) is None
+
+    def test_builtins_come_first_so_the_custom_fields_cannot_push_them_out(self) -> None:
+        fields = [{"id": 360000 + i, "type": "text", "title": f"F{i}", "visible_in_portal": True, "active": True}
+                  for i in range(10)]
+        found = AttributeKit(SOURCE, CONN, "ZENDESK").definitions([*fields, *BUILTIN_DEFINITIONS], max_fetched=7)
+        assert set(found.fetched) == set(BUILTIN_SPECS)
+
+
+# ------------------------------------------------------------------------------------------------- reading values
+
+class TestBuiltinValues:
+    def test_each_value_is_read_from_the_ticket_and_the_names_its_pages_sideload(self) -> None:
+        values, unread = builtin_values(TICKET, NAMES)
+        assert values == {
+            "via_channel": "email", "tags": ["vip", "hardware"], "organization": "Acme Rockets",
+            "brand": "Rocket Support", "ticket_form": "Hardware fault", "satisfaction": "good",
+            "solved_at": "2026-02-03T10:00:00Z",
+        }
+        assert unread == frozenset()
+
+    def test_a_rating_comment_and_the_via_address_are_never_kept(self) -> None:
+        text = json.dumps(builtin_values(TICKET, NAMES)[0])
+        assert "Wilma" not in text and "rude" not in text and "someone@example.com" not in text
+
+    @pytest.mark.parametrize(("channel", "expected"), [(4, "mail"), (" Web ", "web"), (55, "any_channel")])
+    def test_a_channel_number_reads_as_its_via_type(self, channel: object, expected: str) -> None:
+        assert builtin_values({"id": 502, "via": {"channel": channel}}, NAMES)[0]["via_channel"] == expected
+
+    @pytest.mark.parametrize("field", ["organization", "brand", "ticket_form"])
+    def test_an_id_no_sideload_named_is_unread_not_none(self, field: str) -> None:
+        ticket = {**TICKET, "organization_id": 1, "brand_id": 2, "ticket_form_id": 3}
+        values, unread = builtin_values(ticket, NAMES)
+        assert values[field] is Unreadable.READ_FAILED and field in unread
+
+    def test_unknown_channel_and_score_are_unread(self) -> None:
+        values, unread = builtin_values({"id": 502, "via": {"channel": 9999},
+                                         "satisfaction_rating": {"score": "great"}}, NAMES)
+        assert {"via_channel", "satisfaction"} <= unread
+        assert values["via_channel"] is values["satisfaction"] is Unreadable.READ_FAILED
+
+    @pytest.mark.parametrize(("rating", "score"), [("offered", "offered"), ("unoffered", "unoffered"),
+                                                    (" Good ", "good"), ("bad", "bad")])
+    def test_a_rating_given_as_its_state_alone_is_that_score(self, rating: str, score: str) -> None:
+        values, unread = builtin_values({"id": 502, "satisfaction_rating": rating}, NAMES)
+        assert values["satisfaction"] == score and "satisfaction" not in unread
+
+    @pytest.mark.parametrize("rating", ["great", "", 5, True, ["good"], {"score": None}, {"id": 3}])
+    def test_a_rating_of_any_other_shape_is_unread_not_none(self, rating: object) -> None:
+        values, unread = builtin_values({"id": 502, "satisfaction_rating": rating}, NAMES)
+        assert values["satisfaction"] is Unreadable.READ_FAILED and "satisfaction" in unread
+
+    def test_no_rating_on_a_plan_without_csat_is_none_not_unread(self) -> None:
+        values, unread = builtin_values({"id": 502, "satisfaction_rating": None}, NAMES)
+        assert "satisfaction" not in values and "satisfaction" not in unread
+
+    def test_no_metric_set_leaves_the_solved_date_unread_and_an_unsolved_one_has_none(self) -> None:
+        values, unread = builtin_values({"id": 999}, NAMES)
+        assert values["solved_at"] is Unreadable.READ_FAILED and "solved_at" in unread
+        values, unread = builtin_values({"id": 502}, NAMES)
+        assert "solved_at" not in values and "solved_at" not in unread
+
+    def test_fields_a_ticket_does_not_hold_are_none_not_unread(self) -> None:
+        values, unread = builtin_values({"id": 502}, NAMES)
+        assert values == {} and unread == frozenset()
+
+
+# ------------------------------------------------------------------------------------------------- the connector
+
+async def _load(connector: Any) -> None:  # noqa: ANN401
+    _wire(connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
+    await connector._load_ticket_fields()
+
+
+def _page() -> dict[str, Any]:
+    return {
+        "tickets": [TICKET],
+        "organizations": [{"id": 77, "name": "Acme Rockets"}], "brands": [{"id": 5, "name": "Rocket Support"}],
+        "ticket_forms": [{"id": 9, "name": "Hardware fault"}],
+        "metric_sets": [{"ticket_id": 501, "solved_at": "2026-02-03T10:00:00Z"}],
+    }
+
+
+class TestConnector:
+    async def test_the_builtins_are_registered_on_every_pass(self, zendesk_connector) -> None:
+        await _load(zendesk_connector)
+        assert set(BUILTIN_SPECS) <= set(zendesk_connector._ticket_fields.fetched)
+
+    async def test_values_come_off_the_page_and_its_sideloads(self, zendesk_connector, values_on) -> None:
+        await _load(zendesk_connector)
+        zendesk_connector._cache_value_sideloads(_page())
+        record = await _ticket_record(zendesk_connector, TICKET)
+        attrs = record.source_attributes
+        assert attrs[_key("organization")] == "Acme Rockets"
+        assert attrs[_key("brand")] == "Rocket Support"
+        assert attrs[_key("ticket_form")] == "Hardware fault"
+        assert attrs[_key("via_channel")] == "email"
+        assert attrs[_key("tags")] == ["vip", "hardware"]
+        assert attrs[_key("satisfaction")] == "good"
+        assert attrs[_key("solved_at")] == "2026-02-03T10:00:00Z"
+        assert zendesk_connector._ticket_values_unread == set()
+
+    async def test_a_value_that_could_not_be_read_is_stored_unreadable_not_left_out(
+            self, zendesk_connector, values_on) -> None:
+        """Left out, the ticket's current claim would say it holds no channel, and a filter on it would answer "none"."""
+        await _load(zendesk_connector)
+        zendesk_connector._cache_value_sideloads(_page())
+        record = await _ticket_record(zendesk_connector, {**TICKET, "via": {"channel": 9999}, "brand_id": 404})
+        attrs = record.source_attributes
+        assert unreadable_reason(attrs[_key("via_channel")]) is Unreadable.READ_FAILED
+        assert is_unreadable(attrs[_key("brand")])
+        assert attrs[_key("organization")] == "Acme Rockets"
+        assert zendesk_connector._ticket_values_unread == {"via_channel", "brand"}
+
+    async def test_one_shown_ticket_sideloads_its_metric_set_as_one_object(self, zendesk_connector) -> None:
+        zendesk_connector._cache_value_sideloads({"ticket": TICKET, "metric_set": {"ticket_id": 501, "solved_at": "x"}})
+        assert zendesk_connector._sideloaded_metric_sets["501"]["solved_at"] == "x"
+
+    async def test_a_list_payload_names_nothing(self, zendesk_connector) -> None:
+        zendesk_connector._cache_value_sideloads([{"id": 77, "name": "Not an organization"}])
+        assert all(not names for names in zendesk_connector._sideloaded_names.values())
+
+    async def test_internal_note_authors_and_comments_reach_no_value(self, zendesk_connector, values_on) -> None:
+        await _load(zendesk_connector)
+        page = {**_page(), "users": [{"id": 66, "name": "Hidden Agent Ostrander", "role": "agent"}],
+                "comments": [{"author_id": 66, "public": False, "body": "internal: refund approved"}]}
+        zendesk_connector._cache_value_sideloads(page)
+        record = await _ticket_record(zendesk_connector, TICKET)
+        text = json.dumps(record.source_attributes)
+        assert "Ostrander" not in text and "refund" not in text and "66" not in text
+
+    def test_the_page_sideloads_are_asked_only_while_values_are_written(
+            self, zendesk_connector, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert zendesk_connector._ticket_includes("users,groups,organizations") == "users,groups,organizations"
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        assert zendesk_connector._ticket_includes("users").split(",") == [
+            "users", "organizations", "brands", "ticket_forms", "metric_sets"]
+        assert "slas" not in zendesk_connector._ticket_includes("users")
+
+
+class TestCoverage:
+    async def _run(self, connector: Any, unread: set[str], stored: dict[str, str] | None = None) -> dict[str, str]:  # noqa: ANN401
+        await _load(connector)
+        if stored:
+            await CoverageStore(connector.config_service).update(ORG, CONN, lambda _c: dict(stored))
+        connector._ticket_sync_complete = True
+        connector._ticket_values_unread = set(unread)
+        await connector._record_ticket_field_coverage(every_ticket_read=True)
+        return await CoverageStore(connector.config_service).load(ORG, CONN)
+
+    async def test_a_field_some_ticket_held_unread_is_indexed_with_the_rest(self, zendesk_connector, claims_on) -> None:
+        """That ticket stores the value as unreadable, so it reads unknown; held back from ``indexed``, a value that is
+        never readable would owe a full read of every ticket on every run."""
+        states = await self._run(zendesk_connector, {"organization"})
+        assert states[_key("organization")] == INDEXED
+        assert states[_key("tags")] == INDEXED and states[_key("360001")] == INDEXED
+        zendesk_connector.records_sync_point.read_sync_point = AsyncMock(return_value={"lastEndTime": 100})
+        assert await zendesk_connector._ticket_field_coverage_owed() is False
+
+    async def test_an_indexed_field_read_unread_later_stays_indexed(self, zendesk_connector, claims_on) -> None:
+        await _load(zendesk_connector)
+        indexed = {d.key: INDEXED for d in zendesk_connector._ticket_fields.definitions}
+        states = await self._run(zendesk_connector, {"brand"}, stored=indexed)
+        assert states[_key("brand")] == INDEXED
+        assert states[_key("tags")] == INDEXED
+
+    async def test_an_incomplete_pass_still_leaves_every_fetched_key_building(self, zendesk_connector,
+                                                                              claims_on) -> None:
+        await _load(zendesk_connector)
+        zendesk_connector._ticket_sync_complete = False
+        await zendesk_connector._record_ticket_field_coverage(every_ticket_read=True)
+        states = await CoverageStore(zendesk_connector.config_service).load(ORG, CONN)
+        assert states[_key("organization")] == BUILDING and states[_key("tags")] == BUILDING
+
+
+# ------------------------------------------------------------------------------------------- what end users see
+
+def test_an_end_user_can_name_the_channel_and_no_staff_only_builtin() -> None:
+    found = AttributeKit(SOURCE, "zd", "ZENDESK").definitions(list(BUILTIN_DEFINITIONS))
+    visible = attr.visible(found.definitions, ["zd"])
+    assert set(visible) == {"zd/via_channel"}
+    errors = set()
+    for field in sorted(STAFF_ONLY | {"404"}):
+        with pytest.raises(attr.UnknownAttribute) as raised:
+            attr.bind(q(where=[{"field": f"zd/{field}", "in": ["x"]}]), visible)
+        errors.add(str(raised.value).replace(f"zd/{field}", "<key>"))
+    # A staff-only key reads as a key that does not exist.
+    assert len(errors) == 1
+
+
+# ------------------------------------------------------------------------------------------------- the due date
+
+class TestDueDateNotYetWritten:
+    """Written only with the release that re-reads every ticket: a due date on the tickets that changed since and none
+    on the rest would read as "no due date", a fact, for tickets that have one."""
+
+    async def test_a_task_due_date_is_not_written(self, zendesk_connector) -> None:
+        record = await _ticket_record(zendesk_connector, {"id": 601, "type": "task", "due_at": "2026-03-05T12:00:00Z"})
+        assert record.due_date is None
+
+    def test_the_declaration_does_not_name_the_due_date(self) -> None:
+        ZENDESK_DECLARATION.validate()
+        assert ZENDESK_DECLARATION.record_types[0].field("due") is None
+        assert ZENDESK_DECLARATION.version == 1
+
+
+def test_the_declaration_names_no_staff_only_builtin() -> None:
+    text = ZENDESK_DECLARATION.validate() + repr(ZENDESK_DECLARATION)
+    for field in STAFF_ONLY:
+        assert BUILTIN_SPECS[field].label not in text
+
+
+def test_the_builtin_ids_cannot_meet_a_custom_field_id() -> None:
+    assert not any(f.isdigit() for f in custom_fields.BUILTIN_SPECS)
+

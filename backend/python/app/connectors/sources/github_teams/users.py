@@ -44,6 +44,7 @@ from .constants import (
     VERIFIED_DOMAIN_EMAIL_BATCH,
 )
 from .filters import failed_call
+from .unlinked_people import UnlinkedPeople
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
@@ -127,6 +128,10 @@ class UsersSync:
         # every email GitHub shows for them), for the authenticator's link. Finished only once every
         # org's listings were read to their end and what they found was stored.
         self._listing = SourceUserListing(includes_inactive=True)
+        # Who this run could not link, for the connector page, and the ids whose email it could not read.
+        self.unlinked = UnlinkedPeople()
+        self._unread_ids: set[int] = set()
+        self._all_orgs_excluded = False
 
     @property
     def listing(self) -> SourceUserListing:
@@ -153,6 +158,8 @@ class UsersSync:
         identify to ``AppUser`` rows. See the module docstring for the phases."""
         c = self.c
         self._listing = SourceUserListing(includes_inactive=True)
+        self.unlinked, self._unread_ids = UnlinkedPeople(), set()
+        self._all_orgs_excluded = False
         if not c.data_source:
             raise Exception("GitHub data source not initialized")
         # Here rather than at the profile lookups, which a sync that resolves
@@ -167,6 +174,8 @@ class UsersSync:
             )
         if not orgs:
             self.logger.warning("No GitHub organizations resolved; skipping user sync.")
+            if not self._all_orgs_excluded:
+                self.unlinked.unread("every organization")
             return
         self.logger.info("User sync: %s org(s)", len(orgs))
 
@@ -231,6 +240,7 @@ class UsersSync:
         c.run_state.raise_if_rejected()
         await self._persist_app_users(dict_member, resolved_email)
         self._resolved_emails = dict(resolved_email)
+        self._judge_links(dict_member, resolved_email)
         # Only a verified-domain email identifies a principal. A public profile email is one the user chose
         # to show, and a cached one may have come from there: it shows who they are, but they may be the
         # authenticator under another address, so they are an unidentified row too.
@@ -250,6 +260,14 @@ class UsersSync:
             "Total users synced: %s, Total users skipped: %s",
             len(resolved_email), len(unresolved_ids),
         )
+
+    def _judge_links(self, people: dict[int, Any], resolved_email: dict[int, str]) -> None:
+        for uid, person in people.items():
+            login = str(getattr(person, "login", None) or uid)
+            if uid not in resolved_email and uid in self._unread_ids:
+                self.unlinked.unread(f"@{login}")  # not the name of an owner, which ``read`` takes off
+            else:
+                self.unlinked.judge(login, linked=uid in resolved_email)
 
     async def _discover_principals(self, orgs: list[str]) -> tuple[dict[int, Any], bool]:
         """Every GitHub account that can hold a permission on these orgs' repos.
@@ -285,6 +303,7 @@ class UsersSync:
                     continue
                 if rid is None or kind is None:
                     self._listing.row_failed("a listed account has no id or no type")
+                    self.unlinked.unread(f"@{getattr(row, 'login', None)}")
                     continue
                 principals[rid] = row
                 if is_member:
@@ -296,6 +315,7 @@ class UsersSync:
         for org in orgs:
             res = await c.runtime.ds_call(c.data_source.list_org_members, org)
             if not res.success:
+                self.unlinked.unread(org)
                 # A 404 is an answer, not an outage: the login is a user account,
                 # not an organization (personal repos reach here through the
                 # REPO_IDS filter). Counting it as success keeps a definitive
@@ -332,6 +352,7 @@ class UsersSync:
                     "access will be unresolvable this sync.", org, outside_res.error,
                 )
                 self._listing.cut(f"the outside collaborators of {org} could not be listed")
+                self.unlinked.unread(org)
                 continue
             self.logger.info(
                 "Org %s: %s member(s), %s outside collaborator(s)",
@@ -341,7 +362,9 @@ class UsersSync:
         self._principal_ids = set(principals)
         return principals, any_success
 
-    async def resolve_collaborator_principals(self, collaborators: dict[int, Any]) -> set[int]:
+    async def resolve_collaborator_principals(
+        self, collaborators: dict[int, Any], *, owner: str | None = None
+    ) -> set[int]:
         """Bind an individual-owned repo's collaborators to ``AppUser`` rows.
 
         A repo owned by a *user account* has no org to enumerate —
@@ -356,8 +379,11 @@ class UsersSync:
         collaborators are always enumerated up front. Ids user sync already
         saw, and ids already attempted this run, are skipped so an org member
         collaborating on an individual repo can't cost one profile fetch per
-        repo per sync. Returns the ids that resolved.
+        repo per sync. Returns the ids that resolved. ``owner``: the user account
+        the repo belongs to, whose people are read once these are.
         """
+        if owner:
+            self.unlinked.read(owner)
         fresh = {
             uid: row for uid, row in collaborators.items()
             if uid not in self._principal_ids
@@ -386,6 +412,7 @@ class UsersSync:
 
         if resolved:
             await self._persist_app_users(fresh, resolved)
+        self._judge_links(fresh, resolved)
         if unresolved:
             self.logger.info(
                 "%s collaborator(s) on an individual-owned repo expose no public "
@@ -451,7 +478,10 @@ class UsersSync:
         logins = [getattr(o, "login", None) for o in (res.data or [])]
         logins = [login for login in logins if login]
         if excluded:
-            logins = [login for login in logins if login not in excluded]
+            kept = [login for login in logins if login not in excluded]
+            # Nobody is left to read: the filter says so, not a listing that failed or showed nothing.
+            self._all_orgs_excluded = bool(logins) and not kept
+            logins = kept
         return logins, True
 
     # ------------------------------------------------------------------
@@ -505,6 +535,7 @@ class UsersSync:
                     # unresolved.
                     if earlier_chunk_read or _is_transient_failure(res):
                         self._listing.cut(f"the verified-domain emails of {org} could not all be read")
+                        self._unread_ids.update(uid for uid, _ in asked[start:])
                     self.logger.info(
                         "Verified-domain email lookup unavailable for org %s: %s. "
                         "(Requires an org-owner token and a verified domain on the "
@@ -610,6 +641,7 @@ class UsersSync:
             enriched[uid] = obj
             if not ok:
                 failed += 1
+                self._unread_ids.add(uid)
         if reused:
             self.logger.info(
                 "Reused %s GitHub profile(s) fetched in the last %s h; fetched %s",

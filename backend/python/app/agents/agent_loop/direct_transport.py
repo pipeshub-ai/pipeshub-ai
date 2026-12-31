@@ -19,7 +19,7 @@ for an unsupported provider degrades to the old path instead of failing.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.agent_loop_lib.transport.prompt_cache import (
     REJECTED_CACHE_PARAMS,
@@ -53,6 +53,17 @@ def meters_spend_through_callbacks(llm: Any) -> bool:  # noqa: ANN401
     model fires those callbacks itself (`spend_callbacks.py`).
     """
     return bool(spend_callbacks(llm))
+
+
+_Direct = TypeVar("_Direct")
+
+
+def _watched(transport: _Direct) -> _Direct:
+    """Its requests are a person's, which indexing gives way to; its client may be one no LangChain model holds."""
+    from app.services.llm_gateway.wire import watch_client
+
+    watch_client(getattr(transport, "_client", None))
+    return transport
 
 
 def build_direct_transport(
@@ -144,19 +155,19 @@ def _sdk_transport(
     try:
         if class_name == "AzureChatOpenAI":
             from app.agent_loop_lib.transport.azure_openai import AzureOpenAITransport
-            return AzureOpenAITransport.from_langchain_model(
+            return _watched(AzureOpenAITransport.from_langchain_model(
                 llm, model_name=model_name, model_key=model_key, **_openai_cache(), **http,
-            )
+            ))
         if class_name in ("ChatOpenAI", "BaseChatOpenAI"):
             from app.agent_loop_lib.transport.openai import OpenAITransport
-            return OpenAITransport.from_langchain_model(
+            return _watched(OpenAITransport.from_langchain_model(
                 llm, model_name=model_name, model_key=model_key, **_openai_cache(), **http,
-            )
+            ))
         if class_name == "ChatAnthropic":
             from app.agent_loop_lib.transport.anthropic import AnthropicTransport
-            return AnthropicTransport.from_langchain_model(
+            return _watched(AnthropicTransport.from_langchain_model(
                 llm, model_name=model_name, model_key=model_key, **_anthropic_cache(), **http,
-            )
+            ))
         if class_name == "ChatGoogleGenerativeAI":
             from app.agent_loop_lib.transport.gemini import GeminiTransport
             return GeminiTransport.from_langchain_model(

@@ -101,7 +101,12 @@ from app.services.graph_db.common.utils import (
     record_status_field,
 )
 from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
-from app.utils.db_query_log import CALLER_FRAME, caller_origin, expecting
+from app.utils.db_query_log import (
+    CALLER_FRAME,
+    caller_origin,
+    expecting,
+    untold_as_here,
+)
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -109,7 +114,9 @@ if TYPE_CHECKING:
         Awaitable,
         Callable,
         Collection,
+        Coroutine,
         Iterable,
+        Iterator,
         Mapping,
         Sequence,
     )
@@ -12275,6 +12282,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 "exclude_app_ids": sorted(exclude_app_ids),
                 "kb_type": Connectors.KNOWLEDGE_BASE.value,
             },
+            behind=True,
             txn_id=transaction,
         )
         if not rows:
@@ -25699,7 +25707,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         )
         # As long to plan as the gate alone (`get_knowledge_hub_access_context_v2`) and more: the plan is kept and renewed the same way.
         rows = await self._kh_query(
-            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction, timeout=timeout,
+            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction, timeout=timeout, behind=True,
         )
         payload = rows[0] if rows else {}
         grantee_ids =[x for x in (payload.get("grantees") or []) if x]
@@ -25926,10 +25934,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
     async def _kh_query(
         self, query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None,
-        *, timeout: float | None = None,
+        *, timeout: float | None = None, behind: bool = False,
     ) -> list[dict]:
         """Run a knowledge-hub statement with its list parameters inside one map
-        parameter. Neo4j keys a cached plan on the size class of every list
+        parameter. ``behind``: see ``_kh_run``. Neo4j keys a cached plan on the size class of every list
         parameter (0, 1, 2-10, 11-100, ...): a listing whose grants, ancestors or
         placed nodes change class is planned again, one to two seconds for these
         statements. A list inside a map carries no size, so each statement is
@@ -25962,7 +25970,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 self._KH_LISTS: {k: parameters[k] for k in read},
             }
         try:
-            return await self._kh_run(query, parameters, txn_id, timeout=timeout)
+            return await self._kh_run(query, parameters, txn_id, timeout=timeout, behind=behind)
         except KnowledgeHubListingBusy:
             raise
         except Exception as e:
@@ -26053,14 +26061,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     # too, and a kept plan (`replan=skip`) is never made again on its own: one made on very different data would stay.
     # So a statement in use whose plan has gone this many refresh ages without being renewed is renewed by its next use.
     _KH_PLAN_UNKEPT_AGES = 3
+    # After hours in which nobody asked, every statement's plan is that old at its next use. So many are renewed at a time.
+    _KH_RENEWED_AT_ONCE = 2
 
     def _kh_renew_if_unkept(self, entry: list[Any]) -> None:
         """Plan ``entry``'s statement again in the background when no plan keeper does. The caller runs on the plan it has."""
         now = time.monotonic()
         if self._KH_PLAN_REFRESH_S <= 0 or now - entry[2] < self._KH_PLAN_UNKEPT_AGES * self._KH_PLAN_REFRESH_S:
             return
-        entry[2] = now  # taken before the planning starts, so that one use renews it
-        spawn_detached(self._kh_renew(entry), name="kh-plan-renew")
+        # Taken before the planning starts, so that one use renews it. Without room for it the next use tries again.
+        if self._begin_behind(lambda: self._kh_renew(entry), name="kh-plan-renew", at_once=self._KH_RENEWED_AT_ONCE):
+            entry[2] = now
 
     async def _kh_renew(self, entry: list[Any]) -> None:
         if not await self._kh_plan_again(entry):
@@ -26101,8 +26112,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         return done
 
     async def _kh_run(
-        self, query: str, parameters: dict[str, Any], txn_id: str | None, *, timeout: float | None = None,
+        self, query: str, parameters: dict[str, Any], txn_id: str | None, *, timeout: float | None = None, behind: bool = False,
     ) -> list[dict]:
+        """``behind``: a statement every answer about a person begins with. Its callers have a few seconds and no ``timeout`` to
+        pass, and give it up from outside: it is then planned behind them, as one with a ``timeout`` is."""
         if txn_id is not None:
             # Inside a transaction the statement shares that transaction's session and limit.
             return await self.client.execute_query(
@@ -26123,12 +26136,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
         key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
         self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
-        if timeout is not None:
+        behind = behind or timeout is not None
+        if behind:
             limited, plan_key = self._kh_limited(), self._kh_plan_key(key, parameters)
             entry = limited.pop(plan_key, None)
             limited[plan_key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
             if len(limited) > self._KH_BEHIND_STATEMENTS:
-                del limited[next(iter(limited))]
+                self._forget_one(limited)
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
         # planning excepted: that check answers, or fails closed, within its limit. The planning is not the caller's
         # alone, so it keeps the planner's limit: ended at the caller's, a statement slower to plan than that would
@@ -26181,7 +26195,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             ))
         except BaseException:
             # A caller that gave up from outside counts as well.
-            if timeout is not None:
+            if behind:
                 self._kh_plan_behind_refusal()
             raise
 
@@ -26198,22 +26212,40 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     # The client's own ends for the two calls: the driver may wait on a dead connection far past the server's limit.
     _KH_BEHIND_PLAN_S = 120.0
     _KH_BEHIND_RUN_S = 30.0
-    # The plans of limited statements a process remembers, the last used: an access check has three statements, each with
-    # one plan per size class of the ids it is asked with.
-    _KH_BEHIND_STATEMENTS = 8
+    # The plans of limited statements a process remembers, the last used: an access check has three statements and the
+    # reading of who somebody is two, each with one plan per size class of the ids it is asked with.
+    _KH_BEHIND_STATEMENTS = 12
+    # As many of those plannings are out at a time: the five at once, and once more past a hung one.
+    _KH_BEHIND_AT_ONCE = 10
+
+    def _begin_behind(self, work: Callable[[], Coroutine[Any, Any, None]], *, name: str, at_once: int) -> asyncio.Task | None:
+        """Begin ``work``, which no caller waits for, unless ``at_once`` of the same ``name`` are out: then None. Each holds a
+        connection of the pool that every request shares, for minutes on a store that does not answer. The room is counted by
+        ``name``, so that no kind keeps another from its own: an access check is planned however many reads are out."""
+        begun: dict[str, list[asyncio.Task]] = vars(self).setdefault("_begun_behind", {})
+        out = begun[name] = [task for task in begun.get(name, ()) if not task.done()]
+        if len(out) >= at_once:
+            return None
+        out.append(spawn_detached(untold_as_here(work()), name=name))
+        return out[-1]
 
     def _kh_limited(self) -> dict[str, list[Any]]:
         """The statements run under a caller's own limit: ``_kh_plan_key -> [text, invented parameters, last planned behind, its task]``."""
         return vars(self).setdefault("_kh_limited_statements", {})
 
     def _kh_plan_behind_refusal(self) -> None:
-        """A store that dropped one plan has dropped them all, so each limited statement is planned, side by side."""
+        """A store that dropped one plan has dropped them all, so each limited statement is planned, side by side, the last used
+        first. One there is no room for stays due: a later refusal plans it."""
         now = time.monotonic()
-        for entry in self._kh_limited().values():
+        for entry in reversed(self._kh_limited().values()):
             out = entry[3] is not None and not entry[3].done()
-            if now - entry[2] >= (self._KH_BEHIND_HUNG_S if out else self._KH_BEHIND_EVERY_S):
-                entry[2] = now
-                entry[3] = spawn_detached(self._kh_plan_behind(entry[0], entry[1]), name="kh-plan-behind")
+            if now - entry[2] < (self._KH_BEHIND_HUNG_S if out else self._KH_BEHIND_EVERY_S):
+                continue
+            task = self._begin_behind(
+                functools.partial(self._kh_plan_behind, entry[0], entry[1]), name="kh-plan-behind", at_once=self._KH_BEHIND_AT_ONCE)
+            if task is None:
+                return
+            entry[2:] = now, task
 
     async def _kh_plan_behind(self, query: str, parameters: dict[str, Any]) -> None:
         """Plan ``query`` and run it once, so that the checks that follow find a plan that is ready. Both calls take
@@ -26245,6 +26277,66 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 return {k: nothing(v) for k, v in value.items()}
             return value
         return {k: nothing(v) for k, v in cls._kh_plan_parameters(parameters).items()}
+
+    # The record query's statements are run as they are written, and each under what is left of a question's few seconds. One
+    # that such a limit ends before Neo4j has planned it leaves no plan either, and on a slow machine the next question ends
+    # the same way, for good. So it is run once more behind the caller, who does not wait for it, under a limit long enough to
+    # plan it. As many as this are remembered, the last planned.
+    _READS_BEHIND = 32
+    # As many as this run at the same time, whatever is remembered. A question about records has four statements.
+    _READS_BEHIND_AT_ONCE = 4
+
+    @staticmethod
+    def _forget_one(remembered: dict[str, list[Any]]) -> None:
+        """Take out the oldest entry, but the one just added, whose task (its last part) has ended. One whose task is out stays:
+        forgotten, it would be begun again beside itself."""
+        for key in list(remembered)[:-1]:
+            task = remembered[key][-1]
+            if task is None or task.done():
+                del remembered[key]
+                return
+
+    @contextlib.contextmanager
+    def _planned_behind(self, query: str, parameters: dict[str, Any]) -> Iterator[None]:
+        """Around a run of ``query``: when it fails, or its caller gives up, it is planned for the callers that follow."""
+        try:
+            yield
+        except BaseException:
+            behind: dict[str, list[Any]] = vars(self).setdefault("_reads_behind", {})
+            key, now = self._kh_plan_key(query, parameters), time.monotonic()
+            last, task = behind.get(key, (-math.inf, None))
+            due = now - last >= (self._KH_BEHIND_EVERY_S if task is None or task.done() else self._KH_BEHIND_HUNG_S)
+            if due and (task := self._begin_behind(
+                    lambda: self._read_behind(query, self._nobodys_values(parameters)), name="read-behind",
+                    at_once=self._READS_BEHIND_AT_ONCE)) is not None:
+                behind.pop(key, None)
+                behind[key] = [now, task]
+                if len(behind) > self._READS_BEHIND:
+                    self._forget_one(behind)
+            raise
+
+    async def _run_or_plan_behind(self, query: str, parameters: dict[str, Any], **options: Any) -> list[dict]:  # noqa: ANN401
+        with self._planned_behind(query, parameters):
+            return await self.client.execute_query(query, parameters=parameters, **options)
+
+    async def _read_behind(self, query: str, parameters: dict[str, Any]) -> None:
+        """Run ``query`` about nobody, for its plan. As ``_kh_plan_behind``, it never replaces the driver others are using."""
+        try:
+            await asyncio.wait_for(self.client.execute_query(
+                query, parameters=parameters, timeout=self._KH_BEHIND_PLAN_S, may_rebuild=False), self._KH_BEHIND_PLAN_S)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.WARNING,
+                                    include_error_text=False, op="_read_behind", step="run")
+
+    @classmethod
+    def _nobodys_values(cls, value: Any) -> Any:  # noqa: ANN401
+        """``value`` with each string replaced by one of its length that no node has. Lists keep their length: the plan cache
+        tells both apart, and these statements have their lists as parameters of their own."""
+        if isinstance(value, str):
+            return "-" * len(value)
+        if isinstance(value, dict):
+            return {k: cls._nobodys_values(v) for k, v in value.items()}
+        return [cls._nobodys_values(v) for v in value] if isinstance(value, list) else value
 
     # A listing statement keeps its cached plan whatever the counts have done since (`replan=skip`): the plan is the
     # same query over the same schema, and a request never pays for planning it again. `kh_refresh_plans` plans it again
@@ -30987,7 +31079,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         # One index seek per label and id. The email pass reads the org's members only when an asked node has an
         # email, as find_users' email lookup does; outsiders are stored with their email lowercased, so theirs is
         # an exact match the (orgId, email) unique index serves, never a scan of every correspondent.
-        rows = await self.client.execute_query(
+        rows = await self._run_or_plan_behind(
             f"""
             CALL {{
               UNWIND $ids AS pid MATCH (n:{user} {{id: pid}}) WHERE n.orgId = $org_id RETURN n
@@ -31957,12 +32049,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
         if unhinted is not None and unhinted[0] != query:
-            rows = await self._execute_hinted(
-                query, unhinted[0], parameters, None, index=_RECORD_UNDECIDED_INDEX,
-                **options,
-            )
+            with self._planned_behind(query, parameters):
+                rows = await self._execute_hinted(
+                    query, unhinted[0], parameters, None, index=_RECORD_UNDECIDED_INDEX,
+                    **options,
+                )
         else:
-            rows = await self.client.execute_query(query, parameters=parameters, **options)
+            rows = await self._run_or_plan_behind(query, parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
         return RecordCandidates(keys[:cap], capped=len(keys) > cap, walk=walk, walk_capped=walk_capped)
 
@@ -32056,7 +32149,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             if not frontier or capped:
                 break
             linked = level == 0 and (bool(spec["link_relations"]) or not root_children)
-            rows = await self.client.execute_query(
+            rows = await self._run_or_plan_behind(
                 self._walk_first_level(root_children=root_children, direction=str(spec.get("link_direction") or "any"))
                 if linked else self._WALK_LEVEL,
                 parameters={"frontier": frontier, "org_id": org_id, "record_types": list(spec["record_types"]),
@@ -32107,7 +32200,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         row = self._record_query_row(pushdown.get("facts") or {}, entity_params)
         parents = (f", parentIds: {hierarchy_fragments_for(Dialect.CYPHER).parent_ids('rec', 'families', 'containment', 'content_types', admitted=admitted)}"
                    if (pushdown.get("facts") or {}).get("parents") else "")
-        rows = await self.client.execute_query(
+        rows = await self._run_or_plan_behind(
             f"""
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}})

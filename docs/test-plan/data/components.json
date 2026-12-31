@@ -1234,6 +1234,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/run-followups-service.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/run-timeline-service.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/own-answers.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/domain/dashboard-proposals.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/followups.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/run-content.ts",
         "backend/nodejs/apps/src/modules/agent-harness/ports/activity-panel.ts",

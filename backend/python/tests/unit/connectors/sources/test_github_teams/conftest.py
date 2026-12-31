@@ -45,6 +45,7 @@ def make_mock_connector() -> MagicMock:
     """
     c = MagicMock()
     c._register_authenticated_identity = AsyncMock()
+    c._report_unlinked_people = AsyncMock()
     c.drop_authenticator_link_if_listed = AsyncMock()
     from app.config.constants.arangodb import Connectors
 
