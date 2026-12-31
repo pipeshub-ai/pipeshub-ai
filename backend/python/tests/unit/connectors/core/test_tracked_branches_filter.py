@@ -26,6 +26,7 @@ def test_the_synced_branch_is_left_out_and_the_count_is_capped() -> None:
     assert tracked_branches(["release/*", "main", "dev"], names, "main") == ["dev", "release/1", "release/2"]
     many = [f"f/{i:03}" for i in range(MAX_TRACKED_BRANCHES_PER_REPO + 5)]
     assert tracked_branches(["f/*"], many, None) == many[:MAX_TRACKED_BRANCHES_PER_REPO]
+    assert tracked_branches(["Release/*", "DEV"], names, "main") == [], "git branch names are case-sensitive"
 
 
 def test_saving_tracked_branches_never_forces_a_full_sync() -> None:

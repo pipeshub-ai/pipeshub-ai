@@ -16,7 +16,12 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
-from app.modules.code_graph.branch_diff import BranchDiff, DiffFile, DiffHeader
+from app.modules.code_graph.branch_diff import (
+    BranchDiff,
+    DiffFile,
+    DiffHeader,
+    TooDivergent,
+)
 from app.modules.code_graph.branch_store import (
     BranchDiffStore,
     PointerMoved,
@@ -76,7 +81,7 @@ async def test_a_branch_diff_round_trips_through_its_pointer(graph: IGraphDBProv
                       edge_tombstones=[("blocks/u", "blocks/v", "CALLS")])
     blobs = _Blobs()
     store = BranchDiffStore(graph, blobs)
-    key = pointer_key(group, branch)
+    key = pointer_key(org, group, branch)
     try:
         with for_org(org, job="test"):
             assert await store.load(org, group, branch) is None
@@ -92,7 +97,14 @@ async def test_a_branch_diff_round_trips_through_its_pointer(graph: IGraphDBProv
                 await store.publish(diff, expected_document_id=first)
             assert set(blobs.docs) == {second}, "the loser's document is purged"
 
-            await store.remove(org, group, branch)
+            await store.mark_too_divergent(header, expected_document_id=second)
+            with pytest.raises(TooDivergent):
+                await store.load(org, group, branch)
+            assert blobs.docs == {}
+            third = await store.publish(diff, expected_document_id=None)     # "removing" is null on the store's row
+            assert (await store.read_pointer(org, group, branch))["status"] == "ready" and set(blobs.docs) == {third}
+
+            await store.remove(org, group, branch)     # fences the row (removing), purges, then deletes it
             assert await graph.get_sync_point(key, CollectionNames.SYNC_POINTS.value, raise_on_error=True) is None
             assert blobs.docs == {}
     finally:

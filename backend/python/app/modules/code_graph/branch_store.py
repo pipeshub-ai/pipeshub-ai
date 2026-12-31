@@ -16,6 +16,8 @@ from app.modules.code_graph.branch_diff import (
     MAX_ARTIFACT_BYTES,
     BranchDiff,
     BranchDiffFormatError,
+    DiffHeader,
+    TooDivergent,
     decode,
     encode,
 )
@@ -24,11 +26,14 @@ if TYPE_CHECKING:
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-__all__ = ["SYNC_POINT_TYPE", "BranchDiffStore", "BranchDiffStoreError", "PointerMoved", "document_path", "pointer_key"]
+__all__ = [
+    "STATUS_READY", "STATUS_TOO_DIVERGENT", "SYNC_POINT_TYPE", "BranchDiffStore", "BranchDiffStoreError", "PointerMoved", "document_path", "pointer_key"]
 
 SYNC_POINT_TYPE = "codeBranchDiff"
+STATUS_READY, STATUS_TOO_DIVERGENT = "ready", "too_divergent"
 _SYNC_POINTS = CollectionNames.SYNC_POINTS.value
 _log = logging.getLogger(__name__)
+_UNREADABLE = object()
 
 
 class BranchDiffStoreError(Exception):
@@ -43,8 +48,9 @@ def _branch_hash(branch: str) -> str:
     return hashlib.sha256(branch.encode()).hexdigest()[:16]
 
 
-def pointer_key(record_group_id: str, branch: str) -> str:
-    return f"{record_group_id}/code-branch/{_branch_hash(branch)}"
+def pointer_key(org_id: str, record_group_id: str, branch: str) -> str:
+    # Org first, as connector sync point keys are: one org's call can never name another org's pointer.
+    return f"{org_id}/{record_group_id}/code-branch/{_branch_hash(branch)}"
 
 
 def document_path(record_group_id: str, branch: str) -> str:
@@ -58,10 +64,10 @@ class BranchDiffStore:
 
     async def read_pointer(self, org_id: str, record_group_id: str, branch: str) -> dict[str, Any] | None:
         """The branch's pointer; None when no diff was ever published. A store failure raises."""
-        row = await self._graph.get_sync_point(pointer_key(record_group_id, branch), _SYNC_POINTS, raise_on_error=True)
+        row = await self._graph.get_sync_point(pointer_key(org_id, record_group_id, branch), _SYNC_POINTS,
+                                               raise_on_error=True)
         if row is None:
             return None
-        # The org is checked on the document's header at load (record group ids are unique across orgs).
         if row.get("branch") != branch:
             raise BranchDiffStoreError("branch pointer belongs to another branch")
         return row
@@ -69,44 +75,75 @@ class BranchDiffStore:
     async def publish(self, diff: BranchDiff, *, expected_document_id: str | None) -> str:
         """Store ``diff`` and point the branch at it, if the pointer still names ``expected_document_id`` (None: none).
 
-        Returns the new document id. ``PointerMoved`` when another build won; ``BranchDiffStoreError`` when storage failed.
+        Returns the new document id. ``PointerMoved`` when another build won; ``BranchDiffStoreError`` when storage failed;
+        ``TooDivergent`` (recorded on the pointer, the old document purged) when the diff is over the caps.
         """
         h = diff.header
-        data = encode(diff)
+        try:
+            data = encode(diff)
+        except TooDivergent:
+            await self.mark_too_divergent(h, expected_document_id=expected_document_id)
+            raise
         document_id, _size = await self._blob.save_binary_to_storage(
             h.org_id, h.record_group_id, f"branch-{_branch_hash(h.branch)}.json.gz", "gz", "application/gzip", data,
             document_path=document_path(h.record_group_id, h.branch),
         )
         if not document_id:     # save_binary_to_storage answers every failure with (None, None)
             raise BranchDiffStoreError("branch diff was not stored")
-        key = pointer_key(h.record_group_id, h.branch)
-        fields = {
-            "documentId": document_id, "branchHead": h.branch_head, "mergeBase": h.merge_base,
-            "baseGeneration": h.base_generation, "builtAtMs": h.built_at_ms,
-        }
         try:
-            swapped = await self._graph.update_sync_point_if(
-                sync_point_key=key, expected={"documentId": expected_document_id}, sync_point_data=fields,
-                collection=_SYNC_POINTS)
-            if not swapped and expected_document_id is None:
-                swapped = await self._graph.create_sync_point_if_absent(
-                    sync_point_key=key, collection=_SYNC_POINTS, sync_point_data={
-                        "orgId": h.org_id, "connectorId": h.connector_id, "syncDataPointType": SYNC_POINT_TYPE,
-                        "branch": h.branch, "keepOnFullSync": True, **fields})
+            swapped = await self._swap(h, expected_document_id, {"documentId": document_id, "status": STATUS_READY})
         except BaseException:
-            await self._purge_quietly(h.org_id, document_id)
+            # The swap may have committed before its answer was lost: purge whichever document the pointer does not name;
+            # when the pointer cannot be read, keep both (garbage at worst, never a pointer to nothing).
+            named = await self._named_document(h)
+            unnamed = None if named is _UNREADABLE else expected_document_id if named == document_id else document_id
+            if unnamed:
+                await self._purge_quietly(h.org_id, unnamed)
             raise
         if not swapped:
             await self._purge_quietly(h.org_id, document_id)
-            raise PointerMoved(key)
+            raise PointerMoved(pointer_key(h.org_id, h.record_group_id, h.branch))
         if expected_document_id:
             await self._purge_quietly(h.org_id, expected_document_id)
         return document_id
+
+    async def mark_too_divergent(self, header: DiffHeader, *, expected_document_id: str | None) -> None:
+        """Record that the branch is past the caps, so it is never answered from an older diff; purge that diff."""
+        if not await self._swap(header, expected_document_id, {"documentId": None, "status": STATUS_TOO_DIVERGENT}):
+            raise PointerMoved(pointer_key(header.org_id, header.record_group_id, header.branch))
+        if expected_document_id:
+            await self._purge_quietly(header.org_id, expected_document_id)
+
+    async def _swap(self, h: DiffHeader, expected_document_id: str | None, state: dict[str, Any]) -> bool:
+        key = pointer_key(h.org_id, h.record_group_id, h.branch)
+        fields = {**state, "branchHead": h.branch_head, "mergeBase": h.merge_base,
+                  "baseGeneration": h.base_generation, "builtAtMs": h.built_at_ms}
+        # ``removing`` set: a remove is under way; only that remove (or its re-run) may touch the row.
+        swapped = await self._graph.update_sync_point_if(
+            sync_point_key=key, expected={"documentId": expected_document_id, "removing": None},
+            sync_point_data=fields, collection=_SYNC_POINTS)
+        if not swapped and expected_document_id is None:
+            swapped = await self._graph.create_sync_point_if_absent(
+                sync_point_key=key, collection=_SYNC_POINTS, sync_point_data={
+                    "orgId": h.org_id, "connectorId": h.connector_id, "syncDataPointType": SYNC_POINT_TYPE,
+                    "branch": h.branch, "keepOnFullSync": True, **fields})
+        return swapped
+
+    async def _named_document(self, h: DiffHeader) -> object:
+        try:
+            row = await self._graph.get_sync_point(pointer_key(h.org_id, h.record_group_id, h.branch), _SYNC_POINTS,
+                                                   raise_on_error=True)
+        except Exception as exc:
+            _log.warning("code_branch.pointer_unreadable org_id=%s error_class=%s", h.org_id, type(exc).__name__)
+            return _UNREADABLE
+        return row.get("documentId") if row else None
 
     async def load(self, org_id: str, record_group_id: str, branch: str) -> BranchDiff | None:
         """The branch's current diff; None when none was published. Unreadable storage or a document of another
         format raises: a branch answer is never the base's by accident."""
         pointer = await self.read_pointer(org_id, record_group_id, branch)
+        if pointer is not None and pointer.get("status") == STATUS_TOO_DIVERGENT and not pointer.get("removing"):
+            raise TooDivergent("the branch is past the diff caps")
         document_id = pointer.get("documentId") if pointer else None
         if not document_id:
             return None
@@ -122,12 +159,15 @@ class BranchDiffStore:
         pointer = await self.read_pointer(org_id, record_group_id, branch)
         if pointer is None:
             return
-        key, document_id = pointer_key(record_group_id, branch), pointer.get("documentId")
+        key, document_id = pointer_key(org_id, record_group_id, branch), pointer.get("documentId")
         # The retired id is kept until the purge lands, so a remove that failed after the swap is finished by the next one.
+        # The swap runs even with no document: ``removing`` makes every publish refuse the row until it is deleted, so a
+        # first build racing this remove can never point the row at a document the delete below would orphan.
         retired = document_id or pointer.get("retiredDocumentId")
-        if document_id and not await self._graph.update_sync_point_if(
+        if not await self._graph.update_sync_point_if(
                 sync_point_key=key, expected={"documentId": document_id},
-                sync_point_data={"documentId": None, "retiredDocumentId": document_id}, collection=_SYNC_POINTS):
+                sync_point_data={"documentId": None, "retiredDocumentId": retired, "removing": True},
+                collection=_SYNC_POINTS):
             raise PointerMoved(key)
         document_id = retired
         if document_id:

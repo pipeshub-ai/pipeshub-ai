@@ -63,11 +63,13 @@ __all__ = [
 
 FORMAT_VERSION = 1
 BRANCH_RECORD_PREFIX = "br-"
-#: GitHub's compare returns at most 300 files; a branch past it, or past this many bytes stored, is ``too_divergent``.
+#: GitHub's compare returns at most 300 files and truncates silently, so a list of 300 may be partial: a branch with
+#: this many changed paths or more, or past ``MAX_ARTIFACT_BYTES`` stored, is ``too_divergent``.
 MAX_CHANGED_FILES = 300
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
-# A diff is mostly source text, which gzip shrinks 4-10x; a document that inflates past this is refused, not held.
-_MAX_INFLATED_BYTES = 16 * MAX_ARTIFACT_BYTES
+# Bounds what one decode holds: json.loads peaks at several times the raw size, on a shared pod. 4x the stored cap: the
+# largest diff measured (5.9 MB gz) fits even at gzip's 10x on source text; encode refuses what decode would.
+_MAX_INFLATED_BYTES = 4 * MAX_ARTIFACT_BYTES
 _BLOCKS = "blocks"
 _RECORDS = "records"
 # Fields a rebuild rewrites without changing what an edge means; every other field is part of its meaning.
@@ -131,6 +133,9 @@ def classify_changes(changes: Iterable[PathChange], live: Mapping[str, LiveFile]
     """Each changed path against the *current* base graph, not the compare's status: the base may have trashed, added or
     moved the path since the merge-base. ``live`` holds only live records (a trashed one would be denied by the
     record access check, so a branch file on its path is new)."""
+    changes = list(changes)
+    if len(changes) >= MAX_CHANGED_FILES:
+        raise TooDivergent(f"{len(changes)} changed paths (a compare of {MAX_CHANGED_FILES} may be cut short)")
     out = Classified()
     taken: set[str] = set()
     seen: set[str] = set()
@@ -190,7 +195,7 @@ class DiffHeader:
 
 def versions_match(header: DiffHeader) -> bool:
     """Whether the diff was built by the parser and rules this code runs; one that was not is rebuilt, never served."""
-    return (header.edge_rules_version == EDGE_RULES_VERSION
+    return (header.edge_rules_version == EDGE_RULES_VERSION and header.code_facts_version == PARSER_VERSION
             and all(parser_version_for(lang) == version for lang, version in header.parser_versions.items()))
 
 
@@ -285,9 +290,10 @@ def diff_from_rows(
 
 
 def encode(diff: BranchDiff) -> bytes:
-    """The stored document: gzip of the diff as JSON. Over ``MAX_ARTIFACT_BYTES`` or ``MAX_CHANGED_FILES``: ``TooDivergent``."""
-    if len(diff.files) + len(diff.deleted_records) > MAX_CHANGED_FILES:
-        raise TooDivergent(f"{len(diff.files) + len(diff.deleted_records)} changed files (at most {MAX_CHANGED_FILES})")
+    """The stored document: gzip of the diff as JSON. Past a cap (``MAX_CHANGED_FILES``, bytes stored or inflated):
+    ``TooDivergent``."""
+    if len(diff.files) + len(diff.deleted_records) >= MAX_CHANGED_FILES:
+        raise TooDivergent(f"{len(diff.files) + len(diff.deleted_records)} changed files (fewer than {MAX_CHANGED_FILES})")
     doc = {
         "formatVersion": FORMAT_VERSION,
         "header": asdict(diff.header),
@@ -301,7 +307,10 @@ def encode(diff: BranchDiff) -> bytes:
         "edgeTombstones": [list(t) for t in diff.edge_tombstones],
         "blockOverrides": diff.block_overrides,
     }
-    data = gzip.compress(json.dumps(doc, separators=(",", ":"), default=str).encode(), compresslevel=6, mtime=0)
+    raw = json.dumps(doc, separators=(",", ":"), default=str).encode()
+    if len(raw) > _MAX_INFLATED_BYTES:
+        raise TooDivergent(f"diff of {len(raw)} bytes inflated (at most {_MAX_INFLATED_BYTES})")
+    data = gzip.compress(raw, compresslevel=6, mtime=0)
     if len(data) > MAX_ARTIFACT_BYTES:
         raise TooDivergent(f"diff of {len(data)} bytes stored (at most {MAX_ARTIFACT_BYTES})")
     return data

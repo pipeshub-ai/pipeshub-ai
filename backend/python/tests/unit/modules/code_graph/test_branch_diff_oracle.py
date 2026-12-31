@@ -76,9 +76,12 @@ def _sources(repo: Repo) -> dict[str, str]:
     return {_path(m): repo.source(m) for m in repo.modules}
 
 
-def _three_dot(merge_base: dict[str, str], branch: dict[str, str]) -> list[PathChange]:
-    out = []
-    for path in sorted(merge_base.keys() | branch.keys()):
+def _three_dot(merge_base: dict[str, str], branch: dict[str, str],
+               renames: dict[str, str] | None = None) -> list[PathChange]:
+    """The compare's entries; ``renames`` (new path -> old path) are listed as one R entry, as git detects them."""
+    renames = renames or {}
+    out = [PathChange(ChangeStatus.RENAMED, new, old_path=old, sha=_sha(branch[new])) for new, old in sorted(renames.items())]
+    for path in sorted((merge_base.keys() | branch.keys()) - renames.keys() - set(renames.values())):
         if path not in branch:
             out.append(PathChange(ChangeStatus.DELETED, path))
         elif path not in merge_base:
@@ -171,6 +174,23 @@ def _forked(m0: Repo, seed: int) -> Repo:
     return repo
 
 
+def _rename_one(rng: random.Random, merge_base: dict[str, str], base_files: dict[str, str],
+                branch_files: dict[str, str]) -> dict[str, str]:
+    """In about half the seeds the branch also moves one merge-base file (edited or not; the base may have edited or
+    deleted it), to a fresh path or onto a path only the base has, and its importers follow the move."""
+    movable = sorted(p for p in merge_base if p in branch_files and p != "pkg/__init__.py")
+    if not movable or rng.random() < 0.5:
+        return {}
+    old = rng.choice(movable)
+    base_only = sorted(p for p in base_files if p not in merge_base and p not in branch_files)
+    new = rng.choice(base_only) if base_only and rng.random() < 0.5 else old.replace("pkg/", "pkg/mv_")
+    old_mod, new_mod = old[len("pkg/"):-3], new[len("pkg/"):-3]
+    branch_files[new] = branch_files.pop(old)
+    for path, text in branch_files.items():
+        branch_files[path] = text.replace(f"from pkg.{old_mod} import", f"from pkg.{new_mod} import")
+    return {new: old}
+
+
 @pytest.mark.parametrize("seed", SEEDS)
 async def test_branch_view_equals_a_full_build_of_the_branch(seed: int) -> None:
     rng = random.Random(seed)
@@ -182,11 +202,15 @@ async def test_branch_view_equals_a_full_build_of_the_branch(seed: int) -> None:
     for _ in range(rng.randint(1, 4)):
         branch_repo.edit()
     merge_base, base_files, branch_files = _sources(m0), _sources(base_repo), _sources(branch_repo)
-    changes = _three_dot(merge_base, branch_files)
+    renames = _rename_one(rng, merge_base, base_files, branch_files)
+    changes = _three_dot(merge_base, branch_files, renames)
     target = dict(base_files)
     for change in changes:
         if change.status is ChangeStatus.DELETED:
             target.pop(change.path, None)
+        elif change.status is ChangeStatus.RENAMED:
+            target.pop(change.old_path, None)
+            target[change.path] = branch_files[change.path]
         else:
             target[change.path] = branch_files[change.path]
 
@@ -217,4 +241,29 @@ async def test_the_oracle_sees_structural_edges_and_a_kept_edge_whose_resolution
     got, want = branch_view(base, stored), _graph_view(await _full(parser, branch_files))
     assert any(rel == "METHOD" or rel == "CONTAINS" for _, _, rel, *_ in want.edge_set())
     assert got.edge_set() == want.edge_set()
+    assert got.block_set() == want.block_set()
+
+
+_SMALL = {
+    "pkg/__init__.py": "",
+    "pkg/a.py": "def alpha():\n    return 1\n\n\ndef beta():\n    return alpha()\n",
+    "pkg/b.py": "from pkg.a import alpha\n\n\ndef gamma():\n    return alpha()\n",
+    "pkg/c.py": "from pkg.b import gamma\n\n\ndef delta():\n    return gamma()\n",
+}
+
+
+@pytest.mark.parametrize(("new", "edit"), [("pkg/z.py", False), ("pkg/z.py", True), ("pkg/c.py", False)])
+async def test_the_oracle_holds_for_renames(new: str, edit: bool) -> None:
+    """Fixed rename cases: pure, with an edit, and onto a path the base has (that path's record is reused)."""
+    parser = CodeFileParser()
+    moved = _SMALL["pkg/a.py"] + ("\n\ndef eps():\n    return beta()\n" if edit else "")
+    branch_files = {k: v for k, v in _SMALL.items() if k != "pkg/a.py"}
+    branch_files[new] = moved
+    branch_files["pkg/b.py"] = _SMALL["pkg/b.py"].replace("pkg.a", f"pkg.{new[4:-3]}")
+    changes = _three_dot(_SMALL, branch_files, {new: "pkg/a.py"})
+    assert any(c.status is ChangeStatus.RENAMED for c in changes)
+    base = await _full(parser, _SMALL)
+    stored = await build_branch_diff(base, parser, changes, branch_files, _SMALL)
+    got, want = branch_view(base, stored), _graph_view(await _full(parser, branch_files))
+    assert got.edge_set() == want.edge_set(), (want.edge_set() - got.edge_set(), got.edge_set() - want.edge_set())
     assert got.block_set() == want.block_set()
