@@ -35,6 +35,7 @@ This file is the release registry: each entry is a condensed summary linking to 
 Changes merged to `main` since the last release: [`v1.0.0...HEAD`](https://github.com/pipeshub-ai/pipeshub-ai/compare/v1.0.0...HEAD).
 
 ### Breaking changes & upgrade notes
+- **ArangoDB is planned to be removed as a graph database in 3.0.** The installer no longer offers it to a new install: PostgreSQL is the default, and an evaluation install or one that chooses the classic stores gets Neo4j. An install on ArangoDB keeps working on every 2.x release, with fixes for security, permissions and data loss only, and sees a notice when the installer installs or upgrades it. There is nothing to do now: do not switch `DATA_STORE`, which copies nothing. See [ArangoDB is being retired](deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired).
 - **There is no way back from 2.0 to a 1.x release without a backup.** The upgrade converts the search data to a newer Qdrant, and the older one of 1.x opens it without an error, so search could be wrong unnoticed. `./rollback.sh`, `./install.sh --version` and the one-line installer now refuse to go from 2.0 to 1.x, and an upgrade from 1.x says so before it converts anything. Copy the volumes and the install folder first: [Going back to 1.x](deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x). Going back between 2.x releases is unchanged.
 - **Creating the first organisation needs a setup token.** `POST /api/v1/org` on a new install must send `setupToken`; without it, or with a wrong one, it answers 403, and it allows 10 attempts a minute per address (429). The Docker installer and the Helm chart set the token and show how to read it; elsewhere set `PIPESHUB_SETUP_TOKEN` (16 to 256 printable ASCII characters; use letters, digits, `-` and `_`, as Compose changes `$`, ` #` and quotes in a `.env` file), or read the one the app logs at every start until then (`Setup token`). Scripts that create the first organisation must send it, and a Compose file you keep yourself must pass `PIPESHUB_SETUP_TOKEN` to the app. An install that already has an organisation is not affected.
 - **API: a local repository with some failed files reports `ready`, not `partial`.** `GET /api/v1/local-repos`, `GET /api/v1/local-repos/{repoKey}` and the PUT answer: read `indexing.failed` (or `note`) to know whether files are missing; `failedFiles` on the single GET lists up to 50 with their reasons. A failed file stays failed until "Reindex failed", so a repository with one never reached `ready`.
@@ -99,6 +100,9 @@ the table of what it changes is in [HARNESS-OFF.md](docs/agent-harness-v2/guides
 - **Embedding PipesHub in a frame** on the hardened profile: set `CSP_FRAME_ANCESTORS`.
 - **API clients** that refresh with a bearer token may opt in to rotation with `X-PipesHub-Refresh-Rotation: 1`; they
   must then keep the `refreshToken` each refresh returns.
+
+### Deprecations & removals
+- **ArangoDB as a graph database is deprecated,** and is planned to be removed in 3.0; see the upgrade note above.
 
 ---
 
