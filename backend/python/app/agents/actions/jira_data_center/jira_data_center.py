@@ -23,7 +23,10 @@ from pydantic import BaseModel, Field, model_validator
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.jira.attachments import JiraIssueAttachments
-from app.agents.actions.jira.create_outcome import CREATE_UNCONFIRMED, create_unconfirmed
+from app.agents.actions.jira.create_outcome import (
+    CREATE_UNCONFIRMED,
+    create_unconfirmed,
+)
 from app.agents.actions.response_transformer import ResponseTransformer
 from app.agents.actions.util.attachment_delivery import (
     attachment_display_parameter,

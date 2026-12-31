@@ -1303,7 +1303,7 @@ class TestCreateIssue:
         assert "warning" in json.loads(payload)
 
     @pytest.mark.asyncio
-    async def test_a_retry_that_times_out_is_not_reported_as_the_first_refusal(self):
+    async def test_a_retry_that_times_out_is_not_reported_as_the_first_refusal(self) -> None:
         jira = _build_jira()
         refused = _mock_response(400, {"errors": {"assignee": "not assignable"}})
         jira.client.create_issue_v2 = AsyncMock(side_effect=[refused, httpx.ReadTimeout("slow")])
@@ -1542,7 +1542,7 @@ class TestUpdateIssue:
         assert any("net" in w for w in json.loads(payload)["warnings"])
 
     @pytest.mark.asyncio
-    async def test_an_update_retry_that_fails_is_not_reported_as_the_first_refusal(self):
+    async def test_an_update_retry_that_fails_is_not_reported_as_the_first_refusal(self) -> None:
         jira = _build_jira()
         jira.client.get_issue_v2 = AsyncMock(return_value=_mock_response(200, {"fields": {"project": {"key": "P"}}}))
         refused = _mock_response(400, {"errors": {"reporter": "not allowed"}})
