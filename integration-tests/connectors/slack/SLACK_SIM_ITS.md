@@ -83,7 +83,7 @@ Members of the Slack Connect channel's other workspace are no users of this one 
 | TC-SLSIM-IDX-004 | Index Bot Messages off: bot posts still synced | same |
 | TC-SLSIM-IDX-005 | Manual indexing: nothing indexed until one record is indexed on demand | same |
 | TC-SLSIM-FIELD-001 | Who posted: HUMAN, APP, MIXED, and a webhook keyed by its bot id with no name (never its `username`) | `slack_sim_fields_test.py` |
-| TC-SLSIM-FIELD-002 | In a thread: the root's channel record no, the thread's record yes; a reply also sent to the channel is held in its thread only | same |
+| TC-SLSIM-FIELD-002 | In a thread: the root's channel record no, the thread's record yes; a reply also sent to the channel yes wherever it is held | same |
 | TC-SLSIM-FIELD-003 | Links: a rich_text link, a mrkdwn link in a section, a legacy attachment's `title_link`; plain text has none | same |
 | TC-SLSIM-FIELD-004 | Channel kind: PUBLIC and PRIVATE groups (unknown only in unit tests: Slack always says) | same |
 | TC-SLSIM-FIELD-005 | App messages not indexed marks the connector; a full sync with them indexed clears the mark | same |

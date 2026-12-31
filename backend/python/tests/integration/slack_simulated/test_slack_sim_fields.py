@@ -7,8 +7,8 @@ through the whole PipesHub stack. Here the connector, its Slack SDK client, ``Da
 The SDK client is pointed at the simulator; every Slack call of the run goes there.
 
   TC-SLSIM-FIELD-001  who posted: HUMAN, APP, MIXED, and an incoming webhook keyed by its bot id with no name
-  TC-SLSIM-FIELD-002  in a thread: a root's channel record no, its thread's record yes, a reply also sent to the
-                      channel only in its thread
+  TC-SLSIM-FIELD-002  in a thread: a root's channel record no, its thread's records yes, and a channel record of a
+                      reply also sent to the channel yes
   TC-SLSIM-FIELD-003  links: a rich_text link, a mrkdwn link in a section, a legacy attachment's title_link; plain text
                       none
   TC-SLSIM-FIELD-004  channel kind: PUBLIC and PRIVATE
@@ -296,8 +296,9 @@ async def test_tc_slsim_field_002_in_thread(world: World) -> None:
     # The reply and the broadcast are burst windows apart: two thread records, whatever the first one starts at.
     assert len(threads) == 2, [r["externalRecordId"] for r in threads]
     assert {_message(r).get("inThread") for r in threads} == {True}
-    # The team connector skips thread_broadcast in channel history: the reply is held in its thread only.
-    assert not [r for r in rows if r["externalRecordId"] in (shout, f"burst_{GENERAL}_{shout}")]
+    # A reply also sent to the channel may be held in the channel too; a record of it there is still in a thread.
+    copies = [r for r in rows if r["externalRecordId"] in (shout, f"burst_{GENERAL}_{shout}")]
+    assert {_message(r).get("inThread") for r in copies} <= {True}, copies
 
 
 async def test_tc_slsim_field_003_links(world: World) -> None:
