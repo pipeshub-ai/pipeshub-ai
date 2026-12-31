@@ -118,6 +118,10 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         SHAPED,
         ('match.web_url',),
     ),
+    ('agents/actions/knowledge_graph/resolver.py', '_stored_address'): (
+        LOOKUP,
+        ("record.get('webUrl')", 'record.weburl'),
+    ),
     ('agents/actions/knowledge_graph/views.py', '_render_match'): (
         SHAPED,
         ('m.web_url', 'm.web_url'),
@@ -269,6 +273,14 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     ('services/artifact_registry/versioning.py', 'VersionManager.add_version'): (
         WRITES,
         ("{**artifact_doc, 'contentHash': content_hash, 'sizeInBytes': len(content), 'mimeType': ...",),
+    ),
+    ('services/messaging/kafka/handlers/record.py', 'RecordEventHandler.on_message_abandoned'): (
+        PIPELINE,
+        ("{**record, '_key': record_id}",),
+    ),
+    ('services/messaging/kafka/handlers/record.py', 'RecordEventHandler.on_recovery_exhausted'): (
+        PIPELINE,
+        ("{**record, '_key': record_id}",),
     ),
     ('services/messaging/kafka/handlers/record.py', 'RecordEventHandler.process_event'): (
         PIPELINE,

@@ -557,6 +557,9 @@ const askAccess = async (
  *
  * With `placeholders`, a placeholder folder the viewer may browse counts as readable (what a
  * source picker offers); `known` must then not be shared with a check made without it.
+ *
+ * With `display` alone the answers are verdicts, but the breaker is treated the same way: for a check repeated on a
+ * timer, whose failures must not hide what others read.
  */
 export const readableRecordIds = async (
   appConfig: AppConfig,
@@ -565,7 +568,7 @@ export const readableRecordIds = async (
   webUrls: string[] = [],
   known: Readable = newReadable(),
   timeoutMs = ACCESS_CHECK_TIMEOUT_MS,
-  opts: { provenance?: boolean } = {},
+  opts: { provenance?: boolean; display?: boolean } = {},
   placeholders = false,
 ): Promise<Readable> => {
   // Checks of one read run side by side (a page's own and the rows before it): an id one of them is asking already
@@ -645,7 +648,7 @@ const askReadable = async (
   webUrls: string[],
   known: Readable,
   timeoutMs: number,
-  opts: { provenance?: boolean },
+  opts: { provenance?: boolean; display?: boolean },
   placeholders: boolean,
 ): Promise<Readable> => {
   const unsettled = known.unsettled ?? new Set<string>();
@@ -681,7 +684,7 @@ const askReadable = async (
     known.deadline ?? Number.POSITIVE_INFINITY,
   );
   if (known.askNoOne === true || deadline <= Date.now()) return giveUp();
-  const display = opts.provenance === true;
+  const display = opts.provenance === true || opts.display === true;
   const breaker = accessCheckBreakers.for(viewer.orgId);
   if (display && !breaker.isClosed()) return giveUp();
   const ticket = display ? undefined : breaker.allow();
@@ -816,7 +819,7 @@ const askReadable = async (
           ? 'refused'
           : 'failed';
     if (display) {
-      logger.info('Viewer provenance read skipped', { outcome });
+      logger.info('Viewer display read skipped', { outcome });
       return giveUp();
     }
     logger.error('Viewer access check failed; redacting every source', {
@@ -2368,12 +2371,12 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         (withReads(m) as { sourcesRead?: unknown }).sourcesRead,
         limit,
       ));
-  // Judged by all its run read, cited or not.
-  const judgedWhole = (m: M): boolean =>
+  const saidForAnother = (m: M): boolean =>
     isOthers(m) ||
     isListedCopyOfAnothers(m, viewer.userId) ||
-    (opts.askedBy?.(m) ?? viewer.userId) !== viewer.userId ||
-    beyondLimit(m);
+    (opts.askedBy?.(m) ?? viewer.userId) !== viewer.userId;
+  // Judged by all its run read, cited or not.
+  const judgedWhole = (m: M): boolean => saidForAnother(m) || beyondLimit(m);
   // The harness decided this message's citations for this viewer: the ones it showed are readable.
   const decided = (m: M): boolean =>
     isOthers(m) && opts.citationsDecided?.(m) === true;
@@ -2578,8 +2581,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // before a pass rewrote it, still holds the record and is judged as before.
   const removedFrom = (m: M): boolean =>
     (m as { sourceRemoved?: unknown }).sourceRemoved === true;
-  const clearedWhole = (m: M): boolean =>
-    removedFrom(m) && (m.content ?? '') === '';
   // Beside its lists, an answer judged by all its run read, or a copy of someone else's, counts every source its label
   // names. One without a whole label counts what the labels of the answers before it name alone too: it may have been
   // given those, and its lists not say.
@@ -2753,7 +2754,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (id !== undefined && agentRead?.has(id) === true) continue;
       if (id !== undefined) {
         const removed =
-          metaOf(c)?.recordDeleted === true && gone.has(id) && clearedWhole(m);
+          metaOf(c)?.recordDeleted === true && gone.has(id) && isEmptied(m);
         if (!removed) ids.push(id);
       } else if (url !== undefined) {
         if (!readable.unmatched.has(url)) urls.push(url);
@@ -2780,7 +2781,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const labelled = ownLabels.get(m);
     ids.push(
       ...[...read.ids, ...(labelled?.recordIds ?? [])].filter(
-        (id) => !(clearedWhole(m) && gone.has(id)),
+        (id) => !(isEmptied(m) && gone.has(id)),
       ),
     );
     let isUnnamed = read.unknown || labelled?.unknown === true;
@@ -2788,7 +2789,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (given !== undefined) {
       const isWhole = ofAnother(m) || judgedWhole(m);
       ids.push(
-        ...givenIds(m).filter((id) => !(clearedWhole(m) && gone.has(id))),
+        ...givenIds(m).filter((id) => !(isEmptied(m) && gone.has(id))),
         ...(given.picked ?? []),
         ...(isWhole ? (given.unopened ?? []) : []),
       );
@@ -3006,7 +3007,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     ];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     for (const id of unshownOf(m))
-      if (!(clearedWhole(m) && gone.has(id))) ids.push(id);
+      if (!(isEmptied(m) && gone.has(id))) ids.push(id);
     const { isPublished, mayBePublished } = publishedFor(m);
     // What the run read as a service agent, or was given so: the agent itself has to be able to open it still.
     const byAgent = agentLost.get(m);
@@ -3156,20 +3157,30 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     fresh?.(m) !== true &&
     (goesByRead(m) ||
       ((ofAnother(m) || judgedWhole(m)) && givenOf(m)?.olderText === true));
+  // After one a deleted source emptied (`isEmptied`), only its asker still sees it.
+  const repeatsEmptied = (m: M): boolean =>
+    repeatsOlder(m) && (ofAnother(m) || saidForAnother(m));
   let ownHidden = false;
   let anyHidden = false;
+  let anyEmptied = false;
   const unread: number[] = [];
   messages.forEach((m, i) => {
     const older = repeatsOlder(m);
     const own = mayRepeat(m);
     if (answerVerdict[i] === null && (older || own)) {
-      if ((older && anyHidden) || (own && ownHidden)) unconfirm(i);
+      if (
+        (older && anyHidden) ||
+        (anyEmptied && repeatsEmptied(m)) ||
+        (own && ownHidden)
+      )
+        unconfirm(i);
       else unread.push(i);
     }
     if (answerVerdict[i] !== null) {
       anyHidden ||= !gaveNothing(m);
       if (!ofAnother(m)) ownHidden = true;
     }
+    anyEmptied ||= isEmptied(m);
   });
   // A list that holds every row before the answer settles it; the rest are read from the store.
   const placeOf = (m: M): string | undefined =>
@@ -3194,9 +3205,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       const before = places.get(seq);
       if (before === undefined) return true;
       isBuilt ||=
-        answerVerdict[before] !== null &&
-        ((repeatsOlder(m) && !gaveNothing(messages[before] as M)) ||
-          (mayRepeat(m) && !ofAnother(messages[before] as M)));
+        (isEmptied(messages[before] as M) && repeatsEmptied(m)) ||
+        (answerVerdict[before] !== null &&
+          ((repeatsOlder(m) && !gaveNothing(messages[before] as M)) ||
+            (mayRepeat(m) && !ofAnother(messages[before] as M))));
     }
     if (isBuilt) unconfirm(i);
     return false;
@@ -3210,6 +3222,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       opts as RedactOptions<ViewerMessage>,
       new Set(toRead.map((i) => messages[i] as M).filter(repeatsOlder)),
       new Set(toRead.map((i) => messages[i] as M).filter(mayRepeat)),
+      new Set(toRead.map((i) => messages[i] as M).filter(repeatsEmptied)),
     );
     toRead.forEach((i) => {
       if (built.has(messages[i] as M)) unconfirm(i);
@@ -3420,7 +3433,8 @@ const CHAT_READ_STEPS = 10;
 
 /**
  * Of `answers`, those of `byOwn`, the viewer's own from before `sourcesGiven` was stored that name no source, that came
- * after an answer of theirs their chat now hides from them; and those of `byAny` that came after any answer it hides.
+ * after an answer of theirs their chat now hides from them; those of `byAny` that came after any answer it hides; and
+ * those of `byEmptied` that came after one a deleted source emptied.
  * The rows before each are read from the store: a page or a frame holds only some of them. One whose chat can't be read
  * back to its start is among them; one the store has no place for stands as its list shows it, one of `byAny` does not.
  */
@@ -3432,6 +3446,7 @@ async function builtOnHidden(
   opts: RedactOptions<ViewerMessage>,
   byAny: ReadonlySet<ViewerMessage>,
   byOwn: ReadonlySet<ViewerMessage>,
+  byEmptied: ReadonlySet<ViewerMessage>,
 ): Promise<ReadonlySet<ViewerMessage>> {
   const deadline =
     opts.known?.deadline ??
@@ -3471,6 +3486,7 @@ async function builtOnHidden(
       // Read back from the newest: the read ends once each of the list has a hidden answer before it.
       const hiddenAt: number[] = [];
       const ownHiddenAt: number[] = [];
+      const emptiedAt: number[] = [];
       const isBuilt = ({
         m,
         seq,
@@ -3479,7 +3495,8 @@ async function builtOnHidden(
         seq: number;
       }): boolean =>
         (byAny.has(m) && hiddenAt.some((at) => at < seq)) ||
-        (byOwn.has(m) && ownHiddenAt.some((at) => at < seq));
+        (byOwn.has(m) && ownHiddenAt.some((at) => at < seq)) ||
+        (byEmptied.has(m) && emptiedAt.some((at) => at < seq));
       let before = Math.max(...list.map(({ seq }) => seq));
       let carried: ViewerMessage[] = [];
       let whole = false;
@@ -3526,6 +3543,7 @@ async function builtOnHidden(
             if (ownerOf(row) === viewer.userId)
               ownHiddenAt.push(seqOf(row) ?? 0);
           }
+          if (isEmptied(row)) emptiedAt.push(seqOf(row) ?? 0);
         });
         if (list.every(isBuilt)) break;
       }
@@ -4293,10 +4311,7 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
         ? unpublished
         : closed;
     // A record removed everywhere is no loss to the answer it emptied; one that keeps its text may state it still.
-    const isEmptied =
-      (row as { sourceRemoved?: unknown }).sourceRemoved === true &&
-      (row.content ?? '') === '';
-    return isEmptied
+    return isEmptied(row)
       ? new Set([...shut].filter((id) => !removed.has(id)))
       : shut;
   };
@@ -4663,10 +4678,7 @@ export const sourcesGivenBy = async (
   const rows = stored as readonly ViewerMessage[];
   const answers = rows.filter((m) => {
     const id = idOfValue(m._id);
-    const emptied =
-      (m as { sourceRemoved?: unknown }).sourceRemoved === true &&
-      (m.content ?? '') === '';
-    return isAnswer(m) && id !== undefined && told.has(id) && !emptied;
+    return isAnswer(m) && id !== undefined && told.has(id) && !isEmptied(m);
   });
   const bare = answers.flatMap((m) =>
     (m.citations ?? []).flatMap((c) => {
@@ -5479,11 +5491,24 @@ const keepsAnswerText = (m: ViewerMessage): boolean =>
   isCutOffAnswer((m as { errorCode?: unknown }).errorCode);
 
 /**
+ * Whether a deleted source took an answer's text along (`sourceRemoved`). It shows nothing itself, but the answers after
+ * it were written with that text at hand: for those someone other than the reader asked for, it counts as an answer
+ * hidden from the reader.
+ */
+export const isEmptied = (row: object): boolean => {
+  const { sourceRemoved, content } = row as {
+    sourceRemoved?: unknown;
+    content?: unknown;
+  };
+  return sourceRemoved === true && (content ?? '') === '';
+};
+
+/**
  * Whether a later run was given nothing of an answer: a failure, or one stopped before it wrote anything, with no result
  * of a step and no source. One that names its run may have more of it kept with that run, and one with a label is judged
  * by that. A copy no longer names its run, so one that keeps any text counts.
  */
-const gaveNothing = (m: ViewerMessage): boolean => {
+export const gaveNothing = (m: ViewerMessage): boolean => {
   return (
     (m.messageType === 'error' ||
       (m.messageType === 'bot_response' &&

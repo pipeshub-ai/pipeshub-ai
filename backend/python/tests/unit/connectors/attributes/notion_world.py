@@ -140,8 +140,7 @@ _ATTRIBUTE_PROPS = {
     DS_DEALS: ("St%3Ag", "id", "cl"),
 }
 ATTRIBUTE_IDS = frozenset(ref(ds, pid) for ds, pids in _ATTRIBUTE_PROPS.items() for pid in pids)
-OPEN_IDS = frozenset({ref(DS_TASKS, "id"), ref(DS_DEALS, "id")})
-HIDDEN = {FULL_ACCESS: frozenset(), ROW_READER: ATTRIBUTE_IDS - OPEN_IDS}
+HIDDEN = {FULL_ACCESS: frozenset(), ROW_READER: ATTRIBUTE_IDS}
 
 
 def renamed(definitions: list[dict[str, Any]]) -> list[dict[str, Any]]:

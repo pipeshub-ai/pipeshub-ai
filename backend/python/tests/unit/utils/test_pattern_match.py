@@ -727,7 +727,8 @@ class TestMergePatternMatchResults:
             return_value={"vr-1": "rec-1"}
         )
         graph_provider.get_records_by_record_ids = AsyncMock(
-            return_value=[graph_rec]
+            # the run's journal keeps the copy below, so what a custom source stored about its record is not in it
+            return_value=[{**graph_rec, "sourceAttributes": '{"crm-1/region": "emea-word"}'}]
         )
 
         vr_map: dict[str, dict] = {}

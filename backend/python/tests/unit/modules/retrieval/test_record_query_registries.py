@@ -37,6 +37,7 @@ from app.modules.retrieval.record_query.evaluate import field_value, stored_valu
 from app.modules.retrieval.record_types import (
     CONTENT_TYPES,
     DEAL_TYPES,
+    FILE_TYPES,
     PROJECT_TYPES,
     RECORD_TYPES,
     TICKET_TYPES,
@@ -65,6 +66,7 @@ def test_record_type_sets_are_the_ones_the_query_has_always_used() -> None:
     assert TICKET_TYPES == {"TICKET", "CASE"}
     assert PROJECT_TYPES == {"PROJECT", "RELEASE", "ITERATION"}
     assert DEAL_TYPES == {"DEAL"}
+    assert FILE_TYPES == {"FILE"}
     assert WORK_ITEM_TYPES == TICKET_TYPES | PROJECT_TYPES | {"PULL_REQUEST"}
     assert CONTENT_TYPES == {
         "FILE", "WEBPAGE", "LINK", "CODE_FILE", "DATABASE", "DATASOURCE", "CONFLUENCE_PAGE", "CONFLUENCE_BLOGPOST",
@@ -83,6 +85,7 @@ def test_fields_and_the_folder_walk_read_the_registry_sets() -> None:
     assert FIELDS["status"].record_types is TICKET_TYPES
     assert FIELDS["health"].record_types is PROJECT_TYPES
     assert FIELDS["amount"].record_types is DEAL_TYPES
+    assert FIELDS["extension"].record_types is FILE_TYPES
     assert FIELDS["state_category"].record_types is WORK_ITEM_TYPES
     assert inside.CONTENT_RECORD_TYPES is CONTENT_TYPES
 
@@ -129,6 +132,8 @@ def test_field_value_reads_the_row_where_the_registry_says(name: str) -> None:
     spec = FIELDS.get(name) or INTERNAL_FIELDS[name]
     value = ["a", "", None] if spec.multi else 7
     row = {spec.row_name: value} if spec.store is Store.RECORD else {ROW_SECTIONS[spec.store]: {spec.row_name: value}}
+    if spec.record_types is not None:
+        row["recordType"] = sorted(spec.record_types)[0]
     assert stored_value(row, spec) == value
     if name != "close_date":  # read as a calendar date, below
         assert field_value(row, name) == (["a"] if spec.multi else 7)
@@ -359,12 +364,13 @@ async def test_admit_keeps_what_the_check_admits_in_order_and_raises_as_it_does(
         await admit(object(), context, ["a"])
 
 
-@pytest.mark.parametrize("provider", ["neo4j", "arango"])
+@pytest.mark.parametrize("provider", ["neo4j", "arango", "postgres"])
 async def test_a_row_read_refuses_a_proof_of_another_org(provider: str) -> None:
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
-    cls = Neo4jProvider if provider == "neo4j" else ArangoHTTPProvider
+    cls = {"neo4j": Neo4jProvider, "arango": ArangoHTTPProvider, "postgres": PostgresGraphProvider}[provider]
     with for_org("org-a", job="test"), pytest.raises(ValueError, match="another org"):
         await cls.get_record_query_rows(MagicMock(), "org-a", admitted=AdmittedIds.for_system_job("org-b", ["r1"]),
                                         pushdown={})

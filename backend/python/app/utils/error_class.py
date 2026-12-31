@@ -317,6 +317,26 @@ def classify_error(exc_or_status: BaseException | int) -> str:
     return "internal"
 
 
+def google_sign_in_class(exc: BaseException) -> str | None:
+    """``auth_expired`` or ``misconfigured`` when Google's token endpoint refused the credential behind ``exc``, else None.
+
+    For a connector's background task only, whose credential is its owner's. :func:`classify_error` leaves the same error ``internal``: a
+    Vertex AI model raises it for a refused service account key, which can be ours and must alert. Never raises."""
+    with contextlib.suppress(Exception):      # an exception whose own attributes raise: log_failure falls back by itself
+        for link in _chain(exc):
+            if _classify_link(link) is not None:      # the first decisive link wins, as in classify_error
+                return None
+            if isinstance(link, _types("google.auth.exceptions", "RefreshError")):
+                # google-auth keeps the endpoint's answer beside the message: RefreshError(text, body).
+                code = next((arg.get("error") for arg in link.args if isinstance(arg, dict)), None)
+                if not isinstance(code, str) or not code:
+                    return None
+                if code.lower() in CLIENT_REJECTED_ERROR_CODES:
+                    return "misconfigured"
+                return "auth_expired" if is_permanent_grant_rejection(str(link), code) else None
+    return None
+
+
 _RETRY_LATER = frozenset({"unavailable", "timeout"})
 
 

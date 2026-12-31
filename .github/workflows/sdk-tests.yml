@@ -36,6 +36,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   # A throwaway stack on this runner: creating its first organisation sends this token back.
   PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
@@ -51,15 +54,28 @@ env:
   SDK_RELEASES: ${{ github.workspace }}/sdk-reports/released-sdks.yaml
 
 jobs:
+  rerun-gate:
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'ci:sdk')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   sdk-tests:
     name: SDK tests (TypeScript, Python, Go)
     # A fork's pull request gets no secrets; the nightly run covers what forks merge.
+    needs: rerun-gate
     if: >-
       github.event_name != 'pull_request' ||
       (((github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)) ||
         (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'ci:sdk')) &&
          (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)))) &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       !contains(needs.rerun-gate.outputs.passed, '"sdk-tests"'))
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: 120
     permissions:

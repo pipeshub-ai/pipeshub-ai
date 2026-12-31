@@ -76,6 +76,7 @@ async def test_changes_listing_partitions_owners_and_orgs() -> None:
             "partitions": {"partitionKeys": ["person:u1", "person:u2"]},
             "owners": {"partitionKeys": ["person:u1"]},
             "orgs": {"orgIds": [ORG]},
+            "deleted-orgs": {"orgIds": ["gone"]},
         }[path])
 
     authority, seen = _authority(answer)
@@ -88,6 +89,14 @@ async def test_changes_listing_partitions_owners_and_orgs() -> None:
     assert await authority.partitions(ORG) == [P, PartitionKey("person", "u2")]
     assert await authority.existing(ORG, [P, PartitionKey("person", "u2")]) == {P}
     assert await authority.orgs() == [ORG]
+    assert await authority.deleted_orgs() == ["gone"]
+
+
+@pytest.mark.parametrize("body", [{}, {"orgIds": None}, {"orgIds": "abc"}, {"orgIds": [ORG, ""]}, {"orgIds": [ORG, None]}])
+async def test_a_list_of_deleted_orgs_that_is_not_whole_raises(body: dict) -> None:
+    authority, _ = _authority(lambda r: httpx.Response(200, json=body))
+    with pytest.raises(MemoryAuthorityUnavailable):
+        await authority.deleted_orgs()
 
 
 async def test_a_feed_that_cannot_say_is_none() -> None:

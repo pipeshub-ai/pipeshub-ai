@@ -791,6 +791,14 @@ describe('knowledge_base/validators/validators', () => {
       expect(result.success).to.be.false;
     });
 
+    it('accepts a comparison with both < and > in search, not a tag beside one', () => {
+      const accepts = (search: string) => listKnowledgeBasesSchema.safeParse({ query: { search } }).success;
+      expect(accepts('x <5 & y> 3')).to.equal(true);
+      for (const search of ['x <5 & y> <b>', '<<5>script>', 'a < b > c']) {
+        expect(accepts(search), search).to.equal(false);
+      }
+    });
+
     for (const search of ['50% off', 'Growth % sales', '100%done']) {
       it(`should accept ordinary text with a percent sign "${search}"`, () => {
         const result = listKnowledgeBasesSchema.safeParse({ query: { search } });

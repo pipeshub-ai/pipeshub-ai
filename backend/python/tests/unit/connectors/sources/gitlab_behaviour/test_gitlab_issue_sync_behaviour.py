@@ -11,6 +11,7 @@ from gitlab_world import ALICE, BOB, WEB, build_acme, web_issue_ids, web_mr_ids
 
 from app.config.constants.arangodb import ProgressStatus
 from app.connectors.sources.gitlab.constants import DELETION_LAG_S
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 
 if TYPE_CHECKING:
     from gitlab_store_fakes import FakeRecordsDb
@@ -68,7 +69,7 @@ async def test_merge_close_and_due_dates_are_kept(harness, gitlab, db, checkpoin
     assert closed.resolved_at == ms("2026-09-04T08:00:00Z")
     assert closed.due_date == ms("2026-09-10T00:00:00Z")
     assert db.records[str(WEB * 1000 + 2)].resolved_at is None
-    merged = db.records[str(WEB * 100000 + 1)]
+    merged = db.records[merge_request_key(WEB * 100000 + 1)]
     assert merged.merged_at == ms("2026-09-03T12:00:00Z")
     assert merged.closed_at is None
     assert merged.status_summary() == "merged 2026-09-03"
@@ -310,7 +311,7 @@ async def test_a_merge_request_in_such_a_namespace_streams_its_own_content(harne
     harness.set_sync_filter("project_ids", "in", ["acme/merge_requests/2024/web"])
     connector = await harness.sync()
 
-    text = await _stream_text(connector, db.records[str(NS_PROJ * 100000 + 3)])
+    text = await _stream_text(connector, db.records[merge_request_key(NS_PROJ * 100000 + 3)])
     assert "THREE-BODY" in text
     assert "OTHER-BODY" not in text
 
@@ -360,8 +361,8 @@ async def test_the_deletion_check_removes_nothing_live_among_merge_requests_in_s
     await harness.sync()
 
     remaining = set(db.by_type("PULL_REQUEST"))
-    assert {str(NS_PROJ * 100000 + 1), str(NS_PROJ * 100000 + 2)} <= remaining
-    assert str(NS_PROJ * 100000 + 3) not in remaining
+    assert {merge_request_key(NS_PROJ * 100000 + i) for i in (1, 2)} <= remaining
+    assert merge_request_key(NS_PROJ * 100000 + 3) not in remaining
 
 
 @pytest.mark.parametrize("kind", ["TICKET", "PULL_REQUEST"])

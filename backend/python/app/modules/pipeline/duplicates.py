@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from app.modules.indexing.copy_checksum import copy_is_of
 from app.modules.indexing.duplicate_reconcile import (
     DuplicateReconciler,
     arm_pending_reconcile,
@@ -41,8 +42,8 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.utils.error_class import error_text
 
 SyncVectorMembership = Callable[[str], Awaitable[None]]
-# (record id, virtual record id) of a record whose copies were just promoted.
-CopiesPromoted = Callable[[str, str | None], Awaitable[None]]
+# (record id, virtual record id, copy ids) of a record whose copies were just promoted.
+CopiesPromoted = Callable[[str, str | None, list[str]], Awaitable[None]]
 
 _RELEASED_ON = frozenset({ProgressStatus.COMPLETED.value, ProgressStatus.EMPTY.value})
 RECONCILE_ATTEMPTS = 2
@@ -63,7 +64,11 @@ class ReleaseSteps:
     reconcile: Callable[[str, str | None], Awaitable[None]]
     has_copies: Callable[[str, str | None], Awaitable[bool]]
     arm_pending: Callable[[str], Awaitable[None]]
-    after_promotion: Callable[[str, str | None], Awaitable[None]] | None = None
+    # What writes the stored copies; None when there is no stored copy to look at.
+    sink: object | None
+    # Called when a copy waits and the record's stored copy is not of its content: the copies stay QUEUED.
+    send_next: Callable[[str, str | None, str | None], Awaitable[None]]
+    after_promotion: CopiesPromoted | None = None
 
 
 async def release_queued_copies(
@@ -86,14 +91,12 @@ async def release_queued_copies(
     virtual_record_id = record.get("virtualRecordId")
     # Read before the promotion, which arms the flag afresh.
     had_pending = bool(record.get(DUPLICATE_RECONCILE_PENDING_FIELD))
+    org_id = record.get("orgId")
     promoted_ids: list[str] = []
-    promoted = await graph.update_queued_duplicates_status(
-        record_id, indexing_status, virtual_record_id, entities_owed=entities_owed, promoted_ids=promoted_ids
-    )
+    promoted = await _promote(graph, record_id, record, org_id, steps, entities_owed=entities_owed, promoted_ids=promoted_ids)
     if promoted < 0:
         raise QueuedCopiesNotReleasedError(record_id)
     if promoted > 0 and indexing_status == ProgressStatus.COMPLETED.value:
-        org_id = record.get("orgId")
         await notify_record_indexed(
             connector_name=record.get("connectorName"),
             connector_id=record.get("connectorId"),
@@ -109,8 +112,49 @@ async def release_queued_copies(
         await steps.arm_pending(record_id)
         await steps.reconcile(record_id, virtual_record_id)
     if promoted > 0 and steps.after_promotion is not None:
-        await steps.after_promotion(record_id, virtual_record_id)
+        await steps.after_promotion(record_id, virtual_record_id, promoted_ids)
     return promoted
+
+
+async def _promote(
+    graph: IGraphDBProvider, record_id: str, record: dict, org_id: str | None, steps: ReleaseSteps, *, entities_owed: bool, promoted_ids: list[str],
+) -> int:
+    """Hand the record's result to its waiting copies: the index only when the stored copy is of their content (``copy_is_of``).
+
+    The others stay QUEUED and are sent for a run of their own. The stored copy is read only when a copy waits; one that parks after
+    that look reads the finished record itself."""
+    from app.modules.transformers.vectorstore import VirtualRecordBusy
+
+    status, virtual_record_id, md5 = record.get("indexingStatus"), record.get("virtualRecordId"), record.get("md5Checksum")
+    if status != ProgressStatus.COMPLETED.value or not virtual_record_id:
+        return await graph.update_queued_duplicates_status(
+            record_id, status, virtual_record_id, entities_owed=entities_owed, promoted_ids=promoted_ids, run_md5=md5
+        )
+    try:
+        if not await graph.find_next_queued_duplicate(record_id, raise_on_error=True):
+            return 0
+    except Exception as e:
+        raise QueuedCopiesNotReleasedError(record_id) from e
+    promoted = 0
+    # Under the guard from the look to the write, like an attach: no run stores other content under the id in between.
+    try:
+        async with guard_virtual_record(f"promote:{record_id}", org_id, virtual_record_id):
+            try:
+                shown = await copy_is_of(steps.sink, org_id, virtual_record_id, md5)
+            except Exception as e:
+                raise QueuedCopiesNotReleasedError(record_id) from e
+            if shown:
+                promoted = await graph.update_queued_duplicates_status(
+                    record_id, status, virtual_record_id, entities_owed=entities_owed, promoted_ids=promoted_ids, run_md5=md5
+                )
+        if shown:
+            return promoted
+    except VirtualRecordBusy:
+        # The record is finished, so its message is not handed back: that would index it again. The next copy's own run looks again.
+        if promoted:
+            return promoted
+    await steps.send_next(record_id, virtual_record_id, md5)
+    return 0
 
 
 class QueuedCopiesNotReleasedError(Exception):
@@ -170,6 +214,12 @@ class QueuedCopies:
         # Promoting makes the copies holders of the virtual record without writing a point: under its guard, like a
         # duplicate attach, so a delete of its points cannot run between its holder read and the promotion.
         async with guard_virtual_record(f"promote:{record_id}", record.get("orgId"), record.get("virtualRecordId")):
+            # Read again under the guard: a run that started since the read above has its own content and may move the record.
+            current = await self._graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+            if current is None or any(
+                current.get(f) != record.get(f) for f in ("virtualRecordId", "md5Checksum", "indexingStatus")
+            ):
+                return
             await release_queued_copies(
                 self._graph,
                 record_id,
@@ -180,9 +230,15 @@ class QueuedCopies:
                     reconcile=self._reconcile,
                     has_copies=self._has_copies,
                     arm_pending=self._arm_pending,
+                    sink=self._sink,
+                    send_next=self._leave_waiting,
                     after_promotion=self._on_promoted,
                 ),
             )
+
+    async def _leave_waiting(self, record_id: str, _virtual_record_id: str | None, _md5: str | None) -> None:
+        """The record handler sent the next copy when the indexing ended; the stranded-record sweep sends any that is left."""
+        self._logger.info("The stored copy of %s does not name its content; its waiting copies are indexed themselves", record_id)
 
     async def _entities_owed(self) -> bool:
         return await self._named_entities_enabled() if self._named_entities_enabled is not None else False

@@ -161,6 +161,7 @@ _COMMON_NOT_READ = {
     "/services/agent-tool-confirmations*": "admin confirmations of service account agents' tools (agent_tool_confirmation.py): query's "
                                           "agents and the connectors service's routes",
     "/services/aiModelApiModes": "read only by query, which creates the store at start (query_main.py::initialize_container); elsewhere get_llm_api_mode_store() is None",
+    "/services/codingSessions*": "each person's sessions collection and folder ids: the connectors service's upload route",
     "/services/systemPrompts": _QUERY, "/services/demoData/*": "demo data markers: the connectors service and query's retrieval",
     "/services/softDeletePurge/*": _CJOBS, "/services/storageRelease/*": _CJOBS, "/services/lateWriteSweep/*": _CJOBS,
     "/services/storageMigration/*": _CJOBS, "/migrations/*": _CJOBS, "/services/janitor/*": _CJOBS,
@@ -181,6 +182,8 @@ _COMMON_NOT_READ = {
     "/services/licence/*": "the licence answer for copying permissions (permission_sync_gate.py): read only in the connectors service, by "
                            "the sync processor its factory initializes (connector_factory.py), the connector registry and the licence "
                            "watch (licence_lift.py::watch_licence)",
+    "/services/customSource/schemaLocks/*": "the lock around a change of a custom source's fields (custom_source/attributes.py): taken and released only "
+                                            "in the connectors service, by its push routes and the removal of a source or an organisation",
     "/services/extentAb/*": "an evaluation run's arm per person and chat run id (chat_modes/extent.py::read_arm): read only by query's Private chat "
                             "turns, and only with PIPESHUB_PRIVATE_EXTENT_AB=1; reachable here through shared chat-mode modules",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,

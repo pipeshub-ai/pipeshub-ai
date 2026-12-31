@@ -8,7 +8,7 @@ import posixpath
 import re
 from typing import TYPE_CHECKING
 
-from harness_core.sandbox.egress.policy import policy_errors
+from harness_core.sandbox.egress.policy import normalize_host, policy_errors
 from harness_core.sandbox.mcp_runner.errors import (
     RunnerEgressInvalid,
     RunnerEnvUndeclared,
@@ -16,7 +16,11 @@ from harness_core.sandbox.mcp_runner.errors import (
     RunnerSpecInvalid,
     RunnerUnpinned,
 )
-from harness_core.sandbox.mcp_runner.types import RunnerEgressHost
+from harness_core.sandbox.mcp_runner.types import (
+    DEFAULT_HTTP_PORTS,
+    DEFAULT_HTTPS_PORTS,
+    RunnerEgressHost,
+)
 from harness_core.sandbox.types import (
     CredentialInjection,
     EgressDestination,
@@ -107,7 +111,13 @@ def runner_egress_policy(spec: MCPRunnerSpec, routes: Sequence[TokenRoute] = ())
     if not spec.egress:
         return EgressPolicy()
     policy = EgressPolicy(
-        destinations=tuple(EgressDestination(h.host, h.ports, upstream=h.upstream) for h in spec.egress),
+        destinations=tuple(
+            # The proxy holds port 443 to TLS by itself, and an older proxy refuses a binding that carries the mark.
+            EgressDestination(
+                h.host, h.ports, upstream=h.upstream, https=h.https and tuple(h.ports) != DEFAULT_HTTPS_PORTS
+            )
+            for h in spec.egress
+        ),
         token_routes=tuple(routes),
     )
     errors = policy_errors(policy)
@@ -125,6 +135,8 @@ def secret_routes(
     """The server's environment (each secret as a placeholder) and the routes that put the secret back on its way
     to every listed host. The server never holds a secret; the proxy adds it where the placeholder appears in a
     header or the URL (OWD-1). An empty value stays empty."""
+    # A host listed with several ports is one destination of a secret: the policy refuses a second route to it.
+    hosts = tuple(dict.fromkeys(normalize_host(h.host) for h in spec.egress))
     env: dict[str, str] = {}
     routes: list[TokenRoute] = []
     for name, value in sorted(secrets.items()):
@@ -134,19 +146,30 @@ def secret_routes(
         stand_in = placeholder()
         env[name] = stand_in
         sealed = sealer.seal(stand_in, value)
-        routes.extend(TokenRoute(stand_in, h.host, sealed, CredentialInjection.SUBSTITUTE) for h in spec.egress)
+        routes.extend(TokenRoute(stand_in, host, sealed, CredentialInjection.SUBSTITUTE) for host in hosts)
     return env, tuple(routes)
 
 
 def parse_egress_host(entry: str) -> RunnerEgressHost:
-    """``host`` or ``host:port`` as an admin lists it; anything else is ``runner_egress_invalid``."""
+    """``host`` or ``host:port`` as an admin lists it, reached over https (443 without a port); plain http only as
+    ``http://host[:port]``. Anything else is ``runner_egress_invalid``."""
     text = entry.strip()
+    scheme, has_scheme, rest = text.partition("://")
+    if has_scheme:
+        text = rest
+        if scheme.lower() not in ("http", "https"):
+            raise RunnerEgressInvalid(f"egress host {entry!r} is neither http nor https")
+    if "/" in text:
+        raise RunnerEgressInvalid(f"egress host {entry!r} has a path; list the host only")
+    https = not has_scheme or scheme.lower() == "https"
     host, sep, port = text.rpartition(":") if text.count(":") == 1 else (text, "", "")
     if not sep:
-        return RunnerEgressHost(text)
+        return RunnerEgressHost(text, DEFAULT_HTTPS_PORTS if https else DEFAULT_HTTP_PORTS, https=https)
     if not port.isdigit() or not 0 < int(port) < 65536:
         raise RunnerEgressInvalid(f"egress host {entry!r} has a bad port")
-    return RunnerEgressHost(host, (int(port),))
+    if not https and int(port) in DEFAULT_HTTPS_PORTS:
+        raise RunnerEgressInvalid(f"egress host {entry!r}: port 443 is https only; list the host without http://")
+    return RunnerEgressHost(host, (int(port),), https=https)
 
 
 def check_request(request: RunnerRequest) -> None:

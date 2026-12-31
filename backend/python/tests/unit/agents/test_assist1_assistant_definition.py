@@ -167,6 +167,7 @@ async def _definition(
     live: dict[str, dict[str, str]] | None = None,
     answered: frozenset[str] | None = None,
     actions_off: bool = False,
+    user: dict[str, Any] = _SESSION,
 ) -> tuple[dict[str, Any], AsyncMock, dict[str, Any]]:
     from app.api.routes.agent import get_agent_run_definition
 
@@ -187,7 +188,7 @@ async def _definition(
              return_value=(live or {}, frozenset(live or {}) if answered is None else answered),
          ) as discovered:
         services["discovered"] = discovered
-        response = await get_agent_run_definition(_request(_SESSION), ASSISTANT_AGENT_KEY, actions_off=actions_off)
+        response = await get_agent_run_definition(_request(user), ASSISTANT_AGENT_KEY, actions_off=actions_off)
     return json.loads(response.body), assistant, services
 
 
@@ -283,3 +284,21 @@ class TestLiveMcpTools:
         assert seen["context"].harness_run is True
         assert seen["context"].mcp_server_configs == configs
         closed.assert_awaited_once()
+
+
+@pytest.mark.usefixtures("mcp_approvals_required")
+class TestAssistantDefinitionFollowsTheTokensScopes:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("user", "acts"),
+        [(_SESSION, True), (_EXECUTE_PAT, True), (_CHAT_ONLY_PAT, False)],
+        ids=["session", "execute-pat", "chat-pat"],
+    )
+    async def test_a_token_without_agent_execute_is_granted_no_connected_tools(
+        self, user: dict[str, Any], acts: bool
+    ) -> None:
+        """The durable loop takes its tools from this definition, so it follows the chat route's rule."""
+        _, assistant, _ = await _definition(hub=False, user=user)
+
+        kwargs = assistant.await_args.kwargs
+        assert (kwargs["actions_enabled"], kwargs["mcp_enabled"], kwargs["api_toolsets"]) == (acts, acts, acts)

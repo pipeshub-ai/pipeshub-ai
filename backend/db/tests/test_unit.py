@@ -10,7 +10,15 @@ import psycopg
 import pytest
 import yaml
 
-from db import epoch_lint, lint, locations, migrate, released_heads, restore_window
+from db import (
+    epoch_lint,
+    lint,
+    locations,
+    migrate,
+    released_heads,
+    restore_window,
+    surface,
+)
 from db.boot_assert import schema_problems
 
 
@@ -98,7 +106,7 @@ def test_no_released_head_is_gone():
 def test_released_heads_records_the_tree_heads(tmp_path):
     """The release step's writer, and the check the release workflow runs on the tagged tree."""
     out = tmp_path / "released_heads.json"
-    released_heads.write("v9.9.9", out)
+    released_heads.write("v9.9.9", path=out)
     heads, _ = epoch_lint.expected_heads(locations.version_locations())
     assert json.loads(out.read_text()) == {"release": "v9.9.9", "epochs": {b: e for b, (e, _) in heads.items()}, "edited": []}   # the edits ship
     assert released_heads.check(out) == ""
@@ -126,7 +134,7 @@ def test_newest_tag_is_the_semver_newest_and_the_ci_step_asks_the_module():
     assert run.stdout == "v1.4.0-alpha.beta\n"
     workflow = locations.BACKEND_DIR.parent / ".github" / "workflows" / "db-migrations.yml"
     if workflow.is_file():
-        step = next(s for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]
+        step = next(s for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values() for s in job.get("steps", ())
                     if "--check-release" in s.get("run", ""))
         assert "--newest-tag" in step["run"] and "sort -V" not in step["run"]
 
@@ -177,6 +185,31 @@ def test_check_release_compares_the_file_with_the_tags_it_names_and_the_newest(t
     git("tag", "v1.2.0-rc.1")
     assert "v1.2.0-rc.1 ships {'a': 3}" in _recorded(db, "v1.1.0", {"a": 2})
     assert _recorded(db, "v1.2.0-rc.1", {"a": 3}) == ""
+
+
+def test_a_release_prepared_once_still_reports_a_revision_changed_since_its_newest_candidate(tmp_path):
+    """The file names the final release while its candidates are tagged: a revision a candidate shipped is not edited unseen."""
+    git, db = _repo(tmp_path)
+    one = _write_rev(db / "versions" / "a", "a", 1)
+    git("add", ".")
+    git("commit", "-qm", "a_0001")
+    git("tag", "v1.0.0")
+    git("tag", "v1.1.0-rc.1")
+    assert _recorded(db, "v1.1.0", {"a": 1}) == ""
+    one.write_text(one.read_text() + "ONLINE_INDEXES = []\n")
+    assert "db.released_heads v1.1.0)" in _recorded(db, "v1.1.0", {"a": 1})
+    released_heads.write("v1.1.0", db)                                         # what the message says to run, and the prepare workflow runs
+    assert json.loads((db / "released_heads.json").read_text()) == {"release": "v1.1.0", "epochs": {"a": 1}, "edited": ["a_0001"]}
+    assert released_heads.check_release(db) == ""
+    git("add", ".")
+    git("commit", "-qm", "recorded")
+    for tag in ("v1.1.0-rc.2", "v1.1.0"):                                      # both ship what the file already lists: it stays valid
+        git("tag", tag)
+        assert released_heads.check_release(db) == ""
+        assert "a_0002" in _recorded(db, "v1.1.0", {"a": 1}, edited=["a_0001", "a_0002"])   # but nothing else may be listed
+        git("checkout", "-q", "--", ".")
+    git("tag", "-d", "v1.1.0", "v1.1.0-rc.2")
+    assert _recorded(db, "v1.2.0", {"a": 1}) == ""                             # another release's candidate says nothing about this one
 
 
 def test_a_release_cut_on_another_branch_is_recorded_from_its_tag(tmp_path):
@@ -1983,3 +2016,29 @@ def test_the_link_keys_downgrade_drops_every_function_and_index_its_upgrade_adds
         assert f"DROP FUNCTION IF EXISTS graph.{name}(jsonb, int)" in ran
     for ix in module.ONLINE_INDEXES:
         assert f"DROP INDEX IF EXISTS graph.{ix['name']}" in ran
+
+
+# PostgreSQL prints these over several lines (pg_get_expr); the surface compares single lines, so such a line never matches.
+_PRINTED_OVER_LINES = re.compile(r"\b(CASE|FROM|WHERE|WITH|UNION|INTERSECT|EXCEPT|VALUES)\b")
+
+
+def _never_matches(line: str) -> bool:
+    """Columns and policies hold the expression itself; every other object holds a hash of it."""
+    return line.removeprefix("? ").startswith(("column ", "policy ")) and bool(_PRINTED_OVER_LINES.search(re.sub(r"'(?:[^']|'')*'", "", line)))
+
+
+def test_every_expected_surface_line_is_one_postgresql_can_print() -> None:
+    lines = surface.expected_lines([*surface.expected_files(), *(surface.DB_DIR / "tests").glob("surface*.txt")])
+    assert len([x for x in lines if x.startswith(("column ", "policy "))]) > 1000
+    assert [x for x in sorted(lines) if _never_matches(x)] == [], "write the expression without it, for example NULLIF for a CASE"
+
+
+@pytest.mark.parametrize(("line", "never"), [
+    ("column a.b c type=boolean default=CASE WHEN (CURRENT_USER = 'x'::name) THEN NULL::boolean ELSE false END", True),
+    ("policy a.b p using=(EXISTS ( SELECT 1 FROM a.c WHERE (c.id = b.id))) check=-", True),
+    ("column a.b c type=boolean default=NULLIF((CURRENT_USER = 'x'::name), true)", False),
+    ("column a.b c type=text default='CASE FROM'::text", False),
+    ("policy a.b p using=( SELECT a.f(CURRENT_USER) AS f) check=-", False),
+])
+def test_what_postgresql_prints_over_several_lines(line: str, never: bool) -> None:
+    assert _never_matches(line) is never

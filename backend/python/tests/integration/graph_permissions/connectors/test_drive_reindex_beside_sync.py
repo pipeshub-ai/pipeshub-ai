@@ -24,6 +24,7 @@ from app.connectors.sources.google.drive.team.connector import (
     GoogleDriveTeamConnector,
     _reindex_notes,
 )
+from app.ee.permission_sync import google_drive_workspace
 from app.ee.permission_sync.google_drive_workspace import (
     HOLDER_RECHECK_SYNC_POINT_KEY,
 )
@@ -324,6 +325,86 @@ async def test_who_cannot_open_a_moved_file_goes_where_the_sync_cannot_settle_it
     sim.http.clear_faults()
     await sim.sync()
     assert await _who(sim) == {BOB} and not await _owed(sim)
+
+
+@pytest.mark.parametrize("undecided", ["her answer is missing", "the write fails"])
+async def test_who_still_opens_a_moved_file_after_its_group_went_gets_it_once_google_answers(
+    shared: Sim, monkeypatch: pytest.MonkeyPatch, undecided: str,
+) -> None:
+    """Alice had the file from the group alone and still opens it where it is now. The group goes at once, for Carol does not
+    open it; nothing in Alice's own feed reports the file, so only the check that is owed can bring it back to her. Where
+    only the write of what was settled fails, her answer is there, and she keeps the file."""
+    sim, world = shared, shared.world
+    world.add_drive(OWN, "Own", {BOB: "reader"})
+    world.files["f"].perms.append({"type": "group", "role": "reader", "emailAddress": TEAM})
+    await sim.sync()
+    assert await _who(sim) == {ALICE, BOB, CAROL}
+    before = len(world.log)
+    world.files["f"].perms[:] = [_reader(ALICE)]
+    world.files["f"].meta.pop("owners", None)
+    world.move_to("f", OWN)
+    for change in world.log[before:]:
+        change.affected.discard(ALICE)
+    with monkeypatch.context() as patched:
+        if undecided == "her answer is missing":
+            sim.http.fail("GET", "/drive/v3/files/f", 500, "backendError", when=lambda r: r.identity == ALICE)
+        else:
+            patched.setattr(type(sim.processor), "replace_record_grants", _no_answer)
+        for _ in range(2):
+            await sim.sync()
+            assert await _who(sim) == ({BOB} if undecided == "her answer is missing" else {ALICE, BOB}) and await _owed(sim)
+    sim.http.clear_faults()
+    await sim.sync()
+    assert await _who(sim) == {ALICE, BOB} and not await _owed(sim)
+
+
+@pytest.mark.parametrize("beside", ["nothing", "a re-index before", "a full sync between"])
+async def test_a_group_that_changed_is_followed_on_a_restricted_drive_nobody_lists(
+    graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch, beside: str,  # noqa: F811
+) -> None:
+    """The group is stored as its people, as one of them is outside the domain. Carol leaves it, and one question a run is
+    asked."""
+    org, http = uuid.uuid4().hex[:24], fakes.FakeGoogleHttp()
+    http.install(monkeypatch)
+    async with _org(Sim(graph(org), org, http, guests=(GUEST,))) as sim:
+        sim.world.add_group(TEAM, [ALICE, CAROL, GUEST])
+        sim.world.add_drive(OWN, "Own", {BOB: "organizer"}, restrictions={"domainUsersOnly": True})
+        for item in ("f", "g"):
+            sim.world.add_item(item, f"{item}.txt", parent=OWN, drive_id=OWN, perms=[
+                {"type": "group", "role": "reader", "emailAddress": TEAM}])
+        await sim.sync()
+        del sim.world.drives[OWN]["members"][BOB]
+        await sim.sync()
+        for item in ("f", "g"):
+            assert [await sim.opens(who, item) for who in (ALICE, CAROL, GUEST)] == [True, True, False]
+        monkeypatch.setattr(google_drive_workspace, "HOLDER_QUESTIONS_A_RUN", 1)
+        sim.world.groups[TEAM]["members"].remove(CAROL)
+        if beside == "a re-index before":
+            async with unless_synced_since(sim.provider, sim.connector_id):
+                await sim.connector.reindex_records([await _stored(sim)])
+        await sim.sync()
+        assert [await sim.opens(CAROL, item) for item in ("f", "g")].count(True) <= 1
+        await (sim.full_resync() if beside == "a full sync between" else sim.sync())
+        for item in ("f", "g"):
+            assert [await sim.opens(who, item) for who in (ALICE, CAROL)] == [True, False]
+
+
+async def test_a_full_sync_asks_who_still_opens_a_file_of_a_drive_whose_sharing_nobody_reads(
+    graph: Callable[[str], object], monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Alice's share stays and Carol's goes, once the drive has readers only. No feed reports it."""
+    org, http = uuid.uuid4().hex[:24], fakes.FakeGoogleHttp()
+    http.install(monkeypatch)
+    async with _org(Sim(graph(org), org, http)) as sim:
+        sim.world.add_drive(OWN, "Own", {BOB: "organizer"})
+        sim.world.add_item("f", "f.txt", parent=OWN, drive_id=OWN, perms=[_reader(ALICE), _reader(CAROL)])
+        await sim.sync()
+        sim.world.drives[OWN]["members"][BOB] = "reader"
+        await sim.sync()
+        assert await _who(sim) == {ALICE, BOB, CAROL}
+        sim.world.files["f"].perms[:] = [_reader(ALICE)]
+        await sim.full_resync()
+        assert await _who(sim) == {ALICE, BOB}
 
 
 async def test_a_group_that_lost_a_file_nobody_can_list_loses_it(shared: Sim) -> None:

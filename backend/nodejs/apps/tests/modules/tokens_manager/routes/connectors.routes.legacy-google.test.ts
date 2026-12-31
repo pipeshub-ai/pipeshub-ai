@@ -12,6 +12,7 @@ import {
   call,
   errorMessage,
   fetchConfigToken,
+  oauthToken,
   sessionToken,
   single,
   startHarness,
@@ -20,6 +21,7 @@ import * as tokensConfig from '../../../../src/modules/tokens_manager/config/con
 import { ConnectorsConfig } from '../../../../src/modules/configuration_manager/schema/connectors.schema'
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum'
 import { NO_REFRESH_TOKEN_MESSAGE } from '../../../../src/modules/tokens_manager/routes/connectors.routes'
+import { CANNOT_ADD_SOURCE_MESSAGE } from '../../../../src/libs/utils/connection-limit'
 import { LogRecord, captureLogRecords, newRequestId, recordsOf } from '../../../helpers/log-capture'
 
 const admin = ADMIN
@@ -92,6 +94,43 @@ describe('Connector routes: legacy Google Workspace endpoints', () => {
       expect(google.isDone()).to.equal(false)
       expect(h.backend.calls).to.have.length(0)
     })
+
+    const PAT = { client_id: 'pat-system:tok-1' }
+    for (const [what, extra] of [
+      ['personal access token limited to one connector', { ...PAT, knowledgeLimit: { apps: ['cfg-other'], recordGroups: [], records: [] } }],
+      ['OAuth app limited to one connector', { knowledgeLimit: { apps: ['cfg-other'], recordGroups: [], records: [] } }],
+      ['token whose limit names nothing', { knowledgeLimit: {} }],
+    ] as const) {
+      it(`refuses an admin's ${what}: nothing is called, stored, created or turned on`, async () => {
+        const google = googleGrants(DRIVE_SCOPE)
+        const findOne = sinon.stub(ConnectorsConfig, 'findOne')
+        const save = sinon.stub(ConnectorsConfig.prototype, 'save').resolves()
+
+        const r = await call(h, 'POST', '/getTokenFromCode', oauthToken(h, admin, 'connector:write', extra), { tempCode: 'consent-code' })
+
+        expect(r.status).to.equal(403)
+        expect(errorMessage(r)).to.equal(CANNOT_ADD_SOURCE_MESSAGE)
+        expect(google.isDone()).to.equal(false)
+        expect(h.backend.calls).to.have.length(0)
+        expect(findOne.called).to.equal(false)
+        expect(save.called).to.equal(false)
+        expect(h.entityEvents.published).to.have.length(0)
+      })
+    }
+
+    for (const [what, extra] of [
+      ['personal access token without a limit', { ...PAT, knowledgeLimit: null }],
+      ['OAuth app without a limit', {}],
+    ] as const) {
+      it(`lets an admin's ${what} reach the exchange`, async () => {
+        h.backend.on('GET', CM_OAUTH_CONFIG, { status: 500, body: { error: 'stop here' } })
+
+        const r = await call(h, 'POST', '/getTokenFromCode', oauthToken(h, admin, 'connector:write', extra), { tempCode: 'consent-code' })
+
+        expect(r.status).to.not.equal(403)
+        expect(h.backend.callsTo('GET', CM_OAUTH_CONFIG)).to.have.length(1)
+      })
+    }
 
     it("creates the org's connector, stores the tokens under the caller and starts a sync of all three apps", async () => {
       h.backend.on('GET', CM_OAUTH_CONFIG, { status: 200, body: oauthConfig })

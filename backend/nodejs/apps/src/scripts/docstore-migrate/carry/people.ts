@@ -58,6 +58,7 @@ export const PEOPLE_TABLES: DocTableSpec[] = [
   {
     collection: 'agentMemoryTombstones',
     table: 'harness.memory_tombstones',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'tombstone_id', path: 'tombstoneId', kind: 'text' }],
     columns: [
@@ -88,6 +89,7 @@ export const PEOPLE_TABLES: DocTableSpec[] = [
   {
     collection: 'agentScheduleCounters',
     table: 'harness.schedule_counters',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'key', path: '_id', kind: 'text' }],
     idCol: 'key',
@@ -100,6 +102,7 @@ export const PEOPLE_TABLES: DocTableSpec[] = [
   {
     collection: 'agentHarnessInboxPreferences',
     table: 'harness.inbox_preferences',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'user_id', path: 'userId', kind: 'text' }],
     columns: [
@@ -135,6 +138,7 @@ export const PEOPLE_TABLES: DocTableSpec[] = [
   {
     collection: 'agentHarnessRunEndNotices',
     table: 'harness.run_end_notices',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'run_id', path: 'runId', kind: 'text' }],
     columns: [

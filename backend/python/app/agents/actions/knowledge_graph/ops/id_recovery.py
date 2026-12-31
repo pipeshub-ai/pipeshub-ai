@@ -13,14 +13,28 @@ this person may not read.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
 import re
 from typing import TYPE_CHECKING, Any
 
+from app.utils.error_class import log_failure
+from harness_core.deadline import extra_s
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
+    from app.modules.agents.qna.chat_state import ChatState
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+logger = logging.getLogger(__name__)
+
 MAX_LISTED_RECORDS = 20
+# The latest records, and the latest other nodes, whose access is read again before navigate lists some of them.
+_NODES_CHECKED = 200
+# The most navigate waits for that check: its reply stands without the list.
+_NODES_SECONDS = 2.0
 _MIN_SHARED_PREFIX = 8
 _MAX_EDITS = 2
 # Below this an id is a short label like "R3", where two edits reach almost any other label.
@@ -85,8 +99,11 @@ def unresolved_id_hint(
     requested: Iterable[str],
     known_record_names: Any,  # noqa: ANN401
     shortener: Any = None,  # noqa: ANN401
+    lead: str | None = None,
 ) -> str:
     """Text to append for ids that resolved to no readable record, or "".
+
+    `lead` replaces the line above the list, for a reply that already said what was not found.
 
     Ids requested in this same call are left out of the list: they were
     either just read or just failed.
@@ -107,14 +124,15 @@ def unresolved_id_hint(
     lines = [
         "",
         "",
-        f"No record you can read has the {noun} {quoted}. "
+        lead or f"No record you can read has the {noun} {quoted}. "
         "Records returned earlier in this conversation:",
     ]
     lines.extend(f"- {_label(rid, known_record_names, shortener)}" for rid in listed)
 
     for wanted in unresolved:
-        match = closest_record_id(wanted, listed)
-        if match is None:
+        # Judged among all of them, so a tie with one the cut left out names nothing; and named only when listed.
+        match = closest_record_id(wanted, shown)
+        if match is None or match not in listed:
             continue
         label = _label(match, known_record_names, shortener)
         if len(unresolved) == 1:
@@ -123,3 +141,52 @@ def unresolved_id_hint(
             lines.append(f"The closest to '{as_shown(wanted)}' is {label}.")
     lines.append("Use an id from this list exactly as shown, or search again.")
     return "\n".join(lines)
+
+
+async def unknown_node_hint(
+    state: ChatState,
+    graph_provider: IGraphDBProvider,
+    user_key: str,
+    org_id: str,
+    node_id: str,
+    shortener: Any = None,  # noqa: ANN401
+) -> str:
+    """Text to append when navigate cannot open `node_id`, or "": what this conversation showed that it can open.
+
+    Every id is checked again for this user and the turn's sources, people and dates, and those of a switched-off
+    demo app are left out: navigate reads them as not there. Where that fails, or takes too long, nothing is listed.
+    """
+    # Runtime import: scope pulls in the retrieval stack, which the callers of the text above do not need.
+    from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_not_in_hidden_apps,
+        ids_the_user_can_read,
+        ids_within_scope,
+    )
+
+    known: dict[str, str] = {}
+    # Apps and groups last, so they are listed first: one long listing of files would otherwise push them all out.
+    for key in ("known_record_names", "known_node_names"):
+        shown = state.get(key)
+        if isinstance(shown, dict):
+            for rid in list(shown)[-_NODES_CHECKED:]:
+                earlier = known.pop(rid, "")
+                known[rid] = shown[rid] or earlier
+    known.pop(node_id, None)
+    if not known:
+        return ""
+    try:
+        async with asyncio.timeout(extra_s(_NODES_SECONDS)):
+            inside = await ids_within_scope(state, graph_provider, user_key, org_id, list(known), with_dates=True)
+            visible = await ids_not_in_hidden_apps(state, graph_provider, [rid for rid in known if rid in inside])
+            readable = await ids_the_user_can_read(graph_provider, user_key, org_id, visible)
+    except Exception as exc:
+        log_failure(logger, "navigate.recovery_list_unchecked", exc, include_error_text=False)
+        return ""
+    names = {rid: name for rid, name in known.items() if rid in readable}
+    match = closest_record_id(node_id, names)
+    if match is not None:
+        names[match] = names.pop(match)  # the reply names it, so the cut list must hold it
+    return unresolved_id_hint(
+        [node_id], requested=[node_id], known_record_names=names, shortener=shortener,
+        lead="Items shown earlier in this conversation:",
+    )

@@ -29,7 +29,7 @@ event: STATE_DELTA
 data: {"type": "STATE_DELTA", "runId": "conv-golden", "delta": [{"op": "add", "path": "/artifacts/-", "value": {"artifactId": "art-q3", "fileName": "q3-revenue.csv", "mimeType": "text/csv", "sizeBytes": 2048, "downloadUrl": "https://storage.test/signed/art-q3?sig=golden", "artifactType": "SPREADSHEET", "isTemporary": false, "recordId": "art-q3", "version": 2, "visibility": "VISIBLE"}}]}
 
 event: TOOL_CALL_END
-data: {"type": "TOOL_CALL_END", "toolCallId": "call-promote", "runId": "uuid-1"}
+data: {"type": "TOOL_CALL_END", "toolCallId": "call-promote", "runId": "uuid-1", "sourcesRead": {"recordIds": [], "complete": false}}
 
 event: TOOL_CALL_RESULT
 data: {"type": "TOOL_CALL_RESULT", "toolCallId": "call-promote", "content": "{\"success\": true, \"artifact_id\": \"art-q3\", \"name\": \"q3-revenue.csv\", \"version\": 2, \"visibility\": \"VISIBLE\", \"message\": \"Artifact 'q3-revenue.csv' is now visible to the user as a download card. Do NOT include its raw content or a separate download link in your reply.\"}", "role": "tool", "status": "completed", "runId": "uuid-1", "resultSummary": "Artifact 'q3-revenue.csv' is now visible to the user as a download card. Do NOT include its raw content or a separate download link in your reply."}

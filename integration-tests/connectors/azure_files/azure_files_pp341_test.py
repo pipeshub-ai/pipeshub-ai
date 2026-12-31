@@ -45,6 +45,12 @@ from helper.graph_provider_utils import wait_until_graph_condition  # noqa: E402
 from connectors.azure_files.azure_files_storage_helper import (  # type: ignore[import-not-found]  # noqa: E402
     AzureFilesStorageHelper,
 )
+from connectors.azure_files.conftest import (  # noqa: E402
+    connector_connection_string,
+    connector_endpoint_for,
+    connector_scope,
+    storage_connection_string,
+)
 
 logger = logging.getLogger("azure-files-pp341-test")
 
@@ -66,7 +72,7 @@ def _sas_connection_string(permission: str) -> str:
         generate_account_sas,
     )
 
-    service = ShareServiceClient.from_connection_string(os.environ["AZURE_FILES_CONNECTION_STRING"])
+    service = ShareServiceClient.from_connection_string(storage_connection_string())
     token = generate_account_sas(
         service.account_name,
         service.credential.account_key,
@@ -74,14 +80,14 @@ def _sas_connection_string(permission: str) -> str:
         permission=AccountSasPermissions(read="r" in permission, list="l" in permission),
         expiry=datetime.now(timezone.utc) + timedelta(hours=2),
     )
-    return f"FileEndpoint={service.primary_endpoint};SharedAccessSignature={token}"
+    return f"FileEndpoint={connector_endpoint_for(service)};SharedAccessSignature={token}"
 
 
 def _config(
     shares: List[str] | None, connection_string: str | None = None, folders: List[str] | None = None,
 ) -> Dict[str, Any]:
     config: Dict[str, Any] = {"auth": {
-        "connectionString": connection_string or os.getenv("AZURE_FILES_CONNECTION_STRING"),
+        "connectionString": connection_string or connector_connection_string(),
     }}
     values: Dict[str, Any] = {}
     if shares is not None:
@@ -109,13 +115,13 @@ async def scratch(
         return name
 
     def connector(
-        shares: List[str] | None, *, scope: str = "personal", connection_string: str | None = None,
+        shares: List[str] | None, *, scope: str | None = None, connection_string: str | None = None,
         folders: List[str] | None = None,
     ) -> str:
         instance = pipeshub_client.create_connector(
             connector_type="Azure Files",
             instance_name=f"azure-files-pp341-{uuid.uuid4().hex[:8]}",
-            scope=scope,
+            scope=scope or connector_scope(),
             config=_config(shares, connection_string, folders),
         )
         made["connectors"].append(instance.connector_id)

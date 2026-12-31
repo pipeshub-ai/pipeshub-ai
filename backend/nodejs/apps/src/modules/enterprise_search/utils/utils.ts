@@ -3177,7 +3177,9 @@ export const addErrorToConversation = (
 };
 
 /** How often an open AI stream refreshes its run's activity, well inside the window after which a run counts as crashed. */
-export const RUN_HEARTBEAT_MS = 60 * 1000;
+const RUN_HEARTBEAT_MS = 15 * 1000;
+/** How long a heartbeat may stay unanswered before the next one is sent beside it: a hung write must not silence a live run. */
+const RUN_HEARTBEAT_WAIT_MS = 60 * 1000;
 
 import type { RunReservation } from '../../../libs/repositories/conversation';
 import {
@@ -3226,7 +3228,7 @@ export const releaseRun = async (
  * the reservation's `runId` where there is one so a superseded run's beats
  * cannot touch the thread. Does nothing for a run that holds a lease: the
  * lease has its own heartbeat, and a second one would rewrite the session
- * document every minute for nothing.
+ * document for nothing.
  */
 export const keepRunAlive = (
   stream: { once(event: 'close', listener: () => void): unknown },
@@ -3252,7 +3254,16 @@ const startHeartbeat = (
   lease?: LeaseHandle,
 ): (() => void) => {
   if (lease) return () => undefined;
+  let unansweredSince: number | undefined;
   const timer = setInterval(() => {
+    const now = Date.now();
+    // A slow store gets no pile of heartbeats.
+    if (
+      unansweredSince !== undefined &&
+      now - unansweredSince < RUN_HEARTBEAT_WAIT_MS
+    )
+      return;
+    unansweredSince = now;
     void (async () => {
       try {
         await getConversationRepository().touchRun(String(sessionId), runId);
@@ -3261,6 +3272,9 @@ const startHeartbeat = (
           sessionId: String(sessionId),
           error: error instanceof Error ? error.message : String(error),
         });
+      } finally {
+        // One that took over a minute leaves the wait of the one sent after it.
+        if (unansweredSince === now) unansweredSince = undefined;
       }
     })();
   }, RUN_HEARTBEAT_MS);

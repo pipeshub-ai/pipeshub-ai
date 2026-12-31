@@ -513,7 +513,7 @@ class SmokeStep(unittest.TestCase):
         self.assertIn('"$KIND_NODES" -lt 2 ]]; then KIND_NODES=2', self.script)
         scale = self.script.split("ROLLOUT_SCALE_ARGS=(", 1)[1].split("\n)", 1)[0]
         for part in ("replicaCount=2", "persistence.enabled=false", "requests.cpu=200m",
-                     "resources.requests.memory=512Mi", "resources.limits.memory=3Gi"):
+                     "resources.requests.memory=512Mi", "resources.limits.memory=4Gi"):
             self.assertIn(part, scale)
         # The chart decides the app's rollout strategy (surge-first); the smoke does not override it.
         self.assertNotIn("--set rollingUpdate.", scale)

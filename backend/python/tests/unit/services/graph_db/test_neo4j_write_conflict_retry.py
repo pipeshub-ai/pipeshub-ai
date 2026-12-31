@@ -291,3 +291,15 @@ async def test_an_idempotent_write_spends_one_retry_budget(query, sends) -> None
     with pytest.raises(TransientError):
         await provider._run_idempotent_write(query, {})
     assert execute.await_count == sends
+
+
+@pytest.mark.parametrize(
+    ("error", "rerun"),
+    [(lost_node(), True), (lost_node("Node with id 4:db:1 has been deleted in this transaction"), False)],
+    ids=["deleted-by-another", "deleted-by-itself"],
+)
+def test_the_owner_of_a_transaction_reruns_it_when_a_concurrent_delete_took_a_node(error: Exception, rerun: bool) -> None:
+    provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+    provider.client, _ = _client([], explicit_transactions=True)
+
+    assert provider.is_transient_error(error) is rerun

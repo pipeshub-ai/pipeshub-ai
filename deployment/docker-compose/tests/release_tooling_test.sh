@@ -101,6 +101,21 @@ sed -i 's/ --upgrade / --nope /' "$TMP_ROOT/guard/install.sh"
 out="$(PIPESHUB_BASE_VERSION=1 PIPESHUB_TARGET_VERSION=2 bash "$GUARD_DIR/upgrade_smoke.sh" 2>&1)"
 check "refuses an installer with no --upgrade flag" "$out" "no --upgrade flag"
 
+# The previous release brings an installer of its own. Those before 0.7.0 always act on the project "pipeshub-ai", so one must
+# never run, not even in the cleanup. Stub git hands one over that says when it runs.
+OLD_BIN="$TMP_ROOT/old-bin"; mkdir -p "$OLD_BIN"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$OLD_BIN/docker"
+cat >"$OLD_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+dest="${!#}/deployment/docker-compose"; mkdir -p "$dest"
+printf '#!/usr/bin/env bash\nPROJECT_NAME="pipeshub-ai"\necho "$*" >>"%s"\n' "$OLD_RAN" >"$dest/install.sh"
+STUB
+chmod +x "$OLD_BIN/docker" "$OLD_BIN/git"
+out="$(PATH="$OLD_BIN:$PATH" OLD_RAN="$TMP_ROOT/old-ran" HEALTH_WAIT_SECS=1 PIPESHUB_BASE_VERSION=0.6.0 \
+  PIPESHUB_TARGET_VERSION=2.0.0 bash "$UPGRADE" 2>&1)"
+check "refuses a previous release whose installer ignores PIPESHUB_PROJECT" "$out" "the installer of v0.6.0 does not honour PIPESHUB_PROJECT"
+if [[ -e "$TMP_ROOT/old-ran" ]]; then fail "never runs that installer"; else pass "never runs that installer"; fi
+
 echo
 echo "== upgrade_smoke: health parsing matches the real payload =="
 # The API returns services as a map of strings. A parser written for nested
@@ -133,6 +148,22 @@ if health_check "$ONE_BAD"; then fail "rejects an unhealthy core service"; else 
 if health_check "$MISSING"; then fail "rejects a truncated services map"; else pass "rejects a truncated services map"; fi
 # embedding is intentionally not required: slim downloads its model on first use.
 if health_check "$ALL_OK"; then pass "does not require embedding (slim downloads on first use)"; else fail "does not require embedding"; fi
+
+echo
+echo "== upgrade_smoke: the image that runs after the upgrade =="
+# The script's own case statement, for a target of 2.0.0.
+image_check() { # image_check <container image> -> 0 when it is the target
+  # shellcheck disable=SC2034  # read by the eval'd case
+  (TARGET_VERSION=2.0.0 got="$1"; log() { :; }; die() { exit 1; }
+   eval "$(sed -n '/^case "\$got" in$/,/^esac$/p' "$UPGRADE")")
+}
+digest="@sha256:$(printf '%064d' 0)"
+for image in r/app:2.0.0 "r/app:2.0.0$digest"; do
+  if image_check "$image"; then pass "accepts $image"; else fail "accepts $image"; fi
+done
+for image in r/app:1.3.0 "r/app:1.3.0$digest" r/app:12.0.0 "r/app:2.0.0-slim$digest" ""; do
+  if image_check "$image"; then fail "refuses '$image'"; else pass "refuses '$image'"; fi
+done
 
 echo
 echo "== rollback: target resolution =="
@@ -450,7 +481,7 @@ if bash -n "$SMOKE" 2>/dev/null; then pass "published_hub_smoke.sh parses"; else
 ROOT_INSTALLER="$COMPOSE_DIR/../../install.sh"
 STAGE_FN="$(sed -n '/^stage_install_downloads() {/,/^}/p' "$SMOKE")"
 stage() { bash -c "$STAGE_FN; stage_install_downloads '$ROOT_INSTALLER' '$1' '$2' '$3'" 2>&1; }
-listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p' "$ROOT_INSTALLER"); compose_download_files '$1'"; }
+listed() { bash -c "$(sed -n '/^compose_download_files() {/,/^}/p;/^store_override_files() {/,/^}/p' "$ROOT_INSTALLER"); { compose_download_files '$1'; store_override_files '$COMPOSE_DIR/install.sh'; } | sort"; }
 
 STAGE_WORK="$(mktemp -d)"
 if [[ -n "$STAGE_FN" ]] && stage "$COMPOSE_DIR" "$COMPOSE_DIR/docker-compose.yml" "$STAGE_WORK" >/dev/null; then

@@ -62,10 +62,10 @@ not \`pipeshub_search\`: \`pipeshub_code_repos\` gives \`repo\`;
 (by name; gives its address); then \`pipeshub_code_neighbours\`,
 \`pipeshub_code_path\`, \`pipeshub_code_outline\`, \`pipeshub_code_read\`.
 
-For who calls X or what breaks if X changes, call pipeshub_code_impact
-(\`pipeshub_code_impact_of_diff\` for a diff) before grep, then
-read only the files and symbols it lists, and its \`unlinked_call_sites\`
-that may be X.
+For who calls X or what changing X breaks, call pipeshub_code_impact
+(or \`pipeshub_code_impact_of_diff\`), read only what it lists and
+its \`unlinked_call_sites\` that may be X; grep if \`complete: false\`
+or X is used as a value.
 `;
 
 const repo = z
@@ -253,6 +253,10 @@ async function call(
       }
     }
     const failed = response.statusCode >= 400 || 'error' in data;
+    // An agent cannot see headers: the query service's (or a limiter's) Retry-After tells it when to try again.
+    const retryAfter = Number(response.headers?.['retry-after']);
+    if (failed && Number.isInteger(retryAfter) && retryAfter > 0)
+      data.retry_after_s = retryAfter;
     return {
       content: [
         {
@@ -542,8 +546,9 @@ export function registerCodeGraphToolDefinitions(
         'lines in file bodies (a string, a call site, a config key). With a repo-relative ' +
         '`path` they read at most 1000 files under it; without it, the keyword index ' +
         "proposes the files holding the pattern's rarest whole word (a regex needs one). " +
-        '`complete: false` says a match may be missing, and the note says why; then give ' +
-        '`path` to read in full. `mode: "external"` lists who calls into a library: ' +
+        '`complete: false` says a match may be missing: `incomplete_because` and the note ' +
+        'say why. With `next`, page on with `offset`; when the note says files were not ' +
+        'read, give `path` to read them in full. `mode: "external"` lists who calls into a library: ' +
         '`pattern` is the module as code imports it (`requests`, `django.db`, `node:fs`), ' +
         '`name` narrows to one of its names. Returns addresses. Next: pipeshub_code_read ' +
         'reads one; pipeshub_code_neighbours or pipeshub_code_impact walks from one. For ' +
@@ -574,6 +579,12 @@ export function registerCodeGraphToolDefinitions(
             'Directory, file or glob to search. Optional for text and regex.',
           ),
         limit: z.number().int().min(1).max(200).optional(),
+        offset: z
+          .number()
+          .check(integerCheck())
+          .min(0)
+          .default(0)
+          .meta({ type: 'integer' }),
         include_tests: includeTests,
       },
       annotations: READ_ONLY,
@@ -658,6 +669,12 @@ export function registerCodeGraphToolDefinitions(
           .optional()
           .describe('Hops back, default 2.'),
         edge_types: impactEdgeTypes,
+        offset: z
+          .number()
+          .check(integerCheck())
+          .min(0)
+          .default(0)
+          .meta({ type: 'integer' }),
         include_tests: includeTests,
       },
       annotations: READ_ONLY,
@@ -673,7 +690,8 @@ export function registerCodeGraphToolDefinitions(
         'what it can break, in one call. Returns the symbols it changes (`changed`, plus the ' +
         'whole file for a module-level change), the files and tests that reach them ' +
         '(`impacted_files`, `impacted_tests`), and `untested_callers`, direct callers no test ' +
-        'reaches. Lines are matched against the indexed commit, so a patch on another base ' +
+        'reaches; `unlinked_call_sites` lists call text the graph could not link, each with ' +
+        'the changed symbol it may call (`of`). Lines are matched against the indexed commit, so a patch on another base ' +
         'can drift. Next: pipeshub_code_read only what it lists; for one symbol, ' +
         `pipeshub_code_impact is the same walk. ${COVERAGE}`,
       inputSchema: {

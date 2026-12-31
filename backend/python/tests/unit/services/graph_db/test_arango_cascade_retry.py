@@ -328,16 +328,19 @@ async def test_a_late_write_pass_fails_on_an_edge_it_cannot_remove(p) -> None:
 
     async def aql(query, bind_vars=None, txn_id=None) -> list:
         queries.append(query)
-        return ["b1"] if "LIMIT @batch" in query else [1]
+        return [{"selected": 1, "removed": 1}]
 
     del p.delete_blocks_by_connector_id  # the provider's own, not the fixture's mock
     p.http_client.execute_aql = AsyncMock(side_effect=aql)
 
     await p.sweep_deleted_connector_writes("c1")
-    swept_edges = next(q for q in queries if "edge_keys" in q)
+    def edge_remove(query: str) -> str:  # the edge REMOVE of the batch statement, not its block REMOVE
+        return query[query.index("LET edges_removed"):query.index("LET removed =")]
+
+    swept_edges = edge_remove(next(q for q in queries if "edge_keys" in q))
     queries.clear()
     await p.delete_blocks_by_connector_id("c1")
-    other_edges = next(q for q in queries if "edge_keys" in q)
+    other_edges = edge_remove(next(q for q in queries if "edge_keys" in q))
 
     assert "ignoreErrors" not in swept_edges
     assert "ignoreErrors: true" in other_edges  # every other standalone caller keeps its behaviour

@@ -27,6 +27,8 @@ from app.connectors.sources.localKB.handlers.delete_lease import lease_key
 from app.core.org_context import current_or_system, for_org
 from app.edition_services import EventService
 from app.modules.indexing import replay_set
+from app.utils.error_class import classify_error
+from app.utils.store_deadline import store_timeout
 from tests.support.connector_delete_world import (
     CONNECTOR,
     CREDENTIALS,
@@ -263,6 +265,65 @@ class TestWhatIsStoppedFirst:
         assert stopped == [f"sync {CONNECTOR}", f"reindex:{CONNECTOR}:", f"sync elsewhere {CONNECTOR}", f"refresh {CONNECTOR}"]
         assert world.gone()
 
+    async def test_a_sync_here_that_does_not_stop_does_not_hold_the_delete(self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        released = asyncio.Event()
+
+        async def never_ends(_connector: str) -> None:
+            await released.wait()
+
+        # Its lease is here: it is one sync, and gets one wait.
+        coordinator = MagicMock(cancel_and_wait=never_ends, request_stop=AsyncMock(return_value=True), is_running=AsyncMock(return_value=True))
+        monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
+        monkeypatch.setattr(event_service, "stop_wait_sec", lambda _logger: 0.01)
+        reindexes = MagicMock(cancel_by_prefix=AsyncMock())
+        monkeypatch.setattr(event_service, "reindex_task_manager", reindexes)
+        try:
+            await asyncio.wait_for(world.delete(), 5)
+            reindexes.cancel_by_prefix.assert_awaited_once_with(f"reindex:{CONNECTOR}:")
+            coordinator.request_stop.assert_awaited_once_with(CONNECTOR)
+            coordinator.is_running.assert_not_awaited()
+        finally:
+            released.set()
+        assert world.gone()
+
+    @pytest.mark.parametrize("here", [True, False])
+    async def test_a_sync_that_goes_on_gets_its_wait_and_the_log_says_where_it_ran(
+        self, monkeypatch: pytest.MonkeyPatch, here: bool,
+    ) -> None:
+        coordinator = MagicMock(request_stop=AsyncMock(return_value=True), is_running=AsyncMock(return_value=True), is_running_here=MagicMock(return_value=here))
+        monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
+        monkeypatch.setattr(event_service, "stop_wait_sec", lambda _logger: 0.01)
+        service = EventService(MagicMock(), MagicMock(), MagicMock())
+        # A reindex here can be what held the first wait, so a sync elsewhere still gets its own.
+        assert await service._await_sync_stop(CONNECTOR, waited_here=not here) is False
+        coordinator.is_running.assert_awaited()
+        warning = service.logger.warning.call_args.args
+        assert ("in this process" if here else "on another process") in warning[0] % warning[1:]
+
+    async def test_every_statement_of_a_run_has_a_limit(self, world: World) -> None:
+        limits: list[float | None] = []
+        cleared = world.graph.update_nodes_if
+        world.app["status"] = None
+
+        async def seen(*args: object, **kwargs: object) -> object:
+            limits.append(store_timeout(None))
+            return await cleared(*args, **kwargs)
+
+        assert await world.ask()
+        world.app["status"] = "SYNCING"  # a starting sync wrote over the mark: the run sets it again
+        world.graph.update_nodes_if = seen
+        await world.consume()
+        await runs_end()
+        assert limits and set(limits) == {300.0}
+
+    async def test_a_try_that_failed_is_logged_with_the_stores_class(self, world: World) -> None:
+        world.graph.delete_connector_instance = AsyncMock(return_value={"success": False, "partial": True, "error": "x", "error_class": "timeout"})
+        run = event_service._DeleteRun(ORG, CONNECTOR, "Drive", {"orgId": ORG, "connectorId": CONNECTOR})
+        assert await world.ask()
+        with pytest.raises(RuntimeError) as failed:
+            await _service(world)._try_delete(run)
+        assert classify_error(failed.value) == "timeout"
+
     def test_a_token_refresh_that_cannot_be_cancelled_does_not_stop_the_delete(self) -> None:
         service = EventService(MagicMock(), MagicMock(), MagicMock())
         refresh = MagicMock(cancel_connector_refresh=MagicMock(side_effect=RuntimeError("boom")))
@@ -316,6 +377,26 @@ class TestTheCacheMark:
         world.refusals = refusals
         await self._delete(world, marks)
         assert world.untouched() if refusals else world.gone()
+
+    @pytest.mark.parametrize("running", [False, True, RuntimeError("no answer")])
+    async def test_the_cache_goes_after_the_rows_unless_a_sync_did_not_stop(
+        self, world: World, monkeypatch: pytest.MonkeyPatch, running: bool | Exception,
+    ) -> None:
+        """A sync that goes on learns from the mark alone that it must stop fetching."""
+        coordinator = MagicMock(cancel_and_wait=AsyncMock(), request_stop=AsyncMock(return_value=False), is_running=AsyncMock(side_effect=[running]))
+        monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
+        rows_then: list[int] = []
+        marks = MagicMock(write_delete_marks=AsyncMock(), remove_deleted=AsyncMock(side_effect=lambda *_: rows_then.append(len(world.records))))
+        await self._delete(world, marks)
+        assert world.gone() and rows_then == ([0] if running is False else [])
+
+    async def test_a_cache_that_cannot_be_removed_does_not_fail_the_delete(self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        coordinator = MagicMock(cancel_and_wait=AsyncMock(), request_stop=AsyncMock(return_value=False), is_running=AsyncMock(return_value=False))
+        monkeypatch.setattr(event_service, "get_coordinator", lambda: coordinator)
+        marks = MagicMock(write_delete_marks=AsyncMock(), remove_deleted=AsyncMock(side_effect=OSError("stale file handle")))
+        await self._delete(world, marks)
+        marks.remove_deleted.assert_awaited_once_with(ORG, CONNECTOR)
+        assert world.gone()
 
     async def test_a_delete_refused_for_another_org_leaves_no_mark(self, world: World) -> None:
         marks = MagicMock(write_delete_marks=AsyncMock())

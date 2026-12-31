@@ -33,7 +33,7 @@ from app.services.messaging.kafka.handlers.entity import _superseded_by_a_newer_
 from app.services.notification.notification_service import NotificationService
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     import pytest
 
@@ -114,10 +114,11 @@ class World:
 
     # -- what people and the service do -----------------------------------------------------------------------------------
 
-    async def ask(self) -> bool | None:
+    async def ask(self, recheck: Callable[[], Awaitable[None]] | None = None) -> bool | None:
         with for_org(ORG, job="test"):
             return await connector_delete_request.request_connector_delete(
                 self.graph, self.broker, ORG, CONNECTOR, dict(self.app or {}), config_service=self.settings, actor=USER, logger=logger,
+                recheck=recheck,
             )
 
     async def delete(self) -> None:
@@ -470,6 +471,8 @@ def install(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
 
     for module in (connector_delete_request, connector_intents, conversation_redaction_intents, delete_notices, event_service, storage_release):
         monkeypatch.setattr(module, "get_epoch_timestamp_in_ms", lambda: world.now)
+    # A default argument keeps the function it was given when the module was loaded.
+    monkeypatch.setitem(storage_release.release_connector_storage.__kwdefaults__, "now_ms", lambda: world.now)
     monkeypatch.setattr(event_service, "_DELETE_TRY_WAITS_S", (0.0, 0.0))
     monkeypatch.setattr(event_service, "_delete_turns", asyncio.Semaphore(event_service._DELETES_AT_ONCE))
     monkeypatch.setattr(event_service, "get_coordinator", lambda: None)

@@ -64,11 +64,13 @@ describe('MCP code-graph tools', () => {
     expect(register().get('pipeshub_code_impact')!.config.description.startsWith('Use first')).to.equal(true)
   })
 
-  it('tells the agent to run impact before grep, in a short paragraph', () => {
-    const skill = CODE_GRAPH_INSTRUCTIONS.split('\n\n').find((p) => p.includes('before grep'))!
+  it('tells the agent to run impact and grep on an incomplete answer or a non-call use, in a short paragraph', () => {
+    const skill = CODE_GRAPH_INSTRUCTIONS.split('\n\n').find((p) => p.includes('grep if'))!
     expect(skill.length).to.be.below(600)
     expect(skill).to.include('call pipeshub_code_impact')
-    expect(skill).to.include('read only the files and')
+    expect(skill).to.include('read only what it lists')
+    expect(skill).to.include('`complete: false`')
+    expect(skill).to.include('used as a value') // call edges and the call-text scan see calls only
   })
 
   it('takes edge_types for impact, refuses an unknown one, and forwards it', async () => {
@@ -82,6 +84,22 @@ describe('MCP code-graph tools', () => {
     fetchStub.resolves(jsonResponse(200, {}))
     await tool.handler({ ...target, edge_types: ['CALLS'] })
     expect(JSON.parse(fetchStub.firstCall.args[1].body).edge_types).to.deep.equal(['CALLS'])
+  })
+
+  it('takes offset for impact and search, refuses a negative one, and forwards it', async () => {
+    for (const [name, args] of [
+      ['pipeshub_code_impact', { repo: 'x/y', file_path: 'a.py', qualified_name: 'function:a' }],
+      ['pipeshub_code_search', { repo: 'x/y', pattern: 'a' }],
+    ] as const) {
+      const tool = register().get(name)!
+      const schema = z.object(tool.config.inputSchema)
+      expect(schema.safeParse({ ...args, offset: 500 }).success, name).to.equal(true)
+      expect(schema.safeParse({ ...args, offset: -1 }).success, name).to.equal(false)
+      expect(schema.safeParse({ ...args, offset: 1.5 }).success, name).to.equal(false)
+      fetchStub.resolves(jsonResponse(200, {}))
+      await tool.handler({ ...args, offset: 500 })
+      expect(JSON.parse(fetchStub.lastCall.args[1].body).offset, name).to.equal(500)
+    }
   })
 
   it("forwards the caller's own token to the query service", async () => {
@@ -115,6 +133,22 @@ describe('MCP code-graph tools', () => {
     const result = await register().get('pipeshub_code_read')!.handler({ repo: 'x/y', file_path: 'a.py' })
     expect(result.isError).to.equal(true)
     expect(result.content[0].text).to.include('No indexed repository')
+  })
+
+  it("hands an unavailable answer's Retry-After to the agent as retry_after_s", async () => {
+    fetchStub.resolves(new Response(JSON.stringify({ error: 'graph unavailable' }), {
+      status: 503,
+      headers: { 'content-type': 'application/json', 'retry-after': '5' },
+    }))
+    const result = await register().get('pipeshub_code_read')!.handler({ repo: 'x/y', file_path: 'a.py' })
+    expect(result.isError).to.equal(true)
+    expect(JSON.parse(result.content[0].text)).to.deep.equal({ error: 'graph unavailable', retry_after_s: 5 })
+  })
+
+  it('adds no retry_after_s without a Retry-After', async () => {
+    fetchStub.resolves(jsonResponse(503, { error: 'graph unavailable' }))
+    const result = await register().get('pipeshub_code_read')!.handler({ repo: 'x/y', file_path: 'a.py' })
+    expect(JSON.parse(result.content[0].text)).to.deep.equal({ error: 'graph unavailable' })
   })
 
   it('reports an error payload in a 200 as an error', async () => {

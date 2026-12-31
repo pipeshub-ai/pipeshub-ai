@@ -53,7 +53,7 @@
    "writer": "node",
    "visibility": "owner",
    "data": {
-    "specDigest": "sha256:2f57d0816eae42c1ed12263b802d8b8ce009d669271e6d707a781f11cdbdee46",
+    "specDigest": "sha256:adad6975c79408c759c0ac7cf0f1a4fc89d5e283829d7720b3a16eda73476f7f",
     "spec": {
      "schemaVersion": 2,
      "harnessMajor": 2,
@@ -79,7 +79,7 @@
       "maxTokens": 1000000,
       "maxCostUsd": 5.0,
       "activeTimeS": 3600,
-      "calendarDeadline": "2027-01-01T00:00:00Z",
+      "calendarDeadline": "2099-01-01T00:00:00Z",
       "maxChildren": 0
      },
      "capabilitiesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
@@ -543,6 +543,7 @@
       "is_vlm_ocr_processed": false,
       "is_deleted": false,
       "owners": [],
+      "commenters_unlinked": 0,
       "people_unknown": [],
       "block_containers": {
        "block_groups": [],

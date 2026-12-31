@@ -41,6 +41,8 @@ from app.connectors.sources.github_teams.timestamps import (
 )
 from app.models.entities import CodeFileRecord
 from app.modules.parsers.code_parser.path_policy import PathPolicy
+from app.modules.parsers.code_parser.path_policy import PathPolicy as _PathPolicy
+from app.modules.parsers.code_parser.path_policy import rules_key as _rules_key
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from tests.support.log_capture import warnings_of
 from tests.unit.connectors.sources.test_github_teams.conftest import (
@@ -53,6 +55,8 @@ from tests.unit.connectors.sources.test_github_teams.conftest import (
     make_tree_element,
     ok_response,
 )
+
+_RULES = _rules_key(_PathPolicy())  # a checkpoint written under this build's built-in rules (one walk owed otherwise)
 
 pytestmark = pytest.mark.anyio
 
@@ -651,7 +655,7 @@ class TestBackfillFromHistory:
         sync = ReposSync(c)
         c.repos = sync
         sync._get_checkpoint = AsyncMock(
-            return_value={GitHubLiterals.LAST_COMMIT_SHA.value: _SYNCED_SHA} if checkpoint is None else checkpoint,
+            return_value={"builtin_rules": _RULES, GitHubLiterals.LAST_COMMIT_SHA.value: _SYNCED_SHA} if checkpoint is None else checkpoint,
         )
         sync.git.history.commit_dates = AsyncMock(return_value=from_history)
         sync.git.history.discard = AsyncMock()
@@ -1423,7 +1427,7 @@ class TestRunDispatch:
             type("Branch", (), {"commit": type("Commit", (), {"sha": "same-sha"})()})()
         )
         c.record_sync_point.read_sync_point.return_value = {
-            "last_commit_sha": "same-sha", "default_branch": "main",
+            "builtin_rules": _RULES, "last_commit_sha": "same-sha", "default_branch": "main",
         }
 
         sync = ReposSync(c)
@@ -1443,7 +1447,7 @@ class TestRunDispatch:
             type("Branch", (), {"commit": type("Commit", (), {"sha": "head-sha"})()})()
         )
         c.record_sync_point.read_sync_point.return_value = {
-            "last_commit_sha": "old-sha", "default_branch": "old-default-branch",
+            "builtin_rules": _RULES, "last_commit_sha": "old-sha", "default_branch": "old-default-branch",
         }
 
         sync = ReposSync(c)
@@ -1462,7 +1466,7 @@ class TestRunDispatch:
             type("Branch", (), {"commit": type("Commit", (), {"sha": "head-sha"})()})()
         )
         c.record_sync_point.read_sync_point.return_value = {
-            "last_commit_sha": "old-sha", "default_branch": "main",
+            "builtin_rules": _RULES, "last_commit_sha": "old-sha", "default_branch": "main",
         }
 
         sync = ReposSync(c)

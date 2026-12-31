@@ -950,6 +950,7 @@
       "queued": "En cola",
       "waitingForParsingCapacity": "Esperando capacidad de análisis. La indexación continúa automáticamente.",
       "stoppedByAdmin": "Un administrador detuvo la indexación de este archivo. Vuelve a indexarlo para reanudarla; si es un archivo de un repositorio de código, hay que reindexar el repositorio completo.",
+      "tooLargeForModel": "Este archivo se puede buscar, pero es demasiado grande para que el modelo de IA añada más detalles, como sus temas y categorías. Un administrador puede reducir la longitud de contexto del modelo en Workspace → Modelos de IA y luego reindexar el archivo (si es de un repositorio de código, el repositorio completo). También ayuda dividirlo en archivos más pequeños.",
       "manualIndexing": "Indexación manual",
       "empty": "Vacío",
       "paused": "En pausa",
@@ -2517,6 +2518,113 @@
     "triggerLabelNoName": "Menú del espacio de trabajo y la cuenta"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "Las fuentes personalizadas están desactivadas en Labs. Puedes revocar la credencial, pausar o quitar esta fuente.",
+      "title": "Fuentes propias",
+      "subtitle": "Contenido que tus propios programas envían a PipesHub",
+      "new": "Nueva fuente",
+      "emptyTitle": "Aún no hay fuentes propias",
+      "emptyDescription": "Crea una y entrega su credencial al programa que envía el contenido.",
+      "notFoundTitle": "No se encontró la fuente",
+      "notFound": "Puede que se haya eliminado.",
+      "noPermissionTitle": "No tienes acceso",
+      "noPermission": "Solo un administrador de tu organización puede gestionar las fuentes propias.",
+      "pause": "Pausar",
+      "resume": "Reanudar",
+      "remove": "Eliminar fuente",
+      "pauseFailed": "No se pudo pausar la fuente",
+      "resumeFailed": "No se pudo reanudar la fuente",
+      "removeFailed": "No se pudo eliminar la fuente",
+      "removeTitle": "¿Eliminar {{name}}?",
+      "removeMessage": "PipesHub borra todo lo que envió esta fuente y su credencial deja de funcionar. No se puede deshacer.",
+      "removingNote": "PipesHub está eliminando esta fuente y lo que envió.",
+      "pausedNote": "Mientras está en pausa, la fuente rechaza contenido nuevo. Lo que ya envió se puede seguir leyendo.",
+      "pausedClosedNote": "Mientras está en pausa, la fuente rechaza contenido nuevo.",
+      "showMore": "Mostrar más",
+      "moreFailed": "No se pudo actualizar la lista. Inténtalo de nuevo.",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "copyNamed": "Copiar: {{name}}",
+      "copyFailed": "Tu navegador no permitió copiar. Selecciona el texto y cópialo.",
+      "state": {
+        "active": "Activa",
+        "paused": "En pausa",
+        "removing": "Eliminando"
+      },
+      "create": {
+        "title": "Nueva fuente propia",
+        "description": "Tus propios programas le envían contenido, con las personas que pueden leer cada elemento. Cada elemento se indexa al llegar, así que las cargas grandes requieren tiempo y almacenamiento.",
+        "name": "Nombre",
+        "submit": "Crear fuente",
+        "failed": "No se pudo crear la fuente. Inténtalo de nuevo."
+      },
+      "send": {
+        "tokenAddress": "Dirección del token",
+        "pushAddress": "Dirección de envío de contenido",
+        "example": "Solicitudes de ejemplo"
+      },
+      "secret": {
+        "title": "Copia ahora el secreto de cliente",
+        "once": "Esta es la única vez que se muestra el secreto. Si lo pierdes, renueva la credencial.",
+        "clientId": "ID de cliente",
+        "clientSecret": "Secreto de cliente",
+        "done": "He guardado el secreto"
+      },
+      "credential": {
+        "title": "Credencial",
+        "description": "El programa que envía contenido inicia sesión con ella. Solo sirve para esta fuente.",
+        "none": "Esta fuente no tiene credencial, así que no se le puede enviar nada.",
+        "create": "Crear credencial",
+        "renew": "Renovar",
+        "revoke": "Revocar",
+        "createdAt": "Creada el {{date}}",
+        "createFailed": "No se pudo crear la credencial. Si la estabas renovando, puede que la anterior haya dejado de funcionar. Inténtalo de nuevo y entrega el nuevo secreto a tu programa.",
+        "revokeFailed": "No se pudo revocar la credencial",
+        "renewTitle": "¿Renovar la credencial?",
+        "renewMessage": "El secreto actual deja de funcionar de inmediato. Tu programa no podrá enviar contenido hasta que tenga el nuevo.",
+        "revokeTitle": "¿Revocar la credencial?",
+        "revokeMessage": "El secreto deja de funcionar de inmediato y no se puede recuperar. Lo que la fuente ya envió se conserva.",
+        "lastUsedAt": "Último uso {{date}}"
+      },
+      "status": {
+        "title": "Estado",
+        "items": "Registros",
+        "indexed": "Indexados",
+        "waiting": "En espera o indexando",
+        "failed": "Con errores",
+        "nothingYet": "Aún no ha llegado nada. El contenido aparecerá aquí cuando tu programa lo envíe.",
+        "behind_one": "La indexación va con retraso: {{count}} registro en espera.",
+        "behind_many": "La indexación va con retraso: {{count}} de registros en espera.",
+        "behind_other": "La indexación va con retraso: {{count}} registros en espera.",
+        "notIndexed": "Sin indexar"
+      },
+      "problems": {
+        "title": "Problemas",
+        "description": "Entradas que requieren atención",
+        "none": "No hay problemas."
+      },
+      "held": {
+        "title": "Personas en espera",
+        "description": "Direcciones cuyo acceso está pendiente. Una dirección necesita confirmación si ya se usó antes o si alguien eliminó o suspendió su cuenta, aunque no se completara.",
+        "none": "No hay direcciones en espera.",
+        "needsConfirmation": "Requiere confirmación",
+        "notJoined": "Pendiente de unirse",
+        "confirm": "Confirmar",
+        "confirmNamed": "Confirmar {{email}}",
+        "confirmTitle": "¿Confirmar el nuevo titular?",
+        "confirmMessage": "{{email}} ya se usó antes, o alguien eliminó o suspendió su cuenta. Confirma solo si la persona que la tiene ahora debe obtener acceso. No se entrega nada de lo enviado antes: se pide al origen que lo envíe de nuevo. No se puede deshacer.",
+        "confirmed": "{{email}} confirmado",
+        "confirmFailed": "No se pudo confirmar la dirección",
+        "checking": "Esta cuenta todavía se está comprobando. Inténtalo de nuevo en un minuto.",
+        "unchanged": "No se confirmó {{email}}. Revisa la lista e inténtalo de nuevo."
+      },
+      "reopen": {
+        "title": "Después de una restauración",
+        "description": "PipesHub se restauró desde una copia de seguridad. Este origen permanece cerrado para los lectores hasta que tu programa haya enviado todo de nuevo. Después, pide a la persona que administra tu servidor de PipesHub que vuelva a abrirlo.",
+        "closedTitle": "Origen cerrado",
+        "closedDescription": "Este origen permanece cerrado para los lectores hasta que tu programa haya enviado todo de nuevo. Después, pide a la persona que administra tu servidor de PipesHub que vuelva a abrirlo."
+      }
+    },
     "users": {
       "title": "Usuarios",
       "subtitle": "Lista de todos los usuarios que forman parte de tu espacio de trabajo.",
@@ -3548,6 +3656,13 @@
       },
       "modelPickerSelected": "Modelos seleccionados ({{count}})",
       "modelPickerSelectedHint": "Cada modelo se comprueba y se guarda por separado. Defina aquí su nombre, longitud de contexto y capacidades.",
+      "defaultEffortPlatform": "Predeterminado de la plataforma",
+      "defaultEffortHint": "Se usa cuando un chat o agente no elige uno. Los modelos sin este ajuste lo ignoran.",
+      "customEffortOption": "Personalizado",
+      "customEffortLabel": "Esfuerzo de razonamiento personalizado",
+      "customEffortPlaceholder": "p. ej. xhigh",
+      "customEffortHint": "Se envía al modelo tal como se escribe y se comprueba al guardar. Un nivel elegido en un chat o agente sigue teniendo prioridad.",
+      "customEffortInvalid": "Usa hasta 32 letras, dígitos, puntos, guiones o guiones bajos, empezando por una letra o un dígito. No se puede usar \"none\".",
       "modelPickerFieldFor": "{{field}} de {{model}}",
       "modelPickerDefaultFor": "Usar {{model}} como predeterminado",
       "modelPickerRemoveFor": "Quitar {{model}}",
@@ -5123,6 +5238,16 @@
             "label": "Respetar robots.txt",
             "help": "Omitir las páginas que el sitio pide a los rastreadores no visitar ni indexar."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Quién puede ver las páginas sincronizadas",
+            "help": "Miembros del espacio de trabajo de Notion de tu organización: las personas cuyo correo coincide con un miembro del espacio de trabajo de Notion pueden buscar en todas las páginas que este conector puede leer. Los invitados de Notion no se incluyen. Solo las personas que conecten su cuenta de Notion: cada persona encuentra solo las páginas que comparte desde esa cuenta, y quien no se haya conectado no encuentra nada. Tras un cambio, los resultados de búsqueda se actualizan en la próxima sincronización. Al cambiar a solo personas conectadas, algunas páginas pueden dejar de abrirse de inmediato.",
+            "options": {
+              "workspace": "Miembros del espacio de trabajo de Notion de tu organización",
+              "per_user": "Solo las personas que conecten su cuenta de Notion"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5144,7 +5269,12 @@
         "summaryOn": "{{label}} activado",
         "summaryOff": "{{label}} desactivado",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Acceso"
+          }
+        }
       },
       "presets": {
         "title": "Empezar desde",
@@ -5207,6 +5337,9 @@
         "stopped": "La última sincronización se detuvo antes de terminar",
         "partial": "La última sincronización terminó, pero no lo cubrió todo",
         "stoppedAfterFailure": "La última sincronización se detuvo. La anterior falló: {{reason}}",
+        "unpublished_one": "En la última lectura completa se omitió {{count, number}} archivo o página porque no está publicado en SharePoint. Para añadirlo, publíquelo allí o active «Include unpublished files» en los filtros.",
+        "unpublished_many": "En la última lectura completa se omitieron {{count, number}} archivos y páginas porque no están publicados en SharePoint. Para añadirlos, publíquelos allí o active «Include unpublished files» en los filtros.",
+        "unpublished_other": "En la última lectura completa se omitieron {{count, number}} archivos y páginas porque no están publicados en SharePoint. Para añadirlos, publíquelos allí o active «Include unpublished files» en los filtros.",
         "approximate": "Esta sincronización es demasiado grande para contar cada elemento con exactitud, así que no se muestran las cifras.",
         "viewRecords": "Ver registros",
         "run": {
@@ -5216,6 +5349,8 @@
           "content": "Leyendo de {{source}} · encontrados: {{found, number}} · nuevos o modificados: {{changed, number}}",
           "finishing": "Terminando: eliminando lo que {{source}} ya no tiene",
           "units": "Leyendo de {{source}} · {{unitName}}: {{done, number}} de {{total, number}} · encontrados: {{found, number}}",
+          "unpublished": "sin publicar: {{n, number}}",
+          "leftOut": "excluidos por filtros: {{n, number}}",
           "ofTotal": "Leyendo de {{source}} · {{found, number}} de {{total, number}}",
           "throttled": "En pausa: {{source}} nos pidió ir más despacio · se reanuda aproximadamente {{time}}",
           "stalled": "Sin progreso desde hace {{n, number}} min. Puede que el origen sea lento o no esté accesible."
@@ -5224,7 +5359,8 @@
           "left": "Preparando para búsqueda · pendientes: {{n, number}}",
           "leftWithEta": "Preparando para búsqueda · pendientes: {{n, number}} · {{eta}}",
           "inLine": "En espera para poder buscarse: {{n, number}}. Ahora mismo no se está indexando ninguno.",
-          "inLineHelp": "La indexación se comparte con otros conectores, así que estos elementos pueden estar esperando a que termine otro trabajo."
+          "inLineHelp": "La indexación se comparte con otros conectores, así que estos elementos pueden estar esperando a que termine otro trabajo.",
+          "onHold": "{{n, number}} en espera. La indexación está en pausa y continuará por sí sola más tarde."
         },
         "eta": {
           "underMinute": "menos de un minuto",
@@ -5245,6 +5381,7 @@
           "changed": "Nuevos o modificados",
           "unchanged": "Sin cambios",
           "removed": "Eliminados",
+          "unpublished": "Sin publicar",
           "filtered": "Excluidos por filtros",
           "failed": "No se pudieron indexar"
         },
@@ -5278,7 +5415,8 @@
           "notIndexed": "Sin indexar",
           "byType": "Por tipo",
           "showDetails": "Mostrar detalles",
-          "hideDetails": "Ocultar detalles"
+          "hideDetails": "Ocultar detalles",
+          "onHold": "En espera: indexación en pausa"
         },
         "actions": {
           "syncNow": "Sincronizar ahora",
@@ -5518,7 +5656,8 @@
           "signInHint": "{{source}} solo muestra las páginas a las que tienes acceso completo. Las subpáginas de una página que elijas se incluyen, también las nuevas. Para añadir más páginas después, vuelve a iniciar sesión.",
           "signingIn": "Esperando a {{source}}…",
           "signInFailed": "El inicio de sesión no se completó. Inténtalo de nuevo.",
-          "popupBlocked": "Tu navegador bloqueó la ventana de inicio de sesión. Permite las ventanas emergentes para este sitio e inténtalo de nuevo."
+          "popupBlocked": "Tu navegador bloqueó la ventana de inicio de sesión. Permite las ventanas emergentes para este sitio e inténtalo de nuevo.",
+          "signInHintInApp": "{{source}} muestra solo las páginas a las que tienes acceso completo. Solo se sincronizan las páginas que elijas, con sus subpáginas, incluidas las que se añadan después."
         },
         "admin": {
           "title": "Usuarios conectados",
@@ -5570,10 +5709,10 @@
           "needReconnect_many": "{{count}} tienen que volver a conectarse",
           "needReconnect_other": "{{count}} tienen que volver a conectarse",
           "search": "Buscar personas por nombre o correo",
-          "inviteEveryoneHint": "Todas las personas que aún no se han conectado",
           "inviteEveryone": "Invitar a todos ({{count}})",
           "noMatches": "Nadie coincide con «{{q}}»",
-          "nobody": "Aún no hay nadie. Las personas aparecen tras la próxima sincronización."
+          "nobody": "Aún no hay nadie. Las personas aparecen tras la próxima sincronización.",
+          "peopleList": "Personas que pueden conectarse"
         },
         "link": {
           "title": "Conecta tu cuenta de {{source}}",
@@ -5595,7 +5734,21 @@
           "rateLimited": "Demasiados intentos, inténtalo de nuevo en un minuto.",
           "cancelled": "Cancelaste el inicio de sesión.",
           "signInFailed": "El inicio de sesión no terminó. Inténtalo de nuevo."
-        }
+        },
+        "mine": {
+          "title": "Conectores que necesitan tu cuenta",
+          "description": "Conecta tu cuenta para ver en la búsqueda y el chat lo que puedes abrir allí.",
+          "loadError": "No pudimos cargar los conectores que necesitan tu cuenta."
+        },
+        "disconnect": "Desconectar",
+        "disconnectWho": "Desconectar tu cuenta de {{name}}",
+        "disconnectDialog": {
+          "title": "¿Desconectar tu cuenta de {{name}}?",
+          "message": "Dejarás de ver resultados de este conector hasta que vuelvas a conectarte.",
+          "pickAgain": "Para volver a conectarte, inicia sesión en {{source}} y elige tus páginas de nuevo.",
+          "confirming": "Desconectando…"
+        },
+        "disconnected": "Desconectado de {{name}}"
       },
       "indexPriorityNotice": "Priorizar la indexación de este conector",
       "indexPriorityNoticeEnterprise": "La prioridad de indexación forma parte de la Enterprise Edition."
@@ -5727,7 +5880,7 @@
         "requiredEnvPlaceholder": "Añadir un nombre de variable (p. ej. API_KEY)",
         "egressHosts": "Hosts a los que accede",
         "egressHostsPlaceholder": "Añadir un host (p. ej. api.example.com)",
-        "egressHostsHint": "Su runner de MCP solo accede a estos hosts. Cambiarlos cierra la sesión de todos en este servidor.",
+        "egressHostsHint": "Su runner de MCP solo accede a estos hosts, por HTTPS. Empieza un host con http:// si usa HTTP sin cifrar. Cambiarlos cierra la sesión de todos en este servidor.",
         "defaultTokenEnvHint": "Si no se indica ninguna variable, el token se pasa al comando como {{name}}.",
         "url": "URL",
         "authMode": "Modo de autenticación",
@@ -5868,6 +6021,7 @@
         },
         "saved": "Aprobaciones de herramientas guardadas",
         "saveError": "No se pudieron guardar las aprobaciones de herramientas",
+        "saveWaitForRules": "Las reglas de estas herramientas aún se están cargando. Inténtalo de nuevo en un momento.",
         "kindSource": {
           "name": "Agrupada por su nombre: el servidor no indica qué hace esta herramienta.",
           "none": "El servidor no indica qué hace esta herramienta, así que se trata como si cambiara datos."
@@ -7492,7 +7646,7 @@
         "refunded": "Esta compra se reembolsó, así que no tiene clave.",
         "subscriptionTitle": "Suscripción",
         "subscriptionDescription": "Esta instalación obtiene una clave nueva cada día mientras la suscripción esté activa.",
-        "subscriptionSeats": "{{seats}} usuarios, facturación {{plan}}",
+        "subscriptionSeats": "Usuarios: {{seats}}, facturación {{plan}}",
         "renewsOn": "Se renueva el {{date}}",
         "cancelledEndsOn": "Cancelada, termina el {{date}}",
         "pastDue": "El último pago no se completó: la tarjeta fue rechazada o tu banco quiere que lo confirmes. Abre Gestionar suscripción para pagar la factura pendiente, con esta tarjeta u otra. Después, tu clave de licencia se renueva sola.",
@@ -7505,14 +7659,14 @@
         "finishPayment": "Completar el pago",
         "seatsGoDown": "El número de usuarios bajará a {{seats}} el {{date}}. Hasta entonces conservas las plazas que pagaste.",
         "seatsHint": "Más usuarios: la diferencia por el resto del período se cobra ahora. Menos usuarios: se aplica en la próxima renovación, sin abono.",
-        "confirmSeatsTitle": "¿Cambiar a {{seats}} usuarios?",
+        "confirmSeatsTitle": "¿Cambiar el número de usuarios a {{seats}}?",
         "confirmSeatsMessage": "Usuarios que paga ahora: {{paid}}. La diferencia por el resto del periodo actual se cobra ahora en su método de pago guardado y no se reembolsa si después reduce el número.",
         "confirmSeats": "Cambiar y pagar",
         "confirmSeatsBusy": "Cobrando…",
         "seatsHintCancelled": "Esta suscripción termina el {{date}}, así que no hay una renovación en la que aplicar un número menor. Más usuarios: la diferencia por el resto del período se cobra ahora.",
         "seatsRenewalShort": "Ahora {{used}} personas ocupan una plaza, pero desde el {{date}} solo se cubren {{seats}}. Elimina usuarios o elige un número mayor antes de esa fecha. De lo contrario, no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar 14 días después.",
         "seatsTooMany": "Para más de {{max}} usuarios, escribe a {{email}}.",
-        "seatsAtLeast": "Al menos {{people}} usuarios: ese es el número de personas que ya tienen plaza aquí, contando las invitadas y las desactivadas.",
+        "seatsAtLeast": "Número mínimo de usuarios: {{people}}. Ese es el número de personas que ya tienen plaza aquí, contando las invitadas y las desactivadas.",
         "manageSubscription": "Gestionar suscripción",
         "subscriptionNotBilled": "Esta licencia no se cobra a través de Stripe, así que aquí no hay ninguna suscripción que gestionar. Para añadir usuarios o renovarla, escribe a {{email}}.",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
@@ -12365,7 +12519,7 @@
     "graceKeyEnded": "Tu clave de licencia terminó el {{ended}}. El periodo de gracia de la actualización mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "openLicensePage": "Abrir la configuración de la licencia",
     "ended": "Tu clave de licencia terminó el {{date}}, así que las funciones de pago están desactivadas. No se ha eliminado nada.",
-    "seatsFull": "Las {{seats}} plazas de tu licencia están ocupadas, contando los usuarios invitados y los desactivados. Para añadir a alguien más, añade plazas o elimina usuarios.",
+    "seatsFull": "Todas las plazas de tu licencia ({{seats}}) están ocupadas, contando los usuarios invitados y los desactivados. Para añadir a alguien más, añade plazas o elimina usuarios.",
     "seatsOver": "Tu instalación tiene {{used}} usuarios, contando los invitados y los desactivados; tu licencia cubre {{seats}}. No puedes añadir usuarios nuevos y las funciones de pago dejarán de funcionar el {{date}}.",
     "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios (desactivarlos no libera plazas) o amplíes la licencia a más usuarios.",
     "syncEndingKeyEnded": "Tu clave de licencia terminó el {{ended}}. Su periodo de gracia mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",

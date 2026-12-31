@@ -138,8 +138,8 @@ export function answerBlocks(markdown: string): AnswerBlock[] {
     if (heading) {
       endParagraph();
       const level = heading[1].length;
-      // Without the closing #s, in one pass.
-      const words = heading[2].trimEnd().replace(/(^|[^#])#+$/, '$1').trimEnd().replace(/\*\*/g, '');
+      // Without the closing #s, in one pass. As in CommonMark they need a space or tab before them: "C#" keeps its own.
+      const words = heading[2].trimEnd().replace(/(^|[ \t])#+$/, '$1').trimEnd().replace(/\*\*/g, '');
       if (level <= 2) blocks.push({ kind: 'heading', text: words });
       else {
         sectionIndex += 1;

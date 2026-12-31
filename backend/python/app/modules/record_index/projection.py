@@ -44,6 +44,7 @@ from app.modules.attributes.values_pass import (
     MAX_VALUE_PASSES,
     chunk_is_current,
     chunk_token,
+    connector_stale,
 )
 from app.modules.record_index.document import (
     _KIND_TYPE,
@@ -85,6 +86,8 @@ TYPE_ROWS: dict[str, tuple[str, str]] = {
     **dict.fromkeys(("PROJECT", "RELEASE", "ITERATION"), (CollectionNames.PROJECTS.value, "project")),
     "PULL_REQUEST": (CollectionNames.PULLREQUESTS.value, "pullRequest"),
     "DEAL": (CollectionNames.DEALS.value, "deal"),
+    **dict.fromkeys(("MAIL", "GROUP_MAIL"), (CollectionNames.MAILS.value, "mail")),
+    "FILE": (CollectionNames.FILES.value, "file"),
 }
 # Stored name -> row name, where they differ; the row names are those ``get_record_query_rows`` returns.
 _TYPE_FIELDS: dict[str, dict[str, str]] = {
@@ -96,8 +99,11 @@ _TYPE_FIELDS: dict[str, dict[str, str]] = {
     "project": {"status": "status", "priority": "priority", "leadName": "leadName", "health": "health",
                 "progress": "progress", "startDateTimestamp": "startAt", "targetDateTimestamp": "targetAt",
                 "completedAtTimestamp": "completedAt", "stateCategory": "stateCategory"},
+    # Not its labels, milestone or dates, which ``build_document`` leaves out of a pull request's document.
     "pullRequest": {"status": "status", "stateCategory": "stateCategory"},
     "deal": {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"},
+    "mail": {"subject": "subject"},
+    "file": {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"},
 }
 
 
@@ -118,7 +124,8 @@ def core_row(node: Mapping[str, Any], type_node: Mapping[str, Any] | None) -> di
         "recordGroupId": node.get("recordGroupId"), "createdAt": node.get("sourceCreatedAtTimestamp"),
         "updatedAt": node.get("sourceLastModifiedTimestamp"), "virtualRecordId": node.get("virtualRecordId"),
         "contentRev": node.get("contentRev"), "indexingStatus": node.get("indexingStatus"),
-        "ticket": None, "project": None, "pullRequest": None, "deal": None,
+        "mimeType": node.get("mimeType"), "sizeInBytes": node.get("sizeInBytes"),
+        "ticket": None, "project": None, "pullRequest": None, "deal": None, "file": None, "mail": None,
     }
     kind = type_row_of(node.get("recordType"))
     if kind is not None and type_node is not None:
@@ -143,21 +150,25 @@ def _attr_rev(node: Mapping[str, Any]) -> int:
     return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else 0
 
 
-def _connector_stale(node: Mapping[str, Any], definition: AttributeDefinition) -> bool:
-    # A record whose connector stamps no source version writes its values with the record itself, so they are current.
-    chunk = definition.values_chunk
-    return chunk > 0 and node.get(SOURCE_VERSION) is not None and not chunk_is_current(node, chunk)
-
-
 def _stale_chunk_tokens(node: Mapping[str, Any], definitions: Iterable[AttributeDefinition], connector_id: str) -> list[str]:
     """The tokens of the record's stale chunks that hold a key it could be filtered on: one of the connector's own that
-    the source claims (a chunk is a read of the source), not row-only (never written) and not free text (never filtered)."""
+    the source claims (a chunk is a read of the source), not row-only or stored only (never written) and not free text (never filtered)."""
     if node.get(SOURCE_VERSION) is None:
         return []
-    chunks = {d.values_chunk for d in definitions if d.connector_id == connector_id and not d.row_only
+    chunks = {d.values_chunk for d in definitions if d.connector_id == connector_id and not d.row_only and not d.stored_only
               and ClaimMethod.CONNECTOR in d.claim_methods
               and d.type is not AttributeType.TEXT and 1 <= d.values_chunk <= MAX_VALUE_PASSES}
     return [chunk_token(c) for c in sorted(chunks) if not chunk_is_current(node, c)]
+
+
+def _retyped_unknown(node: Mapping[str, Any], definitions: Iterable[AttributeDefinition], connector_id: str,
+                     decided: set[str]) -> list[str]:
+    """The keys retyped since the record's values were read that it holds no claim on: unknown, not absent, as the
+    record's value of the key may now be anything. Listed by key, since their chunk may be current."""
+    return sorted(d.key for d in definitions
+                  if d.type_gen > 0 and d.key not in decided and d.connector_id == connector_id and not d.row_only
+                  and not d.stored_only and ClaimMethod.CONNECTOR in d.claim_methods
+                  and d.type is not AttributeType.TEXT and connector_stale(node, d))
 
 
 def project_record(
@@ -203,12 +214,12 @@ def project_record(
         if definition is None:
             notes.unknown_attributes += 1
             continue
-        if definition.row_only:
+        if definition.row_only or definition.stored_only:
             notes.restricted_skipped += 1
             continue
         if definition.type is AttributeType.TEXT:
             continue
-        res = resolve(definition, connector_value=source.get(key), connector_stale=_connector_stale(node, definition),
+        res = resolve(definition, connector_value=source.get(key), connector_stale=connector_stale(node, definition),
                       extracted=parse_extracted_claims(extracted, key), verdicts=verdict_list, content_rev=content_rev)
         if res.draft:
             draft.append(key)
@@ -223,6 +234,7 @@ def project_record(
             elif res.method is ClaimMethod.CORRECTION:
                 corrected.append(key)
 
+    unknown.extend(_retyped_unknown(node, definitions.values(), connector_id, keys))
     unknown.extend(_stale_chunk_tokens(node, definitions.values(), connector_id))
     kw = sorted(set(attrs.kw))
     num = sorted(attrs.num, key=lambda e: (e["k"], e["v"]))

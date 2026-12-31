@@ -85,6 +85,7 @@ def _make_connector(
         created_by=created_by,
     )
     connector.creator_email = creator_email
+    connector.bring_item_keys_in_line = AsyncMock()     # its own tests: test_gitlab/test_item_keys.py
     return connector
 
 
@@ -615,6 +616,17 @@ class TestPersonalRunSync:
         connector._resolve_creator_identity.assert_awaited_once()
         connector.ensure_creator_user_app_relation.assert_awaited_once()
         connector.projects.sync_all_projects.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_stored_keys_are_brought_in_line_before_gitlab_is_asked(self) -> None:
+        connector = _make_connector()
+        connector.runtime = MagicMock()
+        connector.runtime.refresh_token_if_needed = AsyncMock(side_effect=RuntimeError("sign in again"))
+
+        with pytest.raises(RuntimeError, match="sign in again"):
+            await connector.run_sync()
+
+        connector.bring_item_keys_in_line.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_skips_ensure_group_when_no_creator_email(self) -> None:

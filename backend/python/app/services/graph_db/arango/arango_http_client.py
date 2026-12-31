@@ -186,7 +186,8 @@ def _sends_per_item(write: Callable[..., Awaitable[_W]]) -> Callable[..., Awaita
 
 
 def _record_schema_guarded(write: Callable[..., Awaitable[_W]]) -> Callable[..., Awaitable[_W]]:
-    """A write that may touch ``records``: a refusal by the records schema (errorNum 1620) is handled here.
+    """A write that may touch ``records`` or a guarded typed collection (``typed_guards``): a refusal by one of those schemas
+    (errorNum 1620) is handled here, by the guard of the schema that refused it.
 
     Inside a stream transaction the transaction is aborted before any caller code runs (a 1620 does not abort it
     on the server, and a handler that logs and goes on would commit the statements around it), and
@@ -198,15 +199,17 @@ def _record_schema_guarded(write: Callable[..., Awaitable[_W]]) -> Callable[...,
 
     @functools.wraps(write)
     async def run(self: "ArangoHTTPClient", *args: object, **kwargs: object) -> _W:
-        guard = self.record_guard
-        if guard is None:
+        # The records guard keeps the book of aborted transactions for every guarded schema.
+        book = self.record_guard
+        if book is None:
             return await write(self, *args, **kwargs)
         txn = signature.bind(self, *args, **kwargs).arguments.get("txn_id")
-        guard.check_usable(txn)
+        book.check_usable(txn)
         try:
             return await write(self, *args, **kwargs)
         except Exception as error:
-            if not is_record_schema_error(error):
+            guard = self._refusing_guard(error)
+            if guard is None:
                 raise
             if txn:
                 # Aborted first, whatever the schema says now: the server leaves the transaction open on a 1620, and a
@@ -217,8 +220,8 @@ def _record_schema_guarded(write: Callable[..., Awaitable[_W]]) -> Callable[...,
                 # A bad value is refused again on the rerun, whose attempts are bounded, and stays the cause of this error.
                 if not await guard.is_wide():
                     guard.note_narrow()
-                    self._widen_records_schema_in_background()
-                raise RecordSchemaNarrowError(f"the records schema refused a write in transaction {txn}; it was aborted") from error
+                    self._widen_records_schema_in_background(guard)
+                raise RecordSchemaNarrowError(f"the {guard.collection} schema refused a write in transaction {txn}; it was aborted") from error
             # Outside a transaction the statement wrote nothing. Whatever the schema says now (another process may have widened
             # it between the refusal and this check), it is sent once more; a data error fails again and is raised.
             guard.note_narrow()
@@ -228,16 +231,16 @@ def _record_schema_guarded(write: Callable[..., Awaitable[_W]]) -> Callable[...,
                 # The write already sent the refused items again after the widening; a refusal that is left is the data's, or the schema is still narrow.
                 if await guard.is_wide():
                     raise
-                raise RecordSchemaNarrowError("the records schema still refuses items of a batch after it was widened") from error
+                raise RecordSchemaNarrowError(f"the {guard.collection} schema still refuses items of a batch after it was widened") from error
             if mode not in ("update", "replace"):
                 if await guard.is_wide():
                     raise
-                raise RecordSchemaNarrowError("the records schema refused a write that cannot be sent again") from error
+                raise RecordSchemaNarrowError(f"the {guard.collection} schema refused a write that cannot be sent again") from error
         try:
             return await write(self, *args, **kwargs)
         except Exception as error:
-            if is_record_schema_error(error) and not await guard.is_wide():
-                raise RecordSchemaNarrowError("the records schema still refuses the write after it was widened") from error
+            if self._refusing_guard(error) is guard and not await guard.is_wide():
+                raise RecordSchemaNarrowError(f"the {guard.collection} schema still refuses the write after it was widened") from error
             raise
 
     return run
@@ -397,6 +400,10 @@ class ArangoHTTPClient:
         self.apps_guard: RecordSchemaGuard | None = None
         # The same for the record groups schema.
         self.record_group_guard: RecordSchemaGuard | None = None
+        self.user_guard: RecordSchemaGuard | None = None
+        # Typed record collections whose schema a guard keeps (by collection name): a write they refuse is handled as a records
+        # refusal is, so a refused typed write aborts the transaction that also writes its record.
+        self.typed_guards: dict[str, RecordSchemaGuard] = {}
         # The collections each open stream transaction may write, so a call can tell
         # whether a write it adds would be refused there (errorNum 1652).
         self._transaction_writes: dict[str, frozenset[str]] = {}
@@ -582,10 +589,10 @@ class ArangoHTTPClient:
         Returns:
             str: Transaction ID
         """
-        guard = self.record_guard
-        if guard is not None and guard.narrowed:
-            # a run of a transaction that was aborted by a schema refusal: give the widening up to 5 s to land
-            await guard.wait_wide()
+        for guard in (self.record_guard, *self.typed_guards.values()):
+            if guard is not None and guard.narrowed:
+                # a run of a transaction that was aborted by a schema refusal: give the widening up to 5 s to land
+                await guard.wait_wide()
         url = f"{self.base_url}/_db/{self.database}/_api/transaction/begin"
 
         payload = {
@@ -595,6 +602,7 @@ class ArangoHTTPClient:
                 "exclusive": exclusive or []
             }
         }
+        lock_timeout_seconds = store_timeout(lock_timeout_seconds)
         if lock_timeout_seconds is not None:
             payload["lockTimeout"] = lock_timeout_seconds
 
@@ -677,11 +685,30 @@ class ArangoHTTPClient:
         except Exception as exc:  # the caller gets RecordSchemaNarrowError; its owner's clean-up sends the abort again
             self.logger.warning("could not abort transaction %s: %s", txn_id, _error_text(exc))
 
-    def _widen_records_schema_in_background(self) -> None:
+    def _refusing_guard(self, error: BaseException | str) -> RecordSchemaGuard | None:
+        """The guard whose schema raised this 1620 (the records schema's or a typed collection's), or None."""
+        if self.record_guard is not None and is_record_schema_error(error):
+            return self.record_guard
+        return next((guard for guard in self.typed_guards.values() if guard.refused_by(error)), None)
+
+    async def _widen_for_refused_items(self, answers: list[Any]) -> list[int]:
+        """The positions of the per-item answers a guarded schema refused, after each refusing schema was widened."""
+        refused: dict[int, RecordSchemaGuard] = {}
+        for i, answer in enumerate(answers):
+            if isinstance(answer, dict) and answer.get("error"):
+                guard = self._refusing_guard(str(answer))
+                if guard is not None:
+                    refused[i] = guard
+        for guard in dict.fromkeys(refused.values()):
+            guard.note_narrow()
+            await guard.ensure_wide("1620")
+        return list(refused)
+
+    def _widen_records_schema_in_background(self, guard: RecordSchemaGuard | None = None) -> None:
         """Widen the schema in a task of its own, never inside the transaction that was refused."""
-        guard = self.record_guard
+        guard = guard or self.record_guard
         assert guard is not None
-        task = spawn_detached(guard.ensure_wide("1620"), name="record-schema-widen")
+        task = spawn_detached(guard.ensure_wide("1620"), name=f"{guard.collection}-schema-widen")
         task.add_done_callback(lambda t: t.cancelled() or t.exception())
 
     async def physical_memory_bytes(self) -> int | None:
@@ -1163,13 +1190,10 @@ class ArangoHTTPClient:
                 raise Exception(f"Batch insert failed (status={resp.status}): {error}")
 
         result = await _send_until_landed(documents, txn_id, send)
-        guard = self.record_guard
-        if guard is not None and not txn_id and isinstance(result, list):
-            # Items land one by one: the ones the records schema refused did not, the others did. Widen, then send only the refused ones.
-            refused = [i for i, answer in enumerate(result) if is_record_schema_error(str(answer)) and isinstance(answer, dict) and answer.get("error")]
+        if self.record_guard is not None and not txn_id and isinstance(result, list):
+            # Items land one by one: the ones a guarded schema refused did not, the others did. Widen, then send only the refused ones.
+            refused = await self._widen_for_refused_items(result)
             if refused:
-                guard.note_narrow()
-                await guard.ensure_wide("1620")
                 again = await _send_until_landed([documents[i] for i in refused], txn_id, send)
                 if isinstance(again, list) and len(again) == len(refused):
                     for i, answer in zip(refused, again):
@@ -1257,12 +1281,9 @@ class ArangoHTTPClient:
             answers = await _send_until_landed(docs, txn_id, send)
             if not isinstance(answers, list):
                 raise Exception(f"Batch upsert: an unexpected reply: {answers}")
-            guard = self.record_guard
-            if guard is not None and not txn_id:
-                refused = [i for i, a in enumerate(answers) if isinstance(a, dict) and a.get("error") and is_record_schema_error(str(a))]
+            if self.record_guard is not None and not txn_id:
+                refused = await self._widen_for_refused_items(answers)
                 if refused:
-                    guard.note_narrow()
-                    await guard.ensure_wide("1620")
                     again = await _send_until_landed([docs[i] for i in refused], txn_id, send)
                     if isinstance(again, list) and len(again) == len(refused):
                         for i, a in zip(refused, again):

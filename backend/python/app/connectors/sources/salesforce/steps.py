@@ -53,12 +53,16 @@ CASE_SOQL = (
     "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case"
 )
 TASK_SOQL = (
-    "SELECT Id, Subject, Status, Priority, ActivityDate, Description, WhoId, Who.Email, WhatId, What.Name, "
+    "SELECT Id, Subject, Status, Priority, ActivityDate, Description, WhoId, WhatId, What.Name, "
     "What.Type, OwnerId, TaskSubtype, Owner.Name, Owner.Email, CreatedBy.Name, CreatedBy.Email, "
     "CreatedDate, LastModifiedDate, SystemModstamp FROM Task"
 )
-# The file step reads each file's links with this select and a WHERE of its own.
-FILE_LINKS_SELECT = "SELECT ContentDocumentId, LinkedEntityId, LinkedEntity.Type FROM ContentDocumentLink"
+# The file step reads each file's links with this select and a WHERE of its own: the records it is on, the people it was
+# shared with, its owner, and whether it is private on those records.
+FILE_LINKS_SELECT = (
+    "SELECT ContentDocumentId, LinkedEntityId, LinkedEntity.Type, ContentDocument.SharingPrivacy, "
+    "ContentDocument.OwnerId FROM ContentDocumentLink"
+)
 
 # Every record step, in the order a sync runs them, with the query its parents are read from.
 STEPS: tuple[tuple[str, str], ...] = (
@@ -88,7 +92,7 @@ _PARENT_LOOKUPS: dict[str, tuple[str, ...]] = {
 }
 # Lookups read for a value only (a person's name or email, a flag), never as a stored parent.
 _VALUE_LOOKUPS = frozenset({
-    "id", "ownerid", "owner", "createdbyid", "createdby", "whoid", "who", "contact",
+    "id", "ownerid", "owner", "createdbyid", "createdby", "whoid", "contact",
     "convertedcontactid", "contentdocumentid", "contentdocument",
 })
 

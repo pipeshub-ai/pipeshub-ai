@@ -19,6 +19,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     SELECTION_ALONE_MESSAGE,
     SELECTION_OUTSIDE_MESSAGE,
 )
+from app.agents.actions.knowledge_graph.views import NOT_THE_WHOLE_LIST
 from app.modules.retrieval.selection_scope import within_connection
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
@@ -352,7 +353,7 @@ class TestListsInsideAKnowledgeBase:
         _, text = await execute_list_files(state, source_ids=["kb-big"], node_types=["record"], limit=20)
 
         assert len(_ids(text)) == 20
-        assert "(More items follow: call again with page=2.)" in text
+        assert text.splitlines()[-1].startswith(NOT_THE_WHOLE_LIST) and "page=2) for more" in text
 
     async def test_nothing_picked_lists_every_source_the_user_reads(self, graph: MagicMock) -> None:
         """The connector catalog leaves knowledge bases out, so a default chat

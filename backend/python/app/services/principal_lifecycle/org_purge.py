@@ -16,6 +16,8 @@ from app.config.constants.arangodb import CollectionNames, Connectors, ProgressS
 from app.connectors.core.base.version_time import drop_version_time_demand
 from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
+from app.connectors.sources.custom_source import removal as source_removals
+from app.connectors.sources.custom_source.model import is_custom_source
 from app.connectors.sources.local_repo import store as local_repo_store
 from app.core.org_context import org_of
 from app.modules.indexing.deleted_org import settle_deleted_org_records
@@ -45,7 +47,9 @@ GRAPH_BUDGET = 50_000
 # graph sweep). Entity cleanups stay: the indexing service settles them, and it may hold the only entity index.
 _INTENT_DIRECTORIES = (
     storage_release.PENDING_DIRECTORY,
+    storage_release.UNCONFIRMED_DIRECTORY,
     late_write_sweep.PENDING_DIRECTORY,
+    source_removals.PENDING_DIRECTORY,  # settled just before, by ``remove_org_sources``
 )
 # How long a pass waits for the org's records to leave the indexing queue before it erases them anyway: a record stuck
 # QUEUED or IN_PROGRESS (its event lost, its worker gone) would otherwise hold the erase forever.
@@ -310,9 +314,14 @@ def org_keyed_directories() -> tuple[str, ...]:
         DIRECTORY as REDACTION_INTENTS,
     )
     from app.connectors.services.flat_storage_migration import PROGRESS_DIRECTORY
+    from app.connectors.services.owed_files import NOTICE_DIRECTORY, OWED_DIRECTORY
+    from app.connectors.sources.custom_source.attributes import (
+        LOCK_DIRECTORY as SCHEMA_LOCKS,
+    )
     from app.harness.credentials.vault import VAULT_ROOT
     from app.modules.attributes.catalog_store import V2_ROOT as ATTRIBUTE_CATALOG_ROOT
     from app.modules.attributes.coverage import COVERAGE_ROOT
+    from app.modules.coding_sessions.service import SESSIONS_DIRECTORY
     from app.modules.demo_data.access import DEMO_DATA_DIRECTORY
     from app.modules.indexing.points_repair import STATE_DIRECTORY
     from app.modules.memory_index.watermarks import WATERMARK_DIRECTORY
@@ -322,7 +331,8 @@ def org_keyed_directories() -> tuple[str, ...]:
 
     return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY,
             f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS, WATERMARK_DIRECTORY, f"{ATTRIBUTE_CATALOG_ROOT}/",
-            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/", f"{CONFIRMATIONS_PREFIX}/")
+            f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/", f"{CONFIRMATIONS_PREFIX}/", SCHEMA_LOCKS,
+            OWED_DIRECTORY, NOTICE_DIRECTORY, SESSIONS_DIRECTORY)
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:
@@ -330,7 +340,7 @@ async def delete_org_global_keys(config_service: ConfigurationService, org_id: s
     storage migration state, demo data choices, harness credentials, the record index's attribute catalog
     and backfill checkpoints, the record index projector's watermarks, the conversation redaction intents of deleted connectors,
     the memory index's projection watermarks,
-    the attribute catalog and coverage, the tool confirmations of the org's agents), and the epoch state and precision pins of the
+    the attribute catalog and coverage, the tool confirmations of the org's agents, the stored files still to be removed), and the epoch state and precision pins of the
     org's collections and its pins in shared collections (``<collection>/<org>``). Org ids are unique tokens, so a
     collection whose name carries the id is the org's."""
     for directory in org_keyed_directories():
@@ -434,6 +444,13 @@ async def purge_org(
 
         if (waiting := await _projector_quiesce(deps, org_id, now)) is not None:
             return waiting
+        # Before the graph step: it takes the rows that name the uploaded files.
+        if not await source_removals.remove_org_sources(
+            lambda: source_removals.source_removal(deps.graph, deps.config_service),
+            deps.config_service, org_id, [_id(a) for a in connectors if is_custom_source(a)],
+        ):
+            return {"state": "busy", "at": now, "reason": "sourceFiles"}
+
         await delete_org_vectors(log, org_id, deps.registry, deps.vector_db, deps.entity_store)
         await deps.purge_paid_results(org_id)
         await asyncio.to_thread(local_repo_store.remove_org_dir, org_id, deps.local_repo_base)

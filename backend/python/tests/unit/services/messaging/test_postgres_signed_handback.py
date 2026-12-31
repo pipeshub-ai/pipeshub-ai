@@ -107,6 +107,7 @@ def _consumer(queue: _Queue, hand_backs: int = 0, group: str = "g", on_check=Non
     consumer = object.__new__(PgMessagingConsumer)
     consumer.logger = log
     consumer.indexing = True
+    consumer.disposition_sink = None
     consumer.config = SimpleNamespace(group_id=group)
     consumer.precision_filter = _Filter(hand_backs, on_check)
     consumer.queue = queue

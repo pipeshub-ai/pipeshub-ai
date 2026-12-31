@@ -18,7 +18,10 @@ def _request() -> MagicMock:
     req.state.user.get = lambda k, default=None: user.get(k, default)
     req.app.container.logger.return_value = MagicMock()
     # Platform settings never saved (soft delete off). A config service that cannot be read refuses the delete.
-    req.app.container.config_service.return_value.get_config = AsyncMock(return_value={})
+    config = req.app.container.config_service.return_value
+    config.get_config = AsyncMock(return_value={})
+    config.create_config_if_absent = AsyncMock(return_value=True)
+    config.delete_config = AsyncMock(return_value=True)
     return req
 
 
@@ -47,9 +50,23 @@ async def test_the_removal_is_published_before_the_record_is_deleted():
     assert order == [EventTypes.DELETE_STORED_DOCUMENTS.value, "delete"]
     provider.get_uploaded_document_ids.assert_awaited_once_with("kb-1", under_record_ids=["r1"])
     payload = kafka.publish_event.await_args.args[1]["payload"]
-    assert {k: v for k, v in payload.items() if k != "scheduledAt"} == {
+    assert {k: v for k, v in payload.items() if k not in ("scheduledAt", "owedId")} == {
         "orgId": "org-a", "connectorId": "kb-1", "documentIds": [DOC_ID],
     }
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_cannot_be_saved_as_owed_is_not_deleted() -> None:
+    provider, kafka, request = _provider(), AsyncMock(), _request()
+    request.app.container.config_service.return_value.create_config_if_absent.side_effect = ConnectionError("store down")
+
+    with pytest.raises(HTTPException) as caught:
+        await delete_record("r1", request, provider, kafka)
+
+    assert caught.value.status_code == 503
+    assert "nothing was deleted" in caught.value.detail
+    kafka.publish_event.assert_not_awaited()
+    provider.delete_record.assert_not_awaited()
 
 
 @pytest.mark.asyncio

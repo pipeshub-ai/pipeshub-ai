@@ -457,6 +457,10 @@ class TestBoxGetSignedUrl:
         record.external_record_id = "f1"
         record.external_record_group_id = None
         record.record_name = "doc.pdf"
+        # Nobody holds a grant on it.
+        processor = box_connector.data_entities_processor
+        processor.get_users_with_permission_to_node = AsyncMock(return_value=[])
+        processor.get_groups_with_access_to_record = AsyncMock(return_value=[])
         box_connector.data_source.downloads_get_download_file_url = AsyncMock(
             return_value=MagicMock(success=True, data="https://url.com")
         )

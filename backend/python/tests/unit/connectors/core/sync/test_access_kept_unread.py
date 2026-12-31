@@ -232,6 +232,14 @@ async def test_what_a_caller_says_it_read_does_not_hold_the_limit() -> None:
     assert await _lifts(proc, seen, _Graph({f"{RECORDS}/r", f"{GROUPS}/g1", f"{GROUPS}/g2"}))
 
 
+async def test_a_node_confirmed_in_one_collection_says_nothing_of_the_same_id_in_another() -> None:
+    proc, _, seen = _licensed()
+    for collection in (RECORDS, RECORD_GROUPS):
+        seen.add(collection, "one")
+    proc._note_access_read(CONNECTOR, RECORD_GROUPS, "one")
+    assert await access_kept_unread(_Graph({f"{RECORDS}/one", f"{RECORD_GROUPS}/one"}), seen) == {RECORDS: ["one"]}
+
+
 async def test_a_record_read_through_what_it_is_filed_under_still_holds_with_access_of_its_own() -> None:
     proc, _, seen = _licensed()
     proc.note_kept_records(CONNECTOR, ["r"], access_read=True)
@@ -482,6 +490,7 @@ async def _dropbox_suspended(c: MagicMock) -> None:
 
 
 async def _sharepoint(c: MagicMock) -> None:
+    c._lifts_limit, c._removal_unfinished = False, set()
     await SharePointConnector._keep_stored_record_group(c, "drive")
 
 
@@ -610,12 +619,18 @@ _GRANTS_SETTLED_AT = {
     "ee/permission_sync/google_drive_workspace.py": (1, "every holder was asked whether they still open the file"),
     "ee/permission_sync/salesforce.py": (1, "it writes the whole list of grants itself"),
 }
+# ``_note_access_read`` outside the processor: the connector itself read and wrote the whole list of grants of the node.
+_READ_AND_WRITTEN_AT = {
+    "ee/permission_sync/salesforce.py": (1, "the grants of an account, once everybody's access was read"),
+}
+_PROCESSOR = "connectors/core/base/data_processor/data_source_entities_processor.py"
 
 
 def test_only_the_listed_calls_say_the_access_they_keep_was_read() -> None:
     keeps: set[str] = set()
     said: Counter[str] = Counter()
     settled: Counter[str] = Counter()
+    written: Counter[str] = Counter()
     for folder in ("connectors/sources", "connectors/core", "ee/permission_sync"):
         for path in (_ROOT / folder).rglob("*.py"):
             name = path.relative_to(_ROOT).as_posix()
@@ -626,6 +641,8 @@ def test_only_the_listed_calls_say_the_access_they_keep_was_read() -> None:
                     keeps.add(name)
                     said[name] += any(k.arg == "access_read" for k in node.keywords)
                 settled[name] += node.func.attr == "note_records_grants_read"
+                written[name] += node.func.attr == "_note_access_read" and name != _PROCESSOR
     assert len(keeps) > 30, "the walk found the connectors"
     assert dict(+said) == {name: count for name, (count, _) in _ACCESS_READ_AT.items()}
     assert dict(+settled) == {name: count for name, (count, _) in _GRANTS_SETTLED_AT.items()}
+    assert dict(+written) == {name: count for name, (count, _) in _READ_AND_WRITTEN_AT.items()}

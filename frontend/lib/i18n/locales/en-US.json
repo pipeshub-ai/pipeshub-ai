@@ -959,6 +959,7 @@
       "queued": "Queued",
       "waitingForParsingCapacity": "Waiting for parsing capacity. Indexing continues automatically.",
       "stoppedByAdmin": "Indexing of this file was stopped by an administrator. Reindex it to start again; a file of a code repository starts again when the whole repository is reindexed.",
+      "tooLargeForModel": "This file is searchable, but it is too large for the AI model to add extra details such as its topics and categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file (for a file of a code repository, the whole repository). Splitting it into smaller files also helps.",
       "manualIndexing": "Manual indexing",
       "empty": "Empty",
       "paused": "Paused",
@@ -2492,6 +2493,112 @@
     "triggerLabelNoName": "Workspace and account menu"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "Custom sources are turned off in Labs. You can revoke the credential, pause or remove this source.",
+      "title": "Custom sources",
+      "subtitle": "Content that your own programs send to PipesHub",
+      "new": "New source",
+      "emptyTitle": "No custom sources yet",
+      "emptyDescription": "Create one, then give its credential to the program that sends the content.",
+      "notFoundTitle": "Source not found",
+      "notFound": "It may have been removed.",
+      "noPermissionTitle": "You don't have access",
+      "noPermission": "Only an admin of your organization can manage custom sources.",
+      "pause": "Pause",
+      "resume": "Resume",
+      "remove": "Remove source",
+      "pauseFailed": "Couldn't pause the source",
+      "resumeFailed": "Couldn't resume the source",
+      "removeFailed": "Couldn't remove the source",
+      "removeTitle": "Remove {{name}}?",
+      "removeMessage": "PipesHub deletes everything this source sent, and its credential stops working. You can't undo this.",
+      "removingNote": "PipesHub is removing this source and what it sent.",
+      "pausedNote": "While paused, the source refuses new content. What it already sent stays readable.",
+      "pausedClosedNote": "While paused, the source refuses new content.",
+      "showMore": "Show more",
+      "moreFailed": "Couldn't update the list. Try again.",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyNamed": "Copy: {{name}}",
+      "copyFailed": "Your browser didn't allow copying. Select the text and copy it yourself.",
+      "state": {
+        "active": "Active",
+        "paused": "Paused",
+        "removing": "Removing"
+      },
+      "create": {
+        "title": "New custom source",
+        "description": "Your own programs send content to it, with the people who may read each item. Each item is indexed after it arrives, so large loads take time and storage.",
+        "name": "Name",
+        "submit": "Create source",
+        "failed": "Couldn't create the source. Try again."
+      },
+      "send": {
+        "tokenAddress": "Token address",
+        "pushAddress": "Address to send content to",
+        "example": "Example requests"
+      },
+      "secret": {
+        "title": "Copy the client secret now",
+        "once": "This is the only time the secret is shown. If you lose it, renew the credential.",
+        "clientId": "Client ID",
+        "clientSecret": "Client secret",
+        "done": "I've saved the secret"
+      },
+      "credential": {
+        "title": "Credential",
+        "description": "The program that sends content signs in with this. It works for this source only.",
+        "none": "This source has no credential, so nothing can be sent to it.",
+        "create": "Create credential",
+        "renew": "Renew",
+        "revoke": "Revoke",
+        "createdAt": "Created {{date}}",
+        "createFailed": "Couldn't create the credential. If you were renewing, the old one may have stopped working. Try again and give the new secret to your program.",
+        "revokeFailed": "Couldn't revoke the credential",
+        "renewTitle": "Renew the credential?",
+        "renewMessage": "The current secret stops working at once. Your program can't send content until it has the new one.",
+        "revokeTitle": "Revoke the credential?",
+        "revokeMessage": "The secret stops working at once and can't be restored. What the source already sent stays.",
+        "lastUsedAt": "Last used {{date}}"
+      },
+      "status": {
+        "title": "Status",
+        "items": "Records",
+        "indexed": "Indexed",
+        "waiting": "Waiting or indexing",
+        "failed": "Failed",
+        "nothingYet": "Nothing has arrived yet. Content appears here after your program sends it.",
+        "behind_one": "Indexing is falling behind: {{count}} record is waiting.",
+        "behind_other": "Indexing is falling behind: {{count}} records are waiting.",
+        "notIndexed": "Not indexed"
+      },
+      "problems": {
+        "title": "Problems",
+        "description": "Records that need attention",
+        "none": "No problems."
+      },
+      "held": {
+        "title": "People on hold",
+        "description": "Addresses whose access is waiting. An address needs confirmation if it was used before, or if someone removed or suspended its account, even if that didn't finish.",
+        "none": "No addresses are waiting.",
+        "needsConfirmation": "Needs confirmation",
+        "notJoined": "Waiting to join",
+        "confirm": "Confirm",
+        "confirmNamed": "Confirm {{email}}",
+        "confirmTitle": "Confirm the new holder?",
+        "confirmMessage": "{{email}} was used before, or someone removed or suspended its account. Confirm only if the person who has it now should get access. Nothing sent before is handed over: the source is asked to send it again. You can't undo this.",
+        "confirmed": "{{email}} confirmed",
+        "confirmFailed": "Couldn't confirm the address",
+        "checking": "This account is still being checked. Try again in a minute.",
+        "unchanged": "{{email}} was not confirmed. Check the list and try again."
+      },
+      "reopen": {
+        "title": "After a restore",
+        "description": "PipesHub was restored from a backup. This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it.",
+        "closedTitle": "Source closed",
+        "closedDescription": "This source stays closed to readers until your program has sent everything again. Then ask the person who runs your PipesHub server to reopen it."
+      }
+    },
     "users": {
       "title": "Users",
       "subtitle": "List of all the users who are part of your workspace.",
@@ -3600,6 +3707,13 @@
       },
       "modelPickerSelected": "Selected models ({{count}})",
       "modelPickerSelectedHint": "Each model is checked and saved on its own. Set its name, context length, and capabilities here.",
+      "defaultEffortPlatform": "Platform default",
+      "defaultEffortHint": "Used when a chat or agent does not choose one. Models without such a setting ignore it.",
+      "customEffortOption": "Custom",
+      "customEffortLabel": "Custom reasoning effort",
+      "customEffortPlaceholder": "e.g. xhigh",
+      "customEffortHint": "Sent to the model exactly as typed, and checked when you save. A level chosen in a chat or on an agent still wins.",
+      "customEffortInvalid": "Use up to 32 letters, digits, dots, dashes or underscores, starting with a letter or digit. \"none\" cannot be used.",
       "modelPickerFieldFor": "{{field}} for {{model}}",
       "modelPickerDefaultFor": "Make {{model}} the default",
       "modelPickerRemoveFor": "Remove {{model}}",
@@ -5181,6 +5295,16 @@
             "label": "Respect robots.txt",
             "help": "Skip pages the site asks crawlers not to visit or index."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Who can see synced pages",
+            "help": "Notion workspace members in your organization: people whose email matches a Notion workspace member can search every page this connector can read. Notion guests are not included. Only people who connect their Notion account: each person finds only the pages they share from that account, and people who have not connected find nothing. After a change, search results update at the next sync. Switching to connected people only can stop pages opening right away.",
+            "options": {
+              "workspace": "Notion workspace members in your organization",
+              "per_user": "Only people who connect their Notion account"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5202,7 +5326,12 @@
         "summaryOn": "{{label}} on",
         "summaryOff": "{{label}} off",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Access"
+          }
+        }
       },
       "presets": {
         "title": "Start from",
@@ -5265,6 +5394,8 @@
         "stopped": "Last sync was stopped before it finished",
         "partial": "Last sync finished, but didn't cover everything",
         "stoppedAfterFailure": "Last sync was stopped. The one before it failed: {{reason}}",
+        "unpublished_one": "At the last complete read, {{count, number}} file or page was left out because it isn't published in SharePoint. To add it, publish it there or turn on “Include unpublished files” in the filters.",
+        "unpublished_other": "At the last complete read, {{count, number}} files and pages were left out because they aren't published in SharePoint. To add them, publish them there or turn on “Include unpublished files” in the filters.",
         "approximate": "This sync is too large to count every item exactly, so its counts are not shown.",
         "viewRecords": "View records",
         "run": {
@@ -5274,6 +5405,8 @@
           "content": "Reading from {{source}} · {{found, number}} found · {{changed, number}} new or changed",
           "finishing": "Finishing up: removing what {{source}} no longer has",
           "units": "Reading from {{source}} · {{unitName}}: {{done, number}} of {{total, number}} · {{found, number}} found",
+          "unpublished": "{{n, number}} not published",
+          "leftOut": "{{n, number}} left out by filters",
           "ofTotal": "Reading from {{source}} · {{found, number}} of {{total, number}}",
           "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
           "stalled": "No progress for {{n, number}} min. The source may be slow or unreachable."
@@ -5282,7 +5415,8 @@
           "left": "Making searchable · {{n, number}} left",
           "leftWithEta": "Making searchable · {{n, number}} left · {{eta}}",
           "inLine": "{{n, number}} waiting to be made searchable. None are being indexed right now.",
-          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work."
+          "inLineHelp": "Indexing is shared with other connectors, so these items may be waiting behind other work.",
+          "onHold": "{{n, number}} waiting. Indexing is paused right now and continues by itself later."
         },
         "eta": {
           "underMinute": "less than a minute",
@@ -5303,6 +5437,7 @@
           "changed": "New or changed",
           "unchanged": "Unchanged",
           "removed": "Removed",
+          "unpublished": "Not published",
           "filtered": "Left out by filters",
           "failed": "Couldn't be indexed"
         },
@@ -5336,7 +5471,8 @@
           "notIndexed": "Not indexed",
           "byType": "By type",
           "showDetails": "Show details",
-          "hideDetails": "Hide details"
+          "hideDetails": "Hide details",
+          "onHold": "Waiting: indexing is paused"
         },
         "actions": {
           "syncNow": "Sync now",
@@ -5575,7 +5711,8 @@
           "signInHint": "{{source}} lists only pages you have full access to. Sub-pages of a page you pick are included, also new ones. To add more pages later, sign in again.",
           "signingIn": "Waiting for {{source}}…",
           "signInFailed": "Sign-in did not complete. Try again.",
-          "popupBlocked": "Your browser blocked the sign-in window. Allow pop-ups for this site and try again."
+          "popupBlocked": "Your browser blocked the sign-in window. Allow pop-ups for this site and try again.",
+          "signInHintInApp": "{{source}} lists only pages you have full access to. Only the pages you pick are synced, with their sub-pages, including ones added later."
         },
         "admin": {
           "title": "Connected users",
@@ -5623,10 +5760,10 @@
           "needReconnect_one": "{{count}} needs to reconnect",
           "needReconnect_other": "{{count}} need to reconnect",
           "search": "Search people by name or email",
-          "inviteEveryoneHint": "Everyone who hasn't connected yet",
           "inviteEveryone": "Invite all ({{count}})",
           "noMatches": "No one matches “{{q}}”",
-          "nobody": "No one to show yet. People appear after the next sync."
+          "nobody": "No one to show yet. People appear after the next sync.",
+          "peopleList": "People who can connect"
         },
         "link": {
           "title": "Connect your {{source}} account",
@@ -5648,7 +5785,21 @@
           "rateLimited": "Too many attempts, try again in a minute.",
           "cancelled": "You cancelled the sign-in.",
           "signInFailed": "The sign-in did not finish. Try again."
-        }
+        },
+        "mine": {
+          "title": "Connectors that need your account",
+          "description": "Connect your account to see what you can open there in search and chat.",
+          "loadError": "We couldn't load the connectors that need your account."
+        },
+        "disconnect": "Disconnect",
+        "disconnectWho": "Disconnect your account from {{name}}",
+        "disconnectDialog": {
+          "title": "Disconnect your account from {{name}}?",
+          "message": "You stop seeing results from this connector until you connect again.",
+          "pickAgain": "To connect again, you sign in with {{source}} and pick your pages again.",
+          "confirming": "Disconnecting…"
+        },
+        "disconnected": "Disconnected from {{name}}"
       },
       "indexPriorityNotice": "Prioritize indexing for this connector",
       "indexPriorityNoticeEnterprise": "Indexing priority is part of the Enterprise Edition."
@@ -5780,7 +5931,7 @@
         "requiredEnvPlaceholder": "Add an env var name (e.g. API_KEY)",
         "egressHosts": "Hosts it reaches",
         "egressHostsPlaceholder": "Add a host (e.g. api.example.com)",
-        "egressHostsHint": "Its MCP runner reaches only these hosts. Changing them signs everyone out of this server.",
+        "egressHostsHint": "Its MCP runner reaches only these hosts, over HTTPS. Start a host with http:// if it uses unencrypted HTTP. Changing them signs everyone out of this server.",
         "defaultTokenEnvHint": "With no variables listed, the token is passed to the command as {{name}}.",
         "url": "URL",
         "authMode": "Auth mode",
@@ -5918,6 +6069,7 @@
         },
         "saved": "Tool approvals saved",
         "saveError": "Couldn't save the tool approvals",
+        "saveWaitForRules": "The rules for these tools are still loading. Try again in a moment.",
         "kindSource": {
           "name": "Grouped by its name: the server doesn't say what this tool does.",
           "none": "The server doesn't say what this tool does, so it's treated as changing data."
@@ -7424,7 +7576,7 @@
         "refunded": "This purchase was refunded, so it has no key.",
         "subscriptionTitle": "Subscription",
         "subscriptionDescription": "This installation fetches a fresh key every day while the subscription runs.",
-        "subscriptionSeats": "{{seats}} users, billed {{plan}}",
+        "subscriptionSeats": "Users: {{seats}}, billed {{plan}}",
         "renewsOn": "Renews on {{date}}",
         "cancelledEndsOn": "Cancelled, ends on {{date}}",
         "pastDue": "The last payment didn't go through: the card was declined, or your bank wants you to confirm it. Open Manage subscription to pay the open invoice, with this card or another. Your license key then renews by itself.",
@@ -7437,14 +7589,14 @@
         "finishPayment": "Finish payment",
         "seatsGoDown": "The number of users goes down to {{seats}} on {{date}}. Until then you keep the seats you paid for.",
         "seatsHint": "More users: the difference for the rest of the period is charged now. Fewer users: starts at the next renewal, with no credit.",
-        "confirmSeatsTitle": "Change to {{seats}} users?",
+        "confirmSeatsTitle": "Change the number of users to {{seats}}?",
         "confirmSeatsMessage": "Users you pay for today: {{paid}}. The difference for the rest of the current period is charged to your saved payment method now, and is not refunded if you lower the number later.",
         "confirmSeats": "Change and pay",
         "confirmSeatsBusy": "Charging…",
         "seatsHintCancelled": "This subscription ends on {{date}}, so there is no renewal for a lower number to start at. More users: the difference for the rest of the period is charged now.",
         "seatsRenewalShort": "{{used}} people hold a seat now, but only {{seats}} are covered from {{date}}. Remove users or choose a higher number before then. Otherwise no new users can be added, and paid features stop 14 days later.",
         "seatsTooMany": "For more than {{max}} users, email {{email}}.",
-        "seatsAtLeast": "At least {{people}} users: that many people already hold a seat here, counting invited and deactivated users.",
+        "seatsAtLeast": "Minimum number of users: {{people}}. That many people already hold a seat here, counting invited and deactivated users.",
         "manageSubscription": "Manage subscription",
         "subscriptionNotBilled": "This license isn't billed through Stripe, so there is no subscription to manage here. To add users or renew it, write to {{email}}.",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
@@ -12152,7 +12304,7 @@
     "graceKeyEnded": "Your license key ended on {{ended}}. The upgrade grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "openLicensePage": "Open license settings",
     "ended": "Your license key ended on {{date}}, so paid features are off. Nothing was deleted.",
-    "seatsFull": "All {{seats}} seats on your license are in use, counting invited and deactivated users. To add anyone else, add seats or remove users.",
+    "seatsFull": "All seats on your license ({{seats}}) are in use, counting invited and deactivated users. To add anyone else, add seats or remove users.",
     "seatsOver": "Your install has {{used}} users, counting invited and deactivated ones; your license covers {{seats}}. No new users can be added, and paid features stop on {{date}}.",
     "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or license more users.",
     "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",

@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.connector.failure_notices import (
     ReconnectRequiredError,
@@ -61,6 +62,7 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    generated_files_filter_field,
     include_paths_filter_field,
     pinned_revisions_filter_field,
 )
@@ -200,6 +202,8 @@ class GitHubPersonalProjectsSync(ProjectsSync):
                     continue
                 owner, name = full_name.split("/", 1)
                 res = await c.runtime.ds_call(c.data_source.get_repo, owner, name)
+                if res.status_code == HttpStatusCode.NOT_FOUND.value and full_name not in self._gone_by_name:
+                    self._gone_by_name.append(full_name)  # sync_all_repos tells the owner
                 if not res.success or not res.data:
                     complete = complete and res.status_code == 404
                     self.logger.warning("Repository not found or inaccessible: %s (%s)", full_name, res.error)
@@ -408,6 +412,7 @@ class GitHubPersonalIssuesSync(IssuesSync):
             display_name="Index Test Files",
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=False,
         ))
+        .add_filter_field(generated_files_filter_field())
         .add_filter_field(CommonFields.enable_manual_sync_filter())
         .with_agent_support(False)
     )

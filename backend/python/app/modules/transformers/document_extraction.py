@@ -54,7 +54,11 @@ from app.utils.streaming import (
     answer_error_class,
     invoke_with_structured_output_and_reflection,
 )
-from app.utils.user_errors import provider_error_code
+from app.utils.user_errors import (
+    ENRICHMENT_TOO_LARGE,
+    provider_error_code,
+    refused_as_too_large,
+)
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
@@ -386,6 +390,15 @@ class ExtractionContentFilteredError(ExtractionLLMError):
         super().__init__("The AI provider's content filter refused this document, so it was not classified")
 
 
+class ExtractionTooLargeError(ExtractionLLMError):
+    """The provider refused the request for its size, as it would on every retry."""
+
+    code = "LLM_REQUEST_TOO_LARGE"
+
+    def __init__(self) -> None:
+        super().__init__(ENRICHMENT_TOO_LARGE)
+
+
 # The machine codes only: a provider's message, or a model answer quoted in a schema error, can hold the document's text.
 _CONTENT_FILTER_CODES = frozenset({"content_filter", "content_policy_violation", "responsibleaipolicyviolation"})
 
@@ -393,6 +406,8 @@ _CONTENT_FILTER_CODES = frozenset({"content_filter", "content_policy_violation",
 def _call_failed(call: str, exc: Exception) -> ExtractionLLMError:
     if (error_class.provider_code(exc) or "").lower() in _CONTENT_FILTER_CODES:
         return ExtractionContentFilteredError()
+    if refused_as_too_large(exc):
+        return ExtractionTooLargeError()
     return ExtractionLLMError(f"{call} call failed: {exc}")
 
 
@@ -510,6 +525,14 @@ def find_code_summary_block(blocks: list[Block]) -> Optional[Block]:
         ):
             return block
     return None
+
+
+def mark_generated(container: "BlocksContainer | None") -> None:
+    """Say in a code file's summary block that it was indexed symbols-only: the classify stage reads it from the stored
+    blocks and skips the file whatever route reaches it (``code_classification_skip_reason``)."""
+    summary = find_code_summary_block(container.blocks) if container is not None else None
+    if summary is not None:
+        summary.data = {**(summary.data if isinstance(summary.data, dict) else {}), "generated": True}
 
 
 def _bounded_context(context_length: int, budget: "EndpointBudget") -> int:
@@ -846,6 +869,7 @@ class DocumentExtraction(Transformer):
                 # Not None: that reads as nothing to classify, which is final.
                 raise _call_failed("Document classification", e) from e
 
+        dropped = 0
         try:
             parsed_response = await classify(document)
         except ExtractionLLMError as e:
@@ -862,6 +886,8 @@ class DocumentExtraction(Transformer):
                 extra={"error_type": type(e).__name__},
             )
             document = text_only
+        if dropped:
+            # Not inside the except: a failure of this call would carry the first refusal as its context, and be read as it.
             parsed_response = await classify(document)
         if parsed_response is not None:
             self.logger.debug("Document classification parsed successfully")
@@ -978,7 +1004,8 @@ class DocumentExtraction(Transformer):
             return _NOT_CODE
         summary_data = summary_block.data if isinstance(summary_block.data, dict) else {}
         skip_reason = code_classification_skip_reason(
-            summary_data.get("file_path"), BlocksContainer(blocks=blocks, block_groups=block_groups or [])
+            summary_data.get("file_path"), BlocksContainer(blocks=blocks, block_groups=block_groups or []),
+            generated=summary_data.get("generated") is True,
         )
         if skip_reason:
             self.logger.debug("Skipping LLM classification of code file: %s", skip_reason)

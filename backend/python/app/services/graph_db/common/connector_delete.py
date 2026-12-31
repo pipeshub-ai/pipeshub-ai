@@ -23,8 +23,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from app.config.constants.arangodb import CollectionNames
 from app.edition import extra_record_describing_nodes
 from app.services.graph_db.common.app_visibility import is_app_deleting
-from app.services.graph_db.common.orphan_nodes import RECORDS, _record_link
-from app.services.graph_db.conditions import EdgeSpec
+from app.services.graph_db.common.orphan_nodes import PEOPLE, RECORDS, _record_link
+from app.services.graph_db.conditions import EQ, IS_NULL, Cond, EdgeSpec
 from app.services.graph_db.deletion_log import SCOPE_CONNECTOR
 from app.services.graph_db.taxonomy import TAXONOMY_COLLECTIONS
 from app.utils import error_class
@@ -50,6 +50,17 @@ STARTED = "started"
 RECORD_GROUP_IDS = "recordGroup"
 VIRTUAL_RECORD_IDS = "virtualRecord"
 LABEL = "label:"
+#: How a node of a connector is linked to the people it names who are no users, seen from the node: who wrote or owns a record, a grant or
+#: a membership of an outsider, an outsider's link to the app.
+PEOPLE_LINKS = (
+    EdgeSpec(CollectionNames.ENTITY_RELATIONS.value, "out", PEOPLE),
+    EdgeSpec(CollectionNames.PERMISSION.value, "in", PEOPLE),
+    EdgeSpec(CollectionNames.USER_APP_RELATION.value, "in", PEOPLE),
+)
+#: The collections of ``_NAMED`` whose nodes can have such a link.
+_NAME_PEOPLE = frozenset({RECORD_GROUPS, CollectionNames.GROUPS.value, CollectionNames.ROLES.value})
+#: Any link keeps a person: another connector's, an upload's, a CRM's.
+KEEPS_A_PERSON = (EdgeSpec(),)
 #: Ids in one note, and so labels looked at in one statement.
 NOTE_CHUNK = 1000
 
@@ -90,6 +101,16 @@ def label_links() -> dict[str, tuple[EdgeSpec, ...]]:
     }
 
 
+def noted_links() -> dict[str, tuple[EdgeSpec, ...]]:
+    """``label_links`` and the people: what a delete notes before the nodes that lead to it go, and removes once nothing keeps it."""
+    return {**label_links(), PEOPLE: KEEPS_A_PERSON}
+
+
+def removable_person(org_id: str) -> list[Cond]:
+    """A person of this org that is no pen of a custom source (``push_rows.py``), which stays without a link."""
+    return [Cond("orgId", EQ, org_id), Cond("pushAddress", IS_NULL)]
+
+
 def cut_by_links(rows: Iterable[dict[str, Any]], *, nodes: int, links: int) -> Iterator[list[dict[str, Any]]]:
     """``rows`` (each with its ``links``) in batches of at most ``nodes`` rows and ``links`` links; a row with more is a batch of its own."""
     batch: list[dict[str, Any]] = []
@@ -118,6 +139,8 @@ class EmptiesConnectors:
 
     #: Nodes looked at per step.
     _delete_page_size: ClassVar[int]
+    #: Whether the people go only once everything else is gone.
+    _people_at_the_end: ClassVar[bool] = False
 
     async def _empty_connector(
         self, connector_id: str, org_id: str, emptied: Emptied, *, keep_virtual_record_ids: bool,
@@ -139,8 +162,10 @@ class EmptiesConnectors:
         for collection in _NAMED:
             await self._until_none(lambda: self._empty_named(collection, connector_id, org_id, emptied))      # noqa: B023
         await self._empty_loose(connector_id, org_id)
-        await self._settle_labels(connector_id, org_id, await self._read_notes(connector_id), emptied, last=True)
+        await self._note_people(connector_id, org_id, CollectionNames.APPS.value, [connector_id])
         await self._loosen_app(connector_id, emptied)
+        # After the app's links: one of them would keep an outsider who had access.
+        await self._settle_labels(connector_id, org_id, await self._read_notes(connector_id), emptied, last=True)
 
     async def _until_none(self, step: Callable[[], Awaitable[int]]) -> None:
         """Repeat ``step``, which removes a page and answers how many nodes it found, until it finds none (or ``_LAST_LOOKS``)."""
@@ -157,6 +182,7 @@ class EmptiesConnectors:
         labels = notes_of({LABEL + collection: ids for collection, ids in (await self._labels_of(page)).items()})
         vrids = sorted({row["virtualRecordId"] for row in page if row.get("virtualRecordId")}) if keep_virtual_record_ids else []
         await self._write_notes(connector_id, org_id, [*labels, *(notes_of({VIRTUAL_RECORD_IDS: vrids}) if vrids else [])])
+        labels += await self._note_people(connector_id, org_id, RECORDS, [row["id"] for row in page])
         await self._remove(RECORDS, connector_id, page, emptied)
         await self._settle_labels(connector_id, org_id, labels, emptied)
         return len(page)
@@ -167,8 +193,22 @@ class EmptiesConnectors:
             return 0
         if collection == RECORD_GROUPS:
             await self._write_notes(connector_id, org_id, notes_of({RECORD_GROUP_IDS: [row["id"] for row in page if row["id"]]}))
+        people = await self._note_people(connector_id, org_id, collection, [row["id"] for row in page]) if collection in _NAME_PEOPLE else []
         await self._remove(collection, connector_id, page, emptied)
+        await self._settle_labels(connector_id, org_id, people, emptied)
         return len(page)
+
+    async def _note_people(self, connector_id: str, org_id: str, collection: str, ids: list[str]) -> list[dict[str, Any]]:
+        """Note the people these nodes name, a page at a time: a group or an app can name as many as the source has."""
+        notes: list[dict[str, Any]] = []
+        for link in PEOPLE_LINKS:
+            after = ""
+            while people := await self._people_of(collection, ids, link, after):
+                page = notes_of({LABEL + PEOPLE: list(dict.fromkeys(people))})
+                await self._write_notes(connector_id, org_id, page)
+                notes += page
+                after = people[-1]
+        return notes
 
     async def _remove(self, collection: str, connector_id: str, page: list[dict[str, Any]], emptied: Emptied) -> None:
         removed = await self._remove_page(collection, connector_id, page, emptied)
@@ -189,13 +229,19 @@ class EmptiesConnectors:
     async def _before_labels_go(self, collection: str, keys: list[str], emptied: Emptied) -> None:
         """Called before labels no record links are deleted: a store whose delete can miss a link keeps what it needs to look again."""
 
+    async def _remove_people(self, org_id: str, ids: list[str]) -> None:
+        """A save that looked one up before this and links them after it misses them, and runs again (``people_gone.look_up_again``)."""
+        await self.delete_nodes_if(PEOPLE, ids, conditions=removable_person(org_id), unless_edges=KEEPS_A_PERSON)
+
     async def _settle_labels(
         self, connector_id: str, org_id: str, notes: list[dict[str, Any]], emptied: Emptied, *, last: bool = False,
     ) -> None:
-        """Delete the noted labels no record links any more (checked in the statement that deletes) and forget their notes. Only cleanup:
+        """Delete the noted labels no record links any more, and the noted people nothing links (checked in the statement that deletes),
+        and forget their notes. Only cleanup:
         a failure leaves the notes to the ``last`` try, and that one leaves the labels behind, never the connector."""
-        noted = [note for note in notes if note["kind"].startswith(LABEL)]
-        links = label_links()
+        noted = [note for note in notes if note["kind"].startswith(LABEL) and (last or note["kind"] != LABEL + PEOPLE or not self._people_at_the_end)]
+        noted.sort(key=lambda note: note["kind"] == LABEL + PEOPLE)      # last: a failure there leaves only people
+        links = noted_links()
         try:
             for note in noted:
                 collection = note["kind"].removeprefix(LABEL)
@@ -209,6 +255,8 @@ class EmptiesConnectors:
                 await self._before_labels_go(collection, lone, emptied)
                 if collection in TAXONOMY_COLLECTIONS:
                     emptied.removed["deleted_orphan_taxonomy_count"] += await self.delete_unlinked_taxonomy_nodes(org_id, {collection: lone})
+                elif collection == PEOPLE:
+                    await self._remove_people(org_id, lone)
                 else:
                     _, count = extra_record_describing_nodes()[collection]
                     emptied.removed[count] += len(await self.delete_nodes_if(collection, lone, unless_edges=keeping))

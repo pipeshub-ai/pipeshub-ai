@@ -96,7 +96,7 @@ async def test_an_unlicensed_bound_agent_keeps_its_team_connectors() -> None:
     agent = agent_doc(isServiceAccount=True, serviceAccountUserId="sa-user", knowledge=[TEAM, OPEN])
     searched, filters = await _turn(agent, UNLICENSED, strict=False)
     assert searched == ["team-c", "s3-c"]
-    assert "strictScope" not in filters
+    assert filters["strictScope"] is True
 
 
 async def _resolve_kwargs(agent: dict[str, Any], licence: object = LICENSED) -> dict[str, Any]:
@@ -137,3 +137,28 @@ async def test_a_connector_limited_to_its_creator_is_not_searched_by_a_service_a
     with patch(f"{__name__}.INSTANCES", instances):
         searched = await _searched(agent_doc(isServiceAccount=True, knowledge=[TEAM, limited, org_wide]))
     assert searched == ["team-c", "org-c"]
+
+
+PUSHED = {"connectorId": "pushed-c", "type": "Custom Source", "name": "CRM"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("knowledge", "searched"),
+                         [([TEAM, PUSHED], ["team-c"]), ([PUSHED], []), ([{**PUSHED, "type": "UNKNOWN"}], [])],
+                         ids=["beside-another", "alone", "alone-typed-unknown"])
+async def test_an_unbound_agent_loses_a_custom_source(knowledge, searched) -> None:
+    """Licensed or not, an entry the graph could not resolve included."""
+    instances = [*INSTANCES, {"_key": "pushed-c", "scope": "team", "type": "Custom Source"}]
+    with patch(f"{__name__}.INSTANCES", instances):
+        found, filters = await _turn(agent_doc(isServiceAccount=True, knowledge=knowledge), strict=False)
+    assert found == searched
+    assert filters["strictScope"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_service_agent_turn_always_keeps_a_strict_scope_and_an_ordinary_one_its_pin() -> None:
+    for knowledge in ([TEAM, PERSONAL], []):
+        _, filters = await _turn(agent_doc(isServiceAccount=True, knowledge=knowledge), strict=False)
+        assert filters["strictScope"] is True
+        _, filters = await _turn(agent_doc(knowledge=knowledge), strict=False)
+        assert "strictScope" not in filters

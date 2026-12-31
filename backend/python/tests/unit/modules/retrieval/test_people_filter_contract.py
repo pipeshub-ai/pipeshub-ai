@@ -57,7 +57,7 @@ def test_openapi_limits_equal_the_code() -> None:
 
     assert people["maxItems"] == _node_number("MAX_PEOPLE_CLAUSES") == filter_schema.MAX_PEOPLE_CLAUSES == 5
     assert people["minItems"] == clause["roles"]["minItems"] == 1
-    assert clause["roles"]["maxItems"] == len(ROLE_NAMES) == 12
+    assert clause["roles"]["maxItems"] == len(ROLE_NAMES) == 13
     assert clause["ids"]["maxItems"] == clause["emails"]["maxItems"] == _node_number("MAX_CLAUSE_ENTRIES") == filter_schema.MAX_CLAUSE_ENTRIES == 20
     assert clause["ids"]["items"]["maxLength"] == _node_number("MAX_PERSON_ID_LENGTH") == filter_schema.MAX_PERSON_ID_LENGTH == 256
     assert clause["emails"]["items"]["maxLength"] == _node_number("MAX_EMAIL_LENGTH") == filter_schema.MAX_EMAIL_LENGTH == 320

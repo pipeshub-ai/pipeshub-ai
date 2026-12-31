@@ -421,14 +421,25 @@ class JiraDataCenterPermissionsMixin:
                             "could not be read",
                             role_key, project_key,
                         )
-                        user_key = f"user:{(self.creator_email or '').lower()}"
-                        if self._app_roles_forbidden and self.creator_email and not seen_holders & {user_key, "fallback"}:
+                        if self._creator_roles and (not role_key or role_key in self._creator_roles) and "creator" not in seen_holders:
+                            seen_holders.add("creator")
+                            permissions.append(Permission(
+                                entity_type=EntityType.USER,
+                                email=self.creator_email,
+                                external_id=self._creator_key,
+                                type=PermissionType.READ,
+                            ))
+                        # A creator whose roles Jira shows has their own grant above: the stand-in is then only the
+                        # connected account's, under its own address.
+                        own_email = self._own_email if self._creator_roles else self.creator_email
+                        user_key = f"user:{(own_email or '').lower()}"
+                        if self._app_roles_forbidden and own_email and not seen_holders & {user_key, "fallback"}:
                             # For a project with nothing stored: only the configuring user, never ORG. Not noted as
                             # their own holder, which would skip a real grant that names them further down.
                             seen_holders.add("fallback")
                             fallback = Permission(
                                 entity_type=EntityType.USER,
-                                email=self.creator_email,
+                                email=own_email,
                                 external_id=self._own_key,
                                 type=PermissionType.READ,
                             )

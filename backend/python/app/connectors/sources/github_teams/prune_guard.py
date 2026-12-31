@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 class FilterTally:
     def __init__(self, policy: PathPolicy) -> None:
         self._policy = policy
-        self._builtin = PathPolicy(linguist=policy.linguist)
+        self._builtin = PathPolicy(linguist=policy.linguist, generated_ok=policy.generated_ok)
         self.builtin_kept = 0
         self.kept = 0
         self.unseen = 0  # folders the built-in rules keep that the walk did not enter because the filters drop them

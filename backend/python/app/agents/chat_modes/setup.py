@@ -32,6 +32,7 @@ import unicodedata
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any, Final
 
 import regex
@@ -41,6 +42,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     ids_by_turn_filters,
 )
 from app.agents.agent_loop.answer_rules import (
+    MODE_TEXT_STATE_KEY,
     READ_RECORDS_IN_FULL_STATE_KEY,
     answer_composition_rules_enabled,
     thorough_retrieval_enabled,
@@ -52,6 +54,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 )
 from app.agents.agent_loop.period_summary import timeline_replaces_prefetch
 from app.agents.agent_loop.private_turn import HISTORY_TOKENS_STATE_KEY, turn_profile
+from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE, given_part
 from app.agents.chat_modes.attachments import ResolvedAttachments, resolve_attachments
 from app.agents.chat_modes.custom_instructions import resolve_custom_instructions
 from app.agents.chat_modes.evidence import (
@@ -61,6 +64,7 @@ from app.agents.chat_modes.evidence import (
 )
 from app.agents.chat_modes.internal_search_prompt import internal_search_instructions
 from app.agents.chat_modes.prefetch import (
+    PREFETCHED_CONTEXT,
     PrefetchResult,
     filter_notice_constraint,
     prefetch_retrieval,
@@ -171,12 +175,14 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
     the knowledge-graph policy decided before this runs."""
     internal_search = policy.system_prompt_key == "internal_search"
     thorough = internal_search and thorough_retrieval_enabled()
-    chat_state["instructions"] = with_mode_instructions(
-        chat_state.get("instructions"), policy,
+    with_mode = partial(
+        with_mode_instructions, policy=policy,
         composition=internal_search and answer_composition_rules_enabled(),
         thorough=thorough,
         entity_tools=entity_tools_granted(chat_state),
     )
+    chat_state["instructions"] = with_mode(chat_state.get("instructions"))
+    chat_state[MODE_TEXT_STATE_KEY] = with_mode(None)
     chat_state[READ_RECORDS_IN_FULL_STATE_KEY] = thorough
 
 
@@ -560,6 +566,13 @@ def start_prefetch(
     )
 
 
+def _report_chosen_note(context: AgentContext, prefetch_result: PrefetchResult | None) -> None:
+    """What the choice of the hits says beside them is not the platform's own text: reported as given."""
+    if prefetch_result is not None and prefetch_result.chosen_note:
+        parts = context.tool_state.get(PROMPT_PARTS_STATE) or ()
+        context.tool_state[PROMPT_PARTS_STATE] = frozenset(parts) | {given_part("request_context")}
+
+
 def apply_prefetch(
     context: AgentContext,
     goal: Goal,
@@ -576,6 +589,7 @@ def apply_prefetch(
     from app.agents.chat_modes import extent
     from app.modules.agents.qna.chat_state import remember_shown_results
 
+    _report_chosen_note(context, prefetch_result)
     if turn_profile(context).private:
         if extent.enabled(context):
             # Placement waits for the judges, which run in `read_whole_target`: called alone, this would place nothing.
@@ -705,7 +719,7 @@ def apply_prefetch(
     if nameable is not None:
         context_with_candidates = without_unnamed_sources(context_with_candidates, nameable)
     goal.constraints.append(
-        "Relevant internal knowledge base context retrieved for this query "
+        f"{PREFETCHED_CONTEXT}"
         f"(cite using the Citation IDs shown, e.g. [source](ref1)):\n{context_with_candidates}"
     )
     ensure_fetch_full_record_available(context, registry=registry)
@@ -2095,6 +2109,7 @@ def _apply_private_prefetch(
     )
     from app.ai_mode.tokens import estimate_tokens
 
+    _report_chosen_note(context, prefetch_result)
     notes = _prefetch_notes(prefetch_result)
     passages: list[ShownPassage] = []
     mapper = CitationRefMapper()

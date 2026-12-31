@@ -495,7 +495,8 @@ async def ids_by_turn_filters(
     node_ids: Sequence[str],
 ) -> set[str] | None:
     """Of ``node_ids``, those the turn's people and dates both let a tool return or name; None for a turn with
-    neither. The check for the records named beside one that is read (``admit_ids``).
+    neither. The check for the records named beside one that is read (``admit_ids``). On a service agent's run they
+    are held to the agent's sources too: whoever runs it reads the answer, on the agent's identity.
 
     Raises:
         PermissionVerificationUnavailableError: the people scope or the records' dates could not be read.
@@ -503,6 +504,13 @@ async def ids_by_turn_filters(
     from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 
     kept: set[str] | None = None
+    if state is not None and state.get("service_agent"):
+        from app.modules.retrieval.selection_scope import resolve_user_key
+
+        user_key = await resolve_user_key(graph_provider, knowledge_user_id_of(state), org_id)
+        if not user_key:
+            return set()
+        kept = await ids_within_scope(state, graph_provider, user_key, org_id, node_ids, with_people=False)
     for gate in (ids_by_turn_people, ids_by_turn_dates):
         held = await gate(state, graph_provider, org_id, node_ids if kept is None else sorted(kept))
         if held is not None:
@@ -534,7 +542,7 @@ async def ids_refused_by_turn_filters(
     if not ids or (turn_people_clauses(state) is None and turn_dates_of(state) is None):
         return set()
     inside = await ids_within_scope(state, graph_provider, user_key, org_id, ids, with_people=False)
-    shown = await _ids_not_in_hidden_apps(state, graph_provider, [i for i in ids if i in inside])
+    shown = await ids_not_in_hidden_apps(state, graph_provider, [i for i in ids if i in inside])
     readable = await ids_the_user_can_read(graph_provider, user_key, org_id, shown)
     caller_key = caller_key or await turn_caller_key(state, graph_provider, org_id)
     if caller_key == UNRESOLVED_CALLER:
@@ -562,10 +570,10 @@ async def turn_caller_key(
     return await resolve_user_key(graph_provider, caller, org_id) or UNRESOLVED_CALLER
 
 
-async def _ids_not_in_hidden_apps(
+async def ids_not_in_hidden_apps(
     state: "Mapping[str, object]", graph_provider: "IGraphDBProvider", record_ids: list[str],
 ) -> list[str]:
-    """``record_ids`` less the records of a switched-off demo app, which every browse treats as not there.
+    """``record_ids`` less a switched-off demo app and its records, which every browse treats as not there.
 
     Raises:
         PermissionVerificationUnavailableError: the records could not be read.
@@ -586,7 +594,7 @@ async def _ids_not_in_hidden_apps(
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
     out = {str(row.get("id")) for row in rows or [] if isinstance(row, dict) and row.get("connectorId") in hidden}
-    return [i for i in record_ids if i not in out]
+    return [i for i in record_ids if i not in out and i not in hidden]
 
 
 async def ids_the_user_can_read(

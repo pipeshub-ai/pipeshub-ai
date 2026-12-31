@@ -110,6 +110,11 @@ on:
       - 'backend/python/app/modules/indexing/connector_off_events.py'
       - 'backend/python/app/modules/transformers/graphdb.py'
       - 'backend/python/tests/support/unindex_world.py'
+      # What the custom source suites on PostgreSQL import from the unit tests.
+      - 'backend/python/tests/unit/connectors/sources/custom_source/test_attributes.py'
+      - 'backend/python/tests/unit/connectors/sources/custom_source/upload_fakes.py'
+      - 'backend/python/tests/unit/services/messaging/test_record_handler.py'
+      - 'backend/python/tests/unit/services/vector_db/test_collection_registry.py'
       - 'backend/python/app/models/entities.py'
       - 'backend/python/app/exceptions/graph_db_exceptions.py'
       - 'backend/python/app/utils/time_conversion.py'
@@ -117,9 +122,16 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      - 'backend/python/tests/integration/graph_db/ingest_rows_contract.py'
+      - 'backend/python/app/connectors/sources/custom_source/**'
+      - 'backend/python/tests/integration/graph_db/test_custom_source_*.py'
+      - 'backend/python/tests/integration/graph_permissions/test_custom_source_isolation.py'
       # postgres/test_worldgen_pg.py builds a world with the generator and checks it against the oracle
       - 'backend/python/tests/worldgen/**'
       - 'backend/python/tests/permissions/oracle.py'
+      # Record rows on the PostgreSQL graph (graph_db/postgres/test_record_rows_pg.py).
+      - 'backend/python/app/modules/record_rows/**'
+      - 'backend/python/tests/support/record_rows_*.py'
       # postgres/test_jira_dc_restricted_comments_pg.py runs these worlds
       - 'backend/python/tests/integration/graph_db/test_jira_dc_restricted_comments_real_backends.py'
       # postgres/test_people_candidates.py runs the cases of graph_db/people_candidates_support.py on the oracle's world
@@ -209,12 +221,21 @@ on:
       # The shared graph suites, whose PostgreSQL cases run in shard 6 (scripts/pg_shared_graph_files.py finds them), and the attribute code
       # the claim writes go through.
       - 'backend/python/tests/integration/graph_db/test_*real_backend*.py'
+      - 'backend/python/tests/integration/graph_db/test_close_push_doors.py'
+      - 'backend/python/tests/integration/graph_db/test_named_entity_indexing_e2e.py'
       - 'scripts/pg_shared_graph_files.py'
+      # The record query on PostgreSQL: the engine and the tool its suites run (shard 8), and the reference worlds graph_db/postgres/test_record_query_reference_pg.py writes to the store.
+      - 'backend/python/app/modules/retrieval/record_query/**'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/record_query.py'
+      - 'backend/python/app/agents/agent_loop/knowledge_graph_policy.py'
+      - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
+      - 'backend/python/tests/unit/modules/dashboards/**'
       - 'backend/python/app/modules/attributes/**'
       # postgres/test_drive_simulated_sync_pg.py, postgres/test_drive_returned_files_pg.py and postgres/test_drive_unconfirmed_folder_pg.py run cases of these files against the simulated Google Drive.
       - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
       - 'backend/python/tests/integration/graph_permissions/connectors/test_drive_returned_files.py'
       - 'backend/python/tests/integration/graph_permissions/connectors/test_drive_unconfirmed_folder.py'
+      - 'backend/python/tests/integration/graph_permissions/connectors/test_drive_reindex_beside_sync.py'
       - 'backend/python/tests/unit/connectors/sources/google/behaviour/**'
       # postgres/test_records_back_at_the_source_pg.py runs OneDrive and Gmail syncs on the simulated sources of these folders.
       - 'backend/python/tests/unit/connectors/sources/google/common/**'
@@ -232,11 +253,20 @@ on:
       - 'backend/python/tests/integration/graph_db/waiting_copies_contract.py'
       # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
       - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
+      # A record whose content is replaced while a run is on it (graph_db/postgres/test_replaced_content_pg.py).
+      - 'backend/python/tests/integration/graph_db/replaced_content_contract.py'
+      - 'backend/python/tests/integration/graph_db/waiting_file_keeps_its_index_contract.py'
+      - 'backend/python/tests/integration/graph_db/waiting_file_after_an_empty_result_contract.py'
+      - 'backend/python/tests/integration/graph_db/waiting_file_after_failure_contract.py'
+      - 'backend/python/tests/integration/graph_db/waiting_file_beside_a_kept_copy_contract.py'
+      - 'backend/python/tests/integration/graph_db/finished_copy_of_other_content_contract.py'
       - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
       - 'backend/python/app/connectors/core/base/sync_point/**'
       - 'backend/python/app/connectors/core/base/data_store/**'
       # The authenticator link cases postgres/test_authenticator_link_pg.py runs.
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
+      # The Notion case postgres/test_authenticator_link_pg.py runs too.
+      - 'backend/python/tests/integration/graph_db/test_notion_back_to_workspace_real_backends.py'
       # Who opens a file made in a chat (postgres/test_artifact_source_access_pg.py): its cases, what they ask, and their storage.
       - 'backend/python/tests/integration/graph_db/artifact_source_access_support.py'
       - 'backend/python/tests/unit/services/artifact_registry/fakes.py'
@@ -310,13 +340,31 @@ concurrency:
   group: pg-runtime-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
-  python:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  python:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"python"')
     runs-on: ubuntu-latest
     # One limit for every shard: the plan (scripts/pg_runtime_shards.py) keeps each shard's predicted test time under its budget, and a
     # shard that cannot be kept under it is a plan to fix, not a job to give more time.
@@ -325,16 +373,16 @@ jobs:
       fail-fast: false
       matrix:
         # On a pull request PostgreSQL 17 runs only the shards that hold the plan tests (EXPLAIN-based index-seek and no-scan gates, in the files that
-        # run EXPLAIN or read plan_gate): shards 1 to 6 (shard 1 the pinned plan gates, 2 and 3 also tests/integration/pg_runtime). The plan
-        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 6 and nowhere else, whatever the durations say, and shard-times
+        # run EXPLAIN or read plan_gate): shards 1 to 8 (shard 1 the pinned plan gates, 2 and 3 also tests/integration/pg_runtime). The plan
+        # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 8 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13},{"pg":"17","shard":14},{"pg":"17","shard":15},{"pg":"17","shard":16}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12},{"pg":"17","shard":13},{"pg":"17","shard":14},{"pg":"17","shard":15},{"pg":"17","shard":16},{"pg":"17","shard":17},{"pg":"17","shard":18}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
         # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -470,7 +518,7 @@ jobs:
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
           args=(tests/integration/graph_db/postgres -m "integration and not stress" -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
           # postgres/test_people_filter.py's generated worlds: 3 per pull request, 200 fresh ones each night.
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)) RECORD_ROWS_SEED="$GITHUB_RUN_ID"; fi
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --durations=30 --junitxml="$RUNNER_TEMP/py-graph-junit.xml"
 
@@ -501,8 +549,8 @@ jobs:
       # The shared graph suites (tests/integration/graph_db/test_*.py) run once on each graph store: backend-matrix.yml runs their Neo4j and
       # ArangoDB cases, this their PostgreSQL ones, in every file scripts/pg_shared_graph_files.py finds, so a PostgreSQL case added to a
       # shared file runs with no change here (scripts/test_pg_shared_graph_files.py checks). Counted in SHARD_EXTRA_SECONDS
-      # (scripts/pg_runtime_shards.py). On shard 7, past the shards that take the plan-gate cases (PLAN_SHARDS), whose room those need;
-      # so a pull request runs them on PostgreSQL 18 only. Locally: scripts/pg_graph_it_local.sh.
+      # (scripts/pg_runtime_shards.py). On shard 7, which takes plan-gate cases too (PLAN_SHARDS),
+      # so a pull request runs them on both PostgreSQL versions. Locally: scripts/pg_graph_it_local.sh.
       - name: PostgreSQL cases of the shared graph suites
         if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 7 }}
         working-directory: backend/python
@@ -514,6 +562,35 @@ jobs:
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/shared.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/shared-junit.xml"
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/shared-junit.xml" --collected "$RUNNER_TEMP/shared.collected"
+
+      # The custom source suites' PostgreSQL cases; their Neo4j and ArangoDB cases run in backend-matrix's graph jobs.
+      - name: PostgreSQL custom source suites
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 4 }}
+        working-directory: backend/python
+        env:
+          PCC_GATE: '1'          # a missing database fails the case instead of skipping it
+          REDIS_IT_HOST: localhost          # the job's Redis: test_custom_source_push_without_redis.py takes it away and brings it back
+          REDIS_IT_PORT: '6379'
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_custom_sources)"
+          sel=(tests/integration/graph_db/test_custom_source_*.py tests/integration/graph_permissions/test_custom_source_isolation.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/custom-sources.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --junitxml="$RUNNER_TEMP/custom-sources-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/custom-sources-junit.xml" --collected "$RUNNER_TEMP/custom-sources.collected"
+      # The record query's shared suites on PostgreSQL (ELSEWHERE in scripts/pg_shared_graph_files.py): the step above has no room for them. Counted in
+      # SHARD_EXTRA_SECONDS too. On shard 8, so a pull request runs them on PostgreSQL 18 only, as the step above; the plans the queries take are
+      # checked in the folder (test_record_query_plans_pg.py), on both versions.
+      - name: PostgreSQL cases of the record query suites
+        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.shard == 8 }}
+        working-directory: backend/python
+        run: |
+          PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
+          eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_record_query)"
+          sel=(tests/integration/graph_db/test_record_query_real_backends.py tests/integration/graph_db/test_record_query_attributes_real_backends.py tests/integration/graph_db/test_record_query_queryable_real_backends.py tests/integration/graph_db/test_find_records_tracker_real_backends.py -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
+          python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/record-query.collected" "${sel[@]}"
+          python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/record-query-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/record-query-junit.xml" --collected "$RUNNER_TEMP/record-query.collected"
 
       # Per-test times of this shard: the input of the shard plan (scripts/pg_runtime_shards.py report).
       - name: Upload test timings
@@ -551,17 +628,21 @@ jobs:
           fi
           # The Knowledge Hub placement gap is a strict xfail that raises only PlacementMismatch: it ran, so it passes; a skip there still fails.
           # So is the hidden-volume time gap: only a time over the ratio is an expected failure, a wrong answer fails.
+          # So is the rows gap of a collection's records that were not uploaded: only the three records it names may be missing.
           python3 scripts/assert_no_skips.py "${reports[@]}" "${collected[@]}" --allow-xfail 'test_record_parent_twins_pg::' \
-            --allow-xfail 'test_record_rows_hidden_volume_pg::'
+            --allow-xfail 'test_record_rows_hidden_volume_pg::' \
+            --allow-xfail 'test_record_rows_pg::test_rows_of_a_collection_with_records_that_were_not_uploaded'
 
   # The two longest of those suites with the source-account writers on (see the step in `python`, shard 4), about 10 and 17 minutes: together
   # they took that shard past its limit.
   source-accounts:
+    needs: rerun-gate
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"source-accounts"')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -569,6 +650,7 @@ jobs:
       matrix:
         pg: ['17', '18']
         suite: [test_drive_returned_files_pg, test_drive_unconfirmed_folder_pg]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['source-accounts'] || fromJSON('[]') }}
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -639,11 +721,13 @@ jobs:
   # Every graph case runs in exactly one shard. It collects the folder and every shard (a few minutes), so it is a job of its own:
   # in a shard's job it ran after the tests and the job timeout cut it off (python (17, 4) was cancelled after all its tests passed).
   shards:
+    needs: rerun-gate
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"shards"')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -670,13 +754,14 @@ jobs:
   # Each shard's measured time against the budget, at the committed runner speed: a case with no committed time that is slow, or times that
   # went stale, show here before a shard reaches its job's limit. It also writes the refreshed per-test times (see pg_runtime_shards.py).
   shard-times:
-    needs: python
+    needs: [rerun-gate, python]
     if: >-
       (github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      !cancelled() && needs.python.result != 'skipped'
+      !cancelled() && needs.python.result != 'skipped' &&
+      !contains(needs.rerun-gate.outputs.passed, '"shard-times"')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -711,11 +796,13 @@ jobs:
   # container). It restarts its own throwaway cluster, so it runs in a job of its own. The `chaos` cases of tests/integration/pg_runtime (a consumer killed
   # mid-message, a LISTEN connection gone silent or terminated) run here too.
   faults:
+    needs: rerun-gate
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"faults"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -792,11 +879,13 @@ jobs:
   # more, doubles, the slow-server legs from 0.8 s and the 0.5 s legs at pool 1 and 2, the slow zombie) run on the nightly schedule and
   # by hand, on both versions, in four more parts of about 29, 23 and 24 minutes of pytest (measured on PostgreSQL 17 and 18: the slow-server legs from 0.5 s at pool 1 and 2 are the long ones), each with about 8 minutes of setup, against 60.
   resume-faults:
+    needs: rerun-gate
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"resume-faults"')
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 60 }}
     strategy:
@@ -855,11 +944,13 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/py-resume-faults-junit.xml" --collected "$RUNNER_TEMP/py-resume-faults.collected"
 
   node:
+    needs: rerun-gate
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"node"')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:

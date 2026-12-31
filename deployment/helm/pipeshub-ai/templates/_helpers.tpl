@@ -3473,6 +3473,7 @@ An extraEnv entry of the same name wins. */}}
                   "JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN" .Values.config.janitorConversationRecordRedactionDryRun
                   "QUERY_MAX_TURNS_PER_WORKER" .Values.config.queryMaxTurnsPerWorker
                   "NODEJS_WORKERS" .Values.config.nodejsWorkers
+                  "NEO4J_TRANSACTION_TIMEOUT" .Values.config.neo4jTransactionTimeout
                   "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
                   "RERANKER_URL" $reranker.url
                   "RERANKER_MODEL" $reranker.model

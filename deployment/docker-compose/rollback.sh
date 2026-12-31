@@ -8,9 +8,9 @@
 # code path a forward upgrade uses and is therefore already exercised.
 #
 #   ./rollback.sh                 # back to the previously recorded tag
-#   ./rollback.sh 0.6.0           # back to a specific version
+#   ./rollback.sh 2.0.0           # back to a specific version
 #   ./rollback.sh --list          # what this deployment has run
-#   ./rollback.sh --dry-run 0.6.0 # print what would happen
+#   ./rollback.sh --dry-run 2.0.0 # print what would happen
 #
 # An install made by `curl | bash` also has the deployment files of the releases it upgraded from, in
 # .pipeshub-releases/: they go back with the image.
@@ -113,12 +113,12 @@ saved_line() { # args: .env key -> the line that sets it, as written ("" when no
   { grep "^${2}=" "$1" 2>/dev/null || true; } | tail -1
 }
 # Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
-# run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
+# run that started nothing. args: .env app-line sandbox-line migrate-line (as saved_line printed them)
 put_pins_back() {
   local env="$1" key line tmp
   [[ -f "$env" ]] || return 0
-  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
-    line="$2"; shift
+  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED PIPESHUB_MIGRATE_PINNED; do
+    line="${2:-}"; shift
     [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
     # Written beside first: piped straight into .env, an awk that stops part way would leave .env cut short.
     tmp="$(mktemp)" || return 1
@@ -177,6 +177,7 @@ begin_swap() {
   local dir="$1" old="$2" keep="$3" mark="$4" env="$5" journal="$1/.pipeshub-swap"; shift 5
   { printf 'old=%s\nkeep=%s\nmark=%s\nenv=%s\nwas=%s\n' "$old" "$keep" "$mark" "$env" "$(version_tag "$dir/.env")"
     printf 'app_pin=%s\nsandbox_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_APP_PINNED)" "$(saved_line "$dir/.env" PIPESHUB_SANDBOX_PINNED)"
+    printf 'migrate_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_MIGRATE_PINNED)"
     printf 'owner=%s\nowner_since=%s\n' "$$" "$(proc_started "$$")"
     [[ $# -eq 0 ]] || printf 'file=%s\n' "$@"; } >"$journal.new" && mv -f "$journal.new" "$journal"
 }
@@ -185,7 +186,7 @@ begin_swap() {
 # already names it; otherwise the old files and image digests come back. A rollback that was cut off before starting is
 # undone with its whole .env.
 finish_cut_swap() { # args: install-folder
-  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin=""
+  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin="" migrate_pin=""
   local file from bad=false
   local -a files=()
   [[ -f "$journal" ]] || return 1
@@ -194,7 +195,7 @@ finish_cut_swap() { # args: install-folder
     key="${line%%=*}"; val="${line#*=}"
     case "$key" in
       old) old="$val" ;; keep) keep="$val" ;; mark) mark="$val" ;; env) env="$val" ;; was) was="$val" ;; file) files+=("$val") ;;
-      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;;
+      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;; migrate_pin) migrate_pin="$val" ;;
     esac
   done <"$journal"
   # old is a release or a branch and is only ever written into the marker; every other value is a path in this folder.
@@ -213,7 +214,7 @@ finish_cut_swap() { # args: install-folder
     if [[ -n "$env" && -f "$dir/$env" ]]; then
       write_env_file "$dir/.env" <"$dir/$env" || die "Could not put ${dir}/.env back; the earlier one is ${dir}/${env}."
     elif [[ -z "$env" ]]; then
-      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" || die "Could not put the image digests back in ${dir}/.env."
+      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" "$migrate_pin" || die "Could not put the image digests back in ${dir}/.env."
     fi
     for file in ${files[@]+"${files[@]}"}; do
       if [[ -f "$from/$file" ]]; then
@@ -223,7 +224,9 @@ finish_cut_swap() { # args: install-folder
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then
-      [[ ! -f "$from/.pipeshub-files.cksum" ]] || cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      # Without them here, the ones in place are of the removed files and would call the old ones edited.
+      if [[ -f "$from/.pipeshub-files.cksum" ]]; then cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      else rm -f "${dir:?}/.pipeshub-files.cksum"; fi
       if [[ "$old" == previous ]]; then rm -f "$dir/.pipeshub-release"; else printf '%s\n' "$old" >"$dir/.pipeshub-release"; fi
     fi
     rm -f "$journal"
@@ -266,7 +269,14 @@ env_lines() { # args: awk-program [tag] -> runs it on .env with "assigns" set to
       c = substr(v, 1, 1); if ((c == "\047" || c == "\"") && !closes(substr(v, 2), c)) q = c }
     '"$1" "$ENV_FILE"
 }
-env_val() { env_lines 'assigns == "'"$1"'" { val = v } END { print val }' | tr -d '\r"'; }
+env_val() { # args: KEY -> its last value without quotes, or a comment after it
+  env_lines 'assigns == "'"$1"'" { val = v }
+    END {
+      c = substr(val, 1, 1)
+      if (c == "\"" || c == "\047") { val = substr(val, 2); sub(c ".*", "", val) } else { sub(/[ \t]+#.*/, "", val); sub(/[ \t\r]+$/, "", val) }
+      print val
+    }' | tr -d "\r\"'"
+}
 
 CURRENT="$(env_val IMAGE_TAG)"
 [[ -n "$CURRENT" ]] || die "IMAGE_TAG is not set in $ENV_FILE"
@@ -281,9 +291,9 @@ record_current() {
     printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$tag" >> "$HISTORY_FILE"
   fi
 }
-record_current "$CURRENT"
 
 if [[ "${LIST_ONLY:-false}" == true ]]; then
+  record_current "$CURRENT"
   log "image history for this deployment (oldest first):"
   if [[ -s "$HISTORY_FILE" ]]; then
     nl -ba "$HISTORY_FILE" | sed 's/^/  /'
@@ -297,10 +307,22 @@ fi
 # Resolve the target: an explicit argument, else the entry before the current one.
 if [[ -z "$TARGET" ]]; then
   TARGET="$(grep -v " ${CURRENT}\$" "$HISTORY_FILE" 2>/dev/null | tail -1 | cut -d' ' -f2 || true)"
-  [[ -n "$TARGET" ]] || die "no previous tag recorded for this deployment. Pass one explicitly: ./rollback.sh 0.6.0"
+  [[ -n "$TARGET" ]] || die "no previous tag recorded for this deployment. Pass one explicitly: ./rollback.sh 2.0.0"
 fi
 
 [[ "$TARGET" != "$CURRENT" ]] || die "already running ${CURRENT}; nothing to roll back to"
+
+# The Compose files of 1.x start its older Qdrant (1.15) on the data that 2.x converted, with no check. The
+# installer of 2.x writes PIPESHUB_DATA_2X before it starts; older .env files name the Qdrant that opened the data. The tag
+# of an image built here can be any name.
+refuse_return_to_1x() {
+  local opened; opened="$(env_val QDRANT_STORAGE_VERSION)"
+  [[ "$TARGET" =~ ^[01]\.[0-9] && "$(env_val IMAGE_SOURCE)" != local ]] || return 0
+  [[ "$(env_val PIPESHUB_DATA_2X)" == true || ( -n "$opened" && "$opened" != 1.15* ) \
+    || "$(env_val IMAGE_TAG)" =~ ^([2-9]|[1-9][0-9]+)\. ]] || return 0
+  die "cannot go back from ${CURRENT} to ${TARGET}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+}
+refuse_return_to_1x
 
 # The repository this install runs (a private mirror, or a distribution's own images).
 _repo="$(env_val PIPESHUB_IMAGE || true)"
@@ -432,6 +454,11 @@ take_upgrade_lock
 # Looked at with the lock held: a restore that began meanwhile cannot be missed.
 [[ ! -e "$SCRIPT_DIR/.restore-incomplete" ]] \
   || die "a restore did not finish; run scripts/pipeshub-backup.sh restore <backup> --overwrite first"
+# An upgrade to 2.x can have finished while this one waited for an answer.
+refuse_return_to_1x
+_now="$(env_val IMAGE_TAG)"
+[[ "$_now" == "$CURRENT" ]] || die "another run changed the version from ${CURRENT} to ${_now} while this one waited. This run changed nothing; start it again."
+record_current "$CURRENT"
 
 restore_env() {
   write_env_file "$ENV_FILE" <"${ENV_FILE}.before-rollback" && rm -f "${ENV_FILE}.before-rollback" \
@@ -448,6 +475,14 @@ use_files() { # args: kept-folder
       && cp -p "$1/$file" "$SCRIPT_DIR/$file.pipeshub-new" \
       && mv -f "$SCRIPT_DIR/$file.pipeshub-new" "$SCRIPT_DIR/$file" || return 1
   done < <(cd "$1" && find . -type f)
+}
+
+# Puts back the files that were here. Without checksums among them, the target's would call them edited.
+put_back() {
+  local status=0
+  use_files "$REPLACED" || status=1
+  [[ -f "$REPLACED/.pipeshub-files.cksum" ]] || rm -f "${SCRIPT_DIR:?}/.pipeshub-files.cksum"
+  return "$status"
 }
 
 # The installers source .env: a line read two ways stops this before a file is replaced.
@@ -479,13 +514,14 @@ begin_swap "$SCRIPT_DIR" "$_old" "${REPLACED##*/}" "${_mark##*/}" .env.before-ro
 settled() { rm -f "$SCRIPT_DIR/.pipeshub-swap" "$_mark"; }
 
 if [[ -n "$KEPT" ]]; then
-  use_files "$KEPT" || { use_files "$REPLACED" || true; settled; rm -f "${ENV_FILE}.before-rollback"
+  use_files "$KEPT" || { put_back || true; settled; rm -f "${ENV_FILE}.before-rollback"
     die "could not put the files of ${TARGET} in place; the earlier ones are back"; }
+  [[ -f "$KEPT/.pipeshub-files.cksum" ]] || rm -f "$SCRIPT_DIR/.pipeshub-files.cksum"
   printf 'v%s\n' "${TARGET%-slim}" >"$RELEASE_MARKER"
 fi
 _new_env="$(env_lines 'assigns == "IMAGE_TAG" { print "IMAGE_TAG=" tag; found = 1; next } { print } END { if (!found) print "IMAGE_TAG=" tag }' "$TARGET")"
 printf '%s\n' "$_new_env" | write_env_file "$ENV_FILE" || {
-  [[ -z "$REPLACED" ]] || use_files "$REPLACED" || true
+  [[ -z "$REPLACED" ]] || put_back || true
   [[ -z "$CURRENT_FILES" ]] || printf '%s\n' "$CURRENT_FILES" >"$RELEASE_MARKER"
   settled; die "cannot write ${ENV_FILE}; nothing was changed"; }
 log "set IMAGE_TAG=${TARGET} (previous .env saved as ${ENV_FILE}.before-rollback)"
@@ -494,7 +530,7 @@ log "re-running the installer's upgrade path"
 # PIPESHUB_REQUIRE_HEALTHY: without it the installer also ends with 0 when the app never becomes healthy.
 if ! (cd "$SCRIPT_DIR" && PIPESHUB_KEEP_FILES=1 PIPESHUB_REQUIRE_HEALTHY=1 PIPESHUB_STARTED_MARK="$_mark" bash ./install.sh --yes --upgrade); then
   if [[ -n "$REPLACED" ]]; then
-    use_files "$REPLACED" || log "could not put every file back; they are in ${REPLACED}"
+    put_back || log "could not put every file back; they are in ${REPLACED}"
     [[ -z "$CURRENT_FILES" ]] || printf '%s\n' "$CURRENT_FILES" >"$RELEASE_MARKER"
   fi
   restore_env

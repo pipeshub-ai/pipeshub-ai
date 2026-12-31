@@ -78,7 +78,7 @@ from app.utils.logging_fields import log_event, log_once
 from app.utils.user_lookup import is_live_identity
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection
+    from collections.abc import Awaitable, Callable, Collection
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
     from app.agent_loop_lib.transport.registry import TransportRegistry
@@ -312,7 +312,7 @@ async def _build_manager(
     retrieval_service: Any,
     extractor_transport: "TransportRegistry | None",
     visibility: SkillVisibility,
-    provenance: Callable[[], SkillProvenance] | None = None,
+    provenance: Callable[[], Awaitable[SkillProvenance]] | None = None,
     origins: "SkillOrigins | None" = None,
     own_skills: bool = True,
     is_admin: bool = False,
@@ -456,7 +456,7 @@ async def agent_grant(graph: "IGraphDBProvider", org_id: str, agent_key: str | N
 
 async def build_runtime_skill_manager(
     context: "AgentContext", transport_registry: "TransportRegistry",
-    *, provenance: "Callable[[], SkillProvenance] | None" = None,
+    *, provenance: "Callable[[], Awaitable[SkillProvenance]] | None" = None,
     origins: "SkillOrigins | None" = None, own_skills: bool = True,
     pinned: "Collection[str]" = (), held_back: "dict[str, str] | None" = None,
 ) -> SkillManager | None:

@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s scripts -p 'test_pg_shared_graph_files.py'
 
 import os
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -47,6 +48,13 @@ class DiscoveryTest(unittest.TestCase):
             self.assertNotIn(f"tests/integration/graph_db/{name}", self.files)
             self.assertTrue(sg.has_postgres_case((PYTHON / sg.SUITE / name).read_text()), f"{name} has no PostgreSQL case to run elsewhere")
 
+    def test_a_local_run_takes_the_files_that_only_have_a_shard_of_their_own(self) -> None:
+        script = ROOT / "scripts/pg_shared_graph_files.py"
+        local = subprocess.run([sys.executable, str(script), "--local"], cwd=PYTHON, capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(set(local) - set(self.files), {f"tests/integration/graph_db/{name}" for name in sg.OWN_SHARD})
+        self.assertLessEqual(set(self.files), set(local))
+        self.assertIn('pg_shared_graph_files.py" --local)', (ROOT / "scripts/pg_graph_it_local.sh").read_text())
+
     def test_a_case_is_a_fixture_param_or_a_parametrize_value(self) -> None:
         self.assertTrue(sg.has_postgres_case('@pytest.fixture(params=["neo4j", "arango", "postgres"])\nasync def g(request): ...'))
         self.assertTrue(sg.has_postgres_case('@pytest.mark.parametrize("backend", ("neo4j", "postgres"))\ndef test_x(backend): ...'))
@@ -81,6 +89,15 @@ class WorkflowTest(unittest.TestCase):
         runs = "\n".join(s.get("run", "") for s in self.steps)
         for name in sg.ELSEWHERE:
             self.assertRegex(runs, rf"tests/integration/graph_db/{re.escape(name)}[^\n]*{re.escape(SELECT)}")
+
+    def test_the_custom_source_suites_run_in_one_step_of_their_own(self) -> None:
+        glob = f"tests/integration/graph_db/{sg.OWN_STEP}*.py"
+        runs = [s["run"] for s in self.steps if glob in s.get("run", "")]
+        self.assertEqual(len(runs), 1, f"exactly one step runs {glob}")
+        self.assertIn(SELECT, runs[0])
+        self.assertIn("--collected", runs[0])
+        self.assertEqual([f for f in self.files if sg.OWN_STEP in f], [])
+        self.assertIn(f"backend/python/{glob}", self.workflow[True]["pull_request"]["paths"])
 
     def test_a_change_to_any_of_them_starts_the_workflow(self) -> None:
         paths = self.workflow[True]["pull_request"]["paths"]       # yaml reads the `on` key as True

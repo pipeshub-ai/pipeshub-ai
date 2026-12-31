@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import EntityRecord
+from app.modules.indexing.derived_data import hold_text
 from app.modules.named_entities.domain.kinds import (
     ALIAS_KINDS,
     VALUE_KINDS,
@@ -32,6 +33,7 @@ from app.modules.named_entities.keys import KEY_SCHEME, value_mention_key
 from app.modules.named_entities.normalizers.names import canonical_name, norm_key_for
 from app.modules.named_entities.resolution import ResolvedEntity
 from app.modules.named_entities.write_retry import retry_named_entity_write
+from app.modules.pipeline.leases import RevisionSuperseded
 from app.modules.transformers.edge_reconciler import EdgeReconciler
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -237,10 +239,10 @@ class NamedEntityGraphWriter:
 
     async def write(
         self, org_id: str, record_id: str, resolved: list[ResolvedEntity], *, retry_due: int | None = None,
-        connector_id: str | None = None, record_group_id: str | None = None,
+        connector_id: str | None = None, record_group_id: str | None = None, text: str | None = None,
     ) -> list[EntityRecord]:
         """Write the record's named entities to the graph; return the points to
-        embed, each carrying the record's connector and group."""
+        embed, each carrying the record's connector and group. ``text``: see ``_reconcile_edges``."""
         now = get_epoch_timestamp_in_ms()
         values = [value_document(org_id, record_id, item.entity, now) for item in resolved if item.entity.kind in VALUE_KINDS]
         resolved = [item for item in resolved if item.entity.kind not in VALUE_KINDS]
@@ -265,12 +267,14 @@ class NamedEntityGraphWriter:
                         )
 
                 await asyncio.gather(*(add(item, *aliases) for item, aliases in writes))
-            await self._reconcile(org_id, record_id, resolved, values, now, claim)
+            await self._reconcile(org_id, record_id, resolved, values, now, claim, text)
 
         await self._with_retry(claim_and_link)
         return _embeddable(org_id, resolved, connector_id, record_group_id)
 
-    async def write_snapshot(self, org_id: str, record_id: str, snapshot: dict[str, Any]) -> None:
+    async def write_snapshot(
+        self, org_id: str, record_id: str, snapshot: dict[str, Any], *, text: str | None = None,
+    ) -> None:
         """The owner's mentions written onto another record by key: the same edges, edge properties and value rows
         ``write`` produced for the owner, with no resolver call. The nodes already exist; any that an orphan sweep
         took meanwhile are created again from the snapshot."""
@@ -295,7 +299,7 @@ class NamedEntityGraphWriter:
         async def link() -> None:
             if docs:
                 await self._graph.create_named_entities_if_absent(docs)
-            await self._reconcile_edges(record_id, dict(sorted(new_tos.items())), properties, values, claim)
+            await self._reconcile_edges(record_id, dict(sorted(new_tos.items())), properties, values, claim, text)
 
         await self._with_retry(link)
 
@@ -315,6 +319,7 @@ class NamedEntityGraphWriter:
         values: list[dict[str, Any]],
         now: int,
         claim: _RetryClaim,
+        text: str | None = None,
     ) -> None:
         # The record's entity-extraction fields are not written: a build older than
         # their schema rejects every later update to a record that carries them.
@@ -325,7 +330,7 @@ class NamedEntityGraphWriter:
         properties = {
             f"{_NODES}/{item.graph_key}": edge_payload(org_id, item.entity, now) for item in ordered
         }
-        await self._reconcile_edges(record_id, new_tos, properties, values, claim)
+        await self._reconcile_edges(record_id, new_tos, properties, values, claim, text)
 
     async def _reconcile_edges(
         self,
@@ -334,8 +339,11 @@ class NamedEntityGraphWriter:
         properties: dict[str, dict[str, Any]],
         values: list[dict[str, Any]],
         claim: _RetryClaim,
+        text: str | None = None,
     ) -> None:
-        """One transaction: the record's mention edges (``new_tos`` with their ``properties``) and value rows."""
+        """One transaction: the record's mention edges (``new_tos`` with their ``properties``) and value rows. ``text``
+        (``derived_data.text_of``) is the pushed text they were read from: once the record holds another one this write is
+        superseded."""
         record_from = f"{CollectionNames.RECORDS.value}/{record_id}"
         # A real transaction even where NEO4J_EXPLICIT_TRANSACTIONS is false (Neo4j opens one on request unless
         # NEO4J_CREATE_TRANSACTIONS is false too).
@@ -344,6 +352,10 @@ class NamedEntityGraphWriter:
             # (Neo4j without explicit transactions): a normal write drops any pending
             # retry, and a retry's write goes on only while its retry is still the one
             # it read. A claimed write that then fails is queued again by the caller.
+            try:
+                await hold_text(tx, record_id, text)
+            except RevisionSuperseded as exc:
+                raise PersistRetrySupersededError(record_id) from exc
             await claim.take(self._graph, record_id, tx.txn)
 
             async def link() -> None:

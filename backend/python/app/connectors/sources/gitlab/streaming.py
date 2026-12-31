@@ -180,6 +180,7 @@ class StreamingHelper:
         if not records:
             return
         try:
+            await c.bring_item_keys_in_line()
             await c.runtime.refresh_token_if_needed()
             if not c.data_source:
                 raise Exception("DataSource not initialized. Call init() first.")

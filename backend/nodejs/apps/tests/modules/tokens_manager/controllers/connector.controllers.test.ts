@@ -1,4 +1,5 @@
 import 'reflect-metadata'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Response } from 'express'
@@ -41,6 +42,9 @@ import {
   getActiveAgentInstances,
   reindexConnector,
 } from '../../../../src/modules/tokens_manager/controllers/connector.controllers'
+import { setOrgRepository } from '../../../../src/libs/repositories/org'
+import { setActivityRepository } from '../../../../src/libs/repositories/activity'
+import { ConnectorServiceCommand } from '../../../../src/libs/commands/connector_service/connector.service.command'
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
@@ -2109,6 +2113,53 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // =========================================================================
   // Branch coverage: createConnectorInstance - connectorType/instanceName
   // =========================================================================
+  describe('createConnectorInstance - the organisation has had a custom source', () => {
+    const create = async (connectorType: string) => {
+      req.body = { connectorType, instanceName: 'Mine', config: {}, scope: 'team' }
+      sinon.stub(UserGroups, 'find').returns({ select: sinon.stub().resolves([]) } as any)
+      await inRequestOrg(createConnectorInstance(mockAppConfig))(req, res, next)
+    }
+
+    it('is noted before the connector is created, however the type is written', async () => {
+      for (const type of ['Custom Source', 'CUSTOM_SOURCE', 'customsource', ' custom  source ']) {
+        const order: string[] = []
+        setActivityRepository({ openChanges: async () => [] } as never)
+        setOrgRepository({ hadCustomSource: async () => null, noteCustomSource: async (org: string) => void order.push(`noted ${org}`) } as never)
+        const exec = sinon.stub(ConnectorServiceCommand.prototype, 'execute').callsFake(async () => {
+          order.push('created')
+          return { statusCode: 200, data: { connector: { connectorId: 'c1' } } } as never
+        })
+        try {
+          await create(type)
+          expect(order, type).to.deep.equal([`noted ${req.user.orgId}`, 'created'])
+        } finally {
+          exec.restore()
+          ;(UserGroups.find as sinon.SinonStub).restore()
+          setOrgRepository()
+          setActivityRepository()
+        }
+      }
+    })
+
+    it('is not noted for another connector, and a source is not created when it cannot be noted', async () => {
+      const note = sinon.stub().rejects(new Error('no database'))
+      setActivityRepository({ openChanges: async () => [] } as never)
+      setOrgRepository({ hadCustomSource: async () => null, noteCustomSource: note } as never)
+      const exec = sinon.stub(ConnectorServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as never)
+      try {
+        await create('google_drive')
+        expect([note.callCount, exec.callCount]).to.deep.equal([0, 1])
+        ;(UserGroups.find as sinon.SinonStub).restore()
+        next.resetHistory()
+        await create('Custom Source')
+        expect([note.callCount, exec.callCount, next.callCount]).to.deep.equal([1, 1, 1])
+      } finally {
+        setOrgRepository()
+        setActivityRepository()
+      }
+    })
+  })
+
   describe('createConnectorInstance - validation branches', () => {
     it('should throw when connectorType is missing', async () => {
       const handler = createConnectorInstance(mockAppConfig)

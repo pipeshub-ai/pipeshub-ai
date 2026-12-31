@@ -5,6 +5,9 @@ asked (REFUSED: another identity, its owner first, may still read it), or stops 
 Only a FULL read says who may read the item. A REFUSED or PARTIAL one says nothing, so the item's stored grants are
 kept: it is never written as an empty list, which a full sync's first write would take as "nobody" and replace the
 stored grants with.
+
+A collaboration whose end date (``expires_at``) has passed grants nothing, whether or not Box has removed it yet; a FULL
+read also says when the grants it gives end (``AclRead.expiring``), which the connector keeps (``expiry.py``).
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import enum
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
+from app.connectors.sources.box import expiry
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.box.box import BoxResponse
 
@@ -21,7 +25,8 @@ if TYPE_CHECKING:
 
     from app.sources.external.box.box import BoxDataSource
 
-# Box's settled answers to the identity that asked: it may not list these collaborators, or cannot see the item.
+# Box's settled answers to the identity that asked: it may not list these collaborators, or cannot see the item. Not one
+# about the caller (``BoxResponse.about_caller``), which says nothing about the item.
 REFUSED_STATUSES = (403, 404)
 
 
@@ -42,6 +47,13 @@ class AclRead:
     # No collaborator was read because there is no licence key: complete for the grants (the processor keeps the
     # stored ones), but it says nothing about who the item is shared with.
     gated: bool = False
+    # When a FULL read's item must be read again for the end dates of its collaborations (``expiry.next_check``):
+    # (epoch s, "USER" or "GROUP", Box id).
+    expiring: tuple[expiry.Expiry, ...] = ()
+    # The time (epoch s, rounded down) the read left out the shares that had ended by: not the later time it is kept at.
+    read_s: Optional[int] = field(default=None, compare=False)
+    # Shares Box still lists past their end date: they grant nothing (``expiry.passed``).
+    past_end: int = field(default=0, compare=False)
 
     @property
     def complete(self) -> bool:
@@ -64,11 +76,14 @@ def has_no_collaborations(entry: Mapping[str, Any]) -> bool:
     return entry.get("has_collaborations") is False
 
 
-def collabs_to_permissions(collaborations: Sequence[Mapping[str, Any]], item_id: str) -> list[Permission]:
-    """The grants of the collaborations created on this item. Inherited ones (created on an ancestor, which Box lists
-    with that ancestor's id) come through the parent instead. An access-only collaboration grants like any other: Box
-    lets its grantee open the item and everything under it, and only keeps it out of their All Files."""
+def _read_grants(
+    collaborations: Sequence[Mapping[str, Any]], item_id: str, now_s: float,
+) -> tuple[list[Permission], tuple[expiry.Expiry, ...], int]:
+    """The grants, when the item must be read again for the end dates of the collaborations that give them, and how many
+    more would grant had their end date not come."""
     permissions: list[Permission] = []
+    checks: set[expiry.Expiry] = set()
+    past_end = 0
     for collab in collaborations:
         status = collab.get("status")
         if status and status != "accepted":
@@ -88,13 +103,30 @@ def collabs_to_permissions(collaborations: Sequence[Mapping[str, Any]], item_id:
             permission_type = PermissionType.WRITE
         elif role == "owner":
             permission_type = PermissionType.OWNER
-        permissions.append(Permission(
+        permission = Permission(
             external_id=accessible_by.get("id"),
             email=accessible_by.get("login"),
             type=permission_type,
             entity_type=EntityType.GROUP if accessible_by.get("type") == "group" else EntityType.USER,
-        ))
-    return permissions
+        )
+        if (due := expiry.next_check(collab, now_s)) is not None:
+            checks.add((due, "GROUP" if permission.entity_type is EntityType.GROUP else "USER", str(permission.external_id)))
+        if expiry.passed(collab, now_s):
+            past_end += 1
+        else:
+            permissions.append(permission)
+    return permissions, tuple(sorted(checks)), past_end
+
+
+def collabs_to_permissions(
+    collaborations: Sequence[Mapping[str, Any]], item_id: str, now_s: Optional[float] = None,
+) -> list[Permission]:
+    """The grants of the collaborations created on this item. Inherited ones (created on an ancestor, which Box lists
+    with that ancestor's id) come through the parent instead. An access-only collaboration grants like any other: Box
+    lets its grantee open the item and everything under it, and only keeps it out of their All Files. One whose end date
+    has come by ``now_s`` (default: now) grants nothing (``expiry.passed``)."""
+    now_s = expiry.utc_now().timestamp() if now_s is None else now_s
+    return _read_grants(collaborations, item_id, now_s)[0]
 
 
 def link_grants(entry: Mapping[str, Any], org_id: str) -> list[Permission]:
@@ -128,7 +160,8 @@ async def read_item_acl(view: "BoxDataSource", item_id: str, item_type: str) -> 
             else:
                 response = await view.collaborations_get_folder_collaborations(folder_id=item_id, marker=marker)
             if not response.success:
-                refused = not collaborations and isinstance(response, BoxResponse) and response.status in REFUSED_STATUSES
+                refused = (not collaborations and isinstance(response, BoxResponse) and response.status in REFUSED_STATUSES
+                           and not response.about_caller)
                 return AclRead(AclStatus.REFUSED if refused else AclStatus.PARTIAL, failure=response)
             data = _to_dict(response.data)
             collaborations.extend(data.get("entries") or [])
@@ -141,4 +174,6 @@ async def read_item_acl(view: "BoxDataSource", item_id: str, item_type: str) -> 
             seen_markers.add(marker)
     except Exception as e:
         return AclRead(AclStatus.PARTIAL, failure=e)
-    return AclRead(AclStatus.FULL, tuple(collabs_to_permissions(collaborations, item_id)))
+    now_s = expiry.utc_now().timestamp()
+    permissions, checks, past_end = _read_grants(collaborations, item_id, now_s)
+    return AclRead(AclStatus.FULL, tuple(permissions), expiring=checks, read_s=int(now_s), past_end=past_end)

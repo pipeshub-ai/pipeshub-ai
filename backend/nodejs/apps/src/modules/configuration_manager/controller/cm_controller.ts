@@ -157,7 +157,15 @@ import {
 } from '../constants/constants';
 import { DURABLE_AGENT_FLAG } from '../utils/flag-overrides';
 import { docStore } from '../../../libs/repositories/store-select';
-import { REASONING_EFFORT_VALUES } from '../../enterprise_search/constants/constants';
+import {
+  customSourcesOffered,
+  NOT_ON_THIS_STORE,
+} from '../../custom_source/feature';
+import {
+  hasCustomEffort,
+  storedModelEffort,
+  withoutReplacedEffort,
+} from '../utils/reasoning-effort';
 import {
   getPlatformSettingsForSave,
   getPlatformSettingsFromStore,
@@ -1606,19 +1614,22 @@ const withoutHarnessFlags = <T>(flags: Record<string, T>): Record<string, T> =>
 export const AGENT_HARNESS_OFF_MESSAGE =
   'The agent harness is not enabled on this install. Set AGENT_HARNESS_WORKER_ENABLED=true and restart to use it.';
 
-/** Each flag the install's document store cannot serve (ChatCompareFeature refuses it too), and why. */
+/** Each flag the install's stores cannot serve (ChatCompareFeature and the custom source routes refuse too), and why. */
 export const unavailableFlags = (
   env: EnvFlagEnvironment,
 ): Map<string, string> =>
-  new Map(
-    docStore(env) === 'postgres'
-      ? PLATFORM_FEATURE_FLAGS.flatMap((f) =>
+  new Map([
+    ...(docStore(env) === 'postgres'
+      ? PLATFORM_FEATURE_FLAGS.flatMap((f): [string, string][] =>
           f.unavailableOnPostgres !== undefined
             ? [[f.key, f.unavailableOnPostgres]]
             : [],
         )
-      : [],
-  );
+      : []),
+    ...(customSourcesOffered(env)
+      ? []
+      : [['ENABLE_CUSTOM_SOURCES', NOT_ON_THIS_STORE] as const]),
+  ]);
 
 /** What a Labs save decides, for its audit entry: the settings it sends, by path; never `expected`. */
 const labsDecision = (save: {
@@ -3615,7 +3626,11 @@ export const createAIModelsConfig =
           uri: `${appConfig.aiBackend}/api/v1/llm-health-check`,
           method: HttpMethod.POST,
           headers: req.headers as Record<string, string>,
-          body: aiConfig.llm,
+          body: (aiConfig.llm as Record<string, unknown>[]).map((entry) =>
+            hasCustomEffort(entry.configuration as Record<string, unknown>)
+              ? { ...entry, checkReasoningEffort: true }
+              : entry,
+          ),
         };
 
         // Don't use nested try/catch with next() inside
@@ -3875,27 +3890,6 @@ export const getModelsByType =
     }
   };
 
-// Read the way the query service's `model_default_reasoning_effort` reads it:
-// `configuration` first, then a top-level key. Blank or unknown values aren't returned.
-function storedDefaultReasoningEffort(
-  config: Record<string, unknown>,
-): string | undefined {
-  const configuration = config.configuration as
-    Record<string, unknown> | undefined;
-  for (const raw of [
-    configuration?.defaultReasoningEffort,
-    config.defaultReasoningEffort,
-  ]) {
-    const value = typeof raw === 'string' ? raw.trim() : '';
-    if (value) {
-      return (REASONING_EFFORT_VALUES as readonly string[]).includes(value)
-        ? value
-        : undefined;
-    }
-  }
-  return undefined;
-}
-
 export const getAvailableModelsByType =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -3966,7 +3960,7 @@ export const getAvailableModelsByType =
           typeof config.modelFriendlyName === 'string' &&
           config.modelFriendlyName.trim().length > 0;
         // Unlike the friendly name, the default applies to every model in the entry.
-        const defaultReasoningEffort = storedDefaultReasoningEffort(config);
+        const effort = storedModelEffort(config);
 
         for (const modelName of modelNames) {
           const flattenedModel = {
@@ -3980,7 +3974,7 @@ export const getAvailableModelsByType =
             ...(hasFriendlyName && {
               modelFriendlyName: modelDisplayName(config, modelName),
             }),
-            ...(defaultReasoningEffort && { defaultReasoningEffort }),
+            ...effort,
             // A model the admin declared local: the chat says thinking is off by default and slower there.
             ...(config.locality === 'local' && { locality: 'local' as const }),
           };
@@ -4329,6 +4323,9 @@ export const addAIModelProvider =
         contextLength,
         ...localityMark(locality),
         correctEndpoint: true,
+        ...(hasCustomEffort(configuration as Record<string, unknown>)
+          ? { checkReasoningEffort: true }
+          : {}),
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
@@ -4640,7 +4637,7 @@ export const updateAIModelProvider =
       const mergedConfiguration = withoutUnusedSecret(
         mergeAiModelCredentials(
           configuration,
-          restorable(savedConfiguration),
+          withoutReplacedEffort(restorable(savedConfiguration), incoming),
         ) as Record<string, unknown>,
       );
 
@@ -4666,6 +4663,8 @@ export const updateAIModelProvider =
         ),
         // Only an endpoint the request sets: correcting a stored one would read below as a moved destination.
         correctEndpoint: 'endpoint' in incoming,
+        // Only an effort this request sets: a stored one must not block a new key.
+        ...(hasCustomEffort(incoming) ? { checkReasoningEffort: true } : {}),
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'
@@ -4855,7 +4854,10 @@ export const updateAIModelProvider =
               correctedTo
                 ? { ...configuration, endpoint: correctedTo }
                 : configuration,
-              moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
+              withoutReplacedEffort(
+                moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
+                incoming,
+              ),
             ) as Record<string, unknown>,
           );
           // A connection shares one key and one endpoint. A member saved with /v1 alone, or that now signs in

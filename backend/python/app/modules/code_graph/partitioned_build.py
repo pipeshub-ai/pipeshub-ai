@@ -351,6 +351,7 @@ async def _build_partitioned_edges(
         touched = set(touched_record_ids)
         changed = await eb._names_changed_by(graph_provider, index, org_id, touched) | set(deleted_names)
         chosen = await _in_thread(eb._select_reresolve_set, index, touched, changed)
+        chosen |= eb._go_package_importers(index, probe.imports, touched)
         if touched:
             chosen |= await eb._records_pointing_into(graph_provider, index, org_id, record_group_id, touched)
         dropped = await eb._type_imports_dropped(graph_provider, index, probe.imports, touched)

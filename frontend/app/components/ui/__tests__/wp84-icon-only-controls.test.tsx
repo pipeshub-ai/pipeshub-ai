@@ -67,7 +67,7 @@ function optionalWrapperNames(source: string): string[] {
   });
 }
 
-// This case reads the whole source tree, which is disk-bound when the file cache is cold, so it gets more than vitest's 5 s default.
+// These cases read the whole source tree, which is disk-bound when the file cache is cold, so they get more than vitest's 5 s default.
 const SCAN_TIMEOUT_MS = 60_000;
 
 describe('icon-only controls', () => {
@@ -90,7 +90,7 @@ describe('icon-only controls', () => {
       expect(source.includes(required), file).toBe(true);
       expect(optionalWrapperNames(source.replace(required, optional)), file).toHaveLength(1);
     }
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('WP84-ICON-10: the wrapper check sees an optional name, a renamed prop and a member of an item', () => {
     const wrapper = (decl: string, body: string) => `interface P { icon: string; ${decl} }\nexport function W({ icon, ${body} }: P) {\n  return <button type="button" aria-label={${body.includes(':') ? 'ariaLabel' : 'label'}}><MaterialIcon name={icon} /></button>;\n}`;

@@ -52,8 +52,8 @@ from app.services.graph_db.common.record_query_rows import (
     bounded_walk,
     matches_nothing,
 )
-from app.services.graph_db.postgres.base import NotImplementedInPostgres
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from app.services.graph_db.postgres.record_query import _walk_level
 
 VIEWER = EntityAccessContext(
     org_id="org", user_key="viewer", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({"drive"}),
@@ -445,14 +445,14 @@ def test_each_condition_an_extension_resolved_to_must_hold_on_its_own() -> None:
 # ---------------------------------------------------------------- PostgreSQL
 
 
-async def test_postgresql_refuses_an_inside_walk_and_never_offers_find_records() -> None:
-    provider = PostgresGraphProvider(logging.getLogger("test"), MagicMock())
+def test_postgresql_walks_inside_a_folder_with_every_value_bound() -> None:
     query = inside("Legal")
     query.where[0].resolve(Resolution(walk=Walk(("Legal",), CONTENT_RECORD_TYPES, MAX_WALK_DEPTH)))
-    with pytest.raises(NotImplementedInPostgres, match="get_record_query_candidates"):
-        await provider.get_record_query_candidates("org", connector_ids=["drive"], pushdown=pushdown(query))
-    assert not provider.serves("get_record_query_candidates")
-
+    walk = pushdown(query)["walk"]
+    sql, args = _walk_level(walk, walk["ids"], 7, first=True)
+    assert args == [["Legal"], sorted(CONTENT_RECORD_TYPES), 7, walk["containment"]]
+    assert not [v for v in ("Legal", *CONTENT_RECORD_TYPES, *walk["containment"]) if v in sql]
+    assert PostgresGraphProvider(logging.getLogger("test"), MagicMock()).serves("get_record_query_candidates")
 
 
 class _Names:
