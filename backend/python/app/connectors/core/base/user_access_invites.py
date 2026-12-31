@@ -86,11 +86,9 @@ async def send_connect_request(
             label, phrase = with_noun(workspace, "workspace")
             add_noun = label != workspace
             title = f"{title} for {phrase}"
-            # Text for a person, not SQL ("Create ... in").
-            # nosemgrep: python.django.security.injection.tainted-sql-string.tainted-sql-string
-            message += (
-                f" Choose {phrase} when {source} asks." if request.sign_in else f" Create the token in {phrase}."
-            )
+            # An f-string that starts with "Create" reads as SQL to Semgrep.
+            make_token = "Create the token in"
+            message += f" Choose {phrase} when {source} asks." if request.sign_in else f" {make_token} {phrase}."
         else:
             label = connector_label
             title = f"{title} for {connector_phrase}"

@@ -161,7 +161,8 @@ async def save_workspace_name(
 async def forget_workspace_name(config_service: ConfigurationService, connector_id: str) -> None:
     """Drop the name when the connector's sign-in is replaced: it may now read another workspace. Best effort."""
     try:
-        await delete_config_confirmed(config_service, workspace_path(connector_id))
+        if not await delete_config_confirmed(config_service, workspace_path(connector_id)):
+            _logger.warning("The store kept the workspace name of connector %s", connector_id)
     except Exception as e:
         _logger.warning("Could not drop the workspace name of connector %s: %s", connector_id, type(e).__name__)
 

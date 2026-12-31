@@ -28,6 +28,10 @@ from app.connectors.sources.notion.per_user import (
     check_token_workspace,
     verify_token,
 )
+from app.sources.client.notion.notion import (
+    NotionRESTClientViaOAuth,
+    NotionRESTClientViaToken,
+)
 from tests.unit.connectors.sources.test_notion_connect_invites import (
     CONFIG_C1,
     _connection,
@@ -99,6 +103,13 @@ class TestStoredName:
         await forget_workspace_name(store, "c1")
         assert store.data == {}
         await forget_workspace_name(MagicMock(delete_config=AsyncMock(side_effect=ConnectionError)), "c1")
+
+    async def test_a_name_the_store_would_not_delete_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        store.delete_config = AsyncMock(return_value=False)
+        await forget_workspace_name(store, "c1")
+        assert "kept the workspace name of connector c1" in caplog.text and "Acme" not in caplog.text
 
     async def test_it_goes_with_the_connector(self) -> None:
         store = _Store()
@@ -339,11 +350,11 @@ class TestTheSync:
         read.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("auth_type", "sign_in"), [("OAUTH", True), ("API_TOKEN", False)])
-async def test_the_syncs_own_invite_says_whether_notion_will_ask(auth_type: str, sign_in: bool) -> None:
+@pytest.mark.parametrize(("client", "sign_in"), [(NotionRESTClientViaOAuth, True), (NotionRESTClientViaToken, False)])
+async def test_the_syncs_own_invite_says_whether_notion_will_ask(client: type, sign_in: bool) -> None:
     connector = _connector()
-    connector.config_service = _Store()
-    connector.config_service.data["/services/connectors/notion-1/config"] = {"auth": {"authType": auth_type}}
+    connector.config_service = _Store()  # the connector's config cannot be read: get_config answers None
+    connector.notion_client.get_client.return_value = MagicMock(spec=client)
     with patch(f"{_CONNECTOR}.send_connect_request", new=AsyncMock(return_value=(True, True))) as send:
         await connector._ask_to_connect("u1", "u1@acme.com", reconnect=False)
     assert send.await_args.args[0].sign_in is sign_in

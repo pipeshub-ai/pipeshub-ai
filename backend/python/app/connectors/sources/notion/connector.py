@@ -178,7 +178,6 @@ from app.connectors.sources.notion.per_user import (
     acting_as,
     active_connection,
     check_token_workspace,
-    has_oauth_app,
     other_workspace_message,
     parse_identity,
     refresh_connection,
@@ -1697,12 +1696,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _ask_to_connect(self, user_id: str, email: str, *, reconnect: bool) -> bool:
         """An in-app notification and an email asking the user to connect. True when either went."""
         try:
-            config = await self.config_service.get_config(f"/services/connectors/{self.connector_id}/config")
+            # The loaded client, not a config read: a failed one would give an OAuth connector the token wording.
+            client = self.notion_client.get_client() if self.notion_client else None
             notified, emailed = await send_connect_request(
                 ConnectRequest(
                     org_id=str(self.data_entities_processor.org_id), connector_id=self.connector_id,
                     connector_name=self.display_name, source_name="Notion", user_id=user_id, email=email,
-                    reconnect=reconnect, sign_in=has_oauth_app(config if isinstance(config, dict) else None),
+                    reconnect=reconnect, sign_in=isinstance(client, NotionRESTClientViaOAuth),
                 ),
                 config_service=self.config_service, notification_service=self._notification_service,
                 logger=self.logger, now_ms=get_epoch_timestamp_in_ms(),
