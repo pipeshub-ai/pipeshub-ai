@@ -48,4 +48,4 @@ def resolve_range(header: str | None, total: int) -> ByteRange | Unsatisfiable |
         return "unsatisfiable"
     end = total - 1 if last is None else min(last, total - 1)
     resolved = ByteRange(start, end)
-    return resolved if resolved.length < MAX_RANGE_SPAN else None
+    return resolved if resolved.length <= MAX_RANGE_SPAN else None
