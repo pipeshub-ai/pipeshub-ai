@@ -510,7 +510,7 @@ class TestGetChildFoldersRecursive:
 
 class TestAugmentEmailHtmlExtended:
 
-    def test_with_cc_and_without_bcc(self):
+    def test_with_cc_and_bcc(self):
         c, *_ = _make_connector()
         record = MagicMock()
         record.from_email = "sender@test.com"
@@ -521,7 +521,7 @@ class TestAugmentEmailHtmlExtended:
 
         result = c._augment_email_html_with_metadata("<p>Body</p>", record)
         assert "cc@test.com" in result
-        assert "bcc@test.com" not in result
+        assert "bcc@test.com" in result
         assert "email-metadata" in result
 
 

@@ -2383,7 +2383,7 @@ class TestProcessSingleFolderMessagesAdditional:
 
 class TestAugmentEmailHtmlAdditional:
 
-    def test_cc_included_and_bcc_left_out(self):
+    def test_cc_and_bcc_included(self):
         connector = _make_connector()
 
         record = MagicMock()
@@ -2395,7 +2395,7 @@ class TestAugmentEmailHtmlAdditional:
 
         result = connector._augment_email_html_with_metadata("<p>Body</p>", record)
         assert "cc@test.com" in result
-        assert "bcc@test.com" not in result
+        assert "bcc@test.com" in result
 
     def test_html_escaping(self):
         connector = _make_connector()
