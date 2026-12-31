@@ -302,6 +302,89 @@ def test_a_grouping_by_recipients_says_more_groups_may_exist_only_past_a_cut_lis
     assert result.other_groups_at_least is more
 
 
+# ---------------------------------------------------------------- recipients that may be missing (one reader)
+
+
+@pytest.mark.parametrize(("props", "missing"), [
+    ({}, False),
+    ({"toAddresses": [BOB] * MAIL_LIST_CUT_AT}, True),
+    ({"ccAddresses": ["x@y.example"] * MAIL_LIST_CUT_AT}, True),
+    ({"recipientDomains": ["y.example"] * MAIL_LIST_CUT_AT}, True),
+])
+def test_one_reader_says_a_mails_recipients_may_be_missing(props: dict[str, Any], missing: bool) -> None:
+    assert record_fields.recipients_may_be_missing({**FULL_MAIL, **props}) is missing
+
+
+@pytest.mark.parametrize("prop", ["toAddresses", "ccAddresses", "recipientDomains"])
+def test_an_absent_recipient_list_may_be_missing_recipients(prop: str) -> None:
+    assert record_fields.recipients_may_be_missing({k: v for k, v in FULL_MAIL.items() if k != prop}) is True
+
+
+def test_the_partial_mark_is_not_read_until_it_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert record_fields.RECIPIENTS_PARTIAL_STORED is False
+    assert record_fields.recipients_may_be_missing({**FULL_MAIL, "recipientsPartial": True}) is False
+    monkeypatch.setattr(record_fields, "RECIPIENTS_PARTIAL_STORED", True)
+    assert record_fields.recipients_may_be_missing({**FULL_MAIL, "recipientsPartial": True}) is True
+    # Absent beside a stored list reads as partial: a writer of the lists also writes the mark.
+    assert record_fields.recipients_may_be_missing(FULL_MAIL) is True
+    assert record_fields.recipients_may_be_missing({**FULL_MAIL, "recipientsPartial": False}) is False
+
+
+@pytest.mark.parametrize(("name", "props"), [
+    ("recipient_domain", {"toAddresses": [BOB] * MAIL_LIST_CUT_AT}),
+    ("recipient_domain", {"ccAddresses": None}),
+    ("recipient_address", {"recipientDomains": None}),
+])
+def test_no_hit_on_a_mail_that_may_miss_recipients_is_unknown_and_a_hit_is_a_hit(name: str, props: dict[str, Any]) -> None:
+    row = _row("m", {k: v for k, v in {**FULL_MAIL, **props}.items() if v is not None})
+    assert _verdict({"field": name, "in": ["nobody@nowhere.example" if name == "recipient_address" else "nowhere.example"]},
+                    row) is None
+    assert _verdict({"field": name, "in": [ASKED[name]]}, row) is True
+
+
+def test_a_marked_mail_is_unknown_for_a_recipient_it_does_not_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(record_fields, "RECIPIENTS_PARTIAL_STORED", True)
+    marked, clean = _mail("m1", recipientsPartial=True), _mail("m2", recipientsPartial=False)
+    for name, other in (("recipient_address", "nobody@nowhere.example"), ("recipient_domain", "nowhere.example")):
+        assert _verdict({"field": name, "in": [other]}, marked) is None
+        assert _verdict({"field": name, "in": [other]}, clean) is False
+        assert _verdict({"field": name, "in": [ASKED[name]]}, marked) is True
+
+
+def test_a_domain_grouping_says_at_least_only_with_a_mail_that_may_miss_recipients(monkeypatch: pytest.MonkeyPatch) -> None:
+    grouped = q(group_by={"field": "recipient_domain"})
+    assert engine._result(grouped, [_mail("m1")], approximate=False, app_names={}).other_groups_at_least is False
+    cut_to = _mail("m2", toAddresses=[BOB] * MAIL_LIST_CUT_AT)
+    assert engine._result(grouped, [_mail("m1"), cut_to], approximate=False, app_names={}).other_groups_at_least is True
+    monkeypatch.setattr(record_fields, "RECIPIENTS_PARTIAL_STORED", True)
+    rows = [_mail("m1", recipientsPartial=False), _mail("m3", recipientsPartial=True)]
+    assert engine._result(grouped, rows, approximate=False, app_names={}).other_groups_at_least is True
+    assert engine._result(grouped, rows[:1], approximate=False, app_names={}).other_groups_at_least is False
+
+
+def _store_misses(entry: dict[str, Any]) -> list[str]:
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+    return [Neo4jProvider._record_query_mail_miss(entry, "mail_0_0", {}),
+            ArangoHTTPProvider._record_query_mail_miss(entry, "mail_0_0", {}), pg._mail_miss(Params(["org"]), entry)]
+
+
+@pytest.mark.parametrize("entry", [{"properties": ["recipientDomains"], "values": ["nowhere.example"]},
+                                   {"properties": ["toAddresses", "ccAddresses"], "values": ["a@b.example"]}])
+def test_every_store_prunes_a_recipient_miss_only_where_no_recipient_may_be_missing(
+        entry: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    for text in _store_misses(entry):
+        for prop in record_fields.MAIL_RECIPIENT_LISTS:
+            assert text.count(prop) >= 2, (prop, text)  # held as a list, and not at the cut
+        assert "recipientsPartial" not in text
+    monkeypatch.setattr(record_fields, "RECIPIENTS_PARTIAL_STORED", True)
+    neo4j, arango, postgres = _store_misses(entry)
+    assert "m.recipientsPartial = false" in neo4j and "m.recipientsPartial == false" in arango
+    assert "m.doc->'recipientsPartial' = 'false'::jsonb" in postgres
+    assert all("recipientsPartial" not in t for t in _store_misses({"properties": ["fromDomain"], "values": ["a.example"]}))
+
+
 # ---------------------------------------------------------------- content_state for mail
 
 

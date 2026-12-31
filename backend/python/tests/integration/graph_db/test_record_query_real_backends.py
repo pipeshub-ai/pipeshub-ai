@@ -3368,6 +3368,13 @@ async def test_the_mail_fields_are_read_from_the_mail_node_and_pruned_as_the_eva
     assert sum(told.unknown.values()) >= 3 and set(told.unknown) <= {"sender_address", "recipient_address"}
     told = await _told(g, {"field": "recipient_address", "in": ["zed@unlisted.example"]})
     assert told.total == 0 and told.unknown == {"recipient_address": 3}  # the cut list, the bare mail, Gmail
+    # A cut To list may hide a domain too, though recipientDomains is short: one reader says so for every store.
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [
+        {"field": "recipient_domain", "in": ["nowhere.example"]}]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-cut", "m-bare", "m-gmail"} <= kept and not kept & {"m-ann", "m-bob", "m-other", "m-no-thread"}
+    told = await _told(g, {"field": "recipient_domain", "in": ["nowhere.example"]})
+    assert told.total == 0 and told.unknown == {"recipient_domain": 3}  # the cut list, the bare mail, Gmail
     told = await _told(g, {"field": "has_attachment", "in": ["true"]})
     assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"has_attachment": 2})
     keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [{"field": "thread", "in": ["mbx-1:T1"]}]})))
