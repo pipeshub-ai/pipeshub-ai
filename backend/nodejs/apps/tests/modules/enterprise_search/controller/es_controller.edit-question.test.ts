@@ -447,7 +447,11 @@ describe('es_controller editing the last question', () => {
       controllerModule, undefined, { wait: false },
     )
     await settle()
-    await finish(run, 'Here is the European report.')
+    run.ai.send('RUN_FINISHED', finalAnswer('Here is the European report.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
     const body = run.ai.streamCalls[0]?.body as { query: string; openCardReply?: unknown; answers?: unknown }
     expect(body.query).to.equal('the European one')
     expect(body.openCardReply).to.equal(true)
@@ -460,7 +464,11 @@ describe('es_controller editing the last question', () => {
       controllerModule, undefined, { wait: false },
     )
     await settle()
-    await finish(run, 'v2 changed the export.')
+    run.ai.send('RUN_FINISHED', finalAnswer('v2 changed the export.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
     const body = run.ai.streamCalls[0]?.body as Record<string, unknown>
     expect(body).to.not.have.property('openCardReply')
     expect(body).to.not.have.property('answers')
