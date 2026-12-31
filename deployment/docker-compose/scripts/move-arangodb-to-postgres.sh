@@ -34,6 +34,9 @@ for v in PIPESHUB_ENV_FILE PIPESHUB_PROJECT PIPESHUB_COMPOSE_OVERRIDES COMPOSE_P
   eval "[ -z \"\${$v:-}\" ]" || { echo "$v is set in this shell, and this command only reads .env. Unset it, and put what it says in .env if it is not there (PIPESHUB_PROJECT is COMPOSE_PROJECT_NAME there). Nothing was changed." >&2; exit 1; }
 done
 unset COMPOSE_PROFILES      # the env file's, also for the run that ends the move
+# The same for PostgreSQL's passwords: Compose would create the logins with the shell's, and the steps below sign in with the file's.
+PG_LOGINS="ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR"
+for key in $PG_LOGINS; do unset "PG_${key}_PASSWORD"; done
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 env_file="$(dirname "$SCRIPTS")/.env"
@@ -106,7 +109,19 @@ with_pg="$profiles"
 for p in graph-arango postgres postgres-migrate; do case ",$with_pg," in *",$p,"*) ;; *) with_pg="${with_pg:+$with_pg,}$p" ;; esac; done
 export COMPOSE_PROFILES="$with_pg"
 WITH_DOCS=("${DC[@]}"); has_override "$DOCS_FILE" || WITH_DOCS+=(-f "$DOCS_FILE")
-SWITCHED=("${WITH_DOCS[@]}" -f "$GRAPH_FILE")
+# The install after the switch, with the files in the order .env will name them: the operator's own come last.
+first="" rest=""
+while read -r o; do
+  case "$(override_name "$o")" in
+    ""|"$DOCS_FILE") ;;
+    docker-compose.podman.yml) first="$o:" ;;      # it has to come right after docker-compose.yml
+    *) rest="$rest:$o" ;;
+  esac
+done <<<"$(printf '%s\n' "$_ov" | tr ':' '\n')"
+SWITCHED_OV="$first$DOCS_FILE:$GRAPH_FILE$rest"
+SWITCHED=(docker compose --env-file "$ENV_FILE" -p "$NAME" -f docker-compose.yml)
+while read -r o; do SWITCHED+=(-f "$o"); done <<<"$(printf '%s\n' "$SWITCHED_OV" | tr ':' '\n')"
+if [ -f docker-compose.ca.yml ]; then SWITCHED+=(-f docker-compose.ca.yml); fi
 app() { # off | on. Off removes the container: Docker would start a stopped one again with the machine, in the middle of the move.
   if [ "$1" = off ]; then "${DC[@]}" rm -sf pipeshub-ai >&2; else "${DC[@]}" up -d pipeshub-ai >&2; fi
 }
@@ -116,6 +131,14 @@ databases() {
   all="$("${DC[@]}" config --services)"
   for svc in mongodb redis; do ! printf '%s\n' "$all" | grep -qx "$svc" || names+=("$svc"); done
   "${DC[@]}" up -d --wait --no-recreate "${names[@]}" >&2
+}
+
+# A restart is what ends ArangoDB's read-only mode for good, and what tells a later move that its half-made copy of the graph is out
+# of date.
+start_old() {
+  "${DC[@]}" restart arango >&2
+  databases
+  app on
 }
 
 # One command of the graph copy, in a one-off container of the application image that knows both stores. Its report (JSON, one line)
@@ -170,7 +193,7 @@ if [ "$BACK" = 1 ] && [ -n "$("${DC[@]}" ps -q --status running pipeshub-ai)" ];
 fi
 step "Starting PostgreSQL beside the stores this install runs on"
 [ -n "$(env_get PG_MIGRATE_PASSWORD)" ] || (umask 077; cp "$ENV_FILE" "$ENV_FILE.bak.before-postgres") || die "$ENV_FILE could not be copied. Nothing was changed."
-for key in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; do
+for key in $PG_LOGINS; do
   [ -z "$(env_get "PG_${key}_PASSWORD")" ] || continue
   ! docker volume inspect "${NAME}_postgres_data" >/dev/null 2>&1 \
     || [ "$key" = MONITOR ] || die "PostgreSQL's volume ${NAME}_postgres_data exists, but PG_${key}_PASSWORD is not in $ENV_FILE. Put the password back. Nothing was changed."
@@ -181,13 +204,13 @@ if [ "$BACK" = 1 ]; then
   step "Going back to the stores PipesHub ran on"
   app off
   documents_back || die "The documents could not be handed back to MongoDB, so PipesHub stays stopped. Nothing is lost. Details: $LOG"
-  # A restart is what ends the read-only mode for good, and what tells a later move that its half-made copy of the graph is out of date.
-  "${DC[@]}" restart arango >&2
-  databases
-  app on
+  start_old
   echo "PipesHub is starting on the stores it ran on before the move."
   exit 0
 fi
+# A file of the operator's own that names a store is read after the two of the switch, and would undo it.
+stores="$("${SWITCHED[@]}" config pipeshub-ai 2>>"$LOG" | sed -nE 's/^ +(DATA_STORE|DOC_STORE): *//p' | tr -d "\"'" | sort -u)" || stores=""
+[ "$stores" = postgres ] || die "PipesHub would not run on PostgreSQL after the move: one of the files in PIPESHUB_COMPOSE_OVERRIDES sets DATA_STORE or DOC_STORE, or Compose cannot read them. Take that setting out. Nothing was moved and the application was not stopped. Details: $LOG"
 # The tables have to be those of the release that runs here; a rolling tag (latest) can by now name a newer one.
 image="$("${DC[@]}" config --images pipeshub-migrate | grep migrate | head -n 1)"
 docker image inspect "$image" >/dev/null 2>&1 || "${DC[@]}" pull -q pipeshub-migrate >&2 || die "The image $image could not be pulled. Nothing was moved and the application was not stopped."
@@ -265,8 +288,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 stopped() { printf '\n%s\n' "$1" >&2; exit 1; }
-old_stores() { # why; the application starts again where it ran
-  app on
+old_stores() { # why; the application starts again where it ran. An earlier run may have left ArangoDB read-only.
+  start_old
   MOVING=0
   die "$1"
 }
@@ -319,15 +342,7 @@ code="$("${SWITCHED[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/docke
 real="$ENV_FILE" ENV_FILE="$ENV_FILE.tmp.switched"      # the lines change together
 [ -z "$code" ] || env_set PIPESHUB_STORES_CHANGE "$code"
 env_set COMPOSE_PROFILES "$(printf '%s\n' "$with_pg" | tr ',' '\n' | grep -vx graph-arango | paste -sd, -)"
-first="" rest=""
-while read -r o; do
-  case "$(override_name "$o")" in
-    ""|"$DOCS_FILE") ;;
-    docker-compose.podman.yml) first="$o:" ;;      # it has to come right after docker-compose.yml
-    *) rest="$rest:$o" ;;
-  esac
-done <<<"$(printf '%s\n' "$_ov" | tr ':' '\n')"
-env_set PIPESHUB_COMPOSE_OVERRIDES "$first$DOCS_FILE:$GRAPH_FILE$rest"
+env_set PIPESHUB_COMPOSE_OVERRIDES "$SWITCHED_OV"
 ENV_FILE="$real"
 : >"$UNFINISHED"
 # In one step, so no stop leaves half a file. A link stays a link.

@@ -43,6 +43,7 @@ case "$args" in
   *" inspect -f {{index"*) case "$args" in *migrate*) echo "${MIGRATE_RELEASE:-}" ;; *) echo "${APP_RELEASE:-}" ;; esac ;;
   *" image inspect "*) [ -z "${NO_IMAGE:-}" ] ;;
   *" config --images "*) echo pipeshubai/pipeshub-migrate:latest ;;
+  *" config pipeshub-ai "*) printf '      DATA_STORE: %s\n      DOC_STORE: postgres\n' "${FINAL_STORE:-postgres}" ;;
   *" config --services "*) printf '%s\n' postgres pgbouncer arango ${SERVICES-mongodb redis} ;;
   *" pull "*) say pull ;;
   *" ps -q --status running "*) [ -z "${RUNNING:-}" ] || echo abc ;;
@@ -68,7 +69,7 @@ case "$args" in
     [[ "$args" != *postgres-graph* ]] || { echo "no such service: arango" >&2; exit 1; }
     say remove-old ;;
   *" rm -sf pipeshub-ai "*) say app-off ;;
-  *" up -d --wait --no-recreate "*) echo "databases: ${args##*--no-recreate }" >>"$DATABASES" ;;
+  *" up -d --wait --no-recreate "*) echo "databases: ${args##*--no-recreate }${PG_MIGRATE_PASSWORD:+ with the password of the shell}" >>"$DATABASES" ;;
   *" up -d pipeshub-ai "*) say start-old ;;
   *" up -d "*) say start-new ;;
 esac
@@ -93,7 +94,7 @@ check_eq "the profiles start PostgreSQL and not ArangoDB" "$(saved COMPOSE_PROFI
 check_eq "the app is told to accept this change of stores" "$(saved PIPESHUB_STORES_CHANGE)" "move-0123456789"
 check_eq "missing PostgreSQL passwords are made" "$(grep -cE '^PG_[A-Z]+_PASSWORD=[a-f0-9]{48}$' "$INST/.env")" 10
 check_eq "the env file stays private" "$(stat -c %a "$INST/.env" 2>/dev/null || stat -f %Lp "$INST/.env")" 600
-check_eq "nor do its copies and the log" "$(cd "$INST" && stat -c %a .env.bak.before-postgres move-to-postgres.log 2>/dev/null | sort -u || true)" 600
+check_eq "nor do its copies and the log" "$(cd "$INST" && for f in .env.bak.before-postgres move-to-postgres.log; do stat -c %a "$f" 2>/dev/null || stat -f %Lp "$f"; done | sort -u)" 600
 check_not "no copy of the env file is left half made" "$(ls -A "$INST")" ".env.tmp"
 check_eq "no volume is deleted" "$(grep -E 'volume (rm|prune)| down |rm -[a-z]*v' "$ARGV")" ""
 for secret in rootsecret mongosecret "$(saved PG_MIGRATE_PASSWORD)"; do check_not "no password is shown or put on a command line" "$OUT$(cat "$ARGV")" "$secret"; done
@@ -139,6 +140,12 @@ for v in PIPESHUB_ENV_FILE PIPESHUB_PROJECT PIPESHUB_COMPOSE_OVERRIDES COMPOSE_P
   install; OUT="$(export "$v=docker-compose.https.yml"; run --yes --no-backup; echo "$RC $OUT")"
   check "$v in the shell is refused" "$OUT" "1 $v is set in this shell"; check_eq "$v in the shell: nothing ran" "$(steps)" ""
 done
+install; OUT="$(export PG_MIGRATE_PASSWORD=fromtheshell; run --yes; echo "$RC $OUT")"
+check_not "a PostgreSQL password in the shell does not create the logins: the env file's does" "$(cat "$DATABASES")" "password of the shell"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; FINAL_STORE=arangodb run --yes
+check "a file of the operator's own that names the old store is found before the application stops" "$RC $(steps)$OUT" "PipesHub would not run on PostgreSQL after the move"
+check_not "and nothing was stopped" "$(steps)" "app-off"
+check "it is looked for with the files in the order the switch writes them" "$(grep ' config pipeshub-ai' "$ARGV")" "-f docker-compose.yml -f docker-compose.postgres-docstore.yml -f docker-compose.postgres-graph.yml -f docker-compose.https.yml config"
 install; NO_DOCKER=1 run --check
 check "Docker that does not answer is said to be that" "$RC $(steps)$OUT" "Docker does not answer"
 check_not "and not a wrong project" "$OUT" "COMPOSE_PROJECT_NAME"
@@ -163,9 +170,11 @@ check_eq "and no new password is written over it" "$(saved PG_ADMIN_PASSWORD)" "
 echo "== a step that fails"
 switched() { saved PIPESHUB_COMPOSE_OVERRIDES; }
 install; FAIL="pipeshub-backup create" run --yes
-check_eq "a failed backup: the app starts again on the old stores" "$RC $(steps)$(switched)" "1 schema|graph preflight|documents preflight|app-off|pipeshub-backup create|start-old"
+check_eq "a failed backup: the app starts again on the old stores" "$RC $(steps)$(switched)" "1 schema|graph preflight|documents preflight|app-off|pipeshub-backup create|restart-arango|start-old"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; FAIL="graph verify --sample 50" run --yes; : >"$CALLS"; FAIL="pipeshub-backup create" run --yes
+check_eq "also when an earlier run left ArangoDB read-only: it is writable before the app starts on it" "$RC $(steps)" "1 graph preflight|app-off|pipeshub-backup create|restart-arango|start-old"
 install; FAIL="migrate-to-postgres --offline" FENCE=readonly run --yes
-check "failed documents: the copy is cleared and MongoDB writable before the app starts on it" "$(steps)" "|migrate-to-postgres --offline|migrate-to-postgres --reset|reopen|start-old"
+check "failed documents: the copy is cleared and MongoDB writable before the app starts on it" "$(steps)" "|migrate-to-postgres --offline|migrate-to-postgres --reset|reopen|restart-arango|start-old"
 check_eq "and nothing was switched" "$RC $(switched)" "1 "
 install; FAIL="migrate-to-postgres --offline" FENCE=readonly REOPENED=readonly run --yes
 check_not "a MongoDB that stays read-only gets no app" "$(steps)" "start"

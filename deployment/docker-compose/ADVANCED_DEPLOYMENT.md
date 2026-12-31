@@ -175,10 +175,11 @@ PipesHub plans to remove ArangoDB as a graph database in 3.0. PostgreSQL holds t
 #### Move an ArangoDB install to PostgreSQL
 
 One command moves the documents (MongoDB) and the graph (ArangoDB) of a Docker Compose install. Search vectors, settings
-and uploaded files stay where they are. Upgrade to the latest 2.x release first (`./install.sh --upgrade`).
+and uploaded files stay where they are. Upgrade to the latest 2.x release first: `./install.sh --upgrade --version X.Y.Z`
+(keep the `-slim` ending if `IMAGE_TAG` in `.env` has one). Without `--version`, an install pinned to a release stays on it.
 
 ```bash
-cd deployment/docker-compose
+cd deployment/docker-compose                   # one-line installs: the install folder, ./pipeshub unless you chose another
 scripts/move-arangodb-to-postgres.sh --check   # can this install move? PipesHub keeps running
 scripts/move-arangodb-to-postgres.sh           # the move
 ```
@@ -197,7 +198,9 @@ over the `scripts` folder that is there.
 - The backup is not encrypted, and it holds your settings and passwords. If you have just made one yourself, `--no-backup`
   skips it; going back after the move then means restoring yours.
 - You need free disk space for the backup and for a second copy of your documents and graph.
-- The command checks again, stops the application, backs up the whole install, copies, compares every row, and checks that
+- Back up first what the command's backup leaves out: stores you run outside this Compose project (an external Qdrant, for
+  example), your own Compose files and custom CA files. See [What is in a backup](BACKUP.md#what-is-in-a-backup).
+- The command checks again, stops the application, backs up the project's volumes and `.env`, copies, compares every row, and checks that
   a sample of 50 people can open the same records as before. Only then does PipesHub start on PostgreSQL.
 - Everyone has to sign in again afterwards.
 
@@ -215,7 +218,7 @@ what people add is only there, so going back then means restoring the backup ([B
 after it.
 
 **What it refuses**, with nothing changed: an install with custom sources, with a connector deletion under way, with an
-external MongoDB, or with anything in the documents or the graph that PostgreSQL would not hold exactly. `--check` names what
+external MongoDB, with a Compose file of your own that sets `DATA_STORE` or `DOC_STORE`, or with anything in the documents or the graph that PostgreSQL would not hold exactly. `--check` names what
 is in the way. One case shows only during the copy: a link to a category, topic or language that no longer exists. The command
 names it: go back with `--back`, delete that link in ArangoDB, and run the command again.
 
