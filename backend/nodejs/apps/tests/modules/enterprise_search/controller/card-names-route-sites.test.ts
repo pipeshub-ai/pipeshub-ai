@@ -327,8 +327,8 @@ describe('each live chat route formats model history with the sender\'s own chec
       await settle(10);
       const access = format.getCalls().map((c) => c.args[1]);
       expect(access, 'model history was formatted').to.not.have.length(0);
-      expect(access.some((a) => a.readable('rec-a')), 'rec-a is readable to it').to.equal(true);
-      expect(access.some((a) => a.readable('rec-b')), 'rec-b is not').to.equal(false);
+      expect(access.some((a) => a?.readable('rec-a') === true), 'rec-a is readable to it').to.equal(true);
+      expect(access.some((a) => a?.readable('rec-b') === true), 'rec-b is not').to.equal(false);
       expect(JSON.stringify(run.ai.streamCalls[0]?.body?.previousConversations)).to.not.include('rec-b');
     });
   }
