@@ -5371,6 +5371,12 @@
           "throttled": "已暫停：{{source}} 要求我們放慢速度 · 預計 {{time}} 繼續",
           "stalled": "已有 {{n, number}} 分鐘沒有進度。來源可能速度較慢或無法連線。"
         },
+        "leftOutBy": {
+          "folder": "被資料夾篩選條件排除 {{n, number}} 個",
+          "date": "被日期篩選條件排除 {{n, number}} 個",
+          "extension": "被副檔名篩選條件排除 {{n, number}} 個",
+          "created_by": "被「Created by」篩選條件排除 {{n, number}} 個"
+        },
         "indexing": {
           "left": "正在處理以供搜尋 · 剩餘 {{n, number}} 個",
           "leftWithEta": "正在處理以供搜尋 · 剩餘 {{n, number}} 個 · {{eta}}",
