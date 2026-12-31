@@ -92,6 +92,7 @@ class Standin:
         self.agents: dict[str, Json] = {}
         self.leak: set[str] = set()  # search, open, chat, mcp, browse, hint, stale, old, inherit, other org, agent, comes back, names, not listed, no text
         self.combine_all = True
+        self.groups_offered = False
         self.index_seconds = 0.03
         self.port = 0
         self.start()
@@ -340,12 +341,13 @@ class Standin:
 
     def reads(self, user: Json, source: Json, row: Json, kind: str, how: str = "") -> bool:
         """The contract's section on permissions, over what was pushed."""
-        if source["org"] != user["org"]:
-            return "other org" in self.leak
+        if source["org"] != user["org"]:  # "group id": groups of the same id count as one, whoever's they are
+            return "other org" in self.leak or ("group id" in self.leak and self.in_group(user, row, list(self.sources.values())))
         if how and how in self.leak:
             return True
         rule = row["access"]
-        named = any(g["email"].lower() == user["email"].lower() for g in rule["grants"]) and not user.get("held") \
+        named = (any(g["email"].lower() == user["email"].lower() for g in rule["grants"]) or self.in_group(user, row, [source])) \
+            and not user.get("held") \
             and user["email"].lower() not in row.get("waits", ())
         if rule["inheritFrom"] == "none":
             return named
@@ -357,6 +359,11 @@ class Standin:
         if "inherit" in self.leak:  # forgets that a list may narrow what is inherited
             return around or named
         return (around and named) if rule.get("combine") == "all" else (around or named)
+
+    @staticmethod
+    def in_group(user: Json, row: Json, sources: list[Json]) -> bool:
+        ids = {g["id"] for g in row["access"]["grants"] if g["type"] == "group"}
+        return any(user["email"].lower() in members for s in sources for i, members in s.get("groups", {}).items() if i in ids)
 
     def readable(self, user: Json, how: str) -> list[Json]:
         now = time.monotonic()
@@ -514,7 +521,7 @@ class Standin:
     def about(self, source: Json, _query: object) -> Json:
         live = [r for r in source["items"].values() if r["deleted"] is None]
         states = [self.indexing(r) for r in live]
-        return {"state": source["state"], "openSession": None, "resendNeeded": len(self.to_send_again(source)), "capabilities": {**CAPABILITIES, "combineAll": self.combine_all}, "limits": {**self.limits, "fileBytes": FILE_BYTES},
+        return {"state": source["state"], "openSession": None, "resendNeeded": len(self.to_send_again(source)), "capabilities": {**CAPABILITIES, "combineAll": self.combine_all, "groups": self.groups_offered}, "limits": {**self.limits, "fileBytes": FILE_BYTES},
                 "counts": {"live": len(live), "indexed": states.count("COMPLETED"), "indexing": states.count("QUEUED"),
                            "failed": states.count("FAILED"), "at": _now()}}
 
@@ -637,13 +644,14 @@ class Standin:
         if access.get("combine") == "all" and not self.combine_all:
             raise Bad("not_supported_yet", "This install cannot combine with all", field="access.combine")
         for place, grant in enumerate(access["grants"]):
-            if grant["type"] != "user":
+            if grant["type"] != "user" and not (grant["type"] == "group" and self.groups_offered):
                 raise Bad(f"{grant['type']}{'s' if grant['type'] == 'group' else '_grants'}_not_supported", "Name people instead", field=f"access.grants.{place}")
 
     @staticmethod
     def access(access: Json) -> Json:
         return {"version": access["version"], "inheritFrom": access["inheritFrom"], "combine": access.get("combine", "any"),
-                "grants": [{"type": "user", "email": email} for email in sorted({g["email"].lower() for g in access["grants"]})]}
+                "grants": [{"type": "user", "email": email} for email in sorted({g["email"].lower() for g in access["grants"] if g["type"] == "user"})]
+                + [{"type": "group", "id": i, "email": ""} for i in sorted({g["id"] for g in access["grants"] if g["type"] == "group"})]}
 
     @staticmethod
     def access_digest(access: Json) -> str:
@@ -770,7 +778,9 @@ class Standin:
             if parts.get(part) == "stale":
                 raise Bad(code, parts=parts, details=details)
         known = {u["email"].lower() for u in self.users.values() if u["org"] == source["org"]}
-        waiting = [{"code": "email_pending", "ref": g["email"]} for g in made["access"]["grants"] if g["email"] not in known]
+        waiting = [{"code": "email_pending", "ref": g["email"]} for g in made["access"]["grants"] if g["type"] == "user" and g["email"] not in known]
+        waiting += [{"code": "group_not_defined", "ref": g["id"]} for g in made["access"]["grants"]
+                    if g["type"] == "group" and g["id"] not in source.get("groups", {})]
         return parts | ({"warnings": waiting} if waiting else {})
 
     def item_access(self, _id: str, source: Json, entry: Json) -> Json:
@@ -842,8 +852,14 @@ class Standin:
             self.uploads = {k: u for k, u in self.uploads.items() if (u["source"], u["item"]) != (source_id, entry["id"])}
         return {"result": "applied"}
 
-    def group(self, _id: str, _source: Json, _entry: Json) -> Json:
-        raise Bad("groups_not_supported", "This install has no groups. Name people in the grants")
+    def group(self, _id: str, source: Json, entry: Json) -> Json:
+        """Only the members: enough to try the scenarios. Changing or deleting a group by the other calls is not modelled."""
+        if not self.groups_offered:
+            raise Bad("groups_not_supported", "This install has no groups. Name people in the grants")
+        groups = source.setdefault("groups", {})
+        if not (entry["id"] in groups and "stale" in self.leak):
+            groups[entry["id"]] = {email.lower() for email in entry["members"]}
+        return {"result": "applied"}
 
     def status(self, source: Json, body: Json) -> Json:
         asked = [(kind, i) for kind in ("items", "containers", "groups") for i in body.get(kind, ())]

@@ -37,6 +37,43 @@ def test_a_leak_is_noticed_wherever_it_is(way: str, world: World, standin: Stand
         world.answers.compare(deep=True)
 
 
+@pytest.mark.parametrize("scenario", ["counts", "other org", "never sent"])
+def test_the_group_scenarios_work_where_groups_are_taken(scenario: str, world: World, install: Install, standin: Standin) -> None:
+    import test_live_10_groups as groups
+    standin.groups_offered = True
+    if scenario == "counts":
+        groups.test_a_group_counts_for_its_members_or_is_refused(world)
+    elif scenario == "other org":
+        groups.test_the_same_group_id_in_another_org_gives_nothing(world, install)
+    else:
+        groups.test_an_item_shared_that_way_is_refused_and_nobody_reads_it(
+            {"type": "group", "id": "never-sent"}, "groups_not_supported", world)
+
+
+@pytest.mark.parametrize(("fault", "scenario", "says"), [
+    ("stale", "counts", "LEAK"),  # a removed member stays in the group
+    ("group id", "other org", "LEAK|may not read"),  # one group for both orgs
+    ("nobody is in it", "counts", "should find"),
+    ("odd answer", "counts", "does not say whether it takes groups"),
+])
+def test_a_wrong_group_answer_is_noticed(fault: str, scenario: str, says: str, world: World, install: Install, standin: Standin,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    import test_live_10_groups as groups
+    standin.groups_offered = True
+    world.answers.index_seconds = 0.5
+    if fault == "nobody is in it":
+        monkeypatch.setattr(standin, "in_group", lambda *_: False)
+    elif fault == "odd answer":
+        monkeypatch.setattr(world.source.client, "about", lambda: {"capabilities": {"groups": "yes"}})
+    else:
+        standin.leak = {fault}
+    with pytest.raises(AssertionError, match=says):
+        if scenario == "counts":
+            groups.test_a_group_counts_for_its_members_or_is_refused(world)
+        else:
+            groups.test_the_same_group_id_in_another_org_gives_nothing(world, install)
+
+
 def test_a_leak_in_a_try_that_was_asked_again_is_noticed(world: World) -> None:
     note = world.crm.entry("note", "Plan", only=("dana", "bob"))
     hidden = world.crm.entry("note", "Salaries", only=("dana",))
