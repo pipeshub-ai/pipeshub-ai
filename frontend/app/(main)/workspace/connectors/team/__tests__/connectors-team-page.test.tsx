@@ -608,3 +608,26 @@ describe('Team connectors page: starting a sync from the setup dialog', () => {
     );
   });
 });
+
+describe("Team connectors page: a notice's link to one connector's settings", () => {
+  it('opens that connector on its settings, then drops the parameter', async () => {
+    nav.params = new URLSearchParams('connectorType=Jira&settingsFor=c2');
+    api.getActiveConnectors.mockResolvedValue({
+      connectors: [makeInstance({ _key: 'c1' }), makeInstance({ _key: 'c2' })],
+    });
+    renderInTheme(<TeamConnectorsPage />);
+
+    await waitFor(() => expect(useConnectorsStore.getState().selectedInstance?._key).toBe('c2'));
+    expect(useConnectorsStore.getState().instancePanelTab).toBe('settings');
+    expect(nav.replace).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Jira');
+  });
+
+  it('opens nothing for an id that is not one of these connectors', async () => {
+    nav.params = new URLSearchParams('connectorType=Jira&settingsFor=elsewhere');
+    api.getActiveConnectors.mockResolvedValue({ connectors: [makeInstance({ _key: 'c1' })] });
+    renderInTheme(<TeamConnectorsPage />);
+
+    await waitFor(() => expect(api.getConnectorConfig).toHaveBeenCalled());
+    expect(useConnectorsStore.getState().isInstancePanelOpen).toBe(false);
+  });
+});

@@ -579,19 +579,20 @@ class UnconvertibleImageError(Exception):
             hide_optional_marker=True,
             display_name="Who can see synced pages",
             description=(
-                "Notion workspace members in your organization: people whose email matches a Notion workspace "
-                "member can search every page this connector can read. Notion guests are not included. "
                 "Only people who connect their Notion account: each person finds only the pages they share "
-                "from that account, and people who have not connected find nothing. After a change, search "
-                "results update at the next sync. Switching to connected people only can stop pages opening "
-                "right away."
+                "from that account, and people who have not connected find nothing.\n"
+                "Notion workspace members in your organization: matched by email, Notion guests not "
+                "included.\n"
+                "After a change, search results update at the next sync. Switching to connected people only "
+                "can stop pages opening right away."
             ),
             field_type="SELECT",
-            default_value=ACCESS_MODE_WORKSPACE,
-            options=[ACCESS_MODE_WORKSPACE, ACCESS_MODE_PER_USER],
+            # New connectors only. One saved without a value stays in workspace mode (``access_mode``).
+            default_value=ACCESS_MODE_PER_USER,
+            options=[ACCESS_MODE_PER_USER, ACCESS_MODE_WORKSPACE],
             option_labels={
-                ACCESS_MODE_WORKSPACE: "Notion workspace members in your organization",
                 ACCESS_MODE_PER_USER: "Only people who connect their Notion account",
+                ACCESS_MODE_WORKSPACE: "Notion workspace members in your organization",
             },
         ))
         .add_filter_field(CommonFields.enable_manual_sync_filter())

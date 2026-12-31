@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useCallback, useMemo, useState, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@radix-ui/themes';
@@ -112,6 +112,7 @@ function TeamConnectorsPageContent() {
     setConnectorTypeInfo,
     clearInstanceData,
     openInstancePanel,
+    setInstancePanelTab,
     setShowConfigSuccessDialog,
     setNewlyConfiguredConnectorId,
     catalogRefreshToken,
@@ -451,6 +452,24 @@ function TeamConnectorsPageContent() {
     },
     [openInstancePanel]
   );
+
+  // A notice's link to one connector's settings (`settingsFor`): open them once that connector has loaded.
+  const settingsFor = searchParams.get('settingsFor');
+  const openedSettingsFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!settingsFor) {
+      openedSettingsFor.current = null;
+      return;
+    }
+    const instance = instances.find((i) => i._key === settingsFor);
+    if (!instance || openedSettingsFor.current === settingsFor) return;
+    openedSettingsFor.current = settingsFor;
+    openInstancePanel(instance);
+    setInstancePanelTab('settings');
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete('settingsFor');
+    router.replace(`/workspace/connectors/team/?${params.toString()}`);
+  }, [settingsFor, instances, openInstancePanel, setInstancePanelTab, searchParams, router]);
 
   const handleToggleSyncActive = useCallback(
     async (instance: ConnectorInstance) => {

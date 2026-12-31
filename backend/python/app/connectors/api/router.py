@@ -237,6 +237,13 @@ from app.connectors.core.sync.sync_runner import (
     stop_was_requested,
     write_app_status,
 )
+from app.connectors.services.access_mode_change import (
+    ACCESS_MODE_WORKSPACE,
+    keep_access_mode,
+    new_connector_mode,
+    opened_to_workspace,
+    tell_of_workspace_access,
+)
 from app.connectors.services.connector_delete_request import (
     REQUEST_WAIT_SECONDS,
     ConnectorBusyError,
@@ -6702,6 +6709,16 @@ async def create_connector_instance(
             _require_filter_sections_are_objects(config.get("filters"), connector_type)
             _settle_filter_rows(config, None, connector_type)      # every row must be one the run can read
 
+        # Before the instance exists, so a refused mode leaves nothing behind. ``configured``: what the request
+        # itself brought, the default mode aside.
+        configured = bool(config)
+        mode = None
+        if isinstance(config, dict):
+            try:
+                mode = new_connector_mode(metadata, config)
+            except ValueError as e:
+                raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e
+
         # ============================================================
         # 8. Create Connector Instance in Database
         # ============================================================
@@ -6820,6 +6837,12 @@ async def create_connector_instance(
                 raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=detail) from failure
             raise
 
+        if mode == ACCESS_MODE_WORKSPACE:
+            await tell_of_workspace_access(
+                container, {"type": connector_type, "name": instance_name, "scope": scope},
+                connector_id=connector_id, actor_id=user_id, org_id=org_id,
+            )
+
         # ============================================================
         # 10. Return Success Response
         # ============================================================
@@ -6843,7 +6866,7 @@ async def create_connector_instance(
                 "scope": scope,
                 "createdBy": user_id,
                 "isAuthenticated": False,
-                "isConfigured": bool(config)
+                "isConfigured": configured
             },
             "message": "Connector instance created successfully."
         }
@@ -7773,6 +7796,7 @@ async def update_connector_instance_filters_sync_config(
                 if key in body["filters"]:
                     new_config["filters"][key] = body["filters"][key]
 
+        keep_access_mode(existing_config, new_config)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -7803,6 +7827,8 @@ async def update_connector_instance_filters_sync_config(
         # Save configuration
         await _save_if_unchanged(config_service, config_path, existing_config, new_config)
         logger.info(f"Updated filters-sync config for instance {connector_id}")
+        if opened_to_workspace(existing_config, new_config):
+            await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
 
         if needs_full_resync:
             logger.info(f"Sync filters changed for connector {connector_id}; marking pendingFullSync")
@@ -8008,6 +8034,7 @@ async def update_connector_instance_config(
                 connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
                 instance.get("authType"), scope=instance.get("scope"),
             )
+        keep_access_mode(existing_config, new_config)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -8270,6 +8297,8 @@ async def update_connector_instance_config(
                 detail=action_failed("save this connector's settings")
             )
         logger.info(f"Updated config for instance {connector_id}")
+        if opened_to_workspace(existing_config, new_config):
+            await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
         if auth_updated:
             await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
