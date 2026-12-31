@@ -5487,7 +5487,7 @@
         "leftOutBy": {
           "folder": "{{n, number}} esclusi dal filtro per cartella",
           "date": "{{n, number}} esclusi da un filtro per data",
-          "extension": "{{n, number}} esclusi dal filtro per tipo di file",
+          "extension": "{{n, number}} esclusi dal filtro per estensione di file",
           "created_by": "{{n, number}} esclusi dal filtro “Created by”"
         },
         "indexing": {

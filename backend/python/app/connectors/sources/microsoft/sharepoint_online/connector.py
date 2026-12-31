@@ -4212,6 +4212,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             listed.add(page_id)
             existing_record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page_id)
             if not self._page_in_scope(page, site_url):
+                if (
+                    self._page_in_chosen_place(page, site_url) and not self._is_system_page(page)
+                    and not self._pass_page_date_filters(page)
+                ):
+                    self.progress.note_filtered("date")
                 if existing_record is not None and not existing_record.is_deleted:
                     # Synced before, and the filters leave it out now: it leaves PipesHub as a file does.
                     yield (None, [], self._page_removed(page_id))

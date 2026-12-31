@@ -5554,7 +5554,7 @@
         "leftOutBy": {
           "folder": "vyřazeno filtrem složek: {{n, number}}",
           "date": "vyřazeno filtrem data: {{n, number}}",
-          "extension": "vyřazeno filtrem typu souboru: {{n, number}}",
+          "extension": "vyřazeno filtrem přípony souboru: {{n, number}}",
           "created_by": "vyřazeno filtrem „Created by“: {{n, number}}"
         },
         "indexing": {

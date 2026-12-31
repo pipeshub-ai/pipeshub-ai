@@ -5374,7 +5374,7 @@
         "leftOutBy": {
           "folder": "被文件夹筛选器排除 {{n, number}} 项",
           "date": "被日期筛选器排除 {{n, number}} 项",
-          "extension": "被文件类型筛选器排除 {{n, number}} 项",
+          "extension": "被文件扩展名筛选器排除 {{n, number}} 项",
           "created_by": "被“Created by”筛选器排除 {{n, number}} 项"
         },
         "indexing": {

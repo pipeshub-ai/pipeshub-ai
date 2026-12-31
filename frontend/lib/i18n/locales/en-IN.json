@@ -5286,7 +5286,7 @@
         "leftOutBy": {
           "folder": "{{n, number}} left out by the folder filter",
           "date": "{{n, number}} left out by a date filter",
-          "extension": "{{n, number}} left out by the file type filter",
+          "extension": "{{n, number}} left out by the file extension filter",
           "created_by": "{{n, number}} left out by the “Created by” filter"
         },
         "indexing": {

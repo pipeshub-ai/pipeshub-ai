@@ -5300,7 +5300,7 @@
         "leftOutBy": {
           "folder": "durch den Ordnerfilter ausgeschlossen: {{n, number}}",
           "date": "durch einen Datumsfilter ausgeschlossen: {{n, number}}",
-          "extension": "durch den Dateitypfilter ausgeschlossen: {{n, number}}",
+          "extension": "durch den Filter für Dateiendungen ausgeschlossen: {{n, number}}",
           "created_by": "durch den Filter „Created by“ ausgeschlossen: {{n, number}}"
         },
         "indexing": {

@@ -5374,7 +5374,7 @@
         "leftOutBy": {
           "folder": "폴더 필터로 제외됨: {{n, number}}개",
           "date": "날짜 필터로 제외됨: {{n, number}}개",
-          "extension": "파일 형식 필터로 제외됨: {{n, number}}개",
+          "extension": "파일 확장자 필터로 제외됨: {{n, number}}개",
           "created_by": "“Created by” 필터로 제외됨: {{n, number}}개"
         },
         "indexing": {
