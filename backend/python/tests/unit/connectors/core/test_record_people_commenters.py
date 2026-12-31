@@ -83,8 +83,9 @@ def _keep(store: MagicMock) -> list[str]:
     return list(store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"])
 
 
-def test_no_connector_writes_commenters_in_this_release() -> None:
-    assert COMMENTER_WRITERS == frozenset()
+def test_jira_cloud_and_confluence_cloud_write_commenters() -> None:
+    # Each joins in its own reviewed change; Data Center and the personal connectors are not approved yet.
+    assert COMMENTER_WRITERS == frozenset({Connectors.JIRA, Connectors.CONFLUENCE})
 
 
 def test_commented_by_is_a_new_edge_type() -> None:
@@ -94,7 +95,7 @@ def test_commented_by_is_a_new_edge_type() -> None:
 
 async def test_a_connector_that_does_not_write_commenters_keeps_the_stored_edges_and_count() -> None:
     store = _store()
-    record = _ticket([Commenter(source_id="src-ann")])
+    record = _ticket([Commenter(source_id="src-ann")], connector_name=Connectors.LINEAR)
     await link_record_people(record, store, logging.getLogger("t"))
     assert COMMENTED_BY in _keep(store)
     assert _commenter_edges(store) == []

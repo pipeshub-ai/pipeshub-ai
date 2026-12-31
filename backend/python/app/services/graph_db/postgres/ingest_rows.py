@@ -206,6 +206,7 @@ def _source_state(doc: Mapping) -> SourceState:
     return SourceState(
         status=doc.get("status") or "",
         mode=doc.get("ingestMode") or "",
+        paused=doc.get("isActive") is False,
         org_grants=bool(doc.get("orgGrantsAllowed")),
         credentials=tuple(doc.get("ingestCredentials") or ()),
         removing_lists=int(doc.get("removingLists") or 0),

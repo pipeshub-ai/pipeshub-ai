@@ -5433,6 +5433,16 @@
             "label": "Respektovat robots.txt",
             "help": "Přeskočit stránky, které web žádá crawlery nenavštěvovat ani neindexovat."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "Kdo může vidět synchronizované stránky",
+            "help": "Členové pracovního prostoru Notion ve vaší organizaci: lidé, jejichž e-mail odpovídá členovi pracovního prostoru Notion, mohou prohledávat každou stránku, kterou tento konektor může číst. Hosté Notion zahrnuti nejsou. Jen lidé, kteří připojí svůj účet Notion: každý najde jen stránky, které z tohoto účtu sdílí, a kdo se nepřipojil, nenajde nic. Po změně se výsledky vyhledávání aktualizují při další synchronizaci. Po přepnutí jen na připojené lidi se některé stránky mohou hned přestat otevírat.",
+            "options": {
+              "workspace": "Členové pracovního prostoru Notion ve vaší organizaci",
+              "per_user": "Jen lidé, kteří připojí svůj účet Notion"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5454,7 +5464,12 @@
         "summaryOn": "{{label}} zapnuto",
         "summaryOff": "{{label}} vypnuto",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "Přístup"
+          }
+        }
       },
       "presets": {
         "title": "Vycházet z",
@@ -5517,6 +5532,10 @@
         "stopped": "Poslední synchronizace byla zastavena před dokončením",
         "partial": "Poslední synchronizace doběhla, ale nepokryla vše",
         "stoppedAfterFailure": "Poslední synchronizace byla zastavena. Ta předchozí selhala: {{reason}}",
+        "unpublished_one": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_few": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_many": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_other": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
         "approximate": "Tato synchronizace je příliš rozsáhlá na to, aby bylo možné každou položku přesně započítat, proto se počty nezobrazují.",
         "viewRecords": "Zobrazit záznamy",
         "run": {
@@ -5526,6 +5545,7 @@
           "content": "Čtení ze zdroje {{source}} · nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}}",
           "finishing": "Dokončování: odebírá se to, co už zdroj {{source}} neobsahuje",
           "units": "Čtení ze zdroje {{source}} · {{unitName}}: {{done, number}} z {{total, number}} · nalezeno: {{found, number}}",
+          "unpublished": "nepublikováno: {{n, number}}",
           "leftOut": "vyřazeno filtry: {{n, number}}",
           "ofTotal": "Čtení ze zdroje {{source}} · {{found, number}} z {{total, number}}",
           "throttled": "Pozastaveno: zdroj {{source}} požádal o zpomalení · pokračování přibližně {{time}}",
@@ -5557,6 +5577,7 @@
           "changed": "Nové nebo změněné",
           "unchanged": "Beze změny",
           "removed": "Odebráno",
+          "unpublished": "Nepublikováno",
           "filtered": "Vyřazeno filtry",
           "failed": "Nelze indexovat"
         },
@@ -5832,7 +5853,8 @@
           "signInHint": "{{source}} nabízí jen stránky, ke kterým máte plný přístup. Podstránky vybrané stránky jsou zahrnuty, i nové. Chcete-li později přidat další stránky, přihlaste se znovu.",
           "signingIn": "Čeká se na {{source}}…",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu.",
-          "popupBlocked": "Prohlížeč zablokoval přihlašovací okno. Povolte pro tento web vyskakovací okna a zkuste to znovu."
+          "popupBlocked": "Prohlížeč zablokoval přihlašovací okno. Povolte pro tento web vyskakovací okna a zkuste to znovu.",
+          "signInHintInApp": "{{source}} zobrazuje jen stránky, ke kterým máte plný přístup. Synchronizují se jen stránky, které vyberete, včetně podstránek, i těch přidaných později."
         },
         "admin": {
           "title": "Připojení uživatelé",
@@ -5888,10 +5910,10 @@
           "needReconnect_many": "{{count}} se musí znovu připojit",
           "needReconnect_other": "{{count}} se musí znovu připojit",
           "search": "Hledat lidi podle jména nebo e-mailu",
-          "inviteEveryoneHint": "Všichni, kdo se ještě nepřipojili",
           "inviteEveryone": "Pozvat všechny ({{count}})",
           "noMatches": "Nikdo neodpovídá „{{q}}“",
-          "nobody": "Zatím tu nikdo není. Lidé se zobrazí po další synchronizaci."
+          "nobody": "Zatím tu nikdo není. Lidé se zobrazí po další synchronizaci.",
+          "peopleList": "Lidé, kteří se mohou připojit"
         },
         "link": {
           "title": "Připojte svůj účet {{source}}",
@@ -5913,7 +5935,21 @@
           "rateLimited": "Příliš mnoho pokusů, zkuste to znovu za minutu.",
           "cancelled": "Přihlášení jste zrušili.",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu."
-        }
+        },
+        "mine": {
+          "title": "Konektory, které potřebují váš účet",
+          "description": "Připojte svůj účet, abyste ve vyhledávání a chatu viděli, co tam můžete otevřít.",
+          "loadError": "Konektory, které potřebují váš účet, se nepodařilo načíst."
+        },
+        "disconnect": "Odpojit",
+        "disconnectWho": "Odpojit váš účet od {{name}}",
+        "disconnectDialog": {
+          "title": "Odpojit váš účet od {{name}}?",
+          "message": "Dokud se znovu nepřipojíte, neuvidíte výsledky z tohoto konektoru.",
+          "pickAgain": "Pro opětovné připojení se přihlaste do {{source}} a znovu vyberte své stránky.",
+          "confirming": "Odpojování…"
+        },
+        "disconnected": "Odpojeno od {{name}}"
       },
       "indexPriorityNotice": "Upřednostnit indexování pro tento konektor",
       "indexPriorityNoticeEnterprise": "Priorita indexování je součástí edice Enterprise."

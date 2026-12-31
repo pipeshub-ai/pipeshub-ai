@@ -296,6 +296,7 @@ class ArangoIngestRows:
         return SourceState(
             status=app.get("status") or "",
             mode=app.get("ingestMode") or "",
+            paused=app.get("isActive") is False,
             org_grants=bool(app.get("orgGrantsAllowed")),
             credentials=tuple(app.get("ingestCredentials") or ()),
             removing_lists=app["removingLists"],

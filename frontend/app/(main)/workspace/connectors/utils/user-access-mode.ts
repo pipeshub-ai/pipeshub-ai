@@ -1,4 +1,4 @@
-import type { ConnectorConfig } from '../types';
+import type { ConnectorConfig, ConnectorInstance } from '../types';
 
 const ACCESS_MODE_FIELD = 'accessMode';
 const ACCESS_MODE_PER_USER = 'per_user';
@@ -18,4 +18,17 @@ export function isPerUserAccess(config: ConnectorConfig | null | undefined): boo
     }
   }
   return false;
+}
+
+/**
+ * The access mode to show for an instance, or null when it has none or its config is not loaded (never claim
+ * "everyone" from an unknown config).
+ */
+// shortcut: Notion is the only per-user connector type; read it from the schema when another one arrives.
+export function shownAccessMode(
+  instance: Pick<ConnectorInstance, 'type' | 'scope'>,
+  config: ConnectorConfig | null | undefined,
+): 'workspace' | 'per_user' | null {
+  if (instance.type !== 'Notion' || instance.scope !== 'team' || !config) return null;
+  return isPerUserAccess(config) ? ACCESS_MODE_PER_USER : 'workspace';
 }

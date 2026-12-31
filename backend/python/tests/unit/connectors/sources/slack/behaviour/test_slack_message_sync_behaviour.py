@@ -114,7 +114,20 @@ class TestIncrementalSync:
         (record,) = channel_records(store, GENERAL)
         assert block_ts([record]) == stamps
         assert set(record.involved_user_source_ids) == {ALICE, BOB}
+        assert [a.source_id for a in record.authors] == [ALICE, BOB]
         assert record.block_containers.blocks[1].data.startswith("**Bob**:")
+
+    async def test_a_thread_reply_record_names_its_writers_as_authors(self, workspace, store, checkpoints) -> None:
+        parent = ts_minutes_ago(300)
+        workspace.post(GENERAL, parent, ALICE, "who is on call?")
+        workspace.reply(GENERAL, parent, ts_minutes_ago(299), BOB, "me")
+        connector, _ = await workspace_connector(store, checkpoints)
+
+        await connector.run_sync()
+
+        authors = {a.source_id for r in thread_records(store, GENERAL, parent) for a in r.authors or []}
+        assert BOB in authors
+        assert all(r.authors is not None for r in thread_records(store, GENERAL, parent))
 
 
 class TestPagination:

@@ -5255,6 +5255,16 @@
             "label": "robots.txt 준수",
             "help": "사이트가 크롤러에게 방문하거나 색인하지 말라고 요청한 페이지를 건너뜁니다."
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "동기화된 페이지를 볼 수 있는 사람",
+            "help": "조직 내 Notion 워크스페이스 멤버: 이메일이 Notion 워크스페이스 멤버와 일치하는 사람은 이 커넥터가 읽을 수 있는 모든 페이지를 검색할 수 있습니다. Notion 게스트는 포함되지 않습니다. Notion 계정을 연결한 사람만: 각자 해당 계정에서 공유한 페이지만 찾을 수 있고, 연결하지 않은 사람은 아무것도 찾을 수 없습니다. 변경하면 검색 결과는 다음 동기화에서 업데이트됩니다. 연결한 사람만으로 전환하면 일부 페이지가 바로 열리지 않을 수 있습니다.",
+            "options": {
+              "workspace": "조직 내 Notion 워크스페이스 멤버",
+              "per_user": "Notion 계정을 연결한 사람만"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5276,7 +5286,12 @@
         "summaryOn": "{{label}} 켜짐",
         "summaryOff": "{{label}} 꺼짐",
         "summaryValue": "{{label}}: {{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "액세스"
+          }
+        }
       },
       "presets": {
         "title": "시작 설정",
@@ -5339,6 +5354,8 @@
         "stopped": "마지막 동기화가 완료되기 전에 중지되었습니다",
         "partial": "마지막 동기화가 끝났지만 일부는 포함되지 않았습니다",
         "stoppedAfterFailure": "마지막 동기화가 중지되었습니다. 그 전 동기화는 실패했습니다: {{reason}}",
+        "unpublished_one": "마지막으로 전체를 읽을 때 SharePoint에 게시되지 않은 파일과 페이지 {{count, number}}개가 제외되었습니다. 추가하려면 SharePoint에서 게시하거나 필터에서 “Include unpublished files”를 켜세요.",
+        "unpublished_other": "마지막으로 전체를 읽을 때 SharePoint에 게시되지 않은 파일과 페이지 {{count, number}}개가 제외되었습니다. 추가하려면 SharePoint에서 게시하거나 필터에서 “Include unpublished files”를 켜세요.",
         "approximate": "이번 동기화는 규모가 너무 커서 모든 항목을 정확히 셀 수 없으므로 개수를 표시하지 않습니다.",
         "viewRecords": "레코드 보기",
         "run": {
@@ -5348,6 +5365,7 @@
           "content": "{{source}}에서 읽는 중 · {{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개",
           "finishing": "마무리 중: {{source}}에 더 이상 없는 항목을 제거하는 중",
           "units": "{{source}}에서 읽는 중 · {{unitName}}: {{total, number}}개 중 {{done, number}}개 · {{found, number}}개 찾음",
+          "unpublished": "게시되지 않음: {{n, number}}개",
           "leftOut": "필터로 제외됨: {{n, number}}개",
           "ofTotal": "{{source}}에서 읽는 중 · {{total, number}}개 중 {{found, number}}개",
           "throttled": "일시 중지됨: {{source}}에서 속도를 줄여 달라고 요청함 · 약 {{time}} 재개",
@@ -5379,6 +5397,7 @@
           "changed": "신규 또는 변경",
           "unchanged": "변경 없음",
           "removed": "제거됨",
+          "unpublished": "게시되지 않음",
           "filtered": "필터로 제외됨",
           "failed": "인덱싱 실패"
         },
@@ -5651,7 +5670,8 @@
           "signInHint": "{{source}}에는 전체 액세스 권한이 있는 페이지만 표시됩니다. 선택한 페이지의 하위 페이지는 새로 만든 것까지 포함됩니다. 나중에 페이지를 더 추가하려면 다시 로그인하세요.",
           "signingIn": "{{source}} 응답을 기다리는 중…",
           "signInFailed": "로그인이 완료되지 않았습니다. 다시 시도하세요.",
-          "popupBlocked": "브라우저가 로그인 창을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요."
+          "popupBlocked": "브라우저가 로그인 창을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요.",
+          "signInHintInApp": "{{source}}에는 전체 액세스 권한이 있는 페이지만 표시됩니다. 선택한 페이지만 하위 페이지(나중에 추가되는 페이지 포함)와 함께 동기화됩니다."
         },
         "admin": {
           "title": "연결된 사용자",
@@ -5695,10 +5715,10 @@
           "connectedOf": "{{total}}명 중 {{connected}}명 연결됨",
           "needReconnect_other": "{{count}}명 다시 연결 필요",
           "search": "이름이나 이메일로 사람 검색",
-          "inviteEveryoneHint": "아직 연결하지 않은 모든 사람",
           "inviteEveryone": "모두 초대 ({{count}})",
           "noMatches": "“{{q}}”와 일치하는 사람이 없습니다",
-          "nobody": "아직 표시할 사람이 없습니다. 다음 동기화 후에 표시됩니다."
+          "nobody": "아직 표시할 사람이 없습니다. 다음 동기화 후에 표시됩니다.",
+          "peopleList": "연결할 수 있는 사람"
         },
         "link": {
           "title": "{{source}} 계정 연결",
@@ -5720,7 +5740,21 @@
           "rateLimited": "시도 횟수가 너무 많습니다. 1분 후에 다시 시도하세요.",
           "cancelled": "로그인을 취소했습니다.",
           "signInFailed": "로그인이 완료되지 않았습니다. 다시 시도하세요."
-        }
+        },
+        "mine": {
+          "title": "내 계정이 필요한 커넥터",
+          "description": "계정을 연결하면 그곳에서 열 수 있는 내용이 검색과 채팅에 표시됩니다.",
+          "loadError": "내 계정이 필요한 커넥터를 불러오지 못했습니다."
+        },
+        "disconnect": "연결 해제",
+        "disconnectWho": "{{name}}에서 내 계정 연결 해제",
+        "disconnectDialog": {
+          "title": "{{name}}에서 내 계정 연결을 해제할까요?",
+          "message": "다시 연결할 때까지 이 커넥터의 결과가 표시되지 않습니다.",
+          "pickAgain": "다시 연결하려면 {{source}}에 로그인하고 페이지를 다시 선택하세요.",
+          "confirming": "연결 해제 중…"
+        },
+        "disconnected": "{{name}}에서 연결을 해제했습니다"
       },
       "indexPriorityNotice": "이 커넥터의 인덱싱 우선순위 지정",
       "indexPriorityNoticeEnterprise": "인덱싱 우선순위는 Enterprise Edition 기능입니다."

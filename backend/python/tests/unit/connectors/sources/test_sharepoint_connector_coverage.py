@@ -57,7 +57,7 @@ def _make_connector(*, return_dep: bool = False):
     dep.get_records_in_record_group = AsyncMock(return_value=[])
     dsp = MagicMock()
     cs = MagicMock()
-    cs.get_config = AsyncMock()
+    cs.get_config = AsyncMock(return_value={})
     c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
     c._library_draft_settings = AsyncMock(return_value=NO_DRAFTS)  # libraries without drafts (draft_visibility)
     c._note_draft_settings = AsyncMock()  # and no stored draft settings to compare

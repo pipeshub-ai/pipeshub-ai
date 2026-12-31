@@ -5255,6 +5255,16 @@
             "label": "遵守 robots.txt",
             "help": "略過網站要求爬蟲不要造訪或建立索引的頁面。"
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "誰可以查看已同步的頁面",
+            "help": "組織中的 Notion 工作區成員：電子郵件與某位 Notion 工作區成員相符的人可以搜尋此連接器能讀取的每個頁面。不包括 Notion 訪客。僅限連接了自己 Notion 帳戶的人：每個人只能找到從該帳戶分享的頁面，未連接的人什麼也找不到。變更後，搜尋結果會在下次同步時更新。切換為僅限已連接的人後，部分頁面可能立即無法開啟。",
+            "options": {
+              "workspace": "組織中的 Notion 工作區成員",
+              "per_user": "僅限連接了自己 Notion 帳戶的人"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5276,7 +5286,12 @@
         "summaryOn": "{{label}}：開",
         "summaryOff": "{{label}}：關",
         "summaryValue": "{{label}}：{{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "存取權限"
+          }
+        }
       },
       "presets": {
         "title": "從範本開始",
@@ -5339,6 +5354,8 @@
         "stopped": "上次同步在完成前已停止",
         "partial": "上次同步已完成，但未涵蓋全部內容",
         "stoppedAfterFailure": "上次同步已停止。再上一次同步失敗：{{reason}}",
+        "unpublished_one": "上次完整讀取時，有 {{count, number}} 個檔案和頁面因未在 SharePoint 中發佈而被排除。若要新增，請在 SharePoint 中發佈，或在篩選條件中開啟「Include unpublished files」。",
+        "unpublished_other": "上次完整讀取時，有 {{count, number}} 個檔案和頁面因未在 SharePoint 中發佈而被排除。若要新增，請在 SharePoint 中發佈，或在篩選條件中開啟「Include unpublished files」。",
         "approximate": "此次同步規模過大，無法準確統計每個項目，因此不顯示數量。",
         "viewRecords": "檢視記錄",
         "run": {
@@ -5348,6 +5365,7 @@
           "content": "正在從 {{source}} 讀取 · 已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更",
           "finishing": "即將完成：正在移除 {{source}} 中已不存在的內容",
           "units": "正在從 {{source}} 讀取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
+          "unpublished": "未發佈 {{n, number}} 個",
           "leftOut": "被篩選條件排除 {{n, number}} 個",
           "ofTotal": "正在從 {{source}} 讀取 · {{found, number}} / {{total, number}}",
           "throttled": "已暫停：{{source}} 要求我們放慢速度 · 預計 {{time}} 繼續",
@@ -5379,6 +5397,7 @@
           "changed": "新增或變更",
           "unchanged": "未變更",
           "removed": "已移除",
+          "unpublished": "未發佈",
           "filtered": "被篩選條件排除",
           "failed": "無法建立索引"
         },
@@ -5651,7 +5670,8 @@
           "signInHint": "{{source}} 只列出你擁有完整存取權限的頁面。所選頁面的子頁面（包括新建立的）都會包含在內。之後如需新增更多頁面，請重新登入。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登入未完成。請重試。",
-          "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。"
+          "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。",
+          "signInHintInApp": "{{source}} 只列出你擁有完整存取權限的頁面。只有你選取的頁面會被同步，包括其子頁面（含之後新增的子頁面）。"
         },
         "admin": {
           "title": "已連接的使用者",
@@ -5695,10 +5715,10 @@
           "connectedOf": "{{total}} 人中已有 {{connected}} 人連線",
           "needReconnect_other": "{{count}} 人需要重新連線",
           "search": "依姓名或電子郵件搜尋",
-          "inviteEveryoneHint": "所有尚未連線的人",
           "inviteEveryone": "全部邀請（{{count}}）",
           "noMatches": "沒有符合「{{q}}」的人",
-          "nobody": "目前沒有人。下次同步後會顯示。"
+          "nobody": "目前沒有人。下次同步後會顯示。",
+          "peopleList": "可以連接的人員"
         },
         "link": {
           "title": "連接你的 {{source}} 帳戶",
@@ -5720,7 +5740,21 @@
           "rateLimited": "嘗試次數過多，請一分鐘後重試。",
           "cancelled": "你取消了登入。",
           "signInFailed": "登入未完成。請重試。"
-        }
+        },
+        "mine": {
+          "title": "需要你帳號的連接器",
+          "description": "連接你的帳號，即可在搜尋和聊天中看到你在那裡可以開啟的內容。",
+          "loadError": "無法載入需要你帳號的連接器。"
+        },
+        "disconnect": "中斷連接",
+        "disconnectWho": "中斷你在 {{name}} 上的帳號",
+        "disconnectDialog": {
+          "title": "要中斷你在 {{name}} 上的帳號嗎？",
+          "message": "重新連接之前，你將看不到此連接器的結果。",
+          "pickAgain": "要重新連接，請登入 {{source}} 並重新選擇頁面。",
+          "confirming": "正在中斷…"
+        },
+        "disconnected": "已中斷與 {{name}} 的連接"
       },
       "indexPriorityNotice": "為此連接器優先建立索引",
       "indexPriorityNoticeEnterprise": "索引優先順序屬於企業版。"

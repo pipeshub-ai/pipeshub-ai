@@ -19,12 +19,14 @@ import pytest
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
+    MAIL_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
     agent_skill_versions_schema,
     agent_skills_schema,
     app_schema,
+    mail_record_schema,
     record_group_schema,
     record_schema,
     user_schema,
@@ -243,6 +245,26 @@ def test_the_agent_skills_rule_hashes_are_pinned_to_their_generation(
     assert generation_of_schema(schema) == AGENT_SKILLS_SCHEMA_GENERATION
 
 
+# Change mail_record_schema's rule (MAIL_RECIPIENTS_STORED_MAX included) -> bump MAIL_SCHEMA_GENERATION, then pin the new hash here.
+MAILS_PINNED = {
+    1: "0c7f7e79bd226b5b37e062303df7d7fe1340323b79ed30c10c851268c0b66fec",  # the address fields, the mailbox id, the attachment flag
+}
+
+
+def test_the_mails_rule_hash_is_pinned_to_its_generation() -> None:
+    assert MAIL_SCHEMA_GENERATION in MAILS_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(mail_record_schema) == MAILS_PINNED[MAIL_SCHEMA_GENERATION], (
+        "mail_record_schema changed: raise MAIL_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(mail_record_schema) == MAIL_SCHEMA_GENERATION
+
+
+def test_a_change_to_the_stored_recipient_cap_fails_the_mails_pin() -> None:
+    changed = copy.deepcopy(mail_record_schema)
+    changed["rule"]["properties"]["toAddresses"]["maxItems"] += 1
+    assert _hash(changed) != MAILS_PINNED[MAIL_SCHEMA_GENERATION]
+
+
 # The ledger is the append-only record of every pin that has shipped. The pin tables above must agree with it, so a
 # merge that swaps an old pin's hash for a new rule's hash has to edit a ledger line too, which review can see; CI
 # (check_schema_ledger_append_only.py) fails a PR that changes a line the base branch already has.
@@ -254,6 +276,7 @@ _LEDGER_TABLES = (
     "users",
     "agent_skills",
     "agent_skill_versions",
+    "mails",
 )
 _LEDGER_LINE = re.compile(
     rf"({'|'.join(_LEDGER_TABLES)}) ([1-9][0-9]*) ([0-9a-f]{{64}})"
@@ -309,6 +332,7 @@ _TABLES = {
     "users": USERS_PINNED,
     "agent_skills": AGENT_SKILLS_PINNED,
     "agent_skill_versions": AGENT_SKILL_VERSIONS_PINNED,
+    "mails": MAILS_PINNED,
 }
 _H1, _H2, _H3 = "1" * 64, "2" * 64, "3" * 64
 _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"

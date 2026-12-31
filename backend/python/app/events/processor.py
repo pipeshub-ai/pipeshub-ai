@@ -130,6 +130,7 @@ from app.modules.parsers.text.source_text import (
 )
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.parsers.unaddressed_images import unaddressed_images_note
+from app.modules.parsers.unread_pictures import note_for_unread_pictures
 from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -166,6 +167,7 @@ from app.services.parsing.text_fallback import (
     note_parse,
     read_text,
     record_text_fallback,
+    take_unsupported_content_note,
 )
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
@@ -1102,7 +1104,10 @@ class Processor:
 
             # Phase 2: Create blocks (involves LLM calls for tables)
             block_containers = await processor.create_blocks(conv_res)
+            pictures_note = note_for_unread_pictures(block_containers, conv_res)
             conv_res = None
+            if pictures_note:
+                await self._note_unreadable_pages(recordId, [], note=pictures_note)
 
             record = await self.graph_provider.get_document(
                 recordId, CollectionNames.RECORDS.value, raise_on_error=True
@@ -1172,6 +1177,7 @@ class Processor:
 
         # Convert dict to BlocksContainer
         block_containers = BlocksContainer(**blocks_dict)
+        unsupported_note = take_unsupported_content_note(block_containers)
 
         # Read before the groups are processed: the record's own push marker
         # decides whether a remote image may be fetched. A failed read raises,
@@ -1191,6 +1197,8 @@ class Processor:
         )
         if push_origin:
             assert_images_inline(block_containers)
+        if unsupported_note:
+            await self._note_unreadable_pages(recordId, [], note=unsupported_note)
 
         # Signal parsing complete after blocks are processed
         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2226,15 +2234,16 @@ class Processor:
     async def process_msg_document(
         self, recordName: str, recordId: str, version: int, source: str, orgId: str, msg_binary: bytes | str,
         virtual_record_id: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
-        extension: str = "msg",
+        extension: str = "msg", *, redact_secrets: bool = False,
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list."""
+        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list. ``redact_secrets``
+        masks secrets in the decoded text, which the scan of the file's bytes cannot see."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
         note_parse(extension)
         try:
             # A damaged file raises UnreadableFileError, which comes back from the worker intact.
             html = await asyncio.to_thread(
-                parse_pool.run_blocking, MAIL_TO_HTML[extension], content,
+                parse_pool.run_blocking, MAIL_TO_HTML[extension], content, redact_secrets,
                 label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
             )
         except UnreadableFileError as unreadable:

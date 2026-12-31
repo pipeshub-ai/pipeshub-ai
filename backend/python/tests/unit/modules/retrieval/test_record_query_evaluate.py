@@ -7,7 +7,9 @@ from pydantic import ValidationError
 
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
+    NO_VALUE,
     ROLE_CARRIERS,
+    VALUE_UNKNOWN,
     aggregate_value,
     evaluate_all,
     field_value,
@@ -322,7 +324,9 @@ def test_a_record_without_the_grouped_value_is_reported_apart_so_groups_add_up(g
     query = q(group_by=group_by)
     real, others = groups(query, rows), unassigned(query, rows)
     name = next(iter(group_by.values()))
-    assert [(g.key, g.label, g.count) for g in others] == [("no_value", f"(no {name})", 1)]
+    # With no role carriers on the row, nobody in the role is not known, never "(no assignee)".
+    expected = (VALUE_UNKNOWN, f"unknown ({name} not known)", 1) if "person_role" in group_by else (NO_VALUE, f"(no {name})", 1)
+    assert [(g.key, g.label, g.count) for g in others] == [expected]
     assert sum(g.count for g in real + others) == len(rows)
 
 
@@ -355,6 +359,18 @@ def test_two_people_in_a_one_person_role_rule_no_one_out_in_recall() -> None:
     assert evaluate_all(asked, row, recall=True).value is None
     assert evaluate_all(asked, row).value is False
     assert evaluate_all(q(where=[{"person": {"role": "author", "ids": ["bob"]}}]).where, row, recall=True).value is True
+
+
+def test_a_chat_record_with_one_linked_writer_does_not_rule_out_another_writer_in_recall() -> None:
+    """A Slack record is a run of messages by several writers, each an author: one linked author says nothing of
+    another writer whose edge was missed."""
+    row = {**_ticket("a", people=[{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]),
+           "recordType": "MESSAGE", "connectorName": "SLACK", "ticket": {}}
+    asked = q(where=[{"person": {"role": "author", "ids": ["priya"]}}]).where
+    assert evaluate_all(asked, row, recall=True).value is None
+    assert evaluate_all(asked, row).value is False
+    mail = {**row, "recordType": "MAIL", "connectorName": "GMAIL"}
+    assert evaluate_all(asked, mail, recall=True).value is False
 
 
 def test_the_one_person_roles_are_the_ones_the_writer_holds_to_one_person() -> None:
@@ -451,3 +467,40 @@ def test_a_negated_condition_says_how_many_it_matched_only_for_having_no_value()
     either = q(where=[{"any_of": [{"not": {"field": "due", "to": "2026-12-19"}}, {"field": "priority", "in": ["HIGH"]}]}])
     # Matched on priority too: not counted as included for its missing due date.
     assert tally(either, rows).included == {}
+
+
+class TestChatRecordWithNoAuthorEdge:
+    """A chat record names every writer as author, but only writers that resolve to a person get an edge (an app or
+    a stranger from another workspace does not). So no author edge is unknown on it, whatever its connector carries."""
+
+    CARRIERS = frozenset({"MESSAGE:AUTHORED_BY", "MAIL:AUTHORED_BY"})
+
+    def _row(self, record_type: str, people: list[dict] | None = None) -> dict:
+        return {"_key": "r", "recordType": record_type, "people": people or [], ROLE_CARRIERS: self.CARRIERS}
+
+    def _value(self, row: dict, *, missing: bool) -> bool | None:
+        return evaluate_all(q(where=[{"person": {"role": "author", "missing": missing}}]).where, row).value
+
+    def test_author_missing_never_matches_a_chat_record_from_absence(self) -> None:
+        row = self._row("MESSAGE")
+        assert self._value(row, missing=True) is None
+        assert self._value(row, missing=False) is None
+        assert evaluate_all(q(where=[{"person": {"role": "author", "missing": True}}]).where, row).unknown_fields == {"author"}
+
+    def test_a_chat_record_with_an_author_edge_is_still_exact(self) -> None:
+        row = self._row("MESSAGE", [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}])
+        assert (self._value(row, missing=True), self._value(row, missing=False)) == (False, True)
+
+    def test_a_mail_with_no_author_edge_is_still_a_match_for_missing(self) -> None:
+        assert self._value(self._row("MAIL"), missing=True) is True
+
+    def test_grouping_by_author_may_put_a_chat_record_with_no_edge_in_another_group(self) -> None:
+        query = q(group_by={"person_role": "author"})
+        assert may_be_in_another_group(query, self._row("MESSAGE")) is True
+        assert may_be_in_another_group(query, self._row("MAIL")) is False
+
+    def test_the_unassigned_lines_keep_a_chat_record_with_no_edge_apart_from_no_author(self) -> None:
+        query = q(group_by={"person_role": "author"})
+        lines = {g.key: (g.label, g.count) for g in unassigned(query, [self._row("MESSAGE"), self._row("MAIL")])}
+        assert lines == {NO_VALUE: ("(no author)", 1), VALUE_UNKNOWN: ("unknown (author not known)", 1)}
+

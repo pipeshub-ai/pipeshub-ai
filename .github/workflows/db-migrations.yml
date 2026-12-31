@@ -150,7 +150,10 @@ jobs:
           set -euo pipefail
           tags=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##')
           named=$(python -c "import json; print(json.load(open('db/released_heads.json'))['release'])")
-          newest=$(printf '%s\n' $tags | python -m db.released_heads --newest-tag)
+          # On release/2.1 the newest of that line: a later line's release says nothing about it.
+          line="${GITHUB_BASE_REF:-$GITHUB_REF_NAME}"
+          mine=$(printf '%s\n' $tags | grep "^v${line#release/}\." || true)
+          newest=$(printf '%s\n' ${mine:-$tags} | python -m db.released_heads --newest-tag)
           for t in $(printf '%s\n' "$newest" "$named" | sort -u); do
             if printf '%s\n' $tags | grep -qxF "$t"; then git fetch -q --no-tags --depth=1 origin tag "$t"; fi
           done

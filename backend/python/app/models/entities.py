@@ -463,7 +463,10 @@ class Priority(str, Enum):
     HIGHEST = "HIGHEST"
     CRITICAL = "CRITICAL"
     BLOCKER = "BLOCKER"
-    UNKNOWN = "UNKNOWN"  # For unmapped or missing priority values
+    # The source holds a priority that maps to none of the above. An item whose source sets no priority stores no value,
+    # so the record query counts it as missing; but the shared mapper still maps a "none" / "no priority" / "0" / "p0"
+    # value to UNKNOWN (GitHub's "No priority" option, Zendesk's ticket without one).
+    UNKNOWN = "UNKNOWN"
 
 
 class Status(str, Enum):
@@ -1435,6 +1438,9 @@ class MessageRecord(Record):
     # Source user IDs of all users who authored messages in a burst/single record
     # Used by the processor to create INVOLVED_IN entity relations
     involved_user_source_ids: list[str] = Field(default_factory=list)
+    # Who wrote the messages the record holds (a burst holds several writers), linked as AUTHORED_BY. None when
+    # this save did not read them, so the stored author edges stay. Not stored on the record.
+    authors: list[SourcePerson] | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted message-specific metadata for LLM context"""
@@ -1981,8 +1987,10 @@ class CommentRecord(Record):
         )
 
 # How a ticket's source is named beside its own status name ("Status: NEW
-# (Jira: Backlog)"). Only the Jira connectors store `source_status` today.
+# (Jira: Backlog)").
 _SOURCE_STATUS_LABELS: dict[Connectors, str] = {
+    Connectors.GITHUB: "GitHub",
+    Connectors.GITHUB_TEAMS: "GitHub",
     Connectors.JIRA: "Jira",
     Connectors.JIRA_PERSONAL: "Jira",
     Connectors.JIRA_CLOUD_PERSONAL: "Jira",
@@ -3449,6 +3457,12 @@ class PullRequestRecord(Record):
     # The source's own category (merged: done, closed unmerged: cancelled);
     # None lets the normalised status decide when the record is stored.
     state_category: StateCategory | None = None
+    # The PR's people by the source's own account id, email where known. A source that exposes no emails (GitHub)
+    # would otherwise link nobody. None: the connector names them by the email lists above only. Read by
+    # record_people; not stored on the pull request node.
+    author_person: SourcePerson | None = Field(default=None, exclude=True)
+    assignee_people: list[SourcePerson] | None = Field(default=None, exclude=True)
+    reviewer_people: list[SourcePerson] | None = Field(default=None, exclude=True)
 
     def _status_label(self) -> str | None:
         if not self.status:
