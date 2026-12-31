@@ -643,7 +643,12 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     held_back, app_page = commented[0], commented[1]
     conf_app = (await sim.call("POST", "/_sim/confluence/app-accounts", {"name": "Page Robot"}))["accountId"]
     await sim.call("POST", "/_sim/confluence/comments", {"page": app_page["externalRecordId"], "author": conf_app})
-    gone_person = quiet[4] if len(quiet) > 4 else quiet[0]
+    # The inline comment's author is a Confluence user (a commenter elsewhere), not on this page yet: the simulator does
+    # not check an author's access, and the sync links only the accounts its user sync read.
+    on_app_page = _people_in(ctruth[app_page["externalRecordId"]]["commenters"])
+    gone_email = sorted({e for d in commented for e in _people_in(ctruth[d["externalRecordId"]]["commenters"])}
+                        - on_app_page)[0]
+    gone_person = by_email[gone_email]
     gone = await sim.call("POST", "/_sim/confluence/comments", {"page": app_page["externalRecordId"],
                                                                  "author": gone_person["account_id"], "location": "inline"})
     for d in pages:
