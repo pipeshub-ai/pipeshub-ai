@@ -256,7 +256,8 @@ def test_involving_an_address_is_an_any_of_of_sender_and_recipient() -> None:
     rows = [_mail("to-bob"), _mail("from-bob", fromAddress=BOB, toAddresses=[ANN]),
             _mail("neither", toAddresses=[ANN]), _without("unknown", "toAddresses", "fromAddress")]
     result = engine._result(q(where=[involving]), rows, approximate=False, app_names={})
-    assert result.total == 2 and sum(result.unknown.values()) == 1
+    assert result.total == 2 and set(result.unknown) == {"sender_address", "recipient_address"}
+    assert sorted(r["record_id"] for r in result.rows) == ["from-bob", "to-bob"]
 
 
 def test_grouping_by_a_domain_keeps_the_mail_not_read_out_of_the_mail_without_one() -> None:
@@ -271,7 +272,7 @@ def test_grouping_by_a_recipient_domain_puts_a_mail_not_read_with_the_unknown() 
     result = engine._result(q(group_by={"field": "recipient_domain"}), rows, approximate=False, app_names={})
     assert [(g.key, g.count) for g in result.groups] == [("partner.example", 1)]
     assert sorted((g.label, g.count) for g in result.unassigned) == [
-        ("(no recipient_domain)", 1), ("unknown (recipient_domain not stored)", 1)]
+        ("(no recipient_domain)", 1), ("unknown (recipient_domain not read)", 1)]
 
 
 # ---------------------------------------------------------------- content_state for mail
@@ -400,7 +401,7 @@ def test_the_postgresql_prune_binds_every_value_and_reads_lists_as_lists() -> No
     sql = pg._mail_kept(p, [{"properties": ["toAddresses", "ccAddresses"], "values": [f"{mark}a"]},
                             {"properties": ["hasAttachments"], "values": [True]}])
     assert "DROP" not in sql
-    assert f"{mark}a" in str(p.values) and "[true]" in str(p.values)
+    assert any(f"{mark}a" in str(v) for v in p.values) and "[true]" in p.values
     assert sql.count("jsonb_typeof(m.doc->'toAddresses') = 'array'") >= 1
     assert f">= {MAIL_LIST_CUT_AT}" in sql
     # A record of a connector that answers no mail field stays, and a record with no Mail node stays.

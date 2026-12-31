@@ -332,7 +332,7 @@ def work_guide() -> str:
         "record_type TICKET is an issue, ticket, task or story from a tracker or help desk; "
         "item_type is the type the source stores (EPIC, FEATURE, STORY, ...). state_category is the source's "
         f"status mapped to one category: {', '.join(c.value for c in StateCategory)}; everyday \"open\" (not done) is "
-        f"{', '.join(_NOT_DONE)} together. {', '.join(n for n in LIST_FIELDS if not FIELDS[n].lazy)} "
+        f"{', '.join(_NOT_DONE)} together. {', '.join(LIST_FIELDS)} "
         "hold several values: \"in\" matches any. PROJECT, RELEASE and ITERATION records carry project_status, "
         "health, progress (0-1), start_date, target_date, completed."
     )
@@ -1297,7 +1297,7 @@ def render(
         by = query.group_by
         label = (named(by.field) if by.field else None) or by.month or (
             "organization" if by.organization else (by.person_role or "person"))
-        several = f", {LIST_GROUP_NOTE}" if by.field in LIST_FIELDS else ""
+        several = f", {LIST_GROUP_NOTE}" if by.field in FIELDS and FIELDS[by.field].multi else ""
         top = TOP_GROUPS_CAPPED if result.groups_capped else f"top {len(result.groups)}"
         lines.append(f"Groups by {label} ({top}, {kind} counts{several}):")
         lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"

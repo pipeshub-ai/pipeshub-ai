@@ -298,7 +298,9 @@ HIERARCHY_WORDS: frozenset[str] = frozenset({
 RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
 # A word many trackers use for a value of a field with fixed values, and the value the connectors store for it.
 VALUE_ALIASES: dict[str, dict[str, str]] = {"priority": {"URGENT": Priority.HIGHEST.value}}
-LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi)
+# The list fields of a ticket or pull request node, which the carried-fields table and the list prune answer for. A
+# mail's recipient lists are multi too, but its Mail node says itself whether they are stored (absent is unknown).
+LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi and f.store is not Store.MAIL)
 
 # A role a question names, and the one edge type that holds it. The one list
 # of person roles, in the order find_records_by_person offers them: the record

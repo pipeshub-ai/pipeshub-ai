@@ -9076,11 +9076,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.9bbc6f1e4fb0",
+      "ref": "toolset:pipeshub/knowledgegraph@c.eecf292061f1",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.9bbc6f1e4fb0",
+      "version": "c.eecf292061f1",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9612,7 +9612,7 @@
                 {
                   "name": "describe",
                   "type": "array",
-                  "description": "Value fields whose values among the matches to list, with counts (top 20); any other name looks up the attributes of that name.",
+                  "description": "Value fields whose values among the matches to list, with counts (top 20), or a record type (MAIL), to list its own fields; any other name looks up the attributes of that name.",
                   "required": false,
                   "items": {
                     "type": "string"
@@ -9666,7 +9666,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:1b065a12a909303addabf6f093519477216d762a8e553f9c2bb11945fd2cc8b0"
+            "digest": "sha256:8d61883f8187d5d58cfaa7e391689fe071cdf3b8f44d9d00908c12314bfc1a37"
           },
           {
             "name": "find_records_by_value",
@@ -10156,7 +10156,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:5d6dc349b3b54b116042ccaeb91e8ad49dbd4fc42c5271f8869fbbc8b4644817",
+      "descriptorSetDigest": "sha256:88f1cef64c049c81181e252a96556bc1b938e496d61acfeb76f8ef223128a5c0",
       "deprecated": false,
       "createdAt": 0
     },
