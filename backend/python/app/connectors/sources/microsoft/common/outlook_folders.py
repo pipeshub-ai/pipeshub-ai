@@ -46,6 +46,7 @@ from app.connectors.sources.microsoft.common.sign_in_errors import (
     describe_sign_in_error,
 )
 from app.models.entities import AppUser, FileRecord, RecordType, SourcePerson
+from app.models.mail_fields import address_fields, mailbox_id_or_none
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -291,6 +292,34 @@ def mail_author(sender: str | None) -> SourcePerson | None:
     if "@" not in address:
         return None
     return SourcePerson(email=address.strip().lower(), display_name=name or None)
+
+
+def _graph_address(recipient: object) -> str:
+    email_address = getattr(recipient, "email_address", None)
+    return (getattr(email_address, "address", None) or "").strip()
+
+
+def _graph_addresses(recipients: list | None) -> list[str] | None:
+    if recipients is None:
+        return None
+    return [_graph_address(r) for r in recipients]
+
+
+def mail_core_fields(message: Message, mailbox_id: str | None) -> dict[str, Any]:
+    """The shared mail fields of a Graph message, all from fields the delta read already selects.
+
+    ``from`` is the mailbox the mail was sent from, not ``sender`` (a delegate). ``hasAttachments`` leaves out inline
+    attachments, which is the meaning the field keeps for every source. A value Graph did not return stays unknown."""
+    fields = address_fields(
+        _graph_address(message.from_) or None,
+        _graph_addresses(message.to_recipients),
+        _graph_addresses(message.cc_recipients),
+    )
+    fields["has_attachments"] = message.has_attachments if isinstance(message.has_attachments, bool) else None
+    fields["is_draft"] = message.is_draft if isinstance(message.is_draft, bool) else None
+    fields["received_at_timestamp"] = datetime_to_epoch_ms(message.received_date_time)
+    fields["mailbox_id"] = mailbox_id_or_none(mailbox_id)
+    return fields
 
 
 def mail_sent_at(message: Message) -> int | None:

@@ -139,6 +139,11 @@ from app.modules.indexing.record_diagnostics import WriteKind, aql_parts
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.named_entities.graph_ops import NamedEntityGraphMixin
 from app.modules.pipeline import parser_identity
+from app.modules.retrieval.record_fields import (
+    MAIL_FIELDS_NOT_ANSWERED,
+    MAIL_LIST_CUT_AT,
+    recipients_partial_stored,
+)
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
@@ -319,6 +324,7 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    PUSHED_MAIL_TEXT,
     WALK_EDGES_PER_NODE,
     WALK_PARENTS_PER_RECORD,
     CandidateKey,
@@ -327,8 +333,11 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
     bounded_walk,
     classified_entities,
+    mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
+    pushed_mail_held,
+    pushed_mail_properties,
     record_query_seed,
     walk_levels,
     with_walked_records,
@@ -28445,7 +28454,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
-                        "mail": ml == null ? null : {{subject: ml.subject}},
+                        "mail": ml == null ? null : {{
+                            subject: ml.subject, fromAddress: ml.fromAddress, fromDomain: ml.fromDomain,
+                            toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
+                            recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
+                            isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
+                        }},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "message": mg == null ? null : {{inThread: mg.inThread}},
                         "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing}},
@@ -28654,6 +28668,18 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
+        # Known misses only (``Pushdown.mail``): a mail goes only when its Mail node stores every property read with
+        # none of the wanted values; ``any_mail`` drops one only when that holds for every branch.
+        mail_groups = [[entry] for entry in pushed.get("mail", [])] + list(pushed.get("any_mail", []))
+        if mail_groups:
+            bind_vars["mail_unanswered"] = sorted(MAIL_FIELDS_NOT_ANSWERED)
+        mails = CollectionNames.MAILS.value
+        for i, entries in enumerate(mail_groups):
+            misses = " AND ".join(self._record_query_mail_miss(entry, f"mail_{i}_{j}", bind_vars)
+                                  for j, entry in enumerate(entries))
+            where.append(f"""(rec.connectorName IN @mail_unanswered OR LENGTH(FOR m IN 1..1 OUTBOUND rec {is_of_type}
+                        FILTER IS_SAME_COLLECTION("{mails}", m) AND {misses}
+                        LIMIT 1 RETURN 1) == 0)""")
         # Known misses only (``Pushdown.attributes``): a record goes only when its source claims lack the key or every
         # wanted value, its extracted claims do not name the key, and its stamp of the key's chunk is shown current.
         for i, entry in enumerate(pushed.get("attributes", [])):
@@ -28708,6 +28734,25 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             RETURN {{keys, capped: {hit_cap}}}
             """
         return query, bind_vars
+
+    @staticmethod
+    def _record_query_mail_miss(entry: dict[str, Any], name: str, bind_vars: dict[str, Any]) -> str:
+        """Whether the Mail document ``m`` is a known miss for one pushed ``mail`` entry: every property stored, none
+        holding a wanted value, no list among them at the writers' cut."""
+        bind_vars[name] = list(entry["values"])
+        props = pushed_mail_properties(entry)
+        lists = mail_lists_guarded(props)
+        held = " AND ".join([*(f"m.{p} != null" + (f' AND m.{p} != ""' if p in PUSHED_MAIL_TEXT else "")
+                               for p, is_list in props if not is_list),
+                             *(f'm.{p} != null AND m.{p} != ""' for p in pushed_mail_held(entry)),
+                             *(f"IS_ARRAY(m.{p})" for p in lists),
+                             *(["m.recipientsPartial == false"] if lists and recipients_partial_stored() else [])])
+        hits = " OR ".join((f"m.{p} ANY IN @{name}" if is_list else f"m.{p} IN @{name}") for p, is_list in props)
+        cut = [f"LENGTH(m.{p}) >= @mail_cut" for p in lists]
+        if cut:
+            # Bound only when read: ArangoDB refuses a query that binds a name it does not use.
+            bind_vars["mail_cut"] = MAIL_LIST_CUT_AT
+        return f"({held} AND NOT ({hits})" + (f" AND NOT ({' OR '.join(cut)})" if cut else "") + ")"
 
     @staticmethod
     def _record_query_attribute_kept(entry: Mapping[str, Any], name: str, bind_vars: dict[str, Any]) -> str:

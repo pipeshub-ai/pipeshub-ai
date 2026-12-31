@@ -11,7 +11,7 @@ import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types'
 import { releaseAfterHandOver } from '../../../src/scripts/docstore-migrate/reverse';
 import { replaceOp, unfinishedJob } from '../../../src/scripts/docstore-migrate/reverse';
 import mongoose, { Schema } from 'mongoose';
-import { ObjectId } from 'mongodb';
+import { BSON, ObjectId } from 'mongodb';
 import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import {
   JobState,
@@ -287,5 +287,15 @@ describe('docstore-migrate: the reverse write of one document', () => {
     const doc = { top: null, policy: { mode: 'ttl', maxAgeMs: null, extra: {} } };
     const op = replaceOp(model, { _id: String(new ObjectId()), ...doc });
     expect(op.replaceOne.replacement).to.deep.equal(doc);
+  });
+
+  it('and so are those inside the entries of a list', () => {
+    const entry = new Schema({ by: { type: Schema.Types.ObjectId }, at: Number, what: Schema.Types.Mixed }, { _id: false });
+    const model = mongoose.model<unknown>('ReverseOpListNulls', new Schema<unknown>({ list: [entry] }), 'reverseOpListNulls');
+    const by = new ObjectId();
+    const list = [{ by: null, at: 1, what: { of: null } }, { by, at: null, what: null }];
+    const op = replaceOp(model, { _id: String(new ObjectId()), list });
+    const stored = BSON.deserialize(BSON.serialize(op.replaceOne.replacement));
+    expect(stored).to.deep.equal({ list });
   });
 });
