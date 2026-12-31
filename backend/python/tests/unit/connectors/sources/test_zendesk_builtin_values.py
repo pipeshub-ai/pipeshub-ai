@@ -31,7 +31,7 @@ from app.connectors.sources.zendesk.custom_fields import (
     TicketNames,
     builtin_values,
 )
-from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
+from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION, ZENDESK_DUE_DECLARATION
 from app.models import entities
 from app.modules.attributes.claims import Unreadable, is_unreadable, unreadable_reason
 from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
@@ -511,7 +511,7 @@ def test_the_due_date_is_declared_only_while_it_is_written(zendesk_connector,
 
 
 def test_the_declaration_names_no_staff_only_builtin() -> None:
-    text = ZENDESK_DECLARATION.validate() + repr(ZENDESK_DECLARATION)
+    text = "".join(d.validate() + repr(d) for d in (ZENDESK_DECLARATION, ZENDESK_DUE_DECLARATION))
     for field in STAFF_ONLY:
         assert BUILTIN_SPECS[field].label not in text
 

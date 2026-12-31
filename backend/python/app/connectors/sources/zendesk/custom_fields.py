@@ -58,7 +58,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.connectors.core.attributes.kit import AttributeKit
 from app.connectors.core.attributes.source import AttributeSource, FieldSpec
-from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
+from app.connectors.sources.zendesk.declaration import zendesk_declaration
 from app.connectors.sources.zendesk.proposed_mappings import PROPOSED_MAPPINGS
 from app.modules.attributes.claims import Unreadable
 from app.modules.attributes.definition import AttributeType, Cardinality
@@ -266,7 +266,7 @@ class ZendeskAttributeSource(AttributeSource):
         return out
 
     def declaration(self) -> ConnectorDeclaration:
-        return ZENDESK_DECLARATION
+        return zendesk_declaration()
 
 
 SOURCE = ZendeskAttributeSource()

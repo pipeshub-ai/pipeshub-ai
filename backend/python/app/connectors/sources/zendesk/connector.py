@@ -98,7 +98,7 @@ from app.connectors.sources.zendesk import (
     oauth_urls,  # noqa: F401 - registers the OAuth URL rule the router and token refresh apply
 )
 from app.connectors.sources.zendesk.common.apps import ZendeskApp
-from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
+from app.connectors.sources.zendesk.declaration import zendesk_declaration
 from app.connectors.utils.value_mapper import ValueMapper
 from app.ee.permission_sync.zendesk import (
     ALL_TICKETS_GROUP_ID,
@@ -485,7 +485,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         await notify_init_failed(self, "Zendesk", error)
 
     def connector_declaration(self) -> ConnectorDeclaration | None:
-        return ZENDESK_DECLARATION
+        return zendesk_declaration()
 
     async def _get_fresh_datasource(self) -> ZendeskDataSource:
         """Resolve the data source for every Zendesk API call.
@@ -2489,6 +2489,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             # Zendesk does not touch a deleted group's tickets, so the export never
             # re-files them; re-read them here or the folder outlives its group.
             await self._retry_pending_tickets(await self._ticket_ids_in_groups(remaining))
+            await self._save_due_dates_unread()
             remaining = await self._delete_empty_record_groups(
                 remaining, with_customer_groups=True
             )
@@ -2498,6 +2499,20 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "groupIds": sorted(current | set(remaining)),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
+        )
+
+    async def _save_due_dates_unread(self) -> None:
+        """Add to the sync point the tickets saved without their due date after ``_sync_tickets`` recorded them (the
+        group cleanup's re-read): left off, nothing would read them again for it."""
+        if not self._due_dates_unread:
+            return
+        state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+        carried = {str(ticket_id) for ticket_id in state.get("dueDatePendingIds") or []}
+        if self._due_dates_unread <= carried:
+            return
+        await self.records_sync_point.update_sync_point(
+            SYNC_POINT_KEY,
+            {**state, **self._due_date_state(carried, beyond=bool(state.get("dueDatesBeyondRetry")))},
         )
 
     async def _ticket_ids_in_groups(self, external_group_ids: list[str]) -> list[str]:

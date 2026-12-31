@@ -19,27 +19,45 @@ from app.connectors.core.interfaces.connector.declaration import (
     RoleDeclaration,
     SourceField,
 )
+from app.models import entities
 from app.models.entities import RecordType
 
 # Raised with any change to what the connector writes for a part declared below; that part's ``since`` takes it too.
-ZENDESK_DECLARATION_VERSION = 2
+ZENDESK_DECLARATION_VERSION = 1
+# The declaration while the ticket values are written (``SOURCE_ATTRIBUTES_WRITE``): it adds the due date, which is
+# written only then.
+ZENDESK_DUE_DECLARATION_VERSION = 2
 
-ZENDESK_DECLARATION = ConnectorDeclaration(
-    version=ZENDESK_DECLARATION_VERSION,
-    record_types=(
-        RecordTypeDeclaration(
-            RecordType.TICKET.value,
-            roles=(RoleDeclaration(EntityRelations.REPORTED_BY.value),),
-            fields=(
-                # The status end users see: a custom status's end-user label, else the ticket's status.
-                FieldDeclaration("status", (SourceField("status", "Status"),)),
-                FieldDeclaration("source_status", (SourceField("custom_status_id", "Ticket status"),
-                                                   SourceField("status", "Status"))),
-                FieldDeclaration("priority", (SourceField("priority", "Priority"),)),
-                FieldDeclaration("item_type", (SourceField("type", "Type"),)),
-                # A task's due date; Zendesk shows it to end users too.
-                FieldDeclaration("due", (SourceField("due_at", "Due date"),), since=2),
+_TICKET_FIELDS = (
+    # The status end users see: a custom status's end-user label, else the ticket's status.
+    FieldDeclaration("status", (SourceField("status", "Status"),)),
+    FieldDeclaration("source_status", (SourceField("custom_status_id", "Ticket status"),
+                                       SourceField("status", "Status"))),
+    FieldDeclaration("priority", (SourceField("priority", "Priority"),)),
+    FieldDeclaration("item_type", (SourceField("type", "Type"),)),
+)
+# A task's due date; Zendesk shows it to end users too.
+_DUE = FieldDeclaration("due", (SourceField("due_at", "Due date"),), since=ZENDESK_DUE_DECLARATION_VERSION)
+
+
+def _declaration(version: int, fields: tuple[FieldDeclaration, ...]) -> ConnectorDeclaration:
+    return ConnectorDeclaration(
+        version=version,
+        record_types=(
+            RecordTypeDeclaration(
+                RecordType.TICKET.value,
+                roles=(RoleDeclaration(EntityRelations.REPORTED_BY.value),),
+                fields=fields,
             ),
         ),
-    ),
-)
+    )
+
+
+ZENDESK_DECLARATION = _declaration(ZENDESK_DECLARATION_VERSION, _TICKET_FIELDS)
+ZENDESK_DUE_DECLARATION = _declaration(ZENDESK_DUE_DECLARATION_VERSION, (*_TICKET_FIELDS, _DUE))
+
+
+def zendesk_declaration() -> ConnectorDeclaration:
+    """What the connector writes now. A declaration names only what is written, so ``due`` is declared only while the
+    ticket values, and with them the due date, are written."""
+    return ZENDESK_DUE_DECLARATION if entities.SOURCE_ATTRIBUTES_WRITE else ZENDESK_DECLARATION
