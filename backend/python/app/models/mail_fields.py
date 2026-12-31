@@ -14,10 +14,10 @@ from typing import TYPE_CHECKING, Any
 
 from app.utils.mail_address import (
     MAIL_RECIPIENTS_STORED_MAX,
-    mail_address_entries,
-    mail_addresses,
     mail_domains,
     normalise_mail_address,
+    parse_address_entries,
+    parse_address_header,
 )
 
 if TYPE_CHECKING:
@@ -46,22 +46,24 @@ def writes_mail_fields(connector: object) -> bool:
     return any(connector in (member, member.value) for member in MAIL_FIELD_WRITERS)
 
 
-def _recipients(raw: str | Iterable[str]) -> list[str]:
+def _recipients(raw: str | Iterable[str] | None) -> list[str] | None:
     # A string is a raw header and keeps header syntax; a list is the source's own entries, one mailbox each.
-    if isinstance(raw, str):
-        return mail_addresses(raw, limit=None)
-    return mail_address_entries(raw, limit=None)
+    if raw is None:
+        return None
+    parsed = parse_address_header(raw, limit=None) if isinstance(raw, str) else parse_address_entries(raw, limit=None)
+    return parsed.known()
 
 
 def address_fields(
     sender: str | None, to: str | Iterable[str] | None, cc: str | Iterable[str] | None,
 ) -> dict[str, Any]:
     """The address fields of a mail, in stored form. ``to`` and ``cc`` are a raw header or a list of entries, one
-    mailbox each; ``None`` when the source did not say (they stay unknown), while an empty one is a mail read with no
-    such recipients. The recipient domains come from every recipient, so they stay complete when a list is cut."""
+    mailbox each. A list stays unknown (``None``) when the source did not say, or when it named recipients and none
+    was an address (a legacy DN only); an empty one is a mail read with no such recipients. The recipient domains
+    come from every recipient, so they stay complete when a list is cut, and are unknown when either list is."""
     from_address = normalise_mail_address(sender)
-    to_all = None if to is None else _recipients(to)
-    cc_all = None if cc is None else _recipients(cc)
+    to_all = _recipients(to)
+    cc_all = _recipients(cc)
     return {
         "from_address": from_address,
         "from_domain": from_address.rpartition("@")[2] if from_address else None,
