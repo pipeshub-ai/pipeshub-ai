@@ -14,7 +14,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 from tests.support.in_memory_config import InMemoryConfigService
 
-from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    EntityRelations,
+    OriginTypes,
+)
 from app.connectors.core.base.data_processor import commenters as commenters_module
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
@@ -166,5 +171,5 @@ async def check_commenters_partial_marks(
     await provider.batch_update_nodes([{"id": record_id, COMMENTER_COUNT_FIELD: 4}], CollectionNames.RECORDS.value)
     await proc.settle_commenters_partial([record_id])
     assert await mark() is True
-    await proc.mark_commenters_partial([record_id])
+    await proc.mark_partial([record_id], EntityRelations.COMMENTED_BY)
     assert await mark() is True

@@ -78,16 +78,10 @@ def test_the_seed_of_records_not_classified_yet_asks_for_an_order_only_its_index
     assert "commentersPartial" in _online_indexes()["nodes_record_commenters_partial"]["where"] and "commentersPartial" not in pg._UNDECIDED_SEED
 
 
-def test_the_seed_of_marked_records_is_spelled_as_its_index_and_asks_for_its_order() -> None:
-    # The planner takes the partial index only for a condition that implies its predicate; row-level security keeps every other document condition out.
-    ix = _online_indexes()["nodes_record_commenters_partial"]
-    kind, marked = ix["where"].split(" AND ", 1)
-    assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, (id COLLATE ucs_basic)")
-    assert marked.replace("doc->", "r.doc->") == pg._partially_marked("commentersPartial")
-    assert pg._partially_marked("commentersPartial") in pg._PARTIAL_MARK_SEEDS["commentersPartial"] and "r.coll = 'records'" in pg._PARTIAL_MARK_SEEDS["commentersPartial"]
-    assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._PARTIAL_MARK_SEEDS["commentersPartial"]), pg._PARTIAL_MARK_SEEDS["commentersPartial"]
-    # No aggregate beside the ORDER BY of its own level (PostgreSQL refuses one without a GROUP BY).
-    assert not re.search(r"\b(count|sum|max|min|array_agg)\s*\(", pg._PARTIAL_MARK_SEEDS["commentersPartial"], re.IGNORECASE)
+def test_the_probe_keeps_a_record_whose_mark_is_true_or_absent() -> None:
+    # Absent reads as true; JSON false alone drops the record. No seed of its own: graph_0061's index holds true marks only.
+    assert pg._partially_marked("commentersPartial") == "r.doc->'commentersPartial' IS DISTINCT FROM 'false'::jsonb"
+    assert not hasattr(pg, "_PARTIAL_MARK_SEEDS")
 
 
 def test_the_marked_records_go_down_as_a_condition_too() -> None:
@@ -323,8 +317,8 @@ async def test_a_walk_stops_between_two_levels_when_the_time_is_up_and_says_so()
     assert (store.sent.count("walk"), found.walk_capped) == (3, False)
 
 
-def test_a_scan_of_marked_records_starts_from_their_index() -> None:
+def test_a_scan_of_marked_records_has_no_start_of_its_own() -> None:
     from tests.unit.services.graph_db.record_query_statements import sent_statements
 
     tags = set(sent_statements().values())
-    assert "graph.record_query_seed_commenters_partial" in tags
+    assert "graph.record_query_seed_commenters_partial" not in tags
