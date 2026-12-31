@@ -32,7 +32,7 @@ export const source = (over: Record<string, unknown> = {}) => ({
   appGroup: 'Custom Sources',
   appDescription: 'Content that another system pushes into PipesHub',
   appCategories: [],
-  iconPath: '/icons/connectors/default.svg',
+  iconPath: '/icons/connectors/customsource.svg',
   supportedAuthTypes: ['NONE'],
   scope: 'team',
   isActive: true,

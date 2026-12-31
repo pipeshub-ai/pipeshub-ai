@@ -267,6 +267,8 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
 const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   // Chat groups of API actions (`api_action:<instanceId>`).
   ['api-action:', 'api'],
+  // Before the vendors: some callers look up type and name together ("Custom Source GitHub feed"), or drop the space.
+  ['custom-source', 'custom-source'], ['customsource', 'custom-source'],
   // Google suite — specific first (google-cloud-storage before google-cloud)
   ['google-cloud-storage', 'gcs'],
   ['google-drive', 'google-drive'], ['gdrive', 'google-drive'],

@@ -66,6 +66,8 @@ describe('resolveConnectorType', () => {
   it('gives custom sources an icon of their own, by type and by connector name', () => {
     expect(resolveConnectorType('Custom Source')).toBe('custom-source');
     expect(resolveConnectorType('CUSTOM SOURCE')).toBe('custom-source');
+    expect(resolveConnectorType('customsource')).toBe('custom-source');
+    expect(resolveConnectorType('Custom Source GitHub feed')).toBe('custom-source');
     expect(getConnectorIconConfig('Custom Source').svg).toBe('/icons/connectors/customsource.svg');
   });
 
