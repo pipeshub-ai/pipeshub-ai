@@ -11,6 +11,11 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => nav.params,
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+const may = vi.hoisted(() => ({ create: true }));
+vi.mock('@/config', () => ({
+  PermissionLockIcon: () => <span data-testid="permission-lock" />,
+  useUserPermission: (permission: string) => permission !== 'createConnector' || may.create,
+}));
 
 import { CustomSourcePage } from '../custom-source-page';
 
@@ -27,6 +32,7 @@ function serve() {
 }
 
 beforeEach(() => {
+  may.create = true;
   for (const fn of Object.values(http)) fn.mockReset();
   nav.push.mockReset();
   nav.replace.mockReset();
@@ -81,6 +87,14 @@ describe('CustomSourcePage: the list', () => {
       expect(nav.push).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Custom+Source&sourceId=src-9'),
     );
   });
+});
+
+it('offers no new source to an admin who may not create connectors', async () => {
+  may.create = false;
+  renderWithCache(<CustomSourcePage enabled switchKnown />);
+  const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'New source' });
+  expect(button.disabled).toBe(true);
+  expect(within(button).getByTestId('permission-lock')).toBeTruthy();
 });
 
 describe('CustomSourcePage: one source', () => {

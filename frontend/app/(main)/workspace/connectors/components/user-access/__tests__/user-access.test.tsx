@@ -95,7 +95,7 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
 
     const button = await screen.findByRole('button', { name });
     const hint = screen.getByText(/Only the pages you pick are synced/);
-    expect(button.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.contains(hint)).toBe(true);
     // There is no in-app way to sign in again once connected, so the hint does not promise one.
     expect(hint.textContent).not.toMatch(/sign in again/);
   });
@@ -244,6 +244,73 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
     ]);
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);
     expect(await screen.findByRole('button', { name: 'Reconnect' })).toBeTruthy();
+  });
+});
+
+describe('Which workspace to choose', () => {
+  it.each([
+    ['Connect', notion],
+    ['Reconnect', { ...notion, connection: connection({ status: 'revoked' }) }],
+  ])('is named beside %s', async (name, item) => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...item, workspaceName: 'Acme & Co' }]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    const button = await screen.findByRole('button', { name });
+    const line = screen.getByText('Choose the Acme & Co workspace when Notion asks.');
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')?.contains(line)).toBe(true);
+  });
+
+  it('is left to the admin when the name is not known', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...notion, workspaceName: null }]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    expect(
+      await screen.findByText(
+        'Notion may ask which workspace to choose. Your admin can tell you which one the Team Notion connector uses.'
+      )
+    ).toBeTruthy();
+  });
+
+  it.each([
+    [{ workspaceName: 'Acme Workspace' }, 'Choose Acme Workspace when Notion asks.'],
+    [{ workspaceName: 'Acme Workspace', signInAvailable: false }, 'Create the token in Acme Workspace.'],
+    [
+      { workspaceName: null, name: 'Notion connector' },
+      'Notion may ask which workspace to choose. Your admin can tell you which one Notion connector uses.',
+    ],
+    [
+      { workspaceName: null, name: 'Notion Connector', signInAvailable: false },
+      'Your admin can tell you which Notion workspace Notion Connector uses.',
+    ],
+  ])('does not say a noun twice (%o)', async (given, line) => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...notion, ...given }]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    if ('signInAvailable' in given) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+      expect(within(screen.getByRole('dialog')).getByText(line)).toBeTruthy();
+    } else {
+      expect(await screen.findByText(line)).toBeTruthy();
+    }
+  });
+
+  it('is not mentioned for a source that sends none', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([notion]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    await screen.findByRole('button', { name: 'Connect' });
+    expect(screen.queryByText(/workspace/)).toBeNull();
+  });
+
+  it.each([
+    ['Acme', 'Create the token in the Acme workspace.'],
+    [null, 'Your admin can tell you which Notion workspace the Team Notion connector uses.'],
+  ])('is in the token dialog too (name %s)', async (workspaceName, line) => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...notion, signInAvailable: false, workspaceName }]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    expect(within(screen.getByRole('dialog')).getByText(line)).toBeTruthy();
   });
 });
 
@@ -791,6 +858,17 @@ describe('connect-account landing page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue to Notion' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://api.notion.com/v1/oauth/authorize?state=s'));
     expect(api.authorizeUserAccessLink).toHaveBeenCalledWith('c-1.abc');
+  });
+
+  it.each([
+    [true, 'Acme', 'Choose the Acme workspace when Notion asks.'],
+    [true, null, 'Notion may ask which workspace to choose. Your admin can tell you which one the Team Notion connector uses.'],
+    [false, 'Acme', 'Create the token in the Acme workspace.'],
+  ])('says which workspace to use (sign-in %s, name %s)', async (signInAvailable, workspaceName, line) => {
+    at('?token=c-1.abc');
+    api.getUserAccessLinkInfo.mockResolvedValue({ ...info, signInAvailable, workspaceName });
+    renderInTheme(<ConnectAccountClient />);
+    expect(await screen.findByText(line)).toBeTruthy();
   });
 
   it('leaves this page for a web address only', async () => {

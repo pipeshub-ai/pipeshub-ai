@@ -86,6 +86,7 @@ from app.connectors.sources.google.common.gmail_call_policy import GmailCallPoli
 from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import GmailFailure, classify
+from app.connectors.sources.google.common.gmail_mail_fields import gmail_core_fields
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
@@ -607,6 +608,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     self.logger.debug(f"Gmail message {message_id} external_record_group_id changed: {existing_external_group_id} -> {current_external_group_id}")
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
+            # The Directory user id: immutable, unlike the address, which can move to another account.
+            mailbox_id = (getattr(self, "_google_user_id_by_email", {}) or {}).get((user_email or "").lower())
 
             # Create MailRecord
             mail_record = MailRecord(
@@ -637,6 +640,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 cc_emails=cc_emails,
                 bcc_emails=bcc_emails,
                 internet_message_id=internet_message_id,
+                **gmail_core_fields(message, parsed_headers, mailbox_id),
             )
 
             # The mailbox record group holds the owner's grant. A message inherits

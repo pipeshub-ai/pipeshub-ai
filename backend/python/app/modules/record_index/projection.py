@@ -103,7 +103,8 @@ _TYPE_FIELDS: dict[str, dict[str, str]] = {
     "pullRequest": {"status": "status", "stateCategory": "stateCategory"},
     "deal": {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"},
     "mail": {name: name for name in ("subject", "fromAddress", "fromDomain", "toAddresses", "ccAddresses",
-                                     "recipientDomains", "hasAttachments", "isDraft", "mailboxId", "threadId")},
+                                     "recipientDomains", "hasAttachments", "isDraft", "mailboxId", "threadId",
+                                     "recipientsPartial")},
     "file": {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"},
 }
 

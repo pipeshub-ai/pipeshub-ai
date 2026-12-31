@@ -34,6 +34,8 @@ from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.claims import UNREADABLE_NEEDLE
 from app.modules.attributes.definition import ClaimMethod
 from app.modules.retrieval.record_fields import (
+    CHANNEL_FIELDS,
+    CHAT_TYPES,
     FILE_FIELDS,
     MAIL_RECIPIENT_PROPERTIES,
     MAIL_TYPES,
@@ -217,6 +219,10 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
     if "record_types" not in out and _about_files(query):
         # No other record can match, lack or be grouped by a file's own facts; without this, mail would use up the scan.
         out["record_types"] = sorted(FILE_TYPES)
+    elif "record_types" not in out and _about_chat(query):
+        # No other record can match, lack or be grouped by a channel's kind or sharing; without this, files and mail
+        # would use up the scan.
+        out["record_types"] = sorted(CHAT_TYPES)
     elif "record_types" not in out and _about_mail(query):
         # Likewise for a mail's own fields: without this, tickets and files would use up the scan.
         out["record_types"] = sorted(MAIL_TYPES)
@@ -227,16 +233,26 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
     return Pushdown(**out)
 
 
-def _about_files(query: RecordQuery) -> bool:
-    """Whether a condition every match must hold, the grouping or the aggregate reads a file's own facts."""
+def _fields_that_narrow(query: RecordQuery) -> set[str]:
+    """The fields a condition every match must hold, the grouping or the aggregate reads; none when a record type is
+    named anywhere (an any_of branch too), which is the asker's choice of types."""
     if any(isinstance(c, FieldCondition) and c.field == "record_type" for c in walk_conditions(query.where)):
-        # A record type named anywhere, an any_of branch too, is the asker's choice of types.
-        return False
+        return set()
     named = {c.field for c in query.where if isinstance(c, FieldCondition) and not c.attribute}
     if query.group_by is not None:
         named.add(query.group_by.field)
     named.add(query.aggregate.field)
-    return bool(named & FILE_FIELDS)
+    return named
+
+
+def _about_files(query: RecordQuery) -> bool:
+    """Whether the fields that narrow ``query`` read a file's own facts."""
+    return bool(_fields_that_narrow(query) & FILE_FIELDS)
+
+
+def _about_chat(query: RecordQuery) -> bool:
+    """Whether the fields that narrow ``query`` read a chat record's channel."""
+    return bool(_fields_that_narrow(query) & CHANNEL_FIELDS)
 
 
 def _about_mail(query: RecordQuery) -> bool:
