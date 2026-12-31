@@ -297,15 +297,12 @@ class Org:
                 if not d.get("isDeleted") and not d.get("isPlaceholder")]
 
     async def unsettled(self, apps: list[str]) -> list[tuple[Any, ...]]:
-        """Every stored record of ``apps`` whose commenter mark is not false, placeholders and deleted ones included:
-        what the record query's probe may find."""
-        out = []
-        for app in apps:
-            for d in await self.p.get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": app}):
-                if d.get(COMMENTERS_PARTIAL_FIELD) is not False:
-                    out.append((d.get("recordType"), d.get("externalRecordId"), d.get("isPlaceholder"), d.get("isDeleted"),
-                                d.get(COMMENTERS_PARTIAL_FIELD), d.get(COMMENTER_COUNT_FIELD)))
-        return out
+        """Every stored record of ``apps`` but a file whose commenter mark is not false, placeholders and deleted ones
+        included: what the record query's probe may find."""
+        docs = [d for app in apps for d in await self.p.get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": app})]
+        return [(d.get("recordType"), d.get("externalRecordId"), d.get("isPlaceholder"), d.get("isDeleted"),
+                 d.get(COMMENTERS_PARTIAL_FIELD), d.get(COMMENTER_COUNT_FIELD))
+                for d in docs if d.get(COMMENTERS_PARTIAL_FIELD) is not False and d.get("recordType") != "FILE"]
 
     async def stream(self, connector: Any, external_id: str) -> str:  # noqa: ANN401
         """The record's text as indexing streams it (which is when Confluence writes commenters)."""
