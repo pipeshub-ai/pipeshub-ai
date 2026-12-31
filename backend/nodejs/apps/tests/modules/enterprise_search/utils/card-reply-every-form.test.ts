@@ -16,6 +16,8 @@ import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.se
 import {
   answersACard,
   CARD_ANSWER_FIELDS,
+  RECORD_CHOICE_QUESTION,
+  storedCardReply,
 } from '../../../../src/libs/utils/card-options-access'
 import { MESSAGE_LABEL_FIELDS } from '../../../../src/libs/repositories/conversation/message-label-fields'
 import { buildUserQueryMessage, keptCardReply } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -189,8 +191,10 @@ const othersViews = async (rows: Row[], reply: Row): Promise<Array<[string, Row]
     out.push([`model history, labels ${labelRule ? 'on' : 'off'}`, byId(history as Row[], reply._id)])
   }
   const owner = (m: Row): string => String(m.authorUserId)
-  const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any)
-  out.push(['per-record view', byId(redacted as Row[], reply._id)])
+  for (const cardsOnly of [true, false]) {
+    const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any, { cardsOnly })
+    out.push([`per-record view${cardsOnly ? ', cards only' : ''}`, byId(redacted as Row[], reply._id)])
+  }
   return out
 }
 
@@ -233,7 +237,7 @@ describe('a reply to a card or a block of answer choices, in every stored form',
       const own = byId(view.rows as Row[], reply._id)
       expect(own.content).to.equal(reply.content)
       if (reply.answers !== undefined) expect(own.answers).to.deep.equal(reply.answers)
-      const redacted = await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, rows as any, ((m: Row) => String(m.authorUserId)) as any)
+      const redacted = await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, rows as any, ((m: Row) => String(m.authorUserId)) as any, { cardsOnly: true })
       if (reply.answers !== undefined) expect(byId(redacted as Row[], reply._id).answers).to.deep.equal(reply.answers)
     })
   }
@@ -298,6 +302,17 @@ describe('a reply to a card or a block of answer choices, in every stored form',
       const covered: [Extra] extends [never] ? true : false = true
       expect(covered).to.equal(true)
     })
+  })
+
+  it('a pick of records is stored in the neutral form, never with the words the client sent', () => {
+    const block = blockRow([{ id: 'rp-o1', recordId: 'rec-1' }, { id: 'rp-o2', recordId: 'rec-2' }])
+    const messages = [row({ messageType: 'user_query', content: 'Summarise' }), block]
+    const kept = [{ questionUuid: 'blk-1', optionIds: ['rp-o2'] }]
+    for (const sent of [PICKED, `User selections:\n1. "Pick one" → ${PICKED}`]) {
+      const stored = storedCardReply(messages as any, sent, kept)
+      expect(stored, sent).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 2`)
+      expect(stored, sent).to.not.include(PICKED)
+    }
   })
 
   it('no generated reply shape lets `answers` or a picked option id reach another reader', async function () {

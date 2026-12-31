@@ -3,6 +3,7 @@ import {
   type CardOptionAccess,
   checkedCardAnswers,
   idsMayAnswerACard,
+  NO_RECORD_OPTIONS,
   openCardReply,
   readableCardReply,
   readableHistoryToolResults,
@@ -1859,7 +1860,7 @@ const segmentAnswer = (segment: IMessagePart[]): string => {
  */
 export const historyTurns = (
   msg: IMessage,
-  access: CardOptionAccess,
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   // Read alone (a durable import), a message's own saved card is its turn's.
   askResults: PreviousToolResult[] = askToolResults(msg),
   asStored = false,
@@ -1976,7 +1977,7 @@ const sealOf = (
  */
 export const sealedHistoryTurns = (
   msg: IMessage,
-  access: CardOptionAccess,
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   askResults: PreviousToolResult[] = askToolResults(msg),
   asStored = false,
 ): HistoryTurn[] =>
@@ -2040,11 +2041,12 @@ const checkedHistoryTurns = (
  * The AI service renders each as a short marker.
  *
  * `access`: the card options the reader may see, from the check `historyForModel`
- * ran for them (`historyCardAccess`).
+ * ran for them (`historyCardAccess`). Left out, no option that names a record is shown: a caller that did not check
+ * the reader can only withhold, never leak.
  */
 export const formatPreviousConversations = (
   messages: IMessage[],
-  access: CardOptionAccess,
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   annotate?: PreviousTurnAnnotator,
 ): HistoryTurn[] => {
   const turns: HistoryTurn[] = [];

@@ -4,7 +4,9 @@ import { setConversationRepository } from '../../../../src/libs/repositories/con
 import {
   historyOpenCardReply,
   isCardReply,
+  NO_RECORD_OPTIONS,
   openCardReply,
+  readableHistoryToolResults,
 } from '../../../../src/libs/utils/card-options-access'
 import { buildAiChatRequest } from '../../../../src/modules/enterprise_search/utils/ai-chat-payload'
 import { buildUserQueryMessage, formatPreviousConversations, keptCardReply } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -71,6 +73,23 @@ describe('text typed after a card', () => {
     }]
     expect(openCardReply(rows, 'Summarise the travel policy', AFTER)).to.equal(false)
     expect(openCardReply(rows, 'Europe', BEFORE)).to.equal(true)
+  })
+
+  it('reads a card of records the run history withholds by the expiry it keeps', () => {
+    const records = {
+      ...card(EXPIRES),
+      questions: [{ uuid: 'q-1', question: 'Which one?', options: [{ id: 'r1', label: 'Option 1', recordId: 'rec-1' }] }],
+    }
+    for (const result of [records, JSON.stringify(records)]) {
+      const rows = readableHistoryToolResults(
+        [{ tool_name: 'internaltools__ask_user_question', status: 'success', result }],
+        NO_RECORD_OPTIONS,
+      )
+      expect(JSON.stringify(rows)).to.not.include('rec-1')
+      const turns = [{ role: 'user_query', content: 'Find the plan' }, { role: 'bot_response', content: '', tool_results: rows }]
+      expect(historyOpenCardReply(turns, 'Summarise the travel policy', AFTER)).to.equal(false)
+      expect(historyOpenCardReply(turns, 'the second one', BEFORE)).to.equal(true)
+    }
   })
 
   it('decides nothing for a tapped reply, an approval answer, empty text, or a turn without a card', () => {
