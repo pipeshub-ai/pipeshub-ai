@@ -5354,6 +5354,8 @@
         "stopped": "上次同步在完成前已停止",
         "partial": "上次同步已完成，但未涵盖全部内容",
         "stoppedAfterFailure": "上次同步已停止。再上一次同步失败：{{reason}}",
+        "unpublished_one": "上次完整读取时，有 {{count, number}} 个文件和页面因未在 SharePoint 中发布而被排除。要添加它们，请在 SharePoint 中发布，或在筛选器中开启“Include unpublished files”。",
+        "unpublished_other": "上次完整读取时，有 {{count, number}} 个文件和页面因未在 SharePoint 中发布而被排除。要添加它们，请在 SharePoint 中发布，或在筛选器中开启“Include unpublished files”。",
         "approximate": "此次同步规模过大，无法准确统计每个项目，因此不显示数量。",
         "viewRecords": "查看记录",
         "run": {
@@ -5363,6 +5365,7 @@
           "content": "正在从 {{source}} 读取 · 已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
           "finishing": "即将完成：正在移除 {{source}} 中已不存在的内容",
           "units": "正在从 {{source}} 读取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 项",
+          "unpublished": "未发布 {{n, number}} 项",
           "leftOut": "被筛选器排除 {{n, number}} 项",
           "ofTotal": "正在从 {{source}} 读取 · {{found, number}} / {{total, number}}",
           "throttled": "已暂停：{{source}} 要求我们放慢速度 · 预计 {{time}} 恢复",
@@ -5394,6 +5397,7 @@
           "changed": "新增或更改",
           "unchanged": "未更改",
           "removed": "已移除",
+          "unpublished": "未发布",
           "filtered": "被筛选器排除",
           "failed": "无法索引"
         },

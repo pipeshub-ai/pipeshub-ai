@@ -23,6 +23,7 @@ Use these instead of writing a new one.
 | --- | --- | --- |
 | HTTP status off any SDK exception (httpx, aiohttp, requests, botocore, googleapiclient, ...) | `extract_source_status(exc)` | `app/connectors/core/base/error/stream_errors.py` |
 | Map a source failure to the HTTP status a user sees when opening or indexing a record | `to_stream_error(exc, connector=...)`, `map_source_status(status, ...)`, `raise_for_stream_fetch(...)`, `not_found_at_source`, `connector_not_ready`, `not_downloadable` | same file |
+| The connector's own saved filters could not be read (`read_saved_filters` raises `FilterSettingsUnavailableError`) | let it reach `to_stream_error`: a 503 with a fixed text, not reported as an outage of the source | same file; `app/connectors/core/registry/filters.py` |
 | Status-carrying exceptions for your own client | `HTTPException(status_code, message)` and subclasses (`UnauthorizedError`, `TooManyRequestsError`, ...) | `app/sources/client/http/exception/exception.py` |
 | Status, headers and body of an httpx response | `HTTPResponse.status`, `.json()`, `.text()` | `app/sources/client/http/http_response.py` |
 | Strip credentials from a URL, or from free text that contains URLs | `redact_url`, `redact_sensitive_query_params`, `redact_urls_in_text` | `app/utils/url_redaction.py` |

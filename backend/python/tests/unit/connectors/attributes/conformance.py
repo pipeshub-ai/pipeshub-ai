@@ -12,11 +12,13 @@ import asyncio
 import dataclasses
 import inspect
 import json
+import logging
 import random
 import socket
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from unittest import mock
 
 from app.connectors.core.attributes.kit import (
     AttributeKit,
@@ -41,6 +43,7 @@ from app.modules.attributes.coverage import (
     BUILDING,
     INDEXED,
     NOT_FETCHED,
+    CoverageStore,
     chunk_of,
     plan,
 )
@@ -54,6 +57,7 @@ from app.modules.attributes.definition import (
     InvalidAttribute,
     Visibility,
 )
+from app.modules.attributes.values_pass import key_is_unknown, merge_chunk
 from app.modules.record_index.catalog import AttributeCatalog, definitions_to_rows
 from app.modules.record_index.document import BuildNotes, build_document
 from app.modules.record_index.projection import project_record
@@ -437,7 +441,12 @@ def check_heals_after_a_v1_write(case: ConformanceCase) -> None:
     config, org = InMemoryConfigService(), "org-conformance"
 
     async def run() -> None:
-        await case.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        first = await case.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        assert await case.kit.record_coverage(config, org, first.definitions, first.fetched.values(), complete=True,
+                                              log=logging.getLogger(__name__))
+        indexed = {k for k, v in (await CoverageStore(config).load(org, case.connector_id)).items()  # type: ignore[arg-type]
+                   if v == INDEXED}
+        assert indexed, "a complete pass made no key indexed"
         await v1_build(config).save_scope(org, case.connector_id, [])
         try:
             await GenerationalCatalogStore(config).load(org)  # type: ignore[arg-type]
@@ -449,6 +458,98 @@ def check_heals_after_a_v1_write(case: ConformanceCase) -> None:
         loaded = await GenerationalCatalogStore(config).load(org)  # type: ignore[arg-type]
         assert sorted(d.key for d in loaded) == sorted(d.key for d in found.definitions), (
             "the adapter's next definitions pass did not heal the catalog")
+        # The heal gives every key a new type generation, so every record's values read unknown: none stays indexed.
+        coverage = await CoverageStore(config).load(org, case.connector_id)  # type: ignore[arg-type]
+        assert {k: coverage.get(k) for k in indexed} == dict.fromkeys(indexed, BUILDING), (
+            "a key kept indexed after the heal made its records' values unknown")
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------- a field the source retypes
+
+class _Retyped:
+    """The adapter, with the cardinality of one field flipped: the source changed the field's type in place."""
+
+    def __init__(self, source: AttributeSource, ref: str) -> None:
+        self._source, self._ref = source, ref
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._source, name)
+
+    def field_spec(self, raw: Mapping[str, Any]) -> Any:  # noqa: ANN401
+        spec = self._source.field_spec(raw)
+        if spec is None or spec_ref(self._source, spec) != self._ref:
+            return spec
+        flipped = Cardinality.ONE if spec.cardinality is Cardinality.MANY else Cardinality.MANY
+        return dataclasses.replace(spec, cardinality=flipped)
+
+
+def _state(node: Mapping[str, Any], definition: AttributeDefinition, connector_id: str) -> tuple[str, bool]:
+    """The key's state on the record in the record query, and whether the index lists it unknown."""
+    key = definition.key
+    binding = record_query_attributes.AttributeBinding({key: definition}, frozenset({key}))
+    resolved = record_query_attributes.resolve_row(dict(node), binding)
+    state = ("unknown" if key in resolved[record_query_attributes.UNKNOWN]
+             else "value" if key in resolved[record_query_attributes.VALUES] else "absent")
+    projected = project_record(dict(node), {"recordType": "TICKET"}, org_id="org", connector_id=connector_id,
+                               proj_epoch=1, definitions={key: definition})
+    part = projected.document.attributes
+    return state, key_is_unknown(part["attr_unknown"], definition, present=part["attr_present"])
+
+
+def check_retype_reads_unknown_until_read_again(case: ConformanceCase) -> None:
+    """The source changes a field's type in place: the key stays, the kit marks it retyped and ``building``, the values
+    each record holds from before read as unknown in the record query and the index, and a record read again with the
+    sync's ``read_gen`` reads as it would had the key never been retyped."""
+    config, org = InMemoryConfigService(), "org-conformance"
+
+    async def run() -> None:
+        first = await case.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        values = [case.kit.values(r, first.fetched) for r in case.records]
+        held = next(((ref, d, plain) for ref, d in first.fetched.items() for plain in values
+                     if d.key in plain and not d.row_only and not d.stored_only and d.type is not AttributeType.TEXT),
+                    None)
+        assert held is not None, "the case's records hold no value of a field the index reads, so nothing was retyped"
+        ref, before, plain = held
+        # A pass that read every record: without it the key never was indexed, and a register that left a retyped key
+        # indexed would pass unseen.
+        assert await case.kit.record_coverage(config, org, first.definitions, first.fetched.values(), complete=True,
+                                              log=logging.getLogger(__name__))
+        coverage = await CoverageStore(config).load(org, case.connector_id)  # type: ignore[arg-type]
+        assert coverage.get(before.key) == INDEXED, f"{before.key}: a complete pass did not make the key indexed"
+        retyped = dataclasses.replace(case, source=_Retyped(case.source, ref))
+        # Saved after a failed demotion, the new type would be what the next pass compares with: it would see no change
+        # and leave the key indexed. The pass fails instead, and the next one demotes and saves.
+        with mock.patch.object(CoverageStore, "update", side_effect=RuntimeError("coverage store down")):
+            try:
+                await retyped.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError(f"{before.key}: a pass whose retype demotion failed did not fail")
+        kept = next(d for d in await GenerationalCatalogStore(config).load_scope(org, case.connector_id)  # type: ignore[arg-type]
+                    if d.key == before.key)
+        assert (kept.type, kept.cardinality, kept.type_gen) == (before.type, before.cardinality, before.type_gen), (
+            f"{before.key}: the new type was saved although its demotion failed")
+        second = await retyped.kit.register(config, org, case.definitions)  # type: ignore[arg-type]
+        # As every reader sees it: from the catalog, which numbers the change.
+        stored = await GenerationalCatalogStore(config).load_scope(org, case.connector_id)  # type: ignore[arg-type]
+        after = next(d for d in stored if d.key == before.key)
+        assert before.key in second.retyped, f"{before.key}: a change of cardinality was not seen as a retype"
+        assert after.type_gen > 0 and second.read_gen >= after.type_gen > first.read_gen, (
+            f"{before.key}: the retype did not raise the type generation the sync stamps")
+        coverage = await CoverageStore(config).load(org, case.connector_id)  # type: ignore[arg-type]
+        assert coverage.get(before.key) == BUILDING, f"{before.key}: a retyped key kept indexed"
+        keys_of_chunk = [d.key for d in first.fetched.values()]
+        node = {"_key": "r1", "connectorId": case.connector_id, "recordType": "TICKET", "sourceVersion": 100,
+                **merge_chunk({}, 1, keys_of_chunk, plain, 100, first.read_gen)}
+        assert _state(node, after, case.connector_id) == ("unknown", True), (
+            f"{before.key}: a value read under the old type is not unknown after the retype")
+        again = {**node, **merge_chunk(node, 1, keys_of_chunk, plain, 100, second.read_gen)}
+        assert _state(again, after, case.connector_id) == _state(again, dataclasses.replace(after, type_gen=0),
+                                                                 case.connector_id), (
+            f"{before.key}: a record read again after the retype does not read as its new value")
 
     asyncio.run(run())
 
@@ -479,4 +580,5 @@ CHECKS: dict[str, Callable[[ConformanceCase], None]] = {
     "mappings_inactive": check_mappings_inactive,
     "declaration_valid": check_declaration_valid,
     "heals_after_a_v1_write": check_heals_after_a_v1_write,
+    "retype_reads_unknown_until_read_again": check_retype_reads_unknown_until_read_again,
 }

@@ -37,6 +37,7 @@ from app.connectors.core.attributes.kit import (
     finish_despite_cancel,
     read_definitions,
 )
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -631,6 +632,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         self._label_scope_generation: str | None = None
         # Issues built with no known values, until they are stored; and whether this run had any
         self._issues_without_values: set[str] = set()
+        # The label read each issue's values were parsed under, until they are stored: a read again mid-run replaces
+        # ``_label_groups``, and an issue parsed before it holds values of the older keys and generation.
+        self._values_read_under: dict[str, DefinitionsPass] = {}
         self._label_values_missing = False
         # The team being listed has values that an outage kept from being read or stored
         self._label_values_owed = False
@@ -2187,7 +2191,9 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 return
             if writes:
                 await self._reopen_changed_groups(definitions, labels)
-            found = await kit.register(config, org_id, groups)
+            found = await kit.register(config, org_id, groups, floor=type_gen_floor(
+                self.data_entities_processor.data_store_provider, self.connector_id, org_id),
+                before_retype=self._owe_retyped_values if writes else None)
         except Exception as e:
             # Not even a spent allowance stops the sync here: the issues decide who may read them, and their own requests
             # tell whether Linear still answers.
@@ -2226,7 +2232,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             return
         try:
             await self._label_group_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id,
-                                                          only_over=self._label_scope_generation)
+                                                          only_over=self._label_scope_generation,
+                                                          floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id))
         except Exception as e:
             # Issues still sync; the next run restricts again or registers what Linear shows.
             error_class.log_failure(self.logger, "linear.label_groups.restrict_failed", e, level=logging.WARNING,
@@ -2290,11 +2297,20 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         return True
 
     def _label_groups_read_as(self) -> str:
-        """Names the groups whose values this run stores, for a listing to remember what its issues were read as. Empty
-        while the labels are not known. A group's options are not part of it: see ``_reopen_changed_groups``."""
+        """Names the groups whose values this run stores and the type generation they are read under, for a listing to
+        remember what its issues were read as: values read under an older generation read as unknown, so a listing
+        made then does not make the groups whole. Empty while the labels are not known. A group's options are not part
+        of it: see ``_reopen_changed_groups``."""
         if self._group_of_label is None:
             return ""
-        return hashlib.sha256("\n".join(sorted(d.key for d in self._label_groups.fetched.values())).encode()).hexdigest()[:16]
+        names = sorted(d.key for d in self._label_groups.fetched.values())
+        return hashlib.sha256("\n".join([*names, f"g{self._label_groups.read_gen}"]).encode()).hexdigest()[:16]
+
+    async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
+        """Before a save retypes groups (a catalog healed or rebuilt after its history was lost): their values on every
+        issue then read as unknown, and only a listing of every issue reads them again, which an incremental run would
+        not do while nothing changed in Linear. Owed before the save, so a run cut off after it still owes them."""
+        await self._owe_every_value(self._label_group_team_ids)
 
     async def _owe_every_value(self, team_ids: Iterable[str]) -> None:
         for team_id in team_ids:
@@ -2347,7 +2363,11 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         ticket.source_version = ticket.source_updated_at
         if groups is not None:
             ticket.source_attributes = self._label_group_kit().values(groups, self._label_groups.fetched)
+            if entities.writes_claims(self.connector_name):
+                # Only the claim writer takes it back, after the upsert.
+                self._values_read_under[ticket.external_record_id] = self._label_groups
             return
+        self._values_read_under.pop(ticket.external_record_id, None)
         self._label_values_missing = True
         self._issues_without_values.add(ticket.external_record_id)
         if self._group_of_label is not None and isinstance(label_ids, list):
@@ -2365,17 +2385,23 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         read = [t for t in tickets if t.external_record_id not in self._issues_without_values]
         missing = [t.external_record_id for t in tickets if t.external_record_id in self._issues_without_values]
         self._issues_without_values.difference_update(missing)
+        passes = [self._values_read_under.pop(t.external_record_id, self._label_groups) for t in read]
         if self._group_of_label is None:
             self._label_values_owed = self._label_values_owed or bool(missing)
             return missing
-        if not read:
-            return missing
-        written = await self._label_group_kit().write_first_chunk(
-            self.data_entities_processor.data_store_provider, self._label_groups.fetched.values(),
-            [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0)) for t in read], self.logger)
-        if not written:
-            self._label_values_missing = self._label_values_owed = True
-            missing.extend(t.external_record_id for t in read)
+        # Each issue is written with the keys and generation of the label read it was parsed under: a newer generation
+        # would pass a key added by a later read as read, though the issue's values were parsed without it.
+        by_pass: dict[int, tuple[DefinitionsPass, list[TicketRecord]]] = {}
+        for ticket, found in zip(read, passes):
+            by_pass.setdefault(id(found), (found, []))[1].append(ticket)
+        for found, batch in by_pass.values():
+            written = await self._label_group_kit().write_first_chunk(
+                self.data_entities_processor.data_store_provider, found.fetched.values(),
+                [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or 0), found.read_gen)
+                 for t in batch], self.logger)
+            if not written:
+                self._label_values_missing = self._label_values_owed = True
+                missing.extend(t.external_record_id for t in batch)
         return missing
 
     async def _record_label_group_coverage(self, team_ids: set[str]) -> None:

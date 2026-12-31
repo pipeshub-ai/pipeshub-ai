@@ -14,7 +14,8 @@ EXTERNAL, ORG, NONE = "EXTERNAL", "ORG", "NONE"
 CHANNEL_SHARINGS = (EXTERNAL, ORG, NONE)
 
 
-def channel_type(conversation: dict[str, Any]) -> str:
+def channel_type(conversation: dict[str, Any]) -> str | None:
+    """None when the object does not say: a conversation that states no kind is not "public"."""
     # A DM and a group DM are private too, so the DM flags are read first. A private channel made before March 2021
     # says is_group instead of is_channel, and is_private either way.
     if conversation.get("is_im") is True:
@@ -23,7 +24,9 @@ def channel_type(conversation: dict[str, Any]) -> str:
         return GROUP_DM
     if conversation.get("is_private") is True:
         return PRIVATE
-    return PUBLIC
+    if conversation.get("is_private") is False or conversation.get("is_channel") is True:
+        return PUBLIC
+    return None
 
 
 def channel_sharing(conversation: dict[str, Any]) -> str | None:

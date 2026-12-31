@@ -616,6 +616,24 @@ class TestGetAllConnectorInstances:
             )
 
 
+@pytest.mark.parametrize(("user", "is_admin", "told"), [("maker", False, True), ("boss", True, True), ("member", False, False)])
+async def test_only_who_may_see_its_stats_is_told_how_much_is_not_published(user, is_admin, told) -> None:
+    """The lists name a team connector to every member."""
+    registry, container = _make_registry()
+    registry.register_connector(_make_connector_class(name="Gmail", app_group="Google"))
+    document = {"_key": "c1", "type": "Gmail", "scope": ConnectorScope.TEAM.value, "createdBy": "maker", "isActive": True,
+                "lastSyncSummary": '{"items_processed": 5, "unpublished": 3}'}
+    gp = _make_graph_provider()
+    gp.get_filtered_connector_instances = AsyncMock(return_value=([document], 1))
+    gp.get_user_connector_instances = AsyncMock(return_value=[document])
+    container.data_store = AsyncMock(return_value=MagicMock(graph_provider=gp))
+
+    paged = (await registry.get_all_connector_instances(user, "org1", is_admin=is_admin))["connectors"]
+    active = await registry.get_active_connector_instances(user, "org1", is_admin=is_admin)
+    for listed in (paged, active):
+        assert listed[0]["lastSyncSummary"] == {"items_processed": 5, **({"unpublished": 3} if told else {})}
+
+
 # ===========================================================================
 # get_active_connector_instances
 # ===========================================================================

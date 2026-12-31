@@ -16,10 +16,16 @@ from app.connectors.sources.slack.common.channel_fields import channel_sharing, 
     # A private channel made before March 2021 says is_group and is_private, not is_channel.
     ({"is_group": True, "is_private": True}, "PRIVATE"),
     ({"is_channel": True, "is_private": False}, "PUBLIC"),
-    ({}, "PUBLIC"),
+    ({"is_channel": True}, "PUBLIC"),
+    ({"is_private": False}, "PUBLIC"),
 ])
 def test_the_kind_is_decided_by_dm_then_group_dm_then_private(conversation: dict, expected: str) -> None:
     assert channel_type(conversation) == expected
+
+
+@pytest.mark.parametrize("conversation", [{}, {"name": "general"}, {"is_group": True}, {"is_im": False, "is_mpim": False}])
+def test_a_kind_the_object_does_not_state_is_left_unknown(conversation: dict) -> None:
+    assert channel_type(conversation) is None
 
 
 @pytest.mark.parametrize(("conversation", "expected"), [

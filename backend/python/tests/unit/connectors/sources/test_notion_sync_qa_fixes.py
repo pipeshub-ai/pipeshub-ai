@@ -406,9 +406,12 @@ async def test_stream_reuses_the_comments_the_sync_read_for_that_revision() -> N
     conn._fetch_comments_for_blocks.assert_not_awaited()
     assert conn._attach_comments_to_blocks.await_args.args[2] == {"p1": [(_comment("c1"), "p1")]}
 
-    # Used once; another revision (or none cached) reads the comments again.
+    # Kept for another attempt at the same revision; another revision reads the comments again.
     await conn._attach_stream_comments(BlocksContainer(blocks=[], block_groups=[]), "p1", None, MagicMock(),
                                        revision=revision)
+    conn._fetch_comments_for_blocks.assert_not_awaited()
+    await conn._attach_stream_comments(BlocksContainer(blocks=[], block_groups=[]), "p1", None, MagicMock(),
+                                       revision="another")
     conn._fetch_comments_for_blocks.assert_awaited_once()
 
 

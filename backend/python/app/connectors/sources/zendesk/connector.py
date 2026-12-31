@@ -38,6 +38,7 @@ from app.connectors.core.attributes.kit import (
     finish_despite_cancel,
     read_definitions,
 )
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -984,7 +985,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 await self._restrict_unconfirmed_ticket_fields()
                 return
             found = await self._ticket_field_kit().register(
-                self.config_service, self.data_entities_processor.org_id, read_definitions([fields])
+                self.config_service, self.data_entities_processor.org_id, read_definitions([fields]),
+                floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id),
             )
         except ZendeskAuthError:
             await self._restrict_unconfirmed_ticket_fields()
@@ -1024,7 +1026,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return
         try:
             await self._ticket_field_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id,
-                                                           only_over=self._ticket_fields_generation)
+                                                           only_over=self._ticket_fields_generation,
+                                                           floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id))
         except Exception as e:
             # Tickets still sync; the next run restricts again or registers what Zendesk shows.
             error_class.log_failure(self.logger, "zendesk.ticket_fields.restrict_failed", e, level=logging.WARNING,
@@ -1057,8 +1060,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         tickets = [r for r in records if isinstance(r, TicketRecord) and r.source_attributes is not None]
         if not tickets:
             return []
-        reads = [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0))
-                 for t in tickets]
+        reads = [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0),
+                           self._ticket_fields.read_gen) for t in tickets]
         written = await self._ticket_field_kit().write_first_chunk(
             self.data_entities_processor.data_store_provider, self._ticket_fields.fetched.values(), reads, self.logger,
         )

@@ -914,7 +914,13 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   was read at the record's current source version (`valuesAsOf`,
   `sourceVersion`); a map written with the record holds both at once. A
   stale or never-read value is unknown: counted apart, never a match and
-  never missing. A record of another connector is outside the key: never
+  never missing. So is a value read before its key's type or cardinality
+  changed: each chunk's write stamps the catalog's type generation it read
+  before the source call (`"g<chunk>"` in `valuesAsOf`), and a key the
+  catalog retyped since (`type_gen` above the stamp, or no stamp) is
+  unknown on that record until it is read again
+  (`values_pass.connector_stale`, the one test the record query and the
+  projector share). A retyped key prunes nothing in the scan. A record of another connector is outside the key: never
   missing. A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.
