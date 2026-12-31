@@ -7,7 +7,6 @@ import asyncio
 import gc
 import logging
 import re
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,6 +19,7 @@ from app.utils.store_deadline import store_timeout
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.ai_mode_config import resolver_ready
 from tests.support.log_capture import failure_line
+from tests.support.loop_clock import virtual_loop_time
 
 ROOT = Path(a.__file__).resolve().parents[5]
 REAL_BOUND = a._AGENT_READ_S
@@ -63,15 +63,18 @@ def _services() -> tuple[dict, MagicMock]:
 
 
 async def _timed(request: MagicMock, patches: list) -> tuple[object, float]:
+    loop = asyncio.get_running_loop()
     for p in patches:
         p.start()
     try:
-        started = time.monotonic()
-        try:
-            res = await asyncio.wait_for(a.get_agent(request, "a1"), BOUND * 6)
-        except HTTPException as exc:
-            res = exc
-        return res, time.monotonic() - started
+        with pytest.MonkeyPatch.context() as mp:
+            virtual_loop_time(mp)  # loop time moves only by the code's own waits, so a busy host cannot move it
+            started = loop.time()
+            try:
+                res = await asyncio.wait_for(a.get_agent(request, "a1"), BOUND * 6)
+            except HTTPException as exc:
+                res = exc
+            return res, loop.time() - started
     finally:
         for p in patches:
             p.stop()
@@ -123,7 +126,7 @@ async def test_hung_read_answers_503_with_retry_after(caplog: pytest.LogCaptureF
     exc, took = await _call(perm)
     assert isinstance(exc, HTTPException) and exc.status_code == 503
     assert exc.detail == DATABASE_UNREACHABLE and exc.headers == {"Retry-After": "5"}
-    assert BOUND <= took < BOUND * 3 and perm.cancelled == 1
+    assert took == pytest.approx(BOUND) and perm.cancelled == 1
     fields = failure_line(caplog.records, EVENT, "timeout", logging.WARNING)
     assert fields.get("deadline_s") == BOUND
 
@@ -181,7 +184,7 @@ async def test_a_hang_in_any_later_step_is_bounded(step: str) -> None:
     res, took = await _call_hang_at(step, hang)
     assert isinstance(res, HTTPException) and res.status_code == 503, res
     assert res.headers == {"Retry-After": "5"}
-    assert took < BOUND * 3 and hang.cancelled == 1
+    assert took == pytest.approx(BOUND) and hang.cancelled == 1
 
 
 @pytest.mark.asyncio
