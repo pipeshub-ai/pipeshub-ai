@@ -5835,7 +5835,6 @@
           "peopleNamesFirst": "Prvních {{shown}} jmen na GitHubu: {{names}}",
           "peopleFix": "Řešení: ověřte doménu své firmy v organizaci na GitHubu a připojte se účtem vlastníka organizace. Nebo požádejte každou osobu, aby ve svém profilu na GitHubu zobrazila e-mailovou adresu; u externích spolupracovníků je to jediná možnost. Musí to být adresa, kterou používá v PipesHubu, a může trvat den, než se projeví.",
           "peopleUnread": "Poslední synchronizace nedokázala načíst všechny osoby z GitHubu, takže mohou být nepropojené i další, které zde nejsou uvedeny. Příští synchronizace to zkusí znovu. Pokud toto upozornění přetrvá, připojte se účtem vlastníka organizace.",
-          "rebuild": "Index oprávnění tohoto konektoru je nutné zcela znovu vytvořit. Do té doby vyhledávání kontroluje každý výsledek, takže kvůli tomu nic není skryto.",
           "unfinished": "Změna oprávnění neskončila čistě. Požádejte provozovatele PipesHub o kontrolu indexu oprávnění tohoto konektoru.",
           "stale": "Některé položky rychlejší vyhledávání nemohlo zkontrolovat, a jsou proto nalezeny klasickým vyhledáváním.",
           "sweep": "Aktualizace oprávnění tohoto konektoru opakovaně selhávají. Požádejte provozovatele PipesHub o kontrolu jeho protokolů.",

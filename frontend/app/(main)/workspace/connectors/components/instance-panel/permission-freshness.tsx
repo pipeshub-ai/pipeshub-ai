@@ -15,7 +15,7 @@ import type { ConnectorInstance, PermissionFilter, PermissionFilterMode, Permiss
 const MAX_WARNINGS = 5;
 const MAX_NAMES = 10;
 const REFRESH_MS = 30_000;
-/** The background sweep clears this one by itself; when it cannot, the server adds `sweep_failing`, which does need someone. */
+/** Not shown: the background sweep clears it, and search meanwhile checks access directly. An attempt that fails adds `sweep_failing`, which is shown. */
 const REBUILDING = 'needs_full_pass';
 const FILTER_MODES: PermissionFilterMode[] = ['inherit', 'legacy', 'scopes'];
 
@@ -102,7 +102,7 @@ function usePermissionStatus(instance: ConnectorInstance) {
 /**
  * Admin-only notice on a connector's Overview, shown only when permissions need someone: folders hidden while an
  * update finishes, items hidden because the sync account cannot read their permissions, people the sync could not link,
- * or a last refresh that failed (access removed in the source may still be open here). A rebuild that finishes on its own is a grey note. When all is current it renders nothing; the last sync and its
+ * or a last refresh that failed (access removed in the source may still be open here). A rebuild that finishes on its own is not shown. When all is current it renders nothing; the last sync and its
  * time are on the connector card, and "Sync now" is in Records status.
  */
 export function PermissionFreshness({ instance }: { instance: ConnectorInstance }) {
@@ -115,19 +115,17 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
   const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.${key}`, o);
   const { pending, warnings, state, lastPermissionSync } = data;
   const attention = data.attention.filter((code) => code !== REBUILDING);
-  const rebuilding = attention.length < data.attention.length && !attention.includes('sweep_failing');
   const problems = attention.length + warnings.length;
-  const pendingFine = !pending.unreadable && (state !== 'overflow' || rebuilding) && pending.roots === 0;
+  const pendingFine = !pending.unreadable && (state !== 'overflow' || !attention.includes('sweep_failing')) && pending.roots === 0;
   // While a new sync runs the server's outcome is "running", so the notice goes away as soon as someone tries again.
   const refreshFailed = lastPermissionSync.outcome === 'failed';
-  const calm = pendingFine && problems === 0 && !refreshFailed;
-  if (calm && !rebuilding) return null;
+  if (pendingFine && problems === 0 && !refreshFailed) return null;
   const shown = showAll ? warnings : warnings.slice(0, MAX_WARNINGS);
 
   return (
-    <Callout.Root color={calm ? 'gray' : 'amber'} variant="surface" size="1" data-testid="permission-freshness" aria-label={k('refresh.label')} role="region">
+    <Callout.Root color="amber" variant="surface" size="1" data-testid="permission-freshness" aria-label={k('refresh.label')} role="region">
       <Callout.Icon>
-        <Icon name="lock_clock" color={calm ? 'var(--gray-11)' : 'var(--amber-11)'} />
+        <Icon name="lock_clock" color="var(--amber-11)" />
       </Callout.Icon>
       <Flex direction="column" gap="3" style={{ minWidth: 0 }}>
         {refreshFailed && <Text size="2">{k('refresh.failed')}</Text>}
@@ -163,7 +161,6 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
             )}
           </Row>
         )}
-        {rebuilding && <Text size="2">{k('attention.rebuild')}</Text>}
       </Flex>
     </Callout.Root>
   );

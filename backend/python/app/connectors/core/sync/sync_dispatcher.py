@@ -13,7 +13,7 @@ syncing.
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
@@ -146,7 +146,7 @@ async def submit_or_owe(dispatcher: SyncDispatcher, graph_provider: "IGraphDBPro
         # The finalizer reads the flag after it releases the lease: if that sync ended before the flag landed,
         # nothing re-issues it, so ask again.
         if not await dispatcher.is_running(spec.connector_id):
-            result = await dispatcher.submit(spec)
+            result = await dispatcher.submit(replace(spec, trigger="follow_up"))
     return result
 
 

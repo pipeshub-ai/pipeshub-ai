@@ -19,6 +19,7 @@ from app.connectors.core.sync.sync_dispatcher import (
     SubmitResult,
     SyncEventDispatcher,
     SyncSpec,
+    submit_or_owe,
 )
 
 LOG = logging.getLogger("pending_resync_ownership")
@@ -331,6 +332,15 @@ async def test_a_request_that_names_no_trigger_is_not_called_a_follow_up() -> No
     with patch("app.connectors.core.sync.sync_dispatcher.get_coordinator", return_value=None):
         await SyncEventDispatcher(LOG, producer).submit(SyncSpec(connector_id=CID, connector_name="jira", org_id="o"))
     assert producer.send_message.await_args.kwargs["message"]["payload"]["trigger"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_request_declined_by_a_run_that_just_ended_is_asked_again_as_a_follow_up() -> None:
+    dispatcher = MagicMock(
+        submit=AsyncMock(side_effect=[SubmitResult.DECLINED_RUNNING, SubmitResult.ACCEPTED]), is_running=AsyncMock(return_value=False)
+    )
+    assert await submit_or_owe(dispatcher, MagicMock(update_node=AsyncMock()), SPEC) is SubmitResult.ACCEPTED
+    assert [c.args[0].trigger for c in dispatcher.submit.await_args_list] == [None, "follow_up"]
 
 
 @pytest.mark.parametrize("successor", [False, True])
