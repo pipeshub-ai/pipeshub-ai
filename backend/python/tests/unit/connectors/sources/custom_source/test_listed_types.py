@@ -4,10 +4,12 @@ Through the real route and registry with the real connector class.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
@@ -33,6 +35,7 @@ class _PerOrganization(FakeConfigurationService):
     async def get_config(self, key: str, default: object = None, use_cache: bool = False, **kwargs: object) -> object:
         if key != PLATFORM_SETTINGS_KEY:
             return await super().get_config(key, default=default, use_cache=use_cache, **kwargs)
+        await asyncio.sleep(0)  # lets another call in between, as a real store does
         if bound_org_id() == UNREADABLE:
             raise ConnectionError("the settings store is away")
         return await super().get_config(f"{bound_org_id()}{key}", default=default, use_cache=use_cache, **kwargs)
@@ -86,6 +89,15 @@ def test_it_is_neither_listed_nor_counted_elsewhere(client: TestClient, org_id: 
 def test_one_organizations_switch_changes_nothing_for_another(client: TestClient) -> None:
     order = [ON, OFF, ON, UNREADABLE, OFF, ON]
     assert [bool(_listed(client, org_id, scope="team")[0]) for org_id in order] == [org_id == ON for org_id in order]
+
+
+async def test_calls_of_several_organizations_at_once_each_get_their_own_answer(client: TestClient) -> None:
+    order = [ON, OFF, UNREADABLE] * 20
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app), base_url="http://test") as together:
+        answers = await asyncio.gather(*(
+            together.get("/api/v1/connectors/registry", params={"scope": "team"}, headers={"x-org": org_id}) for org_id in order
+        ))
+    assert [a.json()["registryCountsByScope"]["team"] for a in answers] == [int(org_id == ON) for org_id in order]
 
 
 def test_it_is_not_a_personal_connector(client: TestClient) -> None:
