@@ -814,8 +814,7 @@ class CollectionRegistry:
         ``ensure_collection`` is cached, and the collection may have been relabelled for another model since."""
         if fence is not None and fence.model is not None and not same_embedder(fence.model, model):
             raise EmbedderMismatchError(name)
-        existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
-        existing = existing or self._manifest_store.kept().get(name)
+        existing = await self._manifest_store.read_known(name)
         stored = existing.embedding_model if existing else None
         if stored and not same_embedder(stored, model):
             raise EmbedderMismatchError(name)

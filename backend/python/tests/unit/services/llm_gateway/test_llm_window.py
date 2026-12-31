@@ -897,3 +897,61 @@ async def test_an_unstated_low_limit_is_learned_without_repeated_bursts(fleet: F
     print("refusals", len(provider.refusals), "late", len(late), "worst minute", max(per_minute), "served/min", provider.served / 60)
     assert max(per_minute) <= 2 and len(late) <= 30
     assert provider.served / 60 >= 6
+
+
+async def test_a_process_that_falls_behind_does_not_grow_the_window(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    late = 0.0
+    w = _window(fleet, late_share=lambda: late)
+    await _grown(w, fleet, sim_clock)
+    late = mod.LATE_HOLD_SHARE
+    for i in range(4):
+        await _clean_round(w, fleet, sim_clock, f"late{i}")
+    assert await _limit(w, fleet) == 7
+    late = 0.0
+    await _clean_round(w, fleet, sim_clock, "held")  # two minutes after the last late answer, not at once
+    assert await _limit(w, fleet) == 7
+    await _clean_round(w, fleet, sim_clock, "again")
+    assert await _limit(w, fleet) == 8
+
+
+async def test_a_process_far_behind_gives_up_one_call_a_minute_down_to_the_start(
+    fleet: FleetRedis, sim_clock: SimClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    late = 0.0
+    w = _window(fleet, late_share=lambda: late)
+    await _grown(w, fleet, sim_clock)
+    late = mod.LATE_SHRINK_SHARE
+    sizes = []
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=mod.logger.name):
+        for i in range(5):
+            await _clean_round(w, fleet, sim_clock, f"far{i}")
+            sizes.append(await _limit(w, fleet))
+    assert sizes == [6, 5, 4, 4, 4]
+    assert [r.change for r in caplog.records if r.message == "llm_window.changed"] == ["behind"] * 3
+
+
+async def test_another_process_does_not_grow_what_a_late_one_gives_up(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    late, fine = _window(fleet, late_share=lambda: 0.9), _window(fleet, late_share=lambda: 0.0)
+    await _grown(fine, fleet, sim_clock)
+    for i in range(3):
+        await _clean_round(late, fleet, sim_clock, f"late{i}")
+        await _clean_round(fine, fleet, sim_clock, f"fine{i}")
+    assert await _limit(fine, fleet) == 4
+
+
+async def test_a_refusal_still_halves_the_window_of_a_late_process(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet, start=8, late_share=lambda: 0.9)
+    assert (await _ask(w, fleet, "a"))[0]
+    sim_clock.advance_s(5)
+    await w._settle(fleet, PK, "a", _ticket(429), 100, 1.0)
+    assert await _limit(w, fleet) == 4
+
+
+async def test_a_late_process_does_not_take_its_own_delay_for_a_slow_server(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    late = 0.0
+    w = _window(fleet, cap=7, late_share=lambda: late)
+    await _grown(w, fleet, sim_clock)
+    late = mod.LATE_HOLD_SHARE
+    await _rounds(w, fleet, sim_clock, "slow", 30.0, 72)
+    assert await _limit(w, fleet) == 7

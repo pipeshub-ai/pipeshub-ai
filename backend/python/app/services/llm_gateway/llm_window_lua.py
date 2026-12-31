@@ -98,8 +98,9 @@ return {1, 0, limit, inflight + 1}
 
 # ARGV: now, start, cap, token, lease_ms, verdict (ok | throttle | none | unsent), retry_after_ms (-1 not sent), latency_ms, tokens,
 #       requests/min we may use (0 not stated), tokens/min we may use, share left (-1 not stated), its reset_ms (-1),
-#       grow_ms, grow_stated_ms, hold_ms, ceiling_ms, low_share, empty_share, later, slower, round_calls, chat
-# -> {limit, what changed ('' | cut | slow | grow), rates stated (0 | 1), in flight}
+#       grow_ms, grow_stated_ms, hold_ms, ceiling_ms, low_share, empty_share, later, slower, round_calls,
+#       behind (0 | 1 do not grow | 2 shrink), chat
+# -> {limit, what changed ('' | cut | slow | behind | grow), rates stated (0 | 1), in flight}
 SETTLE = _PRELUDE + """
 local token, lease, verdict = ARGV[4], tonumber(ARGV[5]), ARGV[6]
 local retry_after, latency, tokens = tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9])
@@ -107,7 +108,7 @@ local rpm, tpm, left, reset = tonumber(ARGV[10]), tonumber(ARGV[11]), tonumber(A
 local grow, grow_stated, hold, ceiling = tonumber(ARGV[14]), tonumber(ARGV[15]), tonumber(ARGV[16]), tonumber(ARGV[17])
 local low, empty = tonumber(ARGV[18]), tonumber(ARGV[19])
 local lane = ARGV[20] == '1' and 'base_later' or 'base_first'
-local slower, round = tonumber(ARGV[21]), tonumber(ARGV[22])
+local slower, round, behind = tonumber(ARGV[21]), tonumber(ARGV[22]), tonumber(ARGV[23]) or 0
 local expiry = redis.call('ZSCORE', leases, token)
 local started = expiry and (tonumber(expiry) - lease) or (now - latency)
 redis.call('ZREM', leases, token)
@@ -136,8 +137,8 @@ local limit, changed = math.min(s.limit or start, cap), ''
 s.grew_at = s.grew_at or now
 local throttled = verdict == 'throttle'
 -- A server that queues never refuses: past what it serves at once, every answer only takes longer, chat's too. A hosted provider
--- that states its rates says when to stop, so this is for the others.
-if verdict == 'ok' and not stated and not chatting then
+-- that states its rates says when to stop, so this is for the others. A caller that falls behind times its own delay.
+if verdict == 'ok' and not stated and not chatting and behind == 0 then
   if limit <= start then
     -- Calls sent before a cut still carry the load it ended.
     if started > (s.cut_at or -1) then s[lane] = s[lane] and (s[lane] * 0.9 + latency * 0.1) or latency end
@@ -174,6 +175,13 @@ elseif (s.slow or 0) >= 2 then
   limit = math.min(limit, start)
   s.cut_at, s.grew_at, s.hold_until, s.slow = now, now, now + hold, 0
   changed = 'slow'
+elseif behind > 0 then
+  -- Held a little longer than a step, so another process that keeps up does not grow what this one gives up.
+  s.hold_until = math.max(s.hold_until or 0, now + 2 * grow)
+  if behind > 1 and limit > start and now - s.grew_at >= grow then
+    limit = limit - 1
+    s.grew_at, changed = now, 'behind'
+  end
 else
   local every = stated and grow_stated or grow
   if (s.slow or 0) == 0 and now >= (s.hold_until or 0) and now - s.grew_at >= every and (s.full_at or -1) >= now - every then

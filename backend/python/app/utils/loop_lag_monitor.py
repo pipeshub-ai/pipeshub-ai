@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from types import FrameType
 
-__all__ = ["LoopLagMonitor", "loop_held_seconds", "loop_lag_monitor_from_env"]
+__all__ = ["LoopLagMonitor", "loop_held_seconds", "loop_lag_monitor_from_env", "process_late_share"]
 
 _DEFAULT_INTERVAL_SECONDS = 0.5
 _DEFAULT_WARN_AFTER_SECONDS = 1.0
@@ -295,6 +295,8 @@ class LoopLagMonitor:
         # wake-ups as (due, woke) pairs, oldest first.
         self._due: float | None = None
         self._holds: deque[tuple[float, float]] = deque()
+        # Written by the loop thread, read by any: the share of the last minute this loop ran late.
+        self.late_share = 0.0
         self._freeze_seconds = max(4 * interval, _FREEZE_MIN_SECONDS)
         # Bumped by start(): a task cancelled by an earlier stop() must not unregister a restarted monitor.
         self._generation = 0
@@ -310,6 +312,7 @@ class LoopLagMonitor:
         self._mark_tick(self._clock())
         self._due = None
         self._holds.clear()
+        self.late_share = 0.0
         self._generation += 1
         with _monitors_lock:
             _monitors[self._loop_thread_id] = self
@@ -379,6 +382,8 @@ class LoopLagMonitor:
                     self._holds.append((self._due, now))
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
+                since = now - _HOLDS_HORIZON_SECONDS
+                self.late_share = sum(woke - max(due, since) for due, woke in self._holds) / _HOLDS_HORIZON_SECONDS
                 self._due = None
                 self.observe(lag, now)
         finally:
@@ -600,6 +605,15 @@ def loop_held_seconds(since: float) -> float:
     if monitor._loop is not loop:
         return 0.0
     return monitor.held_since(since)
+
+
+def process_late_share() -> float:
+    """The share of the last minute the latest of this process's monitored loops ran late; ``0.0`` when none is monitored.
+    Safe from any thread. A process short of CPU shows here first: its loops wake late whatever they wait for."""
+    with _monitors_lock:
+        monitors = list(_monitors.values())
+    # A loop that closed without stopping its monitor would leave its last share behind for good.
+    return max((m.late_share for m in monitors if m._loop is not None and not m._loop.is_closed()), default=0.0)
 
 
 def loop_lag_monitor_from_env(logger: logging.Logger, name: str) -> LoopLagMonitor | None:

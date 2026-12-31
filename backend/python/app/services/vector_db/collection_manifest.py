@@ -182,6 +182,22 @@ class CollectionManifestStore:
         """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
         return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
 
+    async def read_known(self, name: str) -> ManagedCollection | None:
+        """``name``'s entry as stored now, or what an unreadable one still says (``_kept_entry``); raises when the store
+        cannot be read. It reads that collection's keys alone: a listing walks every key of the store, so its cost grows
+        with everything else kept there, too much for a check made before each batch. It leaves the cached view, and what
+        the last full read could not use, as they are."""
+        payload = await self._config_service.get_config(MANIFEST_ENTRY_PREFIX + name, use_cache=False, raise_on_error=True)
+        if payload is None:
+            whole = await self._config_service.get_config(MANIFEST_CONFIG_KEY, use_cache=False, raise_on_error=True)
+            payload = whole.get(name) if isinstance(whole, dict) else None
+        if payload is None or payload == _FORGOTTEN:
+            return None
+        try:
+            return _entry_from(name, payload)
+        except (TypeError, ValueError):
+            return _kept_entry(name, payload)
+
     def unusable_besides_kept(self) -> bool:
         """Whether the last read found content it could not use other than kept entries: an unreadable entry that names
         no model, or an unusable whole-map value. A strict reader must refuse on that, whatever is rebuilt."""
