@@ -1627,6 +1627,7 @@ class TestRecurringEventsExtended:
         })
         parsed = _ok_tuple(await ol.get_recurring_events_ending(
             end_before="2026-12-31T23:59:59Z",
+            end_after="2026-05-01T00:00:00Z",
         ))
         assert parsed["count"] == 0
         assert "No recurring events" in parsed["message"]
@@ -1650,6 +1651,7 @@ class TestRecurringEventsExtended:
         })
         parsed = _ok_tuple(await ol.get_recurring_events_ending(
             end_before="2026-12-31T23:59:59Z",
+            end_after="2026-05-01T00:00:00Z",
         ))
         assert parsed["count"] == 0
 
@@ -1662,12 +1664,14 @@ class TestRecurringEventsExtended:
         })
         err = _err_tuple(await ol.get_recurring_events_ending(
             end_before="2026-12-31T23:59:59Z",
+            end_after="2026-05-01T00:00:00Z",
         ))
         assert "masters" in err["error"]
 
         ol.client.me_list_series_master_events = AsyncMock(side_effect=RuntimeError("x"))
         err = _err_tuple(await ol.get_recurring_events_ending(
             end_before="2026-12-31T23:59:59Z",
+            end_after="2026-05-01T00:00:00Z",
         ))
         assert err["error"] == "x"
 

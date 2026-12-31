@@ -28,7 +28,7 @@
 #
 # Environment overrides for CI / scripted installs (all optional):
 #   PIPESHUB_DEPLOY_TYPE     full | slim | eval
-#   PIPESHUB_GRAPH_DB        arango | neo4j
+#   PIPESHUB_GRAPH_DB        neo4j | arango (arango is planned to be removed in 3.0)
 #   PIPESHUB_BROKER          kafka | redis
 #   PIPESHUB_KV_STORE        etcd | redis
 #   PIPESHUB_VERSION         image tag (e.g. latest, slim, 0.7.0); for local builds the tag
@@ -943,10 +943,10 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_DEPLOY_TYPE   full | slim | eval
   PIPESHUB_STORES        postgres | classic  (a new install's stores. postgres: documents and graph on PostgreSQL,
                          vectors on Qdrant, key-value store and broker on Redis; the default. classic: MongoDB and
-                         Neo4j or ArangoDB; the default for eval and for releases before 2.0. An offline bundle,
+                         Neo4j; the default for eval and for releases before 2.0. An offline bundle,
                          a directory with MongoDB or graph data volumes, an existing .env and overrides that set
                          the stores always keep theirs: asked for other stores, the run stops with nothing changed)
-  PIPESHUB_GRAPH_DB      arango | neo4j  (classic stores only)
+  PIPESHUB_GRAPH_DB      neo4j | arango  (classic stores only; arango is planned to be removed in 3.0)
   PIPESHUB_BROKER        kafka | redis
   PIPESHUB_KV_STORE      etcd | redis
   PIPESHUB_IMAGE_SOURCE  prebuilt | local  (default: prebuilt)
@@ -6539,7 +6539,7 @@ if ! ${SKIP_WIZARD:-false}; then
       if ! $FLAG_YES; then
         header "Data stores"
         printf "\n  ${GREEN}[1] postgres${RESET} — Documents and graph in PostgreSQL; vectors in Qdrant; KV store and broker in Redis.\n"
-        printf "  [2] classic  — Documents in MongoDB; graph in Neo4j or ArangoDB; vectors in Qdrant; KV store and broker in Redis.\n"
+        printf "  [2] classic  — Documents in MongoDB; graph in Neo4j; vectors in Qdrant; KV store and broker in Redis.\n"
         prompt_choice STORES_CHOICE "Data stores?" postgres postgres classic
       fi
     fi
@@ -6587,12 +6587,14 @@ if ! ${SKIP_WIZARD:-false}; then
     fi
 
     if $DO_CUSTOMIZE; then
-      if [[ -n "$_graph_fixed" ]]; then
+      # ArangoDB is offered only where it runs already or left its data: with both stores' data and an .env that names neither, its
+      # owner is sent here to choose.
+      if [[ -n "$_graph_fixed" ]] || { [[ "$DEFAULT_GRAPH" != arango ]] && ! $DETECTED_ARANGO; }; then
         GRAPH_DB="$DEFAULT_GRAPH"
       else
         printf "\n  ${BOLD}Graph database:${RESET}\n"
-        printf "  neo4j    — graph-first DB, lighter footprint, plugin ecosystem.\n"
-        printf "  arango   — multi-model (graph + document + KV), strong OSS edition.\n"
+        printf "  neo4j    — graph-first DB, lighter footprint, plugin ecosystem. Copies nothing from ArangoDB.\n"
+        printf "  arango   — keeps the graph an ArangoDB install has; planned to be removed in PipesHub 3.0.\n"
         prompt_choice GRAPH_DB "Graph DB?" "$DEFAULT_GRAPH" "neo4j" "arango"
       fi
 
@@ -7672,6 +7674,9 @@ if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
   printf "  %-22s %s\n" "Public URL:"  "${FRONTEND_PUBLIC_URL}"
 fi
 printf "\n"
+if [[ "$_graph_db" == arangodb ]]; then
+  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. Nothing to do today; what comes next: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
+fi
 
 # ==============================================================================
 # 14b. SIGNING-SECRET ROTATION (--rotate-signing-secrets)

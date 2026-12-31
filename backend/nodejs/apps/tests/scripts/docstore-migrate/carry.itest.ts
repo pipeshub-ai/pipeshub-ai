@@ -128,7 +128,10 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       expect(v.filter((x) => !x.ok), JSON.stringify(v)).to.deep.equal([]);
       const keys = v.find((x) => x.collection === 'agentHarnessDataKeys');
       expect(keys).to.deep.include({ expected: 3, actual: 3 });
-      expect(keys?.transforms).to.deep.equal({ 'agentHarnessDataKeys: absent seals read as 0': 1 });
+      expect(keys?.transforms).to.deep.equal({
+        'agentHarnessDataKeys: absent seals read as 0': 1,
+        'agentHarnessDataKeys: absent region read as "default"': 3,
+      });
       // a second copy changes nothing (a killed run is simply run again)
       await copyCarried(pg, mongo, CARRIERS);
       expect((await verifyCarried(pg, mongo, CARRIERS)).every((x) => x.ok)).to.equal(true);
