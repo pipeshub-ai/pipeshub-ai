@@ -17,6 +17,7 @@ plain text (``plain_cell``).
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import secrets
@@ -73,7 +74,9 @@ _FIRST_ROWS_MSG = (
 )
 
 _OFFER = re.compile(
-    r"\n?Listing these \d+ records in your answer: .*? or a grouping\.(?: An answer holds .*?\| from=\d+)?", re.DOTALL,
+    # A step's preview is cut at a length: an offer cut there goes to its end.
+    r"\n?Listing these \d+ records in your answer: (?:.*? or a grouping\.(?: An answer holds .*?\| from=\d+| [^\n]*\Z)?|.*)",
+    re.DOTALL,
 )
 
 _HANDLE = r"L\d{1,3}-[0-9a-f]{4}"
@@ -116,7 +119,7 @@ def plain_cell(text: object) -> str:
 def without_list_offer(text: str) -> str:
     """A tool's reply for anybody but this run's model: a reader of its steps, or a later request, whose lists have other
     handles."""
-    return _OFFER.sub("", text) if "[[list " in text else text
+    return _OFFER.sub("", text) if "Listing these " in text else text
 
 
 def _name(value: str) -> str:
@@ -182,8 +185,9 @@ class ServerLists:
     def __init__(self, cited_records: Callable[[str], set[str]] = lambda _: set()) -> None:
         self.token = secrets.token_hex(2)
         self.kept: dict[str, KeptList] = {}
-        # Of the last reply cut off at the output limit, for the one that goes on from it.
-        self.cut_off = Written()
+        # Of each reply cut off at the output limit, by its text, for the one that goes on from it. Agents of one run
+        # reply side by side, so the last one is not always the one that goes on.
+        self.cut_off: dict[str, Written] = {}
         self.cited_records = cited_records
 
     def next_handle(self) -> str:
@@ -263,7 +267,8 @@ class _AnswerText:
         self._lists = lists
         self._cancelled = cancelled
         self._before = before  # what the reply goes on from, when the one before was cut off
-        self.written = lists.cut_off if before else Written()
+        # A copy: a reply that is taken back leaves the one it goes on from as it was.
+        self.written = copy.deepcopy(lists.cut_off.get(before)) or Written()
         self._held = ""
         self.sent = ""
         self.changed = False
@@ -520,7 +525,7 @@ class ServerListTransport(LLMTransport):
 
     def _ended(self, text: _AnswerText, message: AssistantMessage) -> None:
         if message.truncated:
-            self._lists.cut_off = text.written
+            self._lists.cut_off[text.sent if text.changed else message.text] = text.written
         elif not message.tool_calls and text.sent.strip():
             self._log(text)
 

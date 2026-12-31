@@ -420,6 +420,28 @@ async def test_the_model_s_limit_after_a_list_loses_no_row() -> None:
     assert whole.endswith("The first of them is urgent.")
 
 
+async def test_agents_side_by_side_go_on_from_their_own_reply() -> None:
+    run = _Run()
+    run.offer([_row(i) for i in range(300)])
+    run.offer([_row(i) for i in range(1000, 1012)])
+    long, short = (f"[[list {run.handle(n)} | key=Key]]" for n in (1, 2))
+    one = ServerListTransport(_Model([f"One:\n\n{long}\n\nAnd"], [f" more {long}{short}"], truncated=(0,)), run.lists, None)
+    two = ServerListTransport(_Model([f"Two:\n\n{short}\n\nAnd"], [f" more {long}{short}"], truncated=(0,)), run.lists, None)
+    first, other = (await _read(one))[1].message, (await _read(two))[1].message
+    assert len(_rows_in("".join((await _read(one, [UserMessage(content="x"), first]))[0]))) == 12
+    assert len(_rows_in("".join((await _read(two, [UserMessage(content="x"), other]))[0]))) == 300
+
+
+async def test_a_reply_that_goes_on_and_is_taken_back_leaves_the_first_part_as_it_was() -> None:
+    run = _Run()
+    run.offer([_row(i) for i in range(12)])
+    again = f"[[list {run.handle()} | key=Key]]"
+    transport = ServerListTransport(_Model(["Tickets:\n\n"], [again], [again], truncated=(0,)), run.lists, None)
+    first = (await _read(transport))[1].message
+    for _ in range(2):
+        assert len(_rows_in("".join((await _read(transport, [UserMessage(content="x"), first]))[0]))) == 12
+
+
 async def test_a_reply_taken_back_takes_its_list_with_it() -> None:
     """The stream broke behind the table, or a tool call followed it: the reply the reader gets writes the list anew."""
     run = _Run()
@@ -510,6 +532,14 @@ async def test_the_offer_is_for_the_model_alone() -> None:
         reply = "Total: 56\n- {row}\n" + run.offer([_row(i) for i in range(n)])
         assert without_list_offer(reply) == "Total: 56\n- {row}"
     assert without_list_offer("Listing these 5 records in your answer") == "Listing these 5 records in your answer"
+
+
+@pytest.mark.parametrize("n", [56, 2000])
+async def test_a_preview_cut_inside_the_offer_shows_none_of_it(n: int) -> None:
+    told = "Total: 56\n- {row}"
+    reply = told + "\n" + _Run().offer([_row(i) for i in range(n)])
+    begun = reply.index("in your answer: ") + len("in your answer: ")
+    assert {without_list_offer(reply[:end]) for end in range(begun, len(reply) + 1)} == {told}
 
 
 async def test_tool_calls_and_other_parts_of_the_reply_stay() -> None:
