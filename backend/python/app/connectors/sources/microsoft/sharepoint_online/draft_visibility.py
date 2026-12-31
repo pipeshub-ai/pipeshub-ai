@@ -4,7 +4,7 @@ A library can keep its drafts from readers: minor versions, and items waiting fo
 people who can edit or approve ("Draft Item Security"). A reader sees the last published version instead, and does
 not see an item that has never been published, or whose publication was taken back. The app reads with rights that see
 the drafts, and a file's content reaches everyone who can read the file, so the content read is the version a reader
-sees; a draft is never read.
+sees; a draft is read only when the connector's admin chose to include unpublished files.
 
 What cannot be told is not read: a version is read only when the library and the item say it is one readers see.
 """
@@ -29,6 +29,7 @@ VERSION_FIELDS: Final = "VersionLabel,IsCurrentVersion"
 CURRENT: Final = "current"
 
 _ANY_READER: Final = 0  # DraftVisibilityType.Reader: every reader sees drafts
+DRAFTS_SHOWN: Final = {"DraftVersionVisibility": _ANY_READER}
 _APPROVED: Final = 0  # SPModerationStatusType.Approved
 _LABEL = re.compile(r"^(\d+)\.(\d+)$")
 
@@ -149,6 +150,6 @@ class DraftState:
 
 
 __all__ = [
-    "CURRENT", "ITEM_EXPAND", "ITEM_FIELDS", "LIBRARY_FIELDS", "VERSION_FIELDS", "DraftState", "published_as_listed",
+    "CURRENT", "DRAFTS_SHOWN", "ITEM_EXPAND", "ITEM_FIELDS", "LIBRARY_FIELDS", "VERSION_FIELDS", "DraftState", "published_as_listed",
     "settings_digest", "version_label",
 ]
