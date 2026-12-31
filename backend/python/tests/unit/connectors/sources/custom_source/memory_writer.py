@@ -76,6 +76,7 @@ class MemoryWriter:
             "groups_supported": True,
             "org_grants_supported": True,
             "org_grants_allowed": True,
+            "paused": False,
             **capabilities,
         }
         self.round = 0
