@@ -1576,6 +1576,11 @@ def _is_incomplete(error: BaseException) -> bool:
     return any("Incomplete" in cls.__name__ for cls in type(error).__mro__)
 
 
+def _failure_class(error: BaseException) -> str:
+    """The class of what ended a sync, for its log line, its event and its level alike."""
+    return error_class.google_sign_in_class(error) or error_class.classify_error(error)
+
+
 async def _incomplete_sync_level(
     graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, error: BaseException,
     outcome: SyncRunOutcome,
@@ -1586,7 +1591,7 @@ async def _incomplete_sync_level(
     Returned with the count it was read from, for the finalizer to store: a run that cannot be counted stays an ERROR."""
     if not _is_incomplete(error) or error_class.is_stamped(error):
         return None, None
-    if error_class.level_for(error_class.classify_error(error)) < logging.ERROR:
+    if error_class.level_for(_failure_class(error)) < logging.ERROR:
         return None, None
     streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
     return logging.ERROR if streak is None or streak >= MAIL_AFTER_FAILED_SYNCS else logging.WARNING, streak
@@ -1698,7 +1703,7 @@ def _announce_sync_end(
         records_created=stats.records[RecordOutcome.NEW],
         records_updated=stats.records[RecordOutcome.UPDATED],
         records_deleted=stats.records[RecordOutcome.DELETED],
-        error_class=(error_class.classify_error(error) if error is not None else "cancelled") if failed else None,
+        error_class=(_failure_class(error) if error is not None else "cancelled") if failed else None,
         request_id=current_request_id(),
     )
 
@@ -2051,8 +2056,7 @@ async def run_sync_task(
                 # log at the class's own level and pass the cancel on once the cleanup has run.
                 level, cancelled_while_ending = None, True
             error_class.log_failure(
-                logger, "sync_run.end", error, level=level, error_class=error_class.google_sign_in_class(error),
-                reason=stop_cause, **end_fields,
+                logger, "sync_run.end", error, level=level, error_class=_failure_class(error), reason=stop_cause, **end_fields,
             )
         elif outcome is SyncRunOutcome.STOPPED:
             log_event(
