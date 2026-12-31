@@ -31,7 +31,7 @@ GRAPH_MIGRATE = INTEGRATION / "graph_to_pg"
 GRAPH_PERMISSIONS = INTEGRATION / "graph_permissions"
 PERMISSION_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "permission-conformance.yml"
 # The graph jobs' own exclusion (``GRAPH_NOT`` in scripts/graph_shards.py).
-GRAPH_JOB_EXCLUDES = re.compile(r"ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET")
+GRAPH_JOB_EXCLUDES = re.compile(r"ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET|CONNSIM_URL")
 # The graph endpoints of it_backends.BACKENDS that backend-matrix serves (the permission harness has its own lane).
 GRAPH_VARIABLES = {
     "neo4j": ("NEO4J_IT_URI", "NEO4J_TEST_URI"),

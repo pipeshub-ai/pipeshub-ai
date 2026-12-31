@@ -1585,9 +1585,9 @@ record never read (no `commenterCount`).
   record schema generation 28) is true while the record may have a commenter
   every reader can see whom no edge names. It is the commenter row of
   `PARTIAL_MARK_OF` (`connectors/core/base/data_processor/partial_marks.py`),
-  one boolean per person role: the mark writer, the probe and each store's
-  index take the property from that table, so another role adds a row, its
-  property and its index. `link_record_people` is its one
+  one boolean per person role: the mark writer and the probe take the
+  property from that table, so another role adds a row and its property.
+  `link_record_people` is its one
   writer: true when a writer creates a record of a comment-bearing type
   (its commenters are read later: at indexing for Confluence, by the
   backfill); true before a commenters write replaces the edges, then written
@@ -1646,9 +1646,12 @@ record never read (no `commenterCount`).
   access check every row goes through, stopping at the first record
   admitted. A marked record the asker cannot open changes nothing. Its
   scans start at `PROBE_SCAN_CAP` (500) candidates and grow to
-  `PROBE_CANDIDATE_CEILING` (8,000); a probe that reaches it, or the
-  question's deadline, without admitting one, or that fails, says the line:
-  an outage is never an absence. A question
+  `PROBE_CANDIDATE_CEILING` (8,000). It has a budget of its own
+  (`engine.probe_deadline`): at most `PROBE_WAIT_SECONDS` (2 s) and at most a
+  quarter of what is left of the question's time, over every read it awaits,
+  the access checks too, so it never takes the time the answer's own scan
+  needs. A probe that reaches the ceiling or its budget without admitting
+  one, or that fails, says the line: an outage is never an absence. A question
   that names a person in another role (`assignee`, say) says nothing: the
   commenter edges play no part in it. Over sources
   that do not write commenters it says nothing, so every answer that ignored
@@ -1672,10 +1675,21 @@ record never read (no `commenterCount`).
   question that names a person says "at least" while such a page is in its
   scope and readable.
 - **Rollback.** A process of a release before the mark keeps it on an upsert
-  and never reads it. A record it creates after the stamp reaches 2 has
-  neither a count nor a mark, and the probe does not see it: below this
-  release, exactness for a named person holds only once the connector's
-  `commentersBackfilled` stamp is cleared and the pass runs again.
+  and never reads it; that release says "at least" for every question that
+  names a person over commenters, so nothing it answers is too exact. A record
+  it creates after the stamp reaches 2 has neither a count nor a mark, and an
+  absent mark reads as true, so after rolling forward again the probe counts
+  it and the answer keeps its line while it is in scope and readable, until a
+  write settles it. No stamp needs clearing.
+- **A settle under a newer write.** The backfill settles a counted record's
+  mark from its stored count and edges. A commenters write can land between
+  those reads and the mark, so a record marked settled is read again after
+  the write, and one whose count or edges changed is marked partial: the
+  answer says "at least" once too often, never too rarely, until the next
+  write settles it.
+- **A cursor from another version of the pass** starts the pass again: the
+  records before its key never had this version's work, so resuming after it
+  would stamp the connector over records whose marks were never settled.
 - **Known limit: turning comment indexing off leaves stale edges.** With
   "Index page/blog post comments" turned off, nothing reads a page's comments
   any more, so the `COMMENTED_BY` edges and `commenterCount` stored before

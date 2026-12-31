@@ -283,7 +283,8 @@ class Org:
     async def full_sync(self, connector: Any) -> None:  # noqa: ANN401
         """A full sync as the platform runs one: sync points forgotten, then what the sync did not see is unlinked."""
         app_id = connector.connector_id
-        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING = set()
+        # A full sync of its own: what an earlier one left to retry is not this one's (the set is the test's, see ``org``).
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.clear()
         await self.p.delete_sync_points_by_connector_id(connector_id=app_id)
         processor, seen = _begin_full_sync_run(connector, app_id)
         try:
@@ -403,6 +404,7 @@ def _commenter(uk: str) -> dict[str, Any]:
 async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Org]:
     if not SIM:
         pytest.skip("set CONNSIM_URL to a simulator serving jira and confluence (rtest-remote.sh --sim)")
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
     Router(monkeypatch).install()
     async with contextlib.AsyncExitStack() as stack:
         if request.param == "postgres":

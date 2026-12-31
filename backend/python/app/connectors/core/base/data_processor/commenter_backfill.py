@@ -21,7 +21,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import EntityRelations
-from app.connectors.core.base.data_processor.commenters import writes_commenters
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTERS_BACKFILL_VERSION,
+    writes_commenters,
+)
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
@@ -52,17 +55,20 @@ class CommentersRead:
 
 @dataclass
 class BackfillCursor:
-    """Where the pass is: the last stored record key it passed, and whether any record so far was left unread."""
+    """Where the pass is: the last stored record key it passed, and whether any record so far was left unread. A cursor
+    another version of the pass saved starts it again: the records before its key never had this version's work."""
 
     after_key: str | None = None
     missed: bool = False
 
     def to_point(self) -> dict[str, object]:
-        return {"afterKey": self.after_key or "", "missed": self.missed}
+        return {"afterKey": self.after_key or "", "missed": self.missed, "version": COMMENTERS_BACKFILL_VERSION}
 
     @classmethod
     def from_point(cls, point: dict | None) -> BackfillCursor:
         point = point or {}
+        if point.get("version") != COMMENTERS_BACKFILL_VERSION:
+            return cls()
         return cls(after_key=str(point.get("afterKey") or "") or None, missed=bool(point.get("missed")))
 
 

@@ -173,7 +173,7 @@ async def test_a_record_left_unread_starts_the_pass_again_and_never_stamps() -> 
 
     assert run.restarted and not run.done and run.unread == 1
     processor.mark_commenters_backfilled.assert_not_awaited()
-    assert cursor.point == {"afterKey": "", "missed": False}
+    assert cursor.point == backfill_module.BackfillCursor().to_point()
 
 
 async def test_a_run_stops_at_its_time_and_the_next_resumes_from_the_cursor() -> None:
@@ -246,7 +246,7 @@ async def test_one_failed_write_is_logged_by_id_and_the_pass_moves_on_without_st
     assert [c.args[0].id for c in processor.link_record_commenters.await_args_list] == ["a", "b", "c"]
     assert run.written == 2 and run.unread == 1 and run.restarted and not run.done
     processor.mark_commenters_backfilled.assert_not_awaited()
-    assert cursor.point == {"afterKey": "", "missed": False}  # the next run reads the pass again
+    assert cursor.point == backfill_module.BackfillCursor().to_point()  # the next run reads the pass again
     fields = failure_line(caplog.records, "commenter_backfill.record_not_written", "internal", logging.WARNING,
                           "secret text 123")
     assert fields["record_id"] == "a" and fields["connector_id"] == "conn-1"
@@ -349,7 +349,7 @@ async def test_a_slow_page_is_read_in_chunks_and_a_run_keeps_every_chunk_it_fini
 
     assert [c.args[0] for c in read.await_args_list] == [[page[0]], [page[1]]]
     assert run.written == 2 and not run.done
-    assert cursor.point == {"afterKey": "b", "missed": False}
+    assert cursor.point == backfill_module.BackfillCursor(after_key="b").to_point()
     processor.mark_commenters_backfilled.assert_not_awaited()
 
     clock.now = 0.0
