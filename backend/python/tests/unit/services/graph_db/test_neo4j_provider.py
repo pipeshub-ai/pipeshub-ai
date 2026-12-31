@@ -3459,7 +3459,7 @@ class TestDuplicateAndSyncOperations:
 
     @pytest.mark.asyncio
     async def test_get_user_apps_success_and_error(self, neo4j_provider: Neo4jProvider):
-        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"app": {"id": "app-1"}}, {"app": None}])
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"org_id": "org-1", "gatedApps": ["app-1"], "app": {"id": "app-1"}}, {"app": None}])
         neo4j_provider._neo4j_to_arango_node = MagicMock(return_value={"_key": "app-1"})  # type: ignore[method-assign]
         apps = await neo4j_provider.get_user_apps("user-1", transaction="txn-apps")
         assert apps == [{"_key": "app-1"}]

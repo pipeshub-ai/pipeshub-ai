@@ -61,12 +61,9 @@ async def _entity_access(p: Neo4jProvider, transaction: str | None = None) -> An
     return await Neo4jProvider.get_entity_access_context(p, "user-1", "o1", ["a1"], transaction, frozenset({"a9", "a8"}))
 
 
-APPS_ROWS = [{"app": dict(APP)}, {"app": None}]
-APPS = [{**{k: v for k, v in APP.items() if k != "id"}, "_key": "a1", "id": "a1"}]
 ENTITY_ROWS = [{"user_key": "u1", "apps": [{"id": "a1", "type": "Drive"}], "record_group_ids": ["g1", None]}]
 ENTITY = {"user_key": "u1", "apps": [{"id": "a1", "type": "Drive"}], "record_group_ids": ["g1"]}
 READS = pytest.mark.parametrize(("read", "rows", "answer"), [
-    pytest.param(_user_apps, APPS_ROWS, APPS, id="user-apps"),
     pytest.param(_entity_access, ENTITY_ROWS, ENTITY, id="entity-access"),
 ])
 
@@ -129,6 +126,28 @@ async def test_the_gated_apps_are_read_with_the_plan_the_access_gate_already_has
     client.calls.clear()
     await _gated_apps(p)
     assert [c["query"] for c in client.statements()] == [first["query"], read["query"]]
+
+
+@pytest.mark.asyncio
+async def test_a_users_own_apps_are_read_with_the_plan_the_access_gate_already_has() -> None:
+    p, client = provider([{**GATED_ROWS[0], "org_id": "o1"}, GATED_ROWS[1]])
+    await _gated_apps(p)
+    gated = [c for c in client.statements() if not c["query"].startswith(EXPLAIN)]
+    client.calls.clear()
+    assert [a["_key"] for a in await _user_apps(p)] == ["a2", "a1"]
+    planned, org, *rest = client.statements()
+    assert planned["query"].startswith(EXPLAIN) and "gateRel" not in planned["query"]  # only the read of the user's org is new
+    assert org["query"] == planned["query"].replace("EXPLAIN ", "", 1) and org["parameters"] == {"user_key": "u1"}
+    assert [(c["query"], c["parameters"]) for c in rest] == [(c["query"], c["parameters"]) for c in gated]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [[], [{"org_id": None}], [{"org_id": ""}]], ids=["no-such-user", "no-org", "blank-org"])
+async def test_a_user_of_no_org_has_no_apps_and_the_gate_is_not_asked(rows: list[dict[str, Any]]) -> None:
+    p, client = provider(rows)
+    assert await _user_apps(p, "txn-1") == []
+    [call] = client.calls
+    assert call["txn_id"] == "txn-1" and "gateRel" not in call["query"]
 
 
 @pytest.mark.asyncio
