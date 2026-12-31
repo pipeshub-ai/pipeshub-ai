@@ -172,7 +172,7 @@ FLAG_UNINSTALL FLAG_UPGRADE FLAG_YES FREE_KB GVISOR_FOR_ENGINES GVISOR_RUNSC_REG
 INSTALL_SEPARATE IS_LINUX IS_MACOS IS_WINDOWS IS_WSL MAX_PORT MONGO_HEAL_GRACE_SECS MONGO_PROBE_WAIT_SECS \
 MONGO_RSEQ_HEAL_TRIED MONGO_RSEQ_PROBE_SECS QDRANT_PROBE_REQUEST_SECS QDRANT_STEP_DEADLINE READY \
 REDIS_AOF_HEAL_TRIED REPLACE_OVERRIDES SKIP_WIZARD START_TS STORE_START_SECONDS TOTAL_CORES TOTAL_RAM_MB _APP_MEMORY_CAP_MB \
-_APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
+_APP_MEMORY_FLOOR_MB _APP_SWAP_HEADROOM_MB _APP_PULLED _AT_EXIT _ENGINES_ON _ENV_SWITCHES _FINISHED _KEEP_PINS \
 _KEEP_VERSION _PG_PULLED _RAM_MIN_MB _SIBLING_MEMORY_RESERVE_MB _STOP_ONLY _USE_BUILD _app_mem_mb _app_memswap_mb \
 _bind_kept _ca_early_exit _cached _compose_rc _day2 _derived_app_mem_mb _docker_mem_mb _ee_has _engines_app_ok \
 _engines_app_running _engines_broker_registry_differs _engines_broker_release_differs _engines_broker_started \
@@ -9525,7 +9525,8 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
   [[ "$check" != true && "$mode" != off && -z "${OFFLINE_BUNDLE:-}" ]] && warn "Images were not pulled, so their signatures were not checked here."
   _COSIGN_ERR="$(mktemp)"
   ref_mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$_APP_IMAGE")"
-  app="$(pin_release_image app "$_APP_IMAGE" "$ref_mode" "$check")" || exit 1
+  # An app image that was absent is fetched on a --no-pull run too, and then checked.
+  app="$(pin_release_image app "$_APP_IMAGE" "$ref_mode" "$(${_APP_PULLED:-false} && echo true || echo "$check")")" || exit 1
   if [[ "$2" == true ]]; then
     ref_mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$_SANDBOX_IMAGE")"
     sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$ref_mode" "$check")" || exit 1
@@ -9913,6 +9914,7 @@ else
       info "The app image ${_app_image_used:-$_APP_IMAGE} is not on this machine; pulling it..."
       docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull pipeshub-ai 2>&1 \
         || refuse_missing_app_image "${_app_image_used:-$_APP_IMAGE}"
+      _APP_PULLED=true
     fi
   fi
   ensure_pg_images

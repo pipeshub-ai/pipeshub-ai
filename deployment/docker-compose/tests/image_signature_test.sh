@@ -248,7 +248,7 @@ unset_run() {
     unset PIPESHUB_IMAGE_VERIFY PIPESHUB_APP_PINNED
     [[ -z "${3:-}" ]] || PIPESHUB_IMAGE_VERIFY="$3"
     _APP_IMAGE="$1" _SANDBOX_IMAGE=$rel/pipeshub-sandbox:2.0.0 _REQUESTED_SOURCE_VARS=()
-    pin_release_images true "$2" >"$TMP_ROOT/unset.out" 2>&1
+    pin_release_images "${PULLED:-true}" "$2" >"$TMP_ROOT/unset.out" 2>&1
     printf '0 %s' "$PIPESHUB_APP_PINNED"
   ) || printf 'refused'
 }
@@ -266,6 +266,9 @@ is "a rolling tag has the default mode" "$(image_ref_verify_mode '' "$hub:latest
 is "an image of another name has its own versions" "$(unset_run registry.example:5000/own/app:2.0.0 false)" "0 registry.example:5000/own/app:2.0.0@$D2"
 is "an image loaded here, with no registry digest, runs by tag" "$(unset_run "$hub:2.5.0" false)" "0 "
 is "a mode that is set wins over the release" "$(image_ref_verify_mode off "$hub:2.0.0") $(image_ref_verify_mode require "$hub:1.3.0")" "off require"
+is "a cached release runs unchecked with --no-pull" "$(PULLED=false unset_run "$hub:2.10.0-slim" false)" "0 $hub:2.10.0-slim@$D2"
+is "one that --no-pull had to fetch is checked" "$(PULLED=false _APP_PULLED=true unset_run "$hub:2.10.0-slim" false)" "refused"
+is "and its cached sandbox is not" "$(PULLED=false _APP_PULLED=true unset_run "$hub:2.0.0" true)" "0 $hub:2.0.0@$D1"
 # Its migration image is tagged with the release too, so it must verify. PostgreSQL's own tag names no release.
 printf '%s\n' "$rel/pipeshub-migrate:2.0.0 $rel/pipeshub-migrate@$P1" >>"$STUB_DIGESTS"
 pg_run() { (IMAGE_TAG=2.0.0 PIPESHUB_MIGRATE_IMAGE="$rel/pipeshub-migrate" PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; app_service_config() { [[ "$*" == "image postgres" ]] && echo $rel/postgres:17-9; }; unset_run "$hub:2.0.0" "$1"); }

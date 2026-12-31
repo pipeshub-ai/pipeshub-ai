@@ -68,6 +68,7 @@ Changes merged to `main` since the last release: [`v1.0.0...HEAD`](https://githu
 ### Security fixes
 
 - Creating the first organisation needs a setup token, so nobody else can claim a new instance (see the upgrade note above).
+- **Docker installer:** a release from 2.0.0 on starts only if its image signature verifies. See the upgrade note above.
 
 ### Performance & reliability
 - **Qdrant: segment cap and on-disk keyword indexes for new collections, so indexing holds up at 4 GiB.** Merges no longer re-read their vectors from disk over and over, and a new collection's keyword indexes leave process memory. See the upgrade note above.
