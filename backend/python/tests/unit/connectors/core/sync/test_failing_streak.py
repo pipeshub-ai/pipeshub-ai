@@ -7,6 +7,7 @@ import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from google.auth.exceptions import RefreshError
 
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
 from app.connectors.core.sync import sync_runner
@@ -256,7 +257,10 @@ async def test_other_failures_and_a_stamped_class_keep_their_own_level() -> None
 
     stamped = _DriveSyncIncomplete()
     mark_error(stamped, "internal")
-    graph = _graph({})
+    signed_out = _DriveSyncIncomplete()
+    signed_out.__cause__ = RefreshError("invalid_grant: revoked", {"error": "invalid_grant"})      # the owner's to repair, however often it fails
+    graph = _graph({ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW: 7})
+    assert await sync_runner._incomplete_sync_level(graph, LOG, "c1", signed_out, SyncRunOutcome.FAILED) == (None, None)
     assert await sync_runner._incomplete_sync_level(graph, LOG, "c1", RuntimeError("boom"), SyncRunOutcome.FAILED) == (None, None)
     assert await sync_runner._incomplete_sync_level(graph, LOG, "c1", stamped, SyncRunOutcome.FAILED) == (None, None)
     graph.get_document.assert_not_awaited()

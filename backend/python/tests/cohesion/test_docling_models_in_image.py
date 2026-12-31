@@ -49,6 +49,16 @@ def problems(text: str) -> list[str]:
     return found
 
 
+@pytest.mark.parametrize("dockerfile", DOCKERFILES, ids=lambda p: p.name)
+def test_the_node_modules_are_installed_for_the_images_architecture(dockerfile) -> None:
+    """The backend is compiled on the builder's architecture; its native modules must be the image's."""
+    stage = re.search(r"^FROM \S+ \S+ AS nodejs-backend$(.*?)^FROM ", dockerfile.read_text(), re.M | re.S)
+    last = [line for line in stage[1].splitlines() if "npm ci" in line][-1]
+    assert "--omit=dev --ignore-scripts" in last
+    cpu = re.search(r'--cpu="(\$\(.*\))"', last)[1]
+    assert [subprocess.check_output(["sh", "-c", f"echo {cpu}"], env={**os.environ, "TARGETARCH": a}, text=True).strip() for a in ("amd64", "arm64")] == ["x64", "arm64"]
+
+
 def test_there_is_a_dockerfile_to_check() -> None:
     assert DOCKERFILES, "no Dockerfile with a stage named runtime"
 
