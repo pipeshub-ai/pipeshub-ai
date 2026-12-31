@@ -37,9 +37,11 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
-from app.connectors.sources.slack.common.bursts import BURST_WINDOW_SECONDS
 from app.connectors.sources.slack.team import connector as team_module
-from app.connectors.sources.slack.team.connector import SlackConnector
+from app.connectors.sources.slack.team.connector import (
+    BURST_WINDOW_SECONDS,
+    SlackConnector,
+)
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.evaluate import field_value
 from app.modules.retrieval.record_query.pushdown import Pushdown
