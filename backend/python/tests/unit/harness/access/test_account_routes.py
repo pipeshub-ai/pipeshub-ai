@@ -104,16 +104,17 @@ async def test_bv4_another_vendors_model_on_a_cloud_account_is_unsupported(provi
 
 
 async def test_bv4_the_default_factory_builds_the_sdk_cloud_client() -> None:
+    from app.agents.agent_loop.spend_callbacks import beneath_callbacks
     from app.harness.access.configured import build_configured_transport
     from harness_core.models.transports.anthropic import AnthropicTransport
     from harness_core.testing.cloud_providers import service_account
 
     entry: dict[str, object] = {"configuration": CLOUD_FIELDS["bedrock"]}
-    bedrock = await build_configured_transport("bedrock", entry, "anthropic.claude-sonnet-4-6", "acct-1")
+    bedrock = beneath_callbacks(await build_configured_transport("bedrock", entry, "anthropic.claude-sonnet-4-6", "acct-1"))
     assert isinstance(bedrock, AnthropicTransport)
     assert type(bedrock._client).__name__ == "AsyncAnthropicBedrock"  # pyright: ignore[reportPrivateUsage]
     vertex_fields = {**CLOUD_FIELDS["vertexAI"], "serviceAccountJson": service_account("https://elsewhere.example/token").json}
-    vertex = await build_configured_transport("vertexAI", {"configuration": vertex_fields}, "claude-sonnet-4-6", "acct-2")
+    vertex = beneath_callbacks(await build_configured_transport("vertexAI", {"configuration": vertex_fields}, "claude-sonnet-4-6", "acct-2"))
     assert isinstance(vertex, AnthropicTransport)
     client = vertex._client  # pyright: ignore[reportPrivateUsage]
     assert type(client).__name__ == "AsyncAnthropicVertex"
@@ -129,6 +130,7 @@ async def test_bv4_a_cloud_account_request_after_a_switch_to_a_private_mode_is_n
     slot (or between the SDK's retries). No send after the switch reaches the cloud."""
     import httpx
 
+    from app.agents.agent_loop.spend_callbacks import beneath_callbacks
     from app.ai_mode import runtime
     from app.ai_mode.guard import LocalityRefused
     from app.harness.access.configured import build_configured_transport
@@ -147,7 +149,7 @@ async def test_bv4_a_cloud_account_request_after_a_switch_to_a_private_mode_is_n
 
     entry: dict[str, object] = {"provider": "bedrock", "configuration": CLOUD_FIELDS["bedrock"]}
     transport = await build_configured_transport("bedrock", entry, "anthropic.claude-sonnet-4-6", "acct-1")
-    client = transport._client._client  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess, reportAttributeAccessIssue]
+    client = beneath_callbacks(transport)._client._client  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess, reportAttributeAccessIssue]
     monkeypatch.setattr(client, "_transport", httpx.MockTransport(bedrock))
     with pytest.raises(Exception) as retried:  # the transport's own error, caused by the refusal
         await transport.complete([UserMessage(content="hi")])  # pyright: ignore[reportOptionalMemberAccess]

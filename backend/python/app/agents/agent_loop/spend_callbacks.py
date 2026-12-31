@@ -55,7 +55,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["SpendCallbacksTransport", "spend_callbacks", "with_spend_callbacks"]
+__all__ = ["SpendCallbacksTransport", "beneath_callbacks", "counted_transport", "spend_callbacks", "with_spend_callbacks"]
 
 # The output caps a model is configured with, by the names LangChain's invocation params use.
 _OUTPUT_CAP_ATTRS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
@@ -286,6 +286,13 @@ class CountedTransport(SpendCallbacksTransport):
 
     async def _error(self, run_id: UUID, error: BaseException, generated: str) -> None:
         self.budget_tap.fail(run_id, error)
+
+
+def beneath_callbacks(transport: LLMTransport | None) -> LLMTransport | None:
+    """The provider's own transport under the decorators of this module, for a caller that treats one provider differently."""
+    while isinstance(transport, SpendCallbacksTransport):
+        transport = transport._inner
+    return transport
 
 
 def counted_transport(transport: LLMTransport, provider: str, config: dict[str, Any], model_name: str) -> LLMTransport:

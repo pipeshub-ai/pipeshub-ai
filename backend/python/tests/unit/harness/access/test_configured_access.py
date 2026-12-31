@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, override
 
 import pytest
 
+from app.agents.agent_loop.spend_callbacks import beneath_callbacks
 from app.config.constants.service import config_node_constants
 from app.harness.access.configured import (
     ACCOUNT_SECRET_KINDS,
@@ -270,13 +271,14 @@ async def test_pa3_transports_are_cached_per_entry_and_rebuilt_on_change() -> No
 async def test_pa3_the_real_builder_reaches_the_direct_transport(entry: dict[str, Any], kind: type) -> None:
     models = entry["configuration"]["model"]
     transport = await build_configured_transport(entry["provider"], entry, models, entry["modelKey"])
-    assert isinstance(transport, kind)
+    direct = beneath_callbacks(transport)  # each call is counted in the model's shared budget
+    assert isinstance(direct, kind)
     # WP62-MGW-9: OpenAI and Azure carry an engine's cache key (the cache policy's hosts) and its reasoning items.
     # WP56-WIRE-6: Anthropic carries its signed thinking back for Claude Code's next turn; it has no cache key or
     # parallel-calls parameter to honour.
-    if isinstance(transport, OpenAITransport):
+    if isinstance(direct, OpenAITransport):
         assert "prompt_cache_key" in transport.honoured_call_options
-        assert transport._keep_state is True  # pyright: ignore[reportPrivateUsage]
+        assert direct._keep_state is True  # pyright: ignore[reportPrivateUsage]
     else:
         assert transport.honoured_call_options == frozenset()
         assert transport.provider_state_wire == ANTHROPIC_MESSAGES

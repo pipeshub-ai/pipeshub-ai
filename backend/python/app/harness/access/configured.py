@@ -224,7 +224,9 @@ def _thinking_kept(transport: LLMTransport | None) -> LLMTransport | None:
     """An Anthropic transport keeps the provider's signed thinking on the answer and sends it back, which the
     gateway hands to the engine and takes back sealed (WP56-WIRE); as for OpenAI, the gateway stores none, so
     HARNESS_PROVIDER_STATE (what the durable loop journals) does not apply."""
-    if isinstance(transport, AnthropicTransport):
+    from app.agents.agent_loop.spend_callbacks import beneath_callbacks
+
+    if transport is not None and isinstance(beneath_callbacks(transport), AnthropicTransport):
         _ = transport.keep_provider_state()
     return transport
 
