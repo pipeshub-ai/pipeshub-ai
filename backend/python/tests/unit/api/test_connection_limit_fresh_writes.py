@@ -22,6 +22,7 @@ from app.api.connection_limit import (
 from app.connectors.sources.localKB.api import kb_router
 from app.connectors.sources.localKB.api.kb_router import move_record, update_record
 from app.core import org_context
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval import selection_scope
 from app.modules.retrieval.selection_scope import (
     CONNECTION_OUTSIDE_MESSAGE,
@@ -245,6 +246,27 @@ async def test_a_folder_that_cannot_be_read_is_unavailable_not_outside(failing: 
             _request(graph, "PUT", record_id="F"), graph, "org-1", "user-1", "F",
         )
     assert refused.value.status_code == 503 and refused.value.headers["Retry-After"] == "5"
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_before_the_save_says_nothing_was_saved() -> None:
+    graph, service = _tree({"F"}, None), AsyncMock()
+    graph.get_record_parent_info.side_effect = RuntimeError("graph down")
+    with pytest.raises(HTTPException) as refused:
+        await _new_version(graph, body={"fileMetadata": {"name": "a.pdf"}}, service=service)
+    assert refused.value.status_code == 503
+    assert refused.value.headers == {"Retry-After": "5", "X-Nothing-Saved": "true"}
+    service.update_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_path_check_that_cannot_answer_says_nothing_was_saved(monkeypatch: pytest.MonkeyPatch) -> None:
+    down = AsyncMock(side_effect=PermissionVerificationUnavailableError("graph down"))
+    monkeypatch.setattr("app.api.connection_limit.outside_connection", down)
+    graph = _tree({"F"}, "B")
+    with pytest.raises(HTTPException) as refused:
+        await keep_path_inside_connection(_request(graph, "PUT", record_id="F"))
+    assert refused.value.status_code == 503 and refused.value.headers["X-Nothing-Saved"] == "true"
 
 
 @pytest.mark.asyncio

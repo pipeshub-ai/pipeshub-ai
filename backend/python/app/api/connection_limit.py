@@ -1,7 +1,8 @@
 """Keeps a connected app (an OAuth app or a personal access token) to what its
 user let it see, on the routes that reach a node by id or list nodes."""
 
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any, TypeVar
 
 from fastapi import HTTPException, Request
@@ -25,6 +26,20 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.user_messages import not_found
 
 _T = TypeVar("_T")
+
+
+#: On a refusal made before anything is saved, so the gateway can put back a file it has already replaced.
+NOTHING_SAVED_HEADER = "X-Nothing-Saved"
+
+
+@contextmanager
+def before_saving() -> Iterator[None]:
+    """Mark a refusal raised inside as one that saved nothing; a 5xx alone does not say."""
+    try:
+        yield
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), NOTHING_SAVED_HEADER: "true"}
+        raise
 
 
 async def _resolved(work: Awaitable[_T]) -> _T:
@@ -286,9 +301,10 @@ async def keep_path_inside_connection(request: Request) -> None:
     graph_provider = request.app.state.graph_provider
     # /validate is the check an upload makes before it stores a file.
     fresh = request.method != "GET" or route.endswith("/validate")
-    outside = await ids_outside_connection(
-        request, graph_provider, user.get("orgId"), user.get("userId"), ids, fresh=fresh,
-    )
+    with before_saving():
+        outside = await ids_outside_connection(
+            request, graph_provider, user.get("orgId"), user.get("userId"), ids, fresh=fresh,
+        )
     if outside and not await _only_the_collection_outside(request, graph_provider, outside):
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
 

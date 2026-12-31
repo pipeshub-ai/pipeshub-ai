@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
 from app.api.connection_limit import (
+    before_saving,
     hide_record_parents_outside_connection,
     hide_record_parents_unchecked,
     hide_source_paths,
@@ -1400,9 +1401,10 @@ async def update_record(
         check_only = body.get("checkOnly") is True
         if check_only or body.get("fileMetadata"):
             # A new version of the file: the check before its bytes are stored, and the save after. A rename alone is neither.
-            await refuse_new_version_outside_connection(
-                request, request.app.state.graph_provider, _bound_org_id() or "", user_id, record_id,
-            )
+            with before_saving():
+                await refuse_new_version_outside_connection(
+                    request, request.app.state.graph_provider, _bound_org_id() or "", user_id, record_id,
+                )
         result = await kb_service.update_record(
             user_id=user_id,
             record_id=record_id,

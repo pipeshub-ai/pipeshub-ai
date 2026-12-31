@@ -59618,8 +59618,8 @@ paths:
           description: |
             Target folder ID. Omit to upload to the KB root. A folder that is not in this
             knowledge base is answered `404`. A token limited to certain knowledge gets `403`
-            instead when its limit does not cover the folder (or, with no folder, the
-            knowledge base).
+            instead when its limit does not cover the folder, or does not cover the knowledge
+            base and the folder is not in it (or no folder is sent).
           schema:
             type: string
             minLength: 1

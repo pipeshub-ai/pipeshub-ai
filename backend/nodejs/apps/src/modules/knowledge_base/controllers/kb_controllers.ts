@@ -1654,9 +1654,13 @@ export const updateRecord =
         },
       );
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        // The connector answers a 4xx before it saves anything, so the old bytes go back; after a 5xx or no
-        // answer the update may have been saved, so the new bytes stay with it.
-        if (restorePreviousFile && response.statusCode < 500) {
+        // The connector answers a 4xx, or marks a refusal, before it saves anything, so the old bytes go back;
+        // after any other 5xx or no answer the update may have been saved, so the new bytes stay with it.
+        if (
+          restorePreviousFile &&
+          (response.statusCode < 500 ||
+            response.headers?.['x-nothing-saved'] === 'true')
+        ) {
           try {
             await restorePreviousFile();
           } catch (restoreError) {
