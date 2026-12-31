@@ -34,6 +34,8 @@ class DrupalWikiAuthError(RuntimeError):
     Not a ``DrupalWikiSyncError``: those are recorded and skipped one item at a time.
     """
 
+    log_error_class = "auth_expired"
+
 
 def _listing_over(payload: dict[str, Any], what: str) -> bool:
     """Whether a Spring listing has no window after this one.

@@ -36,8 +36,9 @@ vi.mock('@/app/components/ui/ConnectorIcon', () => ({ ConnectorIcon: () => null 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
 
-import { ConnectAccountAction } from '../connect-account';
+import { CONNECTED_EVENT, ConnectAccountAction } from '../connect-account';
 import { ConnectedUsers } from '../connected-users';
+import { MyConnections } from '../my-connections';
 import { ConnectAccountClient } from '@/app/(public)/connect-account/connect-account-client';
 import { ConnectorOAuthCallbackClient } from '@/app/(public)/connectors/oauth/callback/connector-oauth-callback-client';
 import { installDomShims, renderInTheme, toastTitles, toasts, clearToasts } from '../../../__tests__/fixtures';
@@ -83,6 +84,31 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
     const { container } = renderInTheme(<ConnectAccountAction connectorId="c-1" />);
     await waitFor(() => expect(api.getMyUserAccessConnectors).toHaveBeenCalledWith({ silent: true }));
     expect(container.querySelector('button')).toBeNull();
+  });
+
+  it.each([
+    ['Connect', notion],
+    ['Reconnect', { ...notion, connection: connection({ status: 'revoked' }) }],
+  ])('says before %s that only the pages picked at sign-in are synced', async (name, item) => {
+    api.getMyUserAccessConnectors.mockResolvedValue([item]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    const button = await screen.findByRole('button', { name });
+    const hint = screen.getByText(/Only the pages you pick are synced/);
+    expect(button.getAttribute('aria-describedby')).toBe(hint.id);
+    // There is no in-app way to sign in again once connected, so the hint does not promise one.
+    expect(hint.textContent).not.toMatch(/sign in again/);
+  });
+
+  it.each([
+    ['a token connector', { ...notion, signInAvailable: false }, 'Connect'],
+    ['a connected account', { ...notion, connected: true, connection: connection() }, 'Connected as dana@example.com'],
+  ])('shows no page-picker hint for %s', async (_name, item, shown) => {
+    api.getMyUserAccessConnectors.mockResolvedValue([item]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    expect(await screen.findByText(shown)).toBeTruthy();
+    expect(screen.queryByText(/Only the pages you pick are synced/)).toBeNull();
   });
 
   it('opens the sign-in window straight from the button and shows Connected when it reports back', async () => {
@@ -221,6 +247,233 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
   });
 });
 
+describe('Disconnecting your own account', () => {
+  const connected = { ...notion, connected: true, connection: connection() };
+
+  const confirmDisconnect = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect your account from Team Notion' }));
+    return screen.findByRole('alertdialog');
+  };
+
+  it('asks first, then removes only that connection, without counting as a connect', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([connected]);
+    api.disconnectUserAccess.mockImplementation(async () => {
+      api.getMyUserAccessConnectors.mockResolvedValue([notion]);
+    });
+    const onConnected = vi.fn();
+    renderInTheme(
+      <>
+        <ConnectAccountAction connectorId="c-1" canDisconnect onConnected={onConnected} />
+        {/* A notification row: no Disconnect of its own. */}
+        <ConnectAccountAction connectorId="c-1" />
+      </>
+    );
+    await waitFor(() => expect(screen.getAllByText('Connected as dana@example.com')).toHaveLength(2));
+    expect(screen.getAllByRole('button', { name: /^Disconnect/ })).toHaveLength(1);
+
+    const confirm = await confirmDisconnect();
+    expect(api.disconnectUserAccess).not.toHaveBeenCalled();
+    expect(confirm.querySelector('[data-ph-connect-account-dialog]')?.textContent).toBe(
+      'You stop seeing results from this connector until you connect again. To connect again, you sign in with Notion and pick your pages again.'
+    );
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Disconnect' }));
+
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(2));
+    expect(api.disconnectUserAccess).toHaveBeenCalledExactlyOnceWith('c-1');
+    expect(screen.queryByText(/^Connected as/)).toBeNull();
+    expect(toastTitles()).toContain('Disconnected from Team Notion');
+    expect(onConnected).not.toHaveBeenCalled();
+  });
+
+  it('keeps the connection on cancel or a refusal', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([connected]);
+    api.disconnectUserAccess.mockRejectedValue(serverRefusal(503, 'The connection could not be removed. Try again.'));
+    renderInTheme(<ConnectAccountAction connectorId="c-1" canDisconnect />);
+
+    fireEvent.click(within(await confirmDisconnect()).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(api.disconnectUserAccess).not.toHaveBeenCalled();
+
+    fireEvent.click(within(await confirmDisconnect()).getByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(api.disconnectUserAccess).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Disconnect' }) as HTMLButtonElement).disabled).toBe(false)
+    );
+    expect(screen.getByText('Connected as dana@example.com')).toBeTruthy();
+    expect(toastTitles()).not.toContain('Disconnected from Team Notion');
+  });
+
+  it('offers Reconnect and Disconnect, and says why, when the connection stopped working', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([
+      { ...connected, signInAvailable: false, connection: connection({ status: 'revoked' }) },
+    ]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" canDisconnect />);
+
+    expect(await screen.findByRole('button', { name: 'Reconnect' })).toBeTruthy();
+    expect(screen.getByText('Needs to reconnect')).toBeTruthy();
+    const confirm = await confirmDisconnect();
+    expect(within(confirm).queryByText(/pick your pages/)).toBeNull();
+  });
+});
+
+describe('Your own connection: edges', () => {
+  const connected = { ...notion, connected: true, connection: connection() };
+  const disconnectButton = () => screen.findByRole('button', { name: 'Disconnect your account from Team Notion' });
+
+  it('keeps Disconnect outside the live region', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([connected]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" canDisconnect />);
+    const button = await disconnectButton();
+    const status = screen.getByRole('status');
+    expect(status.contains(button)).toBe(false);
+    expect(status.textContent).toBe('Connected as dana@example.com');
+  });
+
+  it('marks the confirm overlay so a host panel stays open', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([connected]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" canDisconnect />);
+    fireEvent.click(await disconnectButton());
+    const dialog = await screen.findByRole('alertdialog');
+    const overlay = document.querySelector('.rt-BaseDialogOverlay:has([data-ph-connect-account-dialog])');
+    expect(overlay?.contains(dialog)).toBe(true);
+  });
+
+  it('sends one DELETE for a double click, and Escape does not close it while busy', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([connected]);
+    let release: () => void = () => {};
+    api.disconnectUserAccess.mockImplementation(() => new Promise<void>((r) => (release = r)));
+    renderInTheme(<ConnectAccountAction connectorId="c-1" canDisconnect />);
+    fireEvent.click(await disconnectButton());
+    const dialog = await screen.findByRole('alertdialog');
+    const confirm = within(dialog).getByRole('button', { name: 'Disconnect' });
+    fireEvent.click(confirm);
+    fireEvent.click(within(dialog).getByRole('button', { name: /Disconnect/ }));
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    await act(async () => release());
+    expect(api.disconnectUserAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no Disconnect or state word on a notification, also when the connection stopped working', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...connected, connection: connection({ status: 'revoked' }) }]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+    await screen.findByRole('button', { name: 'Reconnect' });
+    expect(screen.queryByRole('button', { name: /Disconnect/ })).toBeNull();
+    expect(screen.queryByText('Needs to reconnect')).toBeNull();
+  });
+
+  it('wraps a long connector name and account', async () => {
+    const long = 'N'.repeat(300);
+    api.getMyUserAccessConnectors.mockResolvedValue([
+      { ...connected, name: long, connection: connection({ sourceEmail: `${'x'.repeat(200)}@example.com` }) },
+    ]);
+    renderInTheme(<MyConnections />);
+    expect((await screen.findByText(long)).style.overflowWrap).toBe('anywhere');
+    expect((await screen.findByText(/^Connected as x+/)).style.overflowWrap).toBe('anywhere');
+  });
+
+  it('says so when the read after a disconnect fails, instead of dropping the action', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([connected]);
+    api.disconnectUserAccess.mockImplementation(async () => {
+      api.getMyUserAccessConnectors.mockRejectedValue(new Error('down'));
+    });
+    renderInTheme(<MyConnections />);
+    fireEvent.click(await disconnectButton());
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
+    const alert = await screen.findByRole('alert');
+    expect(screen.queryByText(/^Connected as/)).toBeNull();
+    api.getMyUserAccessConnectors.mockResolvedValue([notion]);
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Connect' })).toBeTruthy();
+  });
+
+  it.each(['while the confirm closes', 'after the confirm has closed'])(
+    'moves focus to Connect after a disconnect, when the row refreshes %s',
+    async (when) => {
+      let refresh: () => void = () => {};
+      api.getMyUserAccessConnectors.mockResolvedValueOnce([connected]).mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            refresh = () => resolve([notion]);
+          })
+      );
+      api.disconnectUserAccess.mockImplementation(async () => {
+        if (when === 'while the confirm closes') setTimeout(() => refresh());
+      });
+      renderInTheme(<MyConnections />);
+      const button = await disconnectButton();
+      button.focus();
+      fireEvent.click(button);
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await act(async () => refresh());
+      const connect = await screen.findByRole('button', { name: 'Connect' });
+      await waitFor(() => expect(document.activeElement).toBe(connect));
+    }
+  );
+});
+
+describe('MyConnections (Your connectors)', () => {
+  it('lists each connector that needs your account, with its action', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([notion]);
+    renderInTheme(<MyConnections />);
+
+    expect(await screen.findByRole('heading', { name: 'Connectors that need your account' })).toBeTruthy();
+    expect(screen.getByText('Team Notion')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Connect' })).toBeTruthy();
+  });
+
+  it('reads the list once for every row, and once more after a disconnect', async () => {
+    const two = [
+      { ...notion, connected: true, connection: connection() },
+      { ...notion, connectorId: 'c-2', name: 'Other Notion' },
+    ];
+    api.getMyUserAccessConnectors.mockResolvedValue(two);
+    api.disconnectUserAccess.mockResolvedValue(undefined);
+    renderInTheme(<MyConnections />);
+    await screen.findByRole('button', { name: 'Connect' });
+    expect(api.getMyUserAccessConnectors).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disconnect your account from Team Notion' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(api.getMyUserAccessConnectors).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(api.getMyUserAccessConnectors).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores an older read that answers after a newer one', async () => {
+    const stale = [{ ...notion, connected: true, connection: connection() }];
+    let answerOld: () => void = () => {};
+    api.getMyUserAccessConnectors
+      .mockResolvedValueOnce(stale)
+      .mockImplementationOnce(() => new Promise((resolve) => (answerOld = () => resolve(stale))))
+      .mockResolvedValue([notion]);
+    renderInTheme(<MyConnections />);
+    await screen.findByText('Connected as dana@example.com');
+    const changed = () => window.dispatchEvent(new CustomEvent(CONNECTED_EVENT, { detail: 'c-1' }));
+
+    await act(async () => void changed());
+    await act(async () => void changed());
+    await act(async () => answerOld());
+
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
+    expect(screen.queryByText(/^Connected as/)).toBeNull();
+  });
+
+  it('can retry a failed read, and renders nothing when there is no such connector', async () => {
+    api.getMyUserAccessConnectors.mockRejectedValueOnce(new Error('down')).mockResolvedValue([]);
+    const { container } = renderInTheme(<MyConnections />);
+
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      "We couldn't load the connectors that need your account."
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await waitFor(() => expect(container.querySelector('section')).toBeNull());
+    expect(api.getMyUserAccessConnectors).toHaveBeenCalledTimes(2);
+  });
+});
+
 const person = (over: Partial<UserAccessRoster['people'][number]>): UserAccessRoster['people'][number] => ({
   name: null,
   email: 'x@example.com',
@@ -258,10 +511,9 @@ const roster = (over: Partial<UserAccessRoster> = {}): UserAccessRoster => ({
 
 const rowOf = (text: string) => screen.getByText(text).closest('li') as HTMLElement;
 
-/** Render the admin view and open the people list. */
+/** Render the admin view and wait for the people list. */
 const openPeople = async () => {
   renderInTheme(<ConnectedUsers connectorId="c-1" />);
-  fireEvent.focus(await screen.findByRole('combobox', { name: 'Search people by name or email' }));
   await screen.findByText('Ada Lovelace');
 };
 
@@ -271,23 +523,89 @@ describe('ConnectedUsers (admin)', () => {
   it('renders nothing for a connector that is not in per-user mode', async () => {
     api.getUserAccessRoster.mockRejectedValue({ type: 'NOT_FOUND', message: 'Connector not found', statusCode: 404 });
     const { container } = renderInTheme(<ConnectedUsers connectorId="c-1" />);
-    await waitFor(() => expect(api.getUserAccessRoster).toHaveBeenCalledWith('c-1', { limit: 1 }));
+    await waitFor(() =>
+      expect(api.getUserAccessRoster).toHaveBeenCalledWith('c-1', { q: undefined, offset: 0, limit: 20 })
+    );
     expect(container.querySelector('section')).toBeNull();
   });
 
-  it('shows a summary and the admin own Connect, with no list until the search box is used', async () => {
+  it('shows the summary, the people and Invite all without a search, and no Disconnect on your own row', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...notion, connected: true, connection: connection() }]);
     api.getUserAccessRoster.mockResolvedValue(roster({ counts: { ...roster().counts, needs_reconnect: 2 } }));
-    renderInTheme(<ConnectedUsers connectorId="c-1" />);
+    await openPeople();
 
-    expect(await screen.findByText('1 of 7 people connected · 2 need to reconnect')).toBeTruthy();
+    expect(screen.getByText('1 of 7 people connected · 2 need to reconnect')).toBeTruthy();
     expect(screen.getByText(/^Member list last read /)).toBeTruthy();
-    expect(screen.getByText('Your account')).toBeTruthy();
-    expect(await screen.findByRole('button', { name: 'Connect' })).toBeTruthy();
-    expect(screen.queryByText('Ada Lovelace')).toBeNull();
-    expect(api.getUserAccessRoster).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Invite all (4)' })).toBeTruthy();
+    const list = screen.getByRole('region', { name: 'People who can connect' });
+    expect(list.getAttribute('tabindex')).toBe('0');
+    expect(await screen.findByText('Connected as dana@example.com')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^Disconnect/ })).toBeNull();
   });
 
-  it('opens a paged list with statuses, labelled actions and Invite all at the top', async () => {
+  it('reads the roster once for the summary and the first page', async () => {
+    api.getUserAccessRoster.mockResolvedValue(roster());
+    await openPeople();
+    await act(async () => {});
+    expect(api.getUserAccessRoster).toHaveBeenCalledExactlyOnceWith('c-1', { q: undefined, offset: 0, limit: 20 });
+  });
+
+  it('reads the roster again after you connect your own account', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...notion, signInAvailable: false }]);
+    api.connectUserAccess.mockResolvedValue(connection());
+    api.getUserAccessRoster.mockResolvedValue(roster());
+    await openPeople();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Personal access token'), { target: { value: 'secret' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Connect' }));
+
+    await waitFor(() => expect(api.getUserAccessRoster).toHaveBeenCalledTimes(2));
+  });
+
+  it('brings Invite all back when the search is cleared', async () => {
+    api.getUserAccessRoster.mockResolvedValue(roster());
+    await openPeople();
+    const box = screen.getByRole('textbox', { name: 'Search people by name or email' });
+    fireEvent.change(box, { target: { value: 'a' } });
+    expect(screen.queryByRole('button', { name: /^Invite all/ })).toBeNull();
+    fireEvent.change(box, { target: { value: '' } });
+    expect(screen.getByRole('button', { name: 'Invite all (2)' })).toBeTruthy();
+  });
+
+  it('resets the search and reads the new roster when the connector changes', async () => {
+    api.getUserAccessRoster.mockResolvedValue(roster());
+    const view = renderInTheme(<ConnectedUsers connectorId="c-1" />);
+    await screen.findByText('Ada Lovelace');
+    const name = 'Search people by name or email';
+    fireEvent.change(screen.getByRole('textbox', { name }), { target: { value: 'ada' } });
+    view.rerender(
+      <Theme>
+        <ConnectedUsers connectorId="c-2" />
+      </Theme>
+    );
+    await waitFor(() =>
+      expect(api.getUserAccessRoster).toHaveBeenCalledWith('c-2', { q: undefined, offset: 0, limit: 20 })
+    );
+    await new Promise((r) => setTimeout(r, 400)); // past the search debounce
+    expect(api.getUserAccessRoster.mock.calls.filter((c) => c[1]?.q === 'ada')).toHaveLength(0);
+    expect((screen.getByRole('textbox', { name }) as HTMLInputElement).value).toBe('');
+    expect(api.getUserAccessRoster.mock.calls.filter((c) => c[0] === 'c-2')).toHaveLength(1);
+  });
+
+  it('puts the remove confirm in the drawer host', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    api.getUserAccessRoster.mockResolvedValue(roster());
+    renderInTheme(<ConnectedUsers connectorId="c-1" container={host} />);
+    await screen.findByText('Ada Lovelace');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove the connection of dana@example.com' }));
+    expect(host.contains(await screen.findByRole('alertdialog'))).toBe(true);
+    host.remove();
+  });
+
+  it('lists a page of people with statuses and labelled actions', async () => {
     api.getUserAccessRoster.mockResolvedValue(roster());
     await openPeople();
 
@@ -310,7 +628,9 @@ describe('ConnectedUsers (admin)', () => {
     await openPeople();
     api.getUserAccessRoster.mockResolvedValue(roster({ people: [], total: 0 }));
 
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'zed' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search people by name or email' }), {
+      target: { value: 'zed' },
+    });
 
     expect(await screen.findByText('No one matches “zed”')).toBeTruthy();
     expect(api.getUserAccessRoster).toHaveBeenLastCalledWith('c-1', { q: 'zed', offset: 0, limit: 20 });
@@ -391,7 +711,7 @@ describe('ConnectedUsers (admin)', () => {
     expect(screen.getByText('The member list appears after the next sync')).toBeTruthy();
   });
 
-  it('removes a connection after confirming, keeping the list open, then reads it again', async () => {
+  it('removes a connection after confirming, then reads the list again', async () => {
     api.getUserAccessRoster.mockResolvedValue(roster());
     api.removeUserAccessConnection.mockResolvedValue(undefined);
     await openPeople();
@@ -399,24 +719,11 @@ describe('ConnectedUsers (admin)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove the connection of dana@example.com' }));
     const confirm = await screen.findByRole('alertdialog');
-    fireEvent.mouseDown(confirm);
     fireEvent.click(within(confirm).getByRole('button', { name: 'Remove' }));
 
     await waitFor(() => expect(api.removeUserAccessConnection).toHaveBeenCalledWith('c-1', 'u-1'));
     await waitFor(() => expect(api.getUserAccessRoster.mock.calls.length).toBeGreaterThan(calls));
     expect(screen.getByText('Ada Lovelace')).toBeTruthy();
-  });
-
-  it('closes the list on Escape and on a click outside', async () => {
-    api.getUserAccessRoster.mockResolvedValue(roster());
-    await openPeople();
-    fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByText('Ada Lovelace')).toBeNull());
-
-    fireEvent.focus(screen.getByRole('combobox'));
-    await screen.findByText('Ada Lovelace');
-    fireEvent.mouseDown(document.body);
-    await waitFor(() => expect(screen.queryByText('Ada Lovelace')).toBeNull());
   });
 });
 

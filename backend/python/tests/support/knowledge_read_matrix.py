@@ -160,9 +160,21 @@ def normalized(text: str, names: Iterable[str]) -> str:
 _CLOSEST_ID = re.compile(r"^The closest to (?:the id you used|'[^'\n]*') is .*\n", re.MULTILINE)
 
 
+# navigate puts that record first in its list, so the order follows from the requested id too; which items are listed
+# stays compared.
+_SHOWN_ITEMS = re.compile(r"(?<=^Items shown earlier in this conversation:\n)(?:- .*\n)+", re.MULTILINE)
+
+
 def without_closest_id(text: str) -> str:
-    """``text`` without id recovery's closest-id hint."""
+    """``text`` without id recovery's closest-id hint, and navigate's list of shown items in one order."""
+    text = _SHOWN_ITEMS.sub(lambda items: "".join(sorted(items[0].splitlines(keepends=True))), text)
     return _CLOSEST_ID.sub("", text)
+
+
+def shown_item_ids(text: str) -> set[str]:
+    """The ids navigate's not-found answer lists as shown earlier."""
+    items = _SHOWN_ITEMS.search(text)
+    return {line[2:].split(" (", 1)[0] for line in items[0].splitlines()} if items else set()
 
 
 def assert_one_refusal(surface: Surface, path: str, answers: Mapping[Cell, str]) -> None:
@@ -283,5 +295,6 @@ __all__ = [
     "normalized",
     "outcome",
     "run_tools",
+    "shown_item_ids",
     "without_closest_id",
 ]

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.connectors.sources.custom_source import watch, writer
+from app.connectors.sources.custom_source.model import Outcome, Problem
 from tests.support.log_capture import assert_not_logged
 from tests.unit.connectors.sources.custom_source.test_cleanup import sweep
 from tests.unit.connectors.sources.custom_source.test_content import checked
@@ -79,7 +80,12 @@ async def test_a_refusal_is_counted_and_an_entry_s_is_logged(world: World, lines
     assert total(watch.REFUSALS, code) == 1
     assert f"refused=1 codes={code}:1" in lines()[0]
     world.graph.apps[0]["isActive"] = False
-    assert (await world.post("/items", {"items": [ITEM]})).status_code == 409
+
+    async def paused(method: str, changes: list) -> list:
+        return [Outcome(0, c.entity, c.external_id, error=Problem("source_paused")) for c in changes]
+
+    world.writer.answer = paused
+    assert (await world.post("/items", {"items": [ITEM]})).status_code == 200
     assert total(watch.REFUSALS, "source_paused") == 1 and total(watch.REQUESTS, "items") == 2
     nothing_personal(lines())
 

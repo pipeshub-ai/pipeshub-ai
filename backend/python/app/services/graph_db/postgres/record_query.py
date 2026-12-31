@@ -250,10 +250,14 @@ def _attribute_kept(p: Params, entry: PushedAttribute) -> str:
 def _typed_misses(pushed: Pushdown, p: Params) -> str | None:
     """Record ``r`` has a type node that proves it a miss for a state category or a list; one with none stored, or no such node, is the evaluator's."""
     misses = [f"w.doc->>'stateCategory' IS NOT NULL AND NOT w.doc->>'stateCategory' = ANY({p.add(list(wanted))}::text[])" for wanted in pushed.get("state_categories", [])]
+    # The type node a pushed ``lists`` entry reads: a ticket's, else a pull request's labels (the evaluator reads a ticket's first).
+    tickets = CollectionNames.TICKETS.value
+    has_ticket = _edge_exists("from", "'isOfType'", f"e.to_coll = '{tickets}'", "k")
+    listed = f"(w.coll = '{tickets}' OR (w.coll = '{CollectionNames.PULLREQUESTS.value}' AND NOT {has_ticket}))"
     for entry in pushed.get("lists", []):
         stored, wanted = f"w.doc->'{pushed_list_property(entry)}'", p.add([str(v).upper() for v in entry["values"]])
         # A value outside printable ASCII is kept: its canonical form (NFC, Unicode case mapping) is not this comparison's.
-        misses.append(f"w.coll = '{CollectionNames.TICKETS.value}' AND jsonb_typeof({stored}) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
+        misses.append(f"{listed} AND jsonb_typeof({stored}) = 'array' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text("
                       f"CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} ELSE '[]' END) AS v "
                       f"WHERE v !~ '^[ -~]*$' OR upper(btrim(v) COLLATE \"C\") = ANY({wanted}::text[]))")
     if not misses:
@@ -320,15 +324,19 @@ _TICKET = {"status": "status", "sourceStatus": "sourceStatus", "priority": "prio
            "iterations": "iterations", "iterationIds": "iterationIds", "storyPoints": "storyPoints"}
 _PROJECT = {"status": "status", "priority": "priority", "leadName": "leadName", "health": "health", "progress": "progress", "startAt": "startDateTimestamp",
             "targetAt": "targetDateTimestamp", "completedAt": "completedAtTimestamp", "stateCategory": "stateCategory"}
+_PULL_REQUEST = {"status": "status", "stateCategory": "stateCategory", "labels": "labels", "milestone": "milestone", "closedAt": "closedAtTimestamp",
+                 "mergedAt": "mergedAtTimestamp"}
 # The part of a row each type node fills: (collection, row key -> stored property).
-_TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, {"status": "status", "stateCategory": "stateCategory"}),
-          "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"})}
+_TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, _PULL_REQUEST),
+          "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"}),
+          "file": (CollectionNames.FILES.value, {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"}),
+          "mail": (CollectionNames.MAILS.value, {"subject": "subject"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
            "sourceAttributes": "sourceAttributes", "extractedAttributes": "extractedAttributes", "valuesAsOf": "valuesAsOf", "sourceVersion": "sourceVersion",
            "contentState": "contentState", "extractionStatus": "extractionStatus", "indexingStatus": "indexingStatus", "hasIndexedCopy": "hasIndexedCopy",
-           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD}
+           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", "sizeInBytes": "sizeInBytes", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD}
 
 
 def _whole_and_capped(select: str, decides: str | None, cap: str) -> str:
@@ -388,6 +396,8 @@ def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str
     for part, (collection, properties) in _TYPED.items():
         node = typed.get(collection)
         row[part] = None if node is None else {key: node.get(prop) for key, prop in properties.items()}
+    work = typed.get(CollectionNames.TICKETS.value) or typed.get(CollectionNames.PULLREQUESTS.value)
+    row["assigneeStated"] = None if work is None else any(work.get(prop) for prop in ("assignee", "assigneeEmail", "assignee_source_id"))
     return row
 
 

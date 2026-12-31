@@ -46,6 +46,7 @@ from app.models.entities import (
 )
 from app.utils.public_http import PublicFetchResponse
 from tests.support.data_store import runs_in_its_transaction
+from tests.support.log_capture import assert_not_logged_mock
 
 
 def _make_connector():
@@ -1594,13 +1595,25 @@ class TestFetchBlockChildrenRecursive:
         assert exc_info.value.status_code == 429
 
     @pytest.mark.asyncio
-    async def test_non_dict_response(self):
+    async def test_non_dict_response_raises(self):
         conn = _make_connector()
         ds = MagicMock()
         ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_block_children_recursive("page-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_block_children_recursive("page-1")
+
+    @pytest.mark.asyncio
+    async def test_non_dict_response_fails_the_page_without_logging_the_body(self) -> None:
+        conn = _make_connector()
+        ds = MagicMock()
+        ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, "text of the page"))
+        conn._get_fresh_datasource = AsyncMock(return_value=ds)
+        with pytest.raises(HTTPException):
+            await conn._fetch_page_as_blocks("page-1", MagicMock())
+        logged = str(conn.logger.mock_calls)
+        assert "page-1" in logged and "str" in logged
+        assert_not_logged_mock(conn.logger, "text of the page")
 
     @pytest.mark.asyncio
     async def test_pagination(self):
@@ -1700,13 +1713,22 @@ class TestFetchCommentsForBlock:
             await conn._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
-    async def test_non_dict_data_returns_empty(self):
+    async def test_non_dict_data_raises(self):
         conn = _make_connector()
         ds = MagicMock()
         ds.retrieve_comments = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_comments_for_block("block-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_comments_for_block("block-1")
+
+    @pytest.mark.asyncio
+    async def test_non_dict_data_fails_the_stream(self) -> None:
+        conn = _make_connector()
+        ds = MagicMock()
+        ds.retrieve_comments = AsyncMock(return_value=_api_resp(True, "not a dict"))
+        conn._get_fresh_datasource = AsyncMock(return_value=ds)
+        with pytest.raises(HTTPException):
+            await conn._attach_stream_comments(MagicMock(blocks=[]), "page-1", None, MagicMock())
 
     @pytest.mark.asyncio
     async def test_parse_error_on_failure_response(self):
@@ -1838,14 +1860,13 @@ class TestFetchAttachmentBlocksAndBlockIds:
         assert "child-b" in block_ids
 
     @pytest.mark.asyncio
-    async def test_non_dict_data(self):
+    async def test_non_dict_data_raises(self):
         conn = _make_connector()
         ds = MagicMock()
         ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        attachments, block_ids = await conn._fetch_attachment_blocks_and_block_ids_recursive("page-1")
-        assert attachments == []
-        assert block_ids == []
+        with pytest.raises(Exception, match="not an object"):
+            await conn._fetch_attachment_blocks_and_block_ids_recursive("page-1")
 
     @pytest.mark.asyncio
     async def test_image_with_children_recurses(self):
