@@ -5532,6 +5532,10 @@
         "stopped": "Poslední synchronizace byla zastavena před dokončením",
         "partial": "Poslední synchronizace doběhla, ale nepokryla vše",
         "stoppedAfterFailure": "Poslední synchronizace byla zastavena. Ta předchozí selhala: {{reason}}",
+        "unpublished_one": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_few": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_many": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_other": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
         "approximate": "Tato synchronizace je příliš rozsáhlá na to, aby bylo možné každou položku přesně započítat, proto se počty nezobrazují.",
         "viewRecords": "Zobrazit záznamy",
         "run": {
@@ -5541,6 +5545,7 @@
           "content": "Čtení ze zdroje {{source}} · nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}}",
           "finishing": "Dokončování: odebírá se to, co už zdroj {{source}} neobsahuje",
           "units": "Čtení ze zdroje {{source}} · {{unitName}}: {{done, number}} z {{total, number}} · nalezeno: {{found, number}}",
+          "unpublished": "nepublikováno: {{n, number}}",
           "leftOut": "vyřazeno filtry: {{n, number}}",
           "ofTotal": "Čtení ze zdroje {{source}} · {{found, number}} z {{total, number}}",
           "throttled": "Pozastaveno: zdroj {{source}} požádal o zpomalení · pokračování přibližně {{time}}",
@@ -5572,6 +5577,7 @@
           "changed": "Nové nebo změněné",
           "unchanged": "Beze změny",
           "removed": "Odebráno",
+          "unpublished": "Nepublikováno",
           "filtered": "Vyřazeno filtry",
           "failed": "Nelze indexovat"
         },

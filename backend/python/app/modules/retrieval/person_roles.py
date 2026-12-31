@@ -36,7 +36,8 @@ PERSON_ROLES: tuple[PersonRole, ...] = (
     PersonRole("reporter", EntityRelations.REPORTED_BY.value, "record_to_person", "reported the item"),
     PersonRole("creator", EntityRelations.CREATED_BY.value, "record_to_person", "created the record"),
     PersonRole("author", EntityRelations.AUTHORED_BY.value, "record_to_person",
-               "wrote the content (a mail's sender, a comment's writer)", "a mail's sender, a comment's writer"),
+               "wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records "
+               "and a group by author counts a record under each of its writers)", "a mail's sender, a comment's writer"),
     PersonRole("owner", EntityRelations.OWNED_BY.value, "record_to_person", "owns the record"),
     PersonRole("editor", EntityRelations.LAST_MODIFIED_BY.value, "record_to_person",
                "last changed a file or page", "who last changed a file or page"),

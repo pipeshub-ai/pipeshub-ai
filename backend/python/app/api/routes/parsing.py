@@ -575,6 +575,7 @@ async def parse_file(
         UploadFile | None, File(description="On an update, the stored version's table rows (digest to texts, per table)")
     ] = None,
     language: Annotated[str | None, Form(description="The source file's language, when its name does not say it")] = None,
+    redact_secrets: Annotated[bool, Form(description="Mask secrets in the text a mail file decodes to")] = False,  # noqa: FBT002
 ) -> JSONResponse:
     """Count the request in, refuse it at once when ``PARSING_MAX_CONCURRENT`` is reached, else parse it."""
     load = parse_load()
@@ -589,7 +590,7 @@ async def parse_file(
                 provider, skip_table_enrichment, file_path, allow_remote_fetch, refresh_paid_outputs, record_budget_s,
                 refresh_token,
                 record_id=record_id, orphan_fields=OrphanFields(orphan_guard, record_marker[:64], org_marker[:64], stop_disabled),
-                request_key=request_key, language=language,
+                request_key=request_key, language=language, redact_secrets=redact_secrets,
             )
         )
     finally:
@@ -637,6 +638,7 @@ async def _parse_file(
     orphan_fields: OrphanFields | None = None,
     request_key: str | None = None,
     language: str | None = None,
+    redact_secrets: bool = False,  # noqa: FBT001, FBT002
 ) -> JSONResponse:
     """Parse *file* into blocks, or a raw parsed document for Docling-backed providers.
 
@@ -707,6 +709,8 @@ async def _parse_file(
         config["record_id"] = record_id[:128]
     if not allow_remote_fetch:
         config["allow_remote_fetch"] = False
+    if redact_secrets:
+        config["redact_secrets"] = True
 
     if provider_enum is None:
         return JSONResponse(

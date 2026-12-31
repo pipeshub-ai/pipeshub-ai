@@ -1941,7 +1941,7 @@ class TestProcessDocxDocument:
         gp.get_document.return_value = _base_record_dict()
 
         mock_instance = AsyncMock()
-        mock_instance.parse_document = AsyncMock(return_value={})
+        mock_instance.parse_document = AsyncMock(return_value=MagicMock())
         mock_instance.create_blocks = AsyncMock(return_value=MagicMock())
         proc.docling_processor = mock_instance
         with patch("app.events.processor.IndexingPipeline") as mock_pipeline:
@@ -1960,7 +1960,7 @@ class TestProcessDocxDocument:
         gp.get_document.side_effect = _record_gone
 
         mock_instance = AsyncMock()
-        mock_instance.parse_document = AsyncMock(return_value={})
+        mock_instance.parse_document = AsyncMock(return_value=MagicMock())
         mock_instance.create_blocks = AsyncMock(return_value=MagicMock())
         proc.docling_processor = mock_instance
         with pytest.raises(RecordDeletedError):
@@ -1985,7 +1985,7 @@ class TestProcessDocxDocument:
         gp.get_document.side_effect = _record_gone
 
         mock_instance = AsyncMock()
-        mock_instance.parse_document = AsyncMock(return_value={})
+        mock_instance.parse_document = AsyncMock(return_value=MagicMock())
         mock_instance.create_blocks = AsyncMock(return_value=MagicMock())
         proc.docling_processor = mock_instance
         with pytest.raises(RecordDeletedError):
