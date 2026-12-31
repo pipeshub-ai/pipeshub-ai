@@ -17,7 +17,7 @@ from app.api.routes import agent as a
 from app.utils.store_deadline import store_timeout
 from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.ai_mode_config import resolver_ready
-from tests.support.log_capture import failure_line
+from tests.support.log_capture import assert_event_absent, failure_line
 
 ROOT = Path(a.__file__).resolve().parents[5]
 BOUND = 0.3
@@ -123,7 +123,7 @@ async def test_a_steps_own_timeout_is_not_the_bound(caplog: pytest.LogCaptureFix
     caplog.set_level(logging.DEBUG, logger=LOG)
     res, _ = await _call(perm=Hang(raises=TimeoutError()))
     assert isinstance(res, HTTPException) and res.status_code == 503  # await_or_503 maps a store timeout itself
-    assert not [r for r in caplog.records if EVENT in r.getMessage()]
+    assert_event_absent(caplog.records, EVENT)
 
 
 def test_bound_answers_before_node_access_check() -> None:
@@ -166,4 +166,4 @@ async def test_a_timeout_escaping_the_body_is_not_the_bound(caplog: pytest.LogCa
     request.app.container.logger.return_value = logging.getLogger(LOG)
     with patch.object(a, "_get_agent_run_definition", AsyncMock(side_effect=TimeoutError())), pytest.raises(TimeoutError):
         await a.get_agent_run_definition(request, "a1", None, first_use=True, actions_off=False, mcp_names="")
-    assert not [r for r in caplog.records if EVENT in r.getMessage()]
+    assert_event_absent(caplog.records, EVENT)
