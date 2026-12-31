@@ -16,6 +16,7 @@ Covers:
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from app.agents.actions.jira.jira import (
@@ -959,6 +960,22 @@ class TestCreateIssue:
         assert ok is True
 
     @pytest.mark.asyncio
+    async def test_a_retry_that_times_out_is_not_reported_as_the_first_refusal(self):
+        jira = _build_jira()
+        refused = _mock_response(400, {"errors": {"assignee": "not assignable"}})
+        jira.client.create_issue = AsyncMock(side_effect=[refused, httpx.ReadTimeout("slow")])
+        ok, payload = await jira.create_issue("P", "s", "Task", assignee_account_id="aid")
+        assert ok is False
+        assert "may already have been created" in payload and "not assignable" not in payload
+
+    @pytest.mark.asyncio
+    async def test_a_create_that_never_reached_jira_is_not_called_possibly_created(self):
+        jira = _build_jira()
+        jira.client.create_issue = AsyncMock(side_effect=httpx.ConnectError("down"))
+        ok, payload = await jira.create_issue("P", "s", "Task")
+        assert ok is False and "could not be reached" in payload
+
+    @pytest.mark.asyncio
     async def test_api_error(self):
         jira = _build_jira()
         jira.client.create_issue = AsyncMock(return_value=_mock_response(500, {"error": "x"}))
@@ -1061,6 +1078,15 @@ class TestUpdateIssue:
             ok, _ = await jira.update_issue("P-1", summary="x", reporter_account_id="rid")
         assert ok is True
         assert jira.client.edit_issue.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_an_update_retry_that_fails_is_not_reported_as_the_first_refusal(self):
+        jira = _build_jira()
+        refused = _mock_response(400, {"errors": {"reporter": "not allowed"}})
+        jira.client.edit_issue = AsyncMock(side_effect=[refused, httpx.ReadTimeout("slow")])
+        ok, payload = await jira.update_issue("P-1", summary="x", reporter_account_id="rid")
+        assert ok is False
+        assert "could not be reached" in payload and "not allowed" not in payload
 
     @pytest.mark.asyncio
     async def test_update_fails_fetch_also_fails_minimal_response(self):

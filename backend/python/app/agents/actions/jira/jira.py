@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, model_validator
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.jira.attachments import JiraIssueAttachments
+from app.agents.actions.jira.create_outcome import CREATE_UNCONFIRMED, create_unconfirmed
 from app.agents.actions.response_transformer import ResponseTransformer
 from app.agents.actions.util.attachment_delivery import (
     attachment_display_parameter,
@@ -1989,7 +1990,7 @@ class Jira:
                             left_out = _left_out_note(refused, errors[refused])
                             response = await self.client.create_issue(fields=fields)
                             break
-                except Exception:
+                except (ValueError, TypeError, AttributeError):  # an unreadable refusal; a retry that failed is not one, and must be reported
                     pass
 
             if response.status == HttpStatusCode.SUCCESS.value or response.status == HttpStatusCode.CREATED.value:
@@ -2055,7 +2056,8 @@ class Jira:
                 )
 
         except Exception as e:
-            return _jira_failure("creating issue", e)
+            failure = _jira_failure("creating issue", e)
+            return (False, json.dumps({"error": CREATE_UNCONFIRMED})) if create_unconfirmed(e) else failure
 
     @tool(
         path="/tools/jira/update_issue",
@@ -2351,7 +2353,7 @@ class Jira:
                                         transition=None,
                                     )
                                     notes.append(_left_out_note("reporter", errors["reporter"]))
-                        except Exception:
+                        except (ValueError, TypeError, AttributeError):  # an unreadable refusal; a retry that failed is not one, and must be reported
                             pass
 
                     if response.status == HttpStatusCode.BAD_REQUEST.value:

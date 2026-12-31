@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field, model_validator
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.jira.attachments import JiraIssueAttachments
+from app.agents.actions.jira.create_outcome import CREATE_UNCONFIRMED, create_unconfirmed
 from app.agents.actions.response_transformer import ResponseTransformer
 from app.agents.actions.util.attachment_delivery import (
     attachment_display_parameter,
@@ -1287,7 +1288,7 @@ class JiraDataCenter:
                         del fields["assignee"]
                         assignee_dropped = True
                         response = await self.client.create_issue_v2(fields=fields)
-                except Exception:
+                except (ValueError, TypeError, AttributeError):  # an unreadable refusal; a retry that failed is not one, and must be reported
                     pass
 
             if response.status in (HttpStatusCode.SUCCESS.value, HttpStatusCode.CREATED.value):
@@ -1335,7 +1336,7 @@ class JiraDataCenter:
             return self._handle_response(response, "Issue created successfully", include_guidance=True)
         except Exception as e:
             logger.error(f"Error creating issue: {_error_text(e)}")
-            return False, json.dumps({"error": str(e)})
+            return False, json.dumps({"error": CREATE_UNCONFIRMED if create_unconfirmed(e) else str(e)})
 
     @tool(
         path="/tools/jira_data_center/update_issue",
@@ -1570,7 +1571,7 @@ class JiraDataCenter:
                                 if fields_no_reporter:
                                     reporter_dropped = True
                                     response = await self.client.edit_issue_v2(issueIdOrKey=issue_key, fields=fields_no_reporter)
-                        except Exception:
+                        except (ValueError, TypeError, AttributeError):  # an unreadable refusal; a retry that failed is not one, and must be reported
                             pass
                     if response.status == HttpStatusCode.BAD_REQUEST.value:
                         try:
