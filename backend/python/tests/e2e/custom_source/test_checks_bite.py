@@ -74,6 +74,15 @@ def test_a_wrong_group_answer_is_noticed(fault: str, scenario: str, says: str, w
             groups.test_the_same_group_id_in_another_org_gives_nothing(world, install)
 
 
+def test_the_random_run_that_brought_a_reply_back_after_its_parent_moved(install: Install, world: World, standin: Standin,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from test_live_random import test_random_changes
+    options = {"--random-minutes": 0, "--seed": 686906793, "--files-as-notes": False}
+    test_random_changes(install, world, SimpleNamespace(getoption=options.get), monkeypatch)
+
+
 def test_a_leak_in_a_try_that_was_asked_again_is_noticed(world: World) -> None:
     note = world.crm.entry("note", "Plan", only=("dana", "bob"))
     hidden = world.crm.entry("note", "Salaries", only=("dana",))
