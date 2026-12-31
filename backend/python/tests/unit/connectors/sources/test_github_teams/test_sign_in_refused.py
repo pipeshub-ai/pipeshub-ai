@@ -1,6 +1,6 @@
-"""A GitHub sign-in that GitHub refuses, and that cannot be refreshed, is an error, and the owner is told to reconnect.
+"""A GitHub sign-in that GitHub refuses, and that cannot be refreshed, is a warning, and the owner is told to reconnect.
 
-Each hourly sync failed and told nobody."""
+Each hourly sync failed and told nobody but our own alerts, which cannot sign in for the owner."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -66,7 +66,9 @@ async def test_a_refusal_that_cannot_be_refreshed_stops_the_run_and_is_logged_wi
     await _call(runtime, REFUSED)
 
     assert c.run_state.rejected is not None
-    assert "401 Bad credentials" in _logged(c) and "revoked, expired or is wrong" in _logged(c)
+    warned = " ".join(str(call.args) for call in c.logger.warning.call_args_list)
+    assert "401 Bad credentials" in warned and "revoked, expired or is wrong" in warned
+    c.logger.error.assert_not_called()
 
 
 async def test_a_refused_api_token_is_refused_even_without_the_refresh_service() -> None:

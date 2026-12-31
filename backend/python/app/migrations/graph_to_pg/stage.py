@@ -210,9 +210,12 @@ class GraphStage:
                             raise StoppedForTest
 
         try:
-            async with asyncio.TaskGroup() as tg:      # one stream's failure cancels the others; a cancelled page is rolled back and read again
-                for s in await self.s.reader.streams():
-                    tg.create_task(run(s))
+            streams = await self.s.reader.streams()
+            for kind in (NODE, EDGE):      # nodes first: the provider refuses a link to a taxonomy node that is not there yet
+                async with asyncio.TaskGroup() as tg:      # one stream's failure cancels the others; a cancelled page is rolled back and read again
+                    for s in streams:
+                        if s.kind == kind:
+                            tg.create_task(run(s))
         except ExceptionGroup as eg:
             stopped, other = eg.split(StoppedForTest)
             if stopped is None or other is not None:

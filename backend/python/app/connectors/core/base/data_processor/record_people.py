@@ -23,7 +23,12 @@ from dataclasses import dataclass
 from email.utils import getaddresses, parseaddr
 from typing import TYPE_CHECKING, Protocol
 
-from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    EntityOrigin,
+    EntityRelations,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     MAX_COMMENTERS_PER_RECORD,
@@ -40,6 +45,7 @@ from app.models.entities import (
     Person,
     ProjectRecord,
     PullRequestRecord,
+    RecordType,
     TicketRecord,
 )
 from app.schema.node_validator import SchemaValidationError
@@ -50,7 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from logging import Logger
 
-    from app.models.entities import Commenter, Record, User
+    from app.models.entities import Commenter, Record, SourcePerson, User
 
 # Edges per record. A mail to an all-hands list would otherwise write one
 # edge per member; past this the record links the first ones only.
@@ -67,6 +73,34 @@ SINGLE_PERSON_EDGES: frozenset[EntityRelations] = frozenset({
     EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY, EntityRelations.AUTHORED_BY,
     EntityRelations.LAST_MODIFIED_BY, EntityRelations.LEAD_BY,
 })
+
+# (connector, record type, edge) a connector writes for some of its records only: the source tells the role on some
+# records and not others, and a record it did not tell keeps no edge (``Record.people_unknown``). Once one record has
+# the edge the role carriers say the record type carries it, so the record query reads a record of such a pair with no
+# edge as not known, never as "nobody holds it". An edge still decides.
+PARTIAL_ROLE_WRITERS: frozenset[tuple[str, str, EntityRelations]] = frozenset({
+    # Dropbox names who last changed a file only inside a shared folder (``FileSharingInfo.modified_by``).
+    (Connectors.DROPBOX.value, RecordType.FILE.value, EntityRelations.LAST_MODIFIED_BY),
+    # Google Drive gives no address for some people, and such a person is not linked (``drive_people.set_drive_people``);
+    # the direct shares are not told when a parent's sharing could not be read (``drive_people.drive_shared_with``).
+    *((connector.value, RecordType.FILE.value, edge)
+      for connector in (Connectors.GOOGLE_DRIVE, Connectors.GOOGLE_DRIVE_WORKSPACE) for edge in (
+        EntityRelations.AUTHORED_BY, EntityRelations.LAST_MODIFIED_BY, EntityRelations.OWNED_BY,
+        EntityRelations.SHARED_WITH)),
+    # Box lists an item's collaborations only on a whole read made with a licence key.
+    (Connectors.BOX.value, RecordType.FILE.value, EntityRelations.SHARED_WITH),
+})
+
+# The record query's line for a total that names a person in one of a connector's ``PARTIAL_ROLE_WRITERS`` roles: such a
+# record with no edge may be that person's, so the total is not exact. One fixed line per connector.
+_DRIVE_PARTLY = ("not exact: Google Drive does not give every person's address, so a file's owner, author, last editor or "
+                 "the people it was shared with are not always known")
+PARTIAL_ROLE_NOTES: dict[str, str] = {
+    Connectors.DROPBOX.value: "not exact: Dropbox does not say who last changed a file outside a shared folder",
+    Connectors.GOOGLE_DRIVE.value: _DRIVE_PARTLY,
+    Connectors.GOOGLE_DRIVE_WORKSPACE.value: _DRIVE_PARTLY,
+    Connectors.BOX.value: "not exact: Box does not always say whom a file was shared with directly",
+}
 
 # Edge types added with this module. During a rolling deploy an older pod can
 # restore an ArangoDB schema whose edge-type enum lacks them; these edges are
@@ -209,12 +243,27 @@ def _comment_links(comment: CommentRecord) -> list[PersonLink]:
 
 @_links_for(PullRequestRecord)
 def _pull_request_links(pr: PullRequestRecord) -> list[PersonLink]:
+    if pr.author_person is not None or pr.assignee_people is not None or pr.reviewer_people is not None:
+        return [
+            *_people_links(EntityRelations.CREATED_BY, [pr.author_person] if pr.author_person else [],
+                           pr.source_created_at),
+            *_people_links(EntityRelations.ASSIGNED_TO, pr.assignee_people or [], pr.source_updated_at),
+            *_people_links(EntityRelations.REVIEWED_BY, pr.reviewer_people or [], pr.source_updated_at),
+        ]
     return [
         PersonLink(EntityRelations.CREATED_BY, email=pr.creator_email, source_timestamp=pr.source_created_at),
         *(PersonLink(EntityRelations.ASSIGNED_TO, email=a, source_timestamp=pr.source_updated_at)
           for a in pr.assignee_email or []),
         *(PersonLink(EntityRelations.REVIEWED_BY, email=r, source_timestamp=pr.source_updated_at)
           for r in pr.review_email or []),
+    ]
+
+
+def _people_links(role: EntityRelations, people: list[SourcePerson], timestamp: int | None) -> list[PersonLink]:
+    return [
+        PersonLink(role, email=person.email, source_id=person.source_id, source_timestamp=timestamp,
+                   display_name=person.display_name, is_account_id=person.is_account_id)
+        for person in people if person.identifiable
     ]
 
 
@@ -542,6 +591,42 @@ async def link_record_people(
     if commenters is not None:
         await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets, written=edges)
     return len(edges)
+
+
+def commenters_only(record: Record, commenters: list[Commenter], *, unlinked: int = 0) -> Record:
+    """``record`` as ``link_record_people`` writes only its commenters: every other person edge type is kept as
+    stored, so a write made where only the comments were read (a record's indexing) leaves the people its sync
+    wrote."""
+    others = [e.value for e in EntityRelations if e is not EntityRelations.COMMENTED_BY]
+    return record.model_copy(update={
+        "commenters": commenters, "commenters_unlinked": unlinked, "people_unknown": others, "shared_with": None,
+    })
+
+
+def stored_people(record: Record) -> tuple[Record, list[str]]:
+    """``record``, rebuilt from what is stored on its node, as ``link_record_people`` may write it, and the pull
+    request roles it cannot rebuild.
+
+    The person fields (``authored_by``, ``created_by``, ``owners``, a pull request's ``author_person``, ...) are not
+    stored, so a rebuilt record names nobody in the roles they filled. A missing value is not an absence: a role the
+    stored fields name nobody in keeps its edges, and so does a pull request role whose stored names outnumber its
+    stored emails, since a source that shows no emails linked those people by account id."""
+    named = {link.edge_type.value for link in person_links(record) if any(_PersonResolver.identity(link))}
+    unrebuilt = _unrebuilt_pull_request_roles(record) if isinstance(record, PullRequestRecord) else []
+    kept = [role.value for role in EntityRelations if role.value not in named or role.value in unrebuilt]
+    return record.model_copy(update={"people_unknown": list(dict.fromkeys([*record.people_unknown, *kept]))}), unrebuilt
+
+
+def _unrebuilt_pull_request_roles(pr: PullRequestRecord) -> list[str]:
+    return [
+        role.value for role, names, emails in (
+            (EntityRelations.CREATED_BY, [pr.creator_name] if pr.creator_name else [],
+             [pr.creator_email] if pr.creator_email else []),
+            (EntityRelations.ASSIGNED_TO, pr.assignee or [], pr.assignee_email or []),
+            (EntityRelations.REVIEWED_BY, pr.review_name or [], pr.review_email or []),
+        )
+        if len(names) > len(emails)
+    ]
 
 
 def commenter_count(
