@@ -197,8 +197,8 @@ over the `scripts` folder that is there.
 - The backup is not encrypted, and it holds your settings and passwords. If you have just made one yourself, `--no-backup`
   skips it; going back after the move then means restoring yours.
 - You need free disk space for the backup and for a second copy of your documents and graph.
-- The command checks again, stops the application, backs up the whole install, copies, compares every row, and checks that a sample of
-  50 people can open the same records as before. Only then does PipesHub start on PostgreSQL.
+- The command checks again, stops the application, backs up the whole install, copies, compares every row, and checks that
+  a sample of 50 people can open the same records as before. Only then does PipesHub start on PostgreSQL.
 - Everyone has to sign in again afterwards.
 
 **If it stops partway**, it says what happened and whether PipesHub is running. Run the same command again to go on, even
@@ -218,6 +218,10 @@ after it.
 external MongoDB, or with anything in the documents or the graph that PostgreSQL would not hold exactly. `--check` names what
 is in the way. One case shows only during the copy: a link to a category, topic or language that no longer exists. The command
 names it: go back with `--back`, delete that link in ArangoDB, and run the command again.
+
+The command reads the install from `.env` alone. If you set `PIPESHUB_ENV_FILE`, `PIPESHUB_PROJECT`, `COMPOSE_PROJECT_NAME`,
+`PIPESHUB_COMPOSE_OVERRIDES` or `COMPOSE_FILE` in your shell, it stops and asks you to unset it. Put the project name
+(`COMPOSE_PROJECT_NAME`) and the extra files (`PIPESHUB_COMPOSE_OVERRIDES`) in `.env` first.
 
 ---
 

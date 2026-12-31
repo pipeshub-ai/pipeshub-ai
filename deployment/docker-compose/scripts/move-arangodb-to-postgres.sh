@@ -11,7 +11,7 @@
 # The application is stopped from the backup until the end. It starts on PostgreSQL only after every row was compared and a sample
 # of people was seen to open the same records on both. Until then nothing is switched, and running the command again goes on where
 # it stopped. The MongoDB and ArangoDB volumes are kept. Search vectors (Qdrant), Redis and uploaded files are not touched.
-# scripts/docstore-migrate.sh says how the install is found; no password is printed.
+# The install is the one that .env in deployment/docker-compose describes; no password is printed.
 set -euo pipefail
 
 usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
@@ -27,6 +27,13 @@ for arg in "$@"; do
   esac
 done
 [ "$BACK" = 0 ] || [ "$CHECK" = 0 ] || { echo "choose --check or --back, not both" >&2; exit 2; }
+
+# The switch is written to .env alone, and so is what the backup and the last steps read: a shell that says otherwise would hide a
+# finished switch, or point a step at another install.
+for v in PIPESHUB_ENV_FILE PIPESHUB_PROJECT PIPESHUB_COMPOSE_OVERRIDES COMPOSE_PROJECT_NAME COMPOSE_FILE; do
+  eval "[ -z \"\${$v:-}\" ]" || { echo "$v is set in this shell, and this command only reads .env. Unset it, and put what it says in .env if it is not there (PIPESHUB_PROJECT is COMPOSE_PROJECT_NAME there). Nothing was changed." >&2; exit 1; }
+done
+unset COMPOSE_PROFILES      # the env file's, also for the run that ends the move
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=docstore-migrate.sh
@@ -54,8 +61,8 @@ finish() {
   trap 'exit 143' TERM
   trap 'exit 129' HUP
   step "Starting PipesHub on PostgreSQL"
-  # the containers: their volumes stay
-  "${DC[@]}" --profile '*' rm -sf pipeshub-ai arango arango-users mongodb mongodb-users >&2
+  # The containers: their volumes stay. By the first file alone, as the overrides of the switch take these services out.
+  docker compose --env-file "$ENV_FILE" -p "$NAME" -f docker-compose.yml --profile '*' rm -sf arango arango-users mongodb mongodb-users >&2
   "${DC[@]}" up -d >&2
   local id state=""
   id="$("${DC[@]}" ps -q pipeshub-ai)"
@@ -84,11 +91,10 @@ for f in docker-compose.docstore-shadow.yml docker-compose.external-mongodb.yml;
 done
 [ -z "$(env_get COMPOSE_FILE)" ] || die "$ENV_FILE sets COMPOSE_FILE, which this command does not read. List the extra files in PIPESHUB_COMPOSE_OVERRIDES instead, then run it again. Nothing was changed."
 rm -f "$UNFINISHED"      # of a move that a restored backup undid
-if [ "$BACKUP$BACK$CHECK" = 100 ]; then
-  for v in PIPESHUB_ENV_FILE PIPESHUB_PROJECT PIPESHUB_COMPOSE_OVERRIDES COMPOSE_PROJECT_NAME COMPOSE_FILE; do
-    eval "[ -z \"\${$v:-}\" ]" || die "$v is set in this shell, and the backup only knows the install that $(pwd)/.env describes. Unset it, or back up yourself and add --no-backup. Nothing was changed."
-  done
-fi
+rm -f "$ENV_FILE.tmp.switched"      # of a run that was cut short; it holds passwords
+[ -z "$(env_get MONGO_URI)" ] || die "$ENV_FILE sets MONGO_URI, so the documents may be in another MongoDB than this install's own, which this command does not cover. Nothing was changed."
+docker volume inspect "${NAME}_arango_data" >/dev/null 2>&1 \
+  || die "There is no volume ${NAME}_arango_data, so ArangoDB's data is not in the project $NAME. Set COMPOSE_PROJECT_NAME in $ENV_FILE to the project this install runs as (docker compose ls). Nothing was changed."
 
 # The services of the old stores and of PostgreSQL side by side, whatever profiles the env file names.
 profiles="$(env_get COMPOSE_PROFILES)"
@@ -115,6 +121,8 @@ graph() {
     "${WITH_DOCS[@]}" run --rm --no-deps -T -e PG_MIGRATE_URL -e DATA_STORE=arangodb -w /app/python \
       --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai python -m app.migrations.graph_to_pg "$@" 2>>"$LOG" | tee -a "$LOG" | tail -n 1
 }
+# Why each item was refused, and which one it is.
+refusals() { sed "s/\\\\\"/'/g" | grep -oE '"(refused_because|row)": "[^"]*"' | sed 's/^"refused_because": "/  - /; s/^"row": "/    /; s/"$//' | head -n 40 || true; }
 codes() { grep -o "\"$1\": \"[^\"]*\"" | sed "s/^\"$1\": \"//; s/\"\$//" | sort -u || true; }
 
 # default | readonly. As root: the application's own login may not.
@@ -157,7 +165,7 @@ if [ "$BACK" = 1 ] && [ -n "$("${DC[@]}" ps -q --status running pipeshub-ai)" ];
   fi
 fi
 step "Starting PostgreSQL beside the stores this install runs on"
-[ -n "$(env_get PG_MIGRATE_PASSWORD)" ] || (umask 077; cp "$ENV_FILE" "$ENV_FILE.bak.before-postgres")
+[ -n "$(env_get PG_MIGRATE_PASSWORD)" ] || (umask 077; cp "$ENV_FILE" "$ENV_FILE.bak.before-postgres") || die "$ENV_FILE could not be copied. Nothing was changed."
 for key in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; do
   [ -z "$(env_get "PG_${key}_PASSWORD")" ] || continue
   ! docker volume inspect "${NAME}_postgres_data" >/dev/null 2>&1 \
@@ -183,7 +191,8 @@ release() { docker inspect -f '{{index .Config.Labels "org.opencontainers.image.
 ours="$(release "$("${DC[@]}" ps -aq pipeshub-ai | head -n 1)")"; theirs="$(release "$image")"
 [ -z "$ours" ] || [ -z "$theirs" ] || [ "$ours" = "$theirs" ] \
   || die "PipesHub $ours runs here, but $image is of $theirs. Bring both to one release first: ./install.sh --upgrade. Nothing was moved."
-"${DC[@]}" run --rm --no-deps -T pipeshub-migrate >>"$LOG" 2>&1 || die "PostgreSQL's tables could not be created. Nothing was moved and the application was not stopped. Details: $LOG"
+# An application that has its documents there made them when it started.
+has_override "$DOCS_FILE" || "${DC[@]}" run --rm --no-deps -T pipeshub-migrate >>"$LOG" 2>&1 || die "PostgreSQL's tables could not be created. Nothing was moved and the application was not stopped. Details: $LOG"
 graph status >/dev/null || die "The graph copy tool did not start: it needs PipesHub 2.0 or later (./install.sh --upgrade), and PostgreSQL and ArangoDB running. Nothing was moved. Details: $LOG"
 
 # ── check, with the application running ───────────────────────────────────────
@@ -202,8 +211,9 @@ else
   step "Checking the graph (reads every item; large installs take a while)"
   if ! report="$(graph preflight)"; then
     [ -n "$(printf '%s\n' "$report" | codes code)" ] || die "The check did not finish. Nothing was moved and the application was not stopped. Details: $LOG"
-    # Two findings are expected here and settled during the move: PostgreSQL has no organization yet, and fields still to be filled in.
-    left="$(printf '%s\n' "$report" | tr '{' '\n' | grep '"code"' | { grep -vE '"code": "(identity_org|derived_fields_pending)"' || true; } | codes detail)"
+    # Two findings are settled during the move: fields still to be filled in, and that PostgreSQL has no organization before the documents.
+    settled=derived_fields_pending; [ "$DOCS_MOVED" = 1 ] || settled="$settled|identity_org"
+    left="$(printf '%s\n' "$report" | tr '{' '\n' | grep '"code"' | { grep -vE "\"code\": \"($settled)\"" || true; } | codes detail)"
     [ -z "$left" ] || printf '%s\n' "$left" | in_the_way
   fi
   echo "The graph can be copied."
@@ -230,7 +240,7 @@ if [ "$YES" = 0 ]; then
 fi
 
 # ── the move ──────────────────────────────────────────────────────────────────
-MOVING=1
+MOVING=1 REFUSED=0
 how_to_go_on() { # whatever ended the run: a failed step, Ctrl+C, a closed terminal
   local rc=$?
   trap - EXIT
@@ -240,7 +250,8 @@ how_to_go_on() { # whatever ended the run: a failed step, Ctrl+C, a closed termi
     {
       echo
       echo "PipesHub is stopped and nothing is lost: the stores it ran on still hold everything. Details: $LOG"
-      echo "To go on from here, run this command again. To go back to how it was, run it with --back."
+      if [ "$REFUSED" = 1 ]; then echo "Run this command with --back, delete the items named above in ArangoDB, then run it again."
+      else echo "To go on from here, run this command again. To go back to how it was, run it with --back."; fi
     } >&2 || true
   fi
   exit "$rc"
@@ -284,7 +295,8 @@ if ! report="$(graph bulk --offline)"; then
     *'"source_restarted"'*)
       org="$(printf '%s\n' "$(graph status)" | codes org | head -n 1)"
       graph reset --wipe-target --confirm "$org" >/dev/null || stopped "The unfinished copy could not be cleared."
-      graph bulk --offline >/dev/null || stopped "The graph could not be copied." ;;
+      graph bulk --offline >/dev/null || stopped "The graph could not be copied. Run this command again to see why." ;;
+    *'"refused_because"'*) printf '%s\n' "$report" | refusals >&2; REFUSED=1; stopped "PostgreSQL refused the items above, so the graph could not be copied whole." ;;
     *) printf '%s\n' "$report" | codes detail | sed 's/^/  - /' >&2; stopped "The graph could not be copied." ;;
   esac
 fi
@@ -298,8 +310,8 @@ step "Switching to PostgreSQL"
 code="$("${SWITCHED[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai \
   node -e 'process.stdout.write("code=" + require("/app/backend/dist/libs/config/store-record").pendingMoveCode(process.env) + "\n")' 2>>"$LOG" \
   | sed -n 's/^code=//p')" || stopped "The application image could not say which move it has to accept."
-(umask 077; cp "$ENV_FILE" "$ENV_FILE.bak.before-postgres"; cp "$ENV_FILE" "$ENV_FILE.switched")
-real="$ENV_FILE" ENV_FILE="$ENV_FILE.switched"      # the lines change together, in one write
+(umask 077; cp "$ENV_FILE" "$ENV_FILE.bak.before-postgres" && cp -p "$ENV_FILE" "$ENV_FILE.tmp.switched") || stopped "$ENV_FILE could not be copied."
+real="$ENV_FILE" ENV_FILE="$ENV_FILE.tmp.switched"      # the lines change together
 [ -z "$code" ] || env_set PIPESHUB_STORES_CHANGE "$code"
 env_set COMPOSE_PROFILES "$(printf '%s\n' "$with_pg" | tr ',' '\n' | grep -vx graph-arango | paste -sd, -)"
 first="" rest=""
@@ -313,9 +325,8 @@ done <<<"$(printf '%s\n' "$_ov" | tr ':' '\n')"
 env_set PIPESHUB_COMPOSE_OVERRIDES "$first$DOCS_FILE:$GRAPH_FILE$rest"
 ENV_FILE="$real"
 : >"$UNFINISHED"
-cat "$ENV_FILE.switched" >"$ENV_FILE"
-rm -f "$ENV_FILE.switched"
+# In one step, so no stop leaves half a file. A link stays a link.
+if [ -L "$ENV_FILE" ]; then cat "$ENV_FILE.tmp.switched" >"$ENV_FILE"; rm -f "$ENV_FILE.tmp.switched"; else mv -f "$ENV_FILE.tmp.switched" "$ENV_FILE"; fi
 MOVING=0
 graph reset --yes >/dev/null || echo "The finished copy could not be closed in PostgreSQL. That changes nothing for PipesHub. Details: $LOG" >&2
-unset COMPOSE_PROFILES      # the env file's from here on
 exec "$SCRIPTS/move-arangodb-to-postgres.sh"
