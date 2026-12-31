@@ -14,12 +14,15 @@ from app.connectors.core.base.data_processor.record_people import (
     _NEW_EDGE_TYPES,
     link_record_people,
     person_links,
+    stored_people,
 )
+from app.connectors.sources.slack.common.people import message_authors
 from app.models.entities import (
     CommentRecord,
     DealRecord,
     FileRecord,
     MailRecord,
+    MessageRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
@@ -118,6 +121,40 @@ class TestOtherRecordTypes:
             (EntityRelations.ASSIGNED_TO, "src-ann"), (EntityRelations.REPORTED_BY, "src-dan"),
         }
         assert all(link.email is None for link in links)
+
+    async def test_pull_request_named_by_source_id_links_by_it(self) -> None:
+        """A source that shows no emails names a PR's people by account id; the email lists are then not read."""
+        store = _store()
+        pr = PullRequestRecord(
+            record_type=RecordType.PULL_REQUEST, review_email=["cat@acme.com"],
+            author_person=SourcePerson(source_id="src-ann", display_name="ann"),
+            assignee_people=[SourcePerson(source_id="src-dan")],
+            reviewer_people=[SourcePerson(source_id="src-ann"), SourcePerson(source_id="bot", is_service_account=True)],
+            **BASE,
+        )
+        await link_record_people(pr, store, logging.getLogger("t"))
+        assert _edges(store) == {
+            ("users/u-ann", "CREATED_BY"), ("users/u-dan", "ASSIGNED_TO"), ("users/u-ann", "REVIEWED_BY"),
+        }
+
+    def test_a_rebuilt_record_keeps_the_roles_its_stored_fields_name_nobody_in(self) -> None:
+        """The person fields are not stored on the node: a ticket rebuilt from storage rewrites the roles its stored
+        emails name and keeps the edges of every other role (its author, its last editor)."""
+        ticket = TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE)
+        rebuilt, unrebuilt = stored_people(ticket)
+        assert EntityRelations.ASSIGNED_TO.value not in rebuilt.people_unknown
+        assert {EntityRelations.AUTHORED_BY.value, EntityRelations.LAST_MODIFIED_BY.value} <= set(rebuilt.people_unknown)
+        assert unrebuilt == []
+
+    def test_a_pull_request_role_with_names_but_no_emails_is_not_rebuilt(self) -> None:
+        pr = PullRequestRecord(
+            record_type=RecordType.PULL_REQUEST, creator_name="ann", creator_email="ann@acme.com",
+            assignee=["dan", "eve"], assignee_email=["eve@acme.com"], review_name=["cat"], **BASE,
+        )
+        rebuilt, unrebuilt = stored_people(pr)
+        assert unrebuilt == [EntityRelations.ASSIGNED_TO.value, EntityRelations.REVIEWED_BY.value]
+        assert {EntityRelations.ASSIGNED_TO.value, EntityRelations.REVIEWED_BY.value} <= set(rebuilt.people_unknown)
+        assert EntityRelations.CREATED_BY.value not in rebuilt.people_unknown
 
     async def test_ticket_and_project_keep_their_edges(self) -> None:
         store = _store()
@@ -785,3 +822,54 @@ class TestUnknownPeople:
         await link_record_people(record, store, logging.getLogger("t"))
 
         assert _kept(store) == ["LAST_MODIFIED_BY", "SHARED_WITH", "COMMENTED_BY"]
+
+
+def _message(**kw: object) -> MessageRecord:
+    return MessageRecord(record_type=RecordType.MESSAGE, **{**BASE, "connector_name": Connectors.SLACK_WORKSPACE, **kw})
+
+
+class TestChatMessageAuthors:
+    """A chat record holds a run of messages: every writer in it is linked as an author."""
+
+    async def test_every_writer_of_a_burst_is_an_author(self) -> None:
+        store = _store()
+        message = _message(authors=[
+            SourcePerson(source_id="src-ann"), SourcePerson(source_id="src-x", email="bob@acme.com"),
+            SourcePerson(source_id="src-dan"),
+        ])
+        written = await link_record_people(message, store, logging.getLogger("t"))
+        assert _edges(store) == {
+            ("users/u-ann", "AUTHORED_BY"), ("users/u-bob", "AUTHORED_BY"), ("users/u-dan", "AUTHORED_BY"),
+        }
+        assert written == 3
+        assert all(e["sourceTimestamp"] == 1000 for e in _written(store))
+
+    async def test_a_rebuild_with_no_email_or_name_cached_keeps_the_member_as_author(self) -> None:
+        # A reindex in a fresh process has empty user caches: the member is still found by their source id.
+        store = _store()
+        authors = message_authors([{"user": "src-ann", "text": "hi"}], {}, {})
+        await link_record_people(_message(authors=authors), store, logging.getLogger("t"), may_have_edges=True)
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
+
+    async def test_an_app_or_bot_writer_is_never_linked(self) -> None:
+        store = _store()
+        message = _message(authors=[SourcePerson(source_id="src-ann"),
+                                    SourcePerson(source_id="src-dan", is_service_account=True)])
+        await link_record_people(message, store, logging.getLogger("t"))
+        assert _edges(store) == {("users/u-ann", "AUTHORED_BY")}
+
+    async def test_writers_not_read_on_this_save_keep_their_stored_edges(self) -> None:
+        store = _store()
+        await link_record_people(_message(), store, logging.getLogger("t"), may_have_edges=True)
+        assert "AUTHORED_BY" in store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"]
+
+    async def test_writers_read_as_none_replace_the_stored_edges(self) -> None:
+        store = _store()
+        await link_record_people(_message(authors=[]), store, logging.getLogger("t"), may_have_edges=True)
+        assert "AUTHORED_BY" not in store.replace_record_entity_relations.await_args.kwargs["keep_edge_types"]
+
+    async def test_a_mail_still_holds_one_author(self) -> None:
+        store = _store()
+        mail = _mail(from_email="ann@acme.com", authored_by=SourcePerson(email="bob@acme.com"))
+        await link_record_people(mail, store, logging.getLogger("t"))
+        assert [e for e in _edges(store) if e[1] == "AUTHORED_BY"] == [("users/u-ann", "AUTHORED_BY")]

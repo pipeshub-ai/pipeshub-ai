@@ -52,6 +52,7 @@ from app.utils.time_conversion import datetime_to_epoch_ms
 from .common.utils import (
     STALE_RESUME_STATUSES,
     epoch_ms_or_now,
+    github_person,
     listing_payload,
     listing_since,
     milestone_title,
@@ -403,6 +404,10 @@ class PullRequestsSync:
                 if getattr(r, "id", None) is not None and str(r.id) in emails
             ]
             status = _status_from_pr(pr)
+            # By numeric id: GitHub shows no emails, so the email lists alone link only members user sync bound.
+            author_person = github_person(author, emails)
+            assignee_people = [p for p in (github_person(a, emails) for a in assignees) if p is not None]
+            reviewer_people = [p for p in (github_person(r, emails) for r in reviewers) if p is not None]
 
             pr_record = PullRequestRecord(
                 id=str(uuid.uuid4()),
@@ -434,6 +439,11 @@ class PullRequestsSync:
                 creator_email=emails.get(author_id) if author_id else None,
                 review_name=reviewer_logins,
                 review_email=reviewer_emails,
+                author_person=author_person,
+                assignee_people=assignee_people,
+                reviewer_people=reviewer_people,
+                # GitHub names whoever opened a pull request its author.
+                authored_by=author_person,
                 last_commit_sha=getattr(pr.head, "sha", None) if getattr(pr, "head", None) else None,
                 # Both are on the listing payload, unlike `merged_by`.
                 merged_at=datetime_to_epoch_ms(getattr(pr, "merged_at", None)),

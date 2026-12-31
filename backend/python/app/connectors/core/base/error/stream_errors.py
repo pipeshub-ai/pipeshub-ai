@@ -75,6 +75,10 @@ SOURCE_PAUSED_SCOPE_CONNECTOR = "connector"
 SOURCE_WAIT_HEADER = "X-Source-Wait"
 SOURCE_WAIT_SETTLING = "settling"
 
+# On the internal indexing stream's 200: the body starts with keep-alive spaces while the connector is still building
+# it (app/connectors/api/padded_stream.py), so the indexer's overall limit does not apply to it.
+STREAM_PADDED_HEADER = "X-Stream-Padded"
+
 
 def mark_connector_paused(exc: HTTPException) -> HTTPException:
     """Mark a 429 that carries Retry-After as a pause of the whole connector; any other answer is left as it is."""

@@ -638,6 +638,28 @@ class TestCheckDuplicateMd5UnscannedTwin:
         assert result.skip_indexing is True
         assert doc["secretsRedacted"] == mark
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mark", [None, 0, 2])
+    async def test_a_mail_file_reuses_no_twin_however_it_is_marked(self, mark) -> None:
+        # A mail's copy may have been indexed before its decoded text was masked: the mark cannot tell.
+        ep, gp, doc = self._setup(twin_mark=mark)
+
+        result = await ep._check_duplicate_by_md5(b"x", doc, scans_for_secrets=True, mail=True)
+
+        assert result == DedupDecision(rebuild_shared_vrid=True)
+        gp.copy_document_relationships.assert_not_called()
+
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
+    @pytest.mark.asyncio
+    async def test_an_uploaded_mail_still_reuses_a_finished_twin(self) -> None:
+        # Only a scanned mail refuses a twin; an upload's mail is never masked, so any finished copy is the same.
+        ep, _, doc = self._setup(twin_mark=None)
+
+        with patch("app.events.events.get_epoch_timestamp_in_ms", return_value=100):
+            result = await ep._check_duplicate_by_md5(b"x", doc, mail=True)
+
+        assert result.skip_indexing is True
+
     @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.asyncio
     async def test_records_not_scanned_reuse_any_twin(self) -> None:
@@ -3749,6 +3771,54 @@ class TestProcessedTwinAttachOrdering:
             ("sync", "vr-1"),
             ("status", "r1"),
         ]
+
+    @pytest.mark.asyncio
+    async def test_a_repository_mail_does_not_take_a_twin_that_finished_while_it_was_parked(self) -> None:
+        ep, _, _, gp = _make_event_processor()
+        indexing = _twin(indexingStatus=ProgressStatus.IN_PROGRESS.value, processingStartedAt=10**15)
+        steps, _, sync = _record_attach(ep, gp, [[indexing]])
+        # Marked scanned, as a copy indexed before mail text was masked is.
+        gp.get_document = AsyncMock(
+            return_value=_twin(md5Checksum=ep._hash_for_dedup(b"x", "FILE", None), secretsRedacted=0)
+        )
+
+        with sync:
+            result = await ep._check_duplicate_by_md5(b"x", _copy(), scans_for_secrets=True, mail=True)
+
+        assert result.skip_indexing is False
+        assert not any(step[0] in ("edges", "identity") for step in steps)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mail", [True, False])
+    async def test_only_a_repository_mail_does_not_park_behind_a_twin_in_flight(self, mail) -> None:
+        # Parked, a copy takes the twin's result when the twin completes; a mail's twin is not known to be masked.
+        ep, _, _, gp = _make_event_processor()
+        indexing = _twin(indexingStatus=ProgressStatus.IN_PROGRESS.value, processingStartedAt=10**15)
+        steps, _, sync = _record_attach(ep, gp, [[indexing]])
+        gp.get_document = AsyncMock(return_value=indexing | {"md5Checksum": ep._hash_for_dedup(b"x", "FILE", None)})
+        ep.update_record_fields = AsyncMock(return_value=True)
+
+        with sync:
+            result = await ep._check_duplicate_by_md5(b"x", _copy(), scans_for_secrets=True, mail=mail)
+
+        assert result.skip_indexing is not mail
+        parks = [c for c in ep.update_record_fields.await_args_list if c.args[1].get("indexingStatus") == ProgressStatus.QUEUED.value]
+        assert len(parks) == (0 if mail else 1)
+
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
+    @pytest.mark.asyncio
+    async def test_a_scanned_code_file_takes_a_scanned_twin_that_finished_while_it_was_parked(self) -> None:
+        ep, _, _, gp = _make_event_processor()
+        indexing = _twin(indexingStatus=ProgressStatus.IN_PROGRESS.value, processingStartedAt=10**15)
+        steps, _, sync = _record_attach(ep, gp, [[indexing]])
+        gp.get_document = AsyncMock(
+            return_value=_twin(md5Checksum=ep._hash_for_dedup(b"x", "FILE", None), secretsRedacted=0)
+        )
+
+        with sync:
+            result = await ep._check_duplicate_by_md5(b"x", _copy(), scans_for_secrets=True, mail=False)
+
+        assert result.skip_indexing is True
 
 # ===========================================================================
 # Code-graph projection on the duplicate path

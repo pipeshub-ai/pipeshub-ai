@@ -2345,3 +2345,16 @@ class TestGetFreshDatasourceOAuth:
         with pytest.raises(HTTPException) as exc_info:
             await connector._get_fresh_datasource()
         assert exc_info.value.status_code == 409
+
+
+@pytest.mark.parametrize(("sent", "stored"), [
+    (None, None), ({"name": None}, None), ({"name": "High"}, "HIGH"), ({"name": "None"}, "UNKNOWN"),
+    ({"name": "P0"}, "UNKNOWN"), ({"name": "0"}, "UNKNOWN"), ({"name": "Showstopper"}, "Showstopper"),
+])
+def test_priority_as_stored_today(sent, stored) -> None:
+    """Pinned: what the shared priority mapper makes of an issue's priority name here, "None" and "P0" included.
+    Changing Linear's "No priority" must not move it."""
+    conn = _make_connector()
+    issue = {"id": "1", "key": "K-1", "fields": {"summary": "S", "issuetype": {"name": "Task"}, "priority": sent}}
+    priority = conn._extract_issue_data(issue, {})["priority"]
+    assert (priority.value if hasattr(priority, "value") else priority) == stored

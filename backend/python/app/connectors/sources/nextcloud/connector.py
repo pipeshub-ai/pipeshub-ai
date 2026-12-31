@@ -185,6 +185,8 @@ NEXTCLOUD_INFO = (
 class NextcloudAppPasswordRejectedError(ConnectorInitError):
     """Nextcloud answered 401: the app password was revoked, expired or mistyped."""
 
+    log_error_class = "auth_expired"
+
 
 class NextcloudNoFilesystemAccessError(ConnectorInitError):
     """The app password signs in but may not read files: Nextcloud shows the home as empty, with file id -1."""
@@ -799,7 +801,7 @@ class NextcloudConnector(BaseConnector):
     ) -> None:
         if getattr(response, "status", None) != HttpStatusCode.UNAUTHORIZED.value:
             return
-        self.logger.error("❌ Nextcloud rejected the app password (HTTP 401)")
+        self.logger.warning("Nextcloud rejected the app password (HTTP 401)")
         self.app_password_rejected = True
         await self._app_password_rejected(data_source)
 

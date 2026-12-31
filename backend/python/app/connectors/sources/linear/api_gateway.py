@@ -43,6 +43,8 @@ class LinearRateLimited(LinearApiError):
 class LinearAuthError(LinearApiError):
     """The token is missing, expired or revoked."""
 
+    log_error_class = "auth_expired"
+
 
 class LinearForbidden(LinearApiError):
     """Linear refused this one request. The token itself still works."""
