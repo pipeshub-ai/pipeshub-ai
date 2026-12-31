@@ -2873,6 +2873,194 @@ class TestUserSearchCap:
 
         assert any("returns at most" in p for p in connector._sync_problems)
 
+    @pytest.fixture
+    def cap(self, monkeypatch) -> None:
+        from app.connectors.sources.atlassian.confluence_cloud import (
+            connector as module,
+        )
+
+        monkeypatch.setattr(module, "USER_SEARCH_CAP", 150)
+
+    @staticmethod
+    async def _synced(api, db, checkpoints, pages: list) -> ConfluenceConnector:
+        """Two users linked by a sync that read them all, then a sync over ``pages``."""
+        api.on("GET", f"{V1}/search/user", [user_page(0, 2), {"results": []}])
+        connector, _ = await ready_connector(db, checkpoints)
+        connector._account_statuses_known = True
+        await connector._sync_users()
+        api.requests.clear()
+        api.on("GET", f"{V1}/search/user", pages)
+        await connector._sync_users()
+        return connector
+
+    # From 149 on, as from 9,999 with the real cap: https://jira.atlassian.com/browse/CONFCLOUD-77805
+    @pytest.mark.parametrize("last_page", [49, 50])
+    @pytest.mark.parametrize("status", [400, 500])
+    async def test_an_error_at_the_cap_is_the_cap_and_removes_no_one(
+        self, api, db, checkpoints, cap, last_page, status, backoff_sleeps
+    ) -> None:
+        connector = await self._synced(api, db, checkpoints, [
+            user_page(1, 100), user_page(101, last_page), json_response({"message": "no more"}, status=status)])
+
+        assert any("returns at most" in p for p in connector._sync_problems)
+        assert not any("Couldn't read" in p for p in connector._sync_problems)
+        assert db.withdrawn_users == [], "acc-0 may be past the cap"
+        assert connector._user_list_complete is False
+        if status == 400:
+            assert len(api.calls("GET", f"{V1}/search/user")) == 3, "the page past the cap is not asked for again"
+            assert backoff_sleeps == []
+
+    async def test_an_error_before_the_cap_is_a_failed_read(self, api, db, checkpoints, cap) -> None:
+        connector = await self._synced(api, db, checkpoints, [
+            user_page(1, 100), user_page(101, 48), json_response({"message": "no"}, status=400)])
+
+        assert any("Couldn't read the Confluence user list (HTTP 400)" in p for p in connector._sync_problems)
+        assert not any("returns at most" in p for p in connector._sync_problems)
+        assert db.withdrawn_users == []
+
+    async def test_a_user_listed_twice_does_not_make_a_capped_list_complete(self, api, db, checkpoints, cap) -> None:
+        connector = await self._synced(api, db, checkpoints, [user_page(1, 100), user_page(100, 50), {"results": []}])
+
+        assert any("returns at most" in p for p in connector._sync_problems)
+        assert db.withdrawn_users == [], "149 distinct users in 150 rows: acc-0 may be past the cap"
+
+
+def user_page(first: int, count: int) -> dict[str, Any]:
+    return {"results": [{"user": {"accountId": f"acc-{i}", "displayName": f"User {i}"}, "email": f"user{i}@acme.com"}
+                        for i in range(first, first + count)], "_links": {"base": WIKI}}
+
+
+BAD_REQUEST = {"statusCode": 400, "message": (
+    "Could not parse cql for 'Ana Lima' ana@acme.com ana%40acme.com cursor=CUR9 "
+    "at /wiki/rest/api/search/user?cql=type%3Duser&start=2 https://acme.atlassian.net/x?token=T0P " + "x" * 5000)}
+
+
+class TestAFailedListingPageIsAskedForOnceMore:
+    RETRY = 2.0
+
+    @staticmethod
+    async def _linked(api, db, checkpoints) -> ConfluenceConnector:
+        api.on("GET", f"{V1}/search/user", [user_page(0, 4), {"results": []}])
+        connector, _ = await ready_connector(db, checkpoints)
+        connector._account_statuses_known = True
+        await connector._sync_users()
+        api.requests.clear()
+        return connector
+
+    def _starts(self, api) -> list[str]:
+        return [AtlassianApiStub.query(r)["start"] for r in api.calls("GET", f"{V1}/search/user")]
+
+    async def test_a_page_that_fails_once_is_read_and_the_list_is_whole(
+        self, api, db, checkpoints, backoff_sleeps
+    ) -> None:
+        connector = await self._linked(api, db, checkpoints)
+        api.on("GET", f"{V1}/search/user", [
+            user_page(0, 2), json_response(BAD_REQUEST, status=400), user_page(2, 1), {"results": []}])
+
+        await connector._sync_users()
+
+        assert self._starts(api) == ["0", "2", "2", "3"]
+        assert backoff_sleeps == [self.RETRY]
+        assert connector._sync_problems == []
+        assert connector._user_list_complete is True
+        assert [u.source_user_id for u in db.withdrawn_users] == ["acc-3"], "the list was read to its end"
+
+    async def test_a_page_that_fails_twice_keeps_every_link_and_says_so(
+        self, api, db, checkpoints, backoff_sleeps, caplog
+    ) -> None:
+        connector = await self._linked(api, db, checkpoints)
+        api.on("GET", f"{V1}/search/user", [user_page(0, 2), json_response(BAD_REQUEST, status=400)])
+
+        with caplog.at_level(logging.WARNING):
+            await connector._sync_users()
+
+        assert self._starts(api) == ["0", "2", "2"], "once more, and no further"
+        assert backoff_sleeps == [self.RETRY]
+        assert db.withdrawn_users == []
+        assert connector._user_list_complete is False
+        (problem,) = connector._sync_problems
+        assert "Couldn't read the Confluence user list (HTTP 400)" in problem
+        assert "no user was removed" in problem
+        assert "Could not parse" not in problem, "Atlassian's reason is for the log only"
+
+        lines = [r.getMessage() for r in caplog.records if "Confluence user list" in r.getMessage()]
+        assert len(lines) == 2
+        for line in lines:
+            assert "at position 2 (HTTP 400, 400: Could not parse cql for" in line
+            assert len(line) < 400
+            for private in ("Ana", "Lima", "acme", "CUR9", "T0P", "type%3Duser"):
+                assert private not in line
+
+    @pytest.mark.parametrize("status", [429, 500, 503])
+    async def test_a_status_the_http_client_retries_is_not_retried_again(self, api, db, checkpoints, status) -> None:
+        connector = await self._linked(api, db, checkpoints)
+        api.on("GET", f"{V1}/search/user", [user_page(0, 2), json_response({"message": "busy"}, status=status)])
+        # The client's own retries are in its transport, which the stub replaces: one call here is one of its rounds.
+        await connector._sync_users()
+
+        assert self._starts(api) == ["0", "2"]
+        assert any(f"(HTTP {status})" in p for p in connector._sync_problems)
+
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_refused_list_is_not_retried(self, api, db, checkpoints, status, backoff_sleeps) -> None:
+        connector = await self._linked(api, db, checkpoints)
+        api.on("GET", f"{V1}/search/user", json_response({"message": "no"}, status=status))
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._sync_users()
+
+        assert self._starts(api) == ["0"]
+        assert backoff_sleeps == []
+
+    async def test_a_quota_spent_before_the_second_try_stops_the_run(self, api, db, checkpoints) -> None:
+        connector = await self._linked(api, db, checkpoints)
+        failed = json_response({"message": "no"}, status=400)
+        calls: list[int] = []
+
+        async def page(_ds: ConfluenceDataSource) -> Any:  # noqa: ANN401
+            calls.append(1)
+            if len(calls) == 2:
+                raise AtlassianQuotaExhausted(time.time() + 600)
+            return MagicMock(status=failed.status_code, json=failed.json)
+
+        with pytest.raises(AtlassianQuotaExhausted):
+            await connector._read_site_listing("user list", page, position=0)
+        assert len(calls) == 2
+
+    async def test_a_run_stopped_during_the_wait_asks_nothing_more(self, api, db, checkpoints, monkeypatch) -> None:
+        from app.connectors.sources.atlassian.confluence_cloud import (
+            connector as module,
+        )
+
+        connector = await self._linked(api, db, checkpoints)
+        api.on("GET", f"{V1}/search/user", json_response({"message": "no"}, status=400))
+        monkeypatch.setattr(module.asyncio, "sleep", AsyncMock(side_effect=asyncio.CancelledError), raising=False)
+
+        with pytest.raises(asyncio.CancelledError):
+            await connector._sync_users()
+        assert self._starts(api) == ["0"]
+
+    async def test_the_space_list_gets_the_same_second_try(self, api, db, checkpoints, backoff_sleeps) -> None:
+        connector, _ = await ready_connector(db, checkpoints)
+        api.on("GET", f"{V2}/spaces/1/permissions", {"results": []})
+        api.on("GET", f"{V2}/spaces", [
+            json_response({"message": "no"}, status=400),
+            {"results": [{"id": "1", "key": "ENG", "name": "Engineering"}], "_links": {"base": WIKI}}])
+
+        assert [s.short_name for s in await connector._sync_spaces()] == ["ENG"]
+        assert backoff_sleeps == [self.RETRY]
+        assert connector._space_listing_complete is True
+
+    async def test_the_group_list_gets_the_same_second_try(self, api, db, checkpoints, backoff_sleeps) -> None:
+        connector, _ = await ready_connector(db, checkpoints)
+        api.on("GET", f"{V1}/group", [json_response({"message": "no"}, status=400), {"results": []}])
+
+        await connector._sync_user_groups()
+
+        assert len(api.calls("GET", f"{V1}/group")) == 2
+        assert backoff_sleeps == [self.RETRY]
+        assert connector._sync_problems == []
+
 
 def comment_on(page_id: str, when: str) -> dict[str, Any]:
     return {"id": f"c-{page_id}-{when}", "type": "comment", "version": {"when": when},
