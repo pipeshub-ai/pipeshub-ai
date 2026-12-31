@@ -25,19 +25,31 @@ from __future__ import annotations
 
 import html as html_lib
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
 from app.connectors.sources.google.common.gmail_message_parts import decode_body_data
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 GMAIL_ATTACHMENT_RULE_VERSION = 1
 
 _OPAQUE = frozenset({"application/pkcs7-mime", "application/x-pkcs7-mime", "multipart/encrypted"})
 _SIGNATURES = frozenset({"application/pkcs7-signature", "application/x-pkcs7-signature", "application/pgp-signature"})
-_TAG = re.compile(r"<[a-z][^>]*>", re.IGNORECASE)
-_ATTRIBUTE_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
-_STYLE_BLOCK = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
-_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)""", re.IGNORECASE)
+# The body is the sender's, and the scan runs on the sync's event loop. A pattern that searches to the end for every
+# opener that never closes ("<a", "<style>", "url(") costs time quadratic in the body, so the scanners below move only
+# forward. They find exactly what these patterns found as findall/finditer: ``<[a-z][^>]*>`` for a tag,
+# ``<style\b[^>]*>(.*?)</style\s*>`` for a style block. Possessive quantifiers (``*+``) do not change what a pattern
+# matches here, only that it does not backtrack into a run it cannot use.
+_TAG_START = re.compile(r"<[a-z]", re.IGNORECASE)
+_ATTRIBUTE_VALUE = re.compile(r"""=\s*+(?:"([^"]*+)"|'([^']*+)'|([^\s"'=<>`]++))""")
+_STYLE_START = re.compile(r"<style\b", re.IGNORECASE)
+_STYLE_END = re.compile(r"</style\s*+>", re.IGNORECASE)
+_CSS_URL_START = re.compile(r"url\(", re.IGNORECASE)
+_CSS_URL = re.compile(r"""url\(\s*+(?:"([^"]*+)"|'([^']*+)'|([^)\s]*+))\s*+\)""", re.IGNORECASE)
+_CSS_URL_QUOTED = re.compile(r"""url\((?:"([^"]*+)"|'([^']*+)')\s*+\)""", re.IGNORECASE)
+_CSS_URL_UNQUOTED_RUN = re.compile(r"\s*+[^)\s]*+")
 
 
 def _parts(part: dict[str, Any]) -> list[dict[str, Any]]:
@@ -62,16 +74,54 @@ def _cid(value: str) -> str | None:
     return unquote(value[4:]).strip().lower()
 
 
+def _tags(text: str) -> Iterator[str]:
+    position = 0
+    while start := _TAG_START.search(text, position):
+        end = text.find(">", start.end())
+        if end < 0:  # no later opener can close either
+            return
+        yield text[start.start():end + 1]
+        position = end + 1
+
+
+def _style_blocks(text: str) -> Iterator[str]:
+    position = 0
+    while start := _STYLE_START.search(text, position):
+        opened = text.find(">", start.end())
+        closing = _STYLE_END.search(text, opened + 1) if opened >= 0 else None
+        if closing is None:  # no later block can close either
+            return
+        yield text[opened + 1:closing.start()]
+        position = closing.end()
+
+
+def _css_urls(text: str) -> Iterator[str]:
+    """The value of each CSS ``url()`` in ``text``, as ``_CSS_URL.finditer`` finds them.
+
+    An unquoted value that fails ends at the same place for every ``url(`` that starts inside it, and fails there
+    the same way, so only a quoted value can still match at those; the run is not read again for each of them."""
+    position, failed_run_end = 0, -1
+    while start := _CSS_URL_START.search(text, position):
+        inside = start.end() < failed_run_end
+        found = (_CSS_URL_QUOTED if inside else _CSS_URL).match(text, start.start())
+        if found:
+            yield next(group for group in found.groups() if group is not None)
+            position = found.end()
+            continue
+        if not inside:
+            failed_run_end = _CSS_URL_UNQUOTED_RUN.match(text, start.end()).end()
+        position = start.start() + 1
+
+
 def _cid_references(text: str) -> set[str]:
     values: list[str] = []
-    for tag in _TAG.findall(text):
+    for tag in _tags(text):
         for match in _ATTRIBUTE_VALUE.finditer(tag):
             value = next(group for group in match.groups() if group is not None)
             values.append(value)
-            values.extend(next(g for g in url.groups() if g is not None)
-                          for url in _CSS_URL.finditer(html_lib.unescape(value)))
-    for block in _STYLE_BLOCK.findall(text):
-        values.extend(next(g for g in url.groups() if g is not None) for url in _CSS_URL.finditer(block))
+            values.extend(_css_urls(html_lib.unescape(value)))
+    for block in _style_blocks(text):
+        values.extend(_css_urls(block))
     return {cid for cid in map(_cid, values) if cid}
 
 
