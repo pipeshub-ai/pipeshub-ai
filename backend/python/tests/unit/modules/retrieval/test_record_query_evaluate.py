@@ -330,6 +330,22 @@ def test_a_record_without_the_grouped_value_is_reported_apart_so_groups_add_up(g
     assert sum(g.count for g in real + others) == len(rows)
 
 
+def test_a_grouping_by_person_tells_somebody_named_and_not_linked_from_nobody() -> None:
+    linked = _ticket("a", people=[{"role": "ASSIGNED_TO", "id": "ravi", "name": "Ravi"}])
+    named, nobody = _ticket("b"), _ticket("c")
+    for row in (linked, named, nobody):
+        row["assigneeStated"] = row is not nobody
+    query, known = q(group_by={"person_role": "assignee"}), {ROLE_CARRIERS: frozenset({"TICKET:ASSIGNED_TO"})}
+    others = unassigned(query, [{**row, **known} for row in (linked, named, nobody)])
+    assert [(g.key, g.label, g.count) for g in others] == [
+        ("no_value", "(no assignee)", 1), ("named_only", "(assignee named, not linked)", 1)]
+    # Of a connector not checked yet nobody knows whether a ticket nobody is linked to has none; a named one is told either way.
+    assert [(g.label, g.count) for g in unassigned(query, [linked, named, nobody])] == [
+        ("(assignee named, not linked)", 1), ("unknown (assignee not known)", 1)]
+    # Whoever is named there may be a person of a group of their own.
+    assert [may_be_in_another_group(query, {**row, **known}) for row in (linked, named, nobody)] == [False, True, False]
+
+
 def test_with_no_role_asked_another_persons_role_does_not_rule_out_a_hit_in_recall() -> None:
     row = _ticket("a", people=[{"role": "REPORTED_BY", "id": "bob", "name": "Bob"}])
     any_role = q(where=[{"person": {"ids": ["priya"]}}]).where
@@ -498,6 +514,18 @@ class TestChatRecordWithNoAuthorEdge:
         query = q(group_by={"person_role": "author"})
         assert may_be_in_another_group(query, self._row("MESSAGE")) is True
         assert may_be_in_another_group(query, self._row("MAIL")) is False
+
+    @pytest.mark.parametrize("group_by", [{"person_role": "author"}, {"by_person": True}])
+    def test_one_author_edge_does_not_say_the_chat_record_has_no_other_author(self, group_by: dict) -> None:
+        # Ann linked, Bob's person write failed (or Bob is an app or of another organization): nothing stored says
+        # the edges are every writer, so Bob's group may be missing the record.
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        query = q(group_by=group_by)
+        assert may_be_in_another_group(query, self._row("MESSAGE", ann)) is True
+        assert may_be_in_another_group(query, self._row("MAIL", ann)) is False
+        # The condition stays exact: someone wrote it.
+        assert (self._value(self._row("MESSAGE", ann), missing=True),
+                self._value(self._row("MESSAGE", ann), missing=False)) == (False, True)
 
     def test_the_unassigned_lines_keep_a_chat_record_with_no_edge_apart_from_no_author(self) -> None:
         query = q(group_by={"person_role": "author"})

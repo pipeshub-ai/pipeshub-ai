@@ -352,6 +352,7 @@ def _cited_blocks(context: "AgentContext", refs: dict[str, str]) -> list[dict[st
 def _carried(context: "AgentContext", part: list[Any], refs: object) -> list[Any]:
     """A part of the kept turn with its refs made this request's, each for the source it stood for (`refs`, as the turn
     was kept); a ref it doesn't name (a turn kept before refs were) can't be cited."""
+    from app.agents.agent_loop.server_lists import without_list_offer
     from app.utils.chat_helpers import CitationRefMapper
     from app.utils.citations import carry_request_refs
 
@@ -359,7 +360,7 @@ def _carried(context: "AgentContext", part: list[Any], refs: object) -> list[Any
     mapper = context.tool_state.get("citation_ref_mapper")
     if not isinstance(mapper, CitationRefMapper):
         mapper = context.tool_state["citation_ref_mapper"] = CitationRefMapper()
-    return [_with_texts(m, lambda text: carry_request_refs(text, known, mapper.get_or_create_ref)) for m in part]
+    return [_with_texts(m, lambda text: carry_request_refs(without_list_offer(text), known, mapper.get_or_create_ref)) for m in part]
 
 
 async def keep(context: "AgentContext", agent: "Agent", *, call_id: Optional[str], ttl_seconds: int) -> None:

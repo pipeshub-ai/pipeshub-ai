@@ -141,6 +141,7 @@ from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
     MAIL_SCHEMA_GENERATION,
+    MESSAGE_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
@@ -600,6 +601,7 @@ MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth
 # poll and the 1620 handling of the client all read this table. Neo4j and PostgreSQL store no schema, so they have no counterpart.
 TYPED_SCHEMA_GUARDS: tuple[tuple[str, dict[str, Any], int], ...] = (
     (CollectionNames.MAILS.value, mail_record_schema, MAIL_SCHEMA_GENERATION),
+    (CollectionNames.MESSAGES.value, message_record_schema, MESSAGE_SCHEMA_GENERATION),
 )
 
 # Collection definitions with their schemas

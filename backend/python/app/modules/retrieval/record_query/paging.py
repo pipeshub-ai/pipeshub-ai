@@ -122,6 +122,11 @@ def page(
     return [r for _, r in shown], start, next_cursor, True
 
 
+def in_order(rows: list[Row], *, sort: str, value_of: ValueOf, most: int) -> list[Row]:
+    """The first ``most`` of ``rows`` as their pages show them, one page after the other."""
+    return sorted(rows, key=lambda r: sort_key(r, sort, value_of))[:most]
+
+
 __all__ = [
-    "INVALID_CURSOR", "NEWEST", "OLDEST", "candidate_key", "decode_cursor", "encode_cursor", "page", "sort_key",
+    "INVALID_CURSOR", "NEWEST", "OLDEST", "candidate_key", "decode_cursor", "encode_cursor", "in_order", "page", "sort_key",
 ]

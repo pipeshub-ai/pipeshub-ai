@@ -43,6 +43,8 @@ class Node:
     updated: int = 0
     # (person-role edge type, person id)
     people: list[tuple[str, str]] = field(default_factory=list)
+    # Whether the node names an assignee, linked or not; None as for a record with no Ticket or pull request node.
+    states_assignee: bool | None = None
     content_state: str | None = None
 
 
@@ -160,6 +162,7 @@ class WorkGraph:
             "people": [{"role": e, "id": pid, "name": pid} for e, pid in node.people], "organizations": [],
             "links": [{"id": b if a == node.id else a, "relation": rel} for a, b, rel in self.links
                       if node.id in (a, b)],
+            "assigneeStated": node.states_assignee,
         }
         if parents:
             row["parentIds"] = self._parents(node)

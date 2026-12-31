@@ -15,6 +15,7 @@ import {
   namesARead,
   parseSourcesRead,
   readAsAgent,
+  readByAsker,
   sourcesReadOfRun,
   withAllNamed,
   withCallsCounted,
@@ -92,6 +93,41 @@ describe('sourcesRead: what a durable run read', () => {
       expect(sourcesReadOfRun(later, 'r', [child])).to.deep.equal({ recordIds: ['a', 'b', 'c', 'd'], complete: true, counted: ['d'] });
       for (const counted of ['a', ['a', 1], [''], null]) expect(parseSourcesRead({ ...read, counted })).to.not.have.property('counted');
       expect(parseSourcesRead({ ...read, complete: false })).to.not.have.property('counted');
+    });
+
+    it('lists apart what the figures of a call rest on, until a call or a child reads or counts one of them', () => {
+      const entry = (skill: string, ...ids: string[]) => ({ skill, label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false } });
+      const events = [recorded('r', { knownRecordIds: ['c'], skillLabels: [entry('harness/tallied', 'a', 'b')] })];
+      const read = { recordIds: ['a', 'b', 'c'], complete: true, tallied: ['a', 'b'] };
+      expect(sourcesReadOfRun(events, 'r')).to.deep.equal(read);
+      expect(parseSourcesRead(read)).to.deep.equal(read);
+      expect(readByAsker(read)).to.deep.equal(['c']);
+      // Said of a list that is not whole as well: what it names stays no more than that.
+      expect(parseSourcesRead({ ...read, complete: false })).to.deep.equal({ ...read, complete: false });
+      // A server that does not know the entry takes it for any other label: its records count for everyone.
+      const unknown = JSON.parse(JSON.stringify(events).replace('harness/tallied', 'harness/not-known-here'));
+      expect(sourcesReadOfRun(unknown, 'r')).to.deep.equal({ recordIds: ['a', 'b', 'c'], complete: true, told: ['a', 'b'] });
+      for (const more of [{ records: { v: { id: 'a' } } }, { knownRecordIds: ['a'] }]) {
+        expect(sourcesReadOfRun([...events, recorded('r', more)], 'r')).to.deep.equal({ ...read, tallied: ['b'] });
+        expect(sourcesReadOfRun([recorded('r', more), ...events], 'r')).to.deep.equal({ ...read, tallied: ['b'] });
+      }
+      const counts = recorded('r', { knownRecordIds: ['a'], skillLabels: [entry('harness/counted', 'a')] });
+      expect(sourcesReadOfRun([...events, counts], 'r')).to.deep.equal({ ...read, counted: ['a'], tallied: ['b'] });
+      expect(sourcesReadOfRun(events, 'r', [{ recordIds: ['b', 'd'], complete: true, tallied: ['d'] }])).to.deep.equal({
+        recordIds: ['a', 'b', 'c', 'd'], complete: true, tallied: ['a', 'd'],
+      });
+      // One that says it is not whole, or can't be read, leaves the list open.
+      for (const label of [{ complete: false, sources: [] }, null, { complete: true }])
+        expect(sourcesReadOfRun([recorded('r', { skillLabels: [{ skill: 'harness/tallied', label }] })], 'r')).to.deep.include({ complete: false });
+      for (const tallied of ['a', ['a', 1], [''], null]) expect(parseSourcesRead({ ...read, tallied })).to.not.have.property('tallied');
+    });
+
+    it('a list with more figures than it can hold keeps what the run read, and none of what it only tallied', () => {
+      const ids = (n: number) => Array.from({ length: n }, (_, i) => `r${String(i).padStart(5, '0')}`);
+      const tallies = (n: number) => recorded('r', { skillLabels: [{ skill: 'harness/tallied', label: { complete: true, sources: ids(n).map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false } }] });
+      const reads = recorded('r', { knownRecordIds: ['z'] });
+      expect(sourcesReadOfRun([tallies(MAX_SOURCES_READ), reads], 'r')).to.deep.equal({ recordIds: ['z'], complete: false });
+      expect(sourcesReadOfRun([tallies(MAX_SOURCES_READ - 1), reads], 'r')).to.deep.include({ complete: true });
     });
 
     it('an item naming no record, a child nobody could read or too many ids leave it incomplete', () => {
