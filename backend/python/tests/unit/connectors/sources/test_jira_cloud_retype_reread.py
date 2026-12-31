@@ -265,12 +265,13 @@ async def test_the_listing_is_marked_done_only_after_the_issues_it_could_not_wri
     _owed_project(points)
     _walking(connector, points)
     walk = connector._fetch_issues_batched
-    writes: list[set[str]] = []
+    writes: list[tuple[Any, Any]] = []
     update = points.update
 
     async def noting(key: str, data: dict[str, Any]) -> None:
-        writes.append(set(data) & {"issues_to_retry", "attributes_reread"})
         await update(key, data)
+        held = points.saved.get("project_PROJ", {})
+        writes.append((held.get("issues_to_retry"), held.get("attributes_reread")))
 
     connector.issues_sync_point.update_sync_point = AsyncMock(side_effect=noting)
 
@@ -281,10 +282,10 @@ async def test_the_listing_is_marked_done_only_after_the_issues_it_could_not_wri
 
     connector._fetch_issues_batched = failing_one
     stats = await connector._sync_project_issues(MagicMock(short_name="PROJ", external_group_id="P1"), [], 1)
-    marks = [i for i, w in enumerate(writes) if "attributes_reread" in w]
-    saved = [i for i, w in enumerate(writes) if "issues_to_retry" in w
-             and json.loads(points.saved["project_PROJ"]["issues_to_retry"]) == ["10001"]]
+    marks = [i for i, (_retry, mark) in enumerate(writes) if mark == "t1"]
+    saved = [i for i, (retry, _mark) in enumerate(writes) if retry and json.loads(retry) == ["10001"]]
     assert marks and saved and saved[0] < marks[0]
+    assert all(json.loads(writes[i][0] or "[]") == ["10001"] for i in marks), "never marked without the retry"
     assert json.loads(points.saved["project_PROJ"]["issues_to_retry"]) == ["10001"]
     assert stats["listed_whole"] and not stats["reread_covered"], "covered only once the retry is written"
 
