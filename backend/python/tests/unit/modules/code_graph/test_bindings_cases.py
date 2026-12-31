@@ -381,6 +381,20 @@ def test_a_module_def_inside_a_class_chain_lambda_stays_the_modules() -> None:
                                           ("py:example.other", "other", None)}
 
 
+def test_a_long_class_chain_is_scanned_in_one_pass() -> None:
+    import time
+
+    from app.modules.parsers.code_parser.bindings import _pybind
+    from app.modules.parsers.code_parser.models import ParsedFile
+    # The full parser is too slow on a file this size to time the chain scan alone.
+    defs = "".join(f'\n    .def("m{i}", &Pet::m{i}, "{"x" * 300}")' for i in range(6000))
+    parsed = ParsedFile(language="cpp")
+    started = time.perf_counter()
+    _pybind(parsed, f"PYBIND11_MODULE(example, m) {{\n  py::class_<Pet>(m, \"Pet\"){defs};\n}}\n".encode())
+    assert time.perf_counter() - started < 6      # quadratic, recounting the chain prefix per `.def` took about 12 s
+    assert len(parsed.pending) == 6001 and parsed.pending[-1].context == "py:example.Pet.m5999"
+
+
 @pytest.mark.asyncio
 async def test_a_submodules_stub_is_bound_to_its_registration(graph, index_file) -> None:
     from .test_bindings_pybind import EXT

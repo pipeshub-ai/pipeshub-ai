@@ -285,10 +285,13 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
             registrations.append((prefix, cls.group(1), cls.start()))
             end = _statement_end(braces, cls.end())
             chain, chain_braces = code[cls.end():end], braces[cls.end():end]
+            depth, scanned = 0, 0      # bracket depth of chain_braces[:scanned], carried so each byte is counted once
             for meth in _CHAINED.finditer(chain):
                 # The chain's own `.def` is outside its brackets; one in a lambda body (`m.def`) is the module's.
-                before = chain_braces[:meth.start()]
-                if sum(map(before.count, "({[")) - sum(map(before.count, ")}]")) == -1:
+                segment = chain_braces[scanned:meth.start()]
+                depth += sum(map(segment.count, "({[")) - sum(map(segment.count, ")}]"))
+                scanned = meth.start()
+                if depth == -1:
                     registrations.append((f"{prefix}.{meth.group(1)}", meth.group(2), cls.end() + meth.start()))
                     chained_ends.add(cls.end() + meth.end())
         registrations.extend((f"{prefixes[d.group(1)]}.{d.group(2)}", d.group(3), d.start())
