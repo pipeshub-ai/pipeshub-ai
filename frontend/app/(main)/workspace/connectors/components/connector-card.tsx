@@ -121,6 +121,7 @@ export function ConnectorCard({
         />
       ) : (
         <ActiveInstanceBar
+          name={connector.name}
           activeCount={activeInstanceCount}
           inactiveCount={inactiveInstanceCount}
           onAdd={
@@ -179,11 +180,13 @@ function SetupButton({
 
 /** Instance badge bar: shows active (green) and/or inactive (amber) pills + "+" add button. */
 function ActiveInstanceBar({
+  name,
   activeCount,
   inactiveCount,
   onAdd,
   onBadgeClick,
 }: {
+  name: string;
   activeCount: number;
   inactiveCount: number;
   onAdd?: () => void;
@@ -198,6 +201,9 @@ function ActiveInstanceBar({
     onBadgeClick?.();
   };
 
+  const activeLabel = activeCount === 1 ? t('workspace.actions.card.activeOne') : t('workspace.actions.card.activeMany', { count: activeCount });
+  const inactiveLabel = inactiveCount === 1 ? t('workspace.actions.card.inactiveOne') : t('workspace.actions.card.inactiveMany', { count: inactiveCount });
+
   return (
     <Flex align="center" gap="2" style={{ width: '100%', overflow: 'hidden' }}>
       {/* Scrollable pills container */}
@@ -209,46 +215,54 @@ function ActiveInstanceBar({
       >
         {/* Active pill */}
         {activeCount > 0 && (
-          <Flex
-            align="center"
-            justify="center"
+          <button
+            type="button"
+            aria-label={`${name}: ${activeLabel}`}
             onClick={handleBadgeClick}
             style={{
+              appearance: 'none',
+              border: 'none',
+              outlineOffset: -2, // the row clips a focus ring outside
               // Pills share the row equally and never shrink below their label (the row scrolls instead)
               flex: '1 0 0', minWidth: 'max-content',
               height: isMobile ? 44 : 32, // same as the Set up and + buttons beside it
               borderRadius: 'var(--radius-2)',
               backgroundColor: 'var(--green-a3)',
-              padding: '0 8px',
+              paddingBlock: 0,
+              paddingInline: 'var(--space-2)',
               cursor: 'pointer',
             }}
           >
             <Text size="1" weight="medium" style={{ color: 'var(--green-a11)', whiteSpace: 'nowrap' }}>
-              {activeCount === 1 ? t('workspace.actions.card.activeOne') : t('workspace.actions.card.activeMany', { count: activeCount })}
+              {activeLabel}
             </Text>
-          </Flex>
+          </button>
         )}
 
         {/* Inactive pill */}
         {inactiveCount > 0 && (
-          <Flex
-            align="center"
-            justify="center"
+          <button
+            type="button"
+            aria-label={`${name}: ${inactiveLabel}`}
             onClick={handleBadgeClick}
             style={{
+              appearance: 'none',
+              border: 'none',
+              outlineOffset: -2, // the row clips a focus ring outside
               // Pills share the row equally and never shrink below their label (the row scrolls instead)
               flex: '1 0 0', minWidth: 'max-content',
               height: isMobile ? 44 : 32, // same as the Set up and + buttons beside it
               borderRadius: 'var(--radius-2)',
               backgroundColor: 'var(--amber-a3)',
-              padding: '0 8px',
+              paddingBlock: 0,
+              paddingInline: 'var(--space-2)',
               cursor: 'pointer',
             }}
           >
             <Text size="1" weight="medium" style={{ color: 'var(--amber-a11)', whiteSpace: 'nowrap' }}>
-              {inactiveCount === 1 ? t('workspace.actions.card.inactiveOne') : t('workspace.actions.card.inactiveMany', { count: inactiveCount })}
+              {inactiveLabel}
             </Text>
-          </Flex>
+          </button>
         )}
       </Flex>
 

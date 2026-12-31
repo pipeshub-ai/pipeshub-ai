@@ -77,8 +77,9 @@ describe('Team connectors page: custom sources switched off, some exist', () => 
     renderInTheme(<TeamConnectorsPage />);
     const card = await screen.findByTestId('connector-card-Custom Source');
     expect(within(card).queryByTestId('connector-add-instance')).toBeNull();
-    fireEvent.click(card);
-    expect(nav.push).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Custom%20Source');
+    // A button, so that the keyboard gets there as well.
+    fireEvent.click(within(card).getByRole('button', { name: 'Custom sources: 1 active instance' }));
+    expect(nav.push).toHaveBeenCalledExactlyOnceWith('/workspace/connectors/team/?connectorType=Custom%20Source');
   });
 
   it('tells their page that the switch is off', async () => {

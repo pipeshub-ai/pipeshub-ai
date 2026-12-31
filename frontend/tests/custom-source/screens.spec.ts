@@ -213,7 +213,9 @@ for (const theme of ['light', 'dark'] as const) {
         const card = page.getByTestId('connector-card-Custom Source');
         await expect(card).toBeVisible();
         await shot(page, '9-connectors');
-        await card.getByText('Custom sources').click();
+        // With the keyboard alone, too.
+        await card.getByRole('button', { name: 'Custom sources: 1 active instance' }).focus();
+        await page.keyboard.press('Enter');
         await expect(page.getByText('CRM notes')).toBeVisible();
       });
 
