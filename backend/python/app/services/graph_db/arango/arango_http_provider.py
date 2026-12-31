@@ -131,6 +131,10 @@ from app.modules.indexing.record_diagnostics import WriteKind, aql_parts
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.named_entities.graph_ops import NamedEntityGraphMixin
 from app.modules.pipeline import parser_identity
+from app.modules.retrieval.record_fields import (
+    MAIL_FIELDS_NOT_ANSWERED,
+    MAIL_LIST_CUT_AT,
+)
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
@@ -310,6 +314,7 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    PUSHED_MAIL_TEXT,
     WALK_EDGES_PER_NODE,
     WALK_PARENTS_PER_RECORD,
     CandidateKey,
@@ -325,7 +330,6 @@ from app.services.graph_db.common.record_query_rows import (
     walk_levels,
     with_walked_records,
 )
-from app.modules.retrieval.record_fields import MAIL_FIELDS_NOT_ANSWERED, MAIL_LIST_CUT_AT
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -28648,7 +28652,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         # none of the wanted values; ``any_mail`` drops one only when that holds for every branch.
         mail_groups = [[entry] for entry in pushed.get("mail", [])] + list(pushed.get("any_mail", []))
         if mail_groups:
-            bind_vars["mail_cut"], bind_vars["mail_unanswered"] = MAIL_LIST_CUT_AT, sorted(MAIL_FIELDS_NOT_ANSWERED)
+            bind_vars["mail_unanswered"] = sorted(MAIL_FIELDS_NOT_ANSWERED)
         mails = CollectionNames.MAILS.value
         for i, entries in enumerate(mail_groups):
             misses = " AND ".join(self._record_query_mail_miss(entry, f"mail_{i}_{j}", bind_vars)
@@ -28717,9 +28721,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         holding a wanted value, no list among them at the writers' cut."""
         bind_vars[name] = list(entry["values"])
         props = pushed_mail_properties(entry)
-        held = " AND ".join((f"IS_ARRAY(m.{p})" if is_list else f"m.{p} != null") for p, is_list in props)
+        held = " AND ".join((f"IS_ARRAY(m.{p})" if is_list else f"m.{p} != null"
+                             + (f' AND m.{p} != ""' if p in PUSHED_MAIL_TEXT else "")) for p, is_list in props)
         hits = " OR ".join((f"m.{p} ANY IN @{name}" if is_list else f"m.{p} IN @{name}") for p, is_list in props)
         cut = [f"LENGTH(m.{p}) >= @mail_cut" for p, is_list in props if is_list]
+        if cut:
+            # Bound only when read: ArangoDB refuses a query that binds a name it does not use.
+            bind_vars["mail_cut"] = MAIL_LIST_CUT_AT
         return f"({held} AND NOT ({hits})" + (f" AND NOT ({' OR '.join(cut)})" if cut else "") + ")"
 
     @staticmethod

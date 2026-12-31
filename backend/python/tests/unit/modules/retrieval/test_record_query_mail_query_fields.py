@@ -14,7 +14,11 @@ from typing import Any
 
 import pytest
 
-from app.agents.actions.knowledge_graph.ops.record_query import field_guide, type_fields_guide, work_guide
+from app.agents.actions.knowledge_graph.ops.record_query import (
+    field_guide,
+    type_fields_guide,
+    work_guide,
+)
 from app.config.constants.arangodb import Connectors
 from app.modules.dashboards.generated import enums as dashboard_enums
 from app.modules.record_index import projection as record_index_projection
@@ -36,7 +40,10 @@ from app.modules.retrieval.record_query.evaluate import evaluate_all, field_valu
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from app.schema.arango.documents import mail_record_schema
-from app.services.graph_db.common.record_query_rows import PUSHED_MAIL_PROPERTIES, pushed_mail_properties
+from app.services.graph_db.common.record_query_rows import (
+    PUSHED_MAIL_PROPERTIES,
+    pushed_mail_properties,
+)
 from app.services.graph_db.postgres import record_query as pg
 from app.services.graph_db.postgres.kg.listing import Params
 from app.utils import mail_address
@@ -473,7 +480,7 @@ def test_the_cut_is_bound_only_where_a_list_is_read(entry: dict[str, Any]) -> No
         bound: dict[str, Any] = {}
         text = build(entry, "mail_0_0", bound)
         # ArangoDB refuses a query that binds a name it does not read.
-        assert {n for n in bound} == set(re.findall(rf"\{mark}(\w+)", text)), text
+        assert set(bound) == set(re.findall(rf"\{mark}(\w+)", text)), text
     listed: dict[str, Any] = {}
     ArangoHTTPProvider._record_query_mail_miss({"properties": ["toAddresses"], "values": ["a@b.c"]}, "mail_0_0", listed)
     assert listed["mail_cut"] == MAIL_LIST_CUT_AT

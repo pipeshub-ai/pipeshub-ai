@@ -444,6 +444,9 @@ async def execute_find_records(
         query = RecordQuery.model_validate(raw)
     except ValidationError as exc:
         return False, _errors(exc)
+    if _types_described_only(raw, query):
+        # The registry answers; reading records would only add a way to fail.
+        return True, "\n".join(type_fields_guide(t) for t in query.described_types)
     conditions = walk_conditions(query.where)
     by_people = any(isinstance(c, (PersonCondition, OrganizationCondition)) for c in conditions)
     if (by_people or (query.group_by and (query.group_by.organization or query.group_by.by_person
@@ -901,6 +904,12 @@ def _names_by_id(conditions: list[Any]) -> bool:
     by_id = (OrganizationCondition, EntityCondition, LinkCondition, ExtensionCondition)
     return any((isinstance(c, PersonCondition) and c.person.ids) or isinstance(c, by_id) or walks_to_parent(c)
                for c in conditions)
+
+
+def _types_described_only(raw: dict[str, Any], query: RecordQuery) -> bool:
+    """Whether the call asks for nothing but the fields of record types: no condition, grouping, text, page or rows."""
+    return (bool(query.describe) and len(query.described_types) == len(query.describe)
+            and set(raw) <= {"describe", "limit"} and ("limit" not in raw or query.limit == 0))
 
 
 def _no_recall(query: RecordQuery) -> bool:

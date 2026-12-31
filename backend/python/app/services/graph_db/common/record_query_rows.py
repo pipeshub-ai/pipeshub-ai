@@ -30,6 +30,9 @@ PUSHED_MAIL_PROPERTIES: dict[str, bool] = {
     "fromAddress": False, "fromDomain": False, "toAddresses": True, "ccAddresses": True, "recipientDomains": True,
     "hasAttachments": False, "mailboxId": False, "threadId": False,
 }
+# The text ones among them: a writer stores an empty string for a value the source did not give (a thread id), which
+# reads as not stored, so a prune never drops a mail the evaluator would call unknown.
+PUSHED_MAIL_TEXT: frozenset[str] = frozenset({"fromAddress", "fromDomain", "mailboxId", "threadId"})
 
 # People, organisations and links read per row beyond the ones the query
 # decides on (``Pushdown["facts"]``), which are read whole: hydration runs once
@@ -55,7 +58,7 @@ CLASSIFICATION_FAILED: tuple[str, ...] = (ProgressStatus.FAILED.value,)
 CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICATION_FAILED
 
 __all__ = [
-    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "pushed_list_property", "pushed_mail_properties", "ORGANIZATION_EDGES", "PERSON_EDGES",
+    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "pushed_list_property", "pushed_mail_properties", "ORGANIZATION_EDGES", "PERSON_EDGES",
     "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
     "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",

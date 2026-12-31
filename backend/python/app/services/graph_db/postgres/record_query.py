@@ -54,6 +54,7 @@ from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
     LINKED_PER_ROW,
+    PUSHED_MAIL_TEXT,
     WALK_EDGES_PER_NODE,
     CandidateKey,
     RecordCandidates,
@@ -287,7 +288,7 @@ def _mail_miss(p: Params, entry: PushedMail) -> str:
                         f"ELSE '[]' END) AS v WHERE {wanted}::jsonb @> jsonb_build_array(v))")
             cut.append(f"jsonb_array_length(CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} ELSE '[]' END) >= {int(MAIL_LIST_CUT_AT)}")
         else:
-            arms.append(f"coalesce({stored}, 'null') <> 'null'")
+            arms.append(f"coalesce({stored}, 'null') <> 'null'" + (f" AND {stored} <> '\"\"'" if prop in PUSHED_MAIL_TEXT else ""))
             hits.append(f"{wanted}::jsonb @> jsonb_build_array({stored})")
     miss = f"{' AND '.join(arms)} AND NOT ({' OR '.join(hits)})"
     return f"({miss} AND NOT ({' OR '.join(cut)}))" if cut else f"({miss})"

@@ -216,6 +216,10 @@ from app.modules.named_entities.graph_ops import (
     named_entity_neo4j_indexes,
 )
 from app.modules.pipeline import parser_identity
+from app.modules.retrieval.record_fields import (
+    MAIL_FIELDS_NOT_ANSWERED,
+    MAIL_LIST_CUT_AT,
+)
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.node_schema_registry import (
     JSON_ENCODED_FIELDS,
@@ -275,6 +279,7 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    PUSHED_MAIL_TEXT,
     WALK_EDGES_PER_NODE,
     CandidateKey,
     RecordCandidates,
@@ -288,7 +293,6 @@ from app.services.graph_db.common.record_query_rows import (
     walk_levels,
     with_walked_records,
 )
-from app.modules.retrieval.record_fields import MAIL_FIELDS_NOT_ANSWERED, MAIL_LIST_CUT_AT
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -31849,7 +31853,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         # none of the wanted values; ``any_mail`` drops one only when that holds for every branch.
         mail_groups = [[entry] for entry in pushed.get("mail", [])] + list(pushed.get("any_mail", []))
         if mail_groups:
-            params["mail_cut"], params["mail_unanswered"] = MAIL_LIST_CUT_AT, sorted(MAIL_FIELDS_NOT_ANSWERED)
+            params["mail_unanswered"] = sorted(MAIL_FIELDS_NOT_ANSWERED)
         for i, entries in enumerate(mail_groups):
             misses = " AND ".join(self._record_query_mail_miss(entry, f"mail_{i}_{j}", params)
                                   for j, entry in enumerate(entries))
@@ -31925,10 +31929,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         a wanted value, no list among them at the writers' cut."""
         params[name] = list(entry["values"])
         props = pushed_mail_properties(entry)
-        held = " AND ".join(f"m.{p} IS NOT NULL" for p, _ in props)
+        held = " AND ".join(f"m.{p} IS NOT NULL" + (f" AND m.{p} <> ''" if p in PUSHED_MAIL_TEXT else "")
+                            for p, _ in props)
         hits = " OR ".join(f"any(v IN m.{p} WHERE v IN ${name})" if is_list else f"m.{p} IN ${name}"
                            for p, is_list in props)
         cut = [f"size(m.{p}) >= $mail_cut" for p, is_list in props if is_list]
+        if cut:
+            params["mail_cut"] = MAIL_LIST_CUT_AT
         return f"({held} AND NOT ({hits})" + (f" AND NOT ({' OR '.join(cut)})" if cut else "") + ")"
 
     @staticmethod

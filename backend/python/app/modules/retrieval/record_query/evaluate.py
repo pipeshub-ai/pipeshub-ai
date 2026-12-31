@@ -49,13 +49,13 @@ from app.modules.retrieval.record_fields import (
     FIELDS,
     INTERNAL_FIELDS,
     LIST_FIELDS,
-    ROLE_EDGES,
-    ROLE_OF_EDGE,
     MAIL_CUT_LISTS,
     MAIL_EXACT_FIELDS,
     MAIL_LIST_CUT_AT,
     MAIL_RECIPIENT_PROPERTIES,
     MAIL_TYPES,
+    ROLE_EDGES,
+    ROLE_OF_EDGE,
     ROW_SECTIONS,
     FieldKind,
     RecordField,
@@ -969,6 +969,9 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     if is_attribute_key(name):
         return attr.is_unknown(row, name)
     spec = field_spec(name)
+    if name in MAIL_CUT_LISTS and _cut(row, name):
+        # The recipients past the writers' cut were not stored, and any of them may be a group of its own.
+        return True
     return field_value(row, name) is None and _not_written(spec, row)
 
 

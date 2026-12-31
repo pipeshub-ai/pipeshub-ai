@@ -22,11 +22,6 @@ from app.connectors.core.base.data_processor.record_people import (
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import DeliveryStatus, Priority, RecordType, Status
 from app.models.work_state import StateCategory
-from app.utils.mail_address import (
-    MAIL_RECIPIENTS_STORED_MAX,
-    normalise_mail_address,
-    normalise_mail_domain,
-)
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
     FILE_TYPES,
@@ -34,6 +29,11 @@ from app.modules.retrieval.record_types import (
     PULL_REQUEST_TYPES,
     TICKET_TYPES,
     WORK_ITEM_TYPES,
+)
+from app.utils.mail_address import (
+    MAIL_RECIPIENTS_STORED_MAX,
+    normalise_mail_address,
+    normalise_mail_domain,
 )
 
 if TYPE_CHECKING:
@@ -196,9 +196,9 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     # (``mail_query_value``) and compared whole. Absent is unknown: none of them is written as null, and mail stored
     # before its connector wrote them holds none.
     RecordField("sender_address", FieldKind.VALUE, Store.MAIL, "fromAddress", MAIL_TYPES, missing_is_unknown=True,
-                lazy=True, description="the whole address a mail is from (name@domain), as written; never a name"),
+                lazy=True, blank_is_missing=True, description="the whole address a mail is from (name@domain), as written; never a name"),
     RecordField("sender_domain", FieldKind.VALUE, Store.MAIL, "fromDomain", MAIL_TYPES, missing_is_unknown=True,
-                lazy=True, description="the domain of the address a mail is from (acme.com); a subdomain is another "
+                lazy=True, blank_is_missing=True, description="the domain of the address a mail is from (acme.com); a subdomain is another "
                                        "domain; a company's name is not its domain"),
     # To and Cc, never Bcc: a Bcc list is only on the sender's copy.
     RecordField("recipient_address", FieldKind.VALUE, Store.MAIL, "toAddresses", MAIL_TYPES, multi=True,
@@ -374,9 +374,10 @@ def canonical_field(name: str) -> str:
     return key
 
 
-# Where the fields only one record type has are found; said wherever the fields are listed without them.
+# Where the fields only one record type has are found; said wherever the fields are listed without them. It names only
+# fields the registry has, so a model is never sent after one that does not exist.
 LAZY_FIELDS_POINTER = 'Fields that only one record type has are not listed: pass describe=["MAIL"] (a record type) for ' \
-    "mail's sender, recipient, subject, attachment, read, flag, importance and thread fields."
+    "mail's sender, recipient, subject, attachment and thread fields."
 
 
 def field(name: str) -> RecordField:
