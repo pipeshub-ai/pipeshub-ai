@@ -3259,19 +3259,25 @@ async def _mark_commenters_partial(g: Graph, marked: dict[str, bool]) -> None:
     await g.graph.batch_update_nodes([{"id": g.rid(n), "commentersPartial": v} for n, v in marked.items()], C.RECORDS.value)
 
 
-async def test_a_scan_of_marked_records_returns_those_of_the_org_alone(seeded: Graph) -> None:
+async def test_a_scan_of_marked_records_returns_those_of_the_org_whose_mark_is_true_or_absent(seeded: Graph) -> None:
     g = seeded
-    await _mark_commenters_partial(g, {"t2": True, "t4": True, "t1": False, "f1": True})
+    # t3 keeps no mark, as a record an older build wrote: absent reads as true.
+    await _mark_commenters_partial(g, {"t2": True, "t4": True, "t1": False, "t5": False, "f1": True})
     if g.store != "postgres":      # another org's record, written by this org's provider; PostgreSQL keeps orgs apart by partition
         await g.graph.batch_update_nodes([{"id": g.rid("foreign"), "commentersPartial": True}], C.RECORDS.value)
     found = await g.graph.get_record_query_candidates(
         g.org, connector_ids=sorted(g.connectors.values()), pushdown=Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
         scan_cap=10, timeout_seconds=30)
-    assert {k.id for k in found.keys} == {g.rid("t2"), g.rid("t4")} and not found.capped
-    none = await g.graph.get_record_query_candidates(
-        g.org, connector_ids=[g.connectors[JIRA]], pushdown=Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
-        scan_cap=10, timeout_seconds=30)
-    assert none.keys == []
+    assert {k.id for k in found.keys} == {g.rid("t2"), g.rid("t3"), g.rid("t4")} and not found.capped
+
+    async def jira() -> list[str]:
+        return [k.id for k in (await g.graph.get_record_query_candidates(
+            g.org, connector_ids=[g.connectors[JIRA]], pushdown=Pushdown(partial_mark="commentersPartial", record_types=["TICKET"]),
+            scan_cap=10, timeout_seconds=30)).keys]
+
+    assert await jira() == [g.rid("t3")]
+    await _mark_commenters_partial(g, {"t3": False})
+    assert await jira() == []
 
 
 def _writer_context(g: Graph) -> EntityAccessContext:
@@ -3300,7 +3306,10 @@ async def test_a_named_person_is_at_least_only_while_a_marked_record_they_could_
     async def note(query: RecordQuery) -> list[str]:
         return await _commenters_not_all_read(g.graph, context, query, apps, deadline=clock.monotonic() + 30)
 
-    # Nothing marked: exact.
+    # Stamped, but no record holds a mark yet (an older build wrote them, or a path missed it): absent reads as true.
+    assert await note(named) == [COMMENTERS_NOT_ALL_READ]
+    assert await note(in_jira) == [COMMENTERS_NOT_ALL_READ]
+    # Every readable record whole: exact.
     await _mark_commenters_partial(g, {"t1": False, "t3": False, "t4": False, "t5": False})
     assert await note(named) == []
     # Marked, but the asker cannot open it: nothing about it is said.
