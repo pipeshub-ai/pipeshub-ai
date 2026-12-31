@@ -58440,6 +58440,13 @@ paths:
         ranges, a larger span, a malformed value) is ignored and the whole file is sent. A request
         with `If-Range` is answered with a range only while the value is the current strong
         `ETag`; otherwise the whole file is sent. A converted PDF is never answered in parts.
+
+        **Not ready yet.** `429` when the source cannot serve the content yet: it asked for fewer requests, or, for
+        SharePoint, no sync has read the file or page as readers see it now: no complete sync has read the library under
+        its present draft settings and the connector's present setting to include unpublished files, or the stored record
+        still names an older version than the draft that is shown. The app-wide limiter answers `429` too, with its own
+        body. When the wait is known, the response carries `Retry-After` (seconds, 300 for the SharePoint cases); retry
+        after that long.
       operationId: streamRecordBuffer
       x-pipeshub-sdk: true
       security:
@@ -58556,22 +58563,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/StreamRecordErrorResponse'
-        '429':
-          description: |
-            The source cannot serve the content yet: it asked for fewer requests, or, for SharePoint, no sync has read the
-            file or page as readers see it now: no complete sync has read the library under its present draft settings and
-            the connector's present setting to include unpublished files, or the stored record still names an older
-            version than the draft that is shown. The app-wide limiter answers its own body. When the wait is known, the
-            response carries `Retry-After` (seconds, 300 for the SharePoint cases); retry after that long.
-          headers:
-            Retry-After:
-              $ref: '#/components/headers/Retry-After'
-          content:
-            application/json:
-              schema:
-                anyOf:
-                - $ref: '#/components/schemas/RateLimitErrorResponse'
-                - $ref: '#/components/schemas/StreamRecordErrorResponse'
         '500':
           description: |
             Internal streaming failure, downstream conversion failure, or a 500 answered by the
