@@ -15,7 +15,7 @@ import os
 import re
 import sys
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import FrameType
@@ -146,6 +146,33 @@ def expecting(*codes: str | int) -> Iterator[None]:
         EXPECTED_CODES.reset(token)
 
 
+_SLOW_UNTOLD: ContextVar[bool] = ContextVar("db_query_slow_untold", default=False)
+
+
+@contextmanager
+def slow_queries_untold() -> Iterator[None]:
+    """Within the block, and in the tasks begun in it, no ``db.query.slow`` is written: for an answer whose rule is that nothing
+    tells how long the work behind it took. A failed call is recorded, without its ``duration_ms``. A task with a context of its
+    own (``spawn_detached``) is outside, unless its work goes through :func:`untold_as_here`."""
+    token = _SLOW_UNTOLD.set(True)
+    try:
+        yield
+    finally:
+        _SLOW_UNTOLD.reset(token)
+
+
+def untold_as_here(work: Coroutine[Any, Any, None]) -> Coroutine[Any, Any, None]:
+    """``work`` for a task that keeps nothing of its caller's context: within :func:`slow_queries_untold` when the caller is."""
+    if not _SLOW_UNTOLD.get():
+        return work
+
+    async def untold() -> None:
+        with slow_queries_untold():
+            await work
+
+    return untold()
+
+
 # Between a caller and the client, walked through: `async with` around a unit of work, asyncio.wait_for / timeouts.
 # Wrappers around a client call, not its caller. The write capture wraps every graph provider method.
 _PLUMBING = (
@@ -157,7 +184,7 @@ _GRAPH_PROVIDERS = "app.services.graph_db."
 # hub's plan, time and deadline wrappers): a call is named after whoever called them. Matched on module and name, so a same-named
 # method elsewhere (a connector's execute_query) is a caller.
 FORWARDERS = frozenset({
-    "execute_query", "_execute_hinted", "execute_aql", "_run_under_app_lock",
+    "execute_query", "_execute_hinted", "_run_one_of_hinted", "execute_aql", "_run_under_app_lock",
     "_kh_query", "_kh_run", "_kh_timed", "_kh_until_deadline",
     "_retry_write_conflicts", "_retry_clashes", "_run_idempotent_write", "_retry_idempotent_write",
 })
@@ -218,7 +245,7 @@ def query_ended(
         duration_ms = int((time.perf_counter() - started) * 1000)
         if exc is None:
             threshold = slow_query_ms()
-            if not threshold or duration_ms < threshold:
+            if not threshold or duration_ms < threshold or _SLOW_UNTOLD.get():
                 return
             event, level = "db.query.slow", slow_query_level()
             fields["threshold_ms"] = threshold
@@ -241,7 +268,7 @@ def query_ended(
             logger.name, level, where.f_code.co_filename, where.f_lineno, event, (), None, where.f_code.co_name,
             event_fields(event, {
                 "backend": backend, "db_system": DB_SYSTEMS.get(backend, backend), "op": op, **fields, "caller": name,
-                "duration_ms": duration_ms,
+                **({} if _SLOW_UNTOLD.get() else {"duration_ms": duration_ms}),
             }),
         )
         logger.handle(record)

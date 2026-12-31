@@ -5355,6 +5355,12 @@
           "throttled": "En pausa: {{source}} nos pidió ir más despacio · se reanuda aproximadamente {{time}}",
           "stalled": "Sin progreso desde hace {{n, number}} min. Puede que el origen sea lento o no esté accesible."
         },
+        "leftOutBy": {
+          "folder": "excluidos por el filtro de carpetas: {{n, number}}",
+          "date": "excluidos por un filtro de fecha: {{n, number}}",
+          "extension": "excluidos por el filtro de extensión de archivo: {{n, number}}",
+          "created_by": "excluidos por el filtro “Created by”: {{n, number}}"
+        },
         "indexing": {
           "left": "Preparando para búsqueda · pendientes: {{n, number}}",
           "leftWithEta": "Preparando para búsqueda · pendientes: {{n, number}} · {{eta}}",

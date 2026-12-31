@@ -12,6 +12,13 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.models.entities import RecordGroupType, RecordType
+from app.models.mail_state import (
+    MAIL_ATTACHMENT_NAME_MAX_LENGTH,
+    MAIL_ATTACHMENT_NAMES_STORED_MAX,
+    MAIL_FLAG_STATUSES,
+    MAIL_IMPORTANCES,
+    MAIL_LIST_ID_MAX_LENGTH,
+)
 from app.utils.mail_address import MAIL_RECIPIENTS_STORED_MAX
 
 
@@ -976,6 +983,20 @@ mail_record_schema = {
             "receivedAtTimestamp": {"type": "number"},
             # The source's immutable mailbox id, never an address; the thread key is composed from it at read.
             "mailboxId": {"type": "string", "minLength": 1},
+            # The mail's own state (app.models.mail_state); none of them takes null, and NONE and [] are known answers.
+            "isRead": {"type": "boolean"},
+            "flagStatus": {"type": "string", "enum": list(MAIL_FLAG_STATUSES)},
+            "importance": {"type": "string", "enum": list(MAIL_IMPORTANCES)},
+            "attachmentNames": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": MAIL_ATTACHMENT_NAME_MAX_LENGTH},
+                "maxItems": MAIL_ATTACHMENT_NAMES_STORED_MAX,
+                "uniqueItems": True,
+            },
+            "listId": {"type": "string", "minLength": 1, "maxLength": MAIL_LIST_ID_MAX_LENGTH},
+            # True when To or Cc named an entry that is not an address, false when both were read and every entry
+            # parsed; absent when neither was read. Bcc never sets it. Readers take an absent mark beside a list as true.
+            "recipientsPartial": {"type": "boolean"},
         },
         "required": ["threadId", "isParent"],
         "additionalProperties": False,
@@ -987,8 +1008,9 @@ mail_record_schema = {
 # Raised by one with every change to ``mail_record_schema``'s rule (``MAIL_RECIPIENTS_STORED_MAX`` is part of it); applied as
 # ``RECORD_SCHEMA_GENERATION`` is (a row of ``TYPED_SCHEMA_GUARDS`` in the ArangoDB provider). The rule is strict and ArangoDB checks
 # the whole document on an update, so a narrow rule an older start put back refuses every later write of a mail that holds a newer
-# field. Generation 1 is the first rule with the address fields. tests/unit/schema/test_record_schema_generation.py pins its hash.
-MAIL_SCHEMA_GENERATION = 1
+# field. Generation 1 is the first rule with the address fields; 2 adds the mail's own state (app.models.mail_state, its bounds
+# included) and the partly parsed recipients mark. tests/unit/schema/test_record_schema_generation.py pins each hash.
+MAIL_SCHEMA_GENERATION = 2
 mail_record_schema["rule"]["$comment"] = f"pipeshub-mail-schema gen={MAIL_SCHEMA_GENERATION}"
 
 webpage_record_schema = {

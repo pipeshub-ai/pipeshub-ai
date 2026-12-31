@@ -24,7 +24,8 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => searchParams,
 }));
 vi.mock('@/lib/api', () => ({ apiClient: { get, post: vi.fn() } }));
-vi.mock('@/config', () => ({
+vi.mock('@/config', async () => ({
+  ConsentWorkspace: (await import('../../components/consent-workspace')).ConsentWorkspace,
   useAuthStore: (select: (s: { isHydrated: boolean; isAuthenticated: boolean }) => unknown) =>
     select({ isHydrated: true, isAuthenticated: true }),
   switchToSignedInWorkspace,

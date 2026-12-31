@@ -20,11 +20,12 @@ import type { CollectionMapping } from './mapping/types';
 import {
   modelFor,
   noteOldChangesSettled,
+  nothingOwed,
   relaxSlugIndexes,
   reverseCollection,
   reverseIds,
 } from './reverse';
-import { idFilter } from './mongo-read';
+import { idFilter, idString } from './mongo-read';
 import { SPECIAL, reverseSpecial } from './reverse-special';
 import type { MigrationRuntime } from './runtime';
 import { JobState } from './state';
@@ -105,7 +106,7 @@ async function sweepOrgs(rt: MigrationRuntime): Promise<void> {
       ).rows.map((r) => r.i),
     { write: false },
   );
-  await reverseIds(rt, ORG_MAPPING, ids);
+  await reverseIds(rt, ORG_MAPPING, ids, nothingOwed);
   // an organisation removed in PostgreSQL is removed in MongoDB too
   const col = rt.db().collection('org');
   const keep = ids.map((i) => i.toLowerCase());
@@ -192,6 +193,20 @@ export async function reverseFollow(
       }
     } else delete prog.alarm;
   };
+  const writeBack = async (
+    m: CollectionMapping,
+    ids: string[],
+  ): Promise<void> => {
+    await reverseIds(rt, m, ids, async (taken) => {
+      const known = prog.owed?.[m.collection] ?? [];
+      prog.owed = {
+        ...prog.owed,
+        [m.collection]: [...new Set([...known, ...taken.map(idString)])],
+      };
+      await js.checkpoint();
+    });
+    if (prog.owed) delete prog.owed[m.collection];
+  };
   const applyRows = async (rows: LogRow[]): Promise<void> => {
     const byColl = new Map<
       string,
@@ -209,7 +224,7 @@ export async function reverseFollow(
       e.ids.add(r.pk);
       byColl.set(m.collection, e);
     }
-    for (const { m, ids } of byColl.values()) await reverseIds(rt, m, [...ids]);
+    for (const { m, ids } of byColl.values()) await writeBack(m, [...ids]);
   };
   // The rows of these collections are trimmed from the log as soon as they are read, so what was queued must be written before this returns,
   // whichever way it ends (idle, aborted, or an error): the next run could not know it was owed.
@@ -226,6 +241,10 @@ export async function reverseFollow(
   };
   await relaxSlugIndexes(rt, o.log);
   await noteOldChangesSettled(rt);
+  for (const m of MAPPINGS) {
+    const ids = prog.owed?.[m.collection];
+    if (ids?.length) await writeBack(m, ids);
+  }
   try {
     while (!o.stop?.aborted) {
       // The cursor is a transaction id, not a log id: log ids are handed out when a row is inserted but become visible when its

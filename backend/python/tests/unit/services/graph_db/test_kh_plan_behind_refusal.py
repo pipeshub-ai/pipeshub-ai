@@ -4,7 +4,9 @@ with invented values, and no check ever waits for that."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,6 +14,7 @@ import pytest
 
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.db_query_log import query_ended, slow_queries_untold
 from tests.support.eventually import until
 from tests.support.log_capture import failure_line
 from tests.support.settle import settle
@@ -240,3 +243,94 @@ async def test_a_check_given_up_from_outside_is_planned_behind_too() -> None:
         await asyncio.wait_for(p._kh_run(STATEMENTS[0], {"user_key": "alice"}, None, timeout=5.0), LIMIT)
 
     assert await until(lambda: bool(planned_behind(store))), "a check ended from outside started no planning"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("behind", [True, False])
+async def test_a_statement_whose_caller_gives_up_from_outside_comes_back(behind: bool) -> None:
+    """Who somebody is and what they reach is read without a limit of its own, by answers that have a few seconds. Any other
+    statement that is given up is not planned for that: it may be a listing somebody left."""
+    store = Store()
+    p = provider(store)
+
+    async def asked() -> bool:
+        try:
+            await asyncio.wait_for(p._kh_run(STATEMENTS[0], {"user_key": "alice"}, None, behind=behind), LIMIT)
+        except TimeoutError:
+            return False
+        return True
+
+    assert await settle(asked())
+    store.cached.clear()
+    assert not await settle(asked())
+    await planning_ended(p)
+    assert await settle(asked()) is behind
+    assert bool(planned_behind(store)) is behind
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["get_entity_access_context", "get_knowledge_hub_access_v3"])
+async def test_who_somebody_is_is_such_a_statement(read: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = provider(Store())
+    asked = AsyncMock(return_value=[])
+    monkeypatch.setattr(p, "_kh_query", asked)
+    await getattr(p, read)("alice", "org")
+    assert asked.await_args.kwargs["behind"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_statement_whose_planning_is_out_is_not_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Others refused meanwhile push out only what has ended: forgotten, it would be planned a second time beside the first."""
+    monkeypatch.setattr(Neo4jProvider, "_KH_BEHIND_STATEMENTS", 1)
+    store = Store()
+    p = provider(store)
+    store.cached = {plan(s, "alice") for s in STATEMENTS}
+    p._kh_plans()[1].update(await _keys(p))
+    store.cached.clear()
+    store.dead = True
+
+    async def refused(statement: str) -> None:
+        with pytest.raises((KnowledgeHubListingBusy, TimeoutError)):
+            await settle(p._kh_run(statement, {"user_key": "alice"}, None, timeout=LIMIT))
+        await asyncio.sleep(0)
+
+    await refused(STATEMENTS[0])
+    await refused(STATEMENTS[1])
+    await refused(STATEMENTS[0])
+    out = [query for query, _, _ in planned_behind(store)]
+    assert sorted(out) == sorted(p._kh_explain(s) for s in STATEMENTS[:2])
+
+
+async def _keys(p: Neo4jProvider) -> set[str]:
+    """Runs each statement once, so that this process counts it as planned."""
+    for statement in STATEMENTS:
+        await settle(p._kh_run(statement, {"user_key": "alice"}, None))
+    return set(p._kh_plans()[1])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("untold", [False, True])
+async def test_the_planning_behind_keeps_the_rule_of_its_caller_about_durations(
+    caplog: pytest.LogCaptureFixture, untold: bool,
+) -> None:
+    """Read from the log's own record: behind a caller whose work must not say how long it took nothing says it."""
+    client = logging.getLogger("a client of the store")
+
+    class Recorded(Store):
+        async def execute_query(self, query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None, **kw: Any) -> list[dict]:  # noqa: ANN401
+            got = await super().execute_query(query, parameters, txn_id, **kw)
+            if kw["timeout"] in (Neo4jProvider._KH_BEHIND_PLAN_S, Neo4jProvider._KH_BEHIND_RUN_S):
+                query_ended(client, "neo4j", "execute_query", time.perf_counter() - 60,
+                            describe=lambda _: (None, "unavailable", {}, True), skip=())
+            return got
+
+    store = Recorded()
+    p = provider(store)
+    assert await answered_within(p, 3)
+    store.cached.clear()
+    caplog.set_level(logging.WARNING)
+    with slow_queries_untold() if untold else contextlib.nullcontext():
+        assert not await settle(check(p, "alice"))
+    await planning_ended(p)
+    said = [r.getMessage() for r in caplog.records if r.name == client.name]
+    assert set(said) == (set() if untold else {"db.query.slow"})

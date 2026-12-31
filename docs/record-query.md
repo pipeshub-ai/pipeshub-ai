@@ -1243,7 +1243,8 @@ pointers that need it (the one read of the records `linked_to` names is shared b
 all of theirs), never another one or the finished answer, and writes one
 `record_query.pointer_not_read` line in the log. A failed read of the main answer
 fails the query. A query run only as evidence (which attributes a readable record
-holds, whether the caller holds any role) reads no pointer (`pointers=False`).
+holds, whether the caller holds any role) or for a number with no notes beside it (a
+tile of a dashboard) reads no pointer (`pointers=False`).
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not
