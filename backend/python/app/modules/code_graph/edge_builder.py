@@ -3658,13 +3658,13 @@ async def build_code_graph_edges(
     # other syncs, no lease renewal, and Kafka sessions timing out.
     index = await _index_blocks(graph_provider, org_id, record_group_id, files, **scan_guard)
     guard("blocks indexed")
-    ts_configs, held_files = await _load_ts_configs(facts_source, org_id, files.paths)
+    ts_configs, ts_held = await _load_ts_configs(facts_source, org_id, files.paths)
     builder = await _off_loop(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
     builder.result.ts_configs_unread = len(ts_configs.unread)
     # Voted over the whole repo's imports, not over the files this build resolves (an incremental build's touched
     # files would otherwise vote alone and bind a Go import the whole build does not).
     repo_globals = await take_repo_globals(index, builder.imports, org_id, facts_source)
-    if held_files := held_files | repo_globals.held:
+    if held_files := ts_held | repo_globals.held:
         facts_source = _Withheld(facts_source, held_files, repo_globals.exempt)
     repo_globals.apply(builder.imports)
     builder.result.blocks = len(index.rows)
@@ -3685,7 +3685,7 @@ async def build_code_graph_edges(
         dropped = await _type_imports_dropped(graph_provider, index, builder.imports, touched_record_ids)
         reresolve = await _off_loop(
             _with_impl_partners, index, reresolve, touched_record_ids, changed_names, dropped)
-        reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names)
+        reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names, ts_held)
         # A retry: the edges the selection was taken from may be partly deleted by the build that died, so it also
         # resolves what that build chose and what an earlier one could not build.
         reresolve |= set(prior_selection or ()) | set(prior_skipped)
@@ -4188,8 +4188,11 @@ def _store_presumed_down(unknown: set[str], files: int, source: CodeFactsSource 
 
 
 def _under_changed_ts_configs(configs: TsConfigs, paths: dict[str, str], touched: set[str],
-                              deleted_names: set[str]) -> set[str]:
+                              deleted_names: set[str], held: set[str] = frozenset()) -> set[str]:
     """Every file under a folder whose tsconfig settings an added, edited or deleted config may have changed.
+
+    ``held`` (the files under a config whose read failed) join when any config changed: the unread config may extend
+    the changed one, so they are owed a rebuild and stay selected (and skipped) until it reads.
 
     A deleted config is known by the ``module:<path>`` its sync point keeps (``deleted_files``). That
     list holds every suffix of the path too; a suffix naming a live file is not the deleted one.
@@ -4200,9 +4203,11 @@ def _under_changed_ts_configs(configs: TsConfigs, paths: dict[str, str], touched
     deleted = {name[len(MODULE_PREFIX):] for name in deleted_names if name.startswith(MODULE_PREFIX)}
     changed = {paths[r] for r in touched if r in paths and is_ts_config(paths[r])} \
         | {path for path in deleted - set(paths.values()) if is_ts_config(path)}
-    folders = configs.folders_reading(changed) if changed else set()
+    if not changed:
+        return set()
+    folders = configs.folders_reading(changed)
     return {record_id for record_id, path in paths.items()
-            if any(not folder or path.startswith(f"{folder}/") for folder in folders)}
+            if any(not folder or path.startswith(f"{folder}/") for folder in folders)} | held
 
 
 async def _load_type_tables(source: CodeFactsSource, index: SymbolIndex, org_id: str,

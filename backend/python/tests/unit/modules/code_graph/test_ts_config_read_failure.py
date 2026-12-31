@@ -158,6 +158,18 @@ async def test_an_unreadable_extended_base_holds_the_folder_extending_it() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bounded", [False, True], ids=["in-process", "bounded"])
+async def test_an_edited_base_whose_extending_config_is_unreadable_owes_the_held_files(monkeypatch, bounded) -> None:
+    """The unread child hides that it extends the edited base: its files are still selected, so they are owed and retried."""
+    base = ("configs/tsconfig.base.json", b'{"compilerOptions": {"baseUrl": "../web", "paths": {"@/*": ["./*"]}}}')
+    child = ("web/tsconfig.json", b'{"extends": "../configs/tsconfig.base.json"}')
+    graph = await _repo({"base": base, "cfg": child})
+    await _build(graph, monkeypatch, bounded=bounded, touched=None, source=_blob_source(graph, set()))
+    result = await _build(graph, monkeypatch, bounded=bounded, touched={"base"}, source=_blob_source(graph, {"cfg"}))
+    assert "main" in result.skipped_files, "a file under the unread config was left out of the selection"
+
+
+@pytest.mark.asyncio
 async def test_a_nested_config_failure_holds_only_its_folder() -> None:
     graph = await _repo({"cfg": ("web/src/tsconfig.json", b'{"compilerOptions": {"paths": {"@/*": ["./*"]}}}')})
     await _plain(graph, _blob_source(graph, set()))
