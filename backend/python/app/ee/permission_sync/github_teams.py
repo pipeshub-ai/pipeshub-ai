@@ -89,6 +89,9 @@ class GitHubTeamsPermissionsMixin:
         try:
             permissions = await self._sync_repo_members(owner_login, repo_name, repo)
         except Exception as e:
+            if getattr(getattr(repo, "owner", None), "type", None) == "User":
+                # Its people are listed nowhere else, so another repository of the account does not stand for them.
+                self.c.users.unlinked.unread(f"{owner_login}/{repo_name}")
             permissions = self._permissions_without_collaborators(repo, e)
             if permissions is None:
                 await self._take_back_open_access(

@@ -43,14 +43,19 @@ class UnlinkedPeople:
     def warnings(self, stored: Iterable[Mapping[str, Any]] = ()) -> list[dict[str, object]]:
         """The connector's ``last_permission_warnings``; empty when everybody is linked. ``stored``: the ones of the
         run before, whose people stay named while this run did not read everyone and did not see them linked."""
-        names = set(self._unlinked)
-        if self._unread:
-            before = (w.get("people") or [] for w in stored if w.get("code") == PEOPLE_NOT_LINKED)
-            names |= {str(login) for people in before for login in people} - self._linked
+        names, before = set(self._unlinked), 0
+        for warning in stored if self._unread else ():
+            if warning.get("code") != PEOPLE_NOT_LINKED:
+                continue
+            named = {str(login) for login in warning.get("people") or []}
+            names |= named - self._linked
+            # It counted everybody and named the first of them: those behind them stay counted.
+            items = warning.get("items")
+            before = items - len(named & self._linked) if isinstance(items, int) else 0
         found: list[dict[str, object]] = []
         if names:
             found.append({
-                "code": PEOPLE_NOT_LINKED, "items": len(names), "people": sorted(names, key=str.casefold)[:MAX_NAMED],
+                "code": PEOPLE_NOT_LINKED, "items": max(len(names), before), "people": sorted(names, key=str.casefold)[:MAX_NAMED],
             })
         if self._unread:
             found.append({"code": PEOPLE_UNREAD})

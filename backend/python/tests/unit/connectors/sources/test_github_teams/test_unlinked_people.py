@@ -17,6 +17,7 @@ from app.connectors.sources.github_teams.unlinked_people import (
     UnlinkedPeople,
 )
 from app.connectors.sources.github_teams.users import UsersSync
+from app.ee.permission_sync.github_teams import GitHubTeamsPermissionsMixin
 from tests.support.log_capture import assert_not_logged_mock
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
@@ -195,6 +196,40 @@ def test_many_people_are_all_counted_and_the_first_named() -> None:
     (warning,) = people.warnings()
     assert warning["items"] == MAX_NAMED + 50
     assert warning["people"] == [f"user-{i:03}" for i in range(MAX_NAMED)]
+
+
+def test_a_run_that_could_not_read_everyone_keeps_the_whole_count() -> None:
+    before = UnlinkedPeople()
+    for i in range(MAX_NAMED + 50):
+        before.judge(f"user-{i:03}", linked=False)
+    now = UnlinkedPeople()
+    now.unread("acme")
+    now.judge("user-000", linked=True)
+    warning, unread = now.warnings(before.warnings())
+    assert unread == UNREAD
+    assert warning["items"] == MAX_NAMED + 49
+    assert warning["people"] == [f"user-{i:03}" for i in range(1, MAX_NAMED)]
+
+
+@pytest.mark.parametrize("failure", [403, 502])
+async def test_one_repository_of_an_account_does_not_stand_for_another(failure: int) -> None:
+    gh = GitHub({"friend": None, "owner": "owner@example.com"})
+    gh.refuses["list_org_members"] = 404  # an account, not an organization
+    rows = [SimpleNamespace(id=i, login=login, email=None, type="User") for i, login in enumerate(gh.members)]
+    gh.ids = {r.login: r.id for r in rows}
+    await gh.sync(orgs=("owner",), user_owned=rows)
+    named = gh.stored
+    c = await gh.sync(orgs=("owner",), user_owned=rows[1:])  # the repository without the friend
+    gh.stored = named
+    repo = SimpleNamespace(id=2, full_name="owner/b", visibility="private", owner=SimpleNamespace(type="User"))
+    c.runtime.ds_call = AsyncMock(return_value=refused(failure))
+    c.data_entities_processor.skips_permission_writes = AsyncMock(return_value=False)
+    c.data_entities_processor.remove_open_access_from_record_group = AsyncMock()
+    projects = GitHubTeamsPermissionsMixin()
+    projects.c, projects.logger, projects._unlistable_repos = c, c.logger, []
+    assert await projects._repo_permissions("owner", "b", repo) is None
+    await GitHubTeamsConnector._report_unlinked_people(c)
+    assert c.last_permission_warnings == [not_linked("friend"), UNREAD]
 
 
 async def test_an_owner_whose_own_profile_was_not_read_stays_unread() -> None:
