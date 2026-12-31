@@ -305,7 +305,7 @@ class Org:
         """The parts of a question's answer that say why it counted what it did: notes, lines and unjudged records."""
         result = await run_record_query(self.p, await self.context(email),
                                         RecordQuery.model_validate({"where": list(where), "limit": 50}),
-                                        deadline_seconds=120, apps=apps)
+                                        deadline_seconds=120, apps=apps, people_and_companies=True)
         context = await self.context(email)
         resolved = await engine.resolve_people(self.p, context, RecordQuery.model_validate({"where": list(where)}))
         pushed = pushdown(resolved)
@@ -370,10 +370,11 @@ class Org:
         return await get_entity_access_context(self.p, org_id=self.org, user_id=f"user-{self.user_key[email.lower()]}")
 
     async def ask(self, email: str, apps: list[str], *where: dict[str, Any]) -> tuple[int, bool, set[str]]:
-        """(total, whether the commenter line was said, record ids of the rows) of a question asked as ``email``."""
+        """(total, whether the commenter line was said, record ids of the rows) of a question asked as ``email``, under a
+        policy that shows people (without it a row carries no person, so no person condition can match)."""
         result = await run_record_query(self.p, await self.context(email),
                                         RecordQuery.model_validate({"where": list(where), "limit": 50}),
-                                        deadline_seconds=120, apps=apps)
+                                        deadline_seconds=120, apps=apps, people_and_companies=True)
         rows = {str(r.get("record_id")) for r in result.rows}
         return result.total, COMMENTERS_NOT_ALL_READ in result.not_exact, rows
 
