@@ -243,6 +243,28 @@ def test_a_run_that_could_not_read_everyone_keeps_the_whole_count() -> None:
     assert warning["people"] == [f"user-{i:03}" for i in range(1, MAX_NAMED)]
 
 
+def test_people_behind_the_named_ones_stay_counted_when_all_named_ones_are_linked() -> None:
+    stored = [{"code": PEOPLE_NOT_LINKED, "items": 150, "people": [f"user-{i:03}" for i in range(MAX_NAMED)]}]
+    people = UnlinkedPeople()
+    people.unread("org")
+    for login in stored[0]["people"]:
+        people.judge(login, linked=True)
+    left = [{"code": PEOPLE_NOT_LINKED, "items": 50, "people": []}, UNREAD]
+    assert people.warnings(stored) == left
+    again = UnlinkedPeople()
+    again.unread("org")
+    assert again.warnings(left) == left
+
+
+def test_a_name_written_another_way_is_the_same_person() -> None:
+    stored = [not_linked("Ann", "Bob", "zoe")]
+    people = UnlinkedPeople()
+    people.unread("org")
+    people.judge("ann", linked=True)
+    people.judge("bob", linked=False)
+    assert people.warnings(stored) == [not_linked("bob", "zoe"), UNREAD]
+
+
 @pytest.mark.parametrize("failure", [403, 502])
 async def test_one_repository_of_an_account_does_not_stand_for_another(failure: int) -> None:
     gh = GitHub({"friend": None, "owner": "owner@example.com"})

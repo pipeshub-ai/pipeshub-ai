@@ -43,19 +43,21 @@ class UnlinkedPeople:
     def warnings(self, stored: Iterable[Mapping[str, Any]] = ()) -> list[dict[str, object]]:
         """The connector's ``last_permission_warnings``; empty when everybody is linked. ``stored``: the ones of the
         run before, whose people stay named while this run did not read everyone and did not see them linked."""
-        names, before = set(self._unlinked), 0
+        # GitHub takes "Ann" and "ann" for one account; a name is shown the way it was read last.
+        linked = {login.casefold() for login in self._linked}
+        names, before = {login.casefold(): login for login in self._unlinked}, 0
         for warning in stored if self._unread else ():
             if warning.get("code") != PEOPLE_NOT_LINKED:
                 continue
-            named = {str(login) for login in warning.get("people") or []}
-            names |= named - self._linked
+            named = {str(login).casefold(): str(login) for login in warning.get("people") or []}
+            names = {key: login for key, login in named.items() if key not in linked} | names
             # It counted everybody and named the first of them: those behind them stay counted.
             items = warning.get("items")
-            before = items - len(named & self._linked) if isinstance(items, int) else 0
+            before = items - len(named.keys() & linked) if isinstance(items, int) else 0
         found: list[dict[str, object]] = []
-        if names:
+        if names or before > 0:
             found.append({
-                "code": PEOPLE_NOT_LINKED, "items": max(len(names), before), "people": sorted(names, key=str.casefold)[:MAX_NAMED],
+                "code": PEOPLE_NOT_LINKED, "items": max(len(names), before), "people": [names[key] for key in sorted(names)][:MAX_NAMED],
             })
         if self._unread:
             found.append({"code": PEOPLE_UNREAD})
