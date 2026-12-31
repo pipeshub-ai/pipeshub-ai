@@ -392,6 +392,13 @@ def _matches(got: set[str], entries: list[dict[str, Any]]) -> bool:
     return {g for g in got if "@" in g} == _people_in(people) and len(got) == len(people)
 
 
+def _as_confluence_links(truth: dict[str, Any], inactive: set[str]) -> dict[str, Any]:
+    """The Confluence truth as the connector can link it: a comment names its author by account id alone, and the
+    user sync reads active accounts only, so a deactivated account's comment links to a person with no address."""
+    return {k: v and {**v, "commenters": [{**e, "email": ""} if e["account_id"] in inactive else e
+                                          for e in v["commenters"]]} for k, v in truth.items()}
+
+
 def _people_in(entries: list[dict[str, Any]]) -> set[str]:
     """Emails of the people among truth entries (an app is nobody)."""
     return {e["email"].lower() for e in entries if e["account_type"] != "app" and e["email"]}
@@ -439,6 +446,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await sim.mutate(*({"op": "user_email", "user": p["email"], "visible": True} for p in people))
     humans = [p for p in people if p["active"] and p["account_type"] == "atlassian"]
     by_email = {p["email"].lower(): p for p in people}
+    inactive = {p["account_id"] for p in people if not p["active"]}
     await org.setup(people)
 
     # ---- the Jira world: the cases made at the source before the first sync -----------------------------------
@@ -637,7 +645,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await org.full_sync(confluence)
     assert (await org.p.get_commenter_backfill_stamps(org.org, [conf_id])).get(conf_id) == COMMENTERS_BACKFILL_VERSION
     pages = [d for d in await org.records(conf_id) if d.get("recordType") in PAGE_TYPES]
-    ctruth = await sim.confluence_truth([d["externalRecordId"] for d in pages])
+    ctruth = _as_confluence_links(await sim.confluence_truth([d["externalRecordId"] for d in pages]), inactive)
     commented = [d for d in pages if ctruth[d["externalRecordId"]] and ctruth[d["externalRecordId"]]["commenters"]]
     assert len(commented) >= 3, "the gate needs three commented pages (CONNSIM_PAGES)"
     held_back, app_page = commented[0], commented[1]
@@ -654,7 +662,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     for d in pages:
         if d["id"] != held_back["id"]:
             await org.stream(confluence, d["externalRecordId"])
-    ctruth = await sim.confluence_truth([d["externalRecordId"] for d in pages])
+    ctruth = _as_confluence_links(await sim.confluence_truth([d["externalRecordId"] for d in pages]), inactive)
     for d in pages:
         stored_doc = await org.doc(d["id"])
         if d["id"] == held_back["id"]:
