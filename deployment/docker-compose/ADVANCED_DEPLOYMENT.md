@@ -381,21 +381,28 @@ The installer prints this when it detects the old pinned names.
 
 The installer of 2.x starts 2.x releases only. When you run it over a 1.x install it changes nothing, and it offers either the upgrade or these steps. Use them only when it offered them. If it said that the install **cannot go back**, 2.0 has already converted the search data: see [Going back to 1.x](#going-back-to-1x) instead. The steps check the search data's own record themselves and stop before changing a file when 2.x has opened it, or when the record cannot be read.
 
-In a checkout of the repository, check out the release's tag with the command the installer prints. In an install folder made by the one-line installer, run the steps below, after you have set the first two lines: `cd` to your install folder, and `v` to the release the installer named (`1.3.0-slim` for a slim install), or to a newer 1.x release if there is one. They download the installer before they touch anything, stop at the first error, and can be run again. The Compose file of 2.x is set aside as `docker-compose.yml.2x`, because the one-line installer does not put 1.x files over it:
+In a checkout of the repository, check out the release's tag with the command the installer prints. In an install folder made by the one-line installer, run the steps below, after you have set the first two lines: `cd` to your install folder, and `v` to the release the installer named (`1.3.0-slim` for a slim install), or to a newer 1.x release if there is one. They stop at the first error and can be run again. The Compose file of 2.x is set aside as `docker-compose.yml.2x` first, because the one-line installer does not put 1.x files over it: if an upgrade to 2.x ends in this folder meanwhile, its new Compose file stops the installer. Steps that stop before the installer runs put the file back:
 
 ```bash
 (
   set -eu
   cd ~/pipeshub
   v=1.3.0
-  stop() { echo "Stopped before changing anything: $*" >&2; exit 1; }
+  f=docker-compose.yml
+  stop() {
+    [ -e docker-compose.yml ] || [ ! -e "$f" ] || mv "$f" docker-compose.yml
+    echo "Stopped before changing anything: $*" >&2
+    exit 1
+  }
+  if grep -q pipeshub-qdrant-version docker-compose.yml 2>/dev/null; then mv docker-compose.yml docker-compose.yml.2x; fi
+  [ -e docker-compose.yml ] || f=docker-compose.yml.2x
 
   p="${PIPESHUB_PROJECT:-$(sed -nE 's/^[[:blank:]]*(export[[:blank:]]+)?COMPOSE_PROJECT_NAME=//p' .env | tail -n 1 | sed -E 's/[[:space:]]+(#.*)?$//' | tr -d "\"'\r")}"
   volume="${p:-pipeshub-ai}_qdrant_storage"
   volumes="$(docker volume ls -q)" || stop "Docker did not list its volumes."
   record=""
   if printf '%s\n' "$volumes" | grep -qxF "$volume"; then
-    image="$(sed -n 's/^ *image: *\(qdrant\/qdrant:[^ }"]*\).*/\1/p' docker-compose.yml 2>/dev/null | head -n 1)"
+    image="$(sed -n 's/^ *image: *\(qdrant\/qdrant:[^ }"]*\).*/\1/p' "$f" 2>/dev/null | head -n 1)"
     record="$(docker run --rm --network none -v "$volume:/qdrant/storage:ro" --entrypoint sh "${image:-qdrant/qdrant:v1.15}" \
       -c 'for f; do [ ! -e "$f" ] || printf "r:%s\n" "$(head -n 1 "$f" | tr -d "\000 \t\r")"; done' _ \
       /qdrant/storage/.pipeshub-qdrant-version /qdrant/storage/.pipeshub-qdrant-opened)" \
@@ -409,13 +416,10 @@ In a checkout of the repository, check out the release's tag with the command th
   fi
 
   d="$(mktemp -d)"
-  curl -fsSL https://get.pipeshub.com/install -o "$d/install.sh"
-  if grep -q pipeshub-qdrant-version docker-compose.yml 2>/dev/null; then
-    mv docker-compose.yml docker-compose.yml.2x
-  fi
+  curl -fsSL https://get.pipeshub.com/install -o "$d/install.sh" || stop "the installer could not be downloaded."
   PIPESHUB_REF="v${v%-slim}" PIPESHUB_DIR="$PWD" bash "$d/install.sh" --upgrade --version "$v" &&
     [ -s docker-compose.yml ] && [ "$(head -n 1 .pipeshub-release 2>/dev/null)" = "v${v%-slim}" ] || {
-    if [ -f docker-compose.yml.2x ] && grep -q PIPESHUB_DATA_2X install.sh; then cp docker-compose.yml.2x docker-compose.yml; fi
+    if [ -f docker-compose.yml.2x ] && grep -q PIPESHUB_DATA_2X install.sh && ! grep -q pipeshub-qdrant-version docker-compose.yml 2>/dev/null; then cp docker-compose.yml.2x docker-compose.yml; fi
     echo "PipesHub $v was not installed; see the messages above. Run these steps again once that is fixed." >&2
     exit 1
   }

@@ -156,7 +156,7 @@ case " $* " in
   *" config --services "*) printf 'pipeshub-ai\nredis\n'; exit 0 ;;
   *" config --images ") printf 'pipeshubai/pipeshub-ai:%s\nexample/built:1\nexample/off:1\nexample/scaled:1\nredis:7\nmongo:8\n' "${IMAGE_TAG:-latest}"; exit 0 ;;
   *" config --images "*) exit 0 ;;
-  *" config "*) printf 'services:\n  pipeshub-ai:\n    image: pipeshubai/pipeshub-ai:%s\n    x-note:\n      replicas: 0\n  redis:\n    image: "redis:7"\n  mongodb:\n    image: mongo:8\n' "${IMAGE_TAG:-latest}"
+  *" config "*) printf 'services:\n  pipeshub-ai:\n    image: %s\n    x-note:\n      replicas: 0\n  redis:\n    image: "redis:7"\n  mongodb:\n    image: mongo:8\n' "${OVERRIDE_IMAGE:-${PIPESHUB_APP_PINNED:-pipeshubai/pipeshub-ai:${IMAGE_TAG:-latest}}}"
     printf '  off:\n    deploy:\n      replicas: 0\n    image: example/off:1\n  scaled:\n    image: example/scaled:1\n    scale: 0\n  mongo-copy:\n    image: mongo:8\n    scale: 0\n  local:\n    image: example/built:1\n    pull_policy: build\n'; [[ -n "${PLANT:-}" ]] && cat "$PLANT"; exit 0 ;;
   *" logs "*) [[ -n "${PLANT:-}" ]] && cat "$PLANT"; echo "log line for ${!#}"; exit 0 ;;
   *" exec "*python3*) [[ "${HEALTHY:-0}" == 1 ]]; exit ;;
@@ -1673,6 +1673,22 @@ printf '#!/usr/bin/env bash\n' >"$TMP_ROOT/empty-installer"
 stay_folder steps-short; before="$(of_2x)"; ONE_LINER_FILE="$TMP_ROOT/empty-installer" follow
 check_exact "an installer that does nothing: not reported as success" "$([[ $rc != 0 ]] && echo failed) $(of_2x)" "failed $before"
 check "a new 1.x install after deleting the data goes into a folder of its own" "$(sed -n '/^If you do not need the data/p' "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" 'mv pipeshub pipeshub-2.x'
+# An upgrade to 2.x that ends between the steps' look at the data and the installer's lock.
+mkdir -p "$TMP_ROOT/race-bin"
+cat >"$TMP_ROOT/race-bin/curl" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == *get.pipeshub.com/install* ]]; then
+  { cat "$UPGRADED"; echo "# of the other upgrade"; } >docker-compose.yml; echo PIPESHUB_DATA_2X=true >>.env; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"
+fi
+exec "$REAL_CURL" "$@"
+STUB
+chmod +x "$TMP_ROOT/race-bin/curl"
+stay_folder steps-race; export QVOL="$TMP_ROOT/q-steps-race"; mkdir -p "$QVOL"; echo 1.15.5 >"$QVOL/.pipeshub-qdrant-version"
+real_path="$PATH"; export UPGRADED="$COMPOSE_DIR/docker-compose.yml" REAL_CURL="$BIN/curl" PATH="$TMP_ROOT/race-bin:$PATH"
+follow; PATH="$real_path"; unset QVOL UPGRADED REAL_CURL
+check_exact "an upgrade to 2.x ends while the steps run: 1.x is not started" "$([[ $rc != 0 ]] && echo stopped) $(grep -c 'NEW args=' <<<"$out")" "stopped 0"
+check "  saying why" "$out" "This install cannot go back"
+check_exact "  and the other upgrade's Compose file stays" "$(tail -n 1 "$work/docker-compose.yml")" "# of the other upgrade"
 echo "-- the steps look at the search data first --"
 for rec in "version 1.20.2" "opened 1.16.3" "version junk" "version blank" "noread" "mark" "tag" "storage" "exported mark" "commented project" "blanks project" "crlf project"; do
   work_name="steps-${rec//[^a-z0-9]/}"; stay_folder "$work_name"
@@ -1972,6 +1988,26 @@ HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work" 
 check_exact "  PIPESHUB_NO_PULL saved in .env counts too" "$rc $(val "$work" IMAGE_TAG) $(grep -c "docker pull $mine:1.7.2" "$DOCKER_LOG")" "0 1.7.2 0"
 work="$TMP_ROOT/mine-rb-nopull"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=true\nPIPESHUB_NO_PULL=true\n' >>"$work/.env"
 LABELS="$TWO_X" REGISTRY_JSON="$REG_1X" rb "$work" slim; check_exact "  and for rollback.sh" "$rc $(val "$work" IMAGE_TAG)" "0 slim"
+# A file of the operator's names the app's image: that image counts, and the saved tag does not.
+custom_image() { # args: dir, image
+  new_install "$1" 1.3.0; sed -i.bak '/_PINNED=/d' "$1/.env"; printf 'services:\n  pipeshub-ai:\n    image: %s\n' "$2" >"$1/custom.yml"
+  echo PIPESHUB_COMPOSE_OVERRIDES=custom.yml >>"$1/.env"; : >"$DOCKER_LOG"
+}
+work="$TMP_ROOT/override-2x"; custom_image "$work" mirror.local/app:2.0.0
+OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" --yes
+check_exact "an override that names a 2.x image, beside IMAGE_TAG=1.3.0: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"
+work="$TMP_ROOT/override-own"; custom_image "$work" mirror.local/app:prod
+OVERRIDE_IMAGE=mirror.local/app:prod LABELS="|" HAVE="redis:7 mongo:8 mirror.local/app:prod" HEALTHY=1 run_in "$work" --yes
+check_exact "  one that names no release: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"
+work="$TMP_ROOT/override-1x"; custom_image "$work" mirror.local/app:prod; sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env"
+OVERRIDE_IMAGE=mirror.local/app:prod LABELS="1.3.0|" HAVE="redis:7 mongo:8 mirror.local/app:prod" HEALTHY=1 run_in "$work" --yes
+check "  one of 1.x beside IMAGE_TAG=2.0.0: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+refute "    and nothing starts" "$(cat "$DOCKER_LOG")" " up "
+work="$TMP_ROOT/override-1x-ours"; custom_image "$work" pipeshubai/pipeshub-ai:slim
+OVERRIDE_IMAGE=pipeshubai/pipeshub-ai:slim LABELS="$ONE_X" HAVE="redis:7 mongo:8 pipeshubai/pipeshub-ai:slim" HEALTHY=1 run_in "$work" --yes
+check "  PipesHub's own without labels, which is of 1.x: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+work="$TMP_ROOT/override-other"; custom_image "$work" mirror.local/app:2.0.0
+left_as_is "  an override that names no image leaves IMAGE_TAG=1.3.0 refused" "$work" --yes
 work="$TMP_ROOT/mine-reposwitch"; new_install "$work" slim; rm -f "$DOCKER_LOG.pulled"
 PIPESHUB_IMAGE="$mine" HAVE="redis:7 mongo:8 $mine:slim" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --yes
 check_exact "a run that changes only the repository reads its slim from the registry" "$rc $(val "$work" PIPESHUB_IMAGE)" "0 $mine"

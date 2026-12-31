@@ -5342,6 +5342,29 @@ The image ${2} has no labels of a PipesHub release. $(name_it_2x "$2")"
 ${stay}"
 }
 
+# The app's image when a file in PIPESHUB_COMPOSE_OVERRIDES names one of its own, which the saved tag then says nothing
+# about; nothing otherwise. Compose is asked with a made-up pin: the base file's image comes back as that.
+app_image_of_overrides() { # args: tag
+  local image probe="pipeshub.invalid/app:probe"
+  [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]] || return 0
+  image="$(PIPESHUB_APP_PINNED="$probe" IMAGE_TAG="$1" docker compose "${COMPOSE_FILES[@]}" --env-file "$ENV_FILE" config pipeshub-ai 2>/dev/null \
+    | awk '/^  [^ ]/ { service = $1 } service == "pipeshub-ai:" && /^    image: / { gsub(/["\047]/, "", $2); print $2 }')" || return 0
+  [[ "$image" == "$probe" ]] || printf '%s' "$image"
+}
+
+# Judges the image that such a file names; fails when there is none. An image of the operator's own that names no release
+# is their affair. PipesHub's own without labels are of 1.x.
+judge_override_image() { # args: tag
+  local image tag="" major
+  image="$(app_image_of_overrides "$1")"
+  [[ -n "$image" ]] || return 1
+  [[ "$image" == *@* || "${image##*/}" != *:* ]] || tag="${image##*:}"
+  [[ "$tag" =~ ^v?[0-9]+\.[0-9] || "$(names_a_release "$image")" == yes ]] || ! own_build "$image" || return 0
+  major="$(release_major "$tag" "$image")"
+  [[ "$major" == 0 || "$major" == 1 ]] || return 0
+  die "The app image ${image}, which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of ${major}.x, and this is the installer of 2.x, which runs 2.x only. Nothing was started. Name a 2.x image in that file, or take the image out of it."
+}
+
 # refuse_1x for an existing install, before anything of it changes: the version asked for, else the saved tag. A tag that
 # is not a version says its release by the image this run would start, which is pulled first when the run moves it.
 refuse_1x_install() {
@@ -5359,6 +5382,7 @@ refuse_1x_install() {
   want="${want:-$(_unquote "$(_saved_env_val IMAGE_TAG)")}"; want="${want:-latest}"
   # Writes the settings and starts nothing: only a return to 1.x is refused, by what is here.
   if $FLAG_PRINT_ENV_ONLY; then refuse_return_to_1x "${asked:-$want}"; return 0; fi
+  ! judge_override_image "$want" || return 0
   repo="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
   ref="${repo:-$DEFAULT_APP_IMAGE_REPO}:${want}"
   if [[ ! "$want" =~ ^v?[0-9]+\.[0-9] ]]; then
@@ -10326,8 +10350,10 @@ else
     fi
   fi
   # The image that is about to start: a rolling tag, pulled or cached, can turn out to be of 1.x.
-  refuse_return_to_1x "${IMAGE_TAG:-latest}" "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
-  [[ "${IMAGE_SOURCE:-}" == local ]] || refuse_1x "${IMAGE_TAG:-latest}" "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}" true
+  if ! judge_override_image "${IMAGE_TAG:-latest}"; then
+    refuse_return_to_1x "${IMAGE_TAG:-latest}" "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
+    [[ "${IMAGE_SOURCE:-}" == local ]] || refuse_1x "${IMAGE_TAG:-latest}" "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}" true
+  fi
   ensure_pg_images
   if ! $_KEEP_PINS; then
     pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"

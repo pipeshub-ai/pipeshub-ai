@@ -1363,7 +1363,7 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
 
 # A Docker that passes the installer's prerequisite checks: the print-only runs below need no Docker on this machine.
 PREREQ_BIN="$TMP_ROOT/prereq-docker"; mkdir -p "$PREREQ_BIN"
-printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$PREREQ_BIN/docker"; chmod +x "$PREREQ_BIN/docker"
+printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && exit 1\nexit 0\n' >"$PREREQ_BIN/docker"; chmod +x "$PREREQ_BIN/docker"
 
 # With an external Redis the sandbox broker cannot run (docker-compose.external-redis.yml removes the service it starts
 # after), so a hardened install must stay on SANDBOX_MODE=docker and the project must still render.
@@ -1856,7 +1856,7 @@ STUB
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   # A stub docker, as in the upgrade cases below: the host's real one (or none) must not decide what the installer does.
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
-  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
   export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
   base='IMAGE_TAG=2.0.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
   profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
@@ -3467,7 +3467,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   # A stub docker: the host's real one may run a PipesHub stack, which stops the installer at its "existing deployment"
   # prompt (and hangs it when stdin is open). The stub has no image labels, so this release's capabilities are given.
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
-  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
   export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
 
   seed_env() {
@@ -3661,7 +3661,7 @@ echo "== In-tree installer: --upgrade honours --version / PIPESHUB_VERSION =="
   [[ -f "$COMPOSE_DIR/docker-compose.yml" ]] && cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
   seed_env "0.6.0-slim"
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
-  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
   printf 'NEO4J_HEAP_INITIAL=2G\nNEO4J_HEAP_MAX=1G\n' >>"$work/.env"
   run_installer "an ArangoDB install ignores the Neo4j heap settings" \
     PIPESHUB_GRAPH_DB=arango PATH="$nodocker:$PATH" -- --reconfigure --yes
@@ -3736,7 +3736,7 @@ echo "== SEC-D-08 / SEC-D-06: an .env from an older installer, reused (--print-e
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
-  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
   for case in local public; do
     printf 'DEPLOY_TYPE=slim\nIMAGE_TAG=0.9.0\nSECRET_KEY=%s\nAPP_PORT=3000\nDATA_STORE=neo4j\nNEO4J_PASSWORD=n\nKV_STORE_TYPE=redis\nMESSAGE_BROKER=redis\nREDIS_PASSWORD=keep\nCOMPOSE_PROFILES=graph-neo4j\nSANDBOX_MODE=\n' \
       "$(head -c 48 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$work/.env"
@@ -3978,7 +3978,7 @@ echo "== --reconfigure reads .env values with quotes as Compose reads them (--pr
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   # No Docker: every volume is absent unless SHIM_VOLUMES=1.
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
-  printf '#!/bin/sh\n[ "$1" = volume ] && [ "${SHIM_VOLUMES:-0}" != 1 ] && exit 1\nexit 0\n' >"$nodocker/docker"
+  printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && [ "${SHIM_VOLUMES:-0}" != 1 ] && exit 1\nexit 0\n' >"$nodocker/docker"
   chmod +x "$nodocker/docker"
   reconfigure() { (cd "$work" && env "$@" PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1); }
   # The value as Compose and the installer's own `. .env` read it.
@@ -4047,7 +4047,7 @@ echo "== Security profile: an upstream .env upgraded, opted in, a fresh install 
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
-  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
   rnd() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
   # The keys upstream main's install.sh --yes writes (no KAFKA_PASSWORD, SANDBOX_MODE, APP_BIND_ADDRESS, sandbox keys);
   # SECRET_KEY is the template's placeholder, as a hand-made upstream .env has it.
@@ -4289,7 +4289,7 @@ echo "== A reused .env honours --build and PIPESHUB_IMAGE_SOURCE (--print-env-on
   repo="$TMP_ROOT/image-source"; work="$repo/deployment/docker-compose"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$work/"; : >"$repo/Dockerfile"
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
-  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
   val() { grep -E "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
   printf '%s\n' "DEPLOY_TYPE=slim" "IMAGE_TAG=0.9.0" "IMAGE_SOURCE=prebuilt" "COMPOSE_PROJECT_NAME=pxh-image-source" \
     "COMPOSE_PROFILES=graph-neo4j,sandbox" "SECRET_KEY=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
@@ -4394,7 +4394,7 @@ STUB
   work="$TMP_ROOT/old-image"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"; cp "$COMPOSE_DIR/docker-compose.yml" "$work/"
   nodocker="$work/nodocker"; mkdir -p "$nodocker"
-  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  printf '#!/bin/sh\n[ "$1 $2" = "volume inspect" ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
   val() { grep -E "^$1=" "$work/.env" | tail -1 | cut -d= -f2-; }
   out="$(cd "$work" && PIPESHUB_IMAGE_CAPABILITIES=none PATH="$nodocker:$PATH" bash ./install.sh --yes --print-env-only </dev/null 2>&1)"; rc=$?
   check "a fresh install on an older image writes its .env (exit 0)" "$rc" "0"
