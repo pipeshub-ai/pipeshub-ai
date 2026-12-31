@@ -13,6 +13,8 @@ The rule, in order:
 3. An attached message (``message/rfc822``) counts with or without a file name, as Graph counts an item attachment.
 4. A part with a file name counts when its ``Content-Disposition`` is ``attachment``, or when the HTML body does
    not reference its ``Content-ID`` (``cid:...``). A named part the body shows inline is a picture, not an attachment.
+   Gmail serves a large body part by ``attachmentId`` with no ``data``; while an HTML body is not in the payload, a
+   part with a ``Content-ID`` cannot be told and leaves the answer ``None`` unless another part counts.
 5. Otherwise the answer is ``False``. The payload root is a part like any other, so a mail that is one file counts.
 """
 
@@ -43,11 +45,15 @@ def _header(part: dict[str, Any], name: str) -> str:
     return ""
 
 
-def _html_bodies(parts: list[dict[str, Any]]) -> str:
+def _html_bodies(parts: list[dict[str, Any]]) -> str | None:
+    """The HTML bodies, lower-cased; ``None`` when one is not in the payload."""
     texts = []
     for part in parts:
         if str(part.get("mimeType", "")).lower() == "text/html":
-            data = (part.get("body") or {}).get("data")
+            body = part.get("body") or {}
+            data = body.get("data")
+            if not data and body.get("attachmentId"):
+                return None
             texts.append(decode_body_data(data).decode("utf-8", errors="replace"))
     return "\n".join(texts).lower()
 
@@ -60,7 +66,9 @@ def gmail_has_attachment(payload: object) -> bool | None:
     mime_types = [str(part.get("mimeType", "")).lower() for part in parts]
     if any(mime in _OPAQUE for mime in mime_types):
         return None
-    html = None
+    html: str | None = None
+    html_read = False
+    unknown = False
     for part, mime in zip(parts, mime_types, strict=True):
         if mime in _SIGNATURES:
             continue
@@ -73,8 +81,10 @@ def gmail_has_attachment(payload: object) -> bool | None:
         content_id = _header(part, "content-id").strip().strip("<>").strip().lower()
         if not content_id:
             return True
+        if not html_read:
+            html, html_read = _html_bodies(parts), True
         if html is None:
-            html = _html_bodies(parts)
-        if f"cid:{content_id}" not in html:
+            unknown = True
+        elif f"cid:{content_id}" not in html:
             return True
-    return False
+    return None if unknown else False

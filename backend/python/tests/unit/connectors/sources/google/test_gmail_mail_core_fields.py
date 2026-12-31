@@ -42,6 +42,9 @@ def _html(body: str) -> dict:
 PLAIN = _part("multipart/alternative", parts=[_part("text/plain", data="hi"), _html("<p>hi</p>")])
 PDF = _part("application/pdf", "quote.pdf", disposition='attachment; filename="quote.pdf"')
 LOGO = _part("image/png", "logo.png", disposition='inline; filename="logo.png"', cid="<logo@x>")
+# Gmail serves a large body by ``attachmentId`` instead of inline ``data``: the html is not in the payload.
+HTML_BY_ID = {"mimeType": "text/html", "filename": "", "headers": [{"name": "Content-Type", "value": "text/html"}],
+              "body": {"attachmentId": "ANGjdJ8", "size": 2_400_000}}
 
 # (case, payload, answer)
 CORPUS = [
@@ -66,6 +69,12 @@ CORPUS = [
     ("an encrypted S/MIME mail is unknown", _part("application/pkcs7-mime", "smime.p7m", disposition="attachment"), None),
     ("a PGP-encrypted mail is unknown", _part("multipart/encrypted", parts=[
         _part("application/pgp-encrypted"), _part("application/octet-stream", "encrypted.asc")]), None),
+    ("an inline picture next to an html body not in the payload is unknown",
+     _part("multipart/related", parts=[HTML_BY_ID, LOGO]), None),
+    ("a file with disposition attachment counts though the html is not in the payload",
+     _part("multipart/mixed", parts=[_part("multipart/related", parts=[HTML_BY_ID, LOGO]), PDF]), True),
+    ("an html body not in the payload and no named part", _part("multipart/alternative", parts=[
+        _part("text/plain", data="hi"), HTML_BY_ID]), False),
     ("no payload is unknown", {}, None),
     ("a payload that is not an object is unknown", None, None),
 ]
