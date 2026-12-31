@@ -160,3 +160,12 @@ def test_each_graph_job_sets_every_endpoint_its_suites_read() -> None:
     for job in _graph_jobs():
         assert job["select"] in GRAPH_VARIABLES, job
         assert f"{job['select']}-graph-it" in job["services"].split(), job
+
+
+def test_the_graph_jobs_leave_out_a_suite_that_needs_the_connectors_simulator() -> None:
+    """A graph job serves no simulator, so a suite that needs one (CONNSIM_URL) could only skip there, and a skip fails
+    the job."""
+    needs_simulator = sorted(str(p.relative_to(PYTHON_ROOT)) for p in INTEGRATION.rglob("test_*.py")
+                             if "CONNSIM_URL" in _source(p))
+    assert needs_simulator
+    assert not set(needs_simulator) & set(_graph_shards().discovered())
