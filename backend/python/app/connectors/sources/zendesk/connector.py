@@ -221,6 +221,9 @@ TICKET_GRANT_MODEL = 3
 # tickets synced before it their due date, which ships in the same release so that no ticket reads "no due date" for
 # want of a read.
 TICKET_VALUES_MODEL = 4
+# The most tickets kept by id (``dueDatePendingIds``) to read again for the due date a run could not name because the
+# account's time zone was unread. Past it ``dueDatesBeyondRetry`` asks for one full read once the zone reads again.
+DUE_DATE_RETRY_CAP = 500
 # Bumped when what indexing stores for an article changes while its body does not (2: a staff
 # comment author is named by their alias). Part of the revision, so the articles an earlier model
 # indexed are re-read once and, their revision moving, indexed again.
@@ -439,8 +442,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             "organizations": OrderedDict(), "brands": OrderedDict(), "ticket_forms": OrderedDict()}
         self._sideloaded_metric_sets: OrderedDict[str, dict[str, Any]] = OrderedDict()
         # The account's time zone, which names a task's due day (``_due_date``); read once a run, when a ticket first has
-        # a due date. ``False``: this run's read failed, so tickets with a due date are set aside until a run reads it.
+        # a due date. ``False``: this run's read failed, so such tickets keep their stored due date and are read again.
         self._account_time_zone: ZoneInfo | bool | None = None
+        # Tickets saved this run with their stored due date because the zone was unread (``dueDatePendingIds``).
+        self._due_dates_unread: set[str] = set()
         # Tickets still set aside (pendingTicketIds) when the last ticket run ended: their values were never read.
         self._ticket_ids_pending = False
         self._stale_help_center_group_ids: list[str] = []
@@ -620,6 +625,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             names.clear()
         self._sideloaded_metric_sets.clear()
         self._account_time_zone = None
+        self._due_dates_unread = set()
 
         self.sync_filters, self.indexing_filters = await load_connector_filters(
             self.config_service,
@@ -1251,6 +1257,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # The export cursor moves past a ticket whose comments failed, so it is kept
         # here and re-read by id every sync until it goes through.
         retried_ids = [str(ticket_id) for ticket_id in saved_state.get("pendingTicketIds") or []]
+        # Saved with their stored due date while the account's zone was unread: read again only once it reads, so a
+        # lasting failure costs one settings call a run, not a read of every such ticket.
+        due_carried = {str(ticket_id) for ticket_id in saved_state.get("dueDatePendingIds") or []} - set(retried_ids)
+        due_beyond = bool(saved_state.get("dueDatesBeyondRetry"))
+        due_full_read = False
+        if (due_carried or due_beyond) and await self._account_zone_readable():
+            retried_ids += sorted(due_carried)
+            due_carried = set()
+            # The tickets past the cap are not known by id: the full read that the cleared model asks for reaches them.
+            due_full_read, due_beyond = due_beyond, False
         self._tickets_unsettled = False
         pending_ticket_ids = await self._retry_pending_tickets(retried_ids)
         rewritten_ids = set(retried_ids) - pending_ticket_ids
@@ -1335,6 +1351,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "lastCursor": next_cursor,
                         "resetId": reset_id,
                         "pendingTicketIds": sorted(pending_ticket_ids),
+                        **self._due_date_state(due_carried, beyond=due_beyond or due_full_read),
                         "grantModel": self._page_checkpoint_model(
                             saved_state, rebuild_over_stored=rebuild_over_stored
                         ),
@@ -1370,7 +1387,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
                 await self.records_sync_point.update_sync_point(
                     SYNC_POINT_KEY,
-                    {**state, "pendingTicketIds": sorted(pending_ticket_ids)},
+                    {**state, "pendingTicketIds": sorted(pending_ticket_ids),
+                     **self._due_date_state(due_carried, beyond=due_beyond or due_full_read)},
                 )
             return synced
 
@@ -1397,7 +1415,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
                 await self.records_sync_point.update_sync_point(
                     SYNC_POINT_KEY,
-                    {**state, "pendingTicketIds": sorted(pending_ticket_ids)},
+                    {**state, "pendingTicketIds": sorted(pending_ticket_ids),
+                     **self._due_date_state(due_carried, beyond=due_beyond or due_full_read)},
                 )
                 return synced
             removed += outside_filters
@@ -1417,10 +1436,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "lastCursor": None,
                 "resetId": reset_id,
                 "pendingTicketIds": sorted(pending_ticket_ids),
+                **self._due_date_state(due_carried, beyond=due_beyond),
                 # A retried ticket that raised, or a quarantined one whose stored copy could not be
-                # deleted, may still hold what the older model stored.
+                # deleted, may still hold what the older model stored. Cleared, the next run reads every ticket.
                 "grantModel": (
-                    saved_state.get("grantModel") if self._tickets_unsettled else self._ticket_model()
+                    None if due_full_read
+                    else saved_state.get("grantModel") if self._tickets_unsettled else self._ticket_model()
                 ),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
@@ -1982,7 +2003,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             reporter_source_id=str(ticket_data.get("requester_id")) if ticket_data.get("requester_id") else None,
             creator_name=self._name_end_users_see(submitter) if submitted_by_requester else None,
             creator_source_timestamp=created_at,
-            due_date=await self._due_date(ticket_data.get("due_at")),
+            due_date=await self._due_date(ticket_data.get("due_at"), str(ticket_id), existing_record),
             related_external_records=self._parse_ticket_links(ticket_data),
             preview_renderable=False,
         )
@@ -2015,14 +2036,20 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
         return record, permissions
 
-    async def _due_date(self, value: object) -> int | None:
+    async def _due_date(self, value: object, ticket_id: str, existing: Record | None) -> int | None:
         """A task's due date as the midnight UTC that starts its day in the account's time zone. Zendesk returns
         ``due_at`` to end users too (Requests API), so every reader of the ticket may see it.
 
+        Written only with the ticket values (``SOURCE_ATTRIBUTES_WRITE``), whose first run re-reads every ticket: written
+        earlier, the tickets no run re-read would read "no due date" beside ones that have it.
+
         Zendesk takes a date only and stores an instant "based on the time zone of the user who set the due time", so
         the UTC date of that instant is the day before for anyone east of UTC+12. The account's zone is the one every
-        user profile starts with. Raises when the instant cannot be read or the zone is unknown: the ticket is then set
-        aside and read again, since a due date left out would read as none."""
+        user profile starts with. While the zone cannot be read the ticket keeps its stored due date, so its content and
+        grants are still saved, and it is read again by id once a run reads the zone. Raises when the instant cannot be
+        read, since a due date left out would read as none."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return None
         if value is None or (isinstance(value, str) and not value.strip()):
             return None
         if not isinstance(value, str):
@@ -2031,8 +2058,29 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if parsed.tzinfo is None:
             day = parsed.date()
         else:
-            day = parsed.astimezone(await self._account_zone()).date()
+            try:
+                zone = await self._account_zone()
+            except AccountTimeZoneUnread:
+                self._due_dates_unread.add(ticket_id)
+                return getattr(existing, "due_date", None)
+            day = parsed.astimezone(zone).date()
         return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
+
+    async def _account_zone_readable(self) -> bool:
+        try:
+            await self._account_zone()
+        except AccountTimeZoneUnread:
+            return False
+        return True
+
+    def _due_date_state(self, carried: set[str], *, beyond: bool) -> dict[str, Any]:
+        """The sync point's record of tickets saved without their due date: ``carried`` from earlier runs that were
+        not read again, and this run's. Bounded; past the cap ``dueDatesBeyondRetry`` stands for the rest."""
+        pending = sorted(carried | self._due_dates_unread)
+        return {
+            "dueDatePendingIds": pending[:DUE_DATE_RETRY_CAP],
+            "dueDatesBeyondRetry": beyond or len(pending) > DUE_DATE_RETRY_CAP,
+        }
 
     async def _account_zone(self) -> ZoneInfo:
         """The account's IANA time zone (``localization.iana_time_zone`` of the account settings), read once a run."""
