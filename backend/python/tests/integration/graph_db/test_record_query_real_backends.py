@@ -67,7 +67,11 @@ from app.models.entities import (
 )
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
-from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
+from app.modules.retrieval.record_fields import (
+    MAIL_LIST_CUT_AT,
+    PERSON_EDGES,
+    ROLE_EDGES,
+)
 from app.modules.retrieval.record_query import extensions, paging
 from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
@@ -3269,7 +3273,7 @@ async def test_a_mail_subject_is_read_from_the_mail_node_and_matched_whole_on_ev
         g.org, [*(g.rid(n) for n in names), g.rid("t1")]), pushdown=Pushdown())
     by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
     # A mail written with no subject stores an empty one.
-    assert {n: by_key[n]["mail"] for n in names} == {n: {"subject": s or ""} for n, s in names.items()}
+    assert {n: by_key[n]["mail"]["subject"] for n in names} == {n: s or "" for n, s in names.items()}
     assert by_key["t1"]["mail"] is None
 
     async def told(*where: dict[str, Any]) -> tuple[Any, ...]:
@@ -3281,6 +3285,148 @@ async def test_a_mail_subject_is_read_from_the_mail_node_and_matched_whole_on_ev
     assert await told({"field": "subject", "in": ["budget"]}) == (0, [], {})
     mails = {"field": "record_type", "in": ["MAIL", "GROUP_MAIL"]}
     assert await told(mails, {"field": "subject", "missing": True}) == (1, ["mail-none"], {})
+
+
+_ANN_MAIL, _BOB_MAIL = "ann@acme.com", "bob@partner.example"
+_CUT_LIST = [f"p{i}@many.example" for i in range(MAIL_LIST_CUT_AT)]
+# The shared mail fields each seeded mail stores, set on its Mail node as a listed writer would write them.
+_MAIL_FIELDS: dict[str, dict[str, Any]] = {
+    "m-ann": {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
+              "recipientDomains": ["partner.example"], "hasAttachments": True, "isDraft": False, "mailboxId": "mbx-1",
+              "threadId": "T1"},
+    "m-bob": {"fromAddress": _BOB_MAIL, "fromDomain": "partner.example", "toAddresses": [_ANN_MAIL], "ccAddresses": [],
+              "recipientDomains": ["acme.com"], "hasAttachments": False, "isDraft": True, "mailboxId": "mbx-2",
+              "threadId": "T1"},
+    "m-other": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": [_ANN_MAIL],
+                "ccAddresses": [], "recipientDomains": ["acme.com"], "hasAttachments": False, "isDraft": False,
+                "mailboxId": "mbx-1", "threadId": "T3"},
+    "m-cut": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": _CUT_LIST,
+              "ccAddresses": [], "recipientDomains": ["many.example"], "hasAttachments": False, "isDraft": False,
+              "mailboxId": "mbx-1", "threadId": "T2"},
+    "m-bare": {},  # stored before its connector wrote the fields
+    # Another mailbox, and no thread id: no thread, so unknown for any thread asked, not a miss of the mailbox.
+    "m-other-box": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": [],
+                    "ccAddresses": [], "recipientDomains": [], "hasAttachments": False, "isDraft": False,
+                    "mailboxId": "mbx-9"},
+    # Its source gave no thread id: the writer stores an empty one, which is no thread.
+    "m-no-thread": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": [],
+                    "ccAddresses": [], "recipientDomains": [], "hasAttachments": False, "isDraft": False,
+                    "mailboxId": "mbx-1"},
+    "m-gmail": {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
+                "recipientDomains": ["partner.example"], "hasAttachments": True, "isDraft": False, "mailboxId": "mbx-3",
+                "threadId": "T1"},
+    # Matches every question below about bob, and ann cannot open it: never counted, never unknown.
+    "m-hidden": {"fromAddress": _BOB_MAIL, "fromDomain": "partner.example", "toAddresses": [_ANN_MAIL],
+                 "ccAddresses": [], "recipientDomains": ["acme.com"], "hasAttachments": True, "isDraft": True,
+                 "mailboxId": "mbx-1", "threadId": "T1"},
+}
+
+
+async def _seed_mail_fields(g: Graph) -> None:
+    def mail(name: str) -> MailRecord:
+        connector = Connectors.GOOGLE_MAIL if name == "m-gmail" else JIRA
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=connector, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=RecordType.MAIL, subject=f"About {name}")
+
+    await _add_to_jira(g, [mail(n) for n in _MAIL_FIELDS], {n for n in _MAIL_FIELDS if n != "m-hidden"})
+    for name, fields in _MAIL_FIELDS.items():
+        if fields:
+            assert await g.graph.update_node(g.rid(name), C.MAILS.value, dict(fields)) is not False
+
+
+async def _told(g: Graph, *where: dict[str, Any], **asked: Any) -> Any:  # noqa: ANN401 - the engine's result
+    return await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": list(where), "limit": 20, **asked}),
+                                  window=2, deadline_seconds=120)
+
+
+def _names(g: Graph, result: Any) -> list[str]:  # noqa: ANN401
+    return sorted(row["record_id"].removeprefix(f"{g.org}-") for row in result.rows)
+
+
+@every_start
+async def test_the_mail_fields_are_read_from_the_mail_node_and_pruned_as_the_evaluator_decides(seeded: Graph) -> None:
+    g = seeded
+    await _seed_mail_fields(g)
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [g.rid(n) for n in _MAIL_FIELDS]), pushdown=Pushdown())
+    by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
+    for name, fields in _MAIL_FIELDS.items():
+        # A mail written with no thread id stores an empty one, which composes no thread.
+        part = {k: v for k, v in by_key[name]["mail"].items() if k != "subject" and v not in (None, "")}
+        assert part == fields, name
+    assert by_key["m-bare"]["mail"]["threadId"] in (None, "")
+
+    # A known miss leaves the scan; an unknown (nothing stored, a Gmail record, a list at the cut) stays.
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [{"field": "sender_domain", "in": ["Acme.com"]}]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-ann", "m-bare", "m-gmail"} <= kept and not kept & {"m-bob", "m-other", "m-cut", "m-hidden"}
+    involving = {"any_of": [{"field": "sender_address", "in": [_BOB_MAIL]}, {"field": "recipient_address", "in": [_BOB_MAIL]}]}
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [involving]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-ann", "m-bob", "m-cut", "m-bare", "m-gmail", "m-hidden"} <= kept and "m-other" not in kept
+    assert not kept & {"t1", "t3"}
+
+    told = await _told(g, {"field": "sender_domain", "in": ["ACME.com"]})
+    assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"sender_domain": 2})
+    told = await _told(g, involving)
+    assert (told.total, _names(g, told)) == (2, ["m-ann", "m-bob"])
+    assert sum(told.unknown.values()) >= 3 and set(told.unknown) <= {"sender_address", "recipient_address"}
+    told = await _told(g, {"field": "recipient_address", "in": ["zed@unlisted.example"]})
+    assert told.total == 0 and told.unknown == {"recipient_address": 3}  # the cut list, the bare mail, Gmail
+    # A cut To list may hide a domain too, though recipientDomains is short: one reader says so for every store.
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [
+        {"field": "recipient_domain", "in": ["nowhere.example"]}]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-cut", "m-bare", "m-gmail"} <= kept and not kept & {"m-ann", "m-bob", "m-other", "m-no-thread"}
+    told = await _told(g, {"field": "recipient_domain", "in": ["nowhere.example"]})
+    assert told.total == 0 and told.unknown == {"recipient_domain": 3}  # the cut list, the bare mail, Gmail
+    told = await _told(g, {"field": "has_attachment", "in": ["true"]})
+    assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"has_attachment": 2})
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [{"field": "thread", "in": ["mbx-1:T1"]}]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-ann", "m-no-thread", "m-other-box", "m-bare", "m-gmail"} <= kept and not kept & {"m-bob", "m-other", "m-cut"}
+    told = await _told(g, {"field": "thread", "in": ["mbx-1:T1"]})
+    assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"thread": 4})
+    told = await _told(g, {"field": "record_type", "in": ["MAIL"]}, {"field": "content_state", "in": ["draft"]})
+    assert _names(g, told) == ["m-bob"]
+
+
+@every_start
+async def test_a_reader_of_a_recipients_copy_never_reaches_the_senders_bcc(seeded: Graph) -> None:
+    g = seeded
+    secret = "secret.person@hidden.example"
+
+    def mail(name: str, bcc: list[str]) -> MailRecord:
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=JIRA, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=RecordType.MAIL, subject="Offer", to_emails=[_BOB_MAIL], bcc_emails=bcc)
+
+    # The sender's copy holds Bcc and only its mailbox reads it; ann reads only the recipient's copy.
+    await _add_to_jira(g, [mail("m-sent", [secret]), mail("m-received", [])], {"m-received"})
+    fields = {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
+              "recipientDomains": ["partner.example"], "hasAttachments": False, "isDraft": False, "mailboxId": "mbx-1",
+              "threadId": "T9"}
+    for name in ("m-sent", "m-received"):
+        await g.graph.update_node(g.rid(name), C.MAILS.value, dict(fields))
+
+    mails = {"field": "record_type", "in": ["MAIL"]}
+    answers = [
+        await _told(g, mails, {"field": "recipient_address", "in": [secret]}),
+        await _told(g, mails, {"field": "recipient_domain", "in": ["hidden.example"]}),
+        await _told(g, mails, group_by={"field": "recipient_domain"}),
+        await _told(g, mails, describe=["recipient_address", "recipient_domain", "MAIL"]),
+        await _told(g, mails),
+    ]
+    assert [a.total for a in answers[:2]] == [0, 0] and not answers[0].unknown and not answers[1].unknown
+    for answer in answers:
+        text = json.dumps(answer.model_dump(mode="json"), default=str).lower()
+        assert "secret.person" not in text and "hidden.example" not in text
+    assert _names(g, answers[4]) == ["m-received"]
 
 
 # ------------------------------------------------- Linear "No priority" rewrite

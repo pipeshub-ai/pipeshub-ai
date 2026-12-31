@@ -42,7 +42,13 @@ from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     upload_times_undated,
 )
-from app.modules.retrieval.record_fields import ORGANIZATION_EDGES, PERSON_EDGES
+from app.modules.retrieval.record_fields import (
+    MAIL_FIELDS_NOT_ANSWERED,
+    MAIL_LIST_CUT_AT,
+    ORGANIZATION_EDGES,
+    PERSON_EDGES,
+    recipients_partial_stored,
+)
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.services.graph_db.common.containment import containment_param, walk_containment
 from app.services.graph_db.common.record_query_fragments import (
@@ -58,14 +64,18 @@ from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
     LINKED_PER_ROW,
+    PUSHED_MAIL_TEXT,
     WALK_EDGES_PER_NODE,
     CandidateKey,
     RecordCandidates,
     WalkEdge,
     bounded_walk,
     classified_entities,
+    mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
+    pushed_mail_held,
+    pushed_mail_properties,
     record_query_seed,
     walk_levels,
     with_walked_records,
@@ -104,6 +114,7 @@ if TYPE_CHECKING:
         Pushdown,
         PushedAttribute,
         PushedFacts,
+        PushedMail,
         PushedWalk,
     )
     from app.services.graph_db.common.record_query_rows import Seed
@@ -274,6 +285,42 @@ def _typed_misses(pushed: Pushdown, p: Params) -> str | None:
     return _edge_exists("from", "'isOfType'", f"e.to_coll IN {_CATEGORISED} AND ({' OR '.join(f'({m})' for m in misses)})", "w")
 
 
+def _mail_miss(p: Params, entry: PushedMail) -> str:
+    """Whether the Mail node ``m`` is a known miss for one pushed ``mail`` entry: every property stored, none holding a
+    wanted value (compared as JSON, so a boolean is never a string), no list among them at the writers' cut."""
+    wanted = p.add(_j(list(entry["values"])))
+    props = pushed_mail_properties(dict(entry))
+    lists = mail_lists_guarded(props)
+    arms: list[str] = []
+    hits: list[str] = []
+    for prop, is_list in props:
+        stored = f"m.doc->'{prop}'"
+        if is_list:
+            hits.append(f"EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} "
+                        f"ELSE '[]' END) AS v WHERE {wanted}::jsonb @> jsonb_build_array(v))")
+        else:
+            arms.append(f"coalesce({stored}, 'null') <> 'null'" + (f" AND {stored} <> '\"\"'" if prop in PUSHED_MAIL_TEXT else ""))
+            hits.append(f"{wanted}::jsonb @> jsonb_build_array({stored})")
+    arms += [f"coalesce(m.doc->'{prop}', 'null') <> 'null' AND m.doc->'{prop}' <> '\"\"'"
+             for prop in pushed_mail_held(dict(entry))]
+    arms += [f"jsonb_typeof(m.doc->'{prop}') = 'array'" for prop in lists]
+    if lists and recipients_partial_stored():
+        arms.append("m.doc->'recipientsPartial' = 'false'::jsonb")
+    cut = [f"jsonb_array_length(CASE WHEN jsonb_typeof(m.doc->'{prop}') = 'array' THEN m.doc->'{prop}' ELSE '[]' END) "
+           f">= {int(MAIL_LIST_CUT_AT)}" for prop in lists]
+    miss = f"{' AND '.join(arms)} AND NOT ({' OR '.join(hits)})"
+    return f"({miss} AND NOT ({' OR '.join(cut)}))" if cut else f"({miss})"
+
+
+def _mail_kept(p: Params, entries: Sequence[PushedMail]) -> str:
+    """Record ``r`` stays unless its Mail node is a known miss for every one of ``entries`` (one entry, or the branches
+    of an ``any_of``); a record of a connector that answers no mail field always stays."""
+    misses = " AND ".join(_mail_miss(p, entry) for entry in entries)
+    unanswered = p.add(sorted(MAIL_FIELDS_NOT_ANSWERED))
+    held = _edge_exists("from", "'isOfType'", f"e.to_coll = '{CollectionNames.MAILS.value}' AND {misses}", "m")
+    return f"(r.doc->>'connectorName' = ANY({unanswered}::text[]) OR NOT {held})"
+
+
 def _conditions(pushed: Pushdown, p: Params, connector_ids: list[str], within: list[dict[str, list[str]]] | None, groups: list[str] | None) -> str | None:
     """Every condition of ``pushed`` on the record ``r``, as SQL; None when it names an entity type no record can be connected to. ``$1`` is the org. ``records`` is not
     one: a scan with it starts from those ids and no other."""
@@ -306,6 +353,8 @@ def _conditions(pushed: Pushdown, p: Params, connector_ids: list[str], within: l
         where.append(f"({_UNDECIDED} OR {held})" if entity_type in CLASSIFIED_ENTITY_TYPES else held)
     if (misses := _typed_misses(pushed, p)) is not None:
         where.append(f"NOT {misses}")
+    where += [_mail_kept(p, [entry]) for entry in pushed.get("mail", [])]
+    where += [_mail_kept(p, branches) for branches in pushed.get("any_mail", [])]
     where += [_attribute_kept(p, entry) for entry in pushed.get("attributes", [])]
     where += [f"({' OR '.join(_attribute_kept(p, entry) for entry in branches)})" for branches in pushed.get("any_attributes", [])]
     return "\n      AND ".join(where)
@@ -339,7 +388,9 @@ _PULL_REQUEST = {"status": "status", "stateCategory": "stateCategory", "labels":
 _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, _PULL_REQUEST),
           "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"}),
           "file": (CollectionNames.FILES.value, {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"}),
-          "mail": (CollectionNames.MAILS.value, {"subject": "subject"}),
+          "mail": (CollectionNames.MAILS.value, {name: name for name in (
+              "subject", "fromAddress", "fromDomain", "toAddresses", "ccAddresses", "recipientDomains", "hasAttachments",
+              "isDraft", "mailboxId", "threadId")}),
           "message": (CollectionNames.MESSAGES.value, {"inThread": "inThread", "hasAttachments": "hasAttachments", "hasLinks": "hasLinks",
                                                        "hasEdits": "hasEdits"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"

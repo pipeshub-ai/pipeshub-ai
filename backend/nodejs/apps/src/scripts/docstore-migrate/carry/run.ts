@@ -8,7 +8,8 @@ import type { Tx as KernelTx } from '../../../libs/db';
 import { CARRIERS, carriedSources } from './index';
 import { clearKeys } from './keymap';
 import { canonicalText, setOwn, sourceDoc } from './plain';
-import { idFilter } from '../mongo-read';
+import { idFilter, idKey } from '../mongo-read';
+import { writeOver, type ReplaceOp } from '../write-over';
 import type {
   Carrier,
   CarryFilter,
@@ -101,18 +102,32 @@ export function mongoCarry(source: Db | (() => Db)): CarryMongo {
       const query = filterQuery(filter, r);
       if (query) yield* read(collection, query, r);
     },
-    async replace(collection, docs) {
-      if (!docs.length) return;
-      await db.collection(collection).bulkWrite(
-        docs.map((d) => ({
-          replaceOne: {
-            filter: { _id: mongoId(d.id, d.oid) } as never,
-            replacement: d.doc,
-            upsert: true,
+    async replace(collection, docs, all) {
+      const opOf = (d: SourceDoc): ReplaceOp => ({
+        replaceOne: {
+          filter: { _id: mongoId(d.id, d.oid) },
+          replacement: d.doc,
+          upsert: true,
+        },
+      });
+      const known = new Map(all.map((d) => [idKey(mongoId(d.id, d.oid)), d]));
+      let removed = 0;
+      for (let i = 0; i < docs.length; i += BATCH)
+        removed += await writeOver(
+          db.collection(collection),
+          docs.slice(i, i + BATCH).map(opOf),
+          {
+            current: (ids) =>
+              Promise.resolve(
+                ids.flatMap((id) => known.get(idKey(id)) ?? []).map(opOf),
+              ),
+            // a carrier stops the copy at a document it refuses, so there is none to keep
+            refused: () => Promise.resolve(new Set<string>()),
+            // every restore compares the whole group, so the next one finds what is missing
+            owe: () => Promise.resolve(),
           },
-        })),
-        { ordered: false },
-      );
+        );
+      return removed;
     },
     async update(collection, ops) {
       if (!ops.length) return;
