@@ -634,12 +634,12 @@ class TestNotImplementedMethods:
 class TestExtractBodyFromPayload:
     def test_html_body(self, connector):
         payload = {"mimeType": "text/html", "body": {"data": "SEVMTE8="}}
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "SEVMTE8="
 
     def test_plain_body(self, connector):
         payload = {"mimeType": "text/plain", "body": {"data": "dGVzdA=="}}
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "dGVzdA=="
 
     def test_parts_html_preferred(self, connector):
@@ -651,7 +651,7 @@ class TestExtractBodyFromPayload:
                 {"mimeType": "text/html", "body": {"data": "html"}},
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "html"
 
     def test_parts_fallback_to_plain(self, connector):
@@ -663,11 +663,11 @@ class TestExtractBodyFromPayload:
                 {"mimeType": "image/png", "body": {}},
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "plain"
 
     def test_empty_payload(self, connector):
-        assert connector._extract_body_from_payload({"mimeType": "text/html", "body": {}}) == ""
+        assert connector._extract_body_from_payload({"mimeType": "text/html", "body": {}}) == ("", "")
 
 
 # ===========================================================================

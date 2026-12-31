@@ -5,6 +5,7 @@ import { KnowledgeHubApi } from '../api';
 import { FilterBar } from '../components/filter-bar';
 import { useKnowledgeBaseStore } from '../store';
 import type { KnowledgeHubApiResponse } from '../types';
+import { parseCollectionsParams } from '../url-params';
 import { hubNode, hubResponse, installBrowserShims, renderInTheme } from './kb-page-harness';
 import { useToastStore } from '@/lib/store/toast-store';
 
@@ -277,6 +278,22 @@ describe('FilterBar', () => {
     renderInTheme(<FilterBar pageViewMode="collections" />);
     expect(screen.queryByText('Author')).toBeNull();
     expect(useToastStore.getState().toasts.filter((x) => x.variant === 'info')).toEqual([]);
+  });
+
+  it('draws the bar for a link whose date is not a day, and shows a real one on its chip', () => {
+    useKnowledgeBaseStore.setState({ tableData: STATUS_OPTIONS });
+    const open = (query: string) => {
+      useKnowledgeBaseStore.getState().hydrateFilter(parseCollectionsParams(new URLSearchParams(query)).filter);
+      renderInTheme(<FilterBar pageViewMode="collections" />);
+    };
+
+    open('createdAfter=1735689600000&createdDateType=after');
+    expect(screen.getByTestId('kb-filter-chips')).toBeTruthy();
+    expect(screen.queryByText('Clear filter')).toBeNull();
+    cleanup();
+
+    open('createdAfter=2026-12-16&createdDateType=after');
+    expect(screen.getByText('16/12/26')).toBeTruthy();
   });
 
   it('says the lookup failed instead of showing no one', async () => {

@@ -111,6 +111,7 @@ from app.models.entities import (
     USER_EMAIL_PLACEHOLDER,
 )
 from app.models.permission import Permission
+from app.modules.parsers.email.msg_to_html import text_html
 from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES, GoogleClient
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
@@ -1111,9 +1112,11 @@ class GoogleGmailIndividualConnector(BaseConnector):
         """Get a signed URL for a specific record."""
         raise NotImplementedError("get_signed_url is not yet implemented for Google Gmail")
 
-    def _extract_body_from_payload(self, payload: dict) -> str:
+    def _extract_body_from_payload(self, payload: dict) -> tuple[str, str]:
         """
         Recursively search for body content in a nested Gmail payload.
+
+        Returns the body's encoded data and its MIME type, both empty when there is no body.
         """
         mime_type = payload.get("mimeType")
         body_data = payload.get("body", {}).get("data", "")
@@ -1121,7 +1124,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         # Base Case: Found the content
         # You can prioritize 'text/html' by checking for it first in the parts loop
         if mime_type in ["text/html", "text/plain"] and body_data:
-            return body_data
+            return body_data, mime_type
 
         # Recursive Step: Look into parts
         if "parts" in payload:
@@ -1130,17 +1133,17 @@ class GoogleGmailIndividualConnector(BaseConnector):
             # Strategy: Try to find HTML first for better formatting
             for part in parts:
                 if part.get("mimeType") == "text/html":
-                    content = self._extract_body_from_payload(part)
+                    content, content_type = self._extract_body_from_payload(part)
                     if content:
-                        return content
+                        return content, content_type
 
             # Fallback: Find anything else (like text/plain)
             for part in parts:
-                content = self._extract_body_from_payload(part)
+                content, content_type = self._extract_body_from_payload(part)
                 if content:
-                    return content
+                    return content, content_type
 
-        return ""
+        return "", ""
 
     async def _convert_to_pdf(self, file_path: str, temp_dir: str) -> str:
         """Convert ``file_path``, an absolute path inside a private temp dir, to PDF."""
@@ -1343,13 +1346,17 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
             message = await self._stream_call(request, "Gmail read")
 
-            # 2. Extract payload (HTML)
-            mail_content_base64 = self._extract_body_from_payload(message.get("payload", {}))
+            # 2. Extract payload (HTML, or plain text when the mail has no HTML part)
+            mail_content_base64, body_mime_type = self._extract_body_from_payload(message.get("payload", {}))
             raw_html = decode_body_data(mail_content_base64).decode("utf-8", errors="replace")
 
             latest_reply_html = ""
 
-            if raw_html:
+            if body_mime_type == "text/plain":
+                # Not markup: "<name@example.com>" would be read as a tag and lost. The reply extractor is for
+                # HTML mail, so the whole text is kept.
+                latest_reply_html = text_html(raw_html)
+            elif raw_html:
                 try:
                     latest_reply_html = quotations.extract_from_html(raw_html)
                 except Exception as extract_error:

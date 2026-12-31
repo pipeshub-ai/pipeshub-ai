@@ -14,7 +14,11 @@ from app.agents.agent_loop.hooks.selected_nodes import selected_nodes_prompt
 
 
 def _context(**overrides: object) -> SimpleNamespace:
-    values = {"graph_provider": object(), "filters": {"records": ["r1"]}, "user_id": "u", "org_id": "o"}
+    filters = {"records": ["r1"]}
+    values = {
+        "graph_provider": object(), "filters": filters, "user_id": "u", "org_id": "o",
+        "tool_state": {"filters": filters, "user_id": "u", "org_id": "o"},
+    }
     values.update(overrides)
     return SimpleNamespace(**values)
 

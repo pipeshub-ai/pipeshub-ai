@@ -667,13 +667,13 @@ class TestExtractBodyFromPayload:
     def test_plain_text_body(self, connector):
         content = base64.urlsafe_b64encode(b"Hello world").decode()
         payload = {"mimeType": "text/plain", "body": {"data": content}}
-        assert connector._extract_body_from_payload(payload) == content
+        assert connector._extract_body_from_payload(payload)[0] == content
 
     def test_html_body(self, connector):
         html = "<html><body>Hello</body></html>"
         content = base64.urlsafe_b64encode(html.encode()).decode()
         payload = {"mimeType": "text/html", "body": {"data": content}}
-        assert connector._extract_body_from_payload(payload) == content
+        assert connector._extract_body_from_payload(payload)[0] == content
 
     def test_multipart_prefers_html(self, connector):
         plain = base64.urlsafe_b64encode(b"plain").decode()
@@ -685,11 +685,11 @@ class TestExtractBodyFromPayload:
                 {"mimeType": "text/html", "body": {"data": html}},
             ],
         }
-        assert connector._extract_body_from_payload(payload) == html
+        assert connector._extract_body_from_payload(payload)[0] == html
 
     def test_empty_payload(self, connector):
         payload = {"mimeType": "multipart/alternative", "body": {}, "parts": []}
-        assert connector._extract_body_from_payload(payload) == ""
+        assert connector._extract_body_from_payload(payload)[0] == ""
 
     def test_nested_multipart(self, connector):
         html = base64.urlsafe_b64encode(b"<b>nested html</b>").decode()
@@ -704,7 +704,7 @@ class TestExtractBodyFromPayload:
                 }
             ],
         }
-        assert connector._extract_body_from_payload(payload) == html
+        assert connector._extract_body_from_payload(payload)[0] == html
 
 
 # ---------------------------------------------------------------------------
@@ -948,7 +948,7 @@ class TestIndividualExtractBodyEdgeCases:
                 {"mimeType": "text/plain", "body": {"data": plain}},
             ],
         }
-        assert connector._extract_body_from_payload(payload) == plain
+        assert connector._extract_body_from_payload(payload)[0] == plain
 
     def test_deeply_nested_multipart(self, connector):
         import base64
@@ -969,7 +969,7 @@ class TestIndividualExtractBodyEdgeCases:
                 }
             ],
         }
-        assert connector._extract_body_from_payload(payload) == html
+        assert connector._extract_body_from_payload(payload)[0] == html
 
 
 # ---------------------------------------------------------------------------
@@ -1245,7 +1245,7 @@ class TestExtractBodyFromPayloadCoverage:
             "mimeType": "text/html",
             "body": {"data": "SGVsbG8gV29ybGQ="},
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "SGVsbG8gV29ybGQ="
 
     def test_plain_text_body(self):
@@ -1254,7 +1254,7 @@ class TestExtractBodyFromPayloadCoverage:
             "mimeType": "text/plain",
             "body": {"data": "dGVzdA=="},
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "dGVzdA=="
 
     def test_multipart_prefers_html(self):
@@ -1267,13 +1267,13 @@ class TestExtractBodyFromPayloadCoverage:
                 {"mimeType": "text/html", "body": {"data": "html"}},
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "html"
 
     def test_empty_payload(self):
         connector = _make_connector()
         payload = {"mimeType": "multipart/mixed", "body": {}}
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == ""
 
     def test_nested_parts(self):
@@ -1291,7 +1291,7 @@ class TestExtractBodyFromPayloadCoverage:
                 }
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "nested-plain"
 
 

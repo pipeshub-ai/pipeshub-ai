@@ -273,7 +273,7 @@ class TestExtractBodyFromPayload:
             "mimeType": "text/html",
             "body": {"data": "SGVsbG8gV29ybGQ="},
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "SGVsbG8gV29ybGQ="
 
     def test_plain_text_body(self):
@@ -282,7 +282,7 @@ class TestExtractBodyFromPayload:
             "mimeType": "text/plain",
             "body": {"data": "dGVzdA=="},
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "dGVzdA=="
 
     def test_multipart_prefers_html(self):
@@ -295,13 +295,13 @@ class TestExtractBodyFromPayload:
                 {"mimeType": "text/html", "body": {"data": "html"}},
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "html"
 
     def test_empty_payload(self):
         connector = _make_connector()
         payload = {"mimeType": "multipart/mixed", "body": {}}
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == ""
 
     def test_nested_parts(self):
@@ -319,7 +319,7 @@ class TestExtractBodyFromPayload:
                 }
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "nested-plain"
 
 
