@@ -16,7 +16,7 @@ import pytest
 
 from app.connectors.sources.notion import connector as connector_module
 from app.connectors.sources.notion import property_attributes
-from app.connectors.sources.notion.connector import NotionConnector
+from app.connectors.sources.notion.connector import NotionConnector, _is_unread
 from app.connectors.sources.notion.declaration import NOTION_DECLARATION
 from app.connectors.sources.notion.property_attributes import (
     FULL_ACCESS,
@@ -789,7 +789,8 @@ async def test_a_clear_while_the_definitions_are_unread_carries_the_scopes_type_
 async def test_a_clear_is_not_written_while_the_scopes_type_generation_is_unread(
         writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """With neither the definitions nor the type generation read, a clear has no number to carry: it is not written
-    and the save answers False, so the walk reads the page again."""
+    and the save answers False. Its revision may not move again, so the page is saved as unread for the walk to read
+    it again; otherwise the former row's values would stay current."""
     connector, config = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
     await _synced_catalog(config)
     gen = await _scope_type_gen(config)
@@ -800,8 +801,12 @@ async def test_a_clear_is_not_written_while_the_scopes_type_generation_is_unread
     before = dict(graph.nodes[moved.id])
     connector._set_row_values(moved, moved_page)
     _route_claims_to(connector, graph)
+    connector.data_entities_processor.batch_update_nodes = AsyncMock(return_value=True)
     assert not await connector._write_row_values([moved])
     assert graph.nodes[moved.id] == before
+    [nodes], _ = connector.data_entities_processor.batch_update_nodes.await_args
+    assert [n["_key"] for n in nodes] == [moved.id]
+    assert _is_unread(nodes[0]["externalRevisionId"]) and _is_unread(moved.external_revision_id)
 
 
 def _retyped_data_sources() -> list[dict[str, Any]]:
