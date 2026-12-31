@@ -74,8 +74,6 @@ def _connector(cls: type, **attrs: object) -> MagicMock:
     conn.register_authenticated_source_user = AsyncMock()
     # A mock's run state is never "not signed out", and its call wrapper never makes the call.
     conn.run_state = SyncRunState()
-    # Set by the connector's __init__, so a spec'd mock lacks it; no graph, so no background job starts from a sync.
-    conn.data_store_provider = MagicMock(graph_provider=None)
     if cls is ZoomConnector:
         conn._signed_in = AsyncMock(side_effect=_send)
     for name, value in attrs.items():

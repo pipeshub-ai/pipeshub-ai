@@ -115,9 +115,6 @@ from app.connectors.sources.slack.common.bursts import (
     thread_record_ids,
     unsaved_ts,
 )
-from app.connectors.sources.slack.common.chat_author_backfill import (
-    start_chat_author_backfill,
-)
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.common.people import (
@@ -882,10 +879,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             if not self.external_client:
                 raise RuntimeError("Call init() first.")
             # Detached: the copy of older records' authors never holds the sync up, and stops at once when stamped.
-            start_chat_author_backfill(
-                getattr(self.data_store_provider, "graph_provider", None), self.data_entities_processor.org_id, self.connector_id,
-                self.logger,
-            )
+            self.data_entities_processor.start_chat_author_backfill(self.connector_id)
 
             # Set when a read fails and the sync carries on without it; see
             # full_sync_coverage.
