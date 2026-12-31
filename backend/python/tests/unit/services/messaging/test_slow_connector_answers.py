@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
@@ -47,6 +47,8 @@ class _Connectors:
 @pytest.fixture
 async def connectors(serve, spool, monkeypatch) -> _Connectors:  # noqa: F811
     monkeypatch.setattr(api_call, "_CALL_SOCK_READ_S", READ_LIMIT_S)
+    # Here and not in `_index`: patches of downloads that overlap are not undone in the order they were made.
+    monkeypatch.setattr(record_module, "generate_jwt", AsyncMock(return_value="token"))
     service = _Connectors()
     serve.add("/api/v1/internal/stream/record/rec-1", service.answer)
     service.base = await serve.up()
@@ -59,9 +61,8 @@ async def _index(service: _Connectors, connector: str, *, connector_id: str = "c
     harness.handler.config_service.get_config = AsyncMock(return_value={"connectors": {"endpoint": service.base}})
     names = {"connectorName": connector, "connectorId": connector_id}
     payload = _payload(**names) if waiting else _payload(parseNow=False, forceReindex=True, **names)
-    with patch.object(record_module, "generate_jwt", AsyncMock(return_value="token")):
-        async for _ in harness.handler.process_event("reindexRecord", payload):
-            pass
+    async for _ in harness.handler.process_event("reindexRecord", payload):
+        pass
     return harness
 
 
