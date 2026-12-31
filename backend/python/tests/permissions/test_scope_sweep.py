@@ -304,6 +304,20 @@ async def test_the_time_a_connector_was_last_current_moves_only_while_it_is_and_
     assert row(await sweep.run_once(ORG)).action == "done" and seen() == int(clock.now)
 
 
+async def test_a_time_that_cannot_be_written_is_not_a_failed_sweep() -> None:
+    env, sweep, _ = await swept()
+    env.graph.app_docs[APP].pop(CURRENT_KEY, None)
+    real = env.graph.update_node
+
+    async def refuse(key: str, collection: str, updates: dict, *a: Any) -> bool:
+        if CURRENT_KEY in updates:
+            raise RuntimeError("refused")
+        return await real(key, collection, updates, *a)
+
+    env.graph.update_node = refuse      # type: ignore[method-assign]
+    assert row(await sweep.run_once(ORG)).action == "idle" and not env.graph.app_docs[APP].get(SWEEP_KEY)
+
+
 async def test_a_connector_first_seen_unfinished_gets_a_time_to_count_from() -> None:
     from app.services.permissions.rewrite_lease import RewriteLease
 

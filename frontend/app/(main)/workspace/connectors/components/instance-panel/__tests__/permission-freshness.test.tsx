@@ -139,7 +139,7 @@ describe('PermissionFreshness: only when permissions need someone', () => {
   });
 
   it('a rebuild that has not finished in a day needs attention', async () => {
-    getStatus.mockResolvedValue(status({ attention: ['needs_full_pass', 'unfinished'] }));
+    getStatus.mockResolvedValue(status({ attention: ['needs_full_pass', 'not_finishing'] }));
     renderCard();
     expect(await screen.findByText('Needs attention (1)')).toBeTruthy();
     expect(screen.getByText(/haven't finished in over a day/)).toBeTruthy();

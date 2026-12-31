@@ -45,6 +45,7 @@ from app.services.permissions.structure_generation import (
     parse_open_writes,
     recover_expired_writes,
     unclosed_writes,
+    whole_number,
 )
 from app.services.vector_db.scope_backfill import (
     BACKFILL_KEYS,
@@ -147,18 +148,22 @@ class ScopeSweep:
                 stamped = await self._documents(org_id, connector_id)
                 if stamped:
                     row = SweepRow(connector_id, "documents" if row.action == "idle" else row.action, f"{stamped} record index document(s) stamped")
-                await self._saw_current(connector_id, app)
-            elif app.get(CURRENT_KEY) is None:
-                await self._saw_current(connector_id, app)
+            await self._note_current(connector_id)
             if (state.failures or state.error) and row.action in ("done", "recovered", "full_pass", "full_pass_running", "idle", "documents"):
                 await self._record(connector_id, None)      # whatever failed is no longer there: stop showing it
             return row
         except Exception as exc:      # one connector's failure never stops the others
             return await self._failed(connector_id, exc)
 
-    async def _saw_current(self, connector_id: str, app: dict[str, Any]) -> None:
-        if self._clock() - float(app.get(CURRENT_KEY) or 0) >= CURRENT_EVERY_SECONDS:
-            await self._graph.update_node(connector_id, CollectionNames.APPS.value, {CURRENT_KEY: int(self._clock())})
+    async def _note_current(self, connector_id: str) -> None:
+        """Read again: a pass that ended while the structure moved leaves the connector not current. A failure here is not the work's."""
+        try:
+            app = await self._app(connector_id)
+            seen = whole_number(app.get(CURRENT_KEY))
+            if seen is None or (self._clock() - seen >= CURRENT_EVERY_SECONDS and app_is_current(app)):
+                await self._graph.update_node(connector_id, CollectionNames.APPS.value, {CURRENT_KEY: int(self._clock())})
+        except Exception:
+            self._log.warning("could not note when %s was last current", connector_id, exc_info=True)
 
     @staticmethod
     def _has_work(app: dict[str, Any]) -> bool:

@@ -5585,7 +5585,7 @@
           "peopleUnread": "Die letzte Synchronisierung konnte nicht alle Personen in GitHub lesen. Es können also weitere Personen nicht verknüpft sein, die hier nicht genannt sind. Die nächste Synchronisierung versucht es erneut. Wenn dieser Hinweis bleibt, verbinden Sie den Konnektor mit dem Konto eines Organisationsinhabers.",
           "unfinished": "Eine Berechtigungsänderung wurde nicht sauber abgeschlossen. Bitten Sie die Person, die PipesHub betreibt, den Berechtigungsindex dieses Konnektors zu prüfen.",
           "stale": "Einige Elemente konnten von der schnelleren Suche nicht geprüft werden und werden stattdessen von der klassischen Suche gefunden.",
-          "late": "Berechtigungsaktualisierungen für diesen Konnektor sind seit über einem Tag nicht abgeschlossen. Bis dahin kann die Suche langsamer sein. Bitten Sie die Person, die PipesHub betreibt, zu prüfen, ob der Indexierungsdienst läuft.",
+          "late": "Berechtigungsaktualisierungen für diesen Konnektor sind seit über einem Tag nicht abgeschlossen. Bei einem sehr großen Konnektor kann das normal sein. Bitten Sie andernfalls die Person, die PipesHub betreibt, zu prüfen, ob der Indexierungsdienst läuft.",
           "sweep": "Berechtigungsaktualisierungen für diesen Konnektor schlagen wiederholt fehl. Bitten Sie die Person, die PipesHub betreibt, die Protokolle zu prüfen.",
           "other": "Bei den Berechtigungen dieses Konnektors muss sich jemand etwas ansehen.",
           "unreadable": "Die Liste der Ordner, die auf ein Update warten, kann nicht gelesen werden. Bitten Sie die Person, die PipesHub betreibt, den Berechtigungsindex dieses Konnektors neu aufzubauen. Die Suche prüft währenddessen jedes Ergebnis."

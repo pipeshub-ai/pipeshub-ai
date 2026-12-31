@@ -29,6 +29,7 @@ from app.services.permissions.structure_generation import (
     store_now,
     structure_generation_of,
     unclosed_writes,
+    whole_number,
 )
 from app.services.vector_db.scope_backfill import BACKFILL_KEYS
 from app.services.vector_db.scope_sweep import CURRENT_KEY, SWEEP_KEY, read_state
@@ -144,8 +145,8 @@ def connector_view(connector_id: str, app: Mapping[str, Any], *, clock: Callable
     state = read_state(app.get(SWEEP_KEY))
     if state.failures:
         v.attention.append(f"sweep_failing: {state.failures} failure(s) in a row, next try in {max(0, int(state.retry_at - host_now))} s: {state.error}")
-    if not v.current and (seen := app.get(CURRENT_KEY)) and host_now - float(seen) > UNFINISHED_SECONDS:
-        v.attention.append(f"unfinished: not current for {int((host_now - float(seen)) // 3600)} h; check that the indexing service runs and its scope_sweep log lines")
+    if not v.current and (seen := whole_number(app.get(CURRENT_KEY))) is not None and host_now - seen > UNFINISHED_SECONDS:
+        v.attention.append(f"not_finishing: not current for {int((host_now - seen) // 3600)} h; normal for a very large connector, otherwise check that the indexing service runs and its scope_sweep log lines")
     if lease := read_lease(app.get(REWRITE_LEASE_KEY)):
         v.info.append(f"a rewriter holds the connector until {int(lease[1] - host_now)} s from now" if lease[1] > host_now else "a rewriter's lease has run out")
     return v

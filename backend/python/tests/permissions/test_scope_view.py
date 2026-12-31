@@ -103,9 +103,9 @@ def test_a_connector_that_is_not_current_for_no_visible_reason_needs_a_full_pass
 def test_a_connector_not_current_for_over_a_day_is_reported_whatever_the_reason() -> None:
     now, day = int(Clock()()), 24 * 3600
     late = {**current_app(), GENERATION_KEY: 4}
-    assert codes({**late, CURRENT_KEY: now - day - 60}) == ["needs_full_pass", "unfinished"]
+    assert codes({**late, CURRENT_KEY: now - day - 60}) == ["needs_full_pass", "not_finishing"]
     assert codes({**late, CURRENT_KEY: now - day + 60}) == ["needs_full_pass"]
-    assert codes({GENERATION_KEY: 4, CURRENT_KEY: now - day - 60}) == ["unfinished"]      # never back-filled, first seen over a day ago
+    assert codes({GENERATION_KEY: 4, CURRENT_KEY: now - day - 60}) == ["not_finishing"]      # never back-filled, first seen over a day ago
     assert codes({**current_app(), CURRENT_KEY: now - 9 * day}) == []                     # current: nothing is late
 
 
