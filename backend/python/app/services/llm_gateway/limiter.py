@@ -40,6 +40,7 @@ class CrossLoopSemaphore:
         self._free = value
         self._lock = threading.Lock()
         self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
+        self._later: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()  # served when no other waits
         # Totals for slot(): wait against hold time tells this cap binding apart from a slow provider.
         self._acquired = 0
         self._released = 0
@@ -58,16 +59,18 @@ class CrossLoopSemaphore:
     @property
     def waiting(self) -> int:
         with self._lock:
-            return len(self._waiters)
+            return len(self._waiters) + len(self._later)
 
-    async def acquire(self) -> None:
+    async def acquire(self, *, last: bool = False) -> None:
+        """Take a permit, in the order asked. ``last`` lets every waiter without it go first."""
         loop = asyncio.get_running_loop()
+        queue = self._later if last else self._waiters
         with self._lock:
-            if self._free > 0 and not self._waiters:
+            if self._free > 0 and not self._waiters and not (last and self._later):
                 self._free -= 1
                 return
             future: asyncio.Future[None] = loop.create_future()
-            self._waiters.append((loop, future))
+            queue.append((loop, future))
         try:
             await future
         except asyncio.CancelledError:
@@ -77,7 +80,7 @@ class CrossLoopSemaphore:
             else:
                 # Not found: already handed a permit, and _grant sees the cancellation and passes it on.
                 with self._lock, contextlib.suppress(ValueError):
-                    self._waiters.remove((loop, future))
+                    queue.remove((loop, future))
             raise
 
     def release(self) -> None:
@@ -88,9 +91,9 @@ class CrossLoopSemaphore:
             self._wake_locked()
 
     def _wake_locked(self) -> None:
-        """Hand free permits to waiters, oldest first (the lock is held)."""
-        while self._free > 0 and self._waiters:
-            loop, future = self._waiters.popleft()
+        """Hand free permits to waiters, oldest first, those that asked to be last after all others (the lock is held)."""
+        while self._free > 0 and (self._waiters or self._later):
+            loop, future = (self._waiters or self._later).popleft()
             try:
                 loop.call_soon_threadsafe(self._grant, future)
             except RuntimeError:
@@ -120,9 +123,9 @@ class CrossLoopSemaphore:
             return SlotTimings(self._acquired, self._released, self._wait_s, self._hold_s)
 
     @asynccontextmanager
-    async def slot(self) -> AsyncGenerator[None, None]:
+    async def slot(self, *, last: bool = False) -> AsyncGenerator[None, None]:
         asked = time.perf_counter()
-        await self.acquire()
+        await self.acquire(last=last)
         granted = time.perf_counter()
         with self._lock:
             self._acquired += 1

@@ -11,6 +11,20 @@ a caller may wait on top of it. Time is always the store's clock; ``now`` is an 
 State is stored as strings (times ``%.0f``, query estimates ``%.17g``) so both engines write identical text. A stored value
 that is not a finite, non-negative number reads as absent, so a corrupted field heals on the next write instead of poisoning
 the bucket. A limit of 0 means "none" and is stored as 0, never as ``inf``.
+
+Three classes share a bucket. ``query`` is only counted (DEBIT) and never waits. ``index`` and ``classify`` ask (ADMIT); a
+caller that sends ``share`` puts its call under the class rules (``_yields``):
+
+* while a query was counted in the last ``QUERY_ACTIVE_US``, ``index`` may use ``share`` of the limit, and ``classify`` goes only
+  while all three together use less than ``share``;
+* ``classify`` lets a waiting ``index`` call go first, comes back ``RESUME_LAG_US`` after a pause ended, and, where the limit is
+  not known, stands back while the provider has refused a call lately and a chat is going on;
+* a refused query (THROTTLE of kind ``query``) pauses both for at least ``QUERY_REFUSED_US`` from its last refusal, so that what the
+  provider frees goes to the queries;
+* whatever these rules say, one ``classify`` call goes every ``TRICKLE_US`` (at most ``TRICKLE_SHARE`` of the limit), so it never
+  stops for good. Only the provider's own pause stops that one too.
+
+``share`` 0 (the default) is a caller without class rules; its replies and its effect on the bucket are what they always were.
 """
 
 from __future__ import annotations
@@ -33,7 +47,7 @@ OPS: Final = ("ADMIT", "SETTLE", "THROTTLE", "DEBIT", "MEMBERS", "LEAVE")
 # The positional arguments every call carries, in order. SETTLE sends its deltas in ``cost_r`` / ``cost_t``.
 ARG_NAMES: Final = (
     "op", "rpm", "tpm", "target", "B", "H", "cost_r", "cost_t", "kind",
-    "member", "hint_us", "epoch", "ok", "rand", "m", "single", "seq",
+    "member", "hint_us", "epoch", "ok", "rand", "m", "single", "seq", "share",
 )  # fmt: skip
 
 US: Final = 1_000_000.0
@@ -46,13 +60,24 @@ MISMATCH_GRACE_US: Final = 120 * US
 BUSY_MISMATCH_RETRY_US: Final = 5 * US
 TERMINAL_CAP: Final = 20
 
+KINDS: Final = ("query", "index", "classify")
+QUERY_ACTIVE_US: Final = 60 * US
+INDEX_WAITING_US: Final = 6 * US
+RESUME_LAG_US: Final = 10 * US
+REFUSED_LATELY_US: Final = 60 * US
+QUERY_REFUSED_US: Final = 10 * US
+TRICKLE_US: Final = 10 * US
+TRICKLE_SHARE: Final = 0.05
+YIELD_RETRY_MAX_US: Final = 2 * US
+
 # numeric fields (written ``%.0f``), query estimates (``%.17g``) and text fields
 NUM_FIELDS: Final = (
     "tr", "tt", "pz", "pn", "pe",
     "lo_r", "lo_t", "lo_r_at", "lo_t_at", "hi_r", "hi_t", "hi_r_at", "hi_t_at",
     "lo_r_set", "lo_t_set", "mm_since", "tf_n", "tf_at", "qa", "an",
+    "ql", "iw", "cg", "rf", "ua",
 )  # fmt: skip
-EST_FIELDS: Final = ("qr", "qk")
+EST_FIELDS: Final = ("qr", "qk", "ur", "uk", "vr", "vk")
 STR_FIELDS: Final = ("lo_r_m", "lo_t_m", "hi_r_m", "hi_t_m")
 KNOWN_FIELDS: Final = frozenset(NUM_FIELDS + EST_FIELDS + STR_FIELDS)
 
@@ -76,7 +101,7 @@ def args_of(op: str, **kw: object) -> dict[str, str]:
     base: dict[str, object] = {
         "op": op, "rpm": 0, "tpm": 0, "target": 850_000, "B": 1_000_000, "H": 1_000_000,
         "cost_r": 0, "cost_t": 0, "kind": "index", "member": "", "hint_us": 0, "epoch": -1,
-        "ok": 0, "rand": 0, "m": 150_000, "single": 0, "seq": -1,
+        "ok": 0, "rand": 0, "m": 150_000, "single": 0, "seq": -1, "share": 0,
     }  # fmt: skip
     base.update(kw)
     unknown = set(base) - set(ARG_NAMES)
@@ -145,6 +170,7 @@ class _Args:
     m: float
     single: float
     seq: float
+    share: float
 
 
 def _parse(a: dict[str, str]) -> _Args | None:
@@ -169,6 +195,7 @@ def _parse(a: dict[str, str]) -> _Args | None:
         "m": _arg(a.get("m", "150000"), 0, 1e6),
         "single": _flag(a.get("single", "0")),
         "seq": _arg(a.get("seq", "-1"), -1, 9e15),
+        "share": _arg(a.get("share", "0"), 0, 1e6),
     }
     if any(x is None for x in v.values()):
         return None
@@ -178,7 +205,7 @@ def _parse(a: dict[str, str]) -> _Args | None:
             return None
     kind = a.get("kind", "index")
     member = a.get("member", "")
-    if kind not in ("index", "query") or len(member) > 256:
+    if kind not in KINDS or len(member) > 256:
         return None
     if op in ("ADMIT", "LEAVE") and not member:
         return None
@@ -219,6 +246,13 @@ class _Ctx:
     tf_n: float
     tf_at: float
     an: float
+    ql: float  # the last query, the last index call told to wait, the last classify grant, the last refusal (0: never)
+    iw: float
+    cg: float
+    rf: float
+    u: dict[str, float]  # what index and classify used lately, per second, as ``q`` is for queries
+    v: dict[str, float]
+    ua: float | None
 
 
 def _common(st: dict[str, str], a: _Args, now: float) -> _Ctx:
@@ -287,7 +321,64 @@ def _common(st: dict[str, str], a: _Args, now: float) -> _Ctx:
         limit=limit, unit=unit, q=q, pz=pz, pn=pn, pe=rd("pe") or 0.0, qa=qa if qa is not None else now,
         mismatch=mismatch, mm_since=mm_since, tf_n=rd("tf_n") or 0.0, tf_at=rd_time("tf_at") or 0.0,
         an=_admissions(rd("an"), now),
+        ql=rd_time("ql") or 0.0, iw=rd_time("iw") or 0.0, cg=rd_time("cg") or 0.0, rf=rd_time("rf") or 0.0,
+        u=_estimate(rd, "u", limit), v=_estimate(rd, "v", limit), ua=rd_time("ua"),
     )  # fmt: skip
+
+
+def _estimate(rd, name: str, limit: dict[str, float]) -> dict[str, float]:  # noqa: ANN001 - the field reader above
+    return {
+        d: 0.0 if limit[d] == _INF else min(rd(name + ("r" if d == "r" else "k")) or 0.0, 10 * limit[d] / 60) for d in _DIMS
+    }
+
+
+def _faded(c: _Ctx, x: float, at: float | None) -> float:
+    """An estimate last written at ``at``, as it is now."""
+    return x if at is None else x * math.exp(-(max(0.0, c.now - at) / US) / TAU_S)
+
+
+def _use(c: _Ctx, kind: str, cost: dict[str, float]) -> None:
+    """Count ``cost`` (a correction may be negative) in the class's estimate."""
+    for d in _limited(c):
+        c.u[d] = _faded(c, c.u[d], c.ua)
+        c.v[d] = _faded(c, c.v[d], c.ua)
+        mine = c.u if kind == "index" else c.v
+        mine[d] = max(0.0, mine[d] + cost[d] / TAU_S)
+    c.ua = c.now
+
+
+def _yields(c: _Ctx, cost: dict[str, float]) -> float:
+    """How long (µs) this call lets others go first under the class rules; 0 is not at all."""
+    a, now = c.a, c.now
+    classify = a.kind == "classify"
+    active = c.ql > 0 and now - c.ql < QUERY_ACTIVE_US
+    wait = 0.0
+    if classify:
+        if c.pz > 0:
+            wait = max(wait, c.pz + RESUME_LAG_US - now)
+        if c.iw > 0:
+            wait = max(wait, c.iw + INDEX_WAITING_US - now)
+        if active and not _limited(c) and c.rf > 0 and now - c.rf < REFUSED_LATELY_US:
+            wait = max(wait, YIELD_RETRY_MAX_US)
+    if active:
+        for d in _limited(c):
+            cap = a.share / US * c.limit[d] / 60
+            used = _faded(c, c.u[d], c.ua)
+            if classify:
+                used = used + _faded(c, c.v[d], c.ua) + _faded(c, c.q[d], c.qa)
+            # A stream of calls of this cost that uses exactly ``cap`` finds this much left of its last call when the next is due.
+            step_up = cost[d] / TAU_S
+            floor = step_up / (math.exp(min(50.0, step_up / cap)) - 1) if step_up > 0 else cap
+            if used > floor:
+                wait = max(wait, TAU_S * US * math.log(used / floor))
+    return min(max(0.0, wait), YIELD_RETRY_MAX_US)
+
+
+def _trickle_due(c: _Ctx, cost: dict[str, float]) -> bool:
+    every = TRICKLE_US
+    for d in _limited(c):
+        every = max(every, cost[d] * c.unit[d] / TRICKLE_SHARE)
+    return c.a.kind == "classify" and c.now - c.cg >= every
 
 
 def _admissions(stored: float | None, now: float) -> float:
@@ -331,7 +422,10 @@ def _write(st: dict[str, str], c: _Ctx) -> None:
                 st.pop(key, None)
             else:
                 st[key] = src
-        put("qr" if d == "r" else "qk", c.q[d] if lim else None, fmt_est)
+        k = "r" if d == "r" else "k"
+        put("q" + k, c.q[d] if lim else None, fmt_est)
+        for name, est in (("u", c.u), ("v", c.v)):
+            put(name + k, est[d] if lim and c.ua is not None else None, fmt_est)
     put("pz", c.pz)
     put("pn", c.pn)
     put("pe", c.pe)
@@ -340,6 +434,9 @@ def _write(st: dict[str, str], c: _Ctx) -> None:
     put("tf_n", c.tf_n)
     put("tf_at", c.tf_at)
     put("an", c.an)
+    for name, at in (("ql", c.ql), ("iw", c.iw), ("cg", c.cg), ("rf", c.rf)):
+        put(name, at if at > 0 else None)
+    put("ua", c.ua)
 
 
 def _head(c: _Ctx) -> list[object]:
@@ -368,16 +465,25 @@ def step(state: BucketState, op: str | dict[str, str], args: dict[str, str] | No
     if a.op == "ADMIT":
         out.members[a.member] = now
         reply = _admit(c)
+        if a.share > 0:
+            if reply[0] in (OK, BUSY, PAUSED):  # what the caller steers its own calls in flight by
+                reply += [-1] if reply[0] != OK else []
+                reply += [int(c.ql > 0 and now - c.ql < QUERY_ACTIVE_US), int(c.rf > 0 and now - c.rf < REFUSED_LATELY_US)]
+            if reply[0] == BUSY and a.kind == "index":
+                c.iw = now
     elif a.op == "SETTLE":
         for d in _limited(c):
             delta = a.cost_r if d == "r" else a.cost_t
             if delta < 0 and a.seq >= 0 and a.seq != c.an:
                 continue  # an unsent refund of a ticket that is not the last one granted: a later slot may hold the time
             c.tat[d] = max(now, c.tat[d] + delta * _settle_unit(c, d, delta))
+        if a.share > 0 and a.kind != "query":
+            _use(c, a.kind, {"r": a.cost_r, "t": a.cost_t})
         if a.ok and a.epoch == c.pe:
             c.pn = 0.0
         reply = _head(c) + _trailer(c)
     elif a.op == "THROTTLE":
+        c.rf = now
         if a.epoch == c.pe or (a.epoch == -1 and c.pz <= now):
             if c.pz + 120 * US < now:
                 c.pn = 0.0
@@ -387,6 +493,8 @@ def step(state: BucketState, op: str | dict[str, str], args: dict[str, str] | No
             c.pz = max(c.pz, now + min(MINUTE_US, base * 2.0 ** (c.pn - 1)))
         elif a.hint_us > 0:
             c.pz = max(c.pz, now + min(a.hint_us, MINUTE_US))
+        if a.kind == "query":
+            c.pz = max(c.pz, now + QUERY_REFUSED_US)
         if c.pz > now:
             for d in _limited(c):
                 c.tat[d] = max(c.tat[d], c.pz + a.B)
@@ -445,6 +553,10 @@ def _admit(c: _Ctx) -> list[object]:
                     c.tf_n += 1
             dim = 1 if d == "r" else 2
             return [TOO_LARGE, dim, math.floor(c.lo[d]), 1 if terminal else 0, 1 if capped else 0, *trailer(c)]
+    yields = _yields(c, cost) if a.share > 0 else 0.0
+    trickle = a.share > 0 and _trickle_due(c, cost)
+    if yields > 0 and not trickle:
+        return [BUSY, math.floor(yields), *trailer(c)]
     lim = _limited(c)
     start = now
     charge: dict[str, float] = {}
@@ -452,10 +564,14 @@ def _admit(c: _Ctx) -> list[object]:
         charge[d] = cost[d] * c.unit[d]
         start = max(start, c.tat[d] + charge[d] - max(a.B, charge[d]))
     backlog = max((c.tat[d] for d in lim), default=now) - now
-    if backlog > a.B + a.H:
+    if backlog > a.B + a.H and not trickle:
         return [BUSY, math.floor(backlog - (a.B + a.H)), *trailer(c)]
     for d in lim:
         c.tat[d] = max(c.tat[d], start) + charge[d]
+    if a.share > 0:
+        _use(c, a.kind, cost)
+        if a.kind == "classify":
+            c.cg = now
     c.an += 1
     return [OK, math.floor(start - now), math.floor(c.pe), *trailer(c), math.floor(c.an)]
 
@@ -466,6 +582,7 @@ def _debit(c: _Ctx) -> None:
     lim = _limited(c)
     f = dict.fromkeys(_DIMS, 1.0)
     if a.kind == "query":
+        c.ql = now
         dt = max(0.0, now - c.qa)
         for d in lim:
             c.q[d] = c.q[d] * math.exp(-(dt / US) / TAU_S) + cost[d] / TAU_S

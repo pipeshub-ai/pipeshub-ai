@@ -18,6 +18,7 @@ import contextlib
 import functools
 import logging
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -35,7 +36,7 @@ from app.services.base_client import (
     DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
     CircuitBreaker,
 )
-from app.services.llm_gateway import wire
+from app.services.llm_gateway import model_budget, wire
 from app.services.llm_gateway.adaptive_limit import AdaptiveLimit
 from app.services.llm_gateway.fleet_breaker import (
     Admission,
@@ -48,6 +49,7 @@ from app.services.llm_gateway.fleet_breaker import (
 )
 from app.services.llm_gateway.fleet_redis import get_fleet_redis
 from app.services.llm_gateway.limiter import CallSlots
+from app.services.llm_gateway.rate_bucket import Ticket
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.model_identity.call_context import peek_call_context
 from app.services.model_identity.errors import (
@@ -90,6 +92,9 @@ RATE_LIMIT_ATTEMPTS = MAX_ATTEMPTS
 # How long a paused job waits when the breaker's Redis cannot be read, and how often a trial renews its lease.
 CONTROLS_UNAVAILABLE_RETRY_S = 30.0
 TRIAL_LEASE_RENEW_S = 20.0  # the fallback renewal task's interval (the renewer has its own, in trial_lease)
+# How long one call lets others go first before its work is put back in the queue, and when it is asked again then.
+BUDGET_WAIT_MAX_S = 300.0
+BUDGET_RETRY_S = 60.0
 _TOO_MANY_REQUESTS = 429
 _SERVER_ERROR = 500
 _RATE_LIMIT_MARKERS = ("rate limit", "rate_limit", "429", "too many requests", "quota exceeded")
@@ -542,14 +547,14 @@ class LLMGateway:
             "hold_s_mean": round(timings.hold_s / timings.released, 3) if timings.released else 0.0,
         }
 
-    def _note_answer(self, seen: wire.WireOutcome, seconds: float) -> None:
+    def _note_answer(self, seen: wire.WireOutcome, seconds: float, site: str) -> None:
         """A served call, for the cap's size. One whose SDK repeated a refused request inside it was refused first."""
         if self._adaptive is None:
             return
         if seen.requests > 1:
             self._adaptive.refused()
         else:
-            self._adaptive.served(seconds)
+            self._adaptive.served(seconds, site)
 
     def note_rate_limit_retry(self) -> None:
         if self._adaptive is not None:
@@ -580,6 +585,7 @@ class LLMGateway:
             credential=credential_of(runnable),
             probe=lambda cls: runnable.ainvoke(probe_message(cls), **{k: v for k, v in invoke_kwargs.items() if k == "config"}),
             hooked=wire.is_observable(runnable),
+            budget=model_budget.budget_of(runnable),
         )
 
     async def call(
@@ -593,11 +599,13 @@ class LLMGateway:
         credential: str = "",
         probe: Callable[[str], Awaitable[Any]] | None = None,
         hooked: bool = False,
+        budget: model_budget.ModelBudget | None = None,
     ) -> _R:
         """``invoke`` for a call that is not a LangChain runnable (an agent-loop transport turn).
 
         ``make_call`` starts one attempt; it is called again for a rate-limit retry.
         ``est_tokens`` is the call's input size, for its size class (small up to 2k tokens, else large).
+        ``budget`` is what the model's calls share with chat (``model_budget``); None is the process's cap alone.
         """
         site = call_site or current_call_site()
         caller_budget = timeout is not None and 0 < timeout < CALL_TIMEOUT_S
@@ -607,6 +615,7 @@ class LLMGateway:
         cls = size_class(est_tokens)
         job = current_job_key()
         trace = _job_trace.get()
+        lane = model_budget.call_class(site, in_job=trace is not None)
         sent_any = False
         requests_total = 0
         charged_total = 0
@@ -635,7 +644,9 @@ class LLMGateway:
             admission = None
             lease = None
             try:
-                async with self._limiter.slot(), self._member_slot(
+                async with self._turn(
+                    budget, lane, est_tokens, provider, site, pk, cls, sent_any=sent_any, requests=requests_total, charged=charged_total
+                ) as (ticket, call_log), self._member_slot(
                     provider, pk, cls, sent_any=sent_any, requests=requests_total, charged=charged_total
                 ):
                     # Admitted with the slot held, right before the request: a call that waited for a slot while others
@@ -668,9 +679,11 @@ class LLMGateway:
                     # The per-process breaker's half-open probe is a trial too: one request decides it, none is repeated.
                     trial = (admission is not None and admission.trial) or (process_probe and attempt == 0)
                     lease = self._start_lease(fleet, pk, cls, admission) if trial and fleet and admission else None
-                    with wire.wire_scope() as seen:
+                    with wire.wire_scope() as seen, model_budget.paced_call() as paced:
                         try:
                             started = asyncio.get_running_loop().time()
+                            if call_log is not None:
+                                call_log.sent()
                             if trial:
                                 result = await self._run_trial(
                                     asyncio.wait_for(make_call(), call_timeout),
@@ -724,6 +737,10 @@ class LLMGateway:
                             # A 429 that came back with no request on the wire (absorbed before it reached the model) is not a send, but only where
                             # the client is observed: with no wire hooks an unsent request cannot be told from an unobserved one,
                             # and a real 429 must count.
+                            if budget is not None and _is_throttle(exc, policy, seen):
+                                budget.refused(seen.retry_after, ticket)
+                                if call_log is not None:
+                                    call_log.outcome = "refused"
                             throttled_unsent = hooked and not seen.sent and _is_throttle(exc, policy, seen)
                             failed_here = seen.requests or (1 if judged == wire.FAIL and not throttled_unsent else 0)
                             requests_total += failed_here
@@ -767,8 +784,15 @@ class LLMGateway:
                                 fleet, breaker, pk, cls, admission, seen, trace, provider
                             )
                             await self._settle_outcome(fleet, breaker, pk, cls, admission, wire.OK)
+                            if budget is not None:
+                                if _TOO_MANY_REQUESTS in seen.statuses:
+                                    budget.refused(None)  # the SDK repeated a refused request
+                                if ticket is not None:
+                                    budget.settle(lane, ticket, paced.units)
+                            if call_log is not None:
+                                call_log.outcome, call_log.units = "ok", paced.units
                             if self._adaptive is not None:
-                                self._note_answer(seen, asyncio.get_running_loop().time() - started)
+                                self._note_answer(seen, asyncio.get_running_loop().time() - started, site)
                             self._retry_budget.refund()
                             platform_events.emit("llm.circuit.changed", provider=provider, open=False)
                             note_llm_call()
@@ -790,6 +814,58 @@ class LLMGateway:
             slept_total += decision.delay_s
             await asyncio.sleep(decision.delay_s)
         raise AssertionError("unreachable: the last attempt returns or raises")
+
+    @contextlib.asynccontextmanager
+    async def _turn(
+        self, budget: model_budget.ModelBudget | None, lane: str, units: int, provider: str, site: str, pk: str, cls: str, *,
+        sent_any: bool, requests: int, charged: int,
+    ) -> AsyncIterator[tuple[Ticket | None, model_budget.CallLog | None]]:
+        """A slot of the process's cap together with a go of the model's shared budget. Classification takes a slot after every
+        waiting indexing call. A call told to wait gives its slot back first, so it keeps nobody from the provider."""
+        last = lane == model_budget.CLASSIFY
+        if budget is None:
+            async with self._limiter.slot(last=last):
+                yield None, None
+            return
+        log = model_budget.CallLog(lane, budget.tag, site)
+        deadline = time.monotonic() + BUDGET_WAIT_MAX_S
+        line = budget.line(lane)
+        await line.acquire()
+        in_line = True
+        try:
+            while True:
+                async with self._limiter.slot(last=last):
+                    answer = await budget.admit(lane, units)
+                    if self._adaptive is not None:
+                        if answer.refused:
+                            self._adaptive.refused()  # another process may have met the refusal
+                        # With a configured limit the bucket's shares leave the room; without one the calls in flight do.
+                        self._adaptive.queries(answer.queries and not answer.limited)
+                    if answer.go:
+                        line.release()
+                        in_line = False
+                        if answer.wait_s > 0:
+                            await asyncio.sleep(answer.wait_s)
+                        log.granted()
+                        try:
+                            yield answer.ticket, log
+                        finally:
+                            log.answered()
+                        return
+                log.refusals += 1
+                if time.monotonic() + answer.wait_s > deadline:
+                    platform_events.emit("llm.call.finished", call_site=site, outcome="budget_wait")
+                    log.outcome = "deferred"
+                    log.answered()
+                    raise RateLimited(
+                        f"{provider}: other calls use the model's rate limit; this one is asked again later",
+                        provider=provider, retry_after=BUDGET_RETRY_S, sent=sent_any, chargeable=charged > 0, charged=charged,
+                        pk=pk, size_class=cls, requests=requests,
+                    )
+                await asyncio.sleep(answer.wait_s)
+        finally:
+            if in_line:
+                line.release()
 
     @contextlib.asynccontextmanager
     async def _member_slot(

@@ -12,12 +12,12 @@ from app.services.llm_gateway.rate_bucket_lua import render
 if TYPE_CHECKING:
     import random
 
-CLOCK_ARGV_INDEX = 18
+CLOCK_ARGV_INDEX = 19
 _TEST_NOW = f"local now = tonumber(ARGV[{CLOCK_ARGV_INDEX}])"
 
 
 def clocked_script() -> str:
-    """The script that takes ``now`` (µs) as ``ARGV[18]``."""
+    """The script that takes ``now`` (µs) as ``ARGV[19]``."""
     return render(_TEST_NOW)
 
 
@@ -39,7 +39,7 @@ def _random_args(rng: random.Random, pe_guess: int, members: list[str], an_guess
     kw: dict[str, object] = {
         "rpm": rng.choice(_LIMITS), "tpm": rng.choice(_LIMITS), "member": rng.choice(members),
         "cost_r": rng.choice([0, 1, 1, 2, 5, 40, 5000]), "cost_t": rng.choice([0, 100, 1500, 12_500, 400_000]),
-        "kind": rng.choice(["index", "query"]), "hint_us": rng.choice([0, 0, 500_000, 5_000_000, 3_600_000_000]),
+        "kind": rng.choice(["index", "query", "classify"]), "share": rng.choice([0, 0, 400_000, 700_000]), "hint_us": rng.choice([0, 0, 500_000, 5_000_000, 3_600_000_000]),
         "epoch": rng.choice([-1, pe_guess, pe_guess, rng.randint(0, 5)]), "ok": rng.randint(0, 1),
         "rand": rng.random(), "single": rng.randint(0, 1),
     }  # fmt: skip
@@ -49,13 +49,13 @@ def _random_args(rng: random.Random, pe_guess: int, members: list[str], an_guess
             kw["seq"] = rng.choice([-1, an_guess, an_guess, an_guess - 1, an_guess + 1, 0, 5])
     args = ops.args_of(op, **kw)
     if rng.random() < 0.04:
-        args[rng.choice(["rpm", "tpm", "cost_r", "cost_t", "hint_us", "epoch", "rand", "target", "B", "seq"])] = rng.choice(_POISON)
+        args[rng.choice(["rpm", "tpm", "cost_r", "cost_t", "hint_us", "epoch", "rand", "target", "B", "seq", "share"])] = rng.choice(_POISON)
     return args
 
 
 
 
-AVERAGE_FIELDS = frozenset({"qk", "qr"})  # the query rate averages: the only stored fields that go through ``exp``
+AVERAGE_FIELDS = frozenset({"qk", "qr", "uk", "ur", "vk", "vr"})  # the rate averages per class: the only stored fields that go through ``exp``
 
 
 def stored_matches(got: dict[str, str], want: dict[str, str], *, rel_tol: float = 1e-12) -> bool:

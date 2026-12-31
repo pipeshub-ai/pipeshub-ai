@@ -22,6 +22,7 @@ from app.services.llm_gateway.gateway import (
     estimate_tokens,
     get_llm_gateway,
 )
+from app.services.llm_gateway.model_budget import budget_of
 from app.utils.concurrency import indexing_llm_slot
 
 if TYPE_CHECKING:
@@ -87,7 +88,7 @@ class SlottedTransport(LLMTransport):
         try:
             return await get_llm_gateway().call(
                 call, provider=self._gateway_provider, call_site="named_entities", est_tokens=est_tokens,
-                credential=credential_of(self._inner),
+                credential=credential_of(self._inner), budget=budget_of(self._inner),
             )
         except ProviderUnavailableError:
             self.provider_unavailable = True

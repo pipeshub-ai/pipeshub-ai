@@ -185,3 +185,48 @@ async def test_a_429_takes_the_gateway_back_to_its_start(monkeypatch: pytest.Mon
     assert model.peak == 8  # one step past what the provider takes
     assert gateway.limiter.limit == 4
     assert sum(isinstance(r, BaseException) for r in results) <= 8
+
+
+def test_a_question_takes_the_limit_back_at_once_and_it_grows_again_while_the_provider_has_room() -> None:
+    adaptive, limiter, clock = _adaptive()
+    _serve(adaptive, clock, 9 * ROUND_CALLS)
+    adaptive.queries(True)
+    assert limiter.limit == 4
+    adaptive.queries(True)  # said again with every call: one step back, not one a call
+    _serve(adaptive, clock, 18 * ROUND_CALLS)
+    assert limiter.limit == 12
+
+
+def test_while_people_ask_a_server_that_queues_is_noticed_at_the_first_step() -> None:
+    adaptive, limiter, clock = _adaptive()
+    adaptive.queries(True)
+    highest = 0
+    for _ in range(12 * ROUND_CALLS):  # a full server: each answer takes as long as there are calls in flight
+        _serve(adaptive, clock, 1, seconds=float(limiter.limit))
+        highest = max(highest, limiter.limit)
+    assert highest == 5
+    assert limiter.limit == 4
+
+
+def test_a_quiet_minute_gives_the_limit_back_unless_the_provider_refused_meanwhile() -> None:
+    adaptive, limiter, clock = _adaptive()
+    _serve(adaptive, clock, 9 * ROUND_CALLS)
+    adaptive.queries(True)
+    adaptive.queries(False)
+    assert limiter.limit == 12
+    adaptive.queries(True)
+    adaptive.refused()
+    adaptive.queries(False)
+    assert limiter.limit == 4
+
+
+def test_a_round_with_more_long_calls_is_no_slower_server() -> None:
+    adaptive, limiter, clock = _adaptive()
+    for i in range(ROUND_CALLS):
+        clock.now += 1
+        adaptive.served(*((6.0, "classify") if i % 4 == 0 else (2.0, "table_summary")))
+    assert limiter.limit == 5
+    for _ in range(3 * ROUND_CALLS):
+        clock.now += 1
+        adaptive.served(6.0, "classify")
+    assert limiter.limit == 8

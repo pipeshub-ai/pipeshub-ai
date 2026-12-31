@@ -81,13 +81,13 @@ async def test_lua_matches_reference(shard) -> None:
 
 
 def test_production_script_has_no_clock_argument() -> None:
-    """production reads Redis TIME, takes nothing from ARGV past the seventeen arguments (the last is ``seq``), and the
+    """production reads Redis TIME, takes nothing from ARGV past the eighteen arguments (the last is ``share``), and the
     template defines now in one place only."""
-    assert "ARGV[18]" not in RATE_BUCKET_LUA
-    assert "ARGV[17]" in RATE_BUCKET_LUA
+    assert "ARGV[19]" not in RATE_BUCKET_LUA
+    assert "ARGV[18]" in RATE_BUCKET_LUA
     assert "redis.call('TIME')" in RATE_BUCKET_LUA
     assert RATE_BUCKET_LUA.count("local now") == 1
-    assert "ARGV[18]" in clocked_script()
+    assert "ARGV[19]" in clocked_script()
     assert clocked_script().count("local now") == 1
 
 
@@ -804,7 +804,7 @@ def test_large_request_fleet_wait(seed: int) -> None:
 
 def test_negative_old_jumbo_rule_starves() -> None:
     """a rule that makes a request larger than B wait for an empty backlog starves the large text: starved."""
-    m = mutant(("    if backlog > a.B + a.H:", "    if backlog > (a.B + a.H if max(charge.values(), default=0.0) <= a.B else 0.0):"))
+    m = mutant(("    if backlog > a.B + a.H and", "    if backlog > (a.B + a.H if max(charge.values(), default=0.0) <= a.B else 0.0) and"))
     assert "starved" in check_large_requests(m.step)
 
 

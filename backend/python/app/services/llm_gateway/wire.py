@@ -271,7 +271,19 @@ def forget_last_request() -> None:
     outcome.sent = outcome.requests > 0
 
 
+_refusal_watcher: ContextVar[Callable[[float | None], None] | None] = ContextVar("llm_wire_refusal_watcher", default=None)
+
+
+def watch_refusals(watcher: Callable[[float | None], None] | None) -> None:
+    """Tell ``watcher`` about every 429 this task's requests get from now on, with its ``Retry-After`` (None: nobody). An SDK that
+    repeats a refused request says nothing of it to its caller."""
+    _refusal_watcher.set(watcher)
+
+
 def note_response(status: int, retry_after: float | None = None) -> None:
+    watcher = _refusal_watcher.get()
+    if watcher is not None and status == _TOO_MANY_REQUESTS:
+        watcher(retry_after)
     outcome = _current.get()
     if outcome is not None:
         outcome.status = status

@@ -1,11 +1,12 @@
 """The Redis script of the shared rate bucket: a line-for-line port of ``rate_bucket_ops.step``.
 
 ``KEYS[1]`` is the state hash and ``KEYS[2]`` the member sorted set; both carry one hash tag, so a cluster serves them from
-one slot. ``ARGV`` is the arguments of ``rate_bucket_ops.ARG_NAMES``, in order; the last, ``seq``, may be left out (it then reads -1).
+one slot. ``ARGV`` is the arguments of ``rate_bucket_ops.ARG_NAMES``, in order; the last two, ``seq`` and
+``share``, may be left out (they then read -1 and 0).
 
 Time is the store's: the production text reads Redis ``TIME`` and has no clock argument. The text has exactly one place
 that makes ``now`` (the ``__NOW__`` marker); ``tests/support/rate_bucket_clock.py`` renders a variant that reads it from
-``ARGV[18]`` so simulated clocks and the Python reference can be compared op by op.
+``ARGV[19]`` so simulated clocks and the Python reference can be compared op by op.
 """
 
 from __future__ import annotations
@@ -58,14 +59,16 @@ local mm = arg(15, 0, 1e6)
 local single = arg(16, 0, 1)
 local seq = -1
 if ARGV[17] ~= nil then seq = arg(17, -1, 9e15) end
+local cls = 0
+if ARGV[18] ~= nil then cls = arg(18, 0, 1e6) end
 if (ok ~= nil and ok ~= 0 and ok ~= 1) or (single ~= nil and single ~= 0 and single ~= 1) then return {5} end
 if rpm == nil or tpm == nil or tgt == nil or B == nil or H == nil or cost_r == nil or cost_t == nil
-   or hint == nil or epoch == nil or ok == nil or rand == nil or mm == nil or single == nil or seq == nil then
+   or hint == nil or epoch == nil or ok == nil or rand == nil or mm == nil or single == nil or seq == nil or cls == nil then
   return {5}
 end
 if (rpm ~= 0 and rpm < 1) or (tpm ~= 0 and tpm < 1) then return {5} end
 local kind, member = ARGV[9], ARGV[10]
-if kind ~= 'index' and kind ~= 'query' then return {5} end
+if kind ~= 'index' and kind ~= 'query' and kind ~= 'classify' then return {5} end
 if #member > 256 then return {5} end
 if (op == 'ADMIT' or op == 'LEAVE') and #member == 0 then return {5} end
 
@@ -84,6 +87,7 @@ for i = 1, #raw, 2 do st[raw[i]] = raw[i + 1] end
 local DIMS = {'r', 't'}
 local target = tgt / US
 local tat, lo, hi, lo_at, hi_at, lo_set, lo_m, hi_m, limit, unit, q = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
+local u, v = {r = 0, t = 0}, {r = 0, t = 0}
 for _, d in ipairs(DIMS) do
   tat[d] = math.min(num(st['t' .. d]) or 0, now + MIN + B + H)
   local sent = rpm
@@ -108,7 +112,11 @@ for _, d in ipairs(DIMS) do
   limit[d] = new_lo
   if new_lo ~= HUGE then unit[d] = MIN / (new_lo * target) end
   q[d] = num(st[d == 'r' and 'qr' or 'qk']) or 0
-  if new_lo ~= HUGE then q[d] = math.min(q[d], 10 * new_lo / 60) end
+  if new_lo ~= HUGE then
+    q[d] = math.min(q[d], 10 * new_lo / 60)
+    u[d] = math.min(num(st[d == 'r' and 'ur' or 'uk']) or 0, 10 * new_lo / 60)
+    v[d] = math.min(num(st[d == 'r' and 'vr' or 'vk']) or 0, 10 * new_lo / 60)
+  end
 end
 local pz = math.min(num(st['pz']) or 0, now + MIN)
 local pn = math.min(num(st['pn']) or 0, 16)
@@ -122,6 +130,8 @@ local tf_n = num(st['tf_n']) or 0
 local tf_at = tnum(st['tf_at']) or 0
 local an = num(st['an'])
 if an == nil then an = math.floor(now) end
+local ql, iw, cg, rf = tnum(st['ql']) or 0, tnum(st['iw']) or 0, tnum(st['cg']) or 0, tnum(st['rf']) or 0
+local ua = tnum(st['ua'])
 
 local function limited()
   local out = {}
@@ -148,6 +158,44 @@ end
 local cost = {r = cost_r, t = cost_t}
 local reply
 
+local function faded(x, at)
+  if at == nil then return x end
+  return x * math.exp(-(math.max(0, now - at) / US) / 10)
+end
+local function use(who)
+  for _, d in ipairs(limited()) do
+    u[d], v[d] = faded(u[d], ua), faded(v[d], ua)
+    if who == 'index' then u[d] = math.max(0, u[d] + cost[d] / 10) else v[d] = math.max(0, v[d] + cost[d] / 10) end
+  end
+  ua = now
+end
+local function query_active() return ql > 0 and now - ql < 60 * US end
+local function refused_lately() return rf > 0 and now - rf < 60 * US end
+local function yields()
+  local wait = 0
+  if kind == 'classify' then
+    if pz > 0 then wait = math.max(wait, pz + 10 * US - now) end
+    if iw > 0 then wait = math.max(wait, iw + 6 * US - now) end
+    if query_active() and #limited() == 0 and refused_lately() then wait = math.max(wait, 2 * US) end
+  end
+  if query_active() then
+    for _, d in ipairs(limited()) do
+      local cap = cls / US * limit[d] / 60
+      local used = faded(u[d], ua)
+      if kind == 'classify' then used = used + faded(v[d], ua) + faded(q[d], qa) end
+      local step_up, floor = cost[d] / 10, cap
+      if step_up > 0 then floor = step_up / (math.exp(math.min(50, step_up / cap)) - 1) end
+      if used > floor then wait = math.max(wait, 10 * US * math.log(used / floor)) end
+    end
+  end
+  return math.min(math.max(0, wait), 2 * US)
+end
+local function trickle_due()
+  local every = 10 * US
+  for _, d in ipairs(limited()) do every = math.max(every, cost[d] * unit[d] / 0.05) end
+  return kind == 'classify' and now - cg >= every
+end
+
 local function admit()
   if pz > now then return trailer({3, math.floor(pz - now), math.floor(pe)}) end
   for _, d in ipairs(limited()) do
@@ -166,6 +214,9 @@ local function admit()
       return trailer({4, dim, math.floor(lo[d]), terminal and 1 or 0, capped and 1 or 0})
     end
   end
+  local wait, trickle = 0, false
+  if cls > 0 then wait, trickle = yields(), trickle_due() end
+  if wait > 0 and not trickle then return trailer({1, math.floor(wait)}) end
   local lim = limited()
   local start = now
   local charge = {}
@@ -179,8 +230,12 @@ local function admit()
     for _, d in ipairs(lim) do if tat[d] > top then top = tat[d] end end
   end
   local backlog = top - now
-  if backlog > B + H then return trailer({1, math.floor(backlog - (B + H))}) end
+  if backlog > B + H and not trickle then return trailer({1, math.floor(backlog - (B + H))}) end
   for _, d in ipairs(lim) do tat[d] = math.max(tat[d], start) + charge[d] end
+  if cls > 0 then
+    use(kind)
+    if kind == 'classify' then cg = now end
+  end
   an = an + 1
   local rep = trailer({0, math.floor(start - now), math.floor(pe)})
   rep[#rep + 1] = math.floor(an)
@@ -191,6 +246,7 @@ local function debit()
   local lim = limited()
   local f = {r = 1.0, t = 1.0}
   if kind == 'query' then
+    ql = now
     local dt = math.max(0, now - qa)
     for _, d in ipairs(lim) do
       q[d] = q[d] * math.exp(-(dt / US) / 10) + cost[d] / 10
@@ -210,6 +266,14 @@ end
 if op == 'ADMIT' then
   redis.call('ZADD', mkey, now, member)
   reply = admit()
+  if cls > 0 then
+    if reply[1] == 0 or reply[1] == 1 or reply[1] == 3 then
+      if reply[1] ~= 0 then reply[#reply + 1] = -1 end
+      reply[#reply + 1] = query_active() and 1 or 0
+      reply[#reply + 1] = refused_lately() and 1 or 0
+    end
+    if reply[1] == 1 and kind == 'index' then iw = now end
+  end
 elseif op == 'SETTLE' then
   for _, d in ipairs(limited()) do
     local u = unit[d]
@@ -220,9 +284,11 @@ elseif op == 'SETTLE' then
     end
     if not (cost[d] < 0 and seq >= 0 and seq ~= an) then tat[d] = math.max(now, tat[d] + cost[d] * u) end
   end
+  if cls > 0 and kind ~= 'query' then use(kind) end
   if ok == 1 and epoch == pe then pn = 0 end
   reply = trailer(head())
 elseif op == 'THROTTLE' then
+  rf = now
   if epoch == pe or (epoch == -1 and pz <= now) then
     if pz + 120 * US < now then pn = 0 end
     pn = math.min(pn + 1, 16)
@@ -233,6 +299,7 @@ elseif op == 'THROTTLE' then
   elseif hint > 0 then
     pz = math.max(pz, now + math.min(hint, MIN))
   end
+  if kind == 'query' then pz = math.max(pz, now + 10 * US) end
   if pz > now then
     for _, d in ipairs(limited()) do tat[d] = math.max(tat[d], pz + B) end
   end
@@ -267,10 +334,15 @@ for _, d in ipairs(DIMS) do
   put('lo_' .. d .. '_set', lo_set[d])
   puts('lo_' .. d .. '_m', lo_m[d])
   puts('hi_' .. d .. '_m', hi_m[d])
-  put(d == 'r' and 'qr' or 'qk', lim and q[d] or nil, '%.17g')
+  local k = d == 'r' and 'r' or 'k'
+  put('q' .. k, lim and q[d] or nil, '%.17g')
+  put('u' .. k, lim and ua ~= nil and u[d] or nil, '%.17g')
+  put('v' .. k, lim and ua ~= nil and v[d] or nil, '%.17g')
 end
 put('pz', pz); put('pn', pn); put('pe', pe); put('qa', qa)
 put('mm_since', mm_since); put('tf_n', tf_n); put('tf_at', tf_at); put('an', an)
+put('ql', ql > 0 and ql or nil); put('iw', iw > 0 and iw or nil); put('cg', cg > 0 and cg or nil); put('rf', rf > 0 and rf or nil)
+put('ua', ua)
 if #sets > 0 then redis.call('HSET', s, unpack(sets)) end
 if #dels > 0 then redis.call('HDEL', s, unpack(dels)) end
 redis.call('PEXPIRE', s, 900000)

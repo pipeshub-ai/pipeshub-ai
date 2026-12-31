@@ -366,6 +366,33 @@ A paid call is repeated by the gateways and nowhere else, so one logical call ca
 
 ---
 
+#### Who goes first at the provider: chat, then indexing, then classification
+
+A provider counts a model's calls per credential, whoever makes them. So every process that calls one chat model with one credential shares one bucket (`services/llm_gateway/model_budget.py`; the bucket, its rules and its two engines are the embedding limiter's, `rate_bucket*.py`), and each call belongs to a class:
+
+| Class | What | In the bucket |
+| --- | --- | --- |
+| `query` | chat, search, agents, harness runs: every model call not bound to background work | counted when it starts (one request) and when it ends (the tokens the provider reported). Never waits; the count is sent in the background and dropped when the store is down |
+| `index` | what a file needs to become searchable: table descriptions, images, scanned pages | asks before each call |
+| `classify` | what comes after: every call of a stage job, and the call sites `classify`, `document_labels`, `named_entities` | asks before each call, after every waiting `index` call |
+
+"People use the model" means that a `query` call was counted in the last 60 s.
+
+| | The model's entry has a `rateLimit` | It has none |
+| --- | --- | --- |
+| Nobody uses the model | `index` and `classify` together use up to 85 %, `index` first | calls in flight grow from 4 to 12 per process while the provider serves all (`adaptive_limit.py`) |
+| People use it | `index` up to `MODEL_BUDGET_INDEXING_PERCENT` (70 %); `classify` only while all three together use less than `MODEL_BUDGET_CLASSIFY_PERCENT` (70 %) | the calls in flight go back to the start (4) with the next call and grow again only while nothing is refused and answers take no longer: a server that queues is noticed at the first steps above 4, and left alone for 30 min. A quiet minute gives back what they were |
+| The provider refuses a call (429), chat's included | every process pauses `index` and `classify` for its `Retry-After`, else 1 to 2 s doubling to 60 s while refusals go on; `index` resumes first, `classify` 10 s later. A refused question pauses both for at least 10 s from the last such refusal, so the room that frees goes to people | the same, and while people use the model within 1 min of a refusal `classify` makes one call every 10 s |
+
+- **Classification never stops for good.** Whatever the rules say, one `classify` call goes every 10 s, or less often where that would be more than 5 % of the limit. Only the provider's own pause stops it.
+- **A call that waits holds no permit** and keeps no place from others; a process asks for one waiting call per class and model, oldest first. After 5 min it is put back in the queue as "not sent" (`RateLimited`), which uses none of the job's sends.
+- **The store is down:** chat is not affected. `index` and `classify` go on under the process's own cap, and the fleet breaker decides about them as before.
+- **`INDEXING_LLM_MAX_CONCURRENCY`** still fixes the calls in flight; the shares and pauses apply below it. `MODEL_BUDGET_PRIORITY=false` turns all of this off.
+- **Embeddings** are another model with a limit of its own, so their bucket is another one. With a `rateLimit` on the embedding model the 70 % share applies there while people search.
+- **Rolling upgrade:** a process of the release before sends no share and is served by the old rules on the same bucket.
+
+Each call leaves one line: `model_budget.call` with `call_id`, `call_class` (`query`, `index`, `classify`), `budget` (the model, a random tag per process), `site`, `asked_at`, `waited_ms`, `told_to_wait` (how often it let others go first), `sent_ms`, `answered_ms` (all from `asked_at`), `used_units` (input and output tokens) and `outcome` (`ok`, `refused`, `deferred`, `stopped`, `failed`). `model_budget.store_unavailable` says that the store did not answer; "Indexing model calls in flight: 12 -> 4, people use the model" that the cap gave way.
+
 ### 2.5 Upgrading and rolling back
 
 **Stage-state schema is forward-compatible.** The `stageStates` schema (ArangoDB collection validator; the same dict is the application-side validator on Neo4j and PostgreSQL) allows properties it does not declare, and `status`, `tier` and `priority` are plain strings. A later release can therefore add a stage-state field or a status value, and a pod still on this schema re-applying it neither rejects nor loses the row. Required fields and the types of declared fields are still checked, and record nodes stay strict. A reader neither fails on a value it does not know nor acts on it. A stage state whose `status` it does not know is **foreign**: the newer release that wrote it owns it. This release never maps it to a status it knows, never compare-and-sets it (no claim, dispatch, redrive, settle or dead-letter write), and never sweeps or reclaims it; a delivered job for it ends without running and is counted as `foreign` in the stage's outcomes on `/health`, and the record's stage detail shows the stored status with the reason `handled by a newer release`. A revision whose external prerequisite (`embed`) is foreign counts as recorded: a replayed `newRecord` is acknowledged as already indexed, and a stage re-run asks for nothing rather than falling back to a full reindex. An unknown `tier` reads as `heavy` and an unknown `priority` as `bulk`, in a stored stage state and in a stage job on the broker alike, because they only order work. Each unknown value is logged once, and one such row never stops the other stages of its revision from being read. Once a later release has written a new stage field or value, rolling back past the release that carries this schema is unsupported for the stage collections. What goes wrong differs by store: on ArangoDB the re-applied strict schema rejects every update of such a row (it validates the whole stored document); on Neo4j and PostgreSQL the application validator checks only the write, so an update of known fields is accepted and only a write carrying the unknown field or value is refused. A release before this one also cannot read a row with a status it does not know.
@@ -1593,6 +1620,7 @@ The storage-release loop runs in one process at a time, under the lease `storage
 | `PIPESHUB_CAPACITY_CELL_CPUS` / `PIPESHUB_CPU_OVERSUB` | 16 / 1.25 | under `auto`: CPUs one indexing process is planned for; running threads admitted per CPU (section 4.3) |
 | `PIPESHUB_NUMA_PINNING` | `off` | `auto` pins each indexing cell to one NUMA node under the `auto` profile |
 | `PIPESHUB_OMP_DEFAULT` | 2 (set in the image) | threads per ML library call when `OMP_NUM_THREADS` is not set (section 4.3) |
+| `MODEL_BUDGET_PRIORITY`, `MODEL_BUDGET_INDEXING_PERCENT`, `MODEL_BUDGET_CLASSIFY_PERCENT` | `true`, 70, 70 | chat before indexing before classification at a model's provider, and the two shares of the model's `rateLimit` while people use it (§2.4) |
 | `INDEXING_LLM_MAX_CONCURRENCY` | adapts, 4 to 12 | the LLM gateway's process-wide cap on indexing-time model calls, across event loops (§2.4); also the `classify` stage consumer's job limit. A number fixes it. It starts low because indexing usually shares the model's rate limit with chat |
 | `MAX_CONCURRENT_INDEXING_LLM_CALLS` | — | older name of `INDEXING_LLM_MAX_CONCURRENCY`, read when that one is unset |
 | `PIPESHUB_METRICS_ENABLED` | unset (off) | serve the governor's `/metrics` from this container (see 4.3); Helm sets it when `metrics.enabled` |

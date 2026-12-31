@@ -33,6 +33,12 @@ from app.agents.agent_loop.converters import (
     convert_messages_to_langchain,
     convert_tool_schemas_to_langchain,
 )
+from app.services.llm_gateway.model_budget import (
+    BudgetTap,
+    budget_for,
+    classes_enabled,
+    tap_of,
+)
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
@@ -206,6 +212,14 @@ class SpendCallbacksTransport(LLMTransport):
         await self._end(run_id, response)
         return response
 
+    async def _end_structured(self, run_id: UUID, response: StructuredResponse) -> None:
+        result = _result("", response.usage)
+        for callback in self._callbacks:
+            try:
+                await callback.on_llm_end(result, run_id=run_id)
+            except Exception as e:
+                _log_failed(callback, "call_end", e)
+
     async def complete_structured(
         self, messages: list[Message], output_schema: dict[str, Any], system: str | None = None,
         *args: Any, **kwargs: Any,  # noqa: ANN401 - forwarded as given
@@ -216,12 +230,7 @@ class SpendCallbacksTransport(LLMTransport):
         except BaseException as exc:
             await self._error(run_id, exc, "")
             raise
-        result = _result("", response.usage)
-        for callback in self._callbacks:
-            try:
-                await callback.on_llm_end(result, run_id=run_id)
-            except Exception as e:
-                _log_failed(callback, "call_end", e)
+        await self._end_structured(run_id, response)
         return response
 
     async def stream(
@@ -254,8 +263,41 @@ class SpendCallbacksTransport(LLMTransport):
             await self._error(run_id, asyncio.CancelledError(), "".join(generated))
 
 
+class CountedTransport(SpendCallbacksTransport):
+    """Counts a direct transport's calls in the model's shared budget (``llm_gateway.model_budget``). The messages are not looked
+    at, let alone converted: a call costs a chat turn nothing."""
+
+    def __init__(self, inner: LLMTransport, tap: BudgetTap) -> None:
+        super().__init__(inner, [], invocation_params={})
+        self.budget_tap = tap
+
+    async def _start(
+        self, messages: list[Message], system: str | None, tools: list[ToolSchema] | None, kwargs: dict[str, Any],
+    ) -> UUID:
+        run_id = uuid4()
+        self.budget_tap.begin(run_id)
+        return run_id
+
+    async def _end(self, run_id: UUID, response: ModelResponse | StructuredResponse) -> None:
+        usage = response.usage
+        self.budget_tap.end(run_id, None if usage is None else usage.input_tokens + usage.output_tokens)
+
+    _end_structured = _end
+
+    async def _error(self, run_id: UUID, error: BaseException, generated: str) -> None:
+        self.budget_tap.fail(run_id, error)
+
+
+def counted_transport(transport: LLMTransport, provider: str, config: dict[str, Any], model_name: str) -> LLMTransport:
+    """``transport`` counted in the budget of the model it was built for, where no LangChain model carries the callback."""
+    return CountedTransport(transport, BudgetTap(budget_for(provider, config, model_name))) if classes_enabled() else transport
+
+
 def with_spend_callbacks(transport: LLMTransport, llm: Any) -> LLMTransport:  # noqa: ANN401 - any LangChain model
-    """``transport`` firing ``llm``'s spend callbacks, or unchanged when it has none."""
+    """``transport`` firing ``llm``'s spend callbacks and counted in its budget, or unchanged when it has neither."""
+    tap = tap_of(llm)
+    if tap is not None:
+        transport = CountedTransport(transport, tap)
     callbacks = spend_callbacks(llm)
     if not callbacks:
         return transport

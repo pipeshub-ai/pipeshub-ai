@@ -26,7 +26,6 @@ import requests
 from app.exceptions.indexing_exceptions import EmbeddingError
 from app.services.llm_gateway import wire
 from app.services.llm_gateway.fleet_breaker import credential_of, provider_pk
-from app.services.llm_gateway.gateway import provider_key
 from app.services.llm_gateway.wire import parse_retry_after
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.spend_guard.retry_policy import (
@@ -213,6 +212,10 @@ class EmbeddingGateway:
         from app.services.llm_gateway.embed_rate import unwrap_embeddings
 
         embeddings = unwrap_embeddings(embeddings)  # type: ignore[assignment]
+        from app.services.llm_gateway.gateway import (
+            provider_key,  # that module imports this one, through the shared bucket
+        )
+
         key = provider_key(embeddings)
         if ":?" in key:
             return None

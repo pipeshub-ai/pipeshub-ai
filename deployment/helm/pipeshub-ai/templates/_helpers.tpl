@@ -3110,6 +3110,18 @@ An extraEnv entry of the same name wins. */}}
             - name: MAX_CONCURRENT_INDEXING_LLM_CALLS
               value: {{ .Values.config.maxConcurrentIndexingLlmCalls | quote }}
             {{- end }}
+            {{- if ne (toString .Values.config.modelBudgetPriority) "" }}
+            - name: MODEL_BUDGET_PRIORITY
+              value: {{ .Values.config.modelBudgetPriority | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.modelBudgetIndexingPercent) "" }}
+            - name: MODEL_BUDGET_INDEXING_PERCENT
+              value: {{ .Values.config.modelBudgetIndexingPercent | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.modelBudgetClassifyPercent) "" }}
+            - name: MODEL_BUDGET_CLASSIFY_PERCENT
+              value: {{ .Values.config.modelBudgetClassifyPercent | quote }}
+            {{- end }}
             {{- if ne (toString .Values.config.cpuBudget) "" }}
             - name: PIPESHUB_CPU_BUDGET
               value: {{ .Values.config.cpuBudget | quote }}
