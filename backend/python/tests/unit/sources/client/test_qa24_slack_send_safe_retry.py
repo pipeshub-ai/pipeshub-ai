@@ -30,9 +30,12 @@ if TYPE_CHECKING:
 
 @dataclass
 class FakeSlack:
-    """Counts each Web API method's requests; drops the answer to the first ``drop`` of them."""
+    """Counts each Web API method's requests; drops the answer to the first ``drop`` of them, or leaves the first
+    ``stall`` of them waiting for one until ``release`` is set."""
 
     drop: int = 0
+    stall: int = 0
+    release: threading.Event = field(default_factory=threading.Event)
     received: list[str] = field(default_factory=list[str])
 
     def handler(self) -> type[BaseHTTPRequestHandler]:
@@ -44,6 +47,11 @@ class FakeSlack:
                 slack.received.append(self.path.rsplit("/", 1)[-1])
                 if slack.drop > 0:
                     slack.drop -= 1
+                    self.close_connection = True
+                    return
+                if slack.stall > 0:
+                    slack.stall -= 1
+                    _ = slack.release.wait()
                     self.close_connection = True
                     return
                 body = json.dumps({"ok": True, "channel": "C1", "ts": "1.0", "messages": []}).encode()
@@ -69,13 +77,16 @@ def slack() -> Iterator[tuple[FakeSlack, str]]:
     try:
         yield fake, f"http://127.0.0.1:{server.server_address[1]}/api/"
     finally:
+        fake.release.set()
         server.shutdown()
         server.server_close()
 
 
-def _source(base_url: str) -> SlackDataSource:
+def _source(base_url: str, *, timeout: int | None = None) -> SlackDataSource:
     rest = SlackRESTClientViaToken("xoxb-qa24")
     rest.get_web_client().base_url = base_url
+    if timeout is not None:
+        rest.get_web_client().timeout = timeout
     return SlackDataSource(SlackClient(rest))
 
 
@@ -96,6 +107,33 @@ async def test_qa24_6_a_read_whose_answer_is_lost_is_retried_as_before(slack: tu
         response = await _source(url).conversations_history(channel="C1")  # pyright: ignore[reportUnknownMemberType]
     assert fake.received == ["conversations.history", "conversations.history"]
     assert response.success and not sends.ambiguous
+
+
+async def test_a_read_whose_answer_times_out_is_retried(slack: tuple[FakeSlack, str]) -> None:
+    fake, url = slack
+    fake.stall = 1
+    with track_sends() as sends:
+        response = await _source(url, timeout=1).conversations_history(channel="C1")  # pyright: ignore[reportUnknownMemberType]
+    assert fake.received == ["conversations.history", "conversations.history"]
+    assert response.success and not sends.ambiguous
+
+
+async def test_a_read_that_keeps_timing_out_is_retried_only_once(slack: tuple[FakeSlack, str]) -> None:
+    fake, url = slack
+    fake.stall = 3
+    response = await _source(url, timeout=1).conversations_history(channel="C1")  # pyright: ignore[reportUnknownMemberType]
+    assert fake.received == ["conversations.history", "conversations.history"]
+    assert not response.success
+
+
+async def test_a_post_whose_answer_times_out_is_sent_once_and_reported(slack: tuple[FakeSlack, str]) -> None:
+    fake, url = slack
+    fake.stall = 1
+    with track_sends() as sends:
+        response = await _source(url, timeout=1).chat_post_message(channel="C1", text="hi")  # pyright: ignore[reportUnknownMemberType]
+    assert fake.received == ["chat.postMessage"]
+    assert not response.success
+    assert sends.ambiguous
 
 
 async def test_qa24_6_a_post_that_never_left_is_retried_and_not_reported() -> None:
