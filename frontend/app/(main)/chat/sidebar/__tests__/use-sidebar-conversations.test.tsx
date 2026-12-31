@@ -805,3 +805,96 @@ describe('the rail over time: a remount, a late older answer, a server that keep
     expect(titles()).toEqual(['C', 'B']);
   });
 });
+
+describe('a chat still being answered, when a list read does not hold it', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useChatStore.getState().reset();
+    resetSidebarConversationsForTests();
+  });
+
+  /** A new chat as `streamMessageForSlot` leaves it once the server has named it. */
+  function answering(id: string): string {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot(null);
+    store.updateSlot(slotId, { isTemp: true, isStreaming: true });
+    store.addPendingConversation(slotId);
+    useChatStore.getState().connectNewConversation(slotId, id, `Chat ${id}`);
+    return slotId;
+  }
+
+  const pages = (owned: string[], shared: string[] = []) =>
+    fetchConversations.mockImplementation(async (_page, _limit, options: { source: string }) => ({
+      conversations: (options.source === 'owned' ? owned : shared).map(row),
+      source: options.source,
+      pagination: PAGINATION,
+    }));
+  const owned = () => useChatStore.getState().conversations.map((c) => c.id);
+
+  it('keeps its row when both lists are read again', async () => {
+    pages(['old']);
+    await loadSidebarConversations();
+    answering('first');
+    answering('second');
+
+    await loadSidebarConversations({ again: true });
+
+    expect(owned()).toEqual(['second', 'first', 'old']);
+  });
+
+  it('keeps its row when Your chats alone is read again', async () => {
+    pages(['old'], ['theirs']);
+    await loadSidebarConversations();
+    answering('first');
+
+    await refreshSidebarList('owned');
+
+    expect(owned()).toEqual(['first', 'old']);
+    expect(useChatStore.getState().sharedConversations.map((c) => c.id)).toEqual(['theirs']);
+  });
+
+  it('lists it once, taking the server row when the read holds it', async () => {
+    answering('first');
+    pages(['first', 'old']);
+
+    await loadSidebarConversations();
+
+    expect(owned()).toEqual(['first', 'old']);
+  });
+
+  it('leaves it in Shared chats alone once the server lists it there', async () => {
+    pages(['old']);
+    await loadSidebarConversations();
+    answering('first');
+    pages(['old'], ['first']);
+
+    await loadSidebarConversations({ again: true });
+    expect(owned()).toEqual(['old']);
+
+    await refreshSidebarList('owned');
+    expect(owned()).toEqual(['old']);
+    expect(useChatStore.getState().sharedConversations.map((c) => c.id)).toEqual(['first']);
+  });
+
+  it('lets the row go once nothing here is answering it', async () => {
+    const slotId = answering('first');
+    useChatStore.getState().updateSlot(slotId, { isTemp: false, isStreaming: false });
+    pages(['old']);
+
+    await loadSidebarConversations();
+
+    expect(owned()).toEqual(['old']);
+  });
+
+  it("does not carry it into the next session's lists", async () => {
+    pages(['old']);
+    await loadSidebarConversations();
+    answering('first');
+
+    act(() => clearSessionCache());
+    pages(['theirs']);
+    await loadSidebarConversations();
+
+    expect(owned()).toEqual(['theirs']);
+  });
+});

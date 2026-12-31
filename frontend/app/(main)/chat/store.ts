@@ -541,7 +541,7 @@ function isLiveSlot(slot: ChatSlot): boolean {
  * older than the chat (fetched before its row existed) or cut it off by its limit; dropping the row would hide a
  * running chat until its answer ends.
  */
-function withLiveConversations(
+export function withLiveConversations(
   page: Conversation[],
   current: Conversation[],
   slots: Record<string, ChatSlot>,
