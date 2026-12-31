@@ -18,7 +18,7 @@ from tests.cohesion.support import REPO_ROOT
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "docstore-migrate.yml"
 APPS = REPO_ROOT / "backend" / "nodejs" / "apps"
 MIGRATE_DIR = APPS / "tests" / "scripts" / "docstore-migrate"
-TITLE = re.compile(r"\b(?:suite|describe)\(\s*(?:`([^`]*)`|'([^']*)'|\"([^\"]*)\")", re.S)
+TITLE = re.compile(r"\b(?:suite|describe(?:\.skip\))?)\(\s*(?:`([^`]*)`|'([^']*)'|\"([^\"]*)\")", re.S)
 
 
 def _job() -> dict:
