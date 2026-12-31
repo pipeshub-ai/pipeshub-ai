@@ -143,6 +143,7 @@ const rowsNow = (
     return writesOf(m, model, docs);
   },
   async refused() {
+    if (m.leftOutGivesWay) return new Set();
     const job = await JobState.latest(rt);
     const listed = job?.progress.collections[m.collection]?.skippedIds;
     const ids = Object.keys(await refusedIds(rt, m.collection, listed));

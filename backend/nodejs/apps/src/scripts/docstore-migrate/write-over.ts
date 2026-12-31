@@ -24,7 +24,7 @@ export interface ReplaceOp {
 export interface RowsNow {
   /** These documents as PostgreSQL has them, all read at one moment; one that is gone is left out. */
   current(ids: Id[]): Promise<ReplaceOp[]>;
-  /** Ids (`idString`) of the documents the copy left out: PostgreSQL never held them, so they stay whatever they hold. */
+  /** Ids (`idString`) of the documents the copy left out and that stay whatever they hold: PostgreSQL never had them. */
   refused(): Promise<ReadonlySet<string>>;
   /**
    * Called before these documents are taken out of MongoDB. When this write then fails or is killed they may be missing there, so

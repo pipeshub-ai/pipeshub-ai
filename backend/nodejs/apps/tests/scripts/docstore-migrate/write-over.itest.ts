@@ -9,6 +9,7 @@ import mongoose from 'mongoose';
 import * as controlPlaneIndexes from '../../../src/libs/repositories/control-plane/migrations/mongo';
 import * as harnessIndexes from '../../../src/libs/repositories/agent-harness/migrations/mongo';
 import type { HarnessMigration, IndexDefinition } from '../../../src/libs/utils/mongo-index-migration';
+import { hashUsedAddress } from '../../../src/libs/repositories/used-address/types';
 import { ACTIVE_GROUP_NAME_INDEX } from '../../../src/modules/user_management/schema/userGroup.schema';
 import { mongoCarry } from '../../../src/scripts/docstore-migrate/carry/run';
 import type { SourceDoc } from '../../../src/scripts/docstore-migrate/carry/types';
@@ -19,7 +20,7 @@ import { PG_BINS, haveStack } from '../../stores/pg-store-harness';
 import { runCommand } from './cli-run';
 import { contentDocs } from './fixtures/content';
 import { conversationDocs } from './fixtures/conversation';
-import { identityDocs } from './fixtures/identity';
+import { ORG_A, identityDocs } from './fixtures/identity';
 import { type TestMongo, haveMongod, startMongo } from './mongo-harness';
 import { type World, startWorld } from './world';
 
@@ -339,6 +340,41 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none'])
       expect(await follow()).to.equal('done');
       const emailOf = async (id: string): Promise<unknown> => (await mongo().collection('users').findOne({ _id: new ObjectId(id) }))?.email;
       expect([await emailOf(stays.id), await emailOf(takes.id)]).to.deep.equal([stays.email, 'moved-on@example.com']);
+    });
+
+    const offline = async (): Promise<void> => void expect((await runCommand(w, ['migrate', '--offline'])).code).to.equal(0);
+    const online = async (): Promise<void> => {
+      expect((await runCommand(w, ['migrate', '--online'], ONLINE)).code).to.equal(0);
+      expect((await runCommand(w, ['cutover', '--fence-armed', '--shadow-clean', '--drain-wait', '20', '--grace', '0.3'], ONLINE)).out.ok).to.equal(true);
+    };
+    for (const [args, move, extra] of [[['rollback', '--reverse'], offline, {}], [['rollback', '--online'], online, ONLINE]] as const)
+      it(`${args.join(' ')}: an address somebody gave up on PostgreSQL is a used one in MongoDB, where a note still said whose it is`, async () => {
+        const notes = mongo().collection('usedAddresses');
+        const [left, stays] = await mongo().collection('users').find({ orgId: ORG_A, isDeleted: { $ne: true } }).sort({ _id: 1 }).limit(2).toArray();
+        const noteOf = (u: Document | undefined): Document => ({ orgId: ORG_A, addressHash: hashUsedAddress(String(ORG_A), u?.email as string) });
+        for (const u of [left, stays]) await notes.insertOne({ ...noteOf(u), accountId: u?._id, createdAt: new Date(), updatedAt: new Date() });
+        await move();
+        await sql("INSERT INTO identity.used_addresses (org_id, id, address_hash, created_at, updated_at) VALUES ($1, $2, $3, date_trunc('milliseconds', now()), date_trunc('milliseconds', now()))", [String(ORG_A), new ObjectId().toHexString(), noteOf(left).addressHash]);
+        const back = await runCommand(w, [...args], extra).then((r) => (r.code === 0 ? 'done' : JSON.stringify(r.out).slice(0, 600)), (e: Error) => e.message);
+        expect(back).to.equal('done');
+        const accounts = async (u: Document | undefined): Promise<unknown[]> => (await notes.find(noteOf(u)).toArray()).map((d) => d.accountId ?? null);
+        expect(await accounts(left), 'given up').to.deep.equal([null]);
+        expect((await accounts(stays)).map(String), 'its account has it').to.deep.equal([String(stays?._id)]);
+      });
+
+    it('what every document of a collection gets on the way back it also gets when it is written a second time', async () => {
+      await offline();
+      const [one, two] = await sql('SELECT id, ip_address AS ip FROM identity.user_activities ORDER BY id LIMIT 2');
+      for (const [id, ip] of [[one.id, two.ip], [two.id, one.ip]]) await sql('UPDATE identity.user_activities SET ip_address = $2 WHERE id = $1', [id, ip]);
+      const activities = mongo().collection('userActivities');
+      await activities.createIndex({ ipAddress: 1 }, { name: 'only_here', unique: true });
+      try {
+        expect((await runCommand(w, ['rollback', '--reverse'])).code).to.equal(0);
+        const found = await activities.find({ _id: { $in: [new ObjectId(one.id as string), new ObjectId(two.id as string)] } }).sort({ _id: 1 }).toArray();
+        expect(found.map((d) => [d.ipAddress, d.holdsDone])).to.deep.equal([[two.ip, true], [one.ip, true]]);
+      } finally {
+        await activities.dropIndex('only_here');
+      }
     });
 
     it('the reverse follower, then rollback --online', async () => {
