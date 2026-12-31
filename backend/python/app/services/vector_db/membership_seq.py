@@ -239,7 +239,10 @@ def register(graph_provider: IGraphDBProvider | None, config_service: Configurat
 
 class MembershipFenceUnavailable(RuntimeError):
     """A bump was refused and the refused mark could not be written either, so nothing tells a first-index run in flight that membership
-    is about to change. Raised before the write it would have fenced, whatever this process's own skip setting (a mixed fleet has skipping readers beside writers that do not); the caller's own failure path retries."""
+    is about to change. Raised before the write it would have fenced, whatever this process's own skip setting (a mixed fleet has skipping readers beside writers that do not); the caller's own failure path retries.
+
+    Stamped ``timeout`` or ``unavailable`` (``error_class.mark_error``) when both stores were only slow or out of reach, so a caller can
+    tell that outage from a store that refused the write or a missing registration, which stay ``internal``."""
 
 
 class NoRedisConfigSource(RuntimeError):
@@ -289,13 +292,20 @@ async def refused_mark() -> str | None:
 async def write_refused_mark() -> str | None:
     """Write a fresh uuid as the mark (one write, however many virtual records the refused bump named). Returns it, or None when the
     write did not land; it never raises."""
+    mark, _ = await _try_refused_mark()
+    return mark
+
+
+async def _try_refused_mark() -> tuple[str | None, str]:
+    """``write_refused_mark``, with the class of the failure (one of ``error_class.ERROR_CLASSES``) beside a mark of None; the class is
+    empty when the write landed. A missing writer and a write the graph did not acknowledge are ``internal``: neither says it was an outage."""
     graph = _wiring.graph
     if graph is None:
         if not _wiring.no_writer_logged:
             _wiring.no_writer_logged = True
             logger.error("A membership token bump was refused and no refused-mark writer is registered: skips of in-flight records are not stopped")
         refused_mark_writes.inc("failed")
-        return None
+        return None, "internal"
     mark = uuid.uuid4().hex
     try:
         async with asyncio.timeout(MARK_READ_TIMEOUT_S):
@@ -303,14 +313,14 @@ async def write_refused_mark() -> str | None:
     except Exception as exc:
         error_class.log_failure(logger, "membership.refused_mark.write_failed", exc, include_error_text=False)
         refused_mark_writes.inc("failed")
-        return None
+        return None, error_class.classify_error(exc)
     # The provider contract is True on success, False when refused and None on error: only a positive acknowledgement counts.
     if ok is not True:
         log_event(logger, "membership.refused_mark.write_refused", level=logging.ERROR, result=repr(ok))
         refused_mark_writes.inc("failed")
-        return None
+        return None, "internal"
     refused_mark_writes.inc("written")
-    return mark
+    return mark, ""
 
 
 # ---- bumps ----------------------------------------------------------------------------------------------------------------------
@@ -323,7 +333,7 @@ async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
     (when the mark could not be written either) and cancellation."""
     # Why the last try failed, as its class and type only (a driver's text can quote what was sent): a try cut at the timeout reads
     # ``timeout``, a store that is down ``unavailable``, one that refuses the write by its own error type. The exception is not kept.
-    why: dict[str, object] = {}
+    why: dict[str, str] = {}
     for attempt in range(BUMP_TRIES):
         try:
             async with asyncio.timeout(STORE_CALL_TIMEOUT_S):
@@ -344,13 +354,19 @@ async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
         written = []
         for org in orgs:
             with for_org(org, job="membership_refused_mark"):
-                written.append(await write_refused_mark())
+                written.append(await _try_refused_mark())
     else:
-        written = [await write_refused_mark()]
-    if not all(written):
+        written = [await _try_refused_mark()]
+    mark_failures = {failure for mark, failure in written if mark is None}
+    if mark_failures:
         # Both fences failed: a first-index run that opened before this change could still pass both skip checks. The write does not go
         # ahead unfenced, whether or not this process itself skips: a mixed fleet has skipping readers beside writers that do not.
-        raise MembershipFenceUnavailable("a membership token bump was refused and the refused mark was not written")
+        unfenced = MembershipFenceUnavailable("a membership token bump was refused and the refused mark was not written")
+        # An outage only when every failure behind it was one: a refused write beside a timeout is still a fault to look at.
+        failures = mark_failures | {why["error_class"]}
+        if failures <= {"timeout", "unavailable"}:
+            error_class.mark_error(unfenced, "timeout" if failures == {"timeout"} else "unavailable")
+        raise unfenced
 
 
 @asynccontextmanager

@@ -1716,6 +1716,39 @@ class TestPostIndexResyncFailure:
         assert send_event.await_args.args[2]["connectorId"] is None
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("outage", [True, False], ids=["both fences time out", "the mark write is refused"])
+    async def test_a_change_that_could_not_be_announced_queues_one_sync_only_for_an_outage(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, outage: bool
+    ) -> None:
+        """The membership token and its fallback mark both failed, so nothing was written: timeouts queue this one virtual record,
+        a refused write asks for the connector's walk."""
+        import logging
+
+        from app.services.vector_db import membership_seq
+
+        send_event = AsyncMock(return_value=True)
+        self._bind_publisher(monkeypatch, send_event)
+        vdb = AsyncMock()
+        vs, gp = self._vectorstore(vdb)
+        monkeypatch.setattr(membership_seq, "membership_seq", lambda: MagicMock(bump=AsyncMock(side_effect=TimeoutError())))
+        gp.batch_upsert_nodes = AsyncMock(side_effect=TimeoutError()) if outage else AsyncMock(return_value=False)
+        membership_seq.set_refused_mark_writer(gp)
+
+        with caplog.at_level(logging.DEBUG, logger="test.resync"):
+            await vs._resync_membership_after_write("vr-1", "rec-1")
+
+        vdb.set_payload.assert_not_awaited()
+        lines = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == "test.resync" and r.levelno >= logging.WARNING]
+        if outage:
+            assert lines == [(logging.WARNING, "membership.resync_deferred")]
+            send_event.assert_awaited_once()
+            gp.update_node.assert_not_awaited()
+        else:
+            assert (logging.ERROR, "membership.resync_failed") in lines
+            send_event.assert_not_awaited()
+            gp.update_node.assert_awaited_once_with("c1", "apps", {"vectorMembershipBackfilled": False})
+
+    @pytest.mark.asyncio
     async def test_a_failure_that_is_not_an_outage_queues_no_sync(self, monkeypatch: pytest.MonkeyPatch) -> None:
         send_event = AsyncMock(return_value=True)
         self._bind_publisher(monkeypatch, send_event)
