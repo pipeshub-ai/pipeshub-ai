@@ -337,11 +337,13 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   the connector's own sync points before the save, so a run cut off after it still owes the read, and a failed write
   fails the save; it is cleared only once the listing completes. It covers only the scopes holding a retyped key where
   the connector can tell: Linear owes every team; Jira Cloud every project (a token in `attributes_reread`, met by the
-  project checkpoint after a listing with no lower bound and after the issues it could not write are saved to retry;
-  a retry builds an issue again even when Jira reports it unchanged); GitHub each retyped repository
+  project checkpoint after a listing with no lower bound that reaches every stored issue, those the date filters now
+  leave out included, and after the issues it could not write are saved to retry; a retry builds an issue again even
+  when Jira reports it unchanged); GitHub each retyped repository
   (`labels_reread_owed` in its issues checkpoint, met by the first sweep of a run that reads the labels, which drops
   the watermark and saved place); Notion each data source holding a retyped property (its rows listed through Query a
-  data source; a query capped at its result limit, or with more pages it cannot reach, leaves it owed). Coverage may
+  data source and stamped with the version of that answer; a query capped at its result limit, or with more pages it
+  cannot reach, leaves it owed). Coverage may
   be met over several runs: a Jira project that met the token with nothing left to retry, and a GitHub repository
   marked `labels_listed_whole`, count as read in full. The values passes past chunk 1 still need every record read in
   one run. Zendesk's owed-coverage check reads every ticket while a key is `building`. `test_retype_reread_writers.py`

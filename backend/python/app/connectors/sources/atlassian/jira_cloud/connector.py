@@ -4780,7 +4780,11 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             jira_users,
             project_last_sync_time,
             resume_from_timestamp,
-            is_new_project=listed_whole,
+            is_new_project=is_new_project,
+            rebuild_unchanged=listed_whole,
+            # A retype's listing reaches every stored issue, those the date filters now leave out included: each holds
+            # values and access read before it, and nothing else reads them again.
+            stored_only=listed_whole and not is_new_project,
         ):
             batch_number += 1
             batch_size = len(issues_batch)
@@ -4808,11 +4812,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             self.logger.debug(f"📦 Processing batch {batch_number} for project {project_key}: {batch_size} records")
             # An issue read again may have a new level, which Jira copies onto its sub-tasks and
-            # which decides whether its stories stay filed under it. A full read reaches every
-            # child itself. Only the issue that is not itself a sub-task names its children.
-            parents = [] if listed_whole else [
+            # which decides whether its stories stay filed under it. A new project's read reaches every
+            # child itself. Only the issue that is not itself a sub-task names its children, and only one
+            # that changed: a retype's listing also passes unchanged issues, whose children were settled
+            # when they were last read, and may have read a child before its parent changed.
+            parents = [] if is_new_project else [
                 item[0].external_record_id for item in issues_batch
-                if isinstance(item[0], TicketRecord) and item[0].external_record_id not in self._subtask_ids
+                if isinstance(item[0], TicketRecord) and item[2] and item[0].external_record_id not in self._subtask_ids
             ]
             self._subtask_ids.clear()
 

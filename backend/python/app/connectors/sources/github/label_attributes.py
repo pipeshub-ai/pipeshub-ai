@@ -87,6 +87,7 @@ class LabelAttributes:
         # Repositories an earlier run listed whole (``LISTED_WHOLE``) whose sweep this run completed.
         self.covered: set[str] = set()
         self.claims_unwritten = False
+        self.claim_write_failures = 0  # counted, so a sweep can tell a failure of its own from another repository's
         self._unvalued: set[str] = set()  # issues stored this run without their values (claim writer only)
 
     def kit(self) -> AttributeKit:
@@ -164,9 +165,11 @@ class LabelAttributes:
                       repo_id=group_id.removesuffix(_WORK_ITEMS))
         return {**checkpoint, **change}
 
-    async def sweep_done(self, repo: GhObject, checkpoint: dict[str, Any], *, from_first: bool) -> None:
+    async def sweep_done(self, repo: GhObject, checkpoint: dict[str, Any], *, from_first: bool,
+                         claims_written: bool) -> None:
         """A sweep of ``repo`` that started from ``checkpoint`` completed: listed from the first issue with this run's
-        values, it is marked listed whole; one that only read on from a watermark counts if an earlier sweep was."""
+        values and every claim of its own written (``claims_written``; another repository's failure is not its), it is
+        marked listed whole; one that only read on from a watermark counts if an earlier sweep was."""
         if self.found is None or not self.claims_on():
             return
         repo_id = str(repo.id)
@@ -175,7 +178,7 @@ class LabelAttributes:
                 self.covered.add(repo_id)
             return
         self.listed_whole.add(repo_id)
-        if not self.claims_unwritten and not checkpoint.get(LISTED_WHOLE):
+        if claims_written and not checkpoint.get(LISTED_WHOLE):
             await self.c.record_sync_point.update_sync_point(
                 IssuesSync._checkpoint_key(f"{repo_id}{_WORK_ITEMS}"), {LISTED_WHOLE: True})
 
@@ -286,6 +289,7 @@ class LabelAttributes:
                 written = False
         if not written:
             self.claims_unwritten = True
+            self.claim_write_failures += 1
         return written
 
     def await_reindex(self, ticket: Record) -> None:

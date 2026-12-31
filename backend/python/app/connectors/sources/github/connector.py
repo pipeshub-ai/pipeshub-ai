@@ -266,10 +266,12 @@ class GitHubPersonalIssuesSync(IssuesSync):
         group_id = f"{repo.id}-work-items"
         self._checkpoints.pop(group_id, None)
         self._sweeps_owed.discard(group_id)
+        failures_before = labels.claim_write_failures
         ok = await super().fetch_issues_batched(repo)
         checkpoint = self._checkpoints.get(group_id)
         if ok and checkpoint is not None:
-            await labels.sweep_done(repo, checkpoint, from_first=self._listed_from_the_first_issue(group_id))
+            await labels.sweep_done(repo, checkpoint, from_first=self._listed_from_the_first_issue(group_id),
+                                    claims_written=labels.claim_write_failures == failures_before)
         return ok
 
     def _listed_from_the_first_issue(self, group_id: str) -> bool:

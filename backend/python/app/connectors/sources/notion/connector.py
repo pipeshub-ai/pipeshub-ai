@@ -2300,12 +2300,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         whose parent is another data source is left: its membership is the walk's to save."""
         kit = self._property_kit()
         cursor: str | None = None
-        capped = False
+        capped = unstamped = False
         while True:
             body: dict[str, Any] = {"page_size": self._SYNC_PAGE_SIZE}
             if cursor:
                 body["start_cursor"] = cursor
             datasource = await self._get_fresh_datasource()
+            # Before the call: a version stamped later could pass a reindex that read the row after this answer.
+            read_ms = get_epoch_timestamp_in_ms()
             response = await datasource.query_data_source_by_id(data_source_id=ds_id, request_body=body)
             if self._is_definitive_not_found(response):
                 return True
@@ -2325,17 +2327,24 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             for page in data["results"]:
                 if not isinstance(page, dict) or not page.get("id") or property_attributes.row_data_source(page) != ds_id:
                     continue
+                # Stamped with this answer's version, never the stored row's: a reindex that stored a newer read
+                # between the query and the lookup below would otherwise take these older values as current.
+                edited = page.get("last_edited_time")
+                version = _row_read_version(self._parse_iso_timestamp(edited) if isinstance(edited, str) else None,
+                                            read_ms)
+                if version is None:
+                    unstamped = True  # no version to write it at: the data source stays owed
+                    continue
                 record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page["id"])
                 if record is None or not record.id or record.parent_external_record_id != ds_id:
                     continue  # not stored yet: the walk saves it with its values
-                reads.append(ChunkRead(record.id, kit.values(page, props.defs.fetched),
-                                       int(record.source_version or record.source_updated_at or 0), props.defs.read_gen))
+                reads.append(ChunkRead(record.id, kit.values(page, props.defs.fetched), version, props.defs.read_gen))
             if reads and not await kit.write_first_chunk(
                 self.data_entities_processor.data_store_provider, props.defs.fetched.values(), reads, self.logger,
             ):
                 return False
             if not data.get("has_more"):
-                return not capped
+                return not (capped or unstamped)
             next_cursor = data.get("next_cursor")
             if not next_cursor or next_cursor == cursor:
                 return False  # more is listed but cannot be reached
