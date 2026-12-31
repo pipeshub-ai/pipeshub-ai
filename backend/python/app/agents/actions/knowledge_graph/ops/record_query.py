@@ -53,7 +53,13 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
 from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
-from app.modules.agents.privacy.ledger import note_shown, note_unnamed
+from app.modules.agents.privacy.ledger import (
+    TALLIED_STATE_KEY,
+    note_shown,
+    note_unnamed,
+    remember_tallied,
+)
+from app.modules.agents.privacy.sources_read import MAX_SOURCES_READ
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.attributes.definition import AttributeType
 from app.modules.pipeline.first_use import classify_on_first_use_later
@@ -403,12 +409,30 @@ def _errors(exc: ValidationError) -> str:
     return text
 
 
+class _Reply:
+    """Whether the reply may tell of a record nothing names (``note_unnamed``). Said once it is over, however it ends: a
+    refusal, a failure and a call that was cancelled leave it as it stood."""
+
+    unnamed = False
+
+
 async def execute_find_records(
     state: ChatState, *, sources: list[str] | None = None, **args: Any,  # noqa: ANN401
 ) -> tuple[bool, str]:
     """``sources`` (not a tool parameter) are app or knowledge-base ids, as
     find_records_by_value took them: apps narrow the connectors read, and
     without an app among them they are containers."""
+    reply = _Reply()
+    try:
+        return await _find_records(state, reply, sources=sources, **args)
+    finally:
+        if reply.unnamed:
+            note_unnamed(state)
+
+
+async def _find_records(
+    state: ChatState, reply: _Reply, *, sources: list[str] | None, **args: Any,  # noqa: ANN401
+) -> tuple[bool, str]:
     policy = knowledge_graph_policy_in(state)
     if not policy.record_query:
         return False, NOT_ENABLED_MSG
@@ -445,8 +469,9 @@ async def execute_find_records(
         context = await load_entity_access_context(state)
         if refused := _container_for_record(state, context, conditions):
             return False, refused
-        # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
-        note_unnamed(state)
+        # Every answer from here on may tell of records it does not list (totals, groups, values, who a name is), until
+        # the end says that it names all of them.
+        reply.unnamed = True
         refused, people = await resolve_person_names(state, context, query)
         if refused:
             return True, refused
@@ -488,7 +513,7 @@ async def execute_find_records(
                                             deadline_seconds=max(0.0, deadline - clock.monotonic()))
             caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
                                              people_and_companies=policy.people_and_companies)
-            left_out = await _open_left_out(state, context, query, result, apps=apps or None, correlation_id=qid,
+            left_out, open_ids = await _open_left_out(state, context, query, result, apps=apps or None, correlation_id=qid,
                                             people_and_companies=policy.people_and_companies, attributes=binding,
                                             anchor=anchor, deadline=deadline)
             if catalog is not None:
@@ -536,8 +561,12 @@ async def execute_find_records(
         classify_on_first_use_later(
             {"records": result.not_classified}, context.org_id, state["config_service"], logger,
         )
+    told = _told_ids(state, query, result, people, recall, open_ids) if not (caller_note or attribute_lines) else None
+    reply.unnamed = told is None
+    if told is not None:
+        remember_tallied(state, told)
     # Totals, sums and groups tell what every matched record holds, listed or not.
-    note_shown(records=sorted(result.matched_ids))
+    note_shown(records=sorted(result.matched_ids if told is None else told))
     keys = [r["record_id"] for r in result.rows if r.get("record_id")]
     if keys:
         remember_record_ids(state, keys, names={r["record_id"]: r.get("title") or "" for r in result.rows})
@@ -568,6 +597,30 @@ async def execute_find_records(
                         scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
                         judged=judged, caller_note=caller_note, left_out=left_out, attribute_lines=attribute_lines,
                         attributes=binding, anchor=anchor if attr.relative_bounds(query) else None)
+
+
+def _told_ids(
+    state: ChatState, query: RecordQuery, result: RecordQueryResult, people: Mapping[str, str],
+    recall: RecallCheck | None, open_ids: frozenset[str] | None,
+) -> frozenset[str] | None:
+    """Every record the reply rests on, its figures' and its possible matches', shown or not. None where a line may rest on
+    one that is not named, or where the answer's list can't hold them all."""
+    if result.told_ids is None or open_ids is None or not _people_on_matches(query, result, people):
+        return None
+    told = result.told_ids | open_ids | {str(row["_key"]) for row in (recall.possible if recall is not None else ())}
+    return told if len(told.union(state.get(TALLIED_STATE_KEY) or ())) <= MAX_SOURCES_READ else None
+
+
+def _people_on_matches(query: RecordQuery, result: RecordQueryResult, people: Mapping[str, str]) -> bool:
+    """Whether each person the reply names in full is the one who asked, or stands on every record that matched. Who has no
+    match beside them was found on a record nothing names."""
+    required = _required(query.where)
+    asked = [c for c in walk_conditions(query.where) if isinstance(c, PersonCondition) and c.person.name is not None]
+    return all(
+        any(SELF_ID in (c.person.ids or ()) or (result.total and id(c) in required)
+            for c in asked if str(c.person.name).casefold() == name.casefold())
+        for name in people
+    )
 
 
 async def _unread_answer(
@@ -758,6 +811,8 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
     listed, archived = split_archived(query, [records[i] for i in outcome.ranked if i in records])
     if archived:
         result.notes.append(archived_not_listed([str(r.get("recordType") or "") for r in archived]))
+        remember_tallied(state, [str(r["_key"]) for r in archived])
+        note_shown(records=[str(r["_key"]) for r in archived])
     rows = [row_view(r if people else without_people(r), context.app_names) for r in listed]
     _keep_outcome(result, outcome, rows)
     if outcome.contains:
@@ -844,12 +899,13 @@ async def _open_left_out(
     state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, *,
     apps: list[str] | None, correlation_id: str, people_and_companies: bool, attributes: attr.AttributeBinding | None,
     anchor: TimeAnchor, deadline: float,
-) -> str:
+) -> tuple[str, frozenset[str] | None]:
     """How many records meet the question's other conditions in a state of work not done that it leaves out
-    (``_states_left_out``): counted by the engine, so through the same access check."""
+    (``_states_left_out``): counted by the engine, so through the same access check. With them, those records: None where
+    the count may rest on more."""
     asked = next((c for c in query.where if _states_left_out(c)), None)
     if asked is None or query.cursor or result.approximate or clock.monotonic() >= deadline:
-        return ""
+        return "", frozenset()
     others = query.model_copy(update={
         "where": [FieldCondition.model_validate({"field": STATE_CATEGORY, "in": _states_left_out(c)}) if c is asked else c
                   for c in query.where],
@@ -865,9 +921,11 @@ async def _open_left_out(
         )
     except (EntityAccessError, QueryNotRunnable):  # advice: it never turns a finished count into a failed lookup
         logger.warning("record query %s states left out: did not run", correlation_id)
-        return ""
+        return "", frozenset()
     counts = [f"{count_text(g.count, complete=not found.approximate)} {g.key}" for g in found.groups]
-    return OPEN_LEFT_OUT.format(counts=", ".join(counts)) if counts else ""
+    if not counts:
+        return "", frozenset()
+    return OPEN_LEFT_OUT.format(counts=", ".join(counts)), None if found.told_ids is None else found.matched_ids
 
 
 def _names_by_id(conditions: list[Any]) -> bool:

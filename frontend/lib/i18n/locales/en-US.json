@@ -1230,11 +1230,11 @@
       "sourceDeleted": "This answer is hidden because the assistant read a source for it that was deleted since. Ask again to get an answer from what you can open now.",
       "lostReader": "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.",
       "notTheirs": {
-        "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have.",
+        "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have. Ask the question yourself to get an answer from what you can open.",
         "agent": "This answer is hidden because it used an agent you can't use.",
         "deleted": "This answer is hidden because a source it used was deleted.",
         "stopped": "The person who asked stopped this answer.",
-        "sourcesNotKnown": "Not everyone in this chat can see this answer, because its sources aren't known."
+        "sourcesNotKnown": "Not everyone in this chat can see this answer, because its sources aren't known. Ask the question yourself to get an answer from what you can open."
       },
       "unconfirmed": "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.",
       "askAgain": "Ask again"
