@@ -227,8 +227,10 @@ def _one_address(entry: str | None) -> str | None:
     return _entry_address(entry)
 
 
-# A group that names no member ("undisclosed-recipients:;"): an empty list said on purpose, not an unread one.
-_EMPTY_GROUP = re.compile(r'[^:<>"@,]*:\s*;?')
+# A group that names no member ("undisclosed-recipients:;"): an empty list said on purpose, not an unread one. Its name
+# is words or quoted strings (RFC 5322 display-name), so '"Undisclosed recipients":;' is one too; the two branches
+# start on different characters, so the match is linear.
+_EMPTY_GROUP = re.compile(r'(?:[^:<>"@,\\]|"(?:[^"\\]|\\.)*")*:\s*;?')
 
 
 @dataclass(frozen=True)
