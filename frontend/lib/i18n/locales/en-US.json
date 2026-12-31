@@ -5394,6 +5394,8 @@
         "stopped": "Last sync was stopped before it finished",
         "partial": "Last sync finished, but didn't cover everything",
         "stoppedAfterFailure": "Last sync was stopped. The one before it failed: {{reason}}",
+        "unpublished_one": "At the last complete read, {{count, number}} file or page was left out because it isn't published in SharePoint. To add it, publish it there or turn on “Include unpublished files” in the filters.",
+        "unpublished_other": "At the last complete read, {{count, number}} files and pages were left out because they aren't published in SharePoint. To add them, publish them there or turn on “Include unpublished files” in the filters.",
         "approximate": "This sync is too large to count every item exactly, so its counts are not shown.",
         "viewRecords": "View records",
         "run": {
@@ -5403,6 +5405,7 @@
           "content": "Reading from {{source}} · {{found, number}} found · {{changed, number}} new or changed",
           "finishing": "Finishing up: removing what {{source}} no longer has",
           "units": "Reading from {{source}} · {{unitName}}: {{done, number}} of {{total, number}} · {{found, number}} found",
+          "unpublished": "{{n, number}} not published",
           "leftOut": "{{n, number}} left out by filters",
           "ofTotal": "Reading from {{source}} · {{found, number}} of {{total, number}}",
           "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
@@ -5434,6 +5437,7 @@
           "changed": "New or changed",
           "unchanged": "Unchanged",
           "removed": "Removed",
+          "unpublished": "Not published",
           "filtered": "Left out by filters",
           "failed": "Couldn't be indexed"
         },

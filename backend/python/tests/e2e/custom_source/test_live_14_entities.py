@@ -32,7 +32,12 @@ def tickets(world: World) -> dict[str, Entry]:
 
 def test_a_company_without_text_is_found_and_is_no_problem(world: World, tickets: dict[str, Entry]) -> None:
     company = next(e for e in world.crm.entries.values() if e.kind == "company")
-    world.answers.compare(company, *tickets.values(), deep=True)
+    # It is found by its name alone, which a search gives apart from its passages (`unindexedMatches`). The MCP tool leaves that out.
+    world.answers.compare(company)
+    world.answers.compare(*tickets.values(), deep=True)
+    for name in ("dana", "omar"):
+        world.answers.finds(name, company, {how: way for how, way in DEEP.items() if how != "MCP search"})
+    world.answers.finds_nothing("bob", company, {**QUICK, **DEEP})
     about = world.source.client.about()["counts"]
     assert about["failed"] == 0
     assert company.id not in [p["id"] for p in world.source.client.problems()]
@@ -108,15 +113,20 @@ def test_own_fields_go_back_to_the_source_and_to_nobody_else(world: World) -> No
     world.push.everything()
     indexed(client, *(e.id for e in named))
     world.answers.finds("dana", named[0])
-    found = {f"the first {len(named)} hits for {what}{' by the public API' if api else ''}": dana.search(what, api=api, limit=len(named)).text
-             for what in (value, f"{label} {value}") for api in (False, True)}
-    found |= {question: dana.ask(question).said for question in (
-        f"Which notes mention {value}?", f"List every record whose {label} is {value}.")}
-    found["by name"] = dana.names(value).text
-    for how, text in found.items():
+
+    def found(word: str) -> dict[str, str]:
+        said = {f"the first {len(named)} hits{' with the label' if with_label else ''}{' by the public API' if api else ''}":
+                dana.search(f"{label} {word}" if with_label else word, api=api, limit=len(named)).text
+                for with_label in (False, True) for api in (False, True)}
+        said |= {how: dana.ask(how.format(word)).said for how in ("Which notes mention {}?", f"List every record whose {label} is {{}}.")}
+        return said | {"by name": dana.names(word).text}
+
+    # A search takes the nearest entries, whatever is asked. Found by its field means: found for the value, and not for a word nobody sent.
+    by_value, by_nothing = found(value), found(crm.new_word())
+    for how, text in by_value.items():
         for entry in made:
-            for mark in (entry.id, entry.word, world.answers.pushed[entry.id]):
-                assert mark.lower() not in text.lower(), f"{how} found {entry.title} by its field: {text[:1500]}"
+            shown = [any(mark.lower() in answer.lower() for mark in (entry.id, entry.word, world.answers.pushed[entry.id])) for answer in (text, by_nothing[how])]
+            assert shown != [True, False], f"{how} found {entry.title} by its field: {text[:1500]}"
 
     for entry in client.status([e.id for e in made]):
         assert entry["attributes"]["values"] == {"region": value}

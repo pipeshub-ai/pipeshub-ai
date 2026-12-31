@@ -48,6 +48,7 @@ from app.connectors.core.attributes.kit import (
     read_definitions,
     source_field_id,
 )
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.attributes.values_passes import (
     FetchPage,
     PassBudget,
@@ -843,6 +844,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Custom fields kept as record attributes this sync, by Jira field id (`_load_attribute_fields`), and
         # whether this sync read the site's field list at all.
         self._attribute_fields: dict[str, AttributeDefinition] = {}
+        # The catalog's type generation the attribute pass read before this sync's issue searches
+        # (``DefinitionsPass.read_gen``); every values write of the sync is stamped with it.
+        self._attribute_read_gen = 0
         # Every custom field registered this sync, including those past the fetched window (their coverage).
         self._attribute_definitions: tuple[AttributeDefinition, ...] = ()
         # The keys whose values chunk the stored catalog gave them (``DefinitionsPass.carried``).
@@ -5389,6 +5393,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         attributes for this run, never failed. It does not keep their stored visibility either: Jira may have restricted
         a field since, and that change moves no issue, so every stored field is restricted until a read finishes."""
         self._attribute_fields = {}
+        self._attribute_read_gen = 0
         self._attribute_definitions = ()
         self._attribute_chunks_carried = frozenset()
         self._attribute_fields_read = False
@@ -5419,6 +5424,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 self.config_service, self.data_entities_processor.org_id, payload,
                 max_definitions=jira_attributes.MAX_CATALOG_ATTRIBUTES_PER_CONNECTOR,
                 max_fetched=jira_attributes.MAX_FETCHED_ATTRIBUTES,
+                floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id),
             )
         except Exception as exc:
             self.logger.warning("Jira custom fields not registered (%s): issues sync without attributes", type(exc).__name__)
@@ -5433,6 +5439,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             self.logger.debug("Jira custom fields: %d registered; values are not asked for yet", len(definitions))
             return
         fetched = list(found.fetched.values())
+        self._attribute_read_gen = found.read_gen
         self._attribute_fields = dict(found.fetched)
         self._attribute_definitions = found.definitions
         self._attribute_chunks_carried = found.carried
@@ -5459,7 +5466,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return
         try:
             await self._attribute_kit().restrict_stored(self.config_service, self.data_entities_processor.org_id,
-                                                        only_over=self._attribute_scope_generation)
+                                                        only_over=self._attribute_scope_generation,
+                                                        floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id))
         except Exception as e:
             # Issues still sync; the next run restricts again or registers what Jira shows.
             error_class.log_failure(self.logger, "jira.custom_fields.restrict_failed", e, level=logging.WARNING,
@@ -5486,7 +5494,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         tickets = [r for r in records if isinstance(r, TicketRecord) and r.source_attributes is not None]
         if not tickets:
             return
-        reads = [ChunkRead(r.id, r.source_attributes, int(r.updated_at or r.source_updated_at or 0)) for r in tickets]
+        reads = [ChunkRead(r.id, r.source_attributes, int(r.updated_at or r.source_updated_at or 0),
+                           self._attribute_read_gen) for r in tickets]
         written = await self._attribute_kit().write_first_chunk(
             self.data_entities_processor.data_store_provider, self._attribute_fields.values(), reads, self.logger,
         )
@@ -5636,7 +5645,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     # the next sync to read the issue (and its access) first.
                     unread += 1
                     continue
-                reads.append(ChunkRead(record.id, issue_attributes(issue_fields, by_field), read_at))
+                reads.append(ChunkRead(record.id, issue_attributes(issue_fields, by_field), read_at,
+                                       self._attribute_read_gen))
             if unread:
                 budget.leave_unread(unread)
             return reads, following

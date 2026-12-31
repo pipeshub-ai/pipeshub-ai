@@ -7,10 +7,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 from docling_core.types.doc.base import Size
-from docling_core.types.doc.document import DoclingDocument, DocumentOrigin, ImageRef
-from docling_core.types.doc.labels import DocItemLabel
+from docling_core.types.doc.document import (
+    DoclingDocument,
+    DocumentOrigin,
+    ImageRef,
+    PictureClassificationMetaField,
+    PictureClassificationPrediction,
+    PictureMeta,
+    TableData,
+    TabularChartMetaField,
+)
+from docling_core.types.doc.labels import DocItemLabel, PictureClassificationLabel
 
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
+from app.modules.parsers.unread_pictures import unread_pictures_metadata
 from app.services.parsing.client import ParsingClient
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.text_fallback import (
@@ -40,8 +50,26 @@ def _document(mimetype: str, *, pictures: list[bool]) -> DoclingDocument:
     return doc
 
 
+def _add_chart(doc: DoclingDocument, *, with_data: bool) -> None:
+    """A native chart as Docling's Word reader hands it over: classified, with its numbers when it could read them."""
+    prediction = PictureClassificationPrediction(class_name=PictureClassificationLabel.BAR_CHART)
+    doc.add_picture(image=None).meta = PictureMeta(
+        classification=PictureClassificationMetaField(predictions=[prediction]),
+        tabular_chart=TabularChartMetaField(chart_data=TableData()) if with_data else None,
+    )
+
+
 def _docling() -> DoclingProcessor:
     return DoclingProcessor(logging.getLogger(__name__), None)
+
+
+@pytest.mark.parametrize("with_data", [True, False])
+@pytest.mark.parametrize(("pictures", "noted"), [([], False), ([False], True)])
+async def test_a_chart_is_not_an_unread_picture(with_data: bool, pictures: list[bool], noted: bool) -> None:
+    doc = _document(WORD_MIME, pictures=pictures)
+    _add_chart(doc, with_data=with_data)
+    container = await _docling().create_blocks(doc)
+    assert unread_pictures_metadata(doc, container) == ({INDEXING_NOTE_KEY: NOTE} if noted else {})
 
 
 def test_a_later_parse_may_clear_the_note() -> None:

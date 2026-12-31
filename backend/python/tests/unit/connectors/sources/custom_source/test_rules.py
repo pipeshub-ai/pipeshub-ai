@@ -1925,7 +1925,7 @@ def test_the_facts_that_keep_people_out_cannot_be_left_out(w: MemoryWriter) -> N
     with pytest.raises(TypeError):
         rules.decide_delete(row, DeleteTarget("item", "i", 99), NOW)
     whole = {f.name: getattr(w.facts(item("i", 10)), f.name) for f in fields(Facts)}
-    for name in ("removing_lists", "has_children", "has_items", "below", "parent_cycle", "source_uses_all", "deleting_below", "deleting_above"):
+    for name in ("removing_lists", "has_children", "has_items", "below", "parent_cycle", "source_uses_all", "paused", "deleting_below", "deleting_above"):
         with pytest.raises(TypeError):
             Facts(**{k: v for k, v in whole.items() if k != name})
 

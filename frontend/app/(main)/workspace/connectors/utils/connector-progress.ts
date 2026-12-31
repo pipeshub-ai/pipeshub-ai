@@ -151,6 +151,12 @@ function minutesSince(timestamp: number, now: number): number {
   return Math.max(1, Math.round((now - timestamp) / 60000));
 }
 
+/** What a run left out, told apart: a file that is not published at the source was left out by no filter. */
+export function leftOutCounts(run: SyncRun): { byFilters: number; unpublished: number } {
+  const unpublished = run.filteredByReason?.unpublished ?? 0;
+  return { byFilters: run.counts.filtered - unpublished, unpublished };
+}
+
 /** What the run is doing, in one line. */
 function describeRun(t: TFunction, run: SyncRun, source: string, now: number): ProgressLine {
   if (run.throttledUntil) {
@@ -176,7 +182,9 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
     };
   }
   // One site says nothing until it is finished, and what the filters leave out is work too: both looked stuck for hours.
-  const leftOut = counts.filtered > 0 ? ` · ${t(`${K}.run.leftOut`, { n: counts.filtered })}` : '';
+  const { byFilters, unpublished } = leftOutCounts(run);
+  const leftOut = (byFilters > 0 ? ` · ${t(`${K}.run.leftOut`, { n: byFilters })}` : '')
+    + (unpublished > 0 ? ` · ${t(`${K}.run.unpublished`, { n: unpublished })}` : '');
   if (run.unit && run.unit.total && (run.unit.total > 1 || run.unit.done > 0)) {
     return {
       tone: 'busy',

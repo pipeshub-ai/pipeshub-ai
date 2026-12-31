@@ -64,6 +64,16 @@ def _shared_rate_budget_does_not_reach_redis(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.fixture(autouse=True)
+def _type_gen_floor_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A claim-writing connector saves its catalog scope with a type generation floor kept in its sync points. A unit
+    test's data store is usually a mock, which cannot hold one: the floor is kept in memory for the test instead."""
+    from app.connectors.core.attributes import type_gen_floor
+    from tests.support.type_gen_floor import in_memory_sync_points
+
+    monkeypatch.setattr(type_gen_floor, "SyncPoint", in_memory_sync_points({}))
+
+
+@pytest.fixture(autouse=True)
 def _no_neo4j_restart_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """A knowledge-hub listing on Neo4j first reads the server's start time (`_kh_server_restarted`); unit tests script
     and count the statements a client is sent, so the read is off unless a test turns it on."""

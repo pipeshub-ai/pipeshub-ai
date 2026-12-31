@@ -295,6 +295,8 @@ class Facts:
     parent_cycle: bool
     # Some entry of the source has, or waits for, ``combine`` "all".
     source_uses_all: bool
+    # Paused by an administrator: only what takes access away is written.
+    paused: bool
     # An open cascade delete has its root below this entry (parents and
     # containers, pending places too); for a group, any cascade delete is open.
     # True when that cannot be told.
@@ -423,6 +425,7 @@ class SourceState:
 
     status: str
     mode: str
+    paused: bool
     org_grants: bool = False
     credentials: tuple[str, ...] = ()
     removing_lists: int = 0
