@@ -114,6 +114,7 @@ import type {
   NewCitation,
   NewMessage,
   QuestionFiles,
+  QuestionCardReply,
   QuestionWriter,
   NewSession,
   ContentMatches,
@@ -3483,6 +3484,7 @@ export class PgConversationRepository
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
+    cardReply?: QuestionCardReply,
   ): Promise<MessageDto | null> {
     const mid = oidOf(messageId);
     const sid = oidOf(sessionId);
@@ -3560,8 +3562,12 @@ export class PgConversationRepository
       >(
         SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = COALESCE($4::text, m.content),
             attachments = COALESCE($5::jsonb, m.attachments), updated_at = $6, change_rev = $7,
-            harness = (CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END)
-              - (CASE WHEN m.content IS DISTINCT FROM COALESCE($4::text, m.content) THEN 'answers' ELSE '' END),
+            harness = CASE WHEN m.content IS NOT DISTINCT FROM COALESCE($4::text, m.content)
+                THEN (CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END)
+              WHEN $15::boolean IS NULL
+                THEN (CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END) - ARRAY['answers', 'openCardReply']
+              ELSE ((COALESCE(m.harness, '{}'::jsonb) || COALESCE($8::jsonb, '{}'::jsonb)) - ARRAY['answers', 'openCardReply'])
+                || jsonb_build_object('openCardReply', $15::boolean) END,
             content_rev = CASE WHEN m.content IS DISTINCT FROM COALESCE($4::text, m.content) THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END,
             author_user_id = COALESCE($9::text, m.author_user_id),
             requested_by = CASE WHEN $9::text IS NULL THEN m.requested_by END,
@@ -3600,6 +3606,7 @@ export class PgConversationRepository
           PART_AUTHOR_FIELD,
           writer?.saidBy !== undefined,
           writer?.saidBy ?? null,
+          cardReply?.openCardReply ?? null,
         ],
       );
       if (!rows[0]) return null;

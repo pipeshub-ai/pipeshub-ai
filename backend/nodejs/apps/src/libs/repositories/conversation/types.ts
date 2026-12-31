@@ -617,6 +617,15 @@ export interface QuestionWriter {
   saidBy?: string | null;
 }
 
+/**
+ * New words for a question are a new message: the option ids and the open-card decision the old words were stored
+ * with go. `openCardReply` is the new words' own decision (`openCardReply` in `card-options-access`), stored with them;
+ * omitted, none is stored. Read only when the words change.
+ */
+export interface QuestionCardReply {
+  openCardReply?: boolean;
+}
+
 export interface CitationDto {
   _id: string;
   content: string;
@@ -1705,6 +1714,7 @@ export interface ConversationRepository {
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
+    cardReply?: QuestionCardReply,
   ): Promise<MessageDto | null>;
   /** Who put each file on a live question there; none for an id that is no live question of that session. */
   whoPutQuestionFiles(

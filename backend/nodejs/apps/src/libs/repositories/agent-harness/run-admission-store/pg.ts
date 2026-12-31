@@ -584,7 +584,9 @@ export class PgRunAdmissionStore
 
     // A card reply's option ids count only as far as they check against the cards this person's history showed:
     // the run gets those, the user's message keeps them, and ids the client made up reach neither.
-    const sentCardAnswers = input.cardAnswers;
+    const sentCardAnswers =
+      input.cardAnswers ??
+      (askedAgain === undefined ? command.withheldCardAnswers : turn.answers);
     ({ input, turn } = withCheckedCardAnswers(
       input,
       turn,
@@ -599,13 +601,15 @@ export class PgRunAdmissionStore
           storedTurns,
         ),
       ),
+      askedAgain === undefined ? command.withheldCardAnswers : undefined,
     ));
-    // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
+    // After a card of records the reply is stored, and read by the run, as the ids its turn keeps say it, read by the
+    // worker or not: never a client's text.
     const replyText = storedHistoryCardReply(
       cardTurns ?? previousConversations,
       input.query,
       sentCardAnswers,
-      input.cardAnswers,
+      turn.answers,
     );
     if (replyText !== input.query) {
       input = { ...input, query: replyText };
