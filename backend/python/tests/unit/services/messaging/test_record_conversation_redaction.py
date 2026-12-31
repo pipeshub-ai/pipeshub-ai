@@ -227,6 +227,35 @@ async def test_a_delete_records_its_ids_in_chunks_before_the_graph_and_refuses_t
         await intents.record_redaction_intent(Kv(refuse_writes=True), org_id=ORG, connector_id="c1", record_ids=["r1"])
 
 
+async def test_a_delete_names_the_connector_and_its_record_groups_and_asks_for_those_the_graph_no_longer_holds(node_call: list[dict]) -> None:
+    kv, node = Kv(), Node()
+    held = {"apps": {"c1"}, "recordGroups": {"g-left"}, "records": set()}
+    graph = AsyncMock()
+    graph.get_documents_paginated.side_effect = [[{"_key": "g-gone"}, {"_key": "g-left"}]]
+    graph.get_existing_keys.side_effect = lambda collection, keys: held[collection] & set(keys)
+    graph.get_document.return_value = {"_key": "c1", "status": "DELETING"}
+    ids = await mod.connector_container_ids(graph, "c1")
+    assert ids == ["c1", "g-gone", "g-left"]
+
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[], container_ids=ids)
+    # Another attempt of the same delete stores none of them again.
+    assert await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[], container_ids=ids) == keys
+    purge = AsyncMock(return_value=[])
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact), patch.object(intents.paid_results_cleanup, "purge_paid_results", purge):
+        # The cascade stopped part way: only what went is asked for.
+        await intents.settle_after_delete(kv, graph, MagicMock(), keys)
+        assert [c[1]["recordIds"] for c in node.calls] == [["g-gone"]]
+        assert kv.kv[keys[0]]["recordIds"] == ["c1", "g-left"]
+        held["apps"], held["recordGroups"], graph.get_document.return_value = set(), set(), None
+        await intents.settle_after_delete(kv, graph, MagicMock(), keys)
+    assert [c[1]["recordIds"] for c in node.calls] == [["g-gone"], ["c1", "g-left"]] and kv.kv == {}
+    purge.assert_not_awaited()  # no container has model results
+
+
 async def test_after_the_cascade_the_gone_records_are_redacted_and_the_intent_goes(node_call: list[dict]) -> None:
     kv, node = Kv(), Node()
     keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone", "kept"])

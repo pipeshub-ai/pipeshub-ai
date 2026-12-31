@@ -15,10 +15,17 @@ from app.config.constants.arangodb import (
     DeleteSource,
     OriginTypes,
 )
+from app.core.db import DbTimeout
 from app.core.org_context import current_org_id
 from app.edition import extra_record_describing_nodes
 from app.services.graph_db import attr_rev
+from app.services.graph_db.common.connector_delete import (
+    KEEPS_A_PERSON,
+    PEOPLE_LINKS,
+    removable_person,
+)
 from app.services.graph_db.common.delete_roles import may_delete
+from app.services.graph_db.common.orphan_nodes import PEOPLE
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     is_live_record,
@@ -28,8 +35,15 @@ from app.services.graph_db.common.utils import (
     soft_delete_request_result,
 )
 from app.services.graph_db.deletion_log import SCOPE_CONNECTOR, SCOPE_ORG
-from app.services.graph_db.postgres import hierarchy
-from app.services.graph_db.postgres.base import MENTIONS_BOUND, PgBase, _doc, _j
+from app.services.graph_db.postgres import hierarchy, ingest_rows, record_status
+from app.services.graph_db.postgres.base import (
+    MENTIONS_BOUND,
+    PgBase,
+    _doc,
+    _j,
+    _lock_people,
+)
+from app.services.graph_db.postgres.core import _remove_nodes_if
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS
 from app.services.graph_db.postgres.kg.flush import settle_removed
 from app.services.graph_db.postgres.kg.reader import records_after, seeks
@@ -124,24 +138,25 @@ async def _hand_over_shared_states(tx: Tx, org: str, connector_id: str, ids: lis
     return [i for i in ids if i not in shared]
 
 
-async def _cut_edges(tx: Tx, org: str, coll: str, keys: list[str]) -> bool:
-    """Whether the nodes have more than ``_EDGES`` edges, too many for the transaction that removes the nodes: a part of them is then gone, and the caller ends its
-    transaction and comes back to the same nodes. The link to a record's type document is not among them: the document is found by it."""
+async def _cut_edges(tx: Tx, org: str, coll: str, keys: list[str]) -> set[tuple[str, str]] | None:
+    """None when the nodes have no more than ``_EDGES`` edges. Else that is too many for the transaction that removes the nodes: a part of them is then gone, and the
+    caller stashes the people they named (the answer, as (collection, id)), ends its transaction and comes back to the same nodes. The link to a record's type document is not among them: the document is found by it."""
     colls = [c for c in _EDGE_COLLS if c != CollectionNames.IS_OF_TYPE.value]
     held = await tx.fetchval("""/* pipeshub:graph.connector_delete_edge_count */ SELECT
           (SELECT count(*) FROM (SELECT 1 FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND from_coll = $3 AND from_id = ANY($4::text[]) LIMIT $5) f)
         + (SELECT count(*) FROM (SELECT 1 FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND to_coll = $3 AND to_id = ANY($4::text[]) LIMIT $5) t)""",
                              org, colls, coll, keys, _EDGES + 1)
     if held <= _EDGES:
-        return False
-    cut = await tx.fetchval("""/* pipeshub:graph.connector_delete_cut_edges_from */ WITH d AS (DELETE FROM graph.edges WHERE (org_id, coll, from_id, from_coll, to_id, to_coll, ekey) IN (
+        return None
+    cut = await tx.fetchrow("""/* pipeshub:graph.connector_delete_cut_edges_from */ WITH d AS (DELETE FROM graph.edges WHERE (org_id, coll, from_id, from_coll, to_id, to_coll, ekey) IN (
           SELECT org_id, coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND from_coll = $3 AND from_id = ANY($4::text[]) LIMIT $5)
-        RETURNING 1) SELECT count(*) FROM d""", org, colls, coll, keys, _EDGES)
-    if cut < _EDGES:
-        await tx.execute("""/* pipeshub:graph.connector_delete_cut_edges_to */ DELETE FROM graph.edges WHERE (org_id, coll, from_id, from_coll, to_id, to_coll, ekey) IN (
-              SELECT org_id, coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND to_coll = $3 AND to_id = ANY($4::text[]) LIMIT $5)""",
-                         org, colls, coll, keys, _EDGES - cut)
-    return True
+        RETURNING to_coll, to_id) SELECT count(*) AS n, array_agg(DISTINCT to_id) FILTER (WHERE to_coll = $6) AS people FROM d""", org, colls, coll, keys, _EDGES, PEOPLE)
+    people = set(cut["people"] or ())
+    if cut["n"] < _EDGES:
+        people |= {r["id"] for r in await tx.fetch("""/* pipeshub:graph.connector_delete_cut_edges_to */ WITH d AS (DELETE FROM graph.edges WHERE (org_id, coll, from_id, from_coll, to_id, to_coll, ekey) IN (
+              SELECT org_id, coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges WHERE org_id = $1 AND coll = ANY($2::text[]) AND to_coll = $3 AND to_id = ANY($4::text[]) LIMIT $5)
+            RETURNING from_coll, from_id) SELECT DISTINCT from_id AS id FROM d WHERE from_coll = $6""", org, colls, coll, keys, _EDGES - cut["n"], PEOPLE)}
+    return {(PEOPLE, i) for i in people}
 
 
 async def _remove_group_links_batch(tx: Tx, org: str, groups: list[str]) -> int:
@@ -329,7 +344,10 @@ async def _close_connector(tx: Tx, org: str, connector_id: str) -> dict[str, Any
     row = await tx.fetchrow("/* pipeshub:graph.connector_delete_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2 FOR UPDATE", org, connector_id)
     if not row:
         return None
-    await tx.execute("/* pipeshub:graph.connector_delete_gate */ DELETE FROM graph.edges WHERE org_id = $1 AND coll IN ('permission', 'userAppRelation') AND to_coll = 'apps' AND to_id = $2", org, connector_id)
+    people = await tx.fetch("""/* pipeshub:graph.connector_delete_gate */ WITH d AS (DELETE FROM graph.edges
+          WHERE org_id = $1 AND coll IN ('permission', 'userAppRelation') AND to_coll = 'apps' AND to_id = $2 RETURNING from_coll, from_id)
+        SELECT DISTINCT from_id AS id FROM d WHERE from_coll = $3""", org, connector_id, PEOPLE)
+    await _stash_labels(tx, org, connector_id, {(PEOPLE, r["id"]) for r in people})      # outsiders with access
     await tx.execute("/* pipeshub:graph.connector_delete_links */ DELETE FROM graph.edges WHERE org_id = $1 AND coll = 'authenticatedAs' AND doc->>'connectorId' = $2", org, connector_id)
     return _doc(row["doc"])
 
@@ -361,24 +379,61 @@ async def _labels_of(tx: Tx, org: str, ids: list[str]) -> set[tuple[str, str]]:
     return {(r["coll"], r["id"]) for r in rows}
 
 
+async def _stash_labels(tx: Tx, org: str, connector_id: str, labels: set[tuple[str, str]]) -> None:
+    for coll in sorted({c for c, _ in labels}):
+        await _stash(tx, org, connector_id, f"label:{coll}", sorted(i for c, i in labels if c == coll))
+
+
+async def _people_of(tx: Tx, org: str, coll: str, ids: list[str]) -> set[tuple[str, str]]:
+    """The people the nodes name (``PEOPLE_LINKS``), as (collection, id)."""
+    found: set[str] = set()
+    for link in PEOPLE_LINKS:
+        if link.direction == "out":
+            rows = await tx.fetch("""/* pipeshub:graph.connector_delete_people_from */ SELECT DISTINCT e.to_id AS id FROM graph.edges e
+                WHERE e.org_id = $1 AND e.coll = $2 AND e.from_coll = $3 AND e.from_id = ANY($4::text[]) AND e.to_coll = $5""", org, link.collection, coll, ids, PEOPLE)
+        else:
+            rows = await tx.fetch("""/* pipeshub:graph.connector_delete_people_to */ SELECT DISTINCT e.from_id AS id FROM graph.edges e
+                WHERE e.org_id = $1 AND e.coll = $2 AND e.to_coll = $3 AND e.to_id = ANY($4::text[]) AND e.from_coll = $5""", org, link.collection, coll, ids, PEOPLE)
+        found |= {r["id"] for r in rows}
+    return {(PEOPLE, i) for i in found}
+
+
+async def _remove_lone_people(tx: Tx, org: str, keys: list[str]) -> int:
+    """Removes the people of ``keys`` that nothing links. The first check keeps one that others use from being locked at all."""
+    async with seeks(tx):
+        lone = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.connector_delete_lone_people */ SELECT k.id FROM unnest($2::text[]) AS k(id)
+            LEFT JOIN LATERAL (SELECT 1 AS one FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.from_id = k.id AND e.from_coll = $4 LIMIT 1) f ON true
+            LEFT JOIN LATERAL (SELECT 1 AS one FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($3::text[]) AND e.to_id = k.id AND e.to_coll = $4 LIMIT 1) t ON true
+            WHERE f.one IS NULL AND t.one IS NULL""", org, keys, _EDGE_COLLS, PEOPLE)]
+    if not lone:
+        return 0
+    await _lock_people(tx, org, lone)
+    return len(await _remove_nodes_if(tx, org, PEOPLE, lone, removable_person(org), KEEPS_A_PERSON))
+
+
 class _RecordBatch(NamedTuple):
     after: str      # the key the next batch starts after: this batch's own again when it only made room
     records: int
     types: int
-    labels: set[tuple[str, str]]      # the labels it stashed
+    labels: set[tuple[str, str]]      # the labels and people it stashed
 
 
 async def _record_batch(tx: Tx, org: str, connector_id: str, after: str, *, needs_vrids: bool, stashed: set[tuple[str, str]]) -> _RecordBatch | None:
     """The next records of the connector after key ``after``, removed with what hangs off them; None when there are no more. Their virtual record ids (when the app needs
-    them) and the labels they link that no batch of this run stashed are stashed in this transaction. When too much hangs off them for one transaction it removes a part
+    them) and the labels and people they link that no batch of this run stashed are stashed in this transaction. When too much hangs off them for one transaction it removes a part
     of that and leaves the records to the next call."""
     ids = await _next_records(tx, org, connector_id, after)
     if not ids:
         return None
     labels = await _labels_of(tx, org, ids) - stashed
-    for coll in sorted({c for c, _ in labels}):
-        await _stash(tx, org, connector_id, f"label:{coll}", sorted(i for c, i in labels if c == coll))
-    if await _remove_values(tx, org, ids) >= MENTIONS_BOUND or await _cut_edges(tx, org, "records", ids):
+    await _stash_labels(tx, org, connector_id, labels)
+    if await _remove_values(tx, org, ids) >= MENTIONS_BOUND:
+        return _RecordBatch(after, 0, 0, labels)
+    cut = await _cut_edges(tx, org, "records", ids)
+    people = (await _people_of(tx, org, "records", ids) if cut is None else cut) - stashed
+    await _stash_labels(tx, org, connector_id, people)
+    labels |= people
+    if cut is not None:
         return _RecordBatch(after, 0, 0, labels)
     if needs_vrids:
         vrids = [r["vrid"] for r in await tx.fetch("""/* pipeshub:graph.connector_delete_batch_vrids */ SELECT DISTINCT doc->>'virtualRecordId' AS vrid FROM graph.nodes
@@ -398,8 +453,12 @@ async def _node_batch(tx: Tx, org: str, connector_id: str, coll: str, after: str
         ids = await _hand_over_shared_states(tx, org, connector_id, ids)
     if not ids:
         return last, 0
-    if coll not in _EDGELESS_COLLS and await _cut_edges(tx, org, coll, ids):
-        return after, 0
+    if coll not in _EDGELESS_COLLS:
+        cut = await _cut_edges(tx, org, coll, ids)
+        if stash and coll in ("recordGroups", "roles", "groups"):
+            await _stash_labels(tx, org, connector_id, await _people_of(tx, org, coll, ids) if cut is None else cut)
+        if cut is not None:
+            return after, 0
     if stash and coll == "recordGroups":
         await _stash(tx, org, connector_id, "recordGroup", ids)
     removed = await _remove_nodes(tx, org, coll, ids)
@@ -409,35 +468,49 @@ async def _node_batch(tx: Tx, org: str, connector_id: str, coll: str, after: str
     return last, removed
 
 
+class _PartlyDeletedError(RuntimeError):
+    """A delete in batches stopped part way."""
+
+
+class _LabelsHeldError(RuntimeError):
+    """The stash row could not be locked in time: another run holds it, and the labels of the batch were not looked at."""
+
+
 async def _label_batch(tx: Tx, org: str, coll: str, keys: list[str], stash_id: str) -> None:
-    """``_remove_unlinked_labels``, counted on the stash row the labels are from: the answer counts what every run of the delete removed."""
-    if n := await _remove_unlinked_labels(tx, org, coll, keys):
+    """``_remove_unlinked_labels``, counted on the stash row the labels are from: the answer counts what every run of the delete removed. The row is locked first: another
+    run that holds one of the labels is waited for, or this one would pass over the label and end the delete before that run has counted it, or given it up."""
+    try:
+        await tx.execute("/* pipeshub:graph.connector_delete_label_turn */ SELECT 1 FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3 FOR UPDATE", org, _HANDLES, stash_id)
+    except DbTimeout as e:
+        raise _LabelsHeldError("another run of the delete holds the labels") from e
+    if n := await (_remove_lone_people(tx, org, keys) if coll == PEOPLE else _remove_unlinked_labels(tx, org, coll, keys)):
         await tx.execute("""/* pipeshub:graph.connector_delete_label_count */ UPDATE graph.nodes SET doc = doc || jsonb_build_object('removed', coalesce((doc->>'removed')::int, 0) + $4::int)
             WHERE org_id = $1 AND coll = $2 AND id = $3""", org, _HANDLES, stash_id, n)
 
 
 async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, connector_id: str, logger: logging.Logger) -> None:
-    """The labels only this connector's records linked, from the stash of its record batches: once the records are gone and while the app is there, so a delete that
+    """The labels only this connector's records linked, and the people only it named, from the stash of its batches: once the records are gone and while the app is there, so a delete that
     stopped goes on here. A few hundred labels a transaction, none of them in the transaction that ends the delete. One that fails is tried again after the others; labels
-    that cannot be removed are left, and do not keep the connector."""
+    that cannot be removed are left, and do not keep the connector. Labels nobody looked at, since another run held them through every try, do: raises, and the stash keeps
+    them for the call that finishes the delete."""
     rows = await run(lambda tx: tx.fetch("""/* pipeshub:graph.connector_delete_label_stash */ SELECT id, doc->>'kind' AS kind FROM graph.nodes
         WHERE org_id = $1 AND coll = $2 AND doc->>'connectorId' = $3 AND starts_with(doc->>'kind', 'label:') ORDER BY id""", org, _HANDLES, connector_id))
     targets: dict[str, set[str]] = {}
     failures: list[Exception] = []
-    again: list[tuple[str, list[str], str]] = []
+    again: list[tuple[str, list[str], str, Exception]] = []      # what is still to remove, and what its last try failed with
 
     async def remove(coll: str, keys: list[str], stash_id: str) -> None:
         try:
             await run(lambda tx: _label_batch(tx, org, coll, keys, stash_id))
         except Exception as e:
             failures.append(e)
-            again.append((coll, keys, stash_id))
+            again.append((coll, keys, stash_id, e))
     for row in rows:
         coll = row["kind"].removeprefix("label:")
-        if coll not in TAXONOMY_EDGE_COLLECTIONS and coll not in extra_record_describing_nodes():      # stashed by a build that knows the collection
+        if coll != PEOPLE and coll not in TAXONOMY_EDGE_COLLECTIONS and coll not in extra_record_describing_nodes():      # stashed by a build that knows the collection
             continue
         if coll not in targets:
-            targets[coll] = await _merge_targets(run, org, coll)
+            targets[coll] = set() if coll == PEOPLE else await _merge_targets(run, org, coll)      # no person points at another
         doc = await run(lambda tx: tx.fetchval("/* pipeshub:graph.connector_delete_label_stash_row */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = $3",
                                                org, _HANDLES, row["id"]))      # noqa: B023
         keys = sorted(set(_doc(doc)["ids"]) - targets[coll]) if doc else []      # None: another run ended the delete
@@ -445,8 +518,10 @@ async def _remove_stashed_labels(run: Callable[..., Awaitable[Any]], org: str, c
             if len(failures) < _LABEL_FAILURES:
                 await remove(coll, keys[i:i + _LABELS], row["id"])
     while again and len(failures) < _LABEL_FAILURES:
-        await remove(*again.pop(0))
+        await remove(*again.pop(0)[:3])
     if again:
+        if held := next((e for *_, e in again if isinstance(e, _LabelsHeldError)), None):
+            raise held
         error_class.log_failure(logger, "graph.provider.step_failed", failures[-1], include_error_text=False, op="delete_connector_instance", step="unlinked_labels",
                                 connector_id=connector_id, failures=len(failures))
 
@@ -481,7 +556,7 @@ def _delete_unit(q: Callable[..., Awaitable[Any]], org: str, connector_id: str) 
 
 async def _delete_in_batches(q: Callable[..., Awaitable[Any]], org: str, connector_id: str, logger: logging.Logger) -> dict[str, Any]:
     """``delete_connector_instance`` without a caller's transaction; ``q(fn, None, write=True)`` runs ``fn`` in a transaction of its own.
-    A failure after the grants are gone answers ``partial``: the connector is still there, closed to its users, and a call finishes it."""
+    A failure raises ``_PartlyDeletedError``, which the caller answers as ``partial``: the connector is still there, closed to its users, and a call finishes it."""
     q = _delete_unit(q, org, connector_id)
 
     async def run(fn: Callable[[Tx], Awaitable[Any]]) -> Any:      # noqa: ANN401
@@ -523,7 +598,7 @@ async def _delete_in_batches(q: Callable[..., Awaitable[Any]], org: str, connect
         await _remove_stashed_labels(run, org, connector_id, logger)
         done = await run(lambda tx: _finish_connector(tx, org, connector_id))
     except Exception as e:
-        return {"success": False, "partial": True, "error": f"Failed to delete connector instance: {e}"}
+        raise _PartlyDeletedError("the delete stopped part way") from e
     if done is None:      # another call finished it between this call's last batch and its own last unit
         return {"success": False, "error": f"Connector instance {connector_id} not found"}
     labels = done["labels"]
@@ -930,10 +1005,12 @@ class DeleteMixin(PgBase):
         try:
             if transaction is None:
                 result = await _delete_in_batches(self._q, org, connector_id, self.logger)
-                if result.get("partial"):
-                    self.logger.error("Connector instance %s is only partly deleted: %s", connector_id, result["error"])
             else:
                 result = await self._q(lambda tx: _delete_connector_atomically(tx, org, connector_id, savepoint=True), transaction, write=True)
+        except _PartlyDeletedError as e:
+            error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
+                                    op="delete_connector_instance", connector_id=connector_id, partial=True)
+            return {"success": False, "partial": True, "error_class": error_class.classify_error(e), "error": f"Failed to delete connector instance: {e.__cause__}"}
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_connector_instance", connector_id=connector_id)
@@ -977,8 +1054,8 @@ class DeleteMixin(PgBase):
 
     async def delete_org_data_page(self, org_id: str, budget: int) -> int:
         """See the interface. The graph is partitioned by org, so every node of the bound org's partition goes, with every edge around it, the org
-        node last; then the edges no node holds any more. While nodes are left the answer counts nodes; once only stray edges are left it counts
-        those edges, so it is 0 only when the partition is empty."""
+        node last; then the edges no node holds any more, and the record status rows that outlived their record. While nodes are left the answer counts
+        nodes; once only stray edges are left it counts those edges, and then those rows, so it is 0 only when the partition is empty."""
         org = current_org_id()
         if not org_id or org_id != org:
             raise ValueError("delete_org_data_page erases the bound org only")
@@ -987,6 +1064,8 @@ class DeleteMixin(PgBase):
 
         async def go(tx: Tx) -> int:
             await _purge_scope(tx, org, SCOPE_ORG, None)
+            if (gone := await ingest_rows.erase_org_page(tx, org, limit)):     # the rows beside the graph, counted with its nodes
+                return gone
             rows = await tx.fetch("""/* pipeshub:graph.org_erase_page */ SELECT coll, id FROM graph.nodes WHERE org_id = $1
                 AND NOT (coll = $2 AND id = $1) ORDER BY coll, id LIMIT $3""", org, orgs, limit)
             if not rows:
@@ -1001,6 +1080,8 @@ class DeleteMixin(PgBase):
                 removed = int(await tx.fetchval("""/* pipeshub:graph.org_erase_edges */ WITH d AS (DELETE FROM graph.edges WHERE org_id = $1
                     AND (coll, from_id, from_coll, to_id, to_coll, ekey) IN (SELECT coll, from_id, from_coll, to_id, to_coll, ekey FROM graph.edges
                     WHERE org_id = $1 LIMIT $2) RETURNING 1) SELECT count(*) FROM d""", org, limit) or 0)
+            if not removed:
+                removed = await record_status.erase_page(tx, org, limit)
             if not removed:
                 # the org is gone, and its vectors with it (org_purge): nothing is left for a reader of its rows to drop
                 await tx.execute("/* pipeshub:graph.deletion_log_purge */ DELETE FROM graph.deletion_log WHERE org_id = $1", org)
@@ -1056,10 +1137,12 @@ class DeleteMixin(PgBase):
             WHERE org_id = $1 RETURNING 1) SELECT count(*) FROM d""", org), None, write=True) or 0)
 
     async def count_org_nodes(self, org_id: str) -> int:
-        """See the interface: the nodes left in the bound org's partition. Nodes only, as on every backend; the stray edges are
+        """See the interface: the nodes left in the bound org's partition. Nodes and the custom sources' rows; the stray edges are
         ``delete_org_data_page``'s to remove, and it answers 0 only when none is left."""
         org = current_org_id()
         if not org_id or org_id != org:
             raise ValueError("count_org_nodes counts the bound org only")
-        return int(await self._q(lambda tx: tx.fetchval("/* pipeshub:graph.org_nodes_left */ SELECT count(*) FROM graph.nodes WHERE org_id = $1", org),
-                                 None) or 0)
+        async def go(tx: Tx) -> int:
+            nodes = await tx.fetchval("/* pipeshub:graph.org_nodes_left */ SELECT count(*) FROM graph.nodes WHERE org_id = $1", org)
+            return int(nodes or 0) + await ingest_rows.count_org_rows(tx, org)
+        return await self._q(go, None)

@@ -381,6 +381,7 @@
    "path": "/api/v1/agent-harness/schedules",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -411,6 +412,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -422,6 +424,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId/agent-version",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -464,6 +467,7 @@
    "path": "/api/v1/agent-harness/schedules/:scheduleId/run",
    "middleware": [
     "authenticate",
+    "requireSessionAuth",
     "requireScopes",
     "requireIdentifiedCaller",
     "<anonymous>",
@@ -1750,6 +1754,15 @@
    ]
   },
   {
+   "method": "PUT",
+   "path": "/api/v1/coding-sessions/:sessionId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
    "method": "GET",
    "path": "/api/v1/configurationManager/ai-mode",
    "middleware": [
@@ -2956,6 +2969,38 @@
    ]
   },
   {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/ingest-admin/credentials",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "signedIn",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/ingest-admin/credentials",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "signedIn",
+    "whenOn",
+    "refuseWhereNotOffered",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/connectors/:connectorId/ingest-admin/credentials/:clientId",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "signedIn",
+    "validateRequest"
+   ]
+  },
+  {
    "method": "PUT",
    "path": "/api/v1/connectors/:connectorId/name",
    "middleware": [
@@ -3193,6 +3238,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "userAdminCheck"
    ]
   },
@@ -3210,6 +3256,14 @@
    "middleware": [
     "authenticate",
     "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/internal/custom-sources/:connectorId/remove-access",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest"
    ]
   },
   {
@@ -4368,6 +4422,14 @@
   },
   {
    "method": "POST",
+   "path": "/api/v1/conversations/internal/records/withdraw",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
    "path": "/api/v1/conversations/internal/stream",
    "middleware": [
     "handler",
@@ -4584,6 +4646,13 @@
    ]
   },
   {
+   "method": "PUT",
+   "path": "/api/v1/document/ingest-uploads/local",
+   "middleware": [
+    "validateRequest"
+   ]
+  },
+  {
    "method": "GET",
    "path": "/api/v1/document/internal/:documentId",
    "middleware": [
@@ -4765,6 +4834,30 @@
   {
    "method": "DELETE",
    "path": "/api/v1/document/internal/conversations/:conversationId/purge",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/ingest-uploads/complete",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/ingest-uploads/delete",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/ingest-uploads/sign",
    "middleware": [
     "scopedTokenValidator",
     "validateRequest"
@@ -6989,6 +7082,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "refuseServiceTokens",
     "validateRequest"
    ]
   },
@@ -7007,6 +7101,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "refuseServiceTokens",
     "validateRequest"
    ]
   },
@@ -8312,6 +8407,7 @@
     "requireScopes",
     "validateRequest",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "<anonymous>"
    ]
@@ -8335,6 +8431,7 @@
     "guard",
     "requireScopes",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "validateRequest",
     "<anonymous>"
@@ -8357,6 +8454,7 @@
     "authenticate",
     "requireScopes",
     "<anonymous>",
+    "embeddingGate",
     "accountTypeCheck",
     "<anonymous>",
     "guard",
@@ -8452,6 +8550,39 @@
    ]
   },
   {
+   "method": "POST",
+   "path": "/api/v1/users/internal/push-addresses",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/internal/push-holds",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/internal/push-holds/confirm",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/invite-readiness",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "embeddingGate"
+   ]
+  },
+  {
    "method": "GET",
    "path": "/api/v1/users/me/chat-panel",
    "middleware": [
@@ -8472,6 +8603,7 @@
    "method": "GET",
    "path": "/api/v1/users/me/role",
    "middleware": [
+    "mark",
     "authenticate"
    ]
   },

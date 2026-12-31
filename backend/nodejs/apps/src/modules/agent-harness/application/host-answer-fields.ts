@@ -1,5 +1,5 @@
 import { pinsHistory } from '../domain/admission';
-import type { HarnessRun } from '../domain/execution';
+import type { HarnessRun, RunInputSnapshot } from '../domain/execution';
 import { joinLabels, type TurnLabel } from '../domain/turn-labels';
 
 /** What a host's maker is given for one row a pinned turn's run writes. */
@@ -25,6 +25,44 @@ export function setHostAnswerFields(
   const previous = maker;
   maker = next;
   return previous;
+}
+
+/** What a build's maker keeps of an admitted input for the answer's fields (`RunInputSnapshot.hostBasis`). */
+export type HostInputBasisMaker = (
+  input: Readonly<RunInputSnapshot>,
+) => Record<string, unknown>;
+
+let basisMaker: HostInputBasisMaker | undefined;
+
+/** Sets the build's maker once, at startup; undefined clears it. */
+export function setHostInputBasis(
+  next: HostInputBasisMaker | undefined,
+): HostInputBasisMaker | undefined {
+  const previous = basisMaker;
+  basisMaker = next;
+  return previous;
+}
+
+/** The input without what a build's maker keeps of one, or what was sent as that. */
+export function withoutHostBasis({
+  hostBasis: _kept,
+  ...rest
+}: RunInputSnapshot): RunInputSnapshot {
+  return rest;
+}
+
+/**
+ * The input as it is admitted, with what the build's maker keeps of it. Without a maker, or when it throws, it has
+ * none, whatever was sent: a maker of answer fields that finds none knows nothing of the input.
+ */
+export function withHostBasis(input: RunInputSnapshot): RunInputSnapshot {
+  const rest = withoutHostBasis(input);
+  if (basisMaker === undefined) return rest;
+  try {
+    return { ...rest, hostBasis: basisMaker(rest) };
+  } catch {
+    return rest;
+  }
 }
 
 /** What the build's maker adds to `row`; nothing when there is none or it throws. */

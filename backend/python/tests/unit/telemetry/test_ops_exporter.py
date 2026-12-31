@@ -23,6 +23,23 @@ FORBIDDEN_LABELS = {"pid", "pod", "member", "memberId", "org", "orgId", "connect
 
 # The pinned table: name -> (type, labels, fleet). Changing a series is a deliberate edit of this list.
 PINNED = {
+    "pipeshub_custom_source_uploads_removed_total": ("counter", (), False),
+    "pipeshub_custom_source_rows_removed_total": ("counter", (), False),
+    "pipeshub_change_log_head_age_seconds": ("gauge", (), False),
+    "pipeshub_search_filter_refused_total": ("counter", (), False),
+    "pipeshub_custom_source_oldest_not_indexed_seconds": ("gauge", (), False),
+    "pipeshub_custom_source_oldest_expired_row_seconds": ("gauge", (), False),
+    "pipeshub_custom_source_unsent_events": ("gauge", (), False),
+    "pipeshub_custom_source_closed_without_reason": ("gauge", (), False),
+    "pipeshub_custom_source_close_failed_total": ("counter", (), False),
+    "pipeshub_custom_source_requests_total": ("counter", ("route",), False),
+    "pipeshub_custom_source_request_seconds_total": ("counter", ("route",), False),
+    "pipeshub_custom_source_requests_in_work": ("gauge", ("route",), False),
+    "pipeshub_custom_source_place_wait_seconds_total": ("counter", ("route",), False),
+    "pipeshub_custom_source_commits_total": ("counter", (), False),
+    "pipeshub_custom_source_commit_seconds_total": ("counter", (), False),
+    "pipeshub_custom_source_write_retries_total": ("counter", (), False),
+    "pipeshub_custom_source_refusals_total": ("counter", ("code",), False),
     "pipeshub_governor_pool_limit": ("gauge", ("service", "pool"), False),
     "pipeshub_governor_pool_ceiling": ("gauge", ("service", "pool"), False),
     "pipeshub_governor_pool_in_use": ("gauge", ("service", "pool"), False),
@@ -516,8 +533,10 @@ def test_the_restart_of_every_process_with_a_kept_run_dir_does_not_double_count(
 # The membership token counters add 2 (the refused bumps, the failed refused-mark writes).
 # 13: pipeshub_records_by_indexing_status, one series per indexing status (ProgressStatus) plus unknown; it took the product past 300,
 # so the promise went to 320.
-FULL_PRODUCT_PER_SERVICE = 294 + 2 + 13 + 4 * ("pgvector" in DOWNSTREAM_NAMES)
-MAX_SERIES_PROMISED = 320
+# 112 of custom sources: 2 of them say that a source could not be closed, and that one is closed with no reason stored.
+# Both are one series: they name no source and no organisation (the log line does).
+FULL_PRODUCT_PER_SERVICE = 294 + 2 + 13 + 112 + 4 * ("pgvector" in DOWNSTREAM_NAMES)
+MAX_SERIES_PROMISED = 429
 
 
 def _population(*, services: int = 1, fleet: bool = True) -> dict[str, int]:

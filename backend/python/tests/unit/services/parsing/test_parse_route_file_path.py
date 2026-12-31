@@ -87,3 +87,53 @@ def test_an_org_past_its_share_is_backpressured_while_another_org_waits() -> Non
     acquire.assert_not_awaited()
     parser.parse.assert_not_awaited()
     assert share._demand[(pool, "org-123")] == 1, "the refused request left no demand behind"
+
+
+@pytest.mark.parametrize(
+    ("form_extra", "status_code", "expected"),
+    [
+        ({"language": "python"}, 200, "python"),  # a language with a grammar
+        ({"language": "protobuf"}, 200, "protobuf"),  # one read as line spans
+        ({}, 200, None),
+        ({"language": ""}, 200, None),
+        # A service without a field ignores it, so a caller newer than the service still gets its parse.
+        ({"a_field_of_a_newer_caller": "python"}, 200, None),
+        ({"language": "klingon"}, 422, None),
+    ],
+    ids=["grammar", "line-spans", "absent", "empty", "unknown-field", "unknown-language"],
+)
+def test_the_language_form_field(form_extra, status_code, expected) -> None:
+    client, parser = _client_and_parser()
+
+    with patch("app.api.routes.parsing.acquire_gate_with_backpressure", AsyncMock(return_value=True)):
+        response = client.post(
+            "/api/v1/parse",
+            files={"file": ("a.py", b"x = 1\n", "text/x-python")},
+            data={"record_name": "a.py", "extension": "py", "provider": "default", **form_extra},
+        )
+
+    assert response.status_code == status_code
+    if status_code == 200:
+        assert parser.parse.await_args.args[2].get("language") == expected
+    else:
+        assert response.json()["error"]["code"] == "INVALID_INPUT"
+        parser.parse.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("form_extra", "expected"),
+    [({"redact_secrets": "true"}, True), ({}, None)],
+    ids=["given", "absent"],
+)
+def test_the_redact_secrets_form_field_reaches_parser_config(form_extra, expected) -> None:
+    client, parser = _client_and_parser()
+
+    with patch("app.api.routes.parsing.acquire_gate_with_backpressure", AsyncMock(return_value=True)):
+        response = client.post(
+            "/api/v1/parse",
+            files={"file": ("a.eml", b"From: a@x.test\n\nhi\n", "message/rfc822")},
+            data={"record_name": "a.eml", "extension": "eml", "provider": "default", **form_extra},
+        )
+
+    assert response.status_code == 200
+    assert parser.parse.await_args.args[2].get("redact_secrets") is expected

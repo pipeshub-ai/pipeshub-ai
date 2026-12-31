@@ -16,7 +16,8 @@ cut along the YAML structure that indentation reveals:
   fits in a block, otherwise it becomes a group named after its condition;
 - every block is prefixed with a comment carrying its dotted path and the
   template scopes open at its first line, so a chunk taken from inside
-  ``{{- else }}`` still says which condition it belongs to.
+  ``{{- else }}`` still says which condition it belongs to (the scopes are
+  left out once a file has used up its allowance for them).
 
 Nothing is rewritten, so the meaning of the template is exactly what is in
 the file; values are references (``{{ .Values.replicaCount }}``), not the
@@ -57,9 +58,40 @@ MAX_NESTING = 8
 # only the outermost scopes are named, each with a label of at most this length.
 MAX_NAMED_SCOPES = 32
 MAX_SCOPE_LABEL_CHARS = 200
+# The same for the dotted path: its outermost keys and list positions, each key with at most this length.
+MAX_PATH_SEGMENTS = 32
+MAX_PATH_SEGMENT_CHARS = 200
+# The scope text in all block headers of a file adds up to at most the length of the file, or this
+# much for a shorter one: a scope that is never closed is open in every later document, however small.
+MIN_SCOPE_CONTEXT_CHARS = 16_384
 
 _BLOCK_SCALAR = re.compile(r"^[|>][-+0-9]*(\s+#.*)?$")
 _MASK_CHAR = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _PathNode:
+    """The last segment of a path, linked to the ones before it.
+
+    Lines keep a node instead of the text: lines under one long path then share it, where a string for each line
+    would repeat it.
+    """
+
+    parent: _PathNode | None
+    label: str
+    is_item: bool
+    depth: int
+
+    def __str__(self) -> str:
+        nodes: list[_PathNode] = []
+        node: _PathNode | None = self
+        while node is not None:
+            nodes.append(node)
+            node = node.parent
+        path = ""
+        for part in reversed(nodes):
+            path += part.label if part.is_item or not path else f".{part.label}"
+        return path
 
 
 @dataclass
@@ -69,16 +101,21 @@ class _Line:
     indent: int
     kind: str            # blank | comment | tag | content | doc_sep
     control: ControlTag | None = None
-    path: str = ""       # dotted YAML path the line belongs to / defines
+    path_node: _PathNode | None = None
     value: str = ""      # scalar after ``key:``, verbatim
     scopes: tuple[tuple[str, int], ...] = ()  # (label, opener index) open before this line, outermost first
     match: int | None = None  # for scope openers: index of the matching closer
+
+    @property
+    def path(self) -> str:
+        """Dotted YAML path the line belongs to / defines."""
+        return str(self.path_node) if self.path_node is not None else ""
 
 
 @dataclass
 class _Frame:
     indent: int
-    segment: str
+    path_node: _PathNode
     is_seq: bool = False
     count: int = 0
 
@@ -94,6 +131,7 @@ class _Unit:
 class _Context:
     record_name: str
     lines: list[_Line]
+    scope_chars_left: int  # what block headers may still spend on naming open scopes
     blocks: list[Block] = field(default_factory=list)
     groups: list[BlockGroup] = field(default_factory=list)
 
@@ -109,10 +147,14 @@ def _content_hash(text: str) -> str:
     return f"{hashlib.sha256(data).hexdigest()}:{hashlib.md5(data, usedforsecurity=False).hexdigest()}"
 
 
-def _scope_label(label: str) -> str:
-    if len(label) <= MAX_SCOPE_LABEL_CHARS:
+def _shorten(label: str, limit: int) -> str:
+    if len(label) <= limit:
         return label
-    return label[: MAX_SCOPE_LABEL_CHARS - 3] + "..."
+    return label[: limit - 3] + "..."
+
+
+def _scope_label(label: str) -> str:
+    return _shorten(label, MAX_SCOPE_LABEL_CHARS)
 
 
 def _indent_of(text: str) -> int:
@@ -153,7 +195,11 @@ class StructuralYAMLParser:
     ) -> StructuralParse:
         spec = DIALECTS[dialect] if dialect else None
         lines = self._analyze(text, spec)
-        ctx = _Context(record_name=record_name, lines=lines)
+        ctx = _Context(
+            record_name=record_name,
+            lines=lines,
+            scope_chars_left=max(len(text), MIN_SCOPE_CONTEXT_CHARS),
+        )
         root = BlockGroup(
             index=0,
             type=GroupType.KEY_VALUE_AREA,
@@ -266,7 +312,7 @@ class StructuralYAMLParser:
                 stack.clear()
                 continue
             if line.kind != "content":
-                line.path = _path_of(stack)
+                line.path_node = _path_of(stack)
                 continue
             _analyze_content(line, stack, spec)
 
@@ -483,10 +529,14 @@ class StructuralYAMLParser:
         own = next((x for x in lines if x.kind == "content" and x.indent <= level), None)
         path = parent_path if merged or own is None else own.path
         scopes = [label for label, opener in anchor.scopes if opener < start]
+        scope_context = "scope: " + " > ".join(scopes) if scopes else ""
+        if len(scope_context) > ctx.scope_chars_left:
+            scope_context = ""
+        ctx.scope_chars_left -= len(scope_context)
 
         # Top-level blocks are self-describing; nested ones need their path.
         shown_path = path if parent_path else ""
-        context = [part for part in (shown_path, "scope: " + " > ".join(scopes) if scopes else "") if part]
+        context = [part for part in (shown_path, scope_context) if part]
         if context:
             text = "# " + " | ".join(context) + "\n" + text
 
@@ -526,14 +576,19 @@ def _opens_block_scalar(text: str, indent: int, spec: DialectSpec | None) -> boo
     return bool(_BLOCK_SCALAR.match(value.strip()))
 
 
-def _path_of(stack: list[_Frame]) -> str:
-    path = ""
-    for frame in stack:
-        if frame.is_seq:
-            path += f"[{frame.count}]"
-        else:
-            path = f"{path}.{frame.segment}" if path else frame.segment
-    return path
+def _path_of(stack: list[_Frame]) -> _PathNode | None:
+    return stack[-1].path_node if stack else None
+
+
+def _path_below(parent: _PathNode | None, label: str, *, is_item: bool = False) -> _PathNode:
+    """The path of a key or list item under *parent*; past the limit it is the path of the last named ancestor."""
+    if parent is None:
+        depth = 1
+    elif parent.depth < MAX_PATH_SEGMENTS:
+        depth = parent.depth + 1
+    else:
+        return parent
+    return _PathNode(parent, _shorten(label, MAX_PATH_SEGMENT_CHARS), is_item, depth)
 
 
 def _analyze_content(line: _Line, stack: list[_Frame], spec: DialectSpec | None) -> None:
@@ -546,10 +601,11 @@ def _analyze_content(line: _Line, stack: list[_Frame], spec: DialectSpec | None)
     while body.startswith("- ") or body == "-":
         while stack and stack[-1].indent > indent:
             stack.pop()
+        count = 0
         if stack and stack[-1].indent == indent and stack[-1].is_seq:
-            stack[-1].count += 1
-        else:
-            stack.append(_Frame(indent, "", is_seq=True))
+            count = stack.pop().count + 1
+        item = _path_below(_path_of(stack), f"[{count}]", is_item=True)
+        stack.append(_Frame(indent, item, is_seq=True, count=count))
         skip = 1
         while skip < len(body) and body[skip] == " ":
             skip += 1
@@ -563,8 +619,9 @@ def _analyze_content(line: _Line, stack: list[_Frame], spec: DialectSpec | None)
             stack.pop()
         # A list item's own path is the item (``containers[0]``); its first
         # key still goes on the stack so nested lines resolve under it.
-        line.path = _path_of(stack) if is_item else ""
-        stack.append(_Frame(indent, first[offset:offset + key_end].strip()))
+        parent = _path_of(stack)
+        line.path_node = parent if is_item else None
+        stack.append(_Frame(indent, _path_below(parent, first[offset:offset + key_end].strip())))
         line.value = first[offset + value_start:].strip()
-    if not line.path:
-        line.path = _path_of(stack)
+    if line.path_node is None:
+        line.path_node = _path_of(stack)

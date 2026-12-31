@@ -46,7 +46,7 @@ const CONTENT_EPOCH = 8;
 // conversation_0005-0021 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats, record references, redacted records, content revisions, memory switch, share seams, redaction version, agent chats in projects index, own chats in a project, citation verifications) and platform_data_0012 (notification dedupe key) are read by this code
 const PLATFORM_DATA_EPOCH = 12;
 const DASHBOARDS_EPOCH = 2;
-const IDENTITY_EPOCH = 6;
+const IDENTITY_EPOCH = 14;
 const OAUTH_EPOCH = 6;
 const INTEGRATIONS_EPOCH = 3;
 /** The harness branch (`backend/db/versions/harness`): every harness and control-plane store's tables. */
@@ -63,6 +63,7 @@ const IDENTITY_REPOSITORIES = [
   'reset-link',
   'org-metrics-job',
   'session-family',
+  'used-address',
 ];
 
 /** The schema a process needs under `DOC_STORE=postgres`: the fence, and the tables of each repository that is not kept on Mongo. */

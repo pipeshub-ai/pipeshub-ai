@@ -6,6 +6,7 @@ import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.e
 import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 import {
   requireChatModelForFiles,
+  requireEmbeddingModel,
   requireFileSetup,
 } from '../../../../src/modules/enterprise_search/utils/default-chat-model';
 
@@ -73,5 +74,45 @@ describe('requireChatModelForFiles with a renamed upload', () => {
       next,
     );
     expect(next.firstCall.args[0]).to.be.instanceOf(SetupRequiredError);
+  });
+});
+
+describe('requireEmbeddingModel', () => {
+  afterEach(() => sinon.restore());
+
+  const run = async (store: unknown) => {
+    const next = sinon.spy();
+    await requireEmbeddingModel(store as never)({} as never, {} as never, next);
+    return next.firstCall.args[0] as SetupRequiredError | undefined;
+  };
+  const kv = (values: Record<string, string> = {}) => ({
+    get: async (key: string) => values[key] ?? null,
+  });
+
+  it('asks for the embedding model alone, even while storage was never chosen either', async () => {
+    noModels();
+    const error = await run(kv({ [configPaths.storageService]: BARE }));
+    expect(error).to.be.instanceOf(SetupRequiredError);
+    expect(error?.publicDetails).to.deep.equal({ missing: ['embedding'] });
+  });
+
+  it('asks for nothing once an embedding model was chosen, whatever else is missing', async () => {
+    sinon
+      .stub(configUtil, 'readStoredAiModelsConfig')
+      .resolves({ embedding: [{ provider: 'default' }] } as never);
+    expect(await run(kv({ [configPaths.storageService]: BARE }))).to.equal(
+      undefined,
+    );
+  });
+
+  it('lets the request go on when the setting cannot be read, as the upload gate does', async () => {
+    sinon
+      .stub(configUtil, 'readStoredAiModelsConfig')
+      .rejects(new Error('store down'));
+    expect(await run(kv())).to.equal(undefined);
+  });
+
+  it('lets the request go on when there is no store to read', async () => {
+    expect(await run(undefined)).to.equal(undefined);
   });
 });

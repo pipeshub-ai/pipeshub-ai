@@ -69,7 +69,7 @@ export const ORG_TABLES: Readonly<Record<string, 'erase' | { keep: string }>> =
     ),
     ...erased(
       'identity',
-      `org_auth_config org_logos session_families slug_counters used_reset_links user_activities user_credentials user_group_members
+      `org_auth_config org_logos session_families slug_counters used_addresses used_reset_links user_activities user_credentials user_group_members
      user_groups user_pictures users`,
     ),
     ...erased('integrations', 'slack_threads slack_user_links'),
@@ -166,6 +166,7 @@ interface OrgTable {
 
 const ident = (s: string): string => `"${s.replace(/"/g, '""')}"`;
 
+// `identity.used_addresses` is last: the trigger `erased_before_noted` writes into it while the rows of `identity.users` go.
 async function orgTables(
   k: PgKernelTx,
 ): Promise<Array<{ kind: string; sql: string; canDelete: boolean }>> {
@@ -178,7 +179,7 @@ async function orgTables(
        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname = ANY($1::text[])
         AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'org_id' AND NOT a.attisdropped)
-      ORDER BY 1, 2`,
+      ORDER BY (n.nspname = 'identity' AND c.relname = 'used_addresses'), 1, 2`,
     [DOC_SCHEMAS],
   );
   const tables = rows.map((r) => ({
@@ -267,6 +268,10 @@ export class PgOrgEraseRepository implements OrgEraseRepository {
     fn: (k: PgKernelTx) => Promise<T>,
   ): Promise<T> {
     return inRole(orgId, true, write, fn);
+  }
+
+  async listDeleted(): Promise<string[]> {
+    return (await this.deletedOrgs()).map((o) => o.org_id);
   }
 
   async stampMissingDeletedAt(now: Date, limit: number): Promise<number> {

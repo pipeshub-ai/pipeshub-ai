@@ -26,7 +26,7 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_user_tool_rules_prefix,
 )
 from app.agents.mcp import service as mcp_service
-from app.config.configuration_service import delete_config_or_raise
+from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
 from app.config.secret_keys import attributed_to_org
 from app.core.org_context import org_of
 from app.utils import error_class
@@ -68,12 +68,15 @@ def _refresh_service() -> "MCPTokenRefreshService | None":
         return None
 
 
-async def _delete(config_service: ConfigurationService, key: str, removed: list[str]) -> None:
+async def _delete(config_service: ConfigurationService, key: str, removed: list[str]) -> bool:
+    """Whether the store said it deleted `key`: False also for a key that was already absent."""
     try:
-        await config_service.delete_config(key)
+        deleted = await config_service.delete_config(key)
         removed.append(key)
+        return bool(deleted)
     except Exception as e:
         logger.warning(f"Could not delete MCP key {key}: {error_text(e)}")
+        return False
 
 
 async def _list(config_service: ConfigurationService, prefix: str) -> list[str]:
@@ -86,15 +89,20 @@ async def _list(config_service: ConfigurationService, prefix: str) -> list[str]:
 
 async def purge_instance_credentials(
     config_service: ConfigurationService, instance: dict[str, Any], *, user_id: str | None = None,
+    new_target: bool = False,
 ) -> list[str]:
     """Every user's and agent's credentials for the instance, every user's own tool rules for it,
     its shared DCR client and any
     authorization still in flight; with ``CONTROL_PLANE_CREDENTIALS`` on, every binding made on it is
     revoked too (audited as ``user_id``). The admin's static OAuth app config is kept.
 
+    ``new_target``: the server stays and only where it connects changed. Each user's own rules for it then keep
+    their Ask and Block, and lose their Allows: those approved the old target's tools, which a new target may
+    answer to by the same names.
+
     Not best-effort: raises when anything may still be stored (a listing that failed, a delete the
-    store refused, a revoke the binder did not confirm), after trying everything, so a new target is
-    never saved next to the old one's secrets.
+    store refused, a revoke the binder did not confirm, an Allow that could not be dropped), after trying
+    everything, so a new target is never saved next to the old one's secrets or approvals.
     """
     from app.harness.credentials.legacy_records import legacy_records
 
@@ -117,11 +125,19 @@ async def purge_instance_credentials(
     keys = await listed(get_mcp_instance_credentials_prefix(instance_id))
     keys.append(get_mcp_shared_dcr_client_path(instance_id))
     rules_prefix = get_mcp_user_tool_rules_prefix()
+    rule_keys: list[str] = []
     for key in await listed(rules_prefix):
         # /services/mcp/user-tool-rules/{userId}/{instanceId}
         parts = key[len(rules_prefix):].strip("/").split("/") if key.startswith(rules_prefix) else []
         if len(parts) == 2 and parts[1] == instance_id:
-            keys.append(key)
+            rule_keys.append(key)
+    if new_target:
+        try:
+            await error_class.attempt_each(rule_keys, lambda key: _drop_allows(config_service, key), "MCP tool rules")
+        except Exception as e:
+            failures.append(e)
+    else:
+        keys += rule_keys
     for key in await listed(get_mcp_oauth_states_prefix()):
         try:
             state = await config_service.get_config(key, default=None, raise_on_error=True)
@@ -150,6 +166,36 @@ async def purge_instance_credentials(
     if failures:
         raise error_class.first_to_raise(failures)
     return keys
+
+
+class _NotRules(Exception):
+    """A stored rules record without a rules map: it reads as no rules."""
+
+
+def _without_allows(current: Any) -> Any:  # noqa: ANN401
+    if current is None:
+        return NO_CHANGE
+    tools = current.get("tools") if isinstance(current, dict) else None
+    if not isinstance(tools, dict):
+        raise _NotRules
+    kept = {name: rule for name, rule in tools.items() if rule != "allow"}
+    if len(kept) == len(tools):
+        return NO_CHANGE
+    narrowed = {**current, "tools": kept}
+    if isinstance(current.get("revision"), int):
+        # A form saves only over the revision it loaded (`tool_approvals._replace_rules`): one loaded before this
+        # change reloads first instead of saving the dropped Allows back.
+        narrowed["revision"] = current["revision"] + 1
+    return narrowed
+
+
+async def _drop_allows(config_service: ConfigurationService, key: str) -> None:
+    """A person's own rules after their server's target changed: Ask and Block stay, Allows go. A record that can't
+    be read as rules goes whole, as before targets kept rules: it could hold an Allow, and it reads as none."""
+    try:
+        await config_service.update_config(key, _without_allows, keep_in_cache=False)
+    except (_NotRules, SecretUnavailable):
+        await delete_config_or_raise(config_service, key)
 
 
 async def delete_unreadable_instances(
@@ -195,6 +241,8 @@ async def _delete_unreadable_instance(
 
     if not await config_service.delete_unreadable_config(key, impact=impact):
         return None
+    # Before the purge, which raises when a credential may be left: the layer's rules still go then.
+    await _forget_extra_rules(config_service, instance_id)
     await purge_instance_credentials(config_service, {"_id": instance_id, "orgId": org_id})
     await _delete(config_service, get_mcp_oauth_client_config_path(instance_id), [])
     return {"instanceId": instance_id, "referencingAgents": agents}
@@ -210,7 +258,10 @@ async def _delete_instance_keys(config_service: ConfigurationService, record_key
     `instance` is the record, or for one that cannot be read its id and org."""
     instance_id = instance["_id"]
     removed: list[str] = []
-    await _delete(config_service, record_key, removed)
+    deleted = await _delete(config_service, record_key, removed)
+    # Before the purge, which a stopped request can cut short, while a retried delete finds no record to start from.
+    # A delete the store didn't confirm (the record already gone, or kept) is checked by reading the record.
+    await _forget_extra_rules(config_service, instance_id, record_key=None if deleted else record_key)
     try:
         removed += await purge_instance_credentials(config_service, instance)
     except Exception as e:
@@ -218,6 +269,32 @@ async def _delete_instance_keys(config_service: ConfigurationService, record_key
     await _delete(config_service, get_mcp_oauth_client_config_path(instance_id), removed)
     await _delete(config_service, get_mcp_logo_path(instance_id), removed)
     return removed
+
+
+async def _gone(config_service: ConfigurationService, key: str) -> bool:
+    """Whether `key` is absent now; a read that fails (an unreadable record included) is not proof of that."""
+    try:
+        return await config_service.get_config(key, use_cache=False, keep_in_cache=False, raise_on_error=True) is None
+    except Exception as e:
+        logger.warning(f"Could not tell whether MCP key {key} is gone: {error_text(e)}")
+        return False
+
+
+async def _forget_extra_rules(
+    config_service: ConfigurationService, instance_id: str, *, record_key: str | None = None,
+) -> None:
+    """`record_key`: forget only once a read finds that record gone; a server whose delete failed keeps its rules."""
+    # Imported here: tool_approvals pulls in the agent loop, which this module's importers don't need.
+    from app.agents.agent_loop.tool_approvals import mcp_tool_rule_layer
+
+    extra = mcp_tool_rule_layer()
+    if extra is not None and (record_key is None or await _gone(config_service, record_key)):
+        try:
+            await extra.forget(config_service, instance_id)
+        except Exception as e:
+            error_class.log_failure(
+                logger, "mcp.instance_tool_rules_not_removed", e, level=logging.WARNING, mcp_server_id=instance_id,
+            )
 
 
 async def _remove_left_personal_records(

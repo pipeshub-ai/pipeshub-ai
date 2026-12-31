@@ -211,6 +211,34 @@ describe('OverviewTab: record status', () => {
     expect(screen.queryByText(/None are being indexed right now/)).toBeNull();
   });
 
+  it('does not say records are being indexed while indexing is paused', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 7, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true, onHold: true } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ QUEUED: 7 })} />);
+    expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
+    expect(section('Records').getByText('Waiting: indexing is paused')).toBeTruthy();
+    expect(screen.queryByText('Being indexed')).toBeNull();
+    expect(screen.queryByText('No estimate yet')).toBeNull();
+    expect(screen.queryByText(/may be waiting behind other work/)).toBeNull();
+  });
+
+  it('gives no "behind other work" hint under a paused line when there are no counts', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 7, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: true, onHold: true } })
+    );
+    const { unmount } = renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={null} statsLoading />);
+    expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
+    expect(screen.queryByText(/may be waiting behind other work/)).toBeNull();
+    unmount();
+
+    // Stats that failed leave no Records card at all, so nothing there can contradict the line.
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={null} />);
+    expect(await screen.findByText(/7 waiting\. Indexing is paused/)).toBeTruthy();
+    expect(screen.queryByText('Records')).toBeNull();
+    expect(screen.queryByText(/may be waiting behind other work/)).toBeNull();
+  });
+
   it('shows placeholders instead of numbers while stats load', () => {
     renderInTheme(
       <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40 })} statsLoading />
@@ -336,6 +364,40 @@ describe('OverviewTab: record status', () => {
 
     renderInTheme(<OverviewTab instance={makeInstance({ lastSyncSummary: null })} stats={null} />);
     expect(screen.queryByText('Last sync')).toBeNull();
+  });
+
+  it('says what SharePoint did not publish, and how to add it, though the sync succeeded', async () => {
+    const done = finishedRun(1);
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: done, recentRuns: [done] }));
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 6589 } })} stats={stats({ COMPLETED: 111 })} />
+    );
+    const line = await screen.findByText(/6,589 files and pages were left out because they aren't published in SharePoint/);
+    expect(line.textContent).toContain('“Include unpublished files”');
+    unmount();
+
+    const { unmount: unmountOne } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 1 } })} stats={stats({ COMPLETED: 111 })} />
+    );
+    await screen.findByText(/1 file or page was left out because it isn't published in SharePoint/);
+    unmountOne();
+
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 0 } })} stats={stats({ COMPLETED: 111 })} />);
+    expect(screen.queryByText(/published in SharePoint/)).toBeNull();
+  });
+
+  it('counts what is not published apart from the filters while a sync runs', async () => {
+    const run = {
+      ...finishedRun(1), phase: 'content', outcome: undefined, finishedAt: undefined, filteredByReason: { unpublished: 40, date: 2 },
+      counts: { found: 3, new: 3, changed: 0, unchanged: 0, removedCounted: 0, filtered: 42, containers: 1 },
+    } as unknown as SyncRun;
+    getConnectorProgress.mockResolvedValue({ ...idleProgress({ lastRun: null, recentRuns: [] }), status: 'SYNCING', run });
+    renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING', lastSyncSummary: { unpublished: 9 } })} stats={null} />
+    );
+    expect((await screen.findByText('Not published')).parentElement?.textContent).toContain('40');
+    expect(screen.getByText('Left out by filters').parentElement?.textContent).toContain('2');
+    expect(screen.queryByText(/aren't published in SharePoint/), 'the count of the sync before').toBeNull();
   });
 
   it('opens the failed records in the knowledge base', () => {
@@ -798,6 +860,6 @@ describe('OverviewTab: connected users', () => {
         connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
       />
     );
-    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { limit: 1 }));
+    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { q: undefined, offset: 0, limit: 20 }));
   });
 });

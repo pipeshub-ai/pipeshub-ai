@@ -1,0 +1,34 @@
+{
+  "name": "pipeshub-sessions",
+  "version": "0.1.0",
+  "description": "Search your past Claude Code sessions in PipesHub",
+  "homepage": "https://github.com/pipeshub-ai/pipeshub-ai/tree/main/integrations/claude-code",
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "PipesHub address",
+      "description": "The address you open PipesHub at, such as https://pipeshub.example.com",
+      "required": true
+    },
+    "api_token": {
+      "type": "string",
+      "title": "Personal access token",
+      "description": "Create one in PipesHub under your profile, with the kb:upload scope",
+      "sensitive": true,
+      "required": true
+    },
+    "projects": {
+      "type": "string",
+      "title": "Projects to include",
+      "description": "Folders whose sessions are uploaded, separated by commas, or * for all. Nothing is uploaded while this is empty",
+      "default": ""
+    }
+  },
+  "mcpServers": {
+    "pipeshub": {
+      "type": "http",
+      "url": "${user_config.server_url}/mcp",
+      "headers": { "Authorization": "Bearer ${user_config.api_token}" }
+    }
+  }
+}

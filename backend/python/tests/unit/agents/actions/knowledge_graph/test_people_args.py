@@ -29,7 +29,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval.allowed_scope import Scope
 from app.modules.retrieval.entity_permissions import EntityAccessContext
-from app.modules.retrieval.person_roles import ROLE_NAMES
+from app.modules.retrieval.person_roles import OFFERED_ROLE_NAMES
 
 CONTEXT = EntityAccessContext(
     org_id="org-1",
@@ -195,7 +195,7 @@ async def test_unknown_role_refused_with_role_list(world: Any) -> None:  # noqa:
         await resolve_people_args(w.state(), [{"person": "Priya", "roles": ["author", "bossman"]}])
     message = str(raised.value)
     assert message.startswith("people[0].roles names a role that is not known")
-    assert ", ".join(ROLE_NAMES) in message
+    assert ", ".join(OFFERED_ROLE_NAMES) in message
     assert "bossman" not in message and "Priya" not in message
     w.probe.assert_not_awaited()
 

@@ -186,6 +186,10 @@ class FakeGraph:
     async def get_records_by_virtual_record_id(self, virtual_record_id, *_a, **_kw):
         return [k for k, r in self.records.items() if r["virtualRecordId"] == virtual_record_id and not r["isDeleted"]]
 
+    async def get_documents_paginated(self, collection, *, filters, after_key="", **_kw) -> list[dict]:
+        assert (collection, after_key) == ("recordGroups", "")
+        return [{"_key": g} for g in sorted({r["recordGroupId"] for r in self.records.values() if r["connectorId"] == filters["connectorId"] and r["recordGroupId"]})]
+
     async def get_edges_to_node(self, _node_id, _edge_collection, *, raise_on_error=False) -> list[dict]:
         return []  # no org links an app here
 

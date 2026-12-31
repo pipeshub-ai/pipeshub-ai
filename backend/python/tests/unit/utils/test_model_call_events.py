@@ -95,6 +95,20 @@ class TestChat:
         assert (call["tokens_in"], call["tokens_out"]) == (None, None)
         assert SECRET not in repr(call)
 
+    async def test_a_stream_its_reader_closed_early_is_cancelled_and_not_an_internal_error(self) -> None:
+        replies = iter([AIMessage(content="first second third"), AIMessage(content="first second third")])
+        model = model_call_events.announce_chat_model(GenericFakeChatModel(messages=replies), "openAI", "gpt-4o", CONFIG)
+        with captured_events("llm.call.completed") as events:
+            stream = model.astream(SECRET)
+            await anext(stream)
+            await stream.aclose()
+            sync_stream = model.stream(SECRET)
+            next(sync_stream)
+            sync_stream.close()
+
+        calls = facts(events, "llm.call.completed")
+        assert [(call["outcome"], call["error_class"]) for call in calls] == [("failure", "cancelled")] * 2
+
     def test_the_callback_is_put_on_a_model_once(self) -> None:
         model = _chat()
         model_call_events.announce_chat_model(model, "openAI", "gpt-4o", CONFIG)

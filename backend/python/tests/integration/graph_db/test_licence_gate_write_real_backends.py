@@ -40,6 +40,7 @@ from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from app.connectors.core.sync import licence_lift
 from app.harness.knowledge.service import KnowledgePublications
 from app.models.entities import AppUserGroup
+from app.modules.graph_view.knowledge_reads import memberships
 from app.services.graph_db.common.utils import (
     NOBODYS_ORG,
     held_by_another_org,
@@ -362,7 +363,11 @@ async def test_no_grant_or_membership_kept_while_unlicensed_is_live_after_the_li
     """Licensed: bob reads m1 through a department shared the channel, and m2 by his own grant. Unlicensed, the
     source drops bob everywhere; every one of those writes is skipped and the department is kept as seen
     (``keep_skipped_groups``). Licensed again, the source has no department at all: after the lift bob reads
-    nothing, so neither a stale grant, a stale membership nor the kept group was carried into the licensed run."""
+    nothing, so neither a stale grant, a stale membership nor the kept group was carried into the licensed run.
+    While limited, the knowledge graph names the department to alice, the creator, and not to bob."""
+    async def groups_shown(user: str) -> set[str]:
+        return set((await memberships(sync.graph, user, sync.org_id, set())).values())
+
     department, members = await _department(sync)
     await sync.processor.on_new_record_groups([_channel_shared_with_department(sync)])
     await sync.processor.on_new_records([
@@ -370,6 +375,8 @@ async def test_no_grant_or_membership_kept_while_unlicensed_is_live_after_the_li
         sync.message("m2", readers=(sync.alice, sync.bob), inherit=False),
     ])
     assert await _readable(sync, sync.bob, ("m1", "m2")) == {"m1", "m2"}
+    shown = await groups_shown(sync.bob)
+    assert len(shown) == 1 and await groups_shown(sync.alice) == shown
 
     async def unlicensed_source(s: _Sync) -> None:
         await s.processor.batch_upsert_user_groups([department()])
@@ -385,6 +392,7 @@ async def test_no_grant_or_membership_kept_while_unlicensed_is_live_after_the_li
     await _run(sync, unlicensed_source)
     assert await members() == {sync.alice, sync.bob}, "kept as stored while unlicensed"
     assert await _readable(sync, sync.bob) == set()
+    assert await groups_shown(sync.bob) == set() and await groups_shown(sync.alice) == shown
 
     _licence(sync.processor, LICENSED)
     await _run(sync, _source({"m1": (sync.alice,), "m2": (sync.alice,), "m3": (sync.alice,)}))

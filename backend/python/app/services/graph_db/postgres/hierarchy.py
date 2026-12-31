@@ -377,8 +377,8 @@ class HierarchyMixin(PgBase):
         """The distinct ``virtualRecordId`` of every record in the group or in a record group nested beneath it. Raises on a query failure: an empty list
         means "holds no content", which a storage move acts on."""
         rows = await self._rows("""/* pipeshub:graph.get_record_group_virtual_record_ids */ WITH RECURSIVE sub(id, depth) AS (SELECT $2::text, 0
-              UNION SELECT e.from_id, s.depth + 1 FROM sub s JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups'
-                AND e.to_coll = 'recordGroups' AND e.to_id = s.id WHERE s.depth < 50)
+              UNION SELECT e.from_id, s.depth + 1 FROM sub s CROSS JOIN (SELECT 'recordGroups'::text AS rg OFFSET 0) t CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1
+                AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = t.rg AND e.to_id = s.id OFFSET 0) e WHERE s.depth < 50)
             SELECT DISTINCT r.doc->>'virtualRecordId' AS v FROM sub JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records'
               AND b.to_coll = 'recordGroups' AND b.to_id = sub.id
             JOIN graph.nodes r ON r.org_id = $1 AND r.coll = 'records' AND r.id = b.from_id WHERE r.doc->>'virtualRecordId' IS NOT NULL""",

@@ -115,6 +115,13 @@ manager has to approve. A step still ahead never \
 makes a claim that the step has already happened true: "Marcus will approve it" \
 still does not support "Marcus approved it".
 
+A status keeps its date. When an answer gives the latest status it has \
+together with the date of the record it comes from, it states that status: "As \
+of the 3 March report, the migration was back on schedule" and "The migration \
+slipped in February but was marked on schedule by 3 March" both support "The \
+migration is on schedule". They do not when the answer also says that the \
+status changed later, or gives a later status that differs.
+
 How a plan is carried out does not take back what the plan is. For "The \
 strategy is to move Enterprise to a platform fee", neither "Existing customers \
 keep their current terms until their contracts end" nor "Customers who move \

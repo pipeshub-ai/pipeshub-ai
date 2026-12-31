@@ -8,6 +8,8 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 : "${PG_CANDIDATE:?}" "${MIGRATE_CANDIDATE:?}"
 export PG_MAJOR="${PG_MAJOR:-18}"
+# Both, as install.sh sets them: pipeshub-migrate depends on postgres, and Compose does not find a service whose profile is off.
+export COMPOSE_PROFILES=postgres,postgres-migrate
 project="pxh-store-smoke-$$"
 work="$(mktemp -d)"
 dc() { docker compose --env-file "$work/env" -p "$project" -f docker-compose.yml -f "$work/images.yml" "$@"; }

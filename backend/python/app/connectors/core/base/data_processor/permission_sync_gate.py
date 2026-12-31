@@ -27,6 +27,8 @@ OPEN_CONNECTOR_TYPES = frozenset(c.value for c in (
     Connectors.WEB, Connectors.RSS,
     # Not a source: collections, whose access is given in PipesHub itself.
     Connectors.KNOWLEDGE_BASE,
+    # Its access is pushed by an outside system, never read from a vendor.
+    Connectors.CUSTOM_SOURCE,
 ))
 
 
@@ -65,7 +67,13 @@ async def permission_sync_licensed(config_service: ConfigurationService) -> bool
     """Whether the install is licensed, from the config cache, at most ``LICENCE_MAX_AGE_SECONDS`` old (a change by the
     Node backend drops the cached value at once). Only ``{"allowed": true}`` with an ``until`` still ahead is licensed;
     any other stored value is not. A failed read raises, and so does a missing answer (``LicenceNotCheckedError``):
-    as while the store is down, a sync that starts then fails and the next one asks again."""
+    as while the store is down, a sync that starts then fails and the next one asks again. A build that includes
+    permission sync (``edition_services.permission_sync_included``) is licensed without reading anything."""
+    # Deferred: edition_services loads modules that import this one.
+    from app.edition_services import permission_sync_included
+
+    if permission_sync_included():
+        return True
     value = await config_service.get_config(
         PERMISSION_SYNC_LICENCE_KEY, use_cache=True, raise_on_error=True, max_age_seconds=LICENCE_MAX_AGE_SECONDS
     )

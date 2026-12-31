@@ -12,6 +12,7 @@ import pytest
 
 from app import edition_services
 from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
+from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE, given_part
 from app.agents.chat_modes.prefetch import PrefetchResult, prefetch_retrieval
 from app.agents.chat_modes.setup import (
     ChatSetup,
@@ -160,6 +161,7 @@ class TestTheSearchBeforeTheFirstModelCall:
                 patch(f"{mod}.nameable_source_ids", return_value=None), patch(f"{mod}.ensure_fetch_full_record_available"):
             apply_prefetch(context, goal, result, registry=MagicMock(), log=logging.getLogger("t"))
         assert goal.constraints[-1].endswith("Alpha." + note)
+        assert (given_part("request_context") in context.tool_state.get(PROMPT_PARTS_STATE, ())) is bool(note)
 
     @pytest.mark.parametrize("note", ["", NOTE])
     def test_and_when_nothing_is_left_to_show(self, note: str) -> None:
@@ -200,3 +202,4 @@ class TestTheSearchBeforeTheFirstModelCall:
             citation_ref_mapper=CitationRefMapper(), is_empty=True, chosen_note=note,
         ), log=logging.getLogger("t"))
         assert (NOTE.strip() in goal.attachment_text) is bool(note)
+        assert (given_part("request_context") in context.tool_state.get(PROMPT_PARTS_STATE, ())) is bool(note)

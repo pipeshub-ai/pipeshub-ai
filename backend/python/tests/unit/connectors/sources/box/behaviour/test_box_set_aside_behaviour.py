@@ -11,6 +11,7 @@ zed comes back, and its read of fold-dest keeps failing. dan's failing listing m
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 
 import pytest
 from box_behaviour_fakes import (
@@ -38,6 +39,7 @@ from app.config.constants.arangodb import AppStatus
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.sources.box.connector import BoxSyncIncompleteError
 
 ZED, ERIN = "u-zed", "u-erin"
 
@@ -311,8 +313,8 @@ class TestARefusedSignInLeavesNoUnlink:
     async def test_a_move_left_to_the_unlink_is_written_when_box_then_refuses_the_app(self, box_api, db, checkpoints) -> None:
         """Zed, who is not in PipesHub, comes back, and the re-read of his records leaves file-plan, which Box moved out of
         Team, to the platform's unlink: nobody in PipesHub reads it. Box then refuses the app at his next record. The
-        re-read keeps that gap out of the run's coverage, but the run fails, so nothing is unlinked: file-plan is written
-        where Box has it, or bob would go on reading it through Team."""
+        run fails and covers nothing, so nothing is unlinked: file-plan is written where Box has it, or bob would go on
+        reading it through Team."""
         add(box_api, db, BOB)
         add(box_api, db, ZED, pipeshub=False)
         box_api.add_folder("fold-team", "Team", ZED)
@@ -334,6 +336,77 @@ class TestARefusedSignInLeavesNoUnlink:
         with pytest.raises(ReconnectRequiredError):
             await platform_full_sync_unlinking(connector, checkpoints, db)
 
-        assert connector.full_sync_coverage().complete is True, "the coverage alone does not tell that no unlink follows"
+        assert connector.full_sync_coverage().complete is False
         assert db.records["file-plan"].parent_external_record_id != "fold-team"
         assert "file-plan" not in db.readable(mail(BOB))
+
+
+class TestAStoreFaultAtTheEndLeavesNoUnlink:
+    """PipesHub's own store fails at the last read of a full sync, that of the changes still to apply. The coverage ends
+    incomplete, so the platform unlinks nothing, and what the run had left to that unlink is written instead."""
+
+    @staticmethod
+    def _fail_the_last_read(connector, *, first: bool = True) -> None:
+        """``first``: the first of the reads at the end; otherwise only a second one."""
+        original, reads_so_far = connector._tell_what_waits_for_a_full_sync, []
+
+        async def last_read() -> None:
+            reads_so_far.append(1)
+            connector.config_service.fail_kv = first or len(reads_so_far) > 1
+            try:
+                await original()
+            finally:
+                connector.config_service.fail_kv = False
+
+        connector._tell_what_waits_for_a_full_sync = last_read
+
+    @pytest.mark.parametrize("fault", ["none", "first read", "second read", "events refused"])
+    async def test_a_move_left_to_the_unlink_is_written(self, box_api, db, checkpoints, fault) -> None:
+        """Zed, who is not in PipesHub, comes back, and the re-read of his records leaves file-plan, which Box moved out of
+        Team, to the unlink: nobody in PipesHub reads it. With no unlink it is written where Box has it, or bob would go
+        on reading it through Team. The end is decided on one read: a second that fails changes nothing. Nor does a refused
+        event stream: that run ends failed, but all of Box was read, so its unlink runs."""
+        add(box_api, db, BOB)
+        add(box_api, db, ZED, pipeshub=False)
+        box_api.add_folder("fold-team", "Team", ZED)
+        box_api.collaborate("fold-team", BOB)
+        box_api.add_folder("fold-dest", "Dest", ZED)
+        box_api.add_file("file-plan", "plan.txt", ZED, parent="fold-team")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.set_status(ZED, "inactive", keep_available=True)
+        await connector.run_sync()
+        box_api.items["file-plan"]["parent"] = "fold-dest"
+        box_api.set_status(ZED, "active")
+        assert "file-plan" in db.readable(mail(BOB))
+        if fault == "events refused":
+            box_api.fail("GET", "/2.0/events", 403, times=1000, code="access_denied_insufficient_permissions")
+        elif fault != "none":
+            self._fail_the_last_read(connector, first=fault == "first read")
+
+        with pytest.raises(BoxSyncIncompleteError) if fault == "events refused" else nullcontext():
+            await platform_full_sync_unlinking(connector, checkpoints, db)
+
+        assert ("file-plan" in db.records) is (fault == "first read")
+        assert connector.full_sync_coverage().complete is (fault != "first read")
+        assert "file-plan" not in db.readable(mail(BOB))
+
+    @pytest.mark.parametrize("carol", ["none", "outside"])
+    @pytest.mark.parametrize("item", ["file", "folder"])
+    async def test_what_was_set_aside_is_written(self, box_api, db, checkpoints, item, carol) -> None:
+        """The re-read cannot vouch for the folder Box moved the item to, and leaves it to the unlink. With no unlink it is
+        written at its stored place with its own list: alice, whose share Box removed, reads nothing. Only an item whose
+        list still names somebody (carol) waits for that step; the grants of the other go with the re-read itself."""
+        top, inside = await world(box_api, db, item=item, carol=carol, group="none")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        await away_and_move(box_api, db, connector, top)
+        db.active_emails.add(mail(ERIN))
+        assert reads(db, inside)[ALICE] == sorted(inside)
+        self._fail_the_last_read(connector)
+
+        _, unlinked = await platform_full_sync_unlinking(connector, checkpoints, db)
+
+        assert connector.full_sync_coverage().complete is False and unlinked == []
+        assert db.records[top].parent_external_record_id == "fold-team"
+        assert reads(db, inside)[ALICE] == [] and over(box_api, db, ALICE) == set()

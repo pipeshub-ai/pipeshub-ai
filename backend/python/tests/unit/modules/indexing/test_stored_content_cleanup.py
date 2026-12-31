@@ -20,7 +20,6 @@ from app.config.constants.arangodb import CollectionNames, EventTypes, OriginTyp
 from app.connectors.services.vector_cleanup_events import (
     MAX_VIRTUAL_RECORD_IDS_PER_EVENT,
     build_stored_document_cleanup_events,
-    log_cleanup_publish_failure,
 )
 from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.modules.transformers import blob_storage as blob_module
@@ -400,14 +399,6 @@ class TestStoredDocumentCleanupEvents:
 
     def test_no_ids_no_events(self):
         assert build_stored_document_cleanup_events(org_id="org-1", document_ids=[], connector_id="kb-1") == []
-
-    def test_a_failed_publish_says_files_stay_in_storage(self):
-        logger = MagicMock()
-        event = build_stored_document_cleanup_events(org_id="org-1", document_ids=[DOC_ID], connector_id="kb-1")[0]
-
-        log_cleanup_publish_failure(logger, event, "KB kb-1", RuntimeError("broker down"))
-
-        assert "1 uploaded file(s) stay in storage" in logger.error.call_args.args[0]
 
 
 # The stored-content cleanup is the one place a mapping row is removed for a released virtual record.

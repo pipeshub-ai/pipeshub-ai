@@ -14,7 +14,8 @@ its app's. Locks are taken in that order: the org's, then the apps' by key.
 So the reaper decides once every writer holding the lock has committed (its chain is read) or rolled back. The reaper removes in two passes:
 the first marks a flagged membership no chain keeps; a later one removes it only if it is still marked (any write of the membership, as a
 sync's membership step makes, clears the mark), still kept by nothing, and the mark is past the horizon (PostgreSQL: every transaction open at
-the mark has ended; Neo4j: the transaction timeout; ArangoDB: a configured grace). A writer open at either pass holds the lock, so the pass waits
+the mark has ended; Neo4j: the same, and a configured grace, or the grace alone when no transaction timeout is set; ArangoDB: a configured
+grace). A writer open at either pass holds the lock, so the pass waits
 for it (or, on ArangoDB, conflicts) and reads its chain.
 
 What is left: a grant statement that starts while the second pass holds the lock, for a membership that was marked a horizon ago and not

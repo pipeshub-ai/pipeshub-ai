@@ -41,7 +41,7 @@ def render(scope_filter: object = None) -> dict[str, dict]:
             for fn, sql in (("exact", dense.exact_sql(q)), ("index", dense.index_sql(q)), ("bounded_narrow", dense.bounded_sql(q, narrow=True)),
                             ("bounded_probe", dense.bounded_sql(q, narrow=False)), ("count", dense.count_sql(q))):
                 out[f"{tag}/{fn}"] = {"sql": sql, "args": [repr(a) for a in q.args(20, 10)]}
-        extra, params = scope.extra_sql(first_param=11)
+        extra, params = scope.extra_sql(first_param=12)
         out[f"{name}/lexical"] = {"sql": lexical.lexical_sql(extra), "args": [repr(p) for p in params], "asked": lexical.rows_asked(20, scope, _TUNING)}
     return out
 

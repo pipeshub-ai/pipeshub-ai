@@ -188,10 +188,15 @@ class PreRunStep(Protocol):
 
 @runtime_checkable
 class NoteAwarePreRunStep(PreRunStep, Protocol):
-    """A pre-run step that leaves out what the conversation's earlier resolved notes already gave (memory v2 B1)."""
+    """A pre-run step that leaves out what the conversation's earlier resolved notes already gave, and what the history
+    its first request starts from already holds (memory v2 B1)."""
 
-    async def run_after_notes(self, input_text: str, noted_refs: Sequence[str]) -> JsonValue:
-        """``noted_refs``: every reference of the session's journaled notes, in journal order."""
+    async def run_after_notes(
+        self, input_text: str, noted_refs: Sequence[str], held: Sequence[Message] | None = None
+    ) -> JsonValue:
+        """``noted_refs``: every reference of the session's journaled notes, in journal order. ``held``: the history
+        the run's first request starts from, its notes unresolved (the run's own input may not be in it yet); None
+        when it could not be rendered."""
         ...
 
 
@@ -357,6 +362,13 @@ class TurnShaper(Protocol):
         ...
 
 
+class RequestObserver(Protocol):
+    """Sees each model request as it is sent, compiled or shaped, again for a request rebuilt after a too-large
+    refusal. Sync, no I/O, must not raise: the kernel logs an error's class and sends the request all the same."""
+
+    def __call__(self, call: ModelCall) -> None: ...
+
+
 class ResponseReview(Protocol):
     """Reviews a response that called no tool before the run answers with it:
     a recovery message (an empty or truncated response nudged to continue)
@@ -491,6 +503,7 @@ __all__ = [
     "PostRunStep",
     "AfterRunStep",
     "PreRunStep",
+    "RequestObserver",
     "ResponseReview",
     "RenderedInput",
     "RunRestore",

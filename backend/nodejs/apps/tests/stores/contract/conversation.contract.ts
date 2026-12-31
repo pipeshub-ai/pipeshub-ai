@@ -8,7 +8,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { expect } from 'chai';
 import { shownTitle } from '../../../src/libs/utils/quoted-selection';
-import { typedQuestion } from '../../../src/libs/utils/thread-text';
+import { THREAD_LINES_OPEN, TYPED_AFTER_LINES, typedQuestion } from '../../../src/libs/utils/thread-text';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { earlierFileOwnersOf, earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
@@ -25,7 +25,7 @@ import { withMemories } from '../../../src/modules/agent-harness/domain/sources-
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { rowAuthorOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { ownersRunFailures } from '../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
-import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { buildUserQueryMessage, failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import { newReadable, redactMessagesFor, sourcesGivenBy, viewerOf, type ViewerMessage } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
@@ -45,7 +45,7 @@ export interface ConversationFixture {
   newId(): string;
   /** Overwrites the stored appliedFilters of a session's messages past the store's write path, as an older release left them. */
   storeRawAppliedFilters(sessionId: string, appliedFilters: Record<string, unknown>): Promise<void>;
-  /** Sets a requested record's finished redaction version past the store's write path, as an older release left it. */
+  /** Sets a requested record's finished redaction version, with no request id, past the store's write path, as an older release left it. */
   storeRawRedactionVersion(orgId: string, recordId: string, version: number): Promise<void>;
   /** The chat's rev and the row's change stamp, read outside the repository: a quiet close must move neither. */
   stampsOf?(ref: { orgId: string; sessionId: string; messageId: string }): Promise<{ rev?: number; changeRev?: number; updatedAt?: number }>;
@@ -1271,6 +1271,18 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await content({ maxSeq: 99, order: 'desc', limit: 1 })).to.deep.equal(['5']);
     });
 
+    it('maxSeq as "no bound" (Number.MAX_SAFE_INTEGER) keeps every row, in lists and in the count', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      await repo.appendMessages(s._id, org, [botMsg('2'), userMsg('3')]);
+      const maxSeq = Number.MAX_SAFE_INTEGER;
+      const content = async (o: object) => (await repo.listMessages(s._id, { orgId: org, ...o })).map((r) => r.dto.content);
+      expect(await content({ maxSeq })).to.deep.equal(['hi', '2', '3']);
+      expect(await content({ maxSeq, order: 'desc', limit: 2 })).to.deep.equal(['3', '2']);
+      expect(await repo.countMessages(s._id, org, { maxSeq })).to.equal(3);
+      expect((await repo.listLabelledAnswers(org, s._id, maxSeq)).map((r) => r.seq)).to.deep.equal([2]);
+    });
+
     it('findLatestQuestionBefore: the newest question asked by then, in this session and org only', async () => {
       const org = fx.newId(), user = fx.newId();
       const t = (ms: number) => new Date(Date.UTC(2026, 0, 1) + ms);
@@ -2022,6 +2034,42 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(JSON.stringify(read)).to.not.contain('SECRET');
       expect(await repo.listStepsOfRuns(fx.newId(), s._id, ['run-1']), 'another org').to.deep.equal([]);
       expect(await repo.listStepsOfRuns(org, s._id, []), 'no run').to.deep.equal([]);
+    });
+
+    it('listLabelledAnswers reads the labels answers keep, with the lists beside them and their versions, of one chat up to a place in it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user), other = await open(org, user);
+      const label = { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-1' }] };
+      const lists = { sourcesRead: { recordIds: ['rec-2'], complete: true }, sourcesGiven: { recordIds: [], complete: true, read: ['rec-3'] } };
+      const answer = (over: object) => ({ messageType: 'bot_response', content: 'SECRET-TEXT', ...over }) as unknown as NewMessage;
+      const rows = written(
+        await repo.appendMessages(s._id, org, [
+          userMsg('q'), answer({ label }), answer({ label: { complete: true, sources: [] } }), answer(lists),
+          answer({ label, ...lists }), answer({ label, messageType: 'error' }), answer({ label }),
+        ]),
+        7,
+      );
+      await repo.appendMessages(other._id, org, [answer({ label })]);
+      const [first, both, failed] = [rows[1]!.seq, rows[4]!.seq, rows[5]!.seq];
+      const at = (i: number) => {
+        const { seq, labelVer } = rows[i]!;
+        expect(labelVer).to.be.a('string');
+        return { seq, labelVer };
+      };
+      const read = await repo.listLabelledAnswers(org, s._id, failed);
+      expect(read).to.deep.equal([
+        { ...at(1), label }, { ...at(2), label: { complete: true, sources: [] } }, at(3), { ...at(4), label, ...lists }, { ...at(5), label },
+      ]);
+      // Written again, it comes with its new version and what is kept with that.
+      const remade = await repo.replaceMessage(rows[4]!._id, org, answer({}));
+      expect(remade?.labelVer).to.be.a('string').and.not.equal(rows[4]!.labelVer);
+      expect((await repo.listLabelledAnswers(org, s._id, both)).at(-1)).to.deep.equal({ seq: both, labelVer: remade!.labelVer });
+      expect(await repo.listLabelledAnswers(org, s._id, first), 'up to a place').to.have.length(1);
+      expect(await repo.listLabelledAnswers(fx.newId(), s._id, failed), 'another org').to.deep.equal([]);
+      expect(await repo.listLabelledAnswers(org, 'no-id', failed), 'no chat').to.deep.equal([]);
+      // An answer removed since may have been given to a later one: its label stays.
+      expect(await repo.retireMessages(s._id, org, [rows[1]!._id], user)).to.equal(1);
+      expect((await repo.listLabelledAnswers(org, s._id, first)).map((row) => row.label), 'removed').to.deep.equal([label]);
     });
 
     it("the reader check's kept closures: nothing for a key never kept, nothing of another org, nothing for an empty list", async () => {
@@ -3091,6 +3139,60 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(found).to.not.have.property('label');
     });
 
+    describe('a question sent with what its thread says', () => {
+      const THREAD = `${THREAD_LINES_OPEN}\nBot: 25 days.\n\n${TYPED_AFTER_LINES}`;
+      const asked = (query: string, over: object = {}) => ({ ...buildUserQueryMessage(query), ...over }) as unknown as NewMessage;
+      const marksOf = async (org: string, session: string, withLabels = true) =>
+        (await repo.listMessages(session, { orgId: org, withLabels })).map((r) => r.dto.carriedThread ?? null);
+
+      it('keeps the typed words and that there were others, which only a read of the labels gives', async () => {
+        const org = fx.newId(), user = fx.newId(), next = fx.newId();
+        const s = await open(org, user, {}, asked('typed only'));
+        const [question] = await repo.appendMessages(s._id, org, [asked(`${THREAD}and sick leave?`), botMsg('ten days')]);
+        expect(question).to.include({ content: 'and sick leave?' });
+        expect(question).to.not.have.property('carriedThread');
+        expect(await marksOf(org, s._id)).to.deep.equal([null, true, null]);
+        expect(await marksOf(org, s._id, false)).to.deep.equal([null, null, null]);
+        expect(await repo.findMessage(s._id, org, question!._id)).to.not.have.property('carriedThread');
+        for (const { dto } of (await repo.listMessagesOfSessions([s._id], { orgId: org })).get(s._id)!)
+          expect(dto).to.not.have.property('carriedThread');
+        const edited = await repo.updateUserQueryContent(question!._id, org, s._id, 'and unpaid leave?');
+        expect(edited).to.include({ content: 'and unpaid leave?' });
+        expect(edited).to.not.have.property('carriedThread');
+        expect(await marksOf(org, s._id), 'edited').to.deep.equal([null, true, null]);
+        expect(await repo.transferOwners(org, [s._id], user, next)).to.deep.equal([s._id]);
+        expect(await marksOf(org, s._id), 'handed over').to.deep.equal([null, true, null]);
+        // One stored with the words, as before, says so once they are gone; one that was only typed does not.
+        const [old, typed] = await repo.appendMessages(s._id, org, [userMsg(`${THREAD}and sick leave?`), asked('typed too')]);
+        await repo.updateUserQueryContent(old!._id, org, s._id, null);
+        expect(await marksOf(org, s._id), 'its words kept').to.deep.equal([null, true, null, null, null]);
+        await repo.updateUserQueryContent(old!._id, org, s._id, 'and unpaid leave?');
+        await repo.updateUserQueryContent(typed!._id, org, s._id, 'typed again');
+        expect(await marksOf(org, s._id), 'its words replaced').to.deep.equal([null, true, null, true, null]);
+      });
+
+      for (const [what, message] of [
+        ['a question so marked', () => asked(`${THREAD}and sick leave?`)],
+        ['a question stored with the words, as before', () => userMsg(`${THREAD}and sick leave?`)],
+        ['an answer whose run took in a message with them', () => botMsg('ten days', { parts: [{ type: 'user_input', content: `${THREAD}and sick leave?`, messageSeq: 1 }] } as never)],
+      ] as const)
+        it(`threadTextReached: ${what} counts, in its own chat and org alone`, async () => {
+          const org = fx.newId(), user = fx.newId();
+          const s = await open(org, user, {}, asked('typed only')), other = await open(org, user, {}, asked('typed only'));
+          await repo.appendMessages(s._id, org, [botMsg('ok', { parts: [{ type: 'user_input', content: 'also typed', messageSeq: 1 }, { type: 'text', content: THREAD }] } as never)]);
+          const [typed] = await repo.appendMessages(s._id, org, [asked('typed too')]);
+          await repo.retireMessages(s._id, org, [typed!._id], user);
+          expect(await repo.threadTextReached(org, s._id), 'removed, typed alone').to.equal(false);
+          const [row] = await repo.appendMessages(s._id, org, [message()]);
+          expect(await repo.threadTextReached(org, s._id)).to.equal(true);
+          expect(await repo.threadTextReached(org, other._id)).to.equal(false);
+          expect(await repo.threadTextReached(fx.newId(), s._id)).to.equal(false);
+          expect(await repo.threadTextReached(org, 'not-an-id')).to.equal(false);
+          await repo.retireMessages(s._id, org, [row!._id], user);
+          expect(await repo.threadTextReached(org, s._id), 'removed').to.equal(true);
+        });
+    });
+
     it('a replaced message carries the harness fields of its replacement only', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
@@ -3506,7 +3608,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const shown = await redactMessagesFor(undefined as never, viewerOf(reader, org), rows, () => user, { known: newReadable(), whole: true });
         return shown.map((m) => (m as { answerHidden?: unknown }).answerHidden);
       };
-      setConversationRepository(fx.unbound);
+      setConversationRepository(repo);
       try {
         const unnamed = { redacted: true, reason: 'sources_not_known' };
         expect(await answers(fx.newId())).to.deep.equal([unnamed, unnamed, undefined]);
@@ -3518,7 +3620,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
 
     it("finds an owner's live chats that hold a file: attached, cited as a chat file, or the chat it was made in", async () => {
       const org = fx.newId(), user = fx.newId(), someone = fx.newId();
-      const att = (recordId: string) => ({ ...userMsg('with file'), attachments: [{ recordId, recordName: 'f' }] }) as NewMessage;
+      const att = (recordId: string, authorUserId = user) => ({ ...userMsg('with file'), authorUserId, attachments: [{ recordId, recordName: 'f' }] }) as NewMessage;
       const cite = async (recordId: string, connector: string, orgId = org) =>
         (await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: { orgId, recordId, connector, mimeType: 'm', recordName: 'n', origin: 'UPLOAD' } }]))[0]!;
       const cites = (c: { _id: string }) => botMsg('see', { citations: [{ citationId: c._id }] } as Partial<NewMessage>);
@@ -3534,7 +3636,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const agents = await open(org, user, { sessionType: 'agent', agentKey: 'agent-1' } as Partial<NewSession>, att('up-2'));
       const deleted = await open(org, user, {}, att('up-1'));
       await repo.softDelete(deleted._id, actor(org, user));
-      const foreign = await open(org, someone, {}, att('up-1'));
+      const foreign = await open(org, someone, {}, att('up-1', someone));
       const elsewhere = fx.newId();
       const otherOrg = await open(elsewhere, user, {}, att('up-1'));
       const ask = async (orgId: string, owner: string, recordIds: string[], sessionIds: string[] = []) =>
@@ -3546,7 +3648,12 @@ export function describeConversationContract(fx: ConversationFixture): void {
           .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
       const held = (...rows: Array<[{ _id: string }, string[], string?]>) =>
         rows
-          .map(([s, recordIds, agentKey]) => ({ sessionId: s._id, ...(agentKey && { agentKey }), recordIds }))
+          .map(([s, recordIds, agentKey]) => ({
+            sessionId: s._id,
+            ...(agentKey && { agentKey }),
+            recordIds,
+            attached: s === copy || s === made ? [] : recordIds,
+          }))
           .sort((x, y) => x.sessionId.localeCompare(y.sessionId));
 
       expect(await ask(org, user, ['up-1', 'up-2', 'none'], [made._id, deleted._id, foreign._id, otherOrg._id])).to.deep.equal(
@@ -5046,6 +5153,26 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.listUnfinishedRedactions(fx.newId(), null, 100)).recordIds).to.deep.equal([]);
       });
 
+      it('lists the finished redactions apart from the unfinished ones, paged by record id', async () => {
+        const org = fx.newId();
+        const both = async () => [
+          (await repo.listUnfinishedRedactions(org, null, 100)).recordIds,
+          (await repo.listUnfinishedRedactions(org, null, 100, { finished: true })).recordIds,
+        ];
+        await repo.requestRedaction(org, ['a', 'b', 'c', 'd'], 'r1');
+        expect(await both()).to.deep.equal([['a', 'b', 'c', 'd'], []]);
+        await repo.finishRedaction(org, ['a', 'b', 'd'], 'r1');
+        expect(await both()).to.deep.equal([['c'], ['a', 'b', 'd']]);
+        expect(await repo.listUnfinishedRedactions(org, null, 2, { finished: true })).to.deep.equal({ recordIds: ['a', 'b'], next: 'b' });
+        expect(await repo.listUnfinishedRedactions(org, 'b', 2, { finished: true })).to.deep.equal({ recordIds: ['d'], next: null });
+        // Finished by an older release, before a later step existed: unfinished at this one.
+        await fx.storeRawRedactionVersion(org, 'a', CURRENT_REDACTION_VERSION - 1);
+        // Requested again: unfinished until that request is finished too.
+        await repo.requestRedaction(org, ['b'], 'r2');
+        expect(await both()).to.deep.equal([['a', 'b', 'c'], ['d']]);
+        expect((await repo.listUnfinishedRedactions(fx.newId(), null, 100, { finished: true })).recordIds).to.deep.equal([]);
+      });
+
       it('says which records a redaction of the org was asked for, cited or not', async () => {
         const w = await world();
         expect(await repo.listRedactedRecordIds(w.org, ['gone', 'kept', 'never'])).to.deep.equal([]);
@@ -5066,6 +5193,63 @@ export function describeConversationContract(fx: ConversationFixture): void {
         await repo.requestRedaction(org, ['done'], 'r2');
         expect(await repo.listRedactedRecordIds(org, ['done'], { finished: true })).to.deep.equal([]);
         expect(await repo.listRedactedRecordIds(fx.newId(), ['done'], { finished: true })).to.deep.equal([]);
+      });
+
+      it('takes back a redaction, finished or not, only for the request it was given', async () => {
+        const org = fx.newId(), other = fx.newId();
+        const refs = (o: string, ids: string[]) => repo.listRedactionRequests(o, ids);
+        for (const o of [org, other]) await repo.requestRedaction(o, ['finished', 'open', 'again', 'kept'], 'r1');
+        await repo.finishRedaction(org, ['finished'], 'r1');
+        const read = await refs(org, ['finished', 'open', 'again', 'never']);
+        expect(read).to.deep.equal(['finished', 'open', 'again'].map((recordId) => ({ recordId, request: 'r1' })));
+        // Requested again after the caller read the requests: this one is a later caller's, and stays.
+        await repo.requestRedaction(org, ['again'], 'r2');
+        expect(await repo.withdrawRedactions(org, read)).to.equal(2);
+        expect(await repo.listRedactedRecordIds(org, ['finished', 'open', 'again', 'kept'])).to.deep.equal(['again', 'kept']);
+        expect((await repo.listUnfinishedRedactions(org, null, 100)).recordIds).to.deep.equal(['again', 'kept']);
+        expect(await repo.withdrawRedactions(org, read)).to.equal(0);
+        expect(await repo.withdrawRedactions(org, [])).to.equal(0);
+        // Another org's request for the same ids is its own.
+        expect(await repo.listRedactedRecordIds(other, ['finished', 'open'])).to.deep.equal(['finished', 'open']);
+        // Nothing is left to check a run against once the last one is taken back.
+        expect(await repo.withdrawRedactions(org, await refs(org, ['again', 'kept']))).to.equal(2);
+        expect(await repo.redactionsSince(org, Date.now() - 60_000)).to.equal(false);
+      });
+
+      it('a redaction run again reopens only a request that still exists, and never brings one back', async () => {
+        const w = await world(), org = w.org;
+        const requested = (ids: string[]) => repo.listRedactedRecordIds(org, ids);
+        await repo.requestRedaction(org, ['gone', 'kept'], 'r1');
+        await repo.finishRedaction(org, ['gone', 'kept'], 'r1');
+        const read = await repo.listRedactionRequests(org, ['gone', 'kept']);
+        // The replay reached 'gone' first: the withdrawal of the request read before leaves it.
+        expect(await repo.reopenRedactions(org, ['gone', 'never'], 'again')).to.deep.equal(['gone']);
+        expect(await repo.withdrawRedactions(org, read)).to.equal(1);
+        expect(await requested(['gone', 'kept', 'never'])).to.deep.equal(['gone']);
+        expect((await repo.listUnfinishedRedactions(org, null, 100)).recordIds).to.deep.equal(['gone']);
+        // The withdrawal reached 'kept' first: nothing is left to reopen, no request comes back and no text goes.
+        expect(await repo.reopenRedactions(org, ['kept'], 'again')).to.deep.equal([]);
+        expect(await repo.redactRecordText(org, ['kept'], { request: 'again', stillRequested: true })).to.deep.equal({ citations: 0, messages: 0 });
+        expect(await requested(['kept'])).to.deep.equal([]);
+        expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.include.members(['gone', 'kept']);
+        // The one still requested is cleared.
+        await repo.redactRecordText(org, ['gone', 'kept'], { request: 'again', stillRequested: true });
+        expect((await repo.listCitedRecordIds(org, null, 100)).recordIds).to.include('kept').and.not.include('gone');
+        await repo.finishRedaction(org, ['gone'], 'again');
+        expect((await repo.listUnfinishedRedactions(org, null, 100)).recordIds).to.deep.equal([]);
+        // Another org's request is its own.
+        expect(await repo.reopenRedactions(fx.newId(), ['gone'], 'x')).to.deep.equal([]);
+      });
+
+      it('takes back a request an older release recorded without its own id', async () => {
+        const org = fx.newId();
+        await repo.requestRedaction(org, ['old'], 'r1');
+        await fx.storeRawRedactionVersion(org, 'old', CURRENT_REDACTION_VERSION);
+        const read = await repo.listRedactionRequests(org, ['old']);
+        expect(read).to.deep.equal([{ recordId: 'old', request: null }]);
+        expect(await repo.withdrawRedactions(org, [{ recordId: 'old', request: 'r1' }])).to.equal(0);
+        expect(await repo.withdrawRedactions(org, read)).to.equal(1);
+        expect(await repo.listRedactedRecordIds(org, ['old'])).to.deep.equal([]);
       });
 
       it('a record only read by an answer that finished after its redaction is found and cleared by the next one', async () => {

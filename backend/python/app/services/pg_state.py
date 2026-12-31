@@ -68,6 +68,8 @@ _DELETE = """/* pipeshub:state.delete */
 DELETE FROM platform.kv_entries WHERE key = ANY($1::text[])"""
 _ANY_LIVE = """/* pipeshub:state.anylive */
 SELECT count(*) FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > now())"""
+_VALUES = """/* pipeshub:state.values */
+SELECT key, convert_from(value, 'UTF8') AS v FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > now())"""
 # membership tokens (app/services/vector_db/membership_seq.py): one statement each
 _MTOKEN_OPEN = """/* pipeshub:state.mtokenopen */
 INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
@@ -236,6 +238,12 @@ class PgState:
         async with await self._tx(write=False) as tx:
             v = await tx.fetchval(_GET, COUNTER_PREFIX + key)
         return int(v) if v else 0
+
+    async def values_of(self, keys: Sequence[str]) -> dict[str, str]:
+        """The live values stored under ``keys`` (whole keys, as ``incr_from`` writes them), in one read; a missing key is absent."""
+        async with await self._tx(write=False) as tx:
+            rows = await tx.fetch(_VALUES, list(keys))
+        return {r["key"]: r["v"] for r in rows}
 
     async def delete_counters(self, keys: Sequence[str]) -> int:
         async with await self._tx() as tx:

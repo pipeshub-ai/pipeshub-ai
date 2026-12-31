@@ -14,8 +14,10 @@ import contextlib
 import copy
 import logging
 import os
+import random
 import statistics
 import time
+import uuid
 from typing import TYPE_CHECKING, Any, Protocol
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1170,3 +1172,103 @@ async def check_a_people_merge_equals_a_fresh_install(store: Store, *, joined_fi
     assert fresh == merged
     names = {name for name, _, _ in fresh[ARJUN]}
     assert TWYLA in names and NAMES[PRITAM] not in names, fresh[ARJUN]
+
+
+
+async def check_an_empty_name_tells_nothing_of_records_it_may_not(store: Store, *, worlds: int = 2) -> None:
+    """An empty name lists the caller, then the authors (or editors) of their newest records. For every user of a generated world each of those people is
+    linked to a record that user can read, and the whole answer, names and order, stays when every record they cannot read is taken out of the world."""
+    listed = 0
+    for seed in range(FIRST_SEED, FIRST_SEED + worlds):
+        world = _named(generated_world(seed), seed)
+        answers: dict[tuple[str, tuple[str, ...]], list[dict]] = {}
+        await store.load(world)
+        try:
+            for user in sorted(world.users):
+                org = world.users[user]["org"]
+                for roles in (AUTHOR, EDITOR):
+                    got = await lookup(store, world, org, user, "", roles)
+                    assert isinstance(got, list) and got[0]["isCurrentUser"], (seed, user, got)
+                    others = got[1:]
+                    assert set(_ids(others)) <= readable_people(world, org, user, roles), (seed, user, roles, others)
+                    listed += len(others)
+                    answers[(user, roles)] = got
+        finally:
+            await store.clear(world)
+        for user in sorted(world.users):
+            org = world.users[user]["org"]
+            pruned = _prune(world, org, user)
+            await store.load(pruned)
+            try:
+                for roles in (AUTHOR, EDITOR):
+                    assert await lookup(store, pruned, org, user, "", roles) == answers[(user, roles)], (seed, user, roles)
+            finally:
+                await store.clear(pruned)
+    assert listed > 0, "the worlds list no one: the comparison says nothing"
+
+async def check_recent_keys_equal_a_plain_reading(provider: Any, org: str, *, seed: int = 8, records: int = 160, asks: int = 60) -> None:  # noqa: ANN401
+    """``get_recent_record_keys`` over random records, connectors, selections and page sizes answers what the interface says in words, read here
+    off the seeded records: the live ones of the asked connectors that are indexed or keep an indexed copy and lie in every scope, newest first (the
+    source's time, else the update's), then by id, each on exactly one page. Dates tie often, so page edges fall inside a millisecond."""
+    from app.config.constants.arangodb import (
+        CollectionNames,
+        Connectors,
+        OriginTypes,
+        ProgressStatus,
+    )
+    from app.models.entities import FileRecord, RecordType
+
+    rng = random.Random(seed)
+    run = uuid.uuid4().hex[:6]
+    apps, groups = [f"{org}-{run}-app{i}" for i in range(3)], [f"{org}-{run}-g{i}" for i in range(4)]
+    statuses = [s.value for s in ProgressStatus]
+    docs, member_of = [], {}
+    for i in range(records):
+        key = f"{org}-{run}-{rng.randrange(16**6):06x}-{i}"
+        doc = FileRecord(id=key, org_id=org, record_name=f"file {i}", record_type=RecordType.FILE, external_record_id=key, version=1, origin=OriginTypes.CONNECTOR,
+                         connector_name=Connectors.GOOGLE_DRIVE, connector_id=rng.choice(apps), is_file=True).to_arango_base_record()
+        doc.update(id=key, isDeleted=rng.random() < 0.1, updatedAtTimestamp=50_000 + rng.randrange(6),
+                   indexingStatus=rng.choice(statuses) if rng.random() < 0.6 else ProgressStatus.COMPLETED.value)
+        for name, value in (("sourceLastModifiedTimestamp", rng.choice([None, *range(50_000, 50_006)])), ("hasIndexedCopy", rng.choice([None, True, False]))):
+            doc.pop(name, None)
+            if value is not None:
+                doc[name] = value
+        docs.append(doc)
+        member_of[key] = set(rng.sample(groups, rng.randrange(3)))
+    await provider.batch_upsert_nodes([
+        {"id": g, "orgId": org, "groupName": g, "groupType": "DRIVE", "connectorName": Connectors.GOOGLE_DRIVE.value, "connectorId": apps[0], "externalGroupId": g, "createdAtTimestamp": 1}
+        for g in groups], CollectionNames.RECORD_GROUPS.value)
+    await provider.batch_upsert_nodes(docs, CollectionNames.RECORDS.value)
+    await provider.batch_create_edges([
+        {"from_id": k, "from_collection": CollectionNames.RECORDS.value, "to_id": g, "to_collection": CollectionNames.RECORD_GROUPS.value, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+        for k, of in member_of.items() for g in of], CollectionNames.BELONGS_TO.value)
+
+    def plain(asked: list[str], within: list[dict[str, list[str]]] | None) -> list[tuple[int, str]]:
+        def held(d: dict[str, Any]) -> bool:
+            return all(d["connectorId"] in s["apps"] or d["id"] in s["records"] or member_of[d["id"]] & set(s["groups"]) for s in within or [])
+        found = [d for d in docs if d["connectorId"] in asked and not d["isDeleted"] and (d["indexingStatus"] == "COMPLETED" or d.get("hasIndexedCopy") is True)
+                 and within != [] and held(d)]
+        return sorted((-d.get("sourceLastModifiedTimestamp", d["updatedAtTimestamp"]), d["id"]) for d in found)
+
+    def scope() -> dict[str, list[str]]:
+        return {"apps": rng.sample(apps, rng.choice([0, 0, 1])), "groups": rng.sample(groups, rng.randrange(3)),
+                "records": [d["id"] for d in rng.sample(docs, rng.choice([0, 5, 40]))]}
+
+    try:
+        seen = 0
+        for _ in range(asks):
+            asked, size = rng.sample(apps, rng.randrange(1, 4)), rng.choice([1, 3, 10, 50, 500])
+            within = rng.choice([None, None, [scope()], [scope(), scope()], []])
+            got, after = [], None
+            while True:
+                page = await provider.get_recent_record_keys(org, connector_ids=asked, limit=size, after=after, within=within)
+                got += page
+                if len(page) < size:
+                    break
+                after = (page[-1].sort_ts, page[-1].id)
+            assert [(-k.sort_ts, k.id) for k in got] == plain(asked, within), (asked, within, size)
+            seen += len(got)
+        assert seen > records, "the asks found too little to say anything"
+    finally:
+        await provider.delete_nodes_and_edges([d["id"] for d in docs], CollectionNames.RECORDS.value)
+        await provider.delete_nodes_and_edges(groups, CollectionNames.RECORD_GROUPS.value)

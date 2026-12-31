@@ -140,7 +140,7 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         storeRawRedactionVersion: (orgId, recordId, version) =>
           stack.admin(async (c) => {
             const { rowCount } = await c.query(
-              'UPDATE conversation.redacted_records SET version = $3, done_at = now() WHERE org_id = $1 AND id = $1 || \'/\' || $2',
+              'UPDATE conversation.redacted_records SET version = $3, done_at = now(), request = NULL WHERE org_id = $1 AND id = $1 || \'/\' || $2',
               [orgId, recordId, version],
             );
             expect(rowCount).to.equal(1);
@@ -451,7 +451,7 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
         expect(done).to.deep.equal({ citations: 0, messages: 0 });
       });
       it("a Compare branch committed while the redaction is in flight, after its row passes, is cleared by the branch's post-commit scan", async () => {
-        const repo = scoped(new PgConversationRepository(), ledger, { redactRecordText: 0, appendMessages: 1, getCitations: 1, listRedactedRecordIds: 0 });
+        const repo = scoped(new PgConversationRepository(), ledger, { redactRecordText: 0, appendMessages: 1, getCitations: 1, listRedactedRecordIds: 0, reopenRedactions: 0 });
         const org = newId(), user = newId();
         const preview = [{ type: 'tool_call', toolName: 'search', resultPreview: 'Carol earns 185k' }, { type: 'text', content: 'answer' }];
         const [cit] = await repo.createCitations([{

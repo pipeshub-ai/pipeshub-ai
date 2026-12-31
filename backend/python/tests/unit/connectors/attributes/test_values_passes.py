@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import threading
 from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
@@ -18,18 +19,26 @@ from unittest.mock import patch
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.attributes import kit as kit_module
 from app.connectors.core.attributes import values_passes as vps
 from app.connectors.core.attributes.kit import AttributeKit
 from app.modules.attributes import coverage as cov
-from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.catalog_store import (
+    NO_GENERATION,
+    CatalogScopeMoved,
+    GenerationalCatalogStore,
+)
 from app.modules.attributes.claims import SOURCE_ATTRIBUTES, VALUES_AS_OF
+from app.modules.attributes.definition import Visibility
 from app.modules.attributes.values_pass import (
     CHUNK_SIZE,
     MAX_VALUE_PASSES,
     ChunkRead,
     write_chunk,
 )
-from tests.support.catalog_seal_cases import v1_build
+from tests.support.catalog_seal_cases import SCOPE as V1_SCOPE
+from tests.support.catalog_seal_cases import frozen_defs, v1_build
+from tests.support.deferred_cancels import cancel_and_wait, deferred_cancels
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import assert_text_free, failure_line, logged_line
 from tests.unit.connectors.attributes.fakes import FakeTicketsSource
@@ -176,7 +185,7 @@ def _fetcher(records: int = 150, page: int = 100, calls: list | None = None, fai
             if unread_on == (chunk, start):
                 budget.leave_unread(1)
             nxt = start + page
-            return ([ChunkRead(f"r{i}", {d.key: i for d in defs}, 9) for i in ids],
+            return ([ChunkRead(f"r{i}", {d.key: i for d in defs}, 9, 0) for i in ids],
                     str(nxt) if nxt < records else None)
 
         return fetch
@@ -207,7 +216,7 @@ async def test_each_later_chunk_is_read_with_its_own_keys_and_written_to_every_r
     assert {c[2] for c in calls if c[0] == 2} == {tuple(sorted(_keys_of(found, 2)))}
     assert {c[2] for c in calls if c[0] == 3} == {tuple(sorted(_keys_of(found, 3)))}
     node = graph.nodes["r149"]
-    assert json.loads(node[VALUES_AS_OF]) == {"2": 9, "3": 9}
+    assert json.loads(node[VALUES_AS_OF]) == {"2": 9, "g2": 0, "3": 9, "g3": 0}
     assert set(json.loads(node[SOURCE_ATTRIBUTES])) == _keys_of(found, 2) | _keys_of(found, 3)
     end = logged_line(caplog.records, logging.INFO, "values_pass.run.end")
     assert (end.finished, end.api_calls, end.promoted) == (2, 4, CHUNK_SIZE + 3)
@@ -234,7 +243,7 @@ async def test_a_pass_over_an_incomplete_sync_writes_values_but_promotes_nothing
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions, _fetcher(), complete=False,
                                       log=LOG)
     assert out.finished == [2] and out.promoted == 0
-    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "g2": 0}
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
 
@@ -314,7 +323,7 @@ async def test_a_quota_running_low_writes_the_page_in_hand_then_stops_before_the
                                       _fetcher(calls=calls, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
     assert (out.finished, out.unfinished, out.stopped, out.api_calls) == ([], [2], "quota_low", 1)
     assert len(calls) == 1
-    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "g2": 0}, "the page already paid for is written"
     assert VALUES_AS_OF not in graph.nodes["r100"]
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
@@ -328,7 +337,7 @@ async def test_a_quota_running_low_on_a_chunks_last_page_leaves_it_unfinished() 
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(records=100, stop_on=(2, 0, "quota_low", True)), complete=True, log=LOG)
     assert (out.finished, out.unfinished, out.stopped, out.promoted) == ([], [2], "quota_low", 0)
-    assert json.loads(graph.nodes["r99"][VALUES_AS_OF]) == {"2": 9}, "the page already paid for is written"
+    assert json.loads(graph.nodes["r99"][VALUES_AS_OF]) == {"2": 9, "g2": 0}, "the page already paid for is written"
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
 
@@ -340,7 +349,7 @@ async def test_a_page_that_could_not_read_some_records_writes_the_rest_and_leave
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions,
                                       _fetcher(unread_on=(2, 0)), complete=True, log=LOG)
     assert (out.finished, out.unfinished) == ([3], [2]), "a later chunk still runs"
-    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "3": 9}, "the page's reads are written"
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "g2": 0, "3": 9, "g3": 0}, "the page's reads are written"
     state = await cov.CoverageStore(config).load(ORG, CONNECTOR)
     assert {state[k] for k in _keys_of(found, 2)} == {cov.BUILDING}
     assert {state[k] for k in _keys_of(found, 3)} == {cov.INDEXED}
@@ -356,14 +365,14 @@ async def test_a_budget_refusal_a_fetcher_caught_on_a_chunks_last_page_leaves_it
             budget.charge(2)
             with contextlib.suppress(vps.PassBudgetSpent):
                 budget.before_call(budget.points)
-            return [ChunkRead("r0", {d.key: 1 for d in defs}, 9)], None
+            return [ChunkRead("r0", {d.key: 1 for d in defs}, 9, 0)], None
         return fetch
 
     graph = _world()
     out = await vps.run_values_passes(_store(graph), config, ORG, CONNECTOR, found.definitions, fetcher, complete=True,
                                       log=LOG)
     assert (out.finished, out.unfinished, out.promoted) == ([], [2], 0)
-    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9}, "the page's reads are written"
+    assert json.loads(graph.nodes["r0"][VALUES_AS_OF]) == {"2": 9, "g2": 0}, "the page's reads are written"
 
 
 @pytest.mark.asyncio
@@ -498,6 +507,284 @@ async def test_a_coverage_store_down_still_saves_the_definitions_without_the_new
     assert set(saved.values()) == {1}
     again = await kit.register(config, ORG, added)  # type: ignore[arg-type]
     assert {d.values_chunk for d in again.definitions} == {1, 2}, "the next run places them"
+
+
+class _KeepsRemoved(FakeTicketsSource):
+    deprecates_removed = True
+
+
+async def _indexed_scope(config: InMemoryConfigService, kit: AttributeKit, fields: list[dict[str, Any]]) -> Any:  # noqa: ANN401
+    found = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    await kit.record_coverage(config, ORG, found.definitions, found.fetched.values(),  # type: ignore[arg-type]
+                              complete=True, log=LOG)
+    return found
+
+
+async def _state(config: InMemoryConfigService, key: str) -> str | None:
+    return (await cov.CoverageStore(config).load_stored(ORG, CONNECTOR)).get(key)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", [FakeTicketsSource, _KeepsRemoved], ids=["drops", "deprecates"])
+async def test_a_removed_key_loses_indexed_before_the_scope_is_saved(source: type[FakeTicketsSource]) -> None:
+    # The sync stops after the definitions pass, before it records coverage: the coverage the next run reads must
+    # not say the key's values are current, since the records this run read were read without it.
+    config, kit = InMemoryConfigService(), AttributeKit(source(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    gone = f"{CONNECTOR}/1002"
+    assert await _state(config, gone) == cov.INDEXED
+    await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+    assert await _state(config, gone) == cov.BUILDING
+    assert await _state(config, f"{CONNECTOR}/1001") == cov.INDEXED, "only the removed key is demoted"
+
+
+def _without(*field_ids: str) -> Any:  # noqa: ANN401
+    def within(fetched: dict[str, Any]) -> dict[str, Any]:
+        return {fid: d for fid, d in fetched.items() if fid not in field_ids}
+    return within
+
+
+@pytest.mark.asyncio
+async def test_a_key_the_caller_cannot_select_loses_indexed_before_the_scope_is_saved() -> None:
+    # The record writes that follow replace each record's map without the key: should the sync stop before it records
+    # coverage, the next run must not read the key's values as current.
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    cut = f"{CONNECTOR}/1002"
+    found = await kit.register(config, ORG, fields, fetch_within=_without("1002"))  # type: ignore[arg-type]
+    assert "1002" not in found.fetched and found.cut == 1 and not found.values_deferred
+    assert await _state(config, cut) == cov.BUILDING
+    assert await _state(config, f"{CONNECTOR}/1001") == cov.INDEXED, "only the key left out is demoted"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_demotion_of_a_key_the_caller_cannot_select_fetches_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    # A write of the other keys would replace each record's map without this one while it still reads indexed, so no
+    # key is fetched: the record writes then keep every stored value until a demotion lands.
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down), caplog.at_level(logging.WARNING):
+        found = await kit.register(config, ORG, fields, fetch_within=_without("1002"))  # type: ignore[arg-type]
+    deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
+    assert deferred["cut"] == 1
+    assert found.fetched == {} and found.values_deferred, "an empty map alone would read as a source with no field"
+    assert await _state(config, f"{CONNECTOR}/1002") == cov.INDEXED
+    assert {d.values_chunk for d in found.definitions} == {1}, "the placement is still saved"
+
+
+@pytest.mark.asyncio
+async def test_a_removed_key_that_returns_to_chunk_one_is_building_until_a_full_pass(caplog: pytest.LogCaptureFixture) -> None:
+    # The removal's demotion failed, so the key was saved deprecated with no chunk but still reads indexed; back in
+    # chunk 1 it is not carried, and an incremental pass must not keep that indexed.
+    config, kit = InMemoryConfigService(), AttributeKit(_KeepsRemoved(), CONNECTOR, "FAKE")
+    fields = _site(5)
+    await _indexed_scope(config, kit, fields)
+    back = f"{CONNECTOR}/1002"
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down), caplog.at_level(logging.WARNING):
+        found = await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+    deferred = failure_line(caplog.records, "attributes.adapter.placement_deferred", "unavailable", logging.WARNING)
+    assert (deferred["keys"], deferred["removed"]) == (0, 1)
+    assert found.fetched and not found.values_deferred, "with no key cut, the keys still fetched are read"
+    assert await _state(config, back) == cov.INDEXED
+    with patch.object(cov.CoverageStore, "update", down):
+        unplaced = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    assert "1002" not in unplaced.fetched, "back with its demotion failed, no list call reads it"
+    assert next(d for d in unplaced.definitions if d.key == back).values_chunk == 0
+    returned = await kit.register(config, ORG, fields)  # type: ignore[arg-type]
+    assert next(d for d in returned.definitions if d.key == back).values_chunk == 1
+    assert await _state(config, back) == cov.BUILDING
+    await kit.record_coverage(config, ORG, returned.definitions, returned.fetched.values(),  # type: ignore[arg-type]
+                              complete=False, log=LOG, carried=returned.carried)
+    assert await _state(config, back) == cov.BUILDING
+    await kit.record_coverage(config, ORG, returned.definitions, returned.fetched.values(),  # type: ignore[arg-type]
+                              complete=True, log=LOG, carried=returned.carried)
+    assert await _state(config, back) == cov.INDEXED
+
+
+@pytest.mark.asyncio
+async def test_a_key_left_with_no_chunk_by_a_failed_demotion_is_restricted_until_a_demotion_lands() -> None:
+    # Back with its demotion failed, the key still reads indexed and is answered from chunk 1, where a later chunk-1
+    # write keeps its old value under a fresh stamp: until a demotion lands, no reader may be shown that value.
+    config, kit = InMemoryConfigService(), AttributeKit(_KeepsRemoved(), CONNECTOR, "FAKE")
+    fields = _site(CHUNK_SIZE)
+    baseline = await _indexed_scope(config, kit, fields)
+    # ``new`` lands past a full chunk 1: placed, and with no chunk of its own while its demotion is deferred.
+    back, new = f"{CONNECTOR}/1002", f"{CONNECTOR}/9000"
+    source_visibility = next(d for d in baseline.definitions if d.key == back).visibility
+    assert source_visibility is not Visibility.RESTRICTED
+
+    async def down(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("coverage store down")
+
+    with patch.object(cov.CoverageStore, "update", down):
+        await kit.register(config, ORG, [f for f in fields if f["id"] != 1_002])  # type: ignore[arg-type]
+        unplaced = await kit.register(config, ORG, [*fields, _field(9_000)])  # type: ignore[arg-type]
+    assert await _state(config, back) == cov.INDEXED
+    saved = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)}  # type: ignore[arg-type]
+    for key in (back, new):
+        assert next(d for d in unplaced.definitions if d.key == key).visibility is Visibility.RESTRICTED
+        assert (saved[key].values_chunk, saved[key].visibility) == (0, Visibility.RESTRICTED)
+    assert saved[f"{CONNECTOR}/1001"].visibility is source_visibility, "a key whose placement held keeps its visibility"
+    returned = await kit.register(config, ORG, [*fields, _field(9_000)])  # type: ignore[arg-type]
+    assert await _state(config, back) == cov.BUILDING
+    saved = {d.key: d for d in await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)}  # type: ignore[arg-type]
+    assert next(d for d in returned.definitions if d.key == back).visibility is source_visibility
+    assert (saved[back].values_chunk, saved[back].visibility) == (1, source_visibility)
+    assert (saved[new].values_chunk, saved[new].visibility) == (2, source_visibility)
+
+
+@pytest.mark.asyncio
+async def test_an_unconfirmed_scope_is_restricted_with_every_key_and_chunk_kept() -> None:
+    config, kit = InMemoryConfigService(), _kit()
+    found = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
+    opened = sum(1 for d in found.definitions if not d.fails_closed)
+    assert opened
+    started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    assert await kit.restrict_stored(config, ORG, only_over=started) == opened  # type: ignore[arg-type]
+    stored = await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)  # type: ignore[arg-type]
+    assert {d.key: d.values_chunk for d in stored} == _placed(found)
+    assert all(d.fails_closed for d in stored)
+    now = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    assert await kit.restrict_stored(config, ORG, only_over=now) == 0  # type: ignore[arg-type]
+    again = await kit.register(config, ORG, _site(CHUNK_SIZE + 3))  # type: ignore[arg-type]
+    assert sum(1 for d in again.definitions if not d.fails_closed) == opened, "a pass that finishes opens them again"
+
+
+# A run that lost its lease restricts in its finally, and the run that took over may have saved the scope before that
+# restriction read it, or while it saves. Only the generation the departing run started over may be restricted.
+
+def _successor(config: InMemoryConfigService, scope: str = CONNECTOR) -> Any:  # noqa: ANN401
+    return AttributeKit(FakeTicketsSource(), scope, "FAKE").register(config, ORG, _site(3, start=7_000))  # type: ignore[arg-type]
+
+
+async def _successor_saves_during_the_restrict_save(config: InMemoryConfigService, kit: AttributeKit,
+                                                    started: str, scope: str = CONNECTOR) -> int:
+    real = GenerationalCatalogStore._write_pages
+    fired = False
+
+    async def then_successor_saves(store: GenerationalCatalogStore, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        nonlocal fired
+        if not fired:
+            fired = True
+            await _successor(config, scope)
+        await real(store, *args, **kwargs)
+
+    with patch.object(GenerationalCatalogStore, "_write_pages", then_successor_saves):
+        return await kit.restrict_stored(config, ORG, only_over=started)  # type: ignore[arg-type]
+
+
+async def _successors_scope(config: InMemoryConfigService, scope: str = CONNECTOR) -> None:
+    stored = await GenerationalCatalogStore(config).load_scopes(ORG, [scope])  # type: ignore[arg-type]
+    assert sorted(d.key for d in stored) == [f"{scope}/{n}" for n in range(7_000, 7_003)]
+    assert all(not d.fails_closed for d in stored), "the successor's definitions keep the visibility it saved"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before_the_read", "during_the_save"])
+async def test_a_restrict_never_replaces_a_scope_a_successor_saved(when: str, caplog: pytest.LogCaptureFixture) -> None:
+    config, kit = InMemoryConfigService(), _kit()
+    await kit.register(config, ORG, _site(3))  # type: ignore[arg-type]
+    started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    with caplog.at_level(logging.INFO, logger="app.connectors.core.attributes.kit"):
+        if when == "before_the_read":
+            await _successor(config)
+            assert await kit.restrict_stored(config, ORG, only_over=started) == 0  # type: ignore[arg-type]
+        else:
+            assert await _successor_saves_during_the_restrict_save(config, kit, started) == 0
+    await _successors_scope(config)
+    logged_line(caplog.records, logging.INFO, "attributes.adapter.restrict_superseded")
+
+
+# Readers fall back to v1 for a scope no v2 save wrote: restricting only v2 would leave those rows open.
+
+@pytest.mark.asyncio
+async def test_a_scope_only_v1_holds_is_restricted_where_readers_read_it() -> None:
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), V1_SCOPE, "JIRA")
+    await v1_build(config).save_scope(ORG, V1_SCOPE, frozen_defs("a", "b"))
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    assert all(not d.fails_closed for d in await store.load_scopes(ORG, [V1_SCOPE]))
+    started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    assert started == NO_GENERATION
+    assert await kit.restrict_stored(config, ORG, only_over=started) == 2  # type: ignore[arg-type]
+    for read in (await store.load_scopes(ORG, [V1_SCOPE]), (await store.load_by_scope(ORG)).definitions()):
+        assert sorted(d.key for d in read) == [f"{V1_SCOPE}/a", f"{V1_SCOPE}/b"]
+        assert all(d.fails_closed for d in read)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before_the_read", "during_the_save"])
+async def test_a_v1_restrict_never_replaces_a_first_v2_save(when: str) -> None:
+    config, kit = InMemoryConfigService(), AttributeKit(FakeTicketsSource(), V1_SCOPE, "JIRA")
+    await v1_build(config).save_scope(ORG, V1_SCOPE, frozen_defs("a", "b"))
+    started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+    if when == "before_the_read":
+        await _successor(config, V1_SCOPE)
+        assert await kit.restrict_stored(config, ORG, only_over=started) == 0  # type: ignore[arg-type]
+    else:
+        assert await _successor_saves_during_the_restrict_save(config, kit, started, V1_SCOPE) == 0
+    await _successors_scope(config, V1_SCOPE)
+
+
+@pytest.mark.asyncio
+async def test_a_save_over_a_generation_the_scope_moved_past_is_refused() -> None:
+    config = InMemoryConfigService()
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    await _kit().register(config, ORG, _site(2))  # type: ignore[arg-type]
+    read, generation = await store.load_scope_generation(ORG, CONNECTOR)
+    await _kit().register(config, ORG, _site(2, start=7_000))  # type: ignore[arg-type]
+    with pytest.raises(CatalogScopeMoved):
+        await store.save_scope(ORG, CONNECTOR, read, only_over=generation)
+    current, now = await store.load_scope_generation(ORG, CONNECTOR)
+    assert await store.save_scope(ORG, CONNECTOR, current[:1], only_over=now) == await store.generation(ORG, CONNECTOR)
+    assert [d.key for d in await store.load_scope(ORG, CONNECTOR)] == [current[0].key]
+
+
+@pytest.mark.asyncio
+async def test_a_save_reports_the_generation_it_published_before_what_follows_the_swap_fails() -> None:
+    config = InMemoryConfigService()
+    store = GenerationalCatalogStore(config)  # type: ignore[arg-type]
+    await _kit().register(config, ORG, _site(2))  # type: ignore[arg-type]
+    published: list[str] = []
+    with patch.object(GenerationalCatalogStore, "collect", side_effect=ConnectionError("collect down")), \
+            pytest.raises(ConnectionError):
+        await store.save_scope(ORG, CONNECTOR, (await store.load_scope(ORG, CONNECTOR))[:1],
+                               on_published=published.append)
+    assert published == [await store.generation(ORG, CONNECTOR)]
+
+
+# A store call can run in a worker thread that a cancel does not stop: a stopping run drains it, never abandons it.
+
+@pytest.mark.asyncio
+async def test_a_cleanup_write_in_a_worker_thread_is_drained_through_repeated_cancels() -> None:
+    entered, release, wrote = threading.Event(), threading.Event(), threading.Event()
+
+    def write() -> str:
+        entered.set()
+        release.wait(5)
+        wrote.set()
+        return "written"
+
+    with deferred_cancels() as deferred:
+        run = asyncio.ensure_future(kit_module.finish_despite_cancel(asyncio.to_thread(write)))
+        assert await asyncio.to_thread(entered.wait, 5)
+        for _ in range(3):
+            await cancel_and_wait(run, deferred)
+            assert not run.done() and not wrote.is_set()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(run, timeout=5)
+    assert wrote.is_set(), "the run ended only after its write did"
 
 
 @pytest.mark.asyncio

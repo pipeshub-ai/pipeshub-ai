@@ -17,12 +17,16 @@ import { ProjectService } from '../../../../src/modules/projects/services/projec
 import { currentOrgContext, getCurrentOrgId } from '../../../../src/libs/context/orgContext';
 import * as auditService from '../../../../src/libs/services/audit';
 import { Logger } from '../../../../src/libs/services/logger.service';
+import * as configCipher from '../../../../src/libs/secrets/configCipher';
+import * as tokenServiceProvider from '../../../../src/libs/services/oauth-token-service.provider';
 import {
   deactivateUser,
   giveBackDashboards,
   giveBackProjects,
   handOverDashboards,
   handOverProjects,
+  handOverUserApps,
+  rotateCreatorClientSecrets,
   leaveGroups,
   leaveProjects,
   pickHeir,
@@ -85,6 +89,7 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
     deleteUnusedCodesForUser: async () => void calls.push('codes'),
   } as never);
   setOAuthAppRepository({
+    listClientCredentialsAppsCreatedBy: async () => [],
     listClientIdsActingAsCreator: async () => [],
     softDeleteActingAsCreator: async () => void calls.push('appsActingAsUser'),
     transferCreatedBy: async (_o: string, _f: string, to: string) => void calls.push(`apps->${to}`),
@@ -940,6 +945,65 @@ describe('user lifecycle service', () => {
     }
     expect(failed).to.equal(true);
     expect(calls.some((c) => c.startsWith('projects->'))).to.equal(false);
+  });
+
+  describe('the client_credentials apps the person created, service-account ones included', () => {
+    const APPS = [{ _id: 'app-bound', clientId: 'c-bound' }, { _id: 'app-2', clientId: 'c-2' }];
+
+    function withApps(opts: { failFor?: string; revokeFails?: boolean } = {}) {
+      const calls = install([{ _id: A1, createdAt: new Date(1) }]);
+      const secrets: string[] = [];
+      setOAuthAppRepository({
+        listClientCredentialsAppsCreatedBy: async () => APPS,
+        updateOwned: async (_o: string, owner: string, id: string, patch: { clientSecretEncrypted: string }) => {
+          if (id === opts.failFor) throw new Error('store down');
+          secrets.push(patch.clientSecretEncrypted);
+          calls.push(`secret replaced:${id}:${owner}`);
+          return {};
+        },
+        listClientIdsActingAsCreator: async () => [],
+        softDeleteActingAsCreator: async () => void calls.push('appsActingAsUser'),
+        transferCreatedBy: async (_o: string, _f: string, to: string) => void calls.push(`apps->${to}`),
+      } as never);
+      let n = 0;
+      sinon.stub(configCipher, 'configCipher').returns({ encrypt: (s: string) => `enc:${s}:${++n}`, decrypt: (s: string) => s });
+      sinon.stub(tokenServiceProvider, 'resolveOAuthTokenService').returns({
+        revokeAllTokensForApp: async (clientId: string) => {
+          if (opts.revokeFails) throw new Error('redis down');
+          calls.push(`tokens revoked:${clientId}`);
+        },
+      } as never);
+      return { calls, secrets };
+    }
+    afterEach(() => sinon.restore());
+
+    it('a suspend gives each a secret nobody has and revokes its tokens', async () => {
+      const { calls, secrets } = withApps();
+      await deactivateUser(ORG, U, { actorUserId: null, reason: 'suspend' });
+      expect(calls).to.include.members([`secret replaced:app-bound:${U}`, 'tokens revoked:c-bound', `secret replaced:app-2:${U}`, 'tokens revoked:c-2']);
+      expect(new Set(secrets).size).to.equal(2);
+      for (const s of secrets) expect(s).to.match(/^enc:[0-9a-f]{64}:/);
+    });
+
+    it('a delete replaces them before the apps move to the heir', async () => {
+      const { calls } = withApps();
+      await deactivateUser(ORG, U, { actorUserId: A1, reason: 'delete' });
+      expect(calls.indexOf(`secret replaced:app-2:${U}`)).to.be.within(0, calls.indexOf(`apps->${A1}`) - 1);
+    });
+
+    it('a secret that cannot be replaced fails the hand-over, after the other apps were tried', async () => {
+      const { calls } = withApps({ failFor: 'app-bound' });
+      const error = await handOverUserApps(ORG, U, A1).then(() => null, (e: Error) => e.message);
+      expect(error).to.equal('store down');
+      expect(calls).to.include(`secret replaced:app-2:${U}`);
+      expect(calls.some((c) => c.startsWith('apps->'))).to.equal(false);
+    });
+
+    it('a failed token revocation is logged and the rest goes on', async () => {
+      const { secrets } = withApps({ revokeFails: true });
+      await rotateCreatorClientSecrets(ORG, U);
+      expect(secrets).to.have.length(2);
+    });
   });
 
   it('userDeletedEvent carries the reason, heir and time', () => {

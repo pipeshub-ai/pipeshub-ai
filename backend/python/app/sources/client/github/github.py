@@ -90,6 +90,9 @@ class GitHubResponse(BaseModel):
     retry_after_seconds: int | None = None
     # A listing cut at the SDK's item cap; more items exist on GitHub.
     truncated: bool = False
+    # A single page answered with a ``Link: rel="next"``: GitHub documents that link, not a short page, as the
+    # sign that more pages follow.
+    has_next_page: bool = False
     # The ``after`` cursor from a listing page's ``Link: rel="next"``, when GitHub
     # offers one. Listings that refuse deep ``page`` numbers are read with it.
     next_cursor: str | None = None

@@ -11,6 +11,7 @@
  */
 import { Logger } from '../services/logger.service';
 import { jsonDiff } from './json-compare';
+import type { AddressHolder } from './user/push-hold';
 import { emitPlatformEvent } from '../platform-events';
 
 export const shadowEnabled = (): boolean =>
@@ -78,6 +79,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findForUnshare',
   'findGranted',
   'findHarnessSession',
+  'findHolders',
   'findInOrg',
   'findLatestQuestionBefore',
   'findIdsByContent',
@@ -159,11 +161,13 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listArtifactSets',
   'listAttachmentsAndCitedRecords',
   'listBranches',
+  'listDeleted',
   'listDeletedSessions',
   'listCarriedAttachments',
   'listCitedRecordIds',
   'listReadRecordIds',
   'listRedactedRecordIds',
+  'listRedactionRequests',
   'listUnfinishedRedactions',
   'redactionsSince',
   'listPurgeable',
@@ -185,6 +189,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listByVirtualRecord',
   'listClientIdsActingAs',
   'listClientIdsActingAsCreator',
+  'listClientCredentialsAppsCreatedBy',
   'listClientSecrets',
   'listDirectory',
   'listEnvelopes',
@@ -195,6 +200,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listFor',
   'listForApprover',
   'listForRelocate',
+  'listIngestClientIds',
   'listInOrg',
   'listAccessForClientPage',
   'listLiveAccessForUser',
@@ -207,6 +213,7 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listLiveOrgs',
   'listMembersPage',
   'listAnswerClosures',
+  'listLabelledAnswers',
   'listMessageLabels',
   'listMessages',
   'listMessagesOfRuns',
@@ -260,6 +267,12 @@ export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
   memberIdsOfTypes: unordered,
   summariesForUsers: unordered,
   'dashboard.readersOf': unordered,
+  // these have no `_id`
+  findHolders: (v) =>
+    [...(v as AddressHolder[])].sort((a, b) =>
+      a.accountId < b.accountId ? -1 : 1,
+    ),
+  listIngestClientIds: unordered,
   getWithFingerprintState: (v) => (v as { row?: unknown } | null)?.row ?? null,
   // Each store walks a connector's rows in an order, and with a cursor, of its own.
   'document.pageByConnector': () => null,

@@ -116,12 +116,10 @@ class HierarchyFragments(Protocol):
 PARENTS_PER_ROW = 5
 _DIRECTIONS = ("out", "in", "any")
 
-_KINDS: dict[str, FragmentKind] = {
+_HIERARCHY_KINDS: dict[str, FragmentKind] = {
     "live_record": FragmentKind.KEYS, "admitted_records": FragmentKind.FACTS, "same_family": FragmentKind.KEYS,
     "role_missing": FragmentKind.KEYS, "stamp_current": FragmentKind.KEYS,
-}
-_HIERARCHY_KINDS: dict[str, FragmentKind] = {
-    **_KINDS, "walk_link_hop": FragmentKind.KEYS, "parent_ids": FragmentKind.FACTS,
+    "walk_link_hop": FragmentKind.KEYS, "parent_ids": FragmentKind.FACTS,
 }
 
 
@@ -267,11 +265,63 @@ class AqlFragments:
                 f"COLLECT parent = par._key LIMIT {PARENTS_PER_ROW} RETURN parent)")
 
 
+# A record's node as ``sql_node`` takes its collection.
+SQL_RECORDS = f"(SELECT '{CollectionNames.RECORDS.value}'::text)"
+
+
+def sql_record_link(edge: str) -> str:
+    """The ``graph.edges`` row ``edge`` is a record link. A link is stored in either collection: the pair's hierarchy edge is
+    the ``nodeRelations`` row with no ``ekey``."""
+    e = _checked(edge)
+    links, relations = CollectionNames.RECORD_LINKS.value, CollectionNames.NODE_RELATIONS.value
+    return f"{e}.coll IN ('{relations}', '{links}') AND ({e}.coll = '{links}' OR {e}.ekey <> '')"
+
+
+def sql_node(alias: str, collection: str, key: str) -> str:
+    """A ``FROM`` item: ``alias`` is the ``graph.nodes`` row of ``collection`` and id ``key`` in the org ``$1``.
+
+    ``collection`` is a column of an item before this one or a subselect, never a constant: the planner takes a partial index
+    of a collection only for a condition it can read, and with the statistics of before a first sync it took one led by the org
+    alone, which reads every record of the organisation for each one looked up. So only the primary key is left."""
+    return (f"LATERAL (SELECT sn.org_id, sn.coll, sn.id, sn.doc FROM graph.nodes sn "
+            f"WHERE sn.org_id = $1 AND sn.coll = {collection} AND sn.id = {key} OFFSET 0) {_checked(alias)}")
+
+
+def sql_edges_at(edge: str, end: str, key: str, where: str, *, joined: str = "", links: bool = False) -> str:
+    """The rest of a select over the edges ``edge`` of the org ``$1`` with the record ``key`` at their ``end`` (``from`` or
+    ``to``), from its ``FROM`` on: ``joined`` holds more ``FROM`` items and ``where`` the edge's collection and more conditions.
+    ``links``: record links, read by the index of a record's neighbours.
+
+    The id is asked for as a range and in its order: with sorts switched off (as the statements of the record query run) only
+    an index led by that end answers. An equality makes the order redundant, and with old statistics the planner then read every
+    edge of the organisation for each record. An aggregate over these edges reads them from a derived table
+    (``SELECT count(*) FROM (SELECT 1 ...) c``): PostgreSQL refuses the ``ORDER BY`` beside an aggregate of the same ``SELECT``."""
+    e = _checked(edge)
+    column, kind = (f'{e}.{end}_id COLLATE "C"', f"{sql_record_link(e)} AND ") if links else (f"{e}.{end}_id", "")
+    return (f"FROM graph.edges {e}{joined} WHERE {e}.org_id = $1 AND {e}.{end}_coll = '{CollectionNames.RECORDS.value}' "
+            f"AND {column} >= {key} AND {column} <= {key} AND {kind}{where} ORDER BY {column} OFFSET 0")
+
+
+def _sql_link_hop(_self: SqlFragments, root: str, member: str, edge: str, direction: str) -> str:
+    """The ``FROM`` items that bind ``edge`` (its ``far`` end and ``relation``) and the node row ``member`` to each
+    record link of the node row ``root``. Each direction is a read of its own, by the end that names ``root``."""
+    root, edge = _checked(root), _checked(edge)
+
+    def arm(near: str, far: str) -> str:
+        return (f"(SELECT x.{far}_id AS far, x.doc->>'relationshipType' AS relation "
+                + sql_edges_at("x", near, f"{root}.id", f"x.{far}_coll = '{CollectionNames.RECORDS.value}'", links=True) + ")")
+
+    arms = {"out": [arm("from", "to")], "in": [arm("to", "from")],
+            "any": [arm("from", "to"), arm("to", "from")]}[_direction(direction)]
+    return (f"CROSS JOIN LATERAL ({' UNION ALL '.join(arms)}) {edge} "
+            f"CROSS JOIN {sql_node(member, SQL_RECORDS, f'{edge}.far')}")
+
+
 class SqlFragments:
-    """Over ``graph.nodes`` rows; ``param`` is the caller's placeholder (``$2``)."""
+    """Over ``graph.nodes`` rows; ``param`` is the caller's placeholder (``$2``), and ``$1`` is the org in every statement."""
 
     dialect = Dialect.SQL
-    KINDS = _KINDS
+    KINDS = _HIERARCHY_KINDS
 
     def live_record(self, alias: str) -> str:
         return sql_live_record(_checked(alias))
@@ -286,26 +336,47 @@ class SqlFragments:
     def admitted_records(self, alias: str, param: str, *, admitted: AdmittedIds) -> FactScope:
         ids = _ids(admitted)
         alias, param = _checked(alias), _checked(param, _SQL_PLACEHOLDER)
-        return FactScope(f"{alias}.coll = '{CollectionNames.RECORDS.value}' AND {alias}.id = ANY({param}::text[])",
+        return FactScope(f"unnest({param}::text[]) AS {alias}_id(id) CROSS JOIN {sql_node(alias, SQL_RECORDS, f'{alias}_id.id')}",
                          {param: ids})
 
     def role_missing(self, alias: str, param: str, org_param: str) -> str:
         """``param`` is a text[] of edge types; a person edge is an entity-relations row with the record on one side
-        and a user or person node on the other."""
+        and a user or person node on the other. Each side is a probe of its own: no index serves an OR of the two."""
+        r = _checked(alias)
+        types, org = _checked(param, _SQL_PLACEHOLDER), _checked(org_param, _SQL_PLACEHOLDER)
         people = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
-        return (f"NOT EXISTS (SELECT 1 FROM graph.edges rm JOIN graph.nodes rp ON rp.org_id = rm.org_id "
-                f"AND ((rm.from_coll = '{CollectionNames.RECORDS.value}' AND rm.from_id = {alias}.id "
-                f"AND rp.coll = rm.to_coll AND rp.id = rm.to_id) "
-                f"OR (rm.to_coll = '{CollectionNames.RECORDS.value}' AND rm.to_id = {alias}.id "
-                f"AND rp.coll = rm.from_coll AND rp.id = rm.from_id)) "
-                f"WHERE rm.org_id = {alias}.org_id AND rm.coll = '{CollectionNames.ENTITY_RELATIONS.value}' "
-                f"AND rp.coll IN {people} AND rm.doc->>'edgeType' = ANY({param}::text[]) "
-                f"AND rp.doc->>'orgId' = {org_param})")
+
+        def held(near: str, far: str) -> str:
+            return "EXISTS (SELECT 1 " + sql_edges_at(
+                "rm", near, f"{r}.id",
+                f"rm.coll = '{CollectionNames.ENTITY_RELATIONS.value}' AND rm.{far}_coll IN {people} "
+                f"AND rm.doc->>'edgeType' = ANY({types}::text[]) AND rp.doc->>'orgId' = {org}",
+                joined=f" CROSS JOIN {sql_node('rp', f'rm.{far}_coll', f'rm.{far}_id')}") + ")"
+
+        return f"NOT ({held('from', 'to')} OR {held('to', 'from')})"
 
     def same_family(self, child: str, parent: str, param: str) -> str:
         """``param`` is a jsonb array of arrays of record types."""
         return (f"EXISTS (SELECT 1 FROM jsonb_array_elements({param}::jsonb) AS fam(types) "
                 f"WHERE fam.types ? ({child}.doc->>'recordType') AND fam.types ? ({parent}.doc->>'recordType'))")
+
+    # Written under a name of its own: the check that Neo4j's statement texts are a closed set (tests/support/query_vocabulary.py)
+    # follows a call by the name of what it calls, and would read this one as Neo4j's.
+    walk_link_hop = _sql_link_hop
+
+    def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
+        """``param`` is a jsonb array of arrays of record types, ``relations`` and ``content`` are text[]. A pair holds one
+        containment edge (the row with no ``ekey``), so a parent is one row."""
+        _ids(admitted)
+        r = _checked(alias)
+        families, kinds, contents = (_checked(p, _SQL_PLACEHOLDER) for p in (param, relations, content))
+        return "ARRAY(SELECT par.id " + sql_edges_at(
+            "pr", "to", f"{r}.id",
+            f"pr.coll = '{CollectionNames.NODE_RELATIONS.value}' AND pr.ekey = '' AND pr.from_coll = '{CollectionNames.RECORDS.value}' "
+            f"AND pr.doc->>'relationshipType' = ANY({kinds}::text[]) AND par.doc->>'orgId' = $1 AND {sql_live_record('par')} "
+            f"AND ({self.same_family(r, 'par', families)} OR (NOT EXISTS (SELECT 1 FROM jsonb_array_elements({families}::jsonb) AS fam(types) "
+            f"WHERE fam.types ? (par.doc->>'recordType')) AND {r}.doc->>'recordType' = ANY({contents}::text[])))",
+            joined=f" CROSS JOIN {sql_node('par', SQL_RECORDS, 'pr.from_id')}") + f" LIMIT {PARENTS_PER_ROW})"
 
 
 FRAGMENTS: dict[Dialect, RecordQueryFragments] = {
@@ -329,6 +400,7 @@ def hierarchy_fragments_for(dialect: Dialect) -> HierarchyFragments:
 __all__ = [
     "FRAGMENTS",
     "PARENTS_PER_ROW",
+    "SQL_RECORDS",
     "AqlFragments",
     "CypherFragments",
     "Dialect",
@@ -340,6 +412,9 @@ __all__ = [
     "SqlFragments",
     "fragments_for",
     "hierarchy_fragments_for",
+    "sql_edges_at",
+    "sql_node",
+    "sql_record_link",
     "stamp_needles",
     "stamp_prefix",
 ]

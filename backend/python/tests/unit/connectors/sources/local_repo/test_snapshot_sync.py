@@ -36,6 +36,7 @@ from tests.unit.connectors.sources.local_repo.test_connector import (
     push_uncommitted,
     sha,
 )
+from tests.unit.connectors.sources.local_repo.test_store import commit_and_retire
 
 PRE_SORT = [" lead.tmp", "#hash.tmp", "%pct.tmp", "(paren).tmp", "+plus.tmp", ",comma.tmp", "-dash.tmp", "!bang.tmp"]  # names that sort before ".gitignore"
 
@@ -520,7 +521,8 @@ async def test_the_verifier_and_its_hashing_run_off_the_event_loop(world, monkey
 
 
 def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_device_check(world, monkeypatch):
-    push(world, **{"a.py": "abc\n"})
+    push_uncommitted(world, **{"a.py": "abc\n"})
+    commit_and_retire(world)  # the build's worker has files of the repository open until it ends, after ``commit`` returns
     before = open_under(world.dir)
     real, objects = os.stat, str(world.objects)
 
@@ -1591,6 +1593,27 @@ def test_a_wait_that_saw_its_epoch_published_reports_a_removal_that_lands_before
         assert run is None or run.done.wait(60)
         world.destroy()
     assert not world.dir.exists()
+
+
+def test_a_commit_whose_repository_was_removed_starts_no_second_build(world, monkeypatch):
+    """The worker ends before the request looks at it, as on a slow runner. Each worker of a removed repository ends at once, so a request that
+    started another whenever it found one ended went on starting them."""
+    push(world, **{"a.py": "abc\n"})
+    _remove_after_the_build(monkeypatch)
+    real_start, runs, told = store.Repo._start_build, [], []
+
+    def start_and_let_it_end(self):
+        run = real_start(self)
+        runs.append(run)
+        assert len(runs) < 5, "a removed repository is built again and again"
+        assert run.done.wait(60)
+        return run
+
+    monkeypatch.setattr(store.Repo, "_start_build", start_and_let_it_end)
+    status = world.request_commit(lambda: told.append(True))
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
+    assert len(runs) == 1 and told == []
 
 
 def test_a_removal_during_a_commit_is_logged_as_a_removal_and_not_as_a_failure(world, monkeypatch, caplog):

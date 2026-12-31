@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.connectors.api import router
 from app.connectors.api.router import reindex_record_group, reindex_single_record
 from tests.support.log_capture import assert_not_logged
 from tests.unit.connectors.api.test_router_gaps import _mock_request
@@ -70,9 +71,12 @@ async def test_a_chat_file_the_caller_cannot_read_gets_the_providers_answer() ->
 
 # A refused or failed reindex is logged once, by the request line (INFO for a 4xx, ERROR for a 5xx: docs/logging.md,
 # "An exception is logged once, here"); the route raises and writes no failure line of its own, at any level or wording.
-# Its only line is the one it writes before the provider answers.
+# Its only line is the one it writes before the provider answers. The route's lines are those of the request's logger
+# (``_mock_request``'s, "test") and any the router module writes on another one; the capture also holds what the rest
+# of the process logs meanwhile, such as asyncio's "Unclosed client session" for a session an earlier test left.
 def _route_failure_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [m for r in caplog.records if r.levelno >= logging.INFO
+            and (r.name == "test" or r.pathname == router.__file__)
             and not (m := r.getMessage()).startswith("🔄 Attempting to reindex")]
 
 

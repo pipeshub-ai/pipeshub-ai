@@ -75,7 +75,10 @@ export function describeDashboardLeaving(fx: () => LeavingFixture): void {
     };
     const handOver = (removed: UserDto): Promise<number> => as(() => handOverDashboards(removed, fx().rsAvailable));
     const restore = async (removed: UserDto): Promise<UserDto> => {
-      const [back] = await as(() => getUserRepository().restoreByEmails(orgId, [removed.email]));
+      const users = getUserRepository();
+      // the step before every way back: without it nobody is restored
+      expect(await as(async () => users.noteClosed(orgId, await users.prepareReturn(orgId, [removed._id])))).to.equal(true);
+      const [back] = await as(() => users.restoreByEmails(orgId, [removed.email]));
       if (!back?.purge?.restoredAt) throw new Error('no open restore');
       return back;
     };

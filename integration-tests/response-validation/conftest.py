@@ -8,6 +8,8 @@ from typing import Optional
 import pytest
 
 from helper.clients.config_client import ConfigClient
+from helper.ai_models_setup import list_configured_embedding_models, setup_test_embedding_model
+from pipeshub_client import PipeshubClient
 
 
 def _smtp_env() -> Optional[dict]:
@@ -46,3 +48,16 @@ def smtp_configured(config_client: ConfigClient) -> None:
     assert resp.status_code in (200, 201), (
         f"Failed to configure SMTP: {resp.status_code} {resp.text}"
     )
+
+
+@pytest.fixture(scope="session")
+def embedding_model_configured(pipeshub_client: PipeshubClient) -> None:
+    """Make sure the org has an embedding model, which an invitation needs.
+
+    An invitation reads only the embedding model, so this seeds no LLM and needs
+    no LLM credentials. The one already active is used as it is; one is seeded
+    only when the org has none.
+    """
+    if list_configured_embedding_models(pipeshub_client):
+        return
+    setup_test_embedding_model(pipeshub_client)

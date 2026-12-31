@@ -75,11 +75,13 @@ mongo_eval() { # service-container mongosh with root credentials
 }
 
 # ── the real installer functions, run in isolation ───────────────────────────
-extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
-definitions=""
+# A function on one line ends there, also with a comment after its brace: reading on would take in the ones below it.
+extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1; s=NR} g{print} g&&(/^\}/||(NR==s&&/\} *(#.*)?$/)){exit}' "$2"; }
+definitions="$(grep '^MONGO_CONVERT_WAIT_SECS=' "$installer")"$'\n'
+eval "$definitions"
 for fn in external_store_override project_has_mongodb \
           volume_exists mongo_container_ids mongo_counts_js mongo_probe_name \
-          stop_mongo_probe start_mongo_probe migrate_mongo_to_replset; do
+          stop_mongo_probe start_mongo_probe wait_for_converted_mongo stop_if_interrupted migrate_mongo_to_replset; do
   definition="$(extract_fn "$fn" "$installer")"
   [[ -n "$definition" ]] || { echo "install.sh no longer defines ${fn}()" >&2; exit 1; }
   eval "$definition"
@@ -90,8 +92,10 @@ success() { printf '    + %s\n' "$*"; }
 warn()    { printf '    ! %s\n' "$*"; }
 error()   { printf '    x %s\n' "$*" >&2; }
 die()     { error "$*"; exit 1; }
+mark_started() { :; }   # no upgrade wrapper to tell here
 BOLD="" RESET=""
 FLAG_YES=true
+RELEASED_NOTE=""
 PROJECT_NAME="$project"
 COMPOSE_FILE="${compose_dir}/docker-compose.yml"
 ENV_FILE="${work}/.env"
@@ -133,6 +137,14 @@ expect_eq "multi-document transaction commits" "$(mongo_eval '
 
 echo "== R2: standalone volume with data converts in place"
 "${standalone[@]}" up --detach --wait mongodb >/dev/null 2>&1 || { "${standalone[@]}" logs mongodb; exit 1; }
+# On a new volume the health check also answers the image's temporary first-run server, which has no users yet; the
+# server that stays is the container's first process.
+for _ in {1..90}; do
+  ! "${standalone[@]}" exec -T mongodb sh -c 'grep -qx mongod /proc/1/comm' >/dev/null 2>&1 \
+    || ! "${standalone[@]}" exec -T mongodb mongosh --quiet --username "$mongo_user" --password "$mongo_password" \
+      --authenticationDatabase admin --eval 'db.adminCommand({ping: 1})' >/dev/null 2>&1 || break
+  sleep 1
+done
 "${standalone[@]}" exec -T mongodb mongosh --quiet \
   --username "$mongo_user" --password "$mongo_password" --authenticationDatabase admin --eval '
   const es = db.getSiblingDB("es");

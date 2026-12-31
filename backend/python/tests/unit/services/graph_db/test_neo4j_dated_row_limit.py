@@ -33,7 +33,7 @@ def _provider(rows: list[dict] | None = None) -> tuple[Neo4jProvider, list[tuple
 async def test_the_connector_walk_returns_at_most_limit_dated_rows(
     monkeypatch: pytest.MonkeyPatch, limit: int | None, expected: int,
 ) -> None:
-    async def walk(seeds, read_nodes, read_children, *, depth, bounds):  # noqa: ANN202
+    async def walk(seeds, read_nodes, read_children, *, depth, bounds, read_parent=None):  # noqa: ANN202
         return [(f"v{i}", f"r{i}", 100 + i, 200 + i, "source") for i in range(5)]
 
     monkeypatch.setattr(neo4j_provider, "walk_inheritance", walk)

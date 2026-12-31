@@ -3,7 +3,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, PrivateAttr
 
 from app.services.resource_governor.models import ParseTier
 from app.utils.env_config import env_choice as _env_choice
@@ -92,6 +92,17 @@ class StreamMessage(BaseModel):
     # consumer's envelope wrapper, never serialised.
     late_seconds: float | None = Field(default=None, exclude=True)
     is_final_failure: bool | None = None  # Set by consumer: True = will commit/dead-letter, False = will retry
+    # Set by the record handler's wrapper, for the sink: the consumers hand it only a reason text. Private, so no
+    # sender can set it.
+    _superseded: bool = PrivateAttr(default=False)
+
+    def mark_superseded(self, *, superseded: bool) -> None:
+        """How the run that just ended went. A retried message can be this same object, so every ended run says."""
+        self._superseded = superseded
+
+    @property
+    def superseded(self) -> bool:
+        return self._superseded
 
 
 class PipelineEventData(BaseModel):

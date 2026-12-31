@@ -10,8 +10,8 @@
  *
  * At the moment of the call an item is served only if: the org's policy and the person's switch are on; the run's
  * conversation still exists with memory on; for every part the item rests on, some holder is the current version
- * of its message, in a live, non-temporary conversation with memory on, and `mayServe` allows that holder; every
- * holder in its reference set passes the same way; its status and origin allow the path; and its label passes for
+ * of its message, in a live, non-temporary conversation with memory on, is not the run's own request message (already
+ * in its prompt), and `mayServe` allows that holder; every holder in its reference set passes the same way; its status and origin allow the path; and its label passes for
  * the person now. Everything is read live from the conversation store, never from a change row or a cached copy.
  *
  * Fails closed: when any of those cannot be read the answer is `incomplete`, never "allowed" and never "none".
@@ -125,7 +125,8 @@ export type WithheldReason =
   | 'agent_consent'
   | 'reference'
   | 'label'
-  | 'answer';
+  | 'answer'
+  | 'own_request';
 
 export type GateResult<T extends ServeItem> =
   | {
@@ -342,6 +343,11 @@ export class MemoryServeGate {
     for (const part of item.parts) {
       let best: WithheldReason | null = 'not_current';
       for (const holder of part.holders) {
+        // The run's own request is already in its prompt: as memory it would only echo the question back.
+        if (holder.messageId === subject.requestMessageId) {
+          best = 'own_request';
+          continue;
+        }
         const version = currentHolder(versions, holder);
         if (version === null) continue;
         const refused = mayServe(

@@ -2,7 +2,8 @@
 their stored model results (``paid_results_cleanup``) are purged.
 
 A connector or knowledge base delete removes its records with one graph cascade and names none of them afterwards, so
-the ids are listed before it (``connector_record_ids``) and recorded here first: a delete whose ids cannot be
+the ids are listed before it (``connector_record_ids``, and ``connector_container_ids`` for the connector itself and its
+record groups, which answers name too) and recorded here first: a delete whose ids cannot be
 recorded does not start. Once the cascade returned, whatever its outcome, the intent is armed and settled at once:
 the ids the graph no longer holds are redacted through Node (``redact_record_text``), then their stored model results are
 purged, also when the redaction failed; the ids whose purge failed or ran out of time stay in the intent. Ids the graph
@@ -12,12 +13,17 @@ died leaves its intents to the next one, which settles them with its own. What i
 with the late-write sweep, minutes after the delete; the ``conversationRecordRedaction`` janitor task settles any other,
 an unarmed one once it is a day old (its delete died before it returned).
 
+A record's own delete (``deleteRecord``) leaves a ``confirmed`` entry here when its consumer gives it up: refused for its
+age after an outage, or out of attempts. Its id is redacted whatever the graph holds, and its results are purged only if
+the graph does not hold it.
+
 Under the janitor's own key-value directory, which the connectors service writes on every store.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -31,6 +37,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.services import paid_results_cleanup
 from app.core.org_context import for_org
 from app.modules.indexing.conversation_redaction import (
+    gone_container_ids,
     gone_record_ids,
     redact_record_text,
 )
@@ -61,13 +68,16 @@ class RedactionIntentError(RuntimeError):
 
 async def record_redaction_intent(
     config_service: ConfigurationService, *, org_id: str, connector_id: str, record_ids: Sequence[str],
-    armed: bool = False, confirmed: bool = False,
+    container_ids: Sequence[str] = (), armed: bool = False, confirmed: bool = False, event_id: str | None = None,
 ) -> list[str]:
     """Record the ids before the graph delete (``armed`` once it is over: the janitor settles the entries at once;
-    ``confirmed`` for a delete that already happened, whose ids are redacted whatever the graph holds then); the
+    ``container_ids``, the connector and its record groups, go in entries of their own; ``confirmed`` for a delete that already happened,
+    whose ids are redacted whatever the graph holds then; ``event_id``, the message it is for, so reading that again
+    stores no second entry); the
     entries' keys. Those an earlier attempt of the same delete left are among them, whatever ``record_ids`` holds now,
     and an id they name is not stored again. Raises ``RedactionIntentError`` when one is not stored."""
     new = dict.fromkeys(r for r in record_ids if isinstance(r, str) and r)
+    containers = dict.fromkeys(c for c in container_ids if isinstance(c, str) and c)
     keys: list[str] = []
     if not armed:
         async for key, entry in _entries_of(config_service, org_id, connector_id):
@@ -75,15 +85,21 @@ async def record_redaction_intent(
             # A confirmed one is due by itself, for a record's own delete.
             if isinstance(earlier, list) and entry.get("confirmed") is not True:
                 keys.append(key)
-                for record_id in earlier:
-                    new.pop(record_id, None)
-    ids = list(new)
+                named = containers if entry.get("containers") is True else new
+                for earlier_id in earlier:
+                    named.pop(earlier_id, None)
     now = get_epoch_timestamp_in_ms()
-    for i in range(0, len(ids), CHUNK):
-        key = f"{DIRECTORY}{org_id}/{connector_id}/{uuid4().hex}"
-        entry = {"orgId": org_id, "connectorId": connector_id, "recordIds": ids[i:i + CHUNK], "requestedAt": now, "armed": armed,
+    chunks = [
+        (ids[i:i + CHUNK], kind)
+        for ids, kind in ((list(new), {}), (list(containers), {"containers": True})) for i in range(0, len(ids), CHUNK)
+    ]
+    for chunk, kind in chunks:
+        name = hashlib.sha256(event_id.encode()).hexdigest()[:32] if event_id else uuid4().hex
+        key = f"{DIRECTORY}{org_id}/{connector_id}/{name}"
+        entry = {"orgId": org_id, "connectorId": connector_id, "recordIds": chunk, "requestedAt": now, "armed": armed, **kind,
                  **({"confirmed": True} if confirmed else {})}
-        if not await config_service.create_config_if_absent(key, entry):
+        # A store that failed raises: False says the key is there, which for an event is its own earlier entry.
+        if not await config_service.create_config_if_absent(key, entry) and not event_id:
             raise RedactionIntentError("could not record the records whose conversation text the delete removes")
         keys.append(key)
     return keys
@@ -126,13 +142,15 @@ async def settle_entry(
     held: list[str] = []
     gone: list[str] = []
     unpurged: list[str] = []
+    containers = entry.get("containers") is True
+    gone_ids = gone_container_ids if containers else gone_record_ids
     if isinstance(org_id, str) and org_id and isinstance(ids, list):
         with for_org(org_id, job="conversation_redaction"):
             # A confirmed delete (a record delete given up on) redacts its ids whatever the graph holds now: an id pushed
             # again is a new life, and the text is the earlier one's, as the inline step redacts it.
             gone = (
                 [i for i in dict.fromkeys(ids) if isinstance(i, str) and i] if entry.get("confirmed") is True
-                else await gone_record_ids(graph, ids)
+                else await gone_ids(graph, ids)
             )
             if dry_run:
                 return len(gone)
@@ -149,7 +167,7 @@ async def settle_entry(
                     if app is None:
                         # The connector is gone: a later cascade (a retry's, whose own intent may not name these ids) can
                         # have removed held records after the read above. Read them again before the entry goes.
-                        late = await gone_record_ids(graph, held)
+                        late = await gone_ids(graph, held)
                         if late:
                             gone = [*gone, *late]
                             await redact_record_text(config_service, org_id, late, transport)
@@ -158,9 +176,12 @@ async def settle_entry(
                         held = []
             except Exception as exc:
                 failure = exc      # raised below: the purge does not need Node's redaction route
-            # Not a confirmed delete's: ``deleteRecord`` purges its own, and the id may name a live record again.
-            if gone and entry.get("confirmed") is not True:
-                unpurged = await paid_results_cleanup.purge_paid_results(config_service, org_id, gone, until=purge_until)
+            # A confirmed delete's id may name a live record again, whose results stay: the graph is asked, and a failed read
+            # raises before anything is purged. A container has no model results.
+            if gone and not containers:
+                erased = await gone_record_ids(graph, gone) if entry.get("confirmed") is True else gone
+                if erased:
+                    unpurged = await paid_results_cleanup.purge_paid_results(config_service, org_id, erased, until=purge_until)
             if failure is not None:
                 raise failure
     if left := [*held, *unpurged]:

@@ -14,6 +14,7 @@ from app.config.constants.arangodb import (
     PermissionModel,
 )
 from app.connectors.sources.linear.connector import PLACEHOLDER_REVISION_PREFIX
+from app.connectors.sources.linear.discussion import with_stamp
 from app.connectors.utils.value_mapper import ValueMapper
 from app.models.entities import (
     AppMetadata,
@@ -44,6 +45,19 @@ _STATE_CATEGORIES = {
     "completed": StateCategory.DONE,
     "canceled": StateCategory.CANCELLED,
 }
+
+
+async def _read_all_comments(datasource: Any, issue: Dict[str, Any]) -> None:
+    """``datasource.issue`` brings the first 100 comments; the revision of the record is made from all of them."""
+    while ((issue.get("comments") or {}).get("pageInfo") or {}).get("hasNextPage"):
+        first = issue["comments"]
+        resp = await _api_call_with_retry(
+            datasource.execute_operation, "issueComments",
+            {"id": issue["id"], "first": 100, "after": first["pageInfo"]["endCursor"]},
+            context=f"LinearExpected: comments of {issue['id']}",
+        )
+        more = resp.data["issue"]["comments"]
+        issue["comments"] = {**more, "nodes": [*first["nodes"], *more["nodes"]]}
 
 
 class LinearExpected:
@@ -85,6 +99,7 @@ class LinearExpected:
             context=f"LinearExpected.ticket_record({issue_id})",
         )
         issue: Dict[str, Any] = (resp.data or {}).get("issue", {})
+        await _read_all_comments(datasource, issue)
 
         identifier = issue.get("identifier", "")
         title = issue.get("title", "")
@@ -149,7 +164,7 @@ class LinearExpected:
         created_at = parse_linear_timestamp(issue.get("createdAt"))
         updated_at = parse_linear_timestamp(issue.get("updatedAt"))
         weburl = issue.get("url")
-        external_revision_id = str(updated_at) if updated_at else None
+        external_revision_id = with_stamp(str(updated_at) if updated_at else None, issue)
 
         return TicketRecord(
             id="",

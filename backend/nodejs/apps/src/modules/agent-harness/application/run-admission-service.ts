@@ -23,6 +23,7 @@ import type { QuestionSources } from '../ports/question-sources';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
 import type { AdmissionCodingEngine } from './coding-engine-service';
+import { withHostBasis, withoutHostBasis } from './host-answer-fields';
 import type { PinnedEngineProfile } from '../domain/engine-profiles';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { runAttribution } from '../domain/principal';
@@ -646,7 +647,7 @@ export class RunAdmissionService {
     if (asked !== undefined && command.regenerate !== undefined) {
       const input = searchingAs(request.input, asked);
       request = { ...request, input };
-      command.input = structuredClone(input);
+      command.input = withoutHostBasis(structuredClone(input));
       command.regenerate.asked = asked;
     }
     if (this.placement !== undefined) {
@@ -1374,7 +1375,10 @@ export class RunAdmissionService {
       runId: this.newId(),
       dispatchCommandId: `dispatch:${prefix}`,
       absoluteDeadlineAt: now + request.deadlineMs,
-      input: structuredClone(request.input),
+      // A regenerate names an answer and its run asks the stored question: nothing is kept of what this request holds.
+      input: (request.regenerate === undefined
+        ? withHostBasis
+        : withoutHostBasis)(structuredClone(request.input)),
       harnessMajor: rollout.harnessMajor,
       via: request.via ?? 'session',
       attribution: runAttribution({

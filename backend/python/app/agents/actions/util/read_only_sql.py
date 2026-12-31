@@ -15,6 +15,9 @@ _READ_STARTS = frozenset({"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN
 # Above this the text is not a read: a person doesn't write that, and the scan stays cheap.
 MAX_SQL_CHARS = 10_000
 _WORD = re.compile(r"\w[\w$]*")
+# A number, or MySQL's \N (NULL), with a word right after it. Databases end the number there, so in
+# `1.0INTO` INTO is a keyword. Possessive, so a long run of digits is read once.
+_VALUE_BEFORE_WORD = re.compile(r"(?:(?<![\w$])\d++(?:\.\d*+)?+(?:[eE][+-]?\d++)?+|\\N)(?=[^\W\d])")
 # A line comment ends at any of these (dialects differ; ending early only exposes more text as code).
 _LINE_END = re.compile("[\n\r\f\x0b\x85\u2028\u2029]")
 _BLOCK_EDGE = re.compile(r"/\*|\*/")
@@ -31,6 +34,11 @@ _SIDE_EFFECT_NAME = re.compile(
 )
 
 _Token = tuple[str, str]  # (kind, text): w word, s string, q quoted identifier, p punctuation
+
+
+def split_values_from_words(sql: str) -> str:
+    """*sql* with a space between a number (or ``\\N``) and the word glued to it, for a whole-word check."""
+    return _VALUE_BEFORE_WORD.sub(r"\g<0> ", sql)
 
 
 def _block_comment_end(sql: str, start: int, *, nested: bool) -> int:
@@ -102,7 +110,7 @@ def _scan(
             readable = False
             i += 1
         elif c.isalnum() or c == "_":
-            word = _WORD.match(sql, i)
+            word = _VALUE_BEFORE_WORD.match(sql, i) or _WORD.match(sql, i)
             tokens.append(("w", word.group()))
             i = word.end()
         elif c == ":" and sql.startswith(":=", i):

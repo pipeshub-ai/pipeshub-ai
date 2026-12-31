@@ -129,7 +129,7 @@ describe('a viewer’s file permission syncs', () => {
       return { statusCode: 200, data: {}, msg: '' } as never
     })
     sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords').resolves(view().messages as never)
-    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'] }])
+    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'], attached: ['att-1'] }])
     const access = new RecordPermissionChatContentAccess()
 
     await access.viewed(view({ earlierOwnerIds: [bob], viewerId: ann }))
@@ -155,7 +155,7 @@ describe('a viewer’s file permission syncs', () => {
     const stored = sinon.stub(getConversationRepository(), 'listAttachmentsAndCitedRecords')
     stored.resolves(['att-1', 'att-old'].map((recordId) => ({ messageType: 'user_query', attachments: [{ recordId }] })) as never)
     const holding = sinon.stub(getConversationRepository(), 'listOwnedChatsHolding')
-    holding.callsFake(async (_org, files) => [{ sessionId: view().conversationId, recordIds: files.map((f) => f.recordId) }])
+    holding.callsFake(async (_org, files) => [{ sessionId: view().conversationId, recordIds: files.map((f) => f.recordId), attached: [] }])
     const access = new RecordPermissionChatContentAccess()
     const taken = { earlierOwnerIds: [bob], viewerId: ann }
 
@@ -182,7 +182,7 @@ describe('a viewer’s file permission syncs', () => {
       return new Promise((resolve) => release.push(() => resolve({ statusCode: 200, data: {}, msg: '' } as never)))
     })
     pageStored()
-    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'] }])
+    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'], attached: ['att-1'] }])
     const settled = () => new Promise((resolve) => setImmediate(resolve))
 
     const viewed = new RecordPermissionChatContentAccess().viewed(view({ earlierOwnerIds: [bob], viewerId: carol }))
@@ -202,7 +202,7 @@ describe('a viewer’s file permission syncs', () => {
     const [bob, carol] = ['eeeeeeeeeeeeeeeeeeeeeeee', 'cccccccccccccccccccccccc']
     const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     pageStored()
-    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'] }])
+    sinon.stub(getConversationRepository(), 'listOwnedChatsHolding').resolves([{ sessionId: view().conversationId, recordIds: ['att-1'], attached: ['att-1'] }])
     const sent: Array<[string, number]> = []
     let attachmentsTake = 0
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: { uri: string; timeoutMs?: number }) {
@@ -237,8 +237,8 @@ describe('a viewer’s file permission syncs', () => {
     const holding = sinon.stub(getConversationRepository(), 'listOwnedChatsHolding')
     // A file held for them in another chat counts for nothing in this one.
     holding.callsFake(async (_org, files) => [
-      { sessionId: 'ffffffffffffffffffffffff', recordIds: ['named'] },
-      { sessionId: view().conversationId, recordIds: [files[0]!.ownerId === bob ? 'bobs' : 'anns'] },
+      { sessionId: 'ffffffffffffffffffffffff', recordIds: ['named'], attached: ['named'] },
+      { sessionId: view().conversationId, recordIds: [files[0]!.ownerId === bob ? 'bobs' : 'anns'], attached: [] },
     ])
     const access = new RecordPermissionChatContentAccess()
     const taken = { earlierOwnerIds: [bob], messages: rows }

@@ -8,12 +8,13 @@ from __future__ import annotations
 import base64
 import hashlib
 from contextlib import ExitStack
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.constants.arangodb import ProgressStatus
+from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.events.events import DedupDecision
 from app.exceptions.indexing_exceptions import PasswordProtectedError
 from app.modules.indexing import page_limit
@@ -97,7 +98,11 @@ class FakeGraph:
 
 
 class World:
-    def __init__(self, record: dict[str, Any], *, buffer: bytes = BUFFER, extra_payload: dict[str, Any] | None = None) -> None:
+    """``named``: the checksum the record's stored copy names; the one of the file's bytes, unless a test says otherwise."""
+
+    def __init__(
+        self, record: dict[str, Any], *, buffer: bytes = BUFFER, extra_payload: dict[str, Any] | None = None, named: str | None = MD5,
+    ) -> None:
         self.graph = FakeGraph(record)
         self.ep, _logger, self.processor, self.gp = _make_event_processor()
         for name in ("get_document", "update_node", "update_node_fields_if_match", "compare_and_set_indexing_status"):
@@ -107,6 +112,7 @@ class World:
         self.processor.process_pdf_with_pdf_plumber = MagicMock(side_effect=_mock_processor_gen)
         self.processor.process_pdf_document_with_ocr = MagicMock(side_effect=_mock_processor_gen)
         self.processor.indexing_pipeline.orgs_holding_points = AsyncMock(return_value={"org-1"})
+        self.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": named})
         self.buffer = buffer
         self.extra_payload = extra_payload or {}
         self.stack = ExitStack()
@@ -272,6 +278,49 @@ async def test_each_record_shape_over_the_limit(shape: str, record: dict, kept: 
         world.unindex.assert_awaited_once()
     assert not world.indexed
     world.dedup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("named", "revision", "kept"), [
+    (MD5, "other", True), (OTHER, "other", False), (OTHER, REV, False), (None, "other", True), (None, REV, True), (None, None, True),
+])
+async def test_the_stored_copys_checksum_decides_whether_the_index_is_kept(named: str | None, revision: str | None, kept: bool) -> None:
+    """A sync saved the checksum of the new file before the event: the record's own is the file's in every case here. An upload whose copy names
+    none keeps its index: nothing shows that it changed, and it could not be indexed again."""
+    world = World(searchable(contentRev=revision), named=named)
+    world.count(501)
+    with patch("app.events.events.content_revision", return_value=REV):
+        await world.run()
+    assert (world.refused, world.graph.record["indexingStatus"] == COMPLETED) == (not kept, kept)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("content", "kept"), [(BUFFER, True), (b"other", False)])
+async def test_a_stored_copy_may_name_the_checksum_as_base64(content: bytes, kept: bool) -> None:
+    world = World(searchable(contentRev=None), named=base64.b64encode(hashlib.md5(content).digest()).decode())
+    world.count(501)
+    await world.run()
+    assert world.refused is not kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("connector", "indexed", "kept"), [("DRIVE", "r2", True), ("DRIVE", "r1", False), ("DRIVE", None, True), ("CONFLUENCE", "r1", True)])
+async def test_the_sources_revision_counts_when_the_stored_copy_names_no_checksum(connector: str, indexed: str | None, kept: bool) -> None:
+    """Only for a source whose revision changes with the content, and a record that has the one it was indexed at."""
+    world = World(searchable(contentRev=None, connectorName=connector, externalRevisionId="r2", indexedRevisionId=indexed), named=None)
+    world.count(501)
+    await world.run()
+    assert world.refused is not kept
+
+
+@pytest.mark.asyncio
+async def test_a_stored_copy_that_cannot_be_read_ends_the_event_with_an_error() -> None:
+    world = World(searchable(indexingStatus="QUEUED"))
+    world.count(501)
+    world.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(side_effect=ConnectionError("storage"))
+    with pytest.raises(ConnectionError):
+        await world.run()
+    assert (world.refused, world.graph.record["indexingStatus"]) == (False, "QUEUED")
 
 
 @pytest.mark.asyncio
@@ -732,3 +781,29 @@ async def test_a_late_keep_discards_the_embed_marker_and_notifies() -> None:
     assert not world.indexed
     discard.assert_awaited_once()
     world.notified.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("connector", "indexed", "kept"), [
+    (Connectors.CUSTOM_SOURCE, "r1", False), (Connectors.CUSTOM_SOURCE, "r2", True),
+    # The stored copy names no checksum: a source whose revision follows its content is read by it, another one is not.
+    (Connectors.GOOGLE_DRIVE, "r1", False), (Connectors.GOOGLE_DRIVE, "r2", True), (Connectors.JIRA, "r1", True),
+])
+async def test_a_file_over_the_limit_does_not_keep_the_index_of_a_text_pushed_before(connector: Connectors, indexed: str, kept: bool) -> None:
+    snapshot = {
+        "connectorName": connector.value, "indexingStatus": "QUEUED",
+        "hasIndexedCopy": True, "virtualRecordId": "v1", "externalRevisionId": "r2", "indexedRevisionId": indexed,
+    }
+    host = SimpleNamespace(stored_copy_is_of=AsyncMock(return_value=None))
+    doc = page_limit.LongDocument("r", snapshot, "org-1", b"%PDF", "rev", None, host=host)
+    assert await page_limit._keep_eligible(doc) is kept
+
+
+@pytest.mark.asyncio
+async def test_a_pushed_file_whose_checksum_is_not_an_md5_is_compared_and_indexed() -> None:
+    """The bytes are plain text, so the checksum has a prefix; the stored copy was made under another name ending."""
+    record = searchable(connectorName=Connectors.CUSTOM_SOURCE.value, indexingStatus="QUEUED", contentRev=None, externalRevisionId="r1", indexedRevisionId="r1")
+    world = World(record, named=f"push-{'0' * 32}")
+    world.count(Unavailable())
+    world.inspected(20)
+    await world.run()
+    assert world.indexed and not world.refused

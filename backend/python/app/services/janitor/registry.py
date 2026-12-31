@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.sources.custom_source.cleanup import CustomSourceCleanupTask
+from app.connectors.sources.custom_source.watch_task import CustomSourceWatchTask
 from app.connectors.sources.localKB.push.orphan_sweep import PushOrphanSweep
 from app.core.org_context import spawn_detached
 from app.services.janitor.connector_cache import ConnectorCacheOrphansTask
@@ -20,6 +22,7 @@ from app.services.janitor.tasks.conversation_record_redaction import (
 )
 from app.services.janitor.tasks.crm_orphans import CrmOrphansTask
 from app.services.janitor.tasks.dangling_graph_edges import DanglingGraphEdgesTask
+from app.services.janitor.tasks.orphan_code_blocks import OrphanCodeBlocksTask
 from app.services.janitor.tasks.orphan_graph_nodes import OrphanGraphNodesTask
 from app.services.janitor.tasks.orphan_vector_points import OrphanVectorPoints
 from app.services.janitor.tasks.project_purge import ProjectPurgeTask
@@ -41,11 +44,13 @@ if TYPE_CHECKING:
 
 def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -> list[JanitorTask]:  # noqa: ANN401
     """The shared tasks, in the order each tick runs them."""
+    from app.connectors.sources.custom_source.removal import SourceRemovalTask
     from app.services.chat_attachments.abandoned import ChatAbandonedUploadsTask
     from app.services.chat_attachments.cancelled import ChatCancelledUploadsTask
 
     return [
         HeartbeatTask(),
+        CustomSourceWatchTask(),
         PushOrphanSweep(),
         ChatAbandonedUploadsTask(),
         ChatCancelledUploadsTask(),
@@ -58,13 +63,16 @@ def default_tasks(app_container: Any, graph_provider: IGraphDBProvider | None) -
         TempDirsTask(),
         ConnectorCacheOrphansTask(),
         KbAbandonedUploads(),
+        CustomSourceCleanupTask(),
         StreamGroupsTask(),
         OrgRedisKeysTask(),
+        SourceRemovalTask(),
         CrmOrphansTask(),
         OrphanGraphNodesTask(),
         UngrantedPerUserRecords(),
         OrphanVectorPoints(),
         DanglingGraphEdgesTask(),
+        OrphanCodeBlocksTask(),
     ]
 
 

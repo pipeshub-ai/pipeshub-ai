@@ -3,7 +3,8 @@
 Uses Redis >= 8.4 with the Redis Query Engine (RediSearch module built-in).
 Hybrid search combines, each leg an ``FT.SEARCH``:
   - Dense KNN leg   (HNSW index on the ``dense_embedding`` field)
-  - Lexical BM25 leg (TEXT index on ``page_content``)
+  - Lexical leg (TEXT index on ``page_content``): BM25; with a filter, term frequency times an IDF counted over the points the
+    filter admits (``readable_idf``)
   - Fused by RRF here (``fusion.rrf``), so equal scores are ranked by id rather than by where Redis holds the points.
 
 Storage layout
@@ -104,6 +105,7 @@ from app.services.vector_db.models import (
     VectorPoint,
     WireCosts,
 )
+from app.services.vector_db.readable_idf import established, idf, is_filtered
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.errors import (
     FilterFieldNotIndexed,
@@ -114,20 +116,24 @@ from app.services.vector_db.redis.utils import (
     bytes_to_vector,
     coerce_payload_hash_value,
     decode_hash_doc,
+    escape_redisearch_text,
     fields_match,
     filter_expression_to_redis_query,
     ft_search_cut,
+    ft_search_total,
     hash_doc_to_payload,
     parse_aggregate_rows,
     parse_ft_scored_keys,
     parse_ft_search_reply,
     parse_search_rows,
     query_fields,
+    query_words,
     redisearch_any_term_query,
     refuse_unsafe_ids,
     scope_query,
     vector_point_to_hash_fields,
     vector_to_bytes,
+    weighted_terms_query,
     whole_ft_reply,
     within_values_count,
 )
@@ -202,6 +208,8 @@ async def _all_or_cancel(*coros: Coroutine[Any, Any, _T]) -> list[_T]:
 # dialect 2 answers "Unknown field". Every FT.SEARCH / FT.AGGREGATE names it rather than depend on the server's DEFAULT_DIALECT.
 # Search queries are also checked against the schema (`_require_indexed`), so every path raises the same typed error.
 _DIALECT = ("DIALECT", "2")
+# The counts of one search's words sent side by side.
+_COUNTS_AT_ONCE = 8
 # Points one exact search scans (``exact_search_max_points``). Lower than the other stores: the brute-force leg's cost follows the
 # number of admitted records in its TAG union, and 40k points of short records took ~0.5 s on a laptop-sized node.
 EXACT_SEARCH_MAX_POINTS = 20_000
@@ -1683,10 +1691,12 @@ class RedisVectorService(IVectorDBService):
             return []
 
         filter_query = ""
+        held: frozenset[str] = frozenset()
         if req.filter is not None and not req.filter.is_empty():
             filter_query = filter_expression_to_redis_query(req.filter)
         if req.scope_filter is not None:
-            scope = await self._scope_query(idx, req.scope_filter)
+            held = await self._connectors_held(idx, req.scope_filter)
+            scope = await self._scope_query(idx, req.scope_filter, held)
             filter_query = scope if filter_query in ("", "*") else f"({filter_query}) {scope}"      # ANDed with the request's own filter, never in its place
 
         text_query = redisearch_any_term_query(req.text_query or "")
@@ -1694,6 +1704,11 @@ class RedisVectorService(IVectorDBService):
         # Same typed refusal as the FT.SEARCH paths (the server would also error here, but with a message only).
         await self._require_indexed(idx, search_query, filter_query)
         await self._require_complete_for_read(idx, search_query, filter_query)
+
+        scorer: tuple[str, ...] = ()
+        if text_query and is_filtered(req):
+            weights = await self._word_weights(idx, req, filter_query, held)
+            search_query, scorer = weighted_terms_query(weights, filter_query), ("SCORER", "DISMAX")
 
         # What each leg's replies said: a leg the server cut short (its TIMEOUT, or another limit) answered with part of its matches, maybe none.
         cut: dict[str, str] = {}
@@ -1705,7 +1720,7 @@ class RedisVectorService(IVectorDBService):
                 cut[leg] = reason
 
         if req.dense_query is None:
-            found = await read_leg(lambda size: self._text_only_search(idx, search_query, size, heard=partial(_heard, "text")), limit)
+            found = await read_leg(lambda size: self._text_only_search(idx, search_query, size, *scorer, heard=partial(_heard, "text")), limit)
             return self._flag_cut(found, cut, decisive="text")
 
         # The legs are searched apart and fused here, not by FT.HYBRID: inside a leg Redis ranks equal scores by where it holds the points,
@@ -1726,7 +1741,8 @@ class RedisVectorService(IVectorDBService):
             return parse_ft_scored_keys(reply, field)
 
         async def _lexical(size: int) -> list[tuple[str, float]]:
-            return await _keys("lexical", ["FT.SEARCH", idx, search_query, *_DIALECT, "WITHSCORES", "NOCONTENT", "LIMIT", "0", str(size)])
+            return await _keys("lexical", ["FT.SEARCH", idx, search_query, *_DIALECT, *scorer, "WITHSCORES", "NOCONTENT",
+                                           "LIMIT", "0", str(size)])
 
         async def _dense(size: int) -> list[tuple[str, float]]:
             return await _keys("dense", ["FT.SEARCH", idx, knn_query, *_DIALECT, "RETURN", "1", _KNN_DISTANCE, "SORTBY", _KNN_DISTANCE, "ASC",
@@ -1773,6 +1789,27 @@ class RedisVectorService(IVectorDBService):
 
         return self._flag_cut(results, cut, decisive="dense")
 
+    async def _word_weights(self, idx: str, req: HybridSearchRequest, filter_query: str, held: frozenset[str]) -> dict[str, float]:
+        """Each query word's IDF over the points the search may read (:mod:`readable_idf`): one count per word and one of the points."""
+        counted = established(req)
+        if counted.scope_filter is not None:
+            scope = await self._scope_query(idx, counted.scope_filter, held, exclude_all=True)
+            own = "" if req.filter is None or req.filter.is_empty() else filter_expression_to_redis_query(req.filter)
+            filter_query = scope if own in ("", "*") else f"({own}) {scope}"
+        words = query_words(req.text_query or "")
+        gate = asyncio.Semaphore(_COUNTS_AT_ONCE)
+
+        async def _count(query: str) -> int:
+            async with gate:
+                reply = await self._ft_query("FT.SEARCH", idx, query, "NOCONTENT", "LIMIT", "0", "0", bounded=True)
+            if reason := ft_search_cut(reply):
+                degraded_notice.note(reason)
+            return ft_search_total(reply)
+
+        points, *holding = await _all_or_cancel(
+            _count(filter_query), *(_count(f"({filter_query}) ({escape_redisearch_text(word)})") for word in words))
+        return {word: idf(points, count) for word, count in zip(words, holding, strict=True)}
+
     @staticmethod
     def _flag_cut(results: list[SearchResult], cut: dict[str, str], *, decisive: str) -> list[SearchResult]:
         """The provider contract for a search answered from part of its legs' matches: the hits are kept, each carries the reason of the leg
@@ -1800,9 +1837,16 @@ class RedisVectorService(IVectorDBService):
             platform_events.emit("permission.scope_prefilter.dropped", store="redis", count=len(results) - len(kept))
         return kept if req.with_payload else [replace(r, payload={}) for r in kept]
 
-    async def _scope_query(self, idx: str, flt: ScopeFilter) -> str:
+    async def _connectors_held(self, idx: str, flt: ScopeFilter) -> frozenset[str]:
+        """The connectors the index holds; none for a filter that can match nothing, which needs no list."""
+        if sx.admits(flt) == sx.FALSE:
+            return frozenset()
+        held = await self.client.execute_command("FT.TAGVALS", idx, CONNECTOR_IDS_FIELD)  # type: ignore
+        return frozenset(v.decode() if isinstance(v, bytes) else str(v) for v in held)
+
+    async def _scope_query(self, idx: str, flt: ScopeFilter, held: frozenset[str], *, exclude_all: bool = False) -> str:
         """The scope filter as an FT query. "Every connector is current" needs the connectors the index holds that are not (RediSearch can only
-        exclude values): they are read with ``FT.TAGVALS`` just before the search. A connector that first appears in between could be missed; the
+        exclude values): ``held`` is read with ``FT.TAGVALS`` just before the search. A connector that first appears in between could be missed; the
         post-check still applies."""
         sx.check_size(flt, "Redis")
         refuse_unsafe_ids(flt)
@@ -1815,11 +1859,12 @@ class RedisVectorService(IVectorDBService):
         leave_out = [sx.Has(CONNECTOR_IDS_FIELD, tuple(sorted(flt.blocked)))]
         if PATH_IDS_FIELD not in await self._case_sensitive_fields(idx):      # an index from before the scope tags were case-sensitive
             leave_out += [sx.Has(PATH_IDS_FIELD, tuple(sorted(flt.excluded))), sx.Has(PATH_IDS_FIELD, tuple(sorted(flt.pending)))]
-        node = sx.relax(node, leave_out)
+        # ``exclude_all``: for a count, which no exact check follows. It must leave out every excluded point, and may leave out a few more.
+        if not exclude_all:
+            node = sx.relax(node, leave_out)
         outside: dict[str, tuple[str, ...]] = {}
         if node != sx.FALSE:
-            held = await self.client.execute_command("FT.TAGVALS", idx, CONNECTOR_IDS_FIELD)  # type: ignore
-            stale = tuple(sorted({v.decode() if isinstance(v, bytes) else str(v) for v in held} - set(flt.current)))
+            stale = tuple(sorted(held - flt.current))
             if len(stale) > sx.MAX_IDS["Redis"]:
                 raise ScopeFilterTooLarge(f"Redis: the index holds more than {sx.MAX_IDS['Redis']} connectors outside the filter")
             outside[CONNECTOR_IDS_FIELD] = stale
@@ -1845,7 +1890,7 @@ class RedisVectorService(IVectorDBService):
         return cache[idx][1]
 
     async def _text_only_search(
-        self, idx: str, query: str, limit: int, *, heard: Callable[[Any], None] | None = None,
+        self, idx: str, query: str, limit: int, *scorer: str, heard: Callable[[Any], None] | None = None,
     ) -> list[SearchResult]:
         """Text-only FT.SEARCH — used only when no dense query is provided.
 
@@ -1856,7 +1901,7 @@ class RedisVectorService(IVectorDBService):
         """
         raw = await self._ft_query(
             "FT.SEARCH", idx, query or "*",
-            "WITHSCORES", "LIMIT", "0", str(limit),
+            *scorer, "WITHSCORES", "LIMIT", "0", str(limit),
             bounded=True,
         )
         if heard is not None:

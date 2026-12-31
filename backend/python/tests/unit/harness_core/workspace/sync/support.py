@@ -53,7 +53,7 @@ class FakeSyncHarness:
         from harness_core.workspace.sync.storage_classes import REFERENCES_DIR
 
         workspace = self.strategy.mount(ROOT, source="tenant-a/session-sync/workspace")
-        extra = (references_mount_for(workspace, REFERENCES_DIR, 64),) if self.references else ()
+        extra = (references_mount_for(workspace, REFERENCES_DIR, 64, 1024),) if self.references else ()
         return SandboxSpec(
             image_digest="fake@sha256:" + "0" * 64,
             mode=RuntimeMode.DOCKER_HARDENED,

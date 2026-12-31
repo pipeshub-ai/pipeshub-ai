@@ -7,10 +7,10 @@
  * browser asked for and what the server converted; a test that cannot count fails.
  */
 import { test, expect } from '../fixtures/api-context.fixture';
-import { request, type APIRequestContext } from '@playwright/test';
+import { request, type APIRequestContext, type Browser } from '@playwright/test';
 import { loginViaUI } from '../helpers/login.helper';
 import { ensureSmtpConfigured } from '../helpers/smtp.helper';
-import { acceptInvite, deleteUserByEmail, uniqueMemberEmail } from '../helpers/members.helper';
+import { acceptInvite, deleteUserByEmail, inviteByApi, shareKbWith, uniqueMemberEmail, type Member } from '../helpers/members.helper';
 import {
   MIME,
   countConversions,
@@ -249,65 +249,60 @@ test.describe('Citation viewer cache', () => {
     expect(call.bytes).toBe(0);
   });
 
-  test('logout clears the record cache', async ({ browser, apiContext }) => {
-    const a = await upload(kbId, `logout-${stamp}.txt`, MIME.txt, textDoc('logout', stamp));
-    const email = process.env.TEST_USER_EMAIL;
-    const password = process.env.TEST_USER_PASSWORD;
-    expect(email && password, 'TEST_USER_EMAIL and TEST_USER_PASSWORD must be set').toBeTruthy();
-
-    // A session of its own, so signing out does not end the session the other tests share.
-    const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
-    try {
-      const page = await context.newPage();
-      await loginViaUI(page, email!, password!);
-      const log = recordStreamLog(page);
-      await askCitedQuestion(page, [{ record: a, claim: 'Claim logout', content: 'The cited passage sits here.' }]);
-      await jumpTo(page, 1);
-      await expect(rendererNode(page)).toBeVisible({ timeout: 60_000 });
-      await log.settled();
-      expect(log.bodies(a.id)).toHaveLength(1);
-
-      await logoutViaUi(page);
-      await loginViaUI(page, email!, password!);
-      log.reset();
-      await askCitedQuestion(page, [{ record: a, claim: 'Claim logout again', content: 'The cited passage sits here.' }]);
-      await jumpTo(page, 1);
-      await expect(rendererNode(page)).toBeVisible({ timeout: 60_000 });
-      await log.settled();
-      const [call] = log.forRecord(a.id);
-      expect(call.status).toBe(200);
-      expect(call.ifNoneMatch, 'a new session should not send the old validator').toBeNull();
-    } finally {
-      await context.close();
-    }
-  });
-
-  test('a second user in the same browser gets no cached content', async ({ browser, apiContext }) => {
+  // A sign-out ends every session of its account, in every browser. The account the other tests share would lose its
+  // own, so the two tests below sign out a person invited for them.
+  test('logout clears the record cache', { tag: '@disposable' }, async ({ browser, apiContext }) => {
     test.setTimeout(420_000);
-    expect(await ensureSmtpConfigured(apiContext), 'SMTP must be configured to invite the second user').toBe(true);
-    const secret = await upload(kbId, `private-${stamp}.txt`, MIME.txt, Buffer.from(`PRIVATE-${stamp} ${'confidential '.repeat(50)}`));
-    const email = process.env.TEST_USER_EMAIL;
-    const password = process.env.TEST_USER_PASSWORD;
-    expect(email && password, 'TEST_USER_EMAIL and TEST_USER_PASSWORD must be set').toBeTruthy();
-    const memberEmail = uniqueMemberEmail('viewer-cache');
-    await inviteMember(apiContext, memberEmail);
-
-    try {
-      const member = await acceptInvite(browser, memberEmail);
+    const a = await upload(kbId, `logout-${stamp}.txt`, MIME.txt, textDoc('logout', stamp));
+    await withTeammates(browser, apiContext, ['viewer-logout'], async ([reader]) => {
+      await shareKbWith(apiContext, kbId, reader.email);
       const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
       try {
         const page = await context.newPage();
-        await loginViaUI(page, email!, password!);
-        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private', content: `PRIVATE-${stamp}` }]);
+        await loginViaUI(page, reader.email, reader.password);
+        const log = recordStreamLog(page);
+        await askCitedQuestion(page, [{ record: a, claim: 'Claim logout', content: 'The cited passage sits here.' }]);
+        await jumpTo(page, 1);
+        await expect(rendererNode(page)).toBeVisible({ timeout: 60_000 });
+        await log.settled();
+        expect(log.bodies(a.id)).toHaveLength(1);
+
+        await logoutViaUi(page, reader);
+        await loginViaUI(page, reader.email, reader.password);
+        log.reset();
+        await askCitedQuestion(page, [{ record: a, claim: 'Claim logout again', content: 'The cited passage sits here.' }]);
+        await jumpTo(page, 1);
+        await expect(rendererNode(page)).toBeVisible({ timeout: 60_000 });
+        await log.settled();
+        const [call] = log.forRecord(a.id);
+        expect(call.status).toBe(200);
+        expect(call.ifNoneMatch, 'a new session should not send the old validator').toBeNull();
+      } finally {
+        await context.close();
+      }
+    });
+  });
+
+  test('a second user in the same browser gets no cached content', { tag: '@disposable' }, async ({ browser, apiContext }) => {
+    test.setTimeout(420_000);
+    const secret = await upload(kbId, `two-users-${stamp}.txt`, MIME.txt, Buffer.from(`PRIVATE-${stamp} ${'confidential '.repeat(50)}`));
+    await withTeammates(browser, apiContext, ['viewer-first', 'viewer-second'], async ([first, second]) => {
+      await shareKbWith(apiContext, kbId, first.email);
+      const context = await browser.newContext({ storageState: { cookies: [], origins: [] } });
+      try {
+        const page = await context.newPage();
+        await loginViaUI(page, first.email, first.password);
+        // The page also shows the file's name and the text an answer quotes, so only the file's content may hold the private words.
+        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private', content: 'The cited passage sits here.' }]);
         await jumpTo(page, 1);
         await expect(page.getByText(`PRIVATE-${stamp}`).first()).toBeVisible({ timeout: 60_000 });
-        await logoutViaUi(page);
+        await logoutViaUi(page, first);
 
         // The second user signs in in the same browser context and opens the record by its citation.
         await page.goto('/login/');
-        await loginViaUI(page, member.email, member.password);
+        await loginViaUI(page, second.email, second.password);
         const log = recordStreamLog(page);
-        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private again', content: `PRIVATE-${stamp}` }]);
+        await askCitedQuestion(page, [{ record: secret, claim: 'Claim private again', content: 'The cited passage sits here.' }]);
         await jumpTo(page, 1);
         // The details call refuses first, so no stream request is expected; give any stray one time to show.
         await page.waitForTimeout(5_000);
@@ -317,9 +312,7 @@ test.describe('Citation viewer cache', () => {
       } finally {
         await context.close();
       }
-    } finally {
-      await deleteUserByEmail(apiContext, memberEmail);
-    }
+    });
   });
 
   // ── A connector record ─────────────────────────────────────────────────
@@ -449,9 +442,25 @@ test.describe('Citation viewer cache', () => {
 
 // ── helpers local to this spec ───────────────────────────────────────────
 
-async function inviteMember(apiContext: APIRequestContext, email: string): Promise<void> {
-  const r = await apiContext.post('/api/v1/users/bulk/invite', { data: { emails: [email] } });
-  expect(r.ok(), `inviting ${email} answered ${r.status()}`).toBe(true);
+/** Runs `body` with people invited for it, one per label, and removes them again. */
+async function withTeammates(
+  browser: Browser,
+  apiContext: APIRequestContext,
+  labels: string[],
+  body: (members: Member[]) => Promise<void>,
+): Promise<void> {
+  expect(await ensureSmtpConfigured(apiContext), 'SMTP must be configured to invite a teammate').toBe(true);
+  const emails = labels.map(uniqueMemberEmail);
+  try {
+    const members: Member[] = [];
+    for (const email of emails) {
+      await inviteByApi(apiContext, email);
+      members.push(await acceptInvite(browser, email));
+    }
+    await body(members);
+  } finally {
+    for (const email of emails) await deleteUserByEmail(apiContext, email);
+  }
 }
 
 async function usedHeap(page: import('@playwright/test').Page): Promise<number> {

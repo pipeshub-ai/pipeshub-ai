@@ -54,10 +54,22 @@ concurrency:
   group: perf-vector-write-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   harness-selftest:
     name: Harness self-tests
-    if: github.event_name == 'pull_request'
+    needs: rerun-gate
+    if: github.event_name == 'pull_request' && !contains(needs.rerun-gate.outputs.passed, '"harness-selftest"')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -89,7 +101,8 @@ jobs:
 
   gates:
     name: Gate tests (${{ github.event.inputs.gate }})
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.gate != 'w1-ab'
+    needs: rerun-gate
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.gate != 'w1-ab' && !contains(needs.rerun-gate.outputs.passed, '"gates"')
     # The 4-CPU runner of perf-indexing.yml: budgets are only comparable on it.
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
     timeout-minutes: 180
@@ -166,7 +179,8 @@ jobs:
   w1-store-ab:
     name: W1 store-level A/B (real Qdrant)
     # A fork's pull request never reaches the 4-CPU runner.
-    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.event.inputs.gate == 'w1-ab')
+    needs: rerun-gate
+    if: ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.event.inputs.gate == 'w1-ab')) && !contains(needs.rerun-gate.outputs.passed, '"w1-store-ab"')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
     timeout-minutes: 150
     env:

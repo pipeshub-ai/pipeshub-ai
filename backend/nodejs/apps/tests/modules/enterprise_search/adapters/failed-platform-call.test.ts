@@ -17,6 +17,7 @@ import { senderHistoryCheck } from '../../../../src/modules/enterprise_search/ut
 import { configureHeldSources, historyForModel, sourcesGivenBy, turnLabelMayLack, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../controller/chat-test-harness';
+import { answersWithoutLabels } from '../helpers/unlabelled-store';
 
 /** An answer whose run asked a database, by whether the call answered or failed. */
 
@@ -62,6 +63,7 @@ describe('an answer whose run asked a database', () => {
         return q.order === 'desc' ? kept.reverse() : kept;
       },
       listMessageLabels: async () => new Map(),
+      listLabelledAnswers: answersWithoutLabels,
       listRedactedRecordIds: async () => [],
       sourcesReadOf: async () => new Map(),
       listStepsOfRuns: async () => rows.filter((r) => r.messageType === 'bot_response').map(({ runId, parts, sourcesRead }) => ({ runId, removed: false, parts, sourcesRead })),

@@ -43,6 +43,10 @@ NOT_STARTED = ProgressStatus.NOT_STARTED.value
 CONTENT = b"the same quarterly report, uploaded twice"
 ORG = "org-1"
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+TWIN_VRID = "vr-twin"  # the id of the finished record of add_twin
+FINISHED_COPIES = {(ORG, TWIN_VRID)}
+
 
 class RecordsStore:
     """The records collection, with the queries dedup and promotion run against it."""
@@ -183,7 +187,7 @@ def add_twin(store: RecordsStore, processor: EventProcessor, extraction: str, **
     store.add("twin", **{
         "md5Checksum": md5_of(processor),
         "indexingStatus": COMPLETED,
-        "virtualRecordId": "vr-twin",
+        "virtualRecordId": TWIN_VRID,
         "extractionStatus": extraction,
         "processingStartedAt": get_epoch_timestamp_in_ms(),
         **fields,
@@ -200,6 +204,7 @@ PENDING = [QUEUED, IN_PROGRESS, ProgressStatus.PAUSED.value]
 
 
 class TestTwinStillEnriching:
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.parametrize("pending", PENDING)
     async def test_the_duplicate_is_searchable_at_once_and_owes_its_enrichment(self, store, processor, pending) -> None:
         add_twin(store, processor, pending)
@@ -215,6 +220,7 @@ class TestTwinStillEnriching:
         assert copy[ENTITIES_OWED_DUE_AT_FIELD] > get_epoch_timestamp_in_ms()
         assert "lastExtractionTimestamp" not in copy, "the settle stamps the outcome, not the attach"
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_an_unreadable_named_entity_flag_writes_the_copy_owing_its_mentions(self, store, processor, monkeypatch) -> None:
         async def unreadable(_config_service: object, *, raise_on_error: bool = False) -> bool:
             if raise_on_error:
@@ -229,6 +235,7 @@ class TestTwinStillEnriching:
         copy = store.records["dup"]
         assert copy["indexingStatus"] == COMPLETED and copy[ENTITIES_OWED_FIELD] is True
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_status_and_markers_are_one_write(self, store, processor) -> None:
         add_twin(store, processor, QUEUED)
 
@@ -242,6 +249,7 @@ class TestTwinStillEnriching:
             if key == "dup" and fields.get("indexingStatus") != COMPLETED
         ), "no marker is written apart from the status"
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_a_store_whose_schema_lacks_the_markers_gets_the_copy_as_before_they_existed(self, store, processor) -> None:
         """A mixed fleet mid-upgrade: the live record schema does not declare the owed markers yet, so the copy is written COMPLETED and owes nothing."""
         store.owed_fields_accepted = False
@@ -253,6 +261,7 @@ class TestTwinStillEnriching:
         assert copy["indexingStatus"] == COMPLETED and copy["extractionStatus"] == COMPLETED
         assert not ({CLASSIFY_OWED_FIELD, ENTITIES_OWED_FIELD, CLASSIFY_OWED_DUE_AT_FIELD, ENTITIES_OWED_DUE_AT_FIELD} & copy.keys())
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.parametrize("twin_extraction", [QUEUED, IN_PROGRESS, ProgressStatus.PAUSED.value, COMPLETED, FAILED, NOT_STARTED])
     async def test_the_copy_never_carries_an_in_flight_extraction_status(self, store, processor, twin_extraction) -> None:
         add_twin(store, processor, twin_extraction)
@@ -261,6 +270,7 @@ class TestTwinStillEnriching:
 
         assert store.records["dup"]["extractionStatus"] not in PENDING
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_a_deferred_twin_keeps_first_use(self, store, processor) -> None:
         add_twin(store, processor, NOT_STARTED, extractionDeferred=True)
 
@@ -316,6 +326,7 @@ class TestOtherCollectionCopyReachesAFinalExtraction:
         assert store.records["dup"]["extractionStatus"] not in PENDING
         assert CLASSIFY_OWED_FIELD not in store.records["dup"]
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_a_finished_twin_in_another_collection_lends_its_vrid_as_before(self, store, processor) -> None:
         add_twin(store, processor, FAILED, col="slack_records")
         store.add("dup", indexingStatus=QUEUED, extractionStatus=NOT_STARTED, col="drive_records")
@@ -327,6 +338,7 @@ class TestOtherCollectionCopyReachesAFinalExtraction:
 
 
 class TestTwinAlreadyFinished:
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.parametrize("final", [COMPLETED, FAILED, NOT_STARTED])
     async def test_the_duplicate_still_owes_its_enrichment_to_the_settle(self, store, processor, final) -> None:
         """Even a final twin: the uniform rule needs no second read of the twin, and the inline settle clears it."""
@@ -340,6 +352,7 @@ class TestTwinAlreadyFinished:
         assert store.records["dup"][CLASSIFY_OWED_FIELD] is True
         assert store.copied_relationships == [("twin", "dup")]
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_a_redelivered_duplicate_ends_in_the_same_state(self, store, processor) -> None:
         add_twin(store, processor, COMPLETED)
         await dedup(store, processor)
@@ -354,6 +367,7 @@ class TestTwinAlreadyFinished:
 
 
 class TestTheTwinCannotBeReadAfterQueueing:
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_a_failed_read_fails_the_attempt_instead_of_acknowledging_it(self, store, processor) -> None:
         add_twin(store, processor, NOT_STARTED, indexingStatus=IN_PROGRESS)
         store.before_write[("dup", QUEUED)] = lambda: store.failing_reads.add("twin")
@@ -429,6 +443,7 @@ class TestTwinFinishesWhileTheDuplicateIsQueued:
     # Both sites of the selection read must treat an indexed twin as lendable whatever its classification is doing:
     # the first read (``select_duplicate``) and this re-read after the QUEUED write. A mutant that keeps the old "wait for
     # extraction" rule at the re-read only (mutant M1) lets the copy fall through to "index it itself" for the in-flight values.
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.parametrize("twin_extraction", [COMPLETED, QUEUED, IN_PROGRESS, "PAUSED"])
     async def test_a_twin_finishing_between_the_check_and_the_queued_write_is_not_missed(
         self, store, processor, twin_extraction: str
@@ -472,6 +487,7 @@ def twin_being_indexed(store: RecordsStore, processor: EventProcessor) -> MagicM
 
 
 class TestTheIntervalBetweenIndexingAndEnrichment:
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_a_duplicate_arriving_then_gets_the_twins_later_enrichment(self, store, processor) -> None:
         ctx = twin_being_indexed(store, processor)
         ctx.settings = {"enrichment_follows": True}
@@ -485,6 +501,7 @@ class TestTheIntervalBetweenIndexingAndEnrichment:
         assert store.records["dup"]["extractionStatus"] == NOT_STARTED
         assert store.records["dup"][CLASSIFY_OWED_FIELD] is True
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_a_twin_with_no_enrichment_running_is_copied_as_not_started_straight_away(self, store, processor) -> None:
         ctx = twin_being_indexed(store, processor)
         ctx.settings = {}
@@ -545,6 +562,7 @@ class TestAttachedDuplicateParsingStatus:
     """The stale-record scan requeues a record whose parse is IN_PROGRESS while its indexing is
     not, so an attached duplicate must never be left there (it would be requeued and attached again)."""
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     @pytest.mark.parametrize("parsed", [COMPLETED, ProgressStatus.EMPTY.value])
     async def test_a_duplicate_takes_its_finished_twins_parse(self, store, processor, parsed) -> None:
         add_twin(store, processor, COMPLETED, parsingStatus=parsed)
@@ -552,6 +570,7 @@ class TestAttachedDuplicateParsingStatus:
         assert decision.skip_indexing is True
         assert store.records["dup"]["parsingStatus"] == parsed
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_a_twin_with_no_parse_status_leaves_the_duplicates_alone(self, store, processor) -> None:
         add_twin(store, processor, COMPLETED)
         store.records.setdefault("dup", {"_key": "dup", "orgId": ORG, "recordType": "FILE"})
@@ -565,6 +584,7 @@ class TestWhatManyCopiesCost:
 
     COPIES = 25
 
+    @pytest.mark.usefixtures("finished_copies_are_of_the_content")
     async def test_n_attaching_copies_cost_a_linear_walk_and_no_reconcile(self, store, processor, monkeypatch) -> None:
         from app.modules.indexing.duplicate_reconcile import DuplicateReconciler
 

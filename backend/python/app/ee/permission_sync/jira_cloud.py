@@ -215,55 +215,44 @@ class JiraCloudPermissionsMixin:
         status: int,
         stage: str,
     ) -> Optional[list[Permission]]:
-        """Build a single-user BROWSE permission for the authenticated Jira account
-        when the permission-scheme endpoints return 403 for this project (the
-        account isn't a project admin). 401/transient failures return None from
-        the scheme fetch; the caller keeps the project's stored access.
+        """Jira refused (403) to share who may open this project: the connected account isn't a project admin.
 
-        Mirrors the ``_app_roles_forbidden`` fallback in
-        ``_fetch_application_roles_to_groups_mapping``: rather than indexing
-        the project with no ACLs (which would silently hide it from search
-        results across the org), give the account that fetched the issues
-        direct READ access. The connector creator reaches it through the
-        ``authenticatedAs`` link when their PipesHub email differs.
+        The project is noted, so ``_keep_stored_project_access`` keeps the access already stored on it. What is
+        returned is for a project with nothing stored: direct READ for the account that fetched the issues, never
+        the organisation. The connector creator reaches it through the ``authenticatedAs`` link when their PipesHub
+        email differs. None when that account's email is unknown: nothing is written for the project then.
         """
-        jira_email = self._authenticated_jira_email
-        if jira_email:
-            self.logger.warning(
-                "%s for %s returned %s — Jira account lacks Administer Projects. "
-                "Granting the Jira account direct BROWSE access instead of dropping "
-                "all ACLs for this project.",
-                stage, project_key, status,
-            )
-            await self.notify(
-                type=NotificationType.CONNECTOR_WARNING,
-                severity=NotificationSeverity.WARNING,
-                title=self._notification_title(f"couldn't read permissions for project {project_key}"),
-                message=(
-                    f"The connector's Jira account ({jira_email}) can't read the permission scheme "
-                    f"for {project_key}. Grant it project admin on {project_key}; until then, only that "
-                    "Jira account (and the connector owner through it) can access this project's "
-                    "issues in PipesHub."
-                ),
-                payload={
-                    "redirect_link": f"{self.site_url}/plugins/servlet/project-config/{project_key}/permissions",
-                },
-            )
-            # the account id too, so the grant reaches that account's own node where the connector keeps one
-            return [Permission(
-                entity_type=EntityType.USER,
-                email=jira_email,
-                external_id=self._authenticated_jira_account_id,
-                type=PermissionType.READ,
-            )]
-
-        # A 403 doesn't say the project grants no one; saving [] would replace its stored access.
+        self._projects_scheme_refused.add(project_key)
         self.logger.warning(
-            "%s for %s returned %s and the authenticated Jira account email is unknown — "
-            "keeping the project's stored access.",
+            "%s for %s returned %s: the connected Jira account needs project admin. Keeping the project's stored "
+            "access; with nothing stored, only the connected account is granted, when its email is known",
             stage, project_key, status,
         )
-        return None
+        jira_email = self._authenticated_jira_email
+        account = f"the connector's Jira account{f' ({jira_email})' if jira_email else ''}"
+        await self.notify(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=self._notification_title(f"couldn't read permissions for project {project_key}"),
+            message=(
+                f"Jira refused to share who can open {project_key}, so the sync can finish only in part. PipesHub "
+                "keeps the access it last read, even for someone since removed from the project in Jira. If it has "
+                f"never read this project's access, nobody but {account}, and the connector owner through it, can "
+                f"open it. Give that account project admin on {project_key}; the next sync then updates access."
+            ),
+            payload={
+                "redirect_link": f"{self.site_url}/plugins/servlet/project-config/{project_key}/permissions",
+            },
+        )
+        if not jira_email:
+            return None
+        # the account id too, so the grant reaches that account's own node where the connector keeps one
+        return [Permission(
+            entity_type=EntityType.USER,
+            email=jira_email,
+            external_id=self._authenticated_jira_account_id,
+            type=PermissionType.READ,
+        )]
 
     async def _fetch_project_permission_scheme(
         self,
@@ -302,10 +291,10 @@ class JiraCloudPermissionsMixin:
             )
 
             if scheme_response.status != HttpStatusCode.OK.value:
-                # Only a 403 is a genuine permission problem (the account isn't a project admin) →
-                # grant the creator direct BROWSE so the project isn't hidden, and notify. A 401
-                # (auth/token) or a 5xx/429 is transient — return None; the caller keeps the
-                # project's stored access this run.
+                # Only a 403 is a genuine permission problem (the account isn't a project admin):
+                # notify, and grant the connected account if nothing is stored. A 401
+                # (auth/token) or a 5xx/429 is transient — return None. Either way the caller keeps
+                # the project's stored access this run.
                 if scheme_response.status == HttpStatusCode.FORBIDDEN.value:
                     return await self._fallback_permissions_for_forbidden_scheme(
                         project_key=project_key,
@@ -337,7 +326,7 @@ class JiraCloudPermissionsMixin:
             )
 
             if grants_response.status != HttpStatusCode.OK.value:
-                # Same rule as the scheme fetch above: 403 → creator-browse fallback + notify;
+                # Same rule as the scheme fetch above: 403 → notify + connected-account fallback;
                 # 401/5xx/429 → None; the caller keeps the project's stored access.
                 if grants_response.status == HttpStatusCode.FORBIDDEN.value:
                     return await self._fallback_permissions_for_forbidden_scheme(
@@ -725,6 +714,7 @@ class JiraCloudPermissionsMixin:
         # A group this read leaves unread is unknown to level readers, though the graph keeps its stored members.
         self._group_members = {}
         self._groups_complete = False
+        self._principals_stored = {}  # roles are read after groups, and add theirs
         if await self._copies_no_source_access():
             return {}
         try:
@@ -812,6 +802,7 @@ class JiraCloudPermissionsMixin:
             if user_groups_batch:
                 for entry in user_groups_batch:
                     await self.data_entities_processor.on_new_user_groups([entry])
+                    self._principals_stored[("user_group", entry[0].source_user_group_id)] = True
             else:
                 self.logger.info("No groups with valid members to sync")
             # After the writes: the owner is told only what was saved.
@@ -963,7 +954,7 @@ class JiraCloudPermissionsMixin:
                         continue
 
                     role_id = role_url.rstrip('/').split('/')[-1]
-                    self._role_ids[role_name] = role_id
+                    self._role_ids.setdefault(project_key, {})[role_name] = role_id
 
                     role_response = await self._call_with_retry(
                         lambda ds, role_id=role_id: ds.get_project_role(
@@ -1237,6 +1228,7 @@ class JiraCloudPermissionsMixin:
         # Step 4: Sync all roles in batch
         if roles_to_sync:
             await self.data_entities_processor.on_new_app_roles([(role, _listed(m, listed)) for role, m in roles_to_sync])
+            self._principals_stored.update({("role", role.source_role_id): True for role, _ in roles_to_sync})
             self.logger.info(
                 f"Synced {total_roles} project roles with {total_members} direct user members"
             )
@@ -1795,6 +1787,25 @@ class JiraCloudPermissionsMixin:
             return None
         return sorted({str(g["groupId"]) for groups in self._app_roles_mapping.values() for g in groups if g.get("groupId")})
 
+    async def _comment_readers_stored(self, comment: dict[str, Any], grants: list[Permission]) -> bool:
+        """Whether the role or group a restricted comment names, or every group with product access for an internal note, is
+        stored. The write drops a grant to one that is not (a role or group whose members could not be read on a first
+        sync), which would leave the comment without those readers. One not written this sync counts when it is kept from
+        an earlier one. A product access group a complete group read left out (an app's) has no people to miss."""
+        if not comment.get("visibility") and self._groups_complete:
+            grants = [g for g in grants if g.external_id in self._group_members] or grants
+        for grant in grants:
+            key = ("role" if grant.entity_type == EntityType.ROLE else "user_group", str(grant.external_id))
+            if key not in self._principals_stored:
+                try:
+                    self._principals_stored[key] = await self.data_entities_processor.principal_is_stored(
+                        key[0], self.connector_id, key[1])
+                except Exception as e:
+                    raise StoredAccessReadError(f"Could not read whether {key[0]} {key[1]} is stored") from e
+            if not self._principals_stored[key]:
+                return False
+        return bool(grants)
+
     async def _restricted_comment_records(
         self, issue_record: TicketRecord, comments: list[Any], project_key: str, issue_key: str, *, stored: bool,
     ) -> tuple[list[tuple[Record, list[Permission], bool]], list[str], bool]:
@@ -1853,15 +1864,15 @@ class JiraCloudPermissionsMixin:
             )
             record.indexing_status = issue_record.indexing_status
             grants = restricted_comment_grants(
-                comment, project_key=project_key, role_ids=self._role_ids, group_ids_by_name=self._group_ids_by_name,
+                comment, project_key=project_key, role_ids=self._role_ids.get(project_key, {}), group_ids_by_name=self._group_ids_by_name,
                 product_access_groups=product_access_groups,
             )
             # Unlicensed, roles and groups are not read: no grant is expected, and the processor keeps the stored ones.
-            if not grants and not await self._copies_no_source_access():
+            if not await self._copies_no_source_access() and not await self._comment_readers_stored(comment, grants):
                 unresolved = True
                 self.logger.warning(
-                    "Comment %s of issue %s names no role, group or product access that could be read; "
-                    "no one reads it until a sync resolves it", comment["id"], issue_key,
+                    "Comment %s of issue %s names a role, group or product access that could not be read or is not stored; "
+                    "its readers are incomplete until a sync resolves it", comment["id"], issue_key,
                 )
             out.append((record, grants, changed))
         return out, await self._with_their_files(list(stored_by_id.values())), unresolved

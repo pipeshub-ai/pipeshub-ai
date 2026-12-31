@@ -40,6 +40,7 @@ axiosRetry(axios, RETRY_POLICY);
 validateEnvFlags();
 validateAgentHarnessEnvironment();
 import { Application } from './app';
+import { startFirstPass } from './modules/user_management/services/older-changes.service';
 
 const app = new Application();
 const logger = Logger.getInstance();
@@ -76,6 +77,9 @@ process.on('SIGINT', () => shutdown.signal('SIGINT'));
     });
     await app.preInitMigration();
     await app.initialize();
+    await app.forgetMarksAfterRestore();
+    // Until the first pass that runMigration starts has ended.
+    startFirstPass();
     await app.start();
     started();
     if (isFirstApiProcess()) await app.runMigration();

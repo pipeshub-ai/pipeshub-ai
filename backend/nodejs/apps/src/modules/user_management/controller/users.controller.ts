@@ -19,8 +19,6 @@ import {
   SCHEDULE_ERASER,
   ScheduleEraser,
 } from '../../agent-harness/ports/schedules';
-// Deactivation (isDisabled) has no repository method yet; it reads and writes the Mongo document directly.
-import { setAccountDisabled } from '../../../libs/repositories/agent-harness/org-deletion';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -195,6 +193,7 @@ import {
   endEarlierAccess,
   revokeUserAccess,
   revokeUserSessions,
+  rotateCreatorClientSecrets,
   runRemovalSteps,
   withActiveHeir,
   withProjectsLeft,
@@ -206,6 +205,10 @@ import {
   ProjectFileAccessService,
   type TakenAccess,
 } from '../services/project-file-access.service';
+import {
+  closeBeforeReturn,
+  RETURN_NOT_READY,
+} from '../services/account-return.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
@@ -794,8 +797,9 @@ export class UserController {
             new ServiceUnavailableError(USER_DEACTIVATE_NOT_RECORDED),
           );
         }
-        await setAccountDisabled(orgId, userId, true);
-        emitPlatformEvent('user.deactivated', { orgId, userId });
+        // False: somebody else removed or deactivated the account meanwhile.
+        if (await getUserRepository().suspend(orgId, userId))
+          emitPlatformEvent('user.deactivated', { orgId, userId });
       }
       // On every attempt, so a retry after a failed publish still reaches the graph.
       try {
@@ -865,6 +869,7 @@ export class UserController {
       await (
         this.tokenRevoker ?? oauthUserTokenRevoker
       ).revokeEveryTokenForUser(userId, OWNER_DEACTIVATED);
+      await rotateCreatorClientSecrets(orgId, userId);
       return (
         (await this.deactivation?.deactivate(orgId, userId, byUserId)) ?? {
           cancelledRuns: 0,
@@ -904,9 +909,17 @@ export class UserController {
         String(req.params.id),
       );
       if (!user) throw new NotFoundError('User not found');
+      // A stored user may lack an email, whatever the DTO type says.
+      const stored: { email?: string } = user;
+      if (isServiceAccountEmail(stored.email ?? '')) {
+        throw new BadRequestError(
+          'Service accounts are turned on from their own settings',
+        );
+      }
       if (user.isDisabled !== true) {
         throw new BadRequestError('User is not deactivated');
       }
+      await closeBeforeReturn(this.config, user.orgId, [user._id]);
       await getActivityRepository().record({
         orgId: user.orgId,
         userId: user._id,
@@ -914,7 +927,9 @@ export class UserController {
         activityType: userActivitiesType.ACCOUNT_ENABLED,
         ipAddress: req.ip ?? '',
       });
-      await setAccountDisabled(user.orgId, user._id, false);
+      // False: suspended again since it was closed above.
+      if (!(await getUserRepository().reinstate(user.orgId, user._id)))
+        throw new ServiceUnavailableError(RETURN_NOT_READY);
       try {
         await this.publishAccountDisabled(user, false);
       } catch (publishError) {
@@ -1161,6 +1176,7 @@ export class UserController {
         try {
           removed = await users.markDeleted(newUser.orgId, newUser._id, {
             onlyMember: true,
+            undoCreate: true,
           });
         } catch (removeError) {
           // A refused demotion does not make the account an admin: another
@@ -1184,7 +1200,11 @@ export class UserController {
         // it to the everyone group), or (demo addresses) a sample-account
         // cleanup already deleted it. Either way nothing more is taken.
         try {
-          if (!(await users.deleteRemoved(newUser.orgId, newUser._id))) {
+          if (
+            !(await users.deleteRemoved(newUser.orgId, newUser._id, {
+              undoCreate: true,
+            }))
+          ) {
             keepAccount('restored', false);
             return;
           }
@@ -3215,6 +3235,11 @@ export class UserController {
       throw new ConflictError(USER_BEING_PURGED);
     }
 
+    await closeBeforeReturn(
+      this.config,
+      orgId,
+      deletedUsers.map((user) => user._id),
+    );
     // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
     // nobody is restored and the invite can be sent again. Not in the turn below, as it waits on another service: it ends
     // only what a removed person should not have, also when their seat is gone by then.

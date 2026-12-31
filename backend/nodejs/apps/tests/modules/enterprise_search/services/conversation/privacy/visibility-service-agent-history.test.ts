@@ -11,6 +11,7 @@ import { historyForSender } from '../../../../../../src/modules/enterprise_searc
 import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config'
+import { answersWithoutLabels } from '../../../helpers/unlabelled-store'
 
 /**
  * A service agent reads its own knowledge as itself, and every question in its chat carries that knowledge in its
@@ -209,6 +210,7 @@ describe("a service agent's answer the history filter emptied", () => {
     recordCheck(w.ai, [], [NAMED])
     // The record is closed to the asker, so the history asks whether it was deleted: it was not.
     sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
+    sinon.stub(getConversationRepository(), 'listLabelledAnswers').callsFake(answersWithoutLabels)
 
     expect(await cardAsSent(w, { after })).to.include({ content: CARD, _ref: String(w.card._id) })
     const card = await cardAsSent(w, { after, ownerUnknown: true })

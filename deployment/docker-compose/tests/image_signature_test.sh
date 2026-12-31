@@ -26,10 +26,11 @@ lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "     
 
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 # The constants and helpers the functions read.
-eval "$(grep -E '^(PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
-for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
+eval "$(grep -E '^(DEFAULT_MIGRATE_IMAGE_REPO|PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
+for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image check_pg_images env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
   eval "$(extract_fn "$fn" "$INSTALLER")"
 done
+eval "$(grep -E '^(migrate_image|runs_migration_job|pg_docstore_override|pg_only_override)\(\) \{.*\}$' "$INSTALLER")"
 info() { printf '  > %s\n' "$*"; }; success() { printf '  + %s\n' "$*"; }
 warn() { printf '  ! %s\n' "$*"; }; error() { printf '  x %s\n' "$*" >&2; }; die() { error "$*"; exit 1; }
 
@@ -120,6 +121,52 @@ out="$(pin_release_image sandbox pipeshubai/pipeshub-sandbox:1.2.3 require false
 check "a run that did not pull pins what is cached" "$out" "@$D2"
 check "and is not refused for a check it could not make" "$rc" "0"
 
+echo "== a host cosign 3 finds the signatures releases carry =="
+# cosign 3 reads only its own bundle format unless told otherwise; cosign 2.4 does not know that flag.
+COSIGN2="$(cat "$STUB/cosign")"
+cat >"$STUB/cosign" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "cosign $*" >>"$STUB_LOG"
+[[ " $* " == *" --new-bundle-format=false "* ]] || { echo "Error: no matching signatures exist" >&2; exit 1; }
+grep -qxF "${@: -1}" "$STUB_SIGNED" && exit 0
+echo "Error: legacy lookup failed" >&2
+exit 1
+STUBEOF
+: >"$STUB_LOG"
+out="$(pin_release_image app pipeshubai/pipeshub-ai:1.2.3 require true 2>&1)"; rc=$?
+check "the signed image passes" "$rc" "0"
+check "and is reported as verified" "$out" "Signature verified: app image $D1"
+check "the second look keeps the release identity and the digest" "$(tail -n 1 "$STUB_LOG")" \
+  "verify --certificate-identity-regexp $PIPESHUB_SIGNER_IDENTITY --certificate-oidc-issuer $PIPESHUB_SIGNER_ISSUER --new-bundle-format=false pipeshubai/pipeshub-ai:1.2.3@$D1"
+lacks "and never skips the transparency log" "$(cat "$STUB_LOG")" "insecure-ignore-tlog"
+out="$(pin_release_image sandbox pipeshubai/pipeshub-sandbox:1.2.3 require true 2>&1)"; rc=$?
+check "an unsigned image is still refused" "$rc" "1"
+check "with the first look's reason" "$out" "no matching signatures exist"
+check "and the second's, which names another signer" "$out" "legacy lookup failed"
+printf '#!/bin/sh\ncase "$*" in *--new-bundle-format*) echo "Error: unknown flag: --new-bundle-format" ;; *) echo "Error: no matching signatures" ;; esac >&2\nexit 1\n' >"$STUB/cosign"
+out="$(pin_release_image app pipeshubai/pipeshub-ai:1.2.3 require true 2>&1)"
+lacks "a cosign without the flag does not report it" "$out" "unknown flag"
+check "but its own reason" "$out" "no matching signatures"
+printf '%s\n' "$COSIGN2" >"$STUB/cosign"
+: >"$STUB_LOG"
+verify_image_signature "pipeshubai/pipeshub-ai:1.2.3@$D1"
+check "a cosign that verifies at once is asked once" "[$(grep -c '^cosign' "$STUB_LOG")]" "[1]"
+
+echo "== no host cosign: the pinned cosign image =="
+# On macOS /bin/bash is 3.2, where an empty array under set -u ends the run: run it with that bash where there is one.
+# Only the tools it needs are on PATH: a cosign package puts its own in /usr/bin.
+NOCOSIGN="$TMP_ROOT/nocosign"; mkdir -p "$NOCOSIGN"; cp "$STUB/docker" "$NOCOSIGN/docker"
+for tool in bash awk grep sed cat; do ln -s "$(command -v "$tool")" "$NOCOSIGN/$tool"; done
+: >"$STUB_LOG"
+{ echo 'set -euo pipefail'
+  declare -p PIPESHUB_COSIGN_IMAGE PIPESHUB_SIGNER_IDENTITY PIPESHUB_SIGNER_ISSUER
+  for fn in cosign_run signer_identity verify_image_signature; do extract_fn "$fn" "$INSTALLER"; done
+  printf 'verify_image_signature "pipeshubai/pipeshub-ai:1.2.3@%s"\necho finished\n' "$D1"
+} >"$TMP_ROOT/nocosign.sh"
+out="$(PATH="$NOCOSIGN" /bin/bash "$TMP_ROOT/nocosign.sh" 2>&1)"
+check "the check runs to the end" "$out" "finished"
+check "in the pinned image" "$(cat "$STUB_LOG")" "docker run --rm $PIPESHUB_COSIGN_IMAGE verify --certificate-identity-regexp"
+
 echo "== a key-signed mirror =="
 : >"$STUB_LOG"
 PIPESHUB_IMAGE_PUBKEY="$TMP_ROOT/k.pub" PIPESHUB_IMAGE_VERIFY_NO_TLOG=1 verify_image_signature "pipeshubai/pipeshub-ai:1.2.3@$D1"
@@ -144,10 +191,52 @@ check "the file stays private" "$(stat -c %a "$ENV_FILE" 2>/dev/null || stat -f 
 status=0; (PIPESHUB_IMAGE_VERIFY=require pin_release_images true true >/dev/null 2>&1) || status=$?
 check "require stops the install on the unsigned sandbox" "$status" "1"
 
+echo "== The PostgreSQL images are checked with the app's =="
+P1="sha256:$(printf 'c%.0s' {1..64})"; P2="sha256:$(printf 'd%.0s' {1..64})"
+printf '%s\n' "pipeshubai/pipeshub-migrate:1.2.3 pipeshubai/pipeshub-migrate@$P1" "pipeshubai/postgres:18-9 pipeshubai/postgres@$P2" >>"$STUB_DIGESTS"
+app_service_config() { [[ "$*" == "image postgres" ]] && echo pipeshubai/postgres:18-9; }
+IMAGE_TAG=1.2.3 PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml
+: >"$STUB_LOG"; _REQUESTED_SOURCE_VARS=()
+PIPESHUB_IMAGE_VERIFY=warn pin_release_images true true >/dev/null 2>&1
+check "the migration image is verified by digest" "$(cat "$STUB_LOG")" "pipeshubai/pipeshub-migrate:1.2.3@$P1"
+check "and so is PostgreSQL's" "$(cat "$STUB_LOG")" "pipeshubai/postgres:18-9@$P2"
+persist_requested_image_source
+check "the migration pin is written with the app's" "$(cat "$ENV_FILE")" "PIPESHUB_MIGRATE_PINNED=pipeshubai/pipeshub-migrate:1.2.3@$P1"
+printf '%s\n' "pipeshubai/pipeshub-sandbox:1.2.3@$D2" "pipeshubai/pipeshub-migrate:1.2.3@$P1" >>"$STUB_SIGNED"
+status=0; out="$(PIPESHUB_IMAGE_VERIFY=require pin_release_images true true 2>&1)" || status=$?
+check "require stops the install on an unsigned PostgreSQL image" "$status $out" "1 "
+check "and names it" "$out" "the PostgreSQL image pipeshubai/postgres:18-9@$P2 has no valid PipesHub release signature"
+printf '%s\n' "pipeshubai/postgres:18-9@$P2" >>"$STUB_SIGNED"
+status=0; (PIPESHUB_IMAGE_VERIFY=require pin_release_images true true >/dev/null 2>&1) || status=$?
+check "with all four signed it goes on" "$status" "0"
+# A migration image that an override names is what Compose starts, so it is the one checked; .env keeps no digest of it.
+app_service_config() { case "$*" in "image postgres") echo pipeshubai/postgres:18-9 ;; "image pipeshub-migrate") echo mirror.example/migrate:7 ;; esac; }
+P3="sha256:$(printf 'e%.0s' {1..64})"; printf '%s\n' "mirror.example/migrate:7 mirror.example/migrate@$P3" >>"$STUB_DIGESTS"
+status=0; out="$(PIPESHUB_IMAGE_VERIFY=require pin_release_images true true 2>&1)" || status=$?
+check "require stops on an override's own unsigned migration image" "$status $out" "1 "
+check "naming the image that would run" "$out" "the migration image mirror.example/migrate:7@$P3 has no valid PipesHub release signature"
+_REQUESTED_SOURCE_VARS=(); PIPESHUB_IMAGE_VERIFY=warn pin_release_images true true >/dev/null 2>&1
+check "and no digest is saved for it" "${_REQUESTED_SOURCE_VARS[*]} " "PIPESHUB_MIGRATE_PINNED= "
+app_service_config() { [[ "$*" == "image postgres" ]] && echo pipeshubai/postgres:18-9; }
+: >"$STUB_LOG"; PIPESHUB_IMAGE_VERIFY=warn pin_release_images false true >/dev/null 2>&1
+check "a run that pulls nothing checks nothing" "[$(cat "$STUB_LOG")]" "[]"
+_PG_PULLED=true PIPESHUB_IMAGE_VERIFY=warn pin_release_images false true >/dev/null 2>&1
+check "one that had to fetch a PostgreSQL image checks them" "$(cat "$STUB_LOG")" "pipeshubai/pipeshub-migrate:1.2.3@$P1"
+lacks "and only them" "$(cat "$STUB_LOG")" "pipeshub-ai:1.2.3"
+PIPESHUB_COMPOSE_OVERRIDES="" COMPOSE_PROFILES=graph-neo4j; : >"$STUB_LOG"; _REQUESTED_SOURCE_VARS=()
+PIPESHUB_IMAGE_VERIFY=warn pin_release_images true true >/dev/null 2>&1
+lacks "an install on MongoDB checks neither" "$(cat "$STUB_LOG")" "postgres"
+persist_requested_image_source
+check "and keeps no migration pin" "$(cat "$ENV_FILE")"$'\n' $'PIPESHUB_MIGRATE_PINNED=\n'
+
 echo "== Compose runs the pinned references =="
 compose="$(cat "$SCRIPT_DIR/../docker-compose.yml")"
 check "app image" "$compose" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
 check "sandbox image" "$compose" 'image: ${PIPESHUB_SANDBOX_PINNED:-${SANDBOX_DOCKER_IMAGE:-pipeshubai/pipeshub-sandbox:${IMAGE_TAG:-latest}}}'
+check "migration image" "$compose" 'image: ${PIPESHUB_MIGRATE_PINNED:-${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}}'
+check_all="$(grep -hc 'image:.*pipeshub-migrate' "$SCRIPT_DIR/../docker-compose.yml" "$SCRIPT_DIR/../docker-compose.postgres-only.yml" | tr '\n' ' ')"
+pinned="$(grep -hc 'image: ${PIPESHUB_MIGRATE_PINNED:-' "$SCRIPT_DIR/../docker-compose.yml" "$SCRIPT_DIR/../docker-compose.postgres-only.yml" | tr '\n' ' ')"
+check "every service on it runs the pinned one" "$pinned" "$check_all"
 check "the broker runs sandboxes from the pinned sandbox" "$compose" 'SANDBOX_DOCKER_IMAGE: ${PIPESHUB_SANDBOX_PINNED:-'
 # R44STOP-FU-3: the proxy's broker profile lets the egress firewall's root helper run from that image alone.
 proxy_block="$(awk '/^  docker-socket-proxy:/{g=1;next} g&&/^  [a-z]/{exit} g{print}' "$SCRIPT_DIR/../docker-compose.yml")"

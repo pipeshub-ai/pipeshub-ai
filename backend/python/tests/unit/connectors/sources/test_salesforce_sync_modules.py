@@ -96,7 +96,7 @@ class _SyncPoint:
 def _store(nodes) -> MagicMock:
     tx = MagicMock()
 
-    async def by_field(collection, field, values, return_fields=None) -> list[dict]:
+    async def by_field(collection, field, values, return_fields=None, *, raise_on_error=False) -> list[dict]:
         return [n for n in nodes if n.get(field) in values]
     tx.get_nodes_by_field_in = AsyncMock(side_effect=by_field)
     provider = MagicMock()

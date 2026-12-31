@@ -3,6 +3,7 @@ import type {
   MemoryIndexFeed,
 } from '../../../../modules/agent-harness/ports/memory-index-feed';
 import { pageAsOf } from '../../../../modules/agent-harness/domain/memory-index';
+import { crossOrgUnit } from '../pg-documents/ambient';
 import { orgOrJobsUnit } from '../pg-documents/org-or-jobs';
 import { rowRegion, type PgKernelTx } from '../pg-documents/pg';
 import type { Tx } from '../../uow';
@@ -138,6 +139,16 @@ export class PgMemoryIndexFeed implements MemoryIndexFeed<Tx> {
         },
       ),
     );
+  }
+
+  /** Across orgs, as the jobs role. */
+  orgs(): Promise<string[]> {
+    return crossOrgUnit(REASON, { write: false }, async (k) => {
+      const { rows } = await k.query<{ org_id: string }>(
+        `/* pipeshub:harness.memory_index_feed_orgs */ SELECT DISTINCT org_id FROM harness.memory_index_feed ORDER BY org_id`,
+      );
+      return rows.map((r) => r.org_id);
+    });
   }
 
   eraseOrg(orgId: string): Promise<number> {

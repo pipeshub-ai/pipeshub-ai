@@ -13,6 +13,19 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 
+def slack_text(value: Any) -> str:
+    """A profile's text, escaped so that a Slack block shows it as written."""
+    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def slack_link(url: Any, label: str) -> str:
+    """A labelled link, for a web address only; anything else is shown as its text."""
+    text = str(url)
+    if re.fullmatch(r"https?://[^\s|<>]+", text):
+        return f"<{text}|{label}>"
+    return slack_text(text)
+
+
 class GitHubActivityNotifier:
     """Fetches and notifies about GitHub stargazers and forkers with contact data."""
     
@@ -384,14 +397,14 @@ class GitHubActivityNotifier:
         ]
         
         fields = []
-        fields.append({"type": "mrkdwn", "text": f"*GitHub:*\n<{profile_url}|@{username}>"})
+        fields.append({"type": "mrkdwn", "text": f"*GitHub:*\n{slack_link(profile_url, '@' + slack_text(username))}"})
         
         if name:
-            fields.append({"type": "mrkdwn", "text": f"*Name:*\n{name}"})
+            fields.append({"type": "mrkdwn", "text": f"*Name:*\n{slack_text(name)}"})
         if company:
-            fields.append({"type": "mrkdwn", "text": f"*Company:*\n{company}"})
+            fields.append({"type": "mrkdwn", "text": f"*Company:*\n{slack_text(company)}"})
         if location:
-            fields.append({"type": "mrkdwn", "text": f"*Location:*\n{location}"})
+            fields.append({"type": "mrkdwn", "text": f"*Location:*\n{slack_text(location)}"})
         
         fields.extend([
             {"type": "mrkdwn", "text": f"*Followers:*\n{followers}"},
@@ -406,23 +419,23 @@ class GitHubActivityNotifier:
         if bio:
             blocks.append({
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": f"*Bio:*\n{bio[:300]}"}
+                "text": {"type": "mrkdwn", "text": f"*Bio:*\n{slack_text(bio[:300])}"}
             })
         
         contact_items = []
         if email:
-            contact_items.append(f"📧 *Email:* {email}")
+            contact_items.append(f"📧 *Email:* {slack_text(email)}")
         if social_links.get('phone'):
-            contact_items.append(f"📱 *Phone:* {social_links['phone']}")
+            contact_items.append(f"📱 *Phone:* {slack_text(social_links['phone'])}")
         if social_links.get('linkedin_url'):
-            contact_items.append(f"💼 *LinkedIn:* <{social_links['linkedin_url']}|View Profile>")
+            contact_items.append(f"💼 *LinkedIn:* {slack_link(social_links['linkedin_url'], 'View Profile')}")
         if social_links.get('twitter_url'):
-            contact_items.append(f"🐦 *Twitter/X:* <{social_links['twitter_url']}|View Profile>")
+            contact_items.append(f"🐦 *Twitter/X:* {slack_link(social_links['twitter_url'], 'View Profile')}")
         if social_links.get('website'):
-            contact_items.append(f"🌐 *Website:* <{social_links['website']}|Visit>")
+            contact_items.append(f"🌐 *Website:* {slack_link(social_links['website'], 'Visit')}")
         
         for social in social_links.get('other_social', [])[:3]:
-            contact_items.append(f"🔗 *{social['platform']}:* <{social['url']}|View>")
+            contact_items.append(f"🔗 *{slack_text(social['platform'])}:* {slack_link(social['url'], 'View')}")
         
         if contact_items:
             blocks.append({
@@ -446,12 +459,15 @@ class GitHubActivityNotifier:
             response = requests.post(
                 self.slack_webhook,
                 json=message,
-                headers={"Content-Type": "application/json"}
+                headers={"Content-Type": "application/json"},
+                timeout=30,
             )
             response.raise_for_status()
             print("✓ Sent to Slack")
         except requests.exceptions.RequestException as e:
-            print(f"✗ Error sending to Slack: {e}")
+            # The kind of error only: its text can hold the webhook's address.
+            status = getattr(e.response, "status_code", None)
+            print(f"✗ Error sending to Slack: {type(e).__name__}" + (f" (HTTP {status})" if status else ""))
     
     def send_summary(self, stargazers_count: int, forks_count: int, hours: int) -> None:
         """Send summary message."""

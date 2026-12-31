@@ -304,6 +304,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
   let marks: unknown[];
   let logger: MockLogger;
   let admitted: string | undefined;
+  let threaded: boolean;
 
   const marker = (): AnswerMemoryMarker =>
     new AnswerMemoryMarker({
@@ -322,6 +323,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
           removed: false,
           session: { live: true, temporary: false, memoryOn: true, ownerId: ALICE, agentKey: null, projectId: null, audience },
         }],
+        threadTextReached: async () => threaded,
         markAnswerServable: async (...args) => {
           marks.push(args);
           return true;
@@ -337,6 +339,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
     marks = [];
     logger = createMockLogger();
     admitted = 'secret question';
+    threaded = false;
   });
 
   it('leaves it unmarked when the question was edited before the mark, or the run\'s own question cannot be read', async () => {
@@ -371,6 +374,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
           removed: false,
           session: { live: true, temporary: false, memoryOn: true, ownerId: ALICE, agentKey: null, projectId: null, audience },
         }],
+        threadTextReached: async () => threaded,
         markAnswerServable: async (...args) => {
           marks.push(args);
           return true;
@@ -383,6 +387,12 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
 
   it("leaves it unmarked when the run was asked with a thread's words, though its message keeps the typed ones", async () => {
     admitted = `${THREAD}secret question`;
+    expect(await marker().mark(run, NOTHING)).to.equal(false);
+    expect(marks).to.deep.equal([]);
+  });
+
+  it('leaves it unmarked when an earlier message of the chat, or one the run took in, came with a thread\'s words', async () => {
+    threaded = true;
     expect(await marker().mark(run, NOTHING)).to.equal(false);
     expect(marks).to.deep.equal([]);
   });
@@ -429,7 +439,7 @@ describe('AnswerMemoryMarker: an answer is marked servable at its run\'s end onl
         sessionMemoryReached: async () => false,
         get: async () => null,
       },
-      conversations: { currentPartVersions: async () => [], markAnswerServable: async () => true },
+      conversations: { currentPartVersions: async () => [], threadTextReached: async () => false, markAnswerServable: async () => true },
       logger,
     });
     failing.markQuietly(run, NOTHING);

@@ -130,6 +130,7 @@ export function describeMongoDashboards(): void {
         await as(async () => {
           for (let n = 0; n < 3; n += 1) await repo.create({ owner: { orgId, userId: ada }, definition: definition(`d${String(n)}`) });
           await remove(admin);
+          expect(await users.noteClosed(orgId, await users.prepareReturn(orgId, [ada]))).to.equal(true);
           const [back] = await users.restoreByEmails(orgId, [(await users.getAny(orgId, ada))!.email]);
           let late = true;
           setDashboardRepository(

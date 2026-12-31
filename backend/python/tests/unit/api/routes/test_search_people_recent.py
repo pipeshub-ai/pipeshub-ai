@@ -426,7 +426,7 @@ async def test_every_listed_person_is_one_the_exact_email_finds_on_fresh_seeds(s
 
 
 async def test_a_store_that_does_not_serve_the_scan_lists_the_caller_alone() -> None:
-    """PostgreSQL refuses ``get_recent_record_keys``; the answer is the caller, as an empty name always was."""
+    """A store without ``get_recent_record_keys`` says so (``serves``); the answer is the caller, as an empty name always was."""
     world = World(users=[ADA, PRIYA], links={"u-priya": authored("a1")}, readable={"a1"})
     graph = graph_of(world)
     graph.serves = MagicMock(side_effect=lambda m: m != "get_recent_record_keys")

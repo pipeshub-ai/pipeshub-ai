@@ -22,6 +22,7 @@ import { Application } from '../../src/app';
 import { RETRY_POLICY } from '../../src/libs/http/retry-policy';
 import { Logger } from '../../src/libs/services/logger.service';
 import type { AppConfig } from '../../src/modules/tokens_manager/config/config';
+import { REFUSED_ORIGIN } from '../helpers/refused-port';
 
 const SRC = join(__dirname, '../../src');
 
@@ -95,14 +96,6 @@ const answering =
   (_req, res) => {
     res.writeHead(status, { 'content-type': type }).end(body);
   };
-
-async function closedPort(): Promise<string> {
-  const server = http.createServer();
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return `http://127.0.0.1:${port}`;
-}
 
 async function get(base: string, path: string): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: any }> {
   return new Promise((resolve, reject) => {
@@ -301,7 +294,7 @@ describe('GET /api/v1/health/ready', () => {
       expect(await probeServiceHealth(`${await start('healthy')}/health`, 1000)).to.equal(true);
       expect(await probeServiceHealth(`${await start('starting')}/health`, 1000)).to.equal(false);
       expect(await probeServiceHealth(`${await start('unhealthy-body')}/health`, 1000)).to.equal(false);
-      expect(await probeServiceHealth(`${await closedPort()}/health`, 1000)).to.equal(false);
+      expect(await probeServiceHealth(`${REFUSED_ORIGIN}/health`, 1000)).to.equal(false);
       const cases: Array<[number, string, string, boolean]> = [
         // The connectors service: an optional part down, still serving (200), or a required one down (503).
         [200, '{"status":"degraded","components":{"code_graph":{"state":"retrying","required":false}}}', 'application/json', true],
@@ -395,7 +388,7 @@ describe('GET /api/v1/health/ready', () => {
       };
       try {
         const began = Date.now();
-        expect(await probeServiceHealth(`${await closedPort()}/health`, LOCAL_SERVICE_CHECK_TIMEOUT_MS)).to.equal(false);
+        expect(await probeServiceHealth(`${REFUSED_ORIGIN}/health`, LOCAL_SERVICE_CHECK_TIMEOUT_MS)).to.equal(false);
         expect(Date.now() - began).to.be.lessThan(1000);
       } finally {
         axios.interceptors.request.eject(retry.requestInterceptorId);

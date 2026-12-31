@@ -91,8 +91,11 @@ def latest_measurement(session: SessionState) -> Measurement | None:
 JournalContext = tuple[list[HistoryItem], tuple[Compaction, ...], tuple[SeqSpan, ...]]
 
 
-async def journal_context(renderer: TranscriptRenderer, session: SessionState, run_id: str | None) -> JournalContext:
-    items = await renderer.render_items(session, run_id)
+async def journal_context(
+    renderer: TranscriptRenderer, session: SessionState, run_id: str | None, *, resolve: bool = True
+) -> JournalContext:
+    """``resolve`` off: resolved notes as their references (``TranscriptRenderer.render_items``)."""
+    items = await renderer.render_items(session, run_id, resolve=resolve)
     # In a conversation others read (``answers_only``) an earlier run's summary was made from its tool results, which
     # this run is never given: only a compaction this run journaled itself, from what its model saw, is used.
     # A run whose host pinned its earlier turns is given those alone: no summary an earlier run wrote either.

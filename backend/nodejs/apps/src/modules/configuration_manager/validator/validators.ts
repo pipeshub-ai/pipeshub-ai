@@ -41,6 +41,11 @@ import {
   JANITOR_TASK_NAME,
   isKnownJanitorTask,
 } from '../../../libs/janitor/data-retention';
+import {
+  customEffortProblem,
+  hasTwoEfforts,
+  TWO_EFFORTS_SET,
+} from '../utils/reasoning-effort';
 
 const LOCAL_MODEL =
   '"local" when calls to this model stay on this machine or a private network; its endpoint must say so';
@@ -789,6 +794,31 @@ const modelFriendlyNameSchema = z
   );
 
 const PROVIDER_REGION_PATTERN = /^[^./\\@:#?%\s\p{Cc}]*$/u;
+const customReasoningEffortSchema = z
+  .string()
+  .nullable()
+  .optional()
+  .superRefine((value, ctx) => {
+    const message = customEffortProblem(value);
+    if (message) ctx.addIssue({ code: 'custom', message });
+  })
+  .describe(
+    'Reasoning effort sent to the provider as typed when a request does not choose one',
+  );
+
+function refuseTwoEfforts(
+  configuration: Record<string, unknown>,
+  ctx: z.RefinementCtx,
+): void {
+  if (hasTwoEfforts(configuration)) {
+    ctx.addIssue({
+      code: 'custom',
+      message: TWO_EFFORTS_SET,
+      path: ['customReasoningEffort'],
+    });
+  }
+}
+
 export const configurationSchema = z.object({
     model: z
       .string()
@@ -817,6 +847,10 @@ export const configurationSchema = z.object({
     rateLimit: rateLimitSchema.describe(
       'Provider rate limit for this embedding model',
     ),
+    servedOnGpu: z
+      .boolean()
+      .optional()
+      .describe('The embedding server the admin runs has a GPU'),
     encode_kwargs: z
       .record(z.string(), z.any())
       .optional()
@@ -838,7 +872,8 @@ export const configurationSchema = z.object({
       },
     )
     .describe('Reasoning effort used when a request does not choose one'),
-}).loose().refine(
+    customReasoningEffort: customReasoningEffortSchema,
+}).loose().superRefine(refuseTwoEfforts).refine(
   (data) => {
     // If modelFriendlyName is provided, model must be a single model (not comma-separated)
     if (data.modelFriendlyName && data.modelFriendlyName.trim() !== '') {
@@ -938,6 +973,25 @@ const batchModelSchema = z.object({
   configuration: z
     .record(z.string().max(64), z.unknown())
     .superRefine((configuration, ctx) => {
+      if ('servedOnGpu' in configuration && typeof configuration.servedOnGpu !== 'boolean') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'servedOnGpu must be true or false.',
+          path: ['servedOnGpu'],
+        });
+      }
+      const effort =
+        typeof (configuration.customReasoningEffort ?? '') !== 'string'
+          ? 'Custom reasoning effort must be text.'
+          : (customEffortProblem(configuration.customReasoningEffort) ??
+            (hasTwoEfforts(configuration) ? TWO_EFFORTS_SET : undefined));
+      if (effort) {
+        ctx.addIssue({
+          code: 'custom',
+          message: effort,
+          path: ['customReasoningEffort'],
+        });
+      }
       if (!('rateLimit' in configuration)) return;
       const parsed = rateLimitSchema.safeParse(configuration.rateLimit);
       if (parsed.success) return;

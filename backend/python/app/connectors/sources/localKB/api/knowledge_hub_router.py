@@ -28,6 +28,14 @@ from app.api.connection_limit import (
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, is_request_admin, require_scopes
+from app.api.scope_family import (
+    CONNECTOR,
+    READ,
+    ids_outside_family,
+    origins_for_family,
+    refuse_node_outside_family,
+    refuse_uncovered_family,
+)
 from app.config.constants.arangodb import ProgressStatus
 from app.config.constants.service import OAuthScopes
 from app.connectors.sources.localKB.api.knowledge_hub_models import (
@@ -543,6 +551,26 @@ async def _handle_get_nodes(
         parsed_origins = _validate_enum_values(
             parsed_origins, _get_enum_values(OriginType), "origins"
         )
+        # kb:read admits this listing, and collections and connectors are listed together: a token
+        # without connector:read lists collections only.
+        family_origins = origins_for_family(request.state.user, READ)
+        if family_origins is not None:
+            if not parsed_origins and flattened is None:
+                # An origin filter alone would turn a browse into a search; the listing stays the one asked for.
+                flattened = bool(
+                    q or parsed_node_types or parsed_record_types or parsed_connector_ids or parsed_author_ids
+                    or parsed_modifier_ids or parsed_indexing_status or created_at or updated_at or size
+                )
+            parsed_origins = [o for o in (parsed_origins or family_origins) if o in family_origins]
+            if not parsed_origins:
+                refuse_uncovered_family(request.state.user, CONNECTOR, READ)
+            origins = ",".join(parsed_origins)  # what a cursor of this listing carries
+            if cursor and bounded is None:
+                # The service resumes a cursor with the filters it carries, not the request's: one issued to a listing
+                # of every origin, or of the other family, must not widen this token's.
+                carried_origins = await knowledge_hub_service.cursor_origins(cursor, user_id, org_id)
+                if carried_origins is not None and not (carried_origins and set(carried_origins) <= set(family_origins)):
+                    raise _bad_cursor()
         # connector_ids is dynamic, no enum validation needed
         parsed_indexing_status = _validate_enum_values(
             parsed_indexing_status, _get_enum_values(ProgressStatus), "indexing_status"
@@ -703,6 +731,20 @@ async def _handle_get_nodes(
                     status_code=status_code,
                     detail=error_detail
                 )
+
+            if parent_id:
+                # Asked only once the node opened for this caller: one they cannot open answers as missing above,
+                # whatever its family.
+                await refuse_node_outside_family(request.state.user, request.app.state.graph_provider, parent_id, READ)
+            available = result.filters.available if family_origins is not None and result.filters else None
+            if available is not None:
+                # The filter options are read from everything the user can open: a token of one family is offered
+                # that family's origin and sources alone.
+                available.origins = [o for o in available.origins if o.id in family_origins]
+                hidden = await ids_outside_family(
+                    request.state.user, request.app.state.graph_provider, [c.id for c in available.connectors], READ,
+                )
+                available.connectors = [c for c in available.connectors if c.id not in hidden]
 
             # Every listing above keeps to the limit before it is paged; this only
             # guards against a row that should not have reached it. A node inside

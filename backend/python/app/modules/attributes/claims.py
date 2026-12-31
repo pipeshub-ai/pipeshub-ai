@@ -4,12 +4,19 @@ On the node:
 
 - ``sourceAttributes``: the connector's claims, ``{key: value}``;
 - ``extractedAttributes``: extractors' claims, ``{extractor: {key: [claim]}}``;
-- ``valuesAsOf``: ``{chunk: sourceVersion}``, the source version at which each values chunk was read;
+- ``valuesAsOf``: ``{chunk: sourceVersion, "g<chunk>": type generation}``, the source version at which each values
+  chunk was read and the catalog's type generation it was read under (``values_pass.connector_stale``);
 - ``sourceVersion``: the source's own version stamp, written by the connector's upsert with the core fields;
 - ``attrRev`` and ``changedAt``: set by the store on every write of a record, in the statement that writes (a computed
   value on ArangoDB, a trigger on PostgreSQL, the statement itself on Neo4j). No caller writes them.
 
 The three maps are JSON text: Neo4j cannot hold a map as a property, and one encoding keeps the stores equal.
+
+A value in ``sourceAttributes`` is a scalar, a list of scalars, or the unreadable marker ``{"$unreadable": <reason>}``
+(``unreadable``): the source has a value for the key on this record that could not be read whole. Leaving the key out
+instead would read as "the record holds no value" and count the record as empty for ``missing`` and as a miss for
+every ``in``; storing the part that was read would answer as if it were the whole list. Every reader answers the marker
+as unknown (``resolver.resolve``).
 
 A claim writer reads the node, computes its change from what it read, and writes under ``attrRev == read``. A write
 that lands in between bumps ``attrRev``, so the writer's change is refused and recomputed from the new node, never
@@ -23,6 +30,7 @@ import logging
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from app.services.graph_db.attr_rev import (
@@ -50,6 +58,54 @@ STRIPPED = (*CLAIM_MAPS, SOURCE_VERSION, *STORE_SET_FIELDS, *RESOLVED_VALUE_PROP
 
 #: Rounds of read-and-write per call before the write gives up.
 MAX_CAS_RETRIES = 5
+
+#: Values one record holds for one key at most. A longer list is stored as the unreadable marker, never as its first
+#: part: the index keeps no more than this many terms per key, and the graph and the index must answer alike. Every
+#: writer of ``sourceAttributes`` goes through the connector kit or bounds its lists at this or fewer
+#: (``tests/unit/connectors/attributes/test_source_attribute_writers.py``): the resolver reads a longer list as unknown,
+#: while the stores' prune reads its text as a known miss, so another writer would make their counts disagree.
+MAX_STORED_VALUES = 100
+
+#: The one field of the unreadable marker. No value can hold it: a stored value is a scalar or a list of scalars.
+UNREADABLE = "$unreadable"
+#: The marker as a claim map's stored text holds it (``encode_map``), for a store-side prune that must keep every record
+#: holding one.
+UNREADABLE_NEEDLE = f'"{UNREADABLE}":'
+
+
+class Unreadable(str, Enum):
+    """Why a record's value for a key could not be read whole."""
+
+    #: The source returned part of a list and the rest was not read.
+    CUT = "cut"
+    #: The list is longer than ``MAX_STORED_VALUES``.
+    OVER_CAP = "over_cap"
+    #: The value, or an item of it, could not be read.
+    READ_FAILED = "read_failed"
+    #: The value names a group of people, which no stored form holds.
+    GROUP = "group"
+    #: The source said its own computation of the value was not complete.
+    INCOMPLETE = "incomplete"
+
+
+def unreadable(reason: Unreadable) -> dict[str, str]:
+    """The marker stored in place of a value that could not be read whole."""
+    return {UNREADABLE: Unreadable(reason).value}
+
+
+def is_unreadable(value: object) -> bool:
+    """Whether a stored value is the unreadable marker, whatever its reason (a reason added later still reads as one)."""
+    return isinstance(value, Mapping) and UNREADABLE in value
+
+
+def unreadable_reason(value: object) -> Unreadable | None:
+    """The marker's reason; None for a value that is not a marker or a reason this build does not know."""
+    if not is_unreadable(value):
+        return None
+    try:
+        return Unreadable(value[UNREADABLE])  # type: ignore[index]
+    except (ValueError, TypeError):
+        return None
 
 
 class ClaimsUnreadable(ValueError):

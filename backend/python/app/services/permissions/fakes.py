@@ -61,6 +61,14 @@ class InMemoryPrincipalView:
     admitted: Mapping[tuple[str, str], frozenset[str]] = field(default_factory=lambda: dict[tuple[str, str], frozenset[str]]())
     failure: Exception | None = None
     calls: list[int] = field(default_factory=lambda: list[int]())  # size of each `readable` request
+    doors: dict[tuple[str, str], str] = field(default_factory=lambda: dict[tuple[str, str], str]())  # each person's `door_value`
+    door_reads: int = 0
+
+    async def door(self, org_id: str, user_key: str) -> str:
+        if self.failure is not None:
+            raise self.failure
+        self.door_reads += 1
+        return self.doors.get((org_id, user_key), "")
 
     async def principal(self, org_id: str, user_key: str) -> Principal:
         if self.failure is not None:

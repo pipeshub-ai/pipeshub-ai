@@ -158,6 +158,16 @@ class FakeConnectorGraph:
                 swapped.append(record_id)
         return swapped
 
+    async def find_next_queued_duplicate(self, record_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        mine = self.records[record_id]
+        if not mine.get("orgId") or not mine.get("md5Checksum"):
+            return None
+        return next((
+            doc for key, doc in self.records.items()
+            if key != record_id and doc.get("indexingStatus") == ProgressStatus.QUEUED.value
+            and (doc.get("md5Checksum"), doc.get("orgId")) == (mine.get("md5Checksum"), mine.get("orgId"))
+        ), None)
+
     async def update_queued_duplicates_status(
         self,
         record_id: str,
@@ -165,14 +175,15 @@ class FakeConnectorGraph:
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
-        run_md5: str | None = None,
+        run_md5: str | None,
     ) -> int:
         """Promote the QUEUED records with the same md5 in the same org."""
         self.calls["update_queued_duplicates_status"] += 1
         primary = self.records.get(record_id)
-        if primary is None or not primary.get("orgId") or run_md5 not in (None, primary.get("md5Checksum")):
+        if primary is None or not primary.get("orgId") or run_md5 is None or run_md5 != primary.get("md5Checksum"):
             return 0
         promoted = 0
         for key, doc in self.records.items():

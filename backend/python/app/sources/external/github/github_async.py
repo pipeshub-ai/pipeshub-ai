@@ -74,6 +74,10 @@ _RESERVE_PERCENT_ENV = "GITHUB_RATE_LIMIT_RESERVE_PERCENT"
 # token.
 _ATTACHMENT_HEADERS = {"Accept": "*/*"}
 _ATTACHMENT_HOST = "github.com"
+# The token opens the uploads of every repository its account can read, and a link does not say whose it is. The
+# storage address github.com redirects a file to does: ``.../<repository id>/<file id>`` (seen live, not documented by
+# GitHub). An image's names only the person who uploaded it. An address of any other shape says nothing.
+_STORED_FILE_PATH = re.compile(r"/github-production-repository-file-[0-9a-f]+/(\d+)/\d+")
 
 # Set while a record is streamed to a person who opened it: one request they
 # asked for, which the reserve would refuse although GitHub would grant it.
@@ -89,6 +93,10 @@ def rate_limit_reserve_exempt() -> Generator[None, None, None]:
         yield
     finally:
         _reserve_exempt.reset(token)
+
+
+class UploadNotOfRepositoryError(Exception):
+    """GitHub did not say that an upload belongs to the repository it was asked for."""
 
 
 class GitHubHTTPError(Exception):
@@ -244,6 +252,13 @@ class GhObject:
     def __repr__(self) -> str:
         keys = ", ".join(list(self._data)[:6])
         return f"GhObject({keys})"
+
+
+class GitHubListingUnreadable(Exception):
+    """A listing answered something other than an array: read as empty it would say "there are none"."""
+
+    def __init__(self) -> None:
+        super().__init__("the listing did not answer a list")
 
 
 class GitHubAsyncRESTClient:
@@ -416,6 +431,15 @@ class GitHubAsyncDataSource:
     def paused_until(self, resource: str = "core") -> int | None:
         """See ``GitHubAsyncRESTClient.paused_until``."""
         return self._rest.paused_until(resource)
+
+    # ``GitSync._account_window`` prices the account from these two; without them it reads a full, unreserved window.
+    @property
+    def _budgets(self) -> dict[str, tuple[int, int, int]]:
+        return self._rest._budgets
+
+    @property
+    def _reserve_percent(self) -> int:
+        return self._rest._reserve_percent
 
     # ------------------------------------------------------------------
     # Repositories & discovery
@@ -658,6 +682,12 @@ class GitHubAsyncDataSource:
     async def list_milestones(self, owner: str, repo: str, state: str = "all") -> GitHubResponse:
         """Every milestone of a repository, open and closed, in one paged read."""
         return await self._listing(f"/repos/{owner}/{repo}/milestones", {"state": state}, None, None)
+
+    async def list_labels(
+        self, repo_id: int, per_page: int | None = None, page: int | None = None,
+    ) -> GitHubResponse:
+        """One page of a repository's labels, by its numeric id: a name can be given to another repository meanwhile."""
+        return await self._listing(f"/repositories/{repo_id}/labels", None, per_page, page)
 
     async def get_issue(self, owner: str, repo: str, number: int) -> GitHubResponse:
         return await self._get_wrapped(f"/repos/{owner}/{repo}/issues/{number}")
@@ -966,7 +996,7 @@ class GitHubAsyncDataSource:
             )
 
     async def get_attachment_files_content(
-        self, weburl: str, max_bytes: int | None = None, *, with_token: bool = False,
+        self, weburl: str, max_bytes: int | None = None, *, with_token: bool = False, repository_id: int | None = None,
     ) -> AsyncGenerator[bytes, None]:
         """Stream raw bytes for an attachment from its web URL.
 
@@ -974,9 +1004,12 @@ class GitHubAsyncDataSource:
         (GitHub permits uploads up to 25 MB). Raises ``httpx.HTTPStatusError``
         on non-2xx rather than returning a response envelope, so the caller's
         eager-first-chunk wrapper can surface it as a clean HTTP error.
+        ``with_token`` and ``repository_id``: see ``_open_attachment``.
         """
         async with httpx.AsyncClient(follow_redirects=True, timeout=_TIMEOUT_SECONDS) as client:
-            async with self._open_attachment(client, weburl, with_token=with_token) as response:
+            async with self._open_attachment(
+                client, weburl, with_token=with_token, repository_id=repository_id,
+            ) as response:
                 response.raise_for_status()
                 if max_bytes is not None:
                     declared = response.headers.get("Content-Length")
@@ -993,11 +1026,54 @@ class GitHubAsyncDataSource:
                         )
                     yield chunk
 
+    async def check_attachment(self, weburl: str, *, repository_id: int) -> GitHubResponse:
+        """Whether an upload opens without the token, or github.com names that repository as its own.
+
+        One it names otherwise is an ``UploadNotOfRepositoryError`` (``exception_type``), not a 404. Only github.com is
+        asked: the storage it redirects to does not say whose an upload is, and its 404 must not pass for an answer.
+        """
+        try:
+            async with httpx.AsyncClient(follow_redirects=False, timeout=_TIMEOUT_SECONDS) as client:
+                async with client.stream("GET", weburl, headers=dict(_ATTACHMENT_HEADERS)) as response:
+                    status = response.status_code
+                    to = response.next_request.url.host if response.next_request is not None else None
+                if response.is_success or to not in (None, _ATTACHMENT_HOST):
+                    return GitHubResponse(success=True, status_code=status)
+                if to is None and status != HttpStatusCode.NOT_FOUND.value:
+                    response.raise_for_status()
+                await self._storage_address(client, weburl, repository_id)
+                return GitHubResponse(success=True, status_code=HttpStatusCode.SUCCESS.value)
+        except UploadNotOfRepositoryError as e:
+            # With a status of its own: without one, ``ds_call`` reads the error's words.
+            return GitHubResponse(success=False, error=str(e), status_code=HttpStatusCode.CONFLICT.value, exception_type=type(e).__name__)
+        except httpx.HTTPStatusError as e:
+            return GitHubResponse(
+                success=False, status_code=e.response.status_code, retry_after_seconds=github_retry_after_seconds(e.response.headers),
+            )
+        except Exception as e:
+            return self._err(e)
+
+    async def _storage_address(self, client: httpx.AsyncClient, url: str, repository_id: int) -> httpx.URL:
+        """Where github.com sends the token for a file of that repository. See ``_STORED_FILE_PATH``."""
+        headers = {**_ATTACHMENT_HEADERS, "Authorization": f"Bearer {self._rest.token}"}
+        async with client.stream("GET", url, headers=headers, follow_redirects=False) as response:
+            if response.is_error:
+                response.raise_for_status()
+            stored_at = response.next_request.url if response.next_request is not None else None
+        named = _STORED_FILE_PATH.fullmatch(stored_at.path) if stored_at is not None else None
+        if stored_at is None or named is None or int(named[1]) != repository_id:
+            raise UploadNotOfRepositoryError(f"GitHub does not name repository {repository_id} as the upload's own")
+        return stored_at
+
     @asynccontextmanager
     async def _open_attachment(
-        self, client: httpx.AsyncClient, url: str, *, with_token: bool,
+        self, client: httpx.AsyncClient, url: str, *, with_token: bool, repository_id: int | None = None,
     ) -> AsyncIterator[httpx.Response]:
-        """Stream an attachment anonymously, then, if ``with_token``, with the token when github.com answers 404."""
+        """Stream an attachment anonymously, then, if ``with_token``, with the token when github.com answers 404.
+
+        With ``repository_id``, what the token opens is read only when its storage address names that repository;
+        otherwise ``UploadNotOfRepositoryError``. See ``_STORED_FILE_PATH``.
+        """
         async with client.stream("GET", url, headers=dict(_ATTACHMENT_HEADERS)) as response:
             refused = (
                 with_token
@@ -1008,8 +1084,13 @@ class GitHubAsyncDataSource:
             if not refused:
                 yield response
                 return
-        headers = {**_ATTACHMENT_HEADERS, "Authorization": f"Bearer {self._rest.token}"}
-        async with client.stream("GET", url, headers=headers) as response:
+        if repository_id is None:
+            headers = {**_ATTACHMENT_HEADERS, "Authorization": f"Bearer {self._rest.token}"}
+            async with client.stream("GET", url, headers=headers) as response:
+                yield response
+            return
+        stored_at = await self._storage_address(client, url, repository_id)
+        async with client.stream("GET", stored_at, headers=dict(_ATTACHMENT_HEADERS)) as response:
             yield response
 
     # ------------------------------------------------------------------
@@ -1055,9 +1136,12 @@ class GitHubAsyncDataSource:
                 query["page"] = _page
             response = await self._rest.request("GET", path, params=query)
             batch = response.json()
+            if not isinstance(batch, list):
+                raise GitHubListingUnreadable
             return GitHubResponse(
-                success=True, data=_wrap(batch if isinstance(batch, list) else []),
+                success=True, data=_wrap(batch),
                 next_cursor=_next_cursor(response.headers.get("link", "")),
+                has_next_page=bool(_LINK_NEXT_RE.search(response.headers.get("link", "") or "")),
             )
         except Exception as e:
             return self._err(e)
@@ -1071,7 +1155,9 @@ class GitHubAsyncDataSource:
             query = dict(params or {})
             query.update({"per_page": _SERVER_PAGE_SIZE, "page": page})
             batch = await self._rest.get_json(path, query)
-            if not isinstance(batch, list) or not batch:
+            if not isinstance(batch, list):
+                raise GitHubListingUnreadable
+            if not batch:
                 break
             items.extend(batch)
             if len(batch) < _SERVER_PAGE_SIZE:

@@ -94,6 +94,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'earlierResults',
   'sourcesRead',
   'sourcesGiven',
+  'carriedThread',
   'filesPutBy',
   'memoryServable',
 ];

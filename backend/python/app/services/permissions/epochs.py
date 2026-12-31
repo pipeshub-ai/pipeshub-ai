@@ -59,6 +59,17 @@ class EpochCounters(Protocol):
         """Move each counter by one, as :meth:`bump`, and let it expire ``ttl_s`` seconds later: what it keyed is gone."""
         ...
 
+    async def values(self, keys: Sequence[str]) -> list[int] | None:
+        """Each counter's value, 0 for one never moved; None when any cannot be read (treat all as changed)."""
+        ...
+
+
+def _parse(raw: object) -> int | None:
+    if raw is None:
+        return 0
+    text = raw.decode() if isinstance(raw, bytes) else str(raw)
+    return int(text) if text.isdigit() and len(text) <= 18 else None
+
 
 class _RedisLike(Protocol):
     async def set(self, name: str, value: str, ex: int | None = None, *, nx: bool = False) -> object: ...
@@ -68,6 +79,17 @@ class _RedisLike(Protocol):
 
 def _base() -> int:
     return time.time_ns() // 1000
+
+
+async def read_values(counters: EpochCounters, keys: Sequence[str]) -> list[int] | None:
+    """``counters.values`` that never raises: None (unknown, so nothing may be served from a cache) on any failure."""
+    try:
+        out = await counters.values(keys)
+    except Exception:
+        return None
+    if out is None or len(out) != len(keys):
+        return None
+    return out
 
 
 class RedisEpochCounters:
@@ -88,6 +110,18 @@ class RedisEpochCounters:
             await client.set(full, base, nx=True)
             await client.incr(full)
 
+    async def values(self, keys: Sequence[str]) -> list[int] | None:
+        if not keys:
+            return []
+        # Pipelined GETs, not MGET: on Redis Cluster the keys span slots and MGET fails CROSSSLOT (as retry_manager reads).
+        # Not atomic, and need not be: each value is read before the load it stamps, so a later move still misses.
+        async with self._client().pipeline(transaction=False) as pipe:
+            for k in keys:
+                pipe.get(self._key(k))
+            raw = await pipe.execute()
+        parsed = [_parse(r) for r in raw]
+        return None if any(v is None for v in parsed) else parsed  # type: ignore[return-value]
+
     async def retire(self, keys: Sequence[str], ttl_s: int) -> None:
         # One MULTI/EXEC per key: the move and its expiry land together or not at all, so a counter is never left moved and without its TTL.
         client = self._client()
@@ -103,6 +137,7 @@ class RedisEpochCounters:
 
 class _PgCounterState(Protocol):
     async def incr_from(self, key: str, base: int) -> int: ...
+    async def values_of(self, keys: Sequence[str]) -> dict[str, str]: ...
 
 
 class PgEpochCounters:
@@ -119,6 +154,14 @@ class PgEpochCounters:
         base = _base()
         for key in keys:
             await self._state.incr_from(key, base)
+
+    async def values(self, keys: Sequence[str]) -> list[int] | None:
+        if not keys:
+            return []
+        # The whole key, as incr_from wrote it: PgState.get_int would add its counter prefix and always read 0.
+        raw = await self._state.values_of(keys)
+        parsed = [_parse(raw.get(k)) for k in keys]
+        return None if any(v is None for v in parsed) else parsed  # type: ignore[return-value]
 
     async def retire(self, keys: Sequence[str], ttl_s: int) -> None:
         # shortcut: the row stays (platform.kv_entries has no expiry for a counter made by incr_from); add one if PostgreSQL-only installs need the rows gone
@@ -151,4 +194,5 @@ __all__ = [
     "create_epoch_counters",
     "kb_epoch_key",
     "principal_epoch_key",
+    "read_values",
 ]

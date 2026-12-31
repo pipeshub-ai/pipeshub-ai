@@ -80,6 +80,10 @@ class _ThatBuildsConfig:
     async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
         return await self._inner.update_config(key, lambda _current: value)
 
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        """Each key as that build asked for it: it compares them with the keys it wrote."""
+        return [key[key.find(directory):] for key in await self._inner.list_keys_in_directory(directory)]
+
 
 def v1_build(config: Any) -> frozen.ConfigCatalogStore:  # noqa: ANN401
     """The frozen v1-only build's catalog store, saving and loading through ``config``."""
@@ -107,7 +111,12 @@ def pointer_key(org: str) -> str:
 
 
 async def v1_keys(config: Any, org: str) -> set[str]:  # noqa: ANN401
-    return set(await config.list_keys_in_directory(v1_dir(org)))
+    return await listed(config, org, v1_dir(org))
+
+
+async def listed(config: Any, org: str, directory: str) -> set[str]:  # noqa: ANN401
+    """The keys under ``directory``; a service may list one with the organization's id ahead of it."""
+    return {key.removeprefix(org) for key in await config.list_keys_in_directory(directory)}
 
 
 def seal_key(org: str) -> str:
@@ -279,11 +288,11 @@ async def an_unchanged_save_on_a_sealed_scope_collects_a_generation_past_its_gra
     first = (await config.get_config(pointer_key(org), use_cache=False))["gen"]
     await GenerationalCatalogStore(config, clock=lambda: clock[0]).save_scope(org, SCOPE, defs("a", "b"))
     generations = f"{V2_ROOT}/{org}/{SCOPE}/g/"
-    assert any(k.startswith(f"{generations}{first}/") for k in await config.list_keys_in_directory(generations))
+    assert any(k.startswith(f"{generations}{first}/") for k in await listed(config, org, generations))
 
     clock[0] += cs.CATALOG_GC_GRACE_S + 1
     await GenerationalCatalogStore(config, clock=lambda: clock[0]).save_scope(org, SCOPE, defs("a", "b"))
-    assert not any(k.startswith(f"{generations}{first}/") for k in await config.list_keys_in_directory(generations))
+    assert not any(k.startswith(f"{generations}{first}/") for k in await listed(config, org, generations))
     await assert_sealed(config, org)
 
 

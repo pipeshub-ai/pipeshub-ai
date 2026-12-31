@@ -10,6 +10,7 @@ leaves the same edges.
 from __future__ import annotations
 
 import io
+import json
 import logging
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -334,6 +335,26 @@ async def test_the_rebuild_reads_people_and_their_membership(backend) -> None:
     assert all(not m["connectorIds"] for m in elsewhere.values())
 
 
+async def test_a_person_without_a_name_is_not_read_by_address(backend) -> None:
+    from app.modules.retrieval.person_identity import non_members
+
+    provider, org = backend
+    await provider.ensure_schema()
+    await provider.batch_upsert_nodes(
+        [{"id": f"{org}-nameless", "userId": f"{org}-nameless", "orgId": org, "email": f"m@{org}.test", "fullName": ""}],
+        CollectionNames.USERS.value,
+    )
+    await provider.batch_upsert_nodes(
+        [{"id": f"{org}-outsider", "orgId": org, "email": f"o@{org}.test",
+          "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], CollectionNames.PEOPLE.value,
+    )
+
+    rows = await provider.page_entity_index_source(CollectionNames.PEOPLE.value, org, None, 10)
+    assert [(r["_key"], r["name"] or "") for r in rows] == [(f"{org}-outsider", "")]
+    ids = [f"{org}-outsider", f"{org}-nameless"]
+    assert await non_members(provider, org, ids) == {f"{org}-outsider"}
+
+
 async def test_a_user_of_another_org_never_surfaces_through_this_orgs_records(backend) -> None:
     """The user gate, not only the record filter: the record is this org's,
     the linked user is not."""
@@ -481,6 +502,69 @@ async def test_a_file_links_its_author_and_last_editor_even_when_they_are_not_me
             ("Person", f"{org}-conn:acc-9", "LAST_MODIFIED_BY"),
             ("User", f"ann@{org}.test", "OWNED_BY"),
         ]
+
+
+async def test_a_pull_request_named_by_account_id_links_its_people(backend) -> None:
+    """A source that shows no emails (GitHub) names a pull request's people by account id: the author, an assignee
+    and a requested reviewer reach person nodes by that id, a bot is never linked, and a second run writes the same
+    edges to the same nodes. The ids are not stored, so the operator backfill, which rebuilds the record from what
+    is, keeps those edges rather than removing them."""
+    from app.connectors.core.base.data_processor.record_people import link_record_people
+    from app.models.entities import PullRequestRecord, SourcePerson
+
+    provider, org = backend
+    await provider.ensure_schema()
+    await _seed(provider, org)
+    author = SourcePerson(source_id="701", display_name="octo-author")
+    record = PullRequestRecord(
+        id=f"{org}-pr", org_id=org, external_record_id="10/pull/5", record_name="Add the export",
+        origin=OriginTypes.CONNECTOR, connector_name=Connectors.GITHUB, connector_id=f"{org}-conn",
+        record_type=RecordType.PULL_REQUEST, version=1, source_created_at=1000, source_updated_at=2000,
+        creator_name="octo-author", assignee=["octo-assignee"], review_name=["octo-reviewer", "a-bot"],
+        author_person=author, authored_by=author,
+        assignee_people=[SourcePerson(source_id="704", display_name="octo-assignee")],
+        reviewer_people=[SourcePerson(source_id="702", display_name="octo-reviewer"),
+                         SourcePerson(source_id="49699333", display_name="a-bot", is_service_account=True)],
+    )
+    await provider.batch_upsert_records([record])
+    store = GraphDataStore(logger, provider)
+
+    async def _targets() -> list[tuple[str, str, str]]:
+        from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+        if isinstance(provider, Neo4jProvider):
+            rows = await provider.client.execute_query(
+                "MATCH (:Record {id: $id})-[r]->(n) WHERE r.edgeType IS NOT NULL "
+                "RETURN labels(n)[0] AS kind, n.sourceKey AS who, r.edgeType AS t",
+                parameters={"id": record.id},
+            )
+            return sorted((r["kind"], r["who"], r["t"]) for r in rows)
+        rows = await provider.http_client.execute_aql(
+            "FOR e IN entityRelations FILTER e._from == @f LET n = DOCUMENT(e._to) "
+            "RETURN [PARSE_IDENTIFIER(e._to).collection, n.sourceKey, e.edgeType]",
+            {"f": f"records/{record.id}"},
+        )
+        return sorted(tuple(r) for r in rows)
+
+    seen: list[tuple[str, str, str]] | None = None
+    for _ in range(2):
+        async with store.transaction() as tx:
+            assert await link_record_people(record, tx, logger) == 4
+        got = [("Person" if k in ("person", "Person") else k, who, t) for k, who, t in await _targets()]
+        assert sorted(t for _, _, t in got) == ["ASSIGNED_TO", "AUTHORED_BY", "CREATED_BY", "REVIEWED_BY"]
+        assert all(kind == "Person" and who for kind, who, _ in got)
+        by_role = {t: who for _, who, t in got}
+        assert by_role["AUTHORED_BY"] == by_role["CREATED_BY"]
+        assert len({by_role["CREATED_BY"], by_role["ASSIGNED_TO"], by_role["REVIEWED_BY"]}) == 3
+        assert not any("49699333" in who for _, who, _ in got)
+        assert seen in (None, got)
+        seen = got
+
+    out = io.StringIO()
+    await backfill(provider, store, org, apply=True, logger=logger, out=out)
+    got = [("Person" if k in ("person", "Person") else k, who, t) for k, who, t in await _targets()]
+    assert got == seen
+    assert json.loads(out.getvalue().splitlines()[-1])["total"]["roles_kept"] == 3
 
 
 async def test_an_author_who_signs_up_keeps_their_documents(backend) -> None:

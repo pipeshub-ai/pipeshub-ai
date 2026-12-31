@@ -101,9 +101,10 @@ def _str_field(value: object, key: str) -> object:
 
 async def nodejs_endpoint(config_service: ConfigurationService) -> str:
     try:
+        # Cached: a store that stalls must not swap a known address for the default. A save drops the cached copy.
         endpoints = cast(
             "object",
-            await config_service.get_config(config_node_constants.ENDPOINTS.value, use_cache=False),
+            await config_service.get_config(config_node_constants.ENDPOINTS.value, use_cache=True),
         )
     except SecretUnavailable:
         raise

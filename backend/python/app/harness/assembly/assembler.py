@@ -306,10 +306,12 @@ if TYPE_CHECKING:
     from harness_core.gateway.priority_gate import ProviderAdmission
     from harness_core.journal.ports import LiveSinkPort
     from harness_core.journal.types import JournalEvent, NewEvent
+    from harness_core.kernel.core.messages import Message
     from harness_core.kernel.durable.context_compiler import ContextHost
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
         AfterRunStep,
+        ModelCall,
         NoteResolver,
         PreRunStep,
         RunEnding,
@@ -939,6 +941,7 @@ class PipesHubRuntimeAssembler:
                 post_run=() if command else built.post_run,
                 after_run=() if command else built.after_run,
                 pre_run_gate=None if command else ClarificationGate(),
+                request_observer=packet.observe if packet is not None else None,
                 shaper=_viewed(
                     with_packet_shaper(
                         MemoryContextShaper(built.shaper, notes, log=log) if (notes := memory_notes(memory, log)) else built.shaper,
@@ -960,7 +963,7 @@ class PipesHubRuntimeAssembler:
                 )
                 if verify_gate(claim.spec) is not None
                 else None,
-                restore=_restores(built.citations, lazy_servers(tools.sources)),
+                restore=_restores(built.citations, lazy_servers(tools.sources), _ListedSkills(tools.skills, sessions, run.run_id)),
                 inputs=PipesHubInputRenderer(
                     env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
                 ),
@@ -1916,6 +1919,7 @@ def recall_memories_tool(
     registry.register_tool(RecallMemoriesTool(
         memory.source if memory is not None else None, labels, zone=zone, passages=passages,
         given=packet.given if packet is not None else (),
+        held=packet.held if packet is not None else (),
     ))
     return SourcedTool(
         RECALL_MEMORIES_TOOL, f"{PLATFORM}@memory/{RECALL_MEMORIES_TOOL}", None, provenance=NO_CONTENT_RULE
@@ -2021,8 +2025,16 @@ class _RunPacket:
     ranker: SearchRanker | None = None
     # References of the packet notes the model was sent: ``recall_memories`` does not serve them again.
     given: set[str] = dataclasses.field(default_factory=set[str])
+    # The messages of the run's current request (``observe`` replaces them per request sent, with the context compiler
+    # on or off): ``recall_memories`` does not serve a passage whose words they hold.
+    # shortcut: an attempt resumed between a journaled response and its tool call has sent no request, so a recall it
+    # dispatches then leaves out no echo (one repeated passage, no loss); journal what the request held if that matters.
+    held: list[Message] = dataclasses.field(default_factory=list["Message"])
     # What ``recall_memories`` searches: ``search``, or both speakers where Node's gate serves answers.
     tool_search: IndexPacketSearch | None = None
+
+    def observe(self, call: ModelCall) -> None:
+        self.held[:] = call.messages
 
 
 def run_packet(
@@ -2366,12 +2378,28 @@ class _Restores:
             await restore.restore(events)
 
 
-def _restores(citations: RunRestore, lazy: LazyMcpServers | None) -> RunRestore:
+class _ListedSkills:
+    """Skills an earlier attempt or run of the session listed, for what a skill written now is stamped with
+    (``LedgerSkillManager.count_listed``). The session's ledger has the journal up to this attempt by now."""
+
+    def __init__(self, skills: SkillsSource | None, sessions: SessionSourceLedger, run_id: str) -> None:
+        self._skills = skills
+        self._sessions = sessions
+        self._run_id = run_id
+
+    async def restore(self, events: Sequence[JournalEvent]) -> None:
+        del events
+        manager = self._skills.manager if self._skills is not None else None
+        if manager is not None and self._sessions.skills_were_listed(self._run_id):
+            await manager.count_listed()  # type: ignore[attr-defined]
+
+
+def _restores(citations: RunRestore, lazy: LazyMcpServers | None, listed: RunRestore) -> RunRestore:
     if lazy is None:
-        return citations
+        return _Restores(citations, listed)
     from app.agents.agent_loop.mcp_lazy import PinRestore
 
-    return _Restores(citations, PinRestore(lazy))
+    return _Restores(citations, PinRestore(lazy), listed)
 
 
 def lazy_servers(sources: Iterable[ToolSource]) -> LazyMcpServers | None:

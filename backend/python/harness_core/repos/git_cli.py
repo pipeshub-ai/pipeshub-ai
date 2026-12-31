@@ -135,6 +135,8 @@ class TreeEntry:
     kind: bytes
     sha: bytes
     path: bytes
+    # A file's bytes, listed with ``-l``; 0 without it and for a folder.
+    size: int = 0
 
     def decoded_path(self) -> str | None:
         """The path as text, or ``None`` when it is not valid UTF-8 (never collapsed into another name)."""
@@ -145,7 +147,8 @@ class TreeEntry:
 
 
 def iter_ls_tree(chunks: Iterable[bytes]) -> Iterator[TreeEntry]:
-    """``git ls-tree -r -t -z``'s ``<mode> <type> <sha>\\t<path>`` records, from a stream of byte chunks cut anywhere."""
+    """``git ls-tree -r -t -z``'s ``<mode> <type> <sha>\\t<path>`` records (``-l`` adds the size), from a stream of byte
+    chunks cut anywhere."""
     pending = b""
     for chunk in chunks:
         pending += chunk
@@ -161,10 +164,11 @@ def iter_ls_tree(chunks: Iterable[bytes]) -> Iterator[TreeEntry]:
 
 def _tree_entry(record: bytes) -> TreeEntry | None:
     meta, _, path = record.partition(b"\t")
-    parts = meta.split(b" ")
-    if len(parts) != 3 or not path:
+    parts = meta.split()
+    if len(parts) not in (3, 4) or not path:
         return None
-    return TreeEntry(parts[0], parts[1], parts[2], path)
+    size = int(parts[3]) if len(parts) == 4 and parts[3].isdigit() else 0
+    return TreeEntry(parts[0], parts[1], parts[2], path, size)
 
 
 def kill_group(pid: int) -> None:

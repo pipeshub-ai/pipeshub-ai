@@ -147,16 +147,24 @@ class Graph:
     async def stage_states_delete_for_virtual_records(self, _ids: list[str]) -> None:
         return None
 
+    async def find_next_queued_duplicate(self, record_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        ref = self.records.get(record_id, {})
+        if not ref.get("orgId"):
+            return None
+        return next((r for k, r in self.records.items() if k != record_id and r.get("indexingStatus") == "QUEUED"
+                     and (r.get("md5Checksum"), r.get("orgId")) == (ref.get("md5Checksum"), ref["orgId"])), None)
+
     async def update_queued_duplicates_status(
         self, record_id: str, status: str, vrid: str | None, *, entities_owed: bool = False, promoted_ids: list[str] | None = None,
+        run_md5: str | None,
     ) -> int:
         """Promotes the reference's QUEUED copies, but only for a live reference (as every provider now reads it)."""
         ref = self.records.get(record_id)
-        if not ref or not is_live_record(ref):
+        if not ref or not ref.get("orgId") or not is_live_record(ref) or run_md5 is None or ref.get("md5Checksum") != run_md5:
             return 0
         promoted = 0
         for key, record in self.records.items():
-            if record.get("indexingStatus") == "QUEUED" and record.get("md5Checksum") == ref.get("md5Checksum"):
+            if record.get("indexingStatus") == "QUEUED" and (record.get("md5Checksum"), record.get("orgId")) == (ref.get("md5Checksum"), ref["orgId"]):
                 record.update({"indexingStatus": status, "virtualRecordId": vrid})
                 promoted += 1
                 if promoted_ids is not None:
@@ -269,6 +277,12 @@ class World:
 
     def _event_processor(self) -> EventProcessor:
         processor = MagicMock()
+
+        async def head(vrid: str, org_id: str, *, head_only: bool) -> dict[str, Any] | None:
+            assert (org_id, head_only) == (ORG, True)
+            return {"md5_hash": "m"} if vrid in self.envelope else None  # every record of the world has these bytes
+
+        processor.sink_orchestrator.blob_storage.get_record_from_storage = head
         processor.indexing_pipeline = SimpleNamespace(vector_db_service=self.db)
         ep = EventProcessor(logging.getLogger("race.dedup"), processor, self.graph, MagicMock())
         ep._twin_shares_parser = AsyncMock(return_value=True)

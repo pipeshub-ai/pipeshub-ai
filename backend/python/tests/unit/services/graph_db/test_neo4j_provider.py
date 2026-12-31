@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -3093,7 +3094,7 @@ class TestDuplicateAndSyncOperations:
         self, neo4j_provider: Neo4jProvider
     ):
         neo4j_provider.client.execute_query = AsyncMock(return_value=[])
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED") == 0
+        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", run_md5="m1") == 0
 
     @pytest.mark.asyncio
     async def test_update_queued_duplicates_status_without_org_promotes_nothing(
@@ -3102,7 +3103,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"record": {"id": "rec-1", "md5Checksum": "m1"}}]
         )
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED") == 0
+        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", run_md5="m1") == 0
         assert neo4j_provider.client.execute_query.await_count == 1
 
     @pytest.mark.asyncio
@@ -3112,7 +3113,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.client.execute_query = AsyncMock(
             side_effect=[[{"record": {"id": "rec-1", "orgId": "org-1", "md5Checksum": "m1", "extractionStatus": "COMPLETED"}}], []]
         )
-        await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED")
+        await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", run_md5="m1")
         call = neo4j_provider.client.execute_query.await_args_list[1]
         assert "record.orgId = $org_id" in call.args[0]
         assert call.kwargs["parameters"]["org_id"] == "org-1"
@@ -3139,6 +3140,7 @@ class TestDuplicateAndSyncOperations:
                 "COMPLETED",
                 virtual_record_id="v-1",
                 transaction="txn-upd",
+                run_md5="m1",
             )
 
         assert updated_count == 2
@@ -3182,7 +3184,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
         promoted = ["earlier"]
 
-        updated = await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", "v-1", promoted_ids=promoted)
+        updated = await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", "v-1", promoted_ids=promoted, run_md5="m1")
 
         assert updated == 1 and promoted == ["earlier", "rec-2"]
 
@@ -3200,13 +3202,13 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
         neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
-        await neo4j_provider.update_queued_duplicates_status("rec-1", "FAILED")
+        await neo4j_provider.update_queued_duplicates_status("rec-1", "FAILED", run_md5="m1")
         failed_payload = neo4j_provider._promote_queued_copies.await_args_list[0].args[0]
         assert failed_payload[0]["extractionStatus"] == "FAILED"
         # A failed primary has no taxonomy to copy (KG-51): no flag batch at all.
         neo4j_provider.batch_update_nodes.assert_not_awaited()
 
-        await neo4j_provider.update_queued_duplicates_status("rec-1", "EMPTY")
+        await neo4j_provider.update_queued_duplicates_status("rec-1", "EMPTY", run_md5="m1")
         empty_payload = neo4j_provider._promote_queued_copies.await_args_list[1].args[0]
         assert empty_payload[0]["extractionStatus"] == "EMPTY"
         assert neo4j_provider.batch_update_nodes.await_args.args[0][0]["duplicateReconcilePending"] is True
@@ -3223,7 +3225,8 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
         assert await neo4j_provider.update_queued_duplicates_status(
-            "rec-1", "COMPLETED", virtual_record_id="v-1", entities_owed=True
+            "rec-1", "COMPLETED", virtual_record_id="v-1", entities_owed=True,
+            run_md5="m1",
         ) == 1
 
         written = neo4j_provider._promote_queued_copies.await_args.args[0][0]
@@ -3240,7 +3243,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
         neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1") == 1
+        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1", run_md5="m1") == 1
 
         assert neo4j_provider._promote_queued_copies.await_args.args[0][0]["extractionStatus"] == "COMPLETED"
 
@@ -3259,7 +3262,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
         neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
-        await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1")
+        await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1", run_md5="m1")
 
         written = neo4j_provider._promote_queued_copies.await_args.args[0][0]
         assert written["extractionStatus"] == "NOT_STARTED" and written["classifyOwed"] is True
@@ -3282,6 +3285,7 @@ class TestDuplicateAndSyncOperations:
             "rec-1",
             "FAILED",
             reason="Primary duplicate indexing failed: Rate limit exceeded",
+            run_md5="m1",
         )
 
         payload = neo4j_provider._promote_queued_copies.await_args.args[0]
@@ -3292,7 +3296,7 @@ class TestDuplicateAndSyncOperations:
         self, neo4j_provider: Neo4jProvider
     ):
         neo4j_provider.client.execute_query = AsyncMock(side_effect=RuntimeError("queue fail"))
-        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED") == -1
+        assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", run_md5="m1") == -1
 
     @pytest.mark.asyncio
     async def test_copy_document_relationships_copies_expected_edge_types(
@@ -3586,8 +3590,8 @@ class TestVirtualAccessAndRecordLookup:
         assert "(userDoc)-[:PERMISSION]->(g:Group)-[:PERMISSION]->" not in query
         assert "(userDoc)-[:PERMISSION]->(g)-[:PERMISSION]->(granted)" in query
         # the principal must be a team, group or role of the request's org (the shared org-scope fragment)
-        from app.services.graph_db.common.org_scope import cypher_team_of_org
-        assert f"(g:Teams AND {cypher_team_of_org('g', '$orgId')})" in query
+        from app.services.graph_db.common.org_scope import cypher_principal_of_org
+        assert cypher_principal_of_org("g", "$orgId") in query
 
     @pytest.mark.asyncio
     async def test_get_virtual_ids_for_connector_returns_empty_on_exception(
@@ -5690,10 +5694,45 @@ class TestPersonMigrationAndReaper:
         p.client = AsyncMock()
         return p
 
-    def test_the_reaper_s_horizon_is_the_transaction_timeout_when_one_is_set(self, mocked, monkeypatch) -> None:
+    @pytest.mark.parametrize(("limit", "env", "want"), [
+        (120.0, None, 120_000), (60.0, None, 60_000), (900.0, None, 120_000), (900.0, "300", 300_000), (120.0, "600", 120_000), (900.0, "0", 120_000),
+    ])
+    def test_the_reaper_s_horizon_is_a_grace_no_longer_than_a_transaction_can_last(self, mocked, monkeypatch, limit, env, want) -> None:
+        """A longer limit for one write does not keep a stale flagged membership that much longer."""
+        mocked.client._transaction_timeout = limit
+        if env is None:
+            monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
+        else:
+            monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", env)
+        assert mocked._reap_horizon_ms() == want
+
+    @pytest.mark.parametrize(("oldest", "waits"), [
+        (None, 125_000), (30_000, 125_000), (500_000, 505_000), (899_000, 904_000), (2_000_000, 905_000), (RuntimeError("no such command"), 905_000),
+    ], ids=["none is open", "a young one", "one open at the mark", "one about to end", "one without a limit", "the server cannot say"])
+    async def test_a_mark_an_open_transaction_is_older_than_is_not_swept(self, mocked, monkeypatch, oldest, waits) -> None:
+        monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
+        mocked.client._transaction_timeout = 900.0
+        mocked.client.execute_query.side_effect = [oldest if isinstance(oldest, Exception) else [{"oldest": oldest}]]
+        assert await mocked._reap_cutoff_ms(10_000_000) == 10_000_000 - waits
+        assert "txn_id" not in mocked.client.execute_query.await_args.kwargs      # a refusal inside the caller's transaction would end it
+
+    async def test_a_question_no_connection_is_free_for_is_given_up_soon(self, mocked, monkeypatch) -> None:
+        """The caller's transaction may hold the last connection of the pool: the driver would wait 30 seconds and more for another one."""
+        monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
+        monkeypatch.setattr(mocked, "_REAP_QUESTION_SECONDS", 0.05)
+        mocked.client._transaction_timeout = 900.0
+
+        async def no_connection_is_free(*_: object) -> None:
+            await asyncio.sleep(3600)
+
+        mocked.client.execute_query.side_effect = no_connection_is_free
+        assert await asyncio.wait_for(mocked._reap_cutoff_ms(10_000_000), 5) == 10_000_000 - 905_000
+
+    async def test_where_no_transaction_outlasts_the_horizon_the_server_is_not_asked(self, mocked, monkeypatch) -> None:
+        monkeypatch.delenv("NEO4J_REAP_HORIZON_SECONDS", raising=False)
         mocked.client._transaction_timeout = 120.0
-        monkeypatch.setenv("NEO4J_REAP_HORIZON_SECONDS", "5")
-        assert mocked._reap_horizon_ms() == 120_000
+        assert await mocked._reap_cutoff_ms(10_000_000) == 10_000_000 - 125_000
+        mocked.client.execute_query.assert_not_awaited()
 
     @pytest.mark.parametrize(("env", "want"), [(None, 600_000), ("30", 30_000), ("0", 0)])
     def test_without_a_transaction_timeout_the_reaper_s_horizon_is_the_grace_setting(self, mocked, monkeypatch, env, want) -> None:

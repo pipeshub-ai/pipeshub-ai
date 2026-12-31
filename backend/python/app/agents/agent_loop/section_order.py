@@ -35,6 +35,30 @@ class Volatility(StrEnum):
     TURN = "turn"
 
 
+#: ``tool_state``: every part of the system prompt the request's model was given so far, as the builder reported it. A part
+#: whose words this time came from somewhere else is reported under another name (``given_part``).
+PROMPT_PARTS_STATE = "prompt_parts"
+
+#: The parts that bring the model nothing whose source a saved skill would have to name: fixed text, the organization's
+#: own settings, the person and the time, what the asker wrote, and what is counted where it is shown (skills, the
+#: records an upfront search found). A part that is not here, a new one too, is not known.
+SOURCE_FREE_PARTS: frozenset[str] = frozenset({
+    "identity", "agent_instructions", "custom_instructions", "operating_rules", "response_language", "response_format",
+    "citation_rules", "turn_citation_rules", "finding_information", "exact_numbers", "deep_research", "code_execution",
+    "code_navigation", "available_tools", "preloaded_tools", "knowledge_sources", "capability_summary", "user_context",
+    "answer_confidence", "worked_traces", "time_context", "output_language", "period_summary", "code_task",
+    # The asker's words, and what the intent call made of them, of the earlier turns and of parts that are reported
+    # themselves.
+    "current_request", "request_interpretation", "goal_brief",
+    "skills_overview", "preloaded_skills", "request_context",
+})
+
+
+def given_part(name: str) -> str:
+    """How a part of `SOURCE_FREE_PARTS` is reported when its words are not the platform's own this time."""
+    return f"{name}:given"
+
+
 #: Ordered (name, volatility) pairs.  `build()` renders sections in this order;
 #: `build_blocks()` splits at the first TURN section.
 PIPESHUB_SECTION_ORDER: tuple[tuple[str, Volatility], ...] = (

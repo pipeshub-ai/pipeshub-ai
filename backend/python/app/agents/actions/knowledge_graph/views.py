@@ -71,6 +71,8 @@ LISTING_RESERVE_CHARS = 500
 _CITATION_CHARS = 400
 # The most `cut_listing` writes after the rows it keeps.
 _CUT_NOTE_CHARS = 420
+# How the line starts that says a page is not the whole list: a model that read only "Children 1-29 of 127" counted 29.
+NOT_THE_WHOLE_LIST = "NOT THE WHOLE LIST: "
 # Said when not one row, or no next call, fits what is left of the model's context: advice that works then.
 NO_ROOM_NOTE = (
     "This list does not fit in what is left of this conversation, so it is not shown, and listing it again will "
@@ -83,6 +85,32 @@ NO_SHORTER_PAGE_NOTE = "(A page cannot be shorter than this: to see fewer rows, 
 # The fewest children `navigate` lists on a page, whatever limit is asked for.
 MIN_PAGE_ROWS = 50
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
+# What to do about a page that is not the whole list: a long one is read on only where the answer needs all of it.
+REST_CALL = (
+    "To count them or name them all, call {call}, until no such line is printed; otherwise say that there are more."
+)
+
+
+def not_the_whole_list(first: int | None, last: int | None, total: str) -> str:
+    """What a page with more of the list after it says of itself: the rows it shows and how many follow. ``total`` as
+    the heading prints it: " of 127", " of at least 10000", or "" where it is not shown."""
+    if not first or not last:
+        return f"{NOT_THE_WHOLE_LIST}more rows follow."
+    exact = re.fullmatch(r" of (\d+)", total)
+    left = int(exact[1]) - last if exact else 0
+    return f"{NOT_THE_WHOLE_LIST}{first}-{last}{total} shown, {f'{left} more' if left > 0 else 'more follow'}."
+
+
+def _more_below(view: NavigationView) -> str:
+    """Said at the total of a page of direct children when one of its records has children of its own: read as the size of
+    the whole, "191" left out the 59 sub-tasks below them."""
+    if view.count_call is None or not view.direct or not any(row.is_record and row.has_children for row in view.rows):
+        return ""
+    pag = view.pagination
+    counted = pag is not None and pag.total > 0 and not view.rows_filtered
+    listed = f"{'At least ' if pag.total_capped else ''}{pag.total} directly here" if counted else "Only what lies directly here"
+    return f"{listed}; more lies below the rows with children: depth=2 lists it" + (
+        f"; to count, use {view.count_call}" if view.count_call else "") + "."
 
 
 def unnamed_sources_note(count: int) -> str:
@@ -350,6 +378,32 @@ def _cap(lines: list[str], owners: list[tuple[int, str]]) -> tuple[str, list[str
     return text, emitted
 
 
+def _list_arguments(view: NavigationView) -> str:
+    """What a call for another page repeats of the list's own call: without its filters it would list something else."""
+    return f"{view.list_arguments}, " if view.list_arguments else ""
+
+
+def _same_node(view: NavigationView) -> str:
+    """The node in a call for another page of its list. The whole id: a short one (``RecordIdShortener``) is known to this
+    run alone, and the call may be made in a later question."""
+    return f'node_id="{view.current.id}", ' if view.current else ""
+
+
+def _past_the_end(view: NavigationView) -> str:
+    """What a later page without rows says: not that the node has no children, which its earlier pages show."""
+    pag = view.pagination
+    # The total and the positions of a filtered list count children that the filter leaves out.
+    filtered = "no matching children on this page, and no page after it" if view.rows_filtered else ""
+    if pag is None or not pag.page:
+        return filtered or "no more children: the page before this one was the last"
+    has = f"it has {pag.total} children" if pag.total > 0 else "it is shorter"
+    said = filtered or (
+        f"nothing on page {pag.page}: with limit={pag.limit} it starts after row {(pag.page - 1) * pag.limit} of this list, "
+        f"and {has}"
+    )
+    return f"{said}. Call navigate({_same_node(view)}{_list_arguments(view)}page=1) for the first page"
+
+
 def render_navigation_view(
     view: NavigationView,
     page: int,
@@ -422,7 +476,7 @@ def _render_navigation(
 ) -> tuple[str, list[str]]:
     """The listing within `target` bytes where shortening alone can do that, with the first `related_shown`
     related items."""
-    lines: list[str] = []
+    lines: list[str] = [view.said_first] if view.said_first else []
     ids: list[str] = []
     block_span: tuple[int, int] | None = None
     # A folder has no content of its own, so no read parses it whatever its status says.
@@ -495,11 +549,16 @@ def _render_navigation(
     cited_rows = [cite_refs[row.id] for row in (*view.rows, *related) if row.id in cite_refs]
     if cited_rows:
         lines.append("\n" + CITE_NOTE.format(ref=cited_rows[0]))
+    shown_start = shown_end = None
+    total_label = ""
     if view.rows:
         shown_start = (
             (pag.start_index or ((pag.page - 1) * pag.limit + 1 if pag.page else None))
             if pag and not view.rows_filtered else None
         )
+        if below := _more_below(view):
+            # Above the heading, which stays right above its rows (``cut_listing``).
+            lines.append(f"\n{below}")
         if shown_start:
             shown_end = shown_start + len(view.rows) - 1
             total_label = f" of {'at least ' if pag.total_capped else ''}{pag.total}" if pag.total > 0 else ""
@@ -510,6 +569,12 @@ def _render_navigation(
         lines.append(f"\n({PREPARING})")
     elif view.rows_filtered and pag and pag.has_next:
         lines.append("\n(no matching children on this page; later pages may hold matches)")
+    elif pag and pag.has_next:
+        lines.append("\n(nothing to show on this page; more children follow)")
+    elif page > 1:
+        lines.append(f"\n({_past_the_end(view)})")
+    elif view.rows_filtered:
+        lines.append("\n(no matching children)")
     elif view.current:
         lines.append("\n(no children)")
     else:
@@ -527,6 +592,7 @@ def _render_navigation(
 
     # Next-step hints
     hints: list[str] = []
+    rest = ""
     # Name the child rows, not just `view.current`: the children are what the
     # caller navigated here to discover, and this listing gives their ids and
     # metadata but nothing they say. Hinting at `view.current` alone let a walk
@@ -563,17 +629,22 @@ def _render_navigation(
         )
     if pag and pag.has_next and (pag.next_cursor or pag.page):
         # The cursor resumes where this page ended, at any depth; page numbers stop at 50.
-        at = f'node_id="{_short(view.current.id, shortener)}", ' if view.current else ""
         more = f'cursor="{pag.next_cursor}"' if pag.next_cursor else f"page={pag.page + 1}"
-        levels = f", depth={view.depth}" if view.depth > 1 else ""
-        hints.append(f"navigate({at}{more}{levels}) for more" + (" (later pages may hold matches)" if view.rows_filtered else ""))
+        for_agent = view.list_arguments is not None
+        levels = f", depth={view.depth}" if view.depth > 1 and not for_agent else ""
+        call = f"navigate({_same_node(view)}{_list_arguments(view)}{more}{levels}) for more" + (" (later pages may hold matches)" if view.rows_filtered else "")
+        hints.append(call)
+        if for_agent:
+            rest = f"{not_the_whole_list(shown_start, shown_end, total_label)} {REST_CALL.format(call=call)}"
     # Only a numbered page can name the one before it: a page reached by cursor has no number and no cursor back.
     if pag and pag.has_prev and view.current and pag.page and pag.page > 2:
         hints.append(
-            f'navigate(node_id="{_short(view.current.id, shortener)}", page={pag.page - 1}) to go back'
+            f"navigate({_same_node(view)}{_list_arguments(view)}page={pag.page - 1}) to go back"
         )
     if hints:
         lines.append("\nNext: " + " | ".join(hints))
+    if rest:
+        lines.append("\n" + rest)
 
     listed = [*view.rows, *related]
     parts = [_row_parts(row, shortener, cite_refs.get(row.id)) for row in listed]
@@ -686,8 +757,10 @@ def cut_listing(text: str, limit: int, *, can_call: bool = True) -> str | None:
     rows = lines[at + 1:end]
     numbered = _ROWS_HEADER.fullmatch(lines[at])
     first, total = (int(numbered[1]), numbered[3]) if numbered and numbered[1] else (None, "")
-    # The line of next calls, never a related row whose name reads like one.
-    next_call = next((line for line in reversed(lines[end:]) if line.startswith("Next: ") and ") for more" in line), None)
+    # The line with the call for more, the last one first, never a related row whose name reads like one.
+    next_call = next((
+        line for line in reversed(lines[end:]) if line.startswith((NOT_THE_WHOLE_LIST, "Next: ")) and ") for more" in line
+    ), None)
 
     # Whether listing again here is sure to show a row. Counted on the safe side, everything this answer prints
     # around its rows, one row and, on top of the cursor already among them, one more: the new call's own may be
@@ -714,7 +787,10 @@ def cut_listing(text: str, limit: int, *, can_call: bool = True) -> str | None:
             said = NO_ROOM_NOTE
         elif count < len(rows):
             which = f"Rows {first + count}-{first + len(rows) - 1}" if first else f"{len(rows) - count} rows"
-            said = f"{which} of this listing are not shown: they were left out to save room. "
+            said = (
+                f"{not_the_whole_list(first, first and first + count - 1, total)} "
+                f"{which} of this listing are not shown: they were left out to save room. "
+            )
             if not again:
                 said += no_way_on
             elif unsigned:
@@ -731,7 +807,7 @@ def cut_listing(text: str, limit: int, *, can_call: bool = True) -> str | None:
                     len(kept) + len(cut_marker(len(text))) + len(said) + len(next_call) + 1 <= limit
                 )
                 if not with_next:
-                    said += " There are more rows. " + (
+                    said += f" {not_the_whole_list(first, first and first + count - 1, total)} " + (
                         "To get them, make this same navigate call again (same arguments)."
                         if again and not unsigned else no_way_on
                     )

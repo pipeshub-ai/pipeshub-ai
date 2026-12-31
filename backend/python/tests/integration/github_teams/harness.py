@@ -42,6 +42,7 @@ from app.connectors.sources.github_teams import runtime as runtime_module
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.github_teams.git_sync import GitSync
 from app.core.org_context import OrgContext, bind
+from app.modules.transformers.blob_storage import BlobStorage
 from app.sources.client.github import github as client_module
 from app.sources.external.github import github_async as ds_module
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -281,6 +282,8 @@ class World:
         self.pending_full_sync = False
         self.absent_reads: list[str] = []
         self.index_failures: list[tuple[str, str]] = []
+        # Virtual record id -> the stored text of an issue or a pull request, as the blob storage hands it out.
+        self.stored: dict[str, dict[str, Any]] = {}
         self.http_timeout = 30.0
         self.soft_delete = False
 
@@ -381,6 +384,14 @@ class World:
             return value
 
         monkeypatch.setattr(ds_module.GhObject, "__getattr__", audited)
+
+        # The download alone: where a text is stored, the product looks up in the graph.
+        async def _download(_: BlobStorage, virtual_record_id: str, org_id: str, lookup_result: dict[str, Any] | None = None,
+                            *, relookup: bool = True, head_only: bool = False, sizing: dict | None = None) -> dict[str, Any] | None:
+            assert org_id == world.org_id and lookup_result == {"record_doc_id": f"doc-{virtual_record_id}", "fileSizeBytes": 10}
+            return world.stored[virtual_record_id]
+
+        monkeypatch.setattr(BlobStorage, "_download_record", _download)
 
     async def add_pipeshub_user(self, email: str, *, user_id: str | None = None, active: bool = True) -> str:
         user_id = user_id or f"user-{uuid.uuid4().hex[:10]}"
@@ -538,15 +549,20 @@ class World:
                 continue
             try:
                 response = await self.connector.stream_record(record)
-                async for _ in response.body_iterator:
-                    pass
+                body = b"".join([c if isinstance(c, bytes) else c.encode() async for c in response.body_iterator])
             except Exception as e:
                 self.index_failures.append((rid, repr(e)[:200]))
                 continue
             # What the indexing service writes back once a record is processed.
+            vrid = getattr(record, "virtual_record_id", None) or f"vrid-{rid}"
+            if record.record_type in ("TICKET", "PULL_REQUEST"):
+                self.stored[vrid] = {"block_containers": json.loads(body)}
+                await self.graph.batch_upsert_nodes(
+                    [{"id": vrid, "orgId": self.org_id, "virtualRecordId": vrid, "record_doc_id": f"doc-{vrid}", "fileSizeBytes": 10}],
+                    CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value)
             await self.graph.update_node(rid, CollectionNames.RECORDS.value, {
-                "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED",
-                "virtualRecordId": getattr(record, "virtual_record_id", None) or f"vrid-{rid}"})
+                "indexingStatus": "COMPLETED", "extractionStatus": "COMPLETED", "virtualRecordId": vrid,
+                "lastIndexTimestamp": get_epoch_timestamp_in_ms()})
 
     async def sync(self, *, full: bool = False, expect_error: bool = False,
                    index: bool = True) -> BaseException | None:

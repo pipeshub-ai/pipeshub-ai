@@ -311,3 +311,106 @@ class TestAttachmentToken:
         with pytest.raises(httpx.HTTPStatusError):
             [c async for c in ds.get_attachment_files_content("https://github.com/user-attachments/files/1/x.pdf")]
         assert seen == [None]
+
+
+class TestAttachmentRepository:
+    """The token opens the uploads of every repository its account reads. For one repository's readers, only a file whose
+    storage address names that repository is read."""
+
+    _URL = "https://github.com/user-attachments/files/7/x.pdf"
+    _STORAGE = "https://objects.githubusercontent.com/github-production-repository-file-5c1aeb"
+
+    @staticmethod
+    def _github(monkeypatch: pytest.MonkeyPatch, with_token: httpx.Response, without: httpx.Response | None = None) -> list:
+        from app.sources.external.github import github_async
+
+        seen: list[tuple[str, str | None]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.host, request.headers.get("Authorization")))
+            if request.url.host != "github.com":
+                return httpx.Response(200, content=b"bytes")
+            return with_token if "Authorization" in request.headers else (without or httpx.Response(404))
+
+        real = httpx.AsyncClient
+        monkeypatch.setattr(
+            github_async.httpx, "AsyncClient", lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handler)}),
+        )
+        return seen
+
+    @staticmethod
+    def _to(address: str) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": address})
+
+    async def _read(self, repository_id: int | None) -> bytes:
+        ds = _data_source(lambda r: httpx.Response(500))
+        return b"".join([
+            c async for c in ds.get_attachment_files_content(self._URL, with_token=True, repository_id=repository_id)
+        ])
+
+    async def test_the_repository_s_own_file_is_read_and_storage_never_sees_the_token(self, monkeypatch) -> None:
+        seen = self._github(monkeypatch, self._to(f"{self._STORAGE}/42/7?X-Amz-Signature=s"))
+        assert await self._read(42) == b"bytes"
+        assert seen == [("github.com", None), ("github.com", "Bearer dummy-token"), ("objects.githubusercontent.com", None)]
+
+    @pytest.mark.parametrize("address", [
+        f"{_STORAGE}/43/7?X-Amz-Signature=s",                      # another repository's
+        f"{_STORAGE}/43/7?repo=/42/7",                             # which the query cannot talk away
+        f"{_STORAGE}/42/7/8", f"{_STORAGE}/42", f"{_STORAGE}/x42/7",  # no address GitHub gives
+        "https://objects.githubusercontent.com/42/7",
+        "https://github-production-user-asset-6210df.s3.amazonaws.com/42/7-0a1b.png",  # an image's: 42 uploaded it
+    ])
+    async def test_nothing_else_is_read(self, monkeypatch, address: str) -> None:
+        from app.sources.external.github.github_async import UploadNotOfRepositoryError
+
+        seen = self._github(monkeypatch, self._to(address))
+        with pytest.raises(UploadNotOfRepositoryError):
+            await self._read(42)
+        assert {host for host, _ in seen} == {"github.com"}, "the upload was opened"
+
+    async def test_bytes_github_com_serves_itself_are_not_read(self, monkeypatch) -> None:
+        from app.sources.external.github.github_async import UploadNotOfRepositoryError
+
+        self._github(monkeypatch, httpx.Response(200, content=b"whose?"))
+        with pytest.raises(UploadNotOfRepositoryError):
+            await self._read(42)
+
+    async def test_a_public_upload_needs_no_repository(self, monkeypatch) -> None:
+        seen = self._github(monkeypatch, httpx.Response(500), without=self._to(f"{self._STORAGE}/43/7"))
+        assert await self._read(42) == b"bytes"
+        assert all(auth is None for _, auth in seen)
+
+    async def test_any_upload_is_read_where_no_repository_is_asked_for(self, monkeypatch) -> None:
+        self._github(monkeypatch, self._to(f"{self._STORAGE}/43/7"))
+        assert await self._read(None) == b"bytes"
+
+    @pytest.mark.parametrize(("answer", "success", "status"), [
+        (302, True, 200), (403, False, 403), (404, False, 404), (429, False, 429), (503, False, 503),
+    ])
+    async def test_the_check_tells_a_refusal_from_no_answer(self, monkeypatch, answer: int, success: bool, status: int) -> None:
+        address = {"Location": f"{self._STORAGE}/42/7"} if answer == 302 else {}
+        self._github(monkeypatch, httpx.Response(answer, headers=address))
+        res = await _data_source(lambda r: httpx.Response(500)).check_attachment(self._URL, repository_id=42)
+        assert (res.success, res.status_code) == (success, status)
+
+    @pytest.mark.parametrize(("without", "with_token", "success", "status"), [
+        (_STORAGE + "/43/7", None, True, 302),                         # open to everybody, whoever uploaded it
+        ("https://github.com/login?return_to=x", _STORAGE + "/42/7", True, 200),   # a sign-in page is not the file
+        ("https://github.com/login?return_to=x", _STORAGE + "/43/7", False, 409),  # another repository's, not a 404
+        (None, _STORAGE + "/43/7", False, 409),
+    ])
+    async def test_the_check_goes_by_github_com_alone(self, monkeypatch, without, with_token, success, status) -> None:
+        """The storage's answer, a 404 say, does not tell whose a file is."""
+        seen = self._github(
+            monkeypatch, self._to(with_token) if with_token else httpx.Response(500), without=self._to(without) if without else None)
+        res = await _data_source(lambda r: httpx.Response(500)).check_attachment(self._URL, repository_id=42)
+        assert (res.success, res.status_code) == (success, status)
+        assert res.exception_type == ("UploadNotOfRepositoryError" if status == 409 else None)
+        assert {host for host, _ in seen} == {"github.com"}, "the storage was asked"
+
+    @pytest.mark.parametrize("answer", [403, 429, 500, 503])
+    async def test_no_clear_answer_without_the_token_is_none_for_the_check(self, monkeypatch, answer: int) -> None:
+        seen = self._github(monkeypatch, self._to(f"{self._STORAGE}/43/7"), without=httpx.Response(answer, headers={"Retry-After": "7"}))
+        res = await _data_source(lambda r: httpx.Response(500)).check_attachment(self._URL, repository_id=42)
+        assert (res.success, res.status_code, res.retry_after_seconds) == (False, answer, 7)
+        assert len(seen) == 1
