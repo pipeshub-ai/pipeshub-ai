@@ -2409,7 +2409,7 @@ class DataSourceEntitiesProcessor:
             await self.owe_full_sync(connector_id)
         return full_sync
 
-    async def mark_app_messages_skipped(self, connector_id: str, skipped: bool) -> None:
+    async def mark_app_messages_skipped(self, connector_id: str, *, skipped: bool) -> None:
         """Say on the connector whether its syncs left out the records only apps posted; cleared as null, which reads
         as not set. A failed write raises: a sync that skips them must not leave answers reading as exact."""
         ensure_written(

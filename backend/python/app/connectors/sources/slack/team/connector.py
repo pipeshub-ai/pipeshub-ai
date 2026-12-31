@@ -909,7 +909,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             app_messages_indexed = self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
             if not app_messages_indexed:
                 # Before any record is written, so no answer over this sync reads as exact on who posted.
-                await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, True)
+                await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, skipped=True)
 
             # Phase 1 — Users (warms all user caches as a side-effect)
             await self._sync_users()
@@ -985,7 +985,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
             if app_messages_indexed and not self._read_from_sync_point and not self._full_sync_read_failed:
                 try:
-                    await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, False)
+                    await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, skipped=False)
                 except Exception as exc:
                     # The mark stays: answers on who posted keep saying they may miss app-only records.
                     log_skipped_failure(
