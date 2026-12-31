@@ -22,7 +22,8 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     SavedRecords,
 )
 from app.connectors.sources.zendesk import custom_fields
-from app.connectors.sources.zendesk.connector import AccountTimeZoneUnread
+from app.connectors.sources.zendesk import connector as zd
+from app.connectors.sources.zendesk.connector import SYNC_POINT_KEY, TICKET_VALUES_MODEL
 from app.connectors.sources.zendesk.custom_fields import (
     BUILTIN_DEFINITIONS,
     BUILTIN_SPECS,
@@ -38,7 +39,9 @@ from app.modules.retrieval.record_query import attributes as attr
 from app.services.graph_db import attr_rev
 from tests.unit.connectors.attributes import zendesk_world
 from tests.unit.connectors.sources.test_zendesk_connector import (  # noqa: F401 - fixtures
+    _make_response,
     _ready,
+    _stateful_sync_points,
     mock_config_service,
     mock_data_entities_processor,
     mock_data_store_provider,
@@ -285,6 +288,15 @@ def _midnight(day: dt.date) -> int:
     return int(dt.datetime(day.year, day.month, day.day, tzinfo=dt.UTC).timestamp() * 1000)
 
 
+async def test_no_due_date_is_written_before_the_ticket_values_are(zendesk_connector) -> None:
+    """Written earlier, the tickets the values' first full read had not yet reached would read "no due date"."""
+    settings = _account_zone(zendesk_connector, "UTC")
+    record = await _ticket_record(zendesk_connector, {"id": 601, "type": "task", "due_at": "2026-03-05T12:00:00Z"})
+    assert record.due_date is None
+    settings.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("values_on")
 class TestDueDate:
     """Zendesk takes a date only and stores an instant "based on the time zone of the user who set the due time"; the
     day is read in the account's zone, the one every profile starts with."""
@@ -319,18 +331,22 @@ class TestDueDate:
         settings.assert_not_awaited()
 
     @pytest.mark.parametrize("name", [None, "", "Not/AZone", 5])
-    async def test_an_unknown_zone_raises_and_is_not_read_again_this_run(self, zendesk_connector, name: object) -> None:
+    async def test_an_unknown_zone_keeps_the_stored_day_and_is_not_read_again_this_run(
+            self, zendesk_connector, mock_data_entities_processor, name: object) -> None:
         settings = _account_zone(zendesk_connector, name)
-        for ticket_id in (601, 602):
-            with pytest.raises(AccountTimeZoneUnread):
-                await _ticket_record(zendesk_connector, {"id": ticket_id, "due_at": "2026-03-05T12:00:00Z"})
+        stored = SimpleNamespace(id="rec-601", version=1, source_updated_at=0, due_date=_midnight(dt.date(2026, 3, 1)))
+        mock_data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=[stored, None])
+        kept = await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+        new = await _ticket_record(zendesk_connector, {"id": 602, "due_at": "2026-03-05T12:00:00Z"})
+        assert kept.due_date == stored.due_date and new.due_date is None
+        assert zendesk_connector._due_dates_unread == {"601", "602"}
         settings.assert_awaited_once()
 
-    async def test_a_failed_settings_read_raises(self, zendesk_connector) -> None:
+    async def test_a_refused_settings_read_keeps_the_stored_day(self, zendesk_connector) -> None:
         zendesk_connector._show_account_settings = AsyncMock(return_value=SimpleNamespace(
             success=False, status_code=403, headers={}, data=None, error="Forbidden"))
-        with pytest.raises(AccountTimeZoneUnread):
-            await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+        record = await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+        assert record.due_date is None and zendesk_connector._due_dates_unread == {"601"}
 
     @pytest.mark.parametrize("due_at", ["soon", 5])
     async def test_an_unreadable_due_date_raises_rather_than_reading_as_none(self, zendesk_connector,
@@ -339,8 +355,9 @@ class TestDueDate:
         with pytest.raises(ValueError):
             await _ticket_record(zendesk_connector, {"id": 601, "due_at": due_at})
 
-    async def test_a_ticket_whose_day_cannot_be_read_is_set_aside_for_a_retry(
+    async def test_a_ticket_whose_day_cannot_be_read_is_still_saved(
             self, zendesk_connector, mock_data_entities_processor) -> None:
+        """Its content and grants are current; only the day waits for the zone."""
         _ready(zendesk_connector)
         _account_zone(zendesk_connector, None)
         mock_data_entities_processor.on_new_records = AsyncMock(return_value=SavedRecords([], []))
@@ -349,24 +366,90 @@ class TestDueDate:
 
         _, _, failed = await zendesk_connector._process_ticket_batch(tickets)
 
-        assert failed == ["701"]
-        (saved,) = mock_data_entities_processor.on_new_records.await_args.args[0]
-        assert saved[0].external_record_id == "702"
+        assert failed == []
+        saved = mock_data_entities_processor.on_new_records.await_args.args[0]
+        assert [record.external_record_id for record, _ in saved] == ["701", "702"]
+        assert zendesk_connector._due_dates_unread == {"701"}
 
     async def test_a_new_run_reads_the_zone_again(self, zendesk_connector) -> None:
         settings = _account_zone(zendesk_connector, None)
-        with pytest.raises(AccountTimeZoneUnread):
-            await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+        await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
         zendesk_connector._account_time_zone = None  # what the run start sets
         _account_zone(zendesk_connector, "UTC")
         record = await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
         assert record.due_date == _midnight(dt.date(2026, 3, 5))
         settings.assert_awaited_once()
 
-    def test_the_declaration_names_the_due_date(self) -> None:
-        ZENDESK_DECLARATION.validate()
-        field = ZENDESK_DECLARATION.record_types[0].field("due")
-        assert field is not None and field.since == ZENDESK_DECLARATION.version == 2
+    def test_the_tickets_kept_for_their_day_are_bounded(self, zendesk_connector) -> None:
+        zendesk_connector._due_dates_unread = {str(i) for i in range(zd.DUE_DATE_RETRY_CAP)}
+        assert zendesk_connector._due_date_state(set(), beyond=False)["dueDatesBeyondRetry"] is False
+        state = zendesk_connector._due_date_state({"x"}, beyond=False)
+        assert len(state["dueDatePendingIds"]) == zd.DUE_DATE_RETRY_CAP and state["dueDatesBeyondRetry"] is True
+
+
+@pytest.mark.usefixtures("values_on")
+class TestDueDateRetry:
+    """A ticket saved with its stored day is read again by id once a run reads the account's zone, and only then."""
+
+    @staticmethod
+    def _sync(connector: Any, state: dict[str, Any]) -> tuple[Any, dict[str, Any]]:  # noqa: ANN401
+        datasource = _ready(connector)
+        datasource.incremental_tickets = AsyncMock(return_value=_make_response(data={
+            "tickets": [{"id": 9, "subject": "s", "group_id": 7, "status": "open", "type": "task",
+                         "due_at": "2026-03-05T12:00:00Z", "updated_at": "2026-01-01T00:00:00Z"}],
+            "end_of_stream": True,
+        }))
+        datasource.show_ticket = AsyncMock(return_value=_make_response(data={
+            "ticket": {"id": 1, "subject": "s", "group_id": 7, "status": "open", "type": "task",
+                       "due_at": "2026-03-05T12:00:00Z"},
+        }))
+        return datasource, _stateful_sync_points(connector, {SYNC_POINT_KEY: {"lastEndTime": 100, **state}})
+
+    async def test_while_the_zone_is_unread_no_kept_ticket_is_read_and_the_list_grows(self, zendesk_connector) -> None:
+        settings = _account_zone(zendesk_connector, None)
+        datasource, states = self._sync(zendesk_connector, {"dueDatePendingIds": ["1"]})
+
+        await zendesk_connector._sync_tickets()
+
+        datasource.show_ticket.assert_not_awaited()
+        settings.assert_awaited_once()
+        assert states[SYNC_POINT_KEY]["dueDatePendingIds"] == ["1", "9"]
+        assert states[SYNC_POINT_KEY]["pendingTicketIds"] == []
+
+    async def test_once_the_zone_reads_the_kept_tickets_are_read_again(self, zendesk_connector) -> None:
+        _account_zone(zendesk_connector, "UTC")
+        datasource, states = self._sync(zendesk_connector, {"dueDatePendingIds": ["1"]})
+
+        await zendesk_connector._sync_tickets()
+
+        datasource.show_ticket.assert_awaited_once()
+        assert states[SYNC_POINT_KEY]["dueDatePendingIds"] == []
+        assert states[SYNC_POINT_KEY]["dueDatesBeyondRetry"] is False
+        assert states[SYNC_POINT_KEY]["grantModel"] == TICKET_VALUES_MODEL
+
+    async def test_tickets_past_the_cap_ask_for_one_full_read_once_the_zone_reads(self, zendesk_connector) -> None:
+        _account_zone(zendesk_connector, "UTC")
+        _, states = self._sync(zendesk_connector, {"dueDatesBeyondRetry": True, "grantModel": TICKET_VALUES_MODEL})
+
+        await zendesk_connector._sync_tickets()
+
+        assert states[SYNC_POINT_KEY]["grantModel"] is None
+        assert states[SYNC_POINT_KEY]["dueDatesBeyondRetry"] is False
+
+    async def test_tickets_past_the_cap_wait_while_the_zone_is_unread(self, zendesk_connector) -> None:
+        _account_zone(zendesk_connector, None)
+        _, states = self._sync(zendesk_connector, {"dueDatesBeyondRetry": True, "grantModel": TICKET_VALUES_MODEL})
+
+        await zendesk_connector._sync_tickets()
+
+        assert states[SYNC_POINT_KEY]["grantModel"] == TICKET_VALUES_MODEL
+        assert states[SYNC_POINT_KEY]["dueDatesBeyondRetry"] is True
+
+
+def test_the_declaration_names_the_due_date() -> None:
+    ZENDESK_DECLARATION.validate()
+    field = ZENDESK_DECLARATION.record_types[0].field("due")
+    assert field is not None and field.since == ZENDESK_DECLARATION.version == 2
 
 
 def test_the_declaration_names_no_staff_only_builtin() -> None:
