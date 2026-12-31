@@ -305,3 +305,23 @@ def test_a_record_type_named_in_an_any_of_branch_keeps_the_scan_wide() -> None:
         "group_by": {"field": "mime_type"},
     })
     assert "record_types" not in pushdown(query)
+
+
+@pytest.mark.parametrize(("field", "unknown_row", "label"), [
+    ("extension", {"file": {"extension": "unknown", "isFile": True, "sizeInBytes": None}}, "unknown (extension not stored)"),
+    ("mime_type", {"mimeType": "application/unknown"}, "unknown (mime_type not stored)"),
+])
+def test_a_grouping_puts_a_value_stored_as_unknown_with_the_unknown_never_with_none(
+    field: str, unknown_row: dict[str, Any], label: str,
+) -> None:
+    # As "missing" judges it: a stored "unknown" is not known.
+    rows = [_file(_key="u1", **unknown_row)]
+    result = engine._result(RecordQuery.model_validate({"group_by": {"field": field}}), rows, approximate=False)
+    assert [(g.label, g.count) for g in result.unassigned] == [(label, 1)]
+    assert _verdict({"field": field, "missing": True}, rows[0]).value is None
+
+
+def test_a_grouping_by_extension_puts_a_folder_with_none() -> None:
+    folder = _file(_key="d1", file={"extension": None, "isFile": False, "sizeInBytes": None})
+    result = engine._result(RecordQuery.model_validate({"group_by": {"field": "extension"}}), [folder], approximate=False)
+    assert [(g.label, g.count) for g in result.unassigned] == [("(no extension)", 1)]
