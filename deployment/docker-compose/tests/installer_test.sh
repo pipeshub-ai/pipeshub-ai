@@ -2316,7 +2316,7 @@ STUB
 
 echo "== In-tree installer: the PostgreSQL images of a prebuilt start =="
 (
-  for _fn in ensure_pg_images runs_migration_job pg_docstore_override pg_only_override app_service_config; do eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"; done
+  for _fn in ensure_pg_images ensure_sandbox_image runs_migration_job pg_docstore_override pg_only_override app_service_config; do eval "$(extract_fn "$_fn" "$INNER_INSTALLER")"; done
   # one-line functions, which extract_fn does not end at
   eval "$(grep -E '^(runs_migration_job|pg_docstore_override|pg_only_override)\(\) \{.*\}$' "$INNER_INSTALLER")"
   SCRIPT_DIR="$TMP_ROOT/pg-images"; mkdir -p "$SCRIPT_DIR/postgres"; ENV_FILE="$SCRIPT_DIR/.env"; PROJECT_NAME=p; COMPOSE_FILES=(-f c.yml); _PROGRESS=()
@@ -2324,9 +2324,10 @@ echo "== In-tree installer: the PostgreSQL images of a prebuilt start =="
   env() { "$@"; } # app_service_config runs docker through env, which would pass the function below by
   docker() {
     case "$*" in
-      *" config") printf '%s\n' "services:" "  pipeshub-ai:" "    image: app:2" "  pipeshub-migrate:" "    image: migrate:2" "  postgres:" "    image: pg:18-9" ;;
+      *" config") printf '%s\n' "services:" "  pipeshub-ai:" "    image: app:2" "  pipeshub-migrate:" "    image: migrate:2" "  postgres:" "    image: pg:18-9" "  sandbox-image:" "    image: sandbox:2" ;;
       "image inspect "*) [[ " ${PRESENT:-} " == *" $3 "* ]] ;;
       *" pull "*) echo "pull ${!#}"; [[ -z "${PULL_FAILS:-}" ]] ;;
+      *" build "*) echo "build ${!#}" ;;
     esac
   }
   COMPOSE_PROFILES=graph-neo4j,sandbox PIPESHUB_COMPOSE_OVERRIDES="" _KEEP_VERSION=false
@@ -2347,6 +2348,13 @@ echo "== In-tree installer: the PostgreSQL images of a prebuilt start =="
   check_exact "which nothing else needs" "$(IMAGE_TAG=slim PRESENT="migrate:2 pg:18-9"; ensure_pg_images; echo "$_PG_PULLED")" "false"
   _KEEP_VERSION=false
   check_exact "with no checkout to build it from, that stops the run too" "$(PULL_FAILS=1 PRESENT="migrate:2" ensure_pg_images)" $'pull postgres\nrefused postgres pg:18-9'
+  check_exact "a cached sandbox image is not pulled" "$(PRESENT="sandbox:2"; ensure_sandbox_image; echo "$_SANDBOX_PULLED")" "false"
+  check_exact "an absent one is pulled before the start, for its signature to be checked" "$(ensure_sandbox_image; echo "$_SANDBOX_PULLED")" $'pull sandbox-image\ntrue'
+  check_exact "not without the sandbox profile" "$(COMPOSE_PROFILES=graph-neo4j; ensure_sandbox_image; echo "$_SANDBOX_PULLED")" "false"
+  check_exact "one that can be neither pulled nor built stops the run" "$(PULL_FAILS=1 ensure_sandbox_image)" $'pull sandbox-image\nrefused sandbox sandbox:2'
+  mkdir -p "$SCRIPT_DIR/../sandbox"; : >"$SCRIPT_DIR/../sandbox/Dockerfile"
+  check_exact "a checkout builds it, and it is no fetched image" "$(PULL_FAILS=1; ensure_sandbox_image; echo "$_SANDBOX_PULLED")" $'pull sandbox-image\nbuild sandbox-image\nfalse'
+  rm -r "$SCRIPT_DIR/../sandbox"
 )
 
 # A data volume whose password .env does not have (a second directory, a lost .env): a new password would not open it and
@@ -3219,8 +3227,8 @@ forced="$(grep -c -- 'up -d --force-recreate --no-deps pipeshub-ai; then' <<<"$i
 [[ "$forced" == 1 && "$inner" != *_CA_CHANGED* ]] && pass "only rotated signing secrets force a recreate" \
   || fail "only rotated signing secrets force a recreate (${forced})"
 # What the check does under each mode: image_signature_test.sh.
-check "a start that keeps its images checks the app's signature" "$inner" $'    _verify_mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"\n    check_kept_app_image "$_app_pin_before"\n'
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'check_kept_app_image "$_app_pin_before"\n    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]]; }; then\n      _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1\n      _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")\n      export_requested_image_source\n    fi\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
+check "a start that keeps its images checks the app's signature" "$inner" $'    _verify_mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"\n    check_kept_image app "$_app_pin_before" "${_APP_PULLED:-false}"\n'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'"$_SANDBOX_PULLED"\n    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]] || pg_image_was_refused; }; then\n      _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1\n      _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")\n      export_requested_image_source\n    fi\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
 (
   # The installer's own call, run with and without a pin.
   call="$TMP_ROOT/ca-bundle-call.sh"
