@@ -29,7 +29,7 @@ def unpack(input_path: str, output_dir: str) -> None:
         # Every part name is checked before anything is written.
         dest_paths = {info.filename: _dest_path(output_dir, info) for info in zf.infolist() if not info.is_dir()}
         # Each part's declared size bounds what reading it yields (zipfile stops there), so the sum is a true limit.
-        total = sum(info.file_size for info in zf.infolist())
+        total = sum(info.file_size for info in zf.infolist() if not info.is_dir())
         if total > MAX_TOTAL_UNPACKED_BYTES:
             raise SystemExit(
                 f"error: {input_path!r} unpacks to over {MAX_TOTAL_UNPACKED_BYTES // (1024 * 1024)} MB "
