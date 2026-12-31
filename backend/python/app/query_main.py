@@ -329,6 +329,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     query_rate = QueryRateBinding(app_container.config_service(), logger)
     app.state.query_rate = query_rate
     await query_rate.start()
+    # Indexing steps back on a model that people are using.
+    from app.services.llm_gateway.chat_presence import watch_chat
+
+    watch_chat()
 
     # Start all message consumers centrally
     try:

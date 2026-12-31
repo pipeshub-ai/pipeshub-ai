@@ -40,6 +40,7 @@ from app.agent_loop_lib.events.base import EventEmitter, EventType, ToolCallStat
 from app.agents.agent_loop.protocol.agui import AGUIEventType, frame, new_id
 from app.agents.agent_loop.protocol.result_views import ResultViewBudget
 from app.agents.agent_loop.protocol.transcript_collector import serialize_tool_args
+from app.agents.agent_loop.server_lists import without_list_offer
 from app.utils.confidence_trailer import (
     parse_confidence_from_answer,
     strip_partial_confidence_trailer,
@@ -222,6 +223,8 @@ class AGUIEventEmitter(EventEmitter):
                 approval = payload.get("approval") if status == "awaiting_approval" else None
             else:
                 content = payload.get("content")
+                if isinstance(content, str):
+                    content = without_list_offer(content)
                 status = "failed" if payload.get("is_error") else "completed"
                 result_summary = payload.get("result_summary")
                 if payload.get("error_code"):

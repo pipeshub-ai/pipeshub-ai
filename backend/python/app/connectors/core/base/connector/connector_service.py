@@ -345,6 +345,9 @@ class BaseConnector(ABC):
         # What needs the admin's attention after the last run; stored on the app doc with the
         # run's outcome, in the same write. None leaves what is stored as it is.
         self.last_action_items: list[ActionItem] | None = None
+        # What this run could not read or match of who may see the content, for the connector's admin
+        # (``permissions/status``): `[{code, items?, container?, fix?, people?}]`. None leaves the stored ones.
+        self.last_permission_warnings: list[dict[str, Any]] | None = None
         self.creator_email = None
         # Cached GROUP permission for the pseudo "ConnectorGroup" (see
         # ensure_connector_group_permission). Populated lazily by personal-scope

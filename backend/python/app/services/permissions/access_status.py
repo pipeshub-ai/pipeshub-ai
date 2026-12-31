@@ -1,11 +1,13 @@
 """What an admin sees of one connector's permission freshness: a pure function of its app document, so the panel cannot disagree with what a search does.
 
 It reads through `scope_view.connector_view` (pending roots, writes in flight, a failing sweep) and `currency.app_is_served`; nothing here
-re-derives them. The answer holds counts, codes and times only: no record, container or user name.
+re-derives them. The answer holds counts, codes and times, and no record or PipesHub user. Two things may be named: a container in a
+warning, and the source accounts a sync could not link to anybody (`people`). So only admins may be given it (`_admin_connector_app`).
 """
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -35,8 +37,8 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-#: Written by a connector at the end of a sync: `[{code, items, container?, fix?}]`. No connector writes it yet; absent reads as none.
-WARNINGS_KEY = "permissionWarnings"
+#: Written at the end of a sync from the connector's `last_permission_warnings`: `[{code, items, container?, fix?, people?}]` as JSON text; absent reads as none.
+WARNINGS_KEY = K.PERMISSION_WARNINGS
 #: `scope_view` lines that are not "attention" for the card: the roots have their own row.
 _NOT_LISTED = {"pending_roots"}
 
@@ -50,9 +52,15 @@ def _iso(ms: object) -> str | None:
         return None
 
 
-def _warnings(raw: object) -> list[dict[str, object]]:
+def stored_warnings(raw: object) -> list[dict[str, object]]:
     """The connector's own list, kept to the fields the card words; an entry that is not a mapping with a code is dropped."""
-    return [{"code": str(w["code"]), "items": w.get("items"), "container": w.get("container"), "fix": w.get("fix")}
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return []
+    return [{"code": str(w["code"]), "items": w.get("items"), "container": w.get("container"), "fix": w.get("fix"),
+             **({"people": [str(p) for p in w["people"]]} if isinstance(w.get("people"), list) else {})}
             for w in (raw if isinstance(raw, list) else []) if isinstance(w, dict) and w.get("code")]
 
 
@@ -124,7 +132,7 @@ def status(app: Mapping[str, Any], *, reach_minutes: int | None = None, now: dat
                     "oldestChangesAgo": generation - min(roots.values()) if roots and generation is not None else None},
         "coverage": {"records": whole_number(app.get(BACKFILL_KEYS["records"])), "stale": whole_number(app.get(BACKFILL_KEYS["stale"])) or 0} if backfilled else None,
         "attention": [c for c in codes if c not in _NOT_LISTED],
-        "warnings": _warnings(app.get(WARNINGS_KEY)),
+        "warnings": stored_warnings(app.get(WARNINGS_KEY)),
         "filter": filter_state(app, AclFilterMode.from_env() if default is None else default,
                                store_serves=store_serves_scope_filter() if store_serves is None else store_serves),
     }

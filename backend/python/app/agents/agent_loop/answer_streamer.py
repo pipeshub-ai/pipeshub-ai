@@ -31,9 +31,10 @@ authoritative `complete` event, so numbered citations appear live as the
 answer streams in. That resolution re-runs over the whole accumulated answer,
 so it is rate-limited (`PIPESHUB_ANSWER_DELTA_INTERVAL_MS`, default 250 ms)
 rather than run per token, and forced once more at `AGENT_COMPLETE`; raw text
-streams as it comes on its own channel. The citation state (`ref_to_url`,
-`final_results`, `web_records`) is snapshotted once per turn at
-`TEXT_MESSAGE_START` — stable within a turn since no tools execute between
+streams as it comes on its own channel. The citation ids (`ref_to_url`) are
+read at each refresh, as a list the server writes into the answer cites its
+rows while the turn streams (`server_lists.py`); `web_records` is snapshotted
+once per turn at `TEXT_MESSAGE_START` — stable within a turn since no tools execute between
 the model call's first token and its completion.
 
 The answer's trailing `---\\nConfidence: <level>` marker (asked for by
@@ -125,7 +126,6 @@ class TerminalAnswerStreamer:
         # continuing turn; dropped again if that turn ends in a terminal tool.
         self._carried = 0
         self._web_records: list[dict[str, Any]] = []
-        self._ref_to_url: dict[str, str] | None = None
         self._quote_memo: QuoteMemo = {}
         self.streamed_answer = ""
         # The text a model call had shown when it failed mid-stream and was taken back; "" once another call starts.
@@ -223,8 +223,6 @@ class TerminalAnswerStreamer:
         self._sent_citations = None
         self._withheld = False
         self._web_records = self._collector.web_records
-        ref_mapper = self._collector.citation_ref_mapper
-        self._ref_to_url = ref_mapper.ref_to_url if ref_mapper is not None else None
 
     async def _on_delta(self, delta: str) -> None:
         if not delta:
@@ -256,9 +254,11 @@ class TerminalAnswerStreamer:
         from app.agents.agent_loop.private_turn import private_stream_text
 
         # A Private mode shows only this turn's citations here too, before the numbering would take any https link.
+        # Read at each refresh: a list the server writes into the answer (``server_lists``) cites its rows as they come.
+        ref_mapper = self._collector.citation_ref_mapper
         normalized, citations, confidence = resolve_streamed_answer(
             private_stream_text(self._context, self._buffer, final=True), self._collector,
-            ref_to_url=self._ref_to_url, web_records=self._web_records, quote_memo=self._quote_memo,
+            ref_to_url=ref_mapper.ref_to_url if ref_mapper is not None else None, web_records=self._web_records, quote_memo=self._quote_memo,
         )
         # The client keeps what it has: every cited passage in full with each refresh was most of an answer's stream.
         # Not after a discard, as it drops the refreshes that came before that one.

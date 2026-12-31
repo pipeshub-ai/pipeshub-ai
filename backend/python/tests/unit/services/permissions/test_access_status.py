@@ -165,6 +165,14 @@ def test_connector_warnings_pass_through_trimmed_and_bad_entries_are_dropped() -
     assert st(healthy(permissionWarnings="oops"))["warnings"] == []
 
 
+def test_warnings_stored_as_text_are_read_and_the_people_in_one_are_kept() -> None:
+    raw = [{"code": "github_people_not_linked", "items": 2, "people": ["ann", "bob"]}]
+    want = [{"code": "github_people_not_linked", "items": 2, "container": None, "fix": None, "people": ["ann", "bob"]}]
+    assert st(healthy(permissionWarnings=json.dumps(raw)))["warnings"] == want
+    assert st(healthy(permissionWarnings=json.dumps([{"code": "x", "people": "ann"}])))["warnings"] == [
+        {"code": "x", "items": None, "container": None, "fix": None}]
+
+
 @pytest.mark.parametrize(("default", "store", "mode", "served", "want"), [
     ("scopes", True, None, True, {"mode": "inherit", "effective": "scopes", "blockers": []}),
     ("scopes", True, "legacy", True, {"mode": "legacy", "effective": "legacy", "blockers": []}),

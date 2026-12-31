@@ -323,6 +323,7 @@ class FakeEntitiesProcessor:
         self.fail_active_users = False
         self.deleted: list[str] = []
         self.metadata_updates: list[Any] = []
+        self.node_updates: list[dict[str, Any]] = []
         self.content_updates: list[Any] = []
         self.reindexed: list[Any] = []
         self.relations: list[tuple[str, str, str]] = []
@@ -370,6 +371,27 @@ class FakeEntitiesProcessor:
         assert collection == "recordGroups", collection
         docs = [group.to_arango_base_record_group() for group in self.record_groups.values()]
         return [d for d in docs if all(d.get(k) == v for k, v in filters.items())]
+
+    async def get_nodes_by_field_in(self, collection: str, field: str, values: list, return_fields: list[str] | None = None,
+                                    *, raise_on_error: bool = False) -> list[dict[str, Any]]:
+        """Stored mail documents by key, as the graph returns them."""
+        assert (collection, field) == ("mails", "_key"), (collection, field)
+        mails = [self.by_id(key) for key in values]
+        return [r.to_arango_record() for r in mails if r is not None and hasattr(r, "label_ids")]
+
+    async def batch_update_nodes(self, nodes: list[dict[str, Any]], collection: str) -> bool:
+        """A metadata write of mail fields: the record's indexing and permissions are untouched."""
+        assert collection == "mails", collection
+        found = True
+        for node in nodes:
+            record = self.by_id(node["_key"])
+            if record is None:
+                found = False
+                continue
+            self._check_write(record.external_record_id)
+            self.node_updates.append(dict(node))
+            record.label_ids = list(node["labelIds"])
+        return found
 
     async def get_app_user_links(self, connector_id: str) -> list[Any]:
         return [SimpleNamespace(id=email, email=email, source_user_id=u.source_user_id)
