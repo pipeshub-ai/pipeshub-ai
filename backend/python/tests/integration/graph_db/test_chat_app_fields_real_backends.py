@@ -1,0 +1,82 @@
+"""On Neo4j, ArangoDB and PostgreSQL: a chat record's row carries who posted it, and each field's buckets, its
+not-known bucket included, are pinned on one small workspace. Groups come from admitted rows only.
+
+Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD, PG_CORE_URL (a backend the job names that is
+unreachable fails the test).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames
+from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.evaluate import groups, may_be_in_another_group
+from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.pushdown import Pushdown
+from tests.integration.graph_db.test_chat_channel_fields_real_backends import (  # noqa: F401
+    _message,
+    store,
+)
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+UNKNOWN = "(not known)"
+GOLDENS: dict[str, dict[str, int]] = {
+    "writer_kind": {"HUMAN": 1, "APP": 2, "MIXED": 1, UNKNOWN: 1},
+    "posting_app": {"A1": 2, "B2": 1, UNKNOWN: 2},
+}
+
+
+async def _rows(graph: Any, org: str, run: str, made: dict, admit: list[str] | None = None) -> list[dict[str, Any]]:  # noqa: ANN401
+    def message(name: str, kind: str | None = None, ids: list[str] | None = None, names: list[str] | None = None) -> Any:  # noqa: ANN401
+        record = _message(org, run, name, None)
+        record.writer_kind, record.app_ids, record.app_names = kind, ids, names
+        return record
+
+    records = [
+        message("human", "HUMAN", [], []),
+        message("deploy", "APP", ["A1"], ["Deploy Bot"]),
+        message("mixed", "MIXED", ["A1", "B2"], ["Release Bot", ""]),
+        message("many", "APP"),             # more apps than the bound: the kind is known, the apps are not
+        message("old"),                     # saved before the fields existed
+        message("hidden", "APP", ["A1"], ["Secret Bot"]),
+    ]
+    await graph.batch_upsert_records(records)
+    made[CollectionNames.RECORDS.value] = {r.id for r in records}
+    ids = admit if admit is not None else [r.id for r in records if not r.id.endswith("-hidden")]
+    return await graph.get_record_query_rows(org, admitted=AdmittedIds.for_system_job(org, ids), pushdown=Pushdown())
+
+
+def _buckets(field: str, rows: list[dict[str, Any]]) -> dict[str, int]:
+    query = RecordQuery.model_validate({"group_by": {"field": field}})
+    out = {g.key: g.count for g in groups(query, rows)}
+    out[UNKNOWN] = sum(may_be_in_another_group(query, r) for r in rows)
+    return out
+
+
+async def test_a_chat_row_carries_who_posted_it(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+    graph, org, run, made = store
+    rows = {r["_key"]: r.get("message") or {} for r in await _rows(graph, org, run, made)}
+    assert (rows[f"{run}-mixed"].get("writerKind"), rows[f"{run}-mixed"].get("appIds"),
+            rows[f"{run}-mixed"].get("appNames")) == ("MIXED", ["A1", "B2"], ["Release Bot", ""])
+    assert rows[f"{run}-human"].get("appIds") == []
+    assert rows[f"{run}-old"].get("writerKind") is None and rows[f"{run}-old"].get("appIds") is None
+
+
+async def test_each_field_reads_its_golden_buckets(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+    graph, org, run, made = store
+    rows = await _rows(graph, org, run, made)
+    assert {field: _buckets(field, rows) for field in GOLDENS} == GOLDENS
+
+
+async def test_an_app_seen_only_in_a_record_the_asker_cannot_read_is_in_no_group(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+    graph, org, run, made = store
+    rows = await _rows(graph, org, run, made, admit=[f"{run}-human", f"{run}-old"])
+    shown = groups(RecordQuery.model_validate({"group_by": {"field": "posting_app"}}), rows)
+    assert shown == []
+    labels = {g.label for g in groups(RecordQuery.model_validate({"group_by": {"field": "posting_app"}}),
+                                      await _rows(graph, org, run, made))}
+    assert "Secret Bot" not in labels, "the newest name is read from admitted rows only"

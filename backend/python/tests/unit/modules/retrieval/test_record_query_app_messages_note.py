@@ -1,0 +1,53 @@
+"""The one line that withholds "exact" from a question on who posted, over a connector whose syncs left out the records
+only apps posted: what a stored record says is exact, but those records are not there."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.modules.retrieval.entity_permissions import (
+    EntityAccessContext,
+    _load_access_context,
+)
+from app.modules.retrieval.record_query import engine, policy
+from app.modules.retrieval.record_query.model import RecordQuery
+
+NOTE = [policy.APP_MESSAGES_NOT_INDEXED]
+
+
+def _context(skipping: frozenset[str]) -> EntityAccessContext:
+    return EntityAccessContext(org_id="org-1", user_key="u-1", app_level_app_ids=frozenset({"s", "t"}),
+                               record_level_app_ids=frozenset(), record_group_ids=frozenset(), app_names={},
+                               apps_skipping_app_messages=skipping)
+
+
+@pytest.mark.parametrize("query", [
+    {"where": [{"field": "writer_kind", "in": ["HUMAN"]}]},
+    {"where": [{"field": "posting_app", "in": ["Deploy Bot"]}]},
+    {"group_by": {"field": "writer_kind"}},
+    {"group_by": {"field": "posting_app"}},
+    {"where": [{"not": {"field": "writer_kind", "in": ["APP"]}}]},
+])
+def test_a_question_on_who_posted_over_a_skipping_connector_is_not_exact(query: dict) -> None:
+    assert engine._app_messages_not_indexed(_context(frozenset({"s"})), RecordQuery.model_validate(query), ["s", "t"]) == NOTE
+
+
+def test_no_line_for_another_question_another_connector_or_none_skipping() -> None:
+    who = RecordQuery.model_validate({"group_by": {"field": "writer_kind"}})
+    other = RecordQuery.model_validate({"where": [{"field": "in_thread", "in": ["TRUE"]}]})
+    assert engine._app_messages_not_indexed(_context(frozenset({"s"})), other, ["s"]) == []
+    assert engine._app_messages_not_indexed(_context(frozenset({"s"})), who, ["t"]) == []
+    assert engine._app_messages_not_indexed(_context(frozenset()), who, ["s", "t"]) == []
+
+
+async def test_the_access_context_carries_the_connectors_that_skipped_app_messages() -> None:
+    graph = MagicMock()
+    graph.get_entity_access_context = AsyncMock(return_value={"user_key": "u-1", "record_group_ids": [], "apps": [
+        {"id": "s", "type": "SLACK WORKSPACE", "appMessagesSkipped": True},
+        {"id": "t", "type": "SLACK WORKSPACE", "appMessagesSkipped": None},
+        {"id": "k", "type": "SLACK WORKSPACE"},
+    ]})
+    context = await _load_access_context(graph, "org-1", "user-1", (), frozenset())
+    assert context.apps_skipping_app_messages == frozenset({"s"})
