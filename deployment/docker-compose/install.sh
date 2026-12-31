@@ -9770,20 +9770,29 @@ ensure_pg_images() { # sets _PG_PULLED when it pulled one, and _MIGRATE_PULLED w
 
 # Left to `up`, a sandbox image that is absent would be pulled after the signature checks and run unchecked. One that cannot
 # be pulled is built from this checkout, as Compose would build it.
-ensure_sandbox_image() { # sets _SANDBOX_PULLED when it pulled it
-  local image
+ensure_sandbox_image() { # args: pulled(true|false); sets _SANDBOX_PULLED when it fetched the image the installer pins
+  local image fetched=false
   _SANDBOX_PULLED=false
   [[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] || return 0
   image="$(app_service_config image sandbox-image)"
-  [[ -n "$image" ]] && ! docker image inspect "$image" >/dev/null 2>&1 || return 0
-  info "The sandbox image ${image} is not on this machine; pulling it..."
-  if docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull sandbox-image 2>&1; then
-    _SANDBOX_PULLED=true
-    return 0
+  [[ -n "$image" ]] || return 0
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    info "The sandbox image ${image} is not on this machine; pulling it..."
+    if docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" pull sandbox-image 2>&1; then
+      fetched=true
+    else
+      [[ -f "${SCRIPT_DIR}/../sandbox/Dockerfile" ]] \
+        && docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build sandbox-image 2>&1 \
+        || refuse_missing_app_image "$image" sandbox
+    fi
   fi
-  [[ -f "${SCRIPT_DIR}/../sandbox/Dockerfile" ]] \
-    && docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build sandbox-image 2>&1 \
-    || refuse_missing_app_image "$image" sandbox
+  if [[ "$image" == "$_SANDBOX_IMAGE" || "$image" == "${_sandbox_pin_before:-}" ]]; then _SANDBOX_PULLED=$fetched; return 0; fi
+  # An override names its own image: Compose starts that one, which the steps below do not look at.
+  if [[ "$1" == true && $fetched == false ]]; then
+    pin_release_image sandbox "$image" "$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$image")" true >/dev/null
+  else
+    check_kept_image sandbox "$image" "$fetched"
+  fi
 }
 
 # Notes the release running now in .pipeshub-image-history before another one replaces it, so that rollback.sh can go
@@ -9992,7 +10001,7 @@ else
     fi
   fi
   ensure_pg_images
-  ensure_sandbox_image
+  ensure_sandbox_image "$_DO_PULL"
   if ! $_KEEP_PINS; then
     pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
   else

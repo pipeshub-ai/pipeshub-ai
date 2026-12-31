@@ -2348,13 +2348,21 @@ echo "== In-tree installer: the PostgreSQL images of a prebuilt start =="
   check_exact "which nothing else needs" "$(IMAGE_TAG=slim PRESENT="migrate:2 pg:18-9"; ensure_pg_images; echo "$_PG_PULLED")" "false"
   _KEEP_VERSION=false
   check_exact "with no checkout to build it from, that stops the run too" "$(PULL_FAILS=1 PRESENT="migrate:2" ensure_pg_images)" $'pull postgres\nrefused postgres pg:18-9'
-  check_exact "a cached sandbox image is not pulled" "$(PRESENT="sandbox:2"; ensure_sandbox_image; echo "$_SANDBOX_PULLED")" "false"
-  check_exact "an absent one is pulled before the start, for its signature to be checked" "$(ensure_sandbox_image; echo "$_SANDBOX_PULLED")" $'pull sandbox-image\ntrue'
-  check_exact "not without the sandbox profile" "$(COMPOSE_PROFILES=graph-neo4j; ensure_sandbox_image; echo "$_SANDBOX_PULLED")" "false"
-  check_exact "one that can be neither pulled nor built stops the run" "$(PULL_FAILS=1 ensure_sandbox_image)" $'pull sandbox-image\nrefused sandbox sandbox:2'
+  _SANDBOX_IMAGE=sandbox:2
+  check_exact "a cached sandbox image is not pulled" "$(PRESENT="sandbox:2"; ensure_sandbox_image false; echo "$_SANDBOX_PULLED")" "false"
+  check_exact "an absent one is pulled before the start, for its signature to be checked" "$(ensure_sandbox_image false; echo "$_SANDBOX_PULLED")" $'pull sandbox-image\ntrue'
+  check_exact "not without the sandbox profile" "$(COMPOSE_PROFILES=graph-neo4j; ensure_sandbox_image false; echo "$_SANDBOX_PULLED")" "false"
+  check_exact "one that can be neither pulled nor built stops the run" "$(PULL_FAILS=1 ensure_sandbox_image false)" $'pull sandbox-image\nrefused sandbox sandbox:2'
   mkdir -p "$SCRIPT_DIR/../sandbox"; : >"$SCRIPT_DIR/../sandbox/Dockerfile"
-  check_exact "a checkout builds it, and it is no fetched image" "$(PULL_FAILS=1; ensure_sandbox_image; echo "$_SANDBOX_PULLED")" $'pull sandbox-image\nbuild sandbox-image\nfalse'
+  check_exact "a checkout builds it, and it is no fetched image" "$(PULL_FAILS=1; ensure_sandbox_image false; echo "$_SANDBOX_PULLED")" $'pull sandbox-image\nbuild sandbox-image\nfalse'
   rm -r "$SCRIPT_DIR/../sandbox"
+  # Compose starts an override's own image, not the one the installer pins.
+  _SANDBOX_IMAGE=default:2; image_ref_verify_mode() { echo warn; }
+  pin_release_image() { echo "checked $2 $4" >&2; }; check_kept_image() { echo "kept $2 $3"; }
+  check_exact "an override's own image that was fetched is the one checked, not the installer's" \
+    "$(ensure_sandbox_image false; echo "$_SANDBOX_PULLED")" $'pull sandbox-image\nkept sandbox:2 true\nfalse'
+  check_exact "after a normal pull too" "$(PRESENT="sandbox:2" ensure_sandbox_image true 2>&1)" "checked sandbox:2 true"
+  check_exact "a cached one is looked up among the refused" "$(PRESENT="sandbox:2" ensure_sandbox_image false)" "kept sandbox:2 false"
 )
 
 # A data volume whose password .env does not have (a second directory, a lost .env): a new password would not open it and
