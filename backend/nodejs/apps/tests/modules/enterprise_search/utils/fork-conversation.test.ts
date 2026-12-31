@@ -1684,7 +1684,7 @@ describe('replaceTurnWithBranch', () => {
 })
 
 describe('redactMarkedCitationRows: a copy committed after a redaction read the thread', () => {
-  const repoOf = (requested: string[], redact: sinon.SinonStub) => ({
+  const repoOf = (requested: string[], redact: sinon.SinonStub, withdrawn: string[] = []) => ({
     listMessages: async () => [
       { dto: { citations: [{ citationId: 'c1' }], sourcesRead: { recordIds: ['live'] } } },
       { dto: { citations: [{ citationId: 'c2' }], sourcesRead: { recordIds: ['read-only'] } } },
@@ -1696,8 +1696,21 @@ describe('redactMarkedCitationRows: a copy committed after a redaction read the 
       { _id: 'c2', metadata: { recordId: 'kept' } },
     ],
     listRedactedRecordIds: async (_org: string, ids: string[]) => ids.filter((id) => requested.includes(id)),
+    // The store's own rule: only those still requested when it looks.
+    reopenRedactions: async (_org: string, ids: string[]) => ids.filter((id) => !withdrawn.includes(id)),
     redactRecordText: redact,
   }) as never
+
+  it('leaves alone a record whose request was taken back after it was listed', async () => {
+    const redact = sinon.stub().resolves({ citations: 0, messages: 1 })
+    await redactMarkedCitationRows('s1', 'o1', repoOf(['gone', 'read-only'], redact, ['read-only']))
+    expect(redact.calledOnce).to.equal(true)
+    expect(redact.firstCall.args[1]).to.deep.equal(['gone'])
+    // It records no request of its own either.
+    expect(redact.firstCall.args[2]).to.include({ stillRequested: true })
+    await redactMarkedCitationRows('s1', 'o1', repoOf(['read-only'], redact, ['read-only']))
+    expect(redact.calledOnce).to.equal(true)
+  })
 
   it('redacts again every record its rows name that a redaction was requested for, by a linked citation (marked or not) or a read', async () => {
     const redact = sinon.stub().resolves({ citations: 0, messages: 2 })

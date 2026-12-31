@@ -262,6 +262,8 @@ class AgentContext(BaseModel):
     client_name: str | None = None
     is_assistant: bool = False
     chat_streaming: bool = True
+    # False: the caller's token may not write skills (no `skill:write`), so the run may not either.
+    can_write_skills: bool = True
     tool_approval: Any = None
     # A turn a schedule fired (ADR-SCH-02 D4): its firing, and until when an ask may wait for the person (epoch s).
     schedule_firing_id: str | None = None
@@ -658,6 +660,7 @@ class AgentContext(BaseModel):
             ),
             is_assistant=bool(state.get("is_assistant_chat", False)),
             chat_streaming=state.get("chat_streaming", True) is not False,
+            can_write_skills=state.get("can_write_skills", True) is not False,
             tool_approval=_tool_approval_answer(state.get("tool_approval")),
             schedule_firing_id=firing_id if isinstance(firing_id, str) else None,
             ask_deadline=ask_deadline,
@@ -893,6 +896,7 @@ class AgentContext(BaseModel):
             # citation payload — see `remember_record_ids()` in chat_state.py.
             "known_record_ids": set(),
             "known_record_names": {},
+            "known_node_names": {},
             "tool_records": [],
             "citation_ref_mapper": None,
             # TEMPORARY token-savings experiment — see `RecordIdShortener` in

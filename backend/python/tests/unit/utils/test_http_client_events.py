@@ -200,8 +200,8 @@ class TestSessionsOpenedOutsideTheWrappers:
                         async with session.get(server.make_url(f"/{status}"), trace_request_ctx=context):
                             pass
 
-        assert [(r["status_class"], r["expected"]) for r in facts(events, "http.client.request.completed")] == [
-            ("4xx", True), ("4xx", False), ("2xx", False), ("4xx", False),
+        assert [(r["status_class"], r["status_code"], r["expected"]) for r in facts(events, "http.client.request.completed")] == [
+            ("4xx", 404, True), ("4xx", 400, False), ("2xx", 200, False), ("4xx", 404, False),
         ]
 
     async def test_a_request_that_got_no_answer_is_announced_as_an_error_and_still_raised(self) -> None:
@@ -214,6 +214,7 @@ class TestSessionsOpenedOutsideTheWrappers:
 
         (request,) = facts(events, "http.client.request.completed")
         assert (request["upstream"], request["method"], request["status_class"]) == ("storage", "GET", "error")
+        assert request["status_code"] is None
         assert SECRET not in repr(request)
 
     def test_the_modules_that_open_a_session_of_their_own_pass_it(self) -> None:

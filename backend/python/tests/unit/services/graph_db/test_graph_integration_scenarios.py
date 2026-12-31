@@ -770,13 +770,15 @@ class FakeGraphProvider:
         transaction: str | None = None,
         reason: str | None = None,
         entities_owed: bool = False,
+        *,
+        run_md5: str | None,
     ) -> int:
         records = self._ensure_collection(RECORDS)
         source = records.get(record_id)
         if not source:
             return 0
         md5 = source.get("md5Checksum")
-        if not md5:
+        if not md5 or md5 != run_md5:
             return 0
         count = 0
         for key, rec in records.items():
@@ -1949,13 +1951,13 @@ class TestRecordDeduplication:
     @pytest.mark.asyncio
     async def test_update_queued_duplicates_status(self) -> None:
         p, ids = self._build_scenario()
-        count = await p.update_queued_duplicates_status(ids["orig_id"], "COMPLETED", virtual_record_id="vr-orig")
+        count = await p.update_queued_duplicates_status(ids["orig_id"], "COMPLETED", virtual_record_id="vr-orig", run_md5="abc123hash")
         assert count == 3  # dup1, dup2, same_hash_diff_type
 
     @pytest.mark.asyncio
     async def test_update_sets_virtual_record_id(self) -> None:
         p, ids = self._build_scenario()
-        await p.update_queued_duplicates_status(ids["orig_id"], "COMPLETED", virtual_record_id="vr-orig")
+        await p.update_queued_duplicates_status(ids["orig_id"], "COMPLETED", virtual_record_id="vr-orig", run_md5="abc123hash")
         dup1 = await p.get_document(ids["dup1_id"], RECORDS)
         assert dup1 is not None
         assert dup1["virtualRecordId"] == "vr-orig"

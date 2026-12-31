@@ -1,4 +1,4 @@
-"""Tiles of dashboards on real servers (Neo4j 5.26 and ArangoDB 3.12): generated worlds are written to the store with
+"""Tiles of dashboards on real servers (Neo4j 5.26, ArangoDB 3.12 and PostgreSQL 17 and 18): generated worlds are written to the store with
 their containers, groups and grants, every asker's tile is answered as the service answers it, and each answer is what the
 reference says that person must be shown.
 
@@ -48,11 +48,17 @@ from app.modules.retrieval.record_query.role_carriers import (
     stop_role_carrier_backfills,
 )
 from app.utils import clock
+from tests.integration.graph_db.postgres.pg_support import (
+    OrgBound,
+    copy_kg_of_org,
+    new_org,
+)
 from tests.integration.graph_db.test_record_query_real_backends import _cleanup
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    connect_postgres,
 )
 from tests.support.eventually import until
 from tests.unit.modules.dashboards import served
@@ -127,14 +133,19 @@ def _nested(data: dict[str, Any]) -> list[dict[str, Any]]:
     return [c for query in data["queries"].values() for c in t.conditions(query["where"])]
 
 
-@pytest.fixture(params=["neo4j", "arango"])
+@pytest.fixture(params=["neo4j", "arango", "postgres", "postgres_kg"])
 async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[IGraphDBProvider]:
     async with contextlib.AsyncExitStack() as stack:
-        try:
-            graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB))
-        except Exception as exc:
-            backend_unavailable(request.param, exc)
-        stack.push_async_callback(graph.disconnect)
+        if request.param.startswith("postgres"):
+            graph, database, _ = await stack.enter_async_context(connect_postgres(logger))
+            # What a finished typed copy of the connectors holds, a scan starts from.
+            graph.copied_from = database if request.param == "postgres_kg" else None
+        else:
+            try:
+                graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB))
+            except Exception as exc:
+                backend_unavailable(request.param, exc)
+            stack.push_async_callback(graph.disconnect)
         stack.push_async_callback(stop_role_carrier_backfills)
         monkeypatch.setattr(availability, "DASHBOARDS_AVAILABLE", True)
         # When an answer is sent is held to its time on a clock of the test's own (test_hidden_or_missing.py). Here a busy
@@ -159,11 +170,16 @@ async def _at_once(_: float) -> None:
 @contextlib.asynccontextmanager
 async def written(graph: IGraphDBProvider, records: list[w.Record]) -> AsyncIterator[Written]:
     world = Written(graph, f"org-dt-{uuid.uuid4().hex[:10]}")
+    if isinstance(graph, OrgBound):  # each call there is bound to one organization, as a request's is
+        org = new_org()
+        world = Written(OrgBound(graph._p, org), org)
     try:
         await _write(world, records)
+        if isinstance(graph, OrgBound) and graph.copied_from is not None:
+            await copy_kg_of_org(graph.copied_from, world.org)
         yield world
     finally:
-        await _cleanup(graph, world.org)
+        await _cleanup(world.graph, world.org)
 
 
 async def _write(world: Written, records: list[w.Record]) -> None:

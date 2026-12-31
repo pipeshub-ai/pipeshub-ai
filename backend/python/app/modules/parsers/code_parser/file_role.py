@@ -18,11 +18,16 @@ __all__ = [
     "FileRole",
     "SKIPPED_ROLES",
     "classify_file_role",
+    "generated_source",
     "has_bundle_header",
+    "has_generator_header",
+    "in_weak_generated_dir",
     "is_generated_content",
     "is_generated_file_name",
     "is_ignored_path",
+    "is_minified_content",
     "is_sensitive_path",
+    "is_test_location",
     "should_index_code_file",
     "should_index_code_folder",
 ]
@@ -39,9 +44,9 @@ class FileRole(str, Enum):
     GENERATED = "generated"
 
 
-# Roles whose files carry no architectural signal worth parsing, embedding or
-# storing. Generated code is a machine restatement of a schema that is itself
-# indexed.
+# Roles whose files get no record unless the connector keeps generated code (``generated_ok``: "Index Generated Code"), which
+# indexes them symbols-only: parsed and linked, never embedded or classified. The stubs hold the symbols callers use
+# (``FooServicer``, ``NewFooClient``) that the schema they restate does not name.
 SKIPPED_ROLES = frozenset({FileRole.GENERATED})
 
 _IGNORED_DIRS = frozenset({
@@ -119,7 +124,10 @@ _ENV_TEMPLATE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".default
 
 # --- role signals -----------------------------------------------------------
 
-_GENERATED_DIRS = frozenset({"generated", "__generated__", "gen", ".generated"})
+_GENERATED_DIRS = frozenset({"generated", "__generated__", ".generated"})
+# `gen/` holds hand-written code as often as generator output (`tools/gen/main.go`): a file there is source by its path, and
+# its content decides (a generator header, a minified body).
+_WEAK_GENERATED_DIRS = frozenset({"gen"})
 _GENERATED_SUFFIXES = (
     ".pb.go", ".pb.cc", ".pb.h", "_pb2.py", "_pb2_grpc.py", ".pb.ts",
     ".g.dart", ".freezed.dart", ".g.cs", ".designer.cs",
@@ -252,6 +260,22 @@ def in_tracked_output_dir(rel: str) -> bool:
     return any(seg in _TRACKED_SOURCE_OUTPUT for seg in rel.split("/")[:-1])
 
 
+def in_weak_generated_dir(rel: str) -> bool:
+    """True when a folder of ``rel`` is named like generator output but often holds source (``gen/``): judged by content."""
+    return any(seg in _WEAK_GENERATED_DIRS for seg in _segments(rel)[:-1])
+
+
+def is_minified_content(content: bytes, *file_names: str | None) -> bool:
+    """True for a minified body: 8 KB or more with an average line over 500 characters. Python is never judged by its shape
+    (``_UNMINIFIABLE_SUFFIXES``); a one-line data file is (a JSON or YAML dump is skipped as it was)."""
+    python = any(_basename(n or "").lower().endswith(_UNMINIFIABLE_SUFFIXES) for n in file_names)
+    if len(content) >= _MINIFIED_MIN_BYTES and not python:
+        lines = content.count(b"\n") + 1
+        if len(content) / lines > _MINIFIED_AVG_LINE_CHARS:
+            return True
+    return False
+
+
 def is_generated_content(content: bytes, *file_names: str | None) -> bool:
     """True for minified bundles and files a generator marked as its output.
 
@@ -260,12 +284,31 @@ def is_generated_content(content: bytes, *file_names: str | None) -> bool:
     for every one-letter function in it. Give the file's names (record name, path, ``.ext`` declared) when known: a
     Python one is judged by its generator header only (``_UNMINIFIABLE_SUFFIXES``).
     """
-    python = any(_basename(n or "").lower().endswith(_UNMINIFIABLE_SUFFIXES) for n in file_names)
-    if len(content) >= _MINIFIED_MIN_BYTES and not python:
-        lines = content.count(b"\n") + 1
-        if len(content) / lines > _MINIFIED_AVG_LINE_CHARS:
-            return True
-    return has_generator_header(content)
+    return is_minified_content(content, *file_names) or has_generator_header(content)
+
+
+# protoc and its plugins name the schema in the header: `// source: api/user.proto`, `# source: api/user.proto`.
+_SOURCE_PROTO = re.compile(rb"^\W*source:\s*(\S+\.proto)\b", re.MULTILINE)
+_PROTO_STEMS = (
+    re.compile(r"^(?P<stem>.+?)_pb2(?:_grpc)?\.pyi?$"),
+    re.compile(r"^(?P<stem>.+?)(?:_grpc)?\.pb\.(?:go|ts|cc|h)$"),
+)
+
+
+def generated_source(file_path: str, head: bytes | None = None) -> tuple[str, bool] | None:
+    """``(schema path, inferred)`` a generated file was written from, when it can be told: the ``source:`` line protoc and its
+    plugins write (exact), else a protobuf stub's name (``user_pb2.py`` -> ``user.proto`` in the same folder, inferred)."""
+    if head:
+        found = _SOURCE_PROTO.search(head[:_GENERATED_HEADER_BYTES])
+        if found:
+            return found.group(1).decode("utf-8", "replace"), False
+    segs = _segments(file_path)
+    if not segs:
+        return None
+    for pattern in _PROTO_STEMS:
+        if m := pattern.match(segs[-1]):
+            return "/".join([*segs[:-1], f"{m.group('stem')}.proto"]), True
+    return None
 
 
 def has_bundle_header(content: bytes) -> bool:
@@ -328,6 +371,16 @@ def is_sensitive_path(file_path: str) -> bool:
     )
 
 
+def _is_test(name: str, lower_dirs: set[str]) -> bool:
+    return bool(lower_dirs & _TEST_DIRS) or name.lower() in _TEST_FILENAMES or any(p.match(name) for p in _TEST_PATTERNS)
+
+
+def is_test_location(file_path: str, file_name: str | None = None) -> bool:
+    """The TEST rule of ``classify_file_role`` alone: also true for a file an earlier rule took (``tests/fixtures/generated/x_pb2.py``)."""
+    segs = _segments(file_path)
+    return _is_test(file_name or _basename(file_path), {d.lower() for d in segs[:-1]})
+
+
 def classify_file_role(file_path: str, file_name: str | None = None) -> FileRole:
     """Classify *file_path* into a role.
 
@@ -343,8 +396,7 @@ def classify_file_role(file_path: str, file_name: str | None = None) -> FileRole
     if dirs & _GENERATED_DIRS or name.endswith(_GENERATED_SUFFIXES) or _GENERATED_RE.search(name):
         return FileRole.GENERATED
 
-    if lower_dirs & _TEST_DIRS or name.lower() in _TEST_FILENAMES or any(
-            p.match(name) for p in _TEST_PATTERNS):
+    if _is_test(name, lower_dirs):
         return FileRole.TEST
 
     if dirs & _MIGRATION_DIRS or any(p.match(name) for p in _MIGRATION_PATTERNS):
@@ -372,16 +424,20 @@ def classify_file_role(file_path: str, file_name: str | None = None) -> FileRole
     return FileRole.SOURCE
 
 
-def should_index_code_file(file_path: str, file_name: str | None = None, *, tracked: bool = False) -> tuple[bool, FileRole]:
-    """Return ``(should_index, role)`` for a repository blob; ``tracked`` when version control lists it (see ``_in_ignored_dir``)."""
+def should_index_code_file(
+    file_path: str, file_name: str | None = None, *, tracked: bool = False, generated_ok: bool = False,
+) -> tuple[bool, FileRole]:
+    """Return ``(should_index, role)`` for a repository blob; ``tracked`` when version control lists it (see ``_in_ignored_dir``),
+    ``generated_ok`` when the connector keeps generated code (symbols-only)."""
     role = classify_file_role(file_path, file_name)
-    if is_ignored_path(file_path, tracked=tracked) or role in SKIPPED_ROLES or is_sensitive_path(file_path or file_name):
+    skipped_role = role in SKIPPED_ROLES and not generated_ok
+    if is_ignored_path(file_path, tracked=tracked) or skipped_role or is_sensitive_path(file_path or file_name):
         return False, role
     return True, role
 
 
-def should_index_code_folder(folder_path: str) -> bool:
-    """False for a dependency, build-output, cache or generated directory, or
+def should_index_code_folder(folder_path: str, *, generated_ok: bool = False) -> bool:
+    """False for a dependency, build-output, cache or generated directory (generated: unless ``generated_ok``), or
     one inside such a tree -- the folder twin of ``should_index_code_file``."""
     segs = _segments(folder_path)
-    return not (_in_ignored_dir(segs) or any(seg in _GENERATED_DIRS for seg in segs))
+    return not (_in_ignored_dir(segs) or (not generated_ok and any(seg in _GENERATED_DIRS for seg in segs)))

@@ -7,7 +7,9 @@ variant being a bound flag or a second literal.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from contextlib import nullcontext
+from itertools import zip_longest
 from typing import TYPE_CHECKING, Any
 
 import msgspec
@@ -41,6 +43,7 @@ from app.services.graph_db.common.utils import (
     record_status_field,
 )
 from app.services.graph_db.interface.graph_db_provider import (
+    MAX_INDEXED_COPIES_PER_ITEM,
     REF_LINKS_PER_DOC,
     refuse_key_field,
 )
@@ -52,6 +55,7 @@ from app.services.graph_db.postgres.base import (
     _doc,
     _expected,
     _j,
+    _lock_people,
     _node,
 )
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS, _remove_records
@@ -87,6 +91,19 @@ PLAIN_BY_WEBURLS = """/* pipeshub:graph.get_records_by_weburls */ SELECT id, "re
       FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.doc->>'webUrl' = ANY($2::text[]) AND n.doc->>'orgId' = $3
         AND n.doc->>'recordType' <> 'LINK' AND NOT coalesce((n.doc->>'isPlaceholder')::boolean, false) AND ($5 OR coalesce((n.doc->>'isDeleted')::boolean, false) = false)) q
     WHERE rn <= $4"""
+# The org's records of a source id, whatever connector holds them. ``graph.ref_links`` probes the index on the source id for each one (a condition on a field
+# of the documents reads every record of the org under row-level security); it takes ids of at most 200 characters, a longer one is looked up connector by
+# connector. The record itself is read by its key, in the order only that index has (``kg.reader.seeks``).
+# ``live``: a copy in the trash is given too, so that an item whose copies were cut at ``_COPIES_READ`` is known: it is then looked up connector by connector.
+COPIES_OF_ITEMS = """/* pipeshub:graph.get_records_by_external_ids */ SELECT k.node_id AS id, k.doc_id AS external_id, k.connector_name,
+      r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false AS live
+    FROM graph.ref_links($3::text[], $4, $5, $6) k CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n
+      WHERE n.org_id = $1 AND n.coll = 'records' AND n.id >= k.node_id ORDER BY n.id LIMIT 1) r
+    WHERE k.kind = 'externalRecordId' AND r.id = k.node_id"""
+_COPIES_READ = 100      # the most ``graph.ref_links`` gives of one item, in the order of their ids: before it is known which of them count
+COPIES_OF_LONG_IDS = """/* pipeshub:graph.get_records_by_external_ids_long */ SELECT c.node_id AS id, c.external_id, c.doc->>'connectorName' AS connector_name
+    FROM graph.nodes a CROSS JOIN LATERAL graph.records_by_external_ids(a.id, $3::text[]) c
+    WHERE a.org_id = $1 AND a.coll = 'apps' AND c.doc->>'orgId' = $2 AND coalesce((c.doc->>'isDeleted')::boolean, false) = false"""
 # The link records' holders: each link's edges, then each edge's holder, read by their keys. Joined, on an org that the statistics do not know
 # yet (put at a row) the planner crossed every record of the org with every link record of it: 86 million rows for 10,000 links, 12 s, or past
 # the statement timeout. OFFSET 0 keeps each probe its own subquery, run per row in this order; the collections come from ``k`` because a
@@ -136,7 +153,9 @@ def _vis_code(v: RecordVisibility) -> int:
 # joined, the planner hashed a scan of every record (or stage state) of the organisation whenever it guessed the connector held many. A connector's record edges are
 # read group by group for the same reason (OFFSET 0 keeps each group's read its own subquery): as ``to_id IN (SELECT id FROM g)`` the planner hashed every
 # records->belongsTo edge of the organisation whenever it guessed the groups were many, and a recursive CTE's estimate is a guess (ten times its recursive step).
-# The groups below a group are read the same way: joined, the planner hashed the organisation's whole edges_group_parent index.
+# The groups below a group are read the same way, and there the collection comes from ``t`` (OFFSET 0 keeps it a subquery): with both names written out the conditions
+# imply the predicate of edges_group_parent, which holds these edges by the child, and for an organisation the statistics do not know yet a scan of all of them cost the
+# same as the key. The same step is in connector_stats.SUBTREE, record_group_nested and get_record_group_virtual_record_ids.
 # The collections come from ``k`` (OFFSET 0 keeps it a subquery) and not from literals: ``coll = 'stageStates'`` implies the predicate of every partial index on
 # that collection (nodes_stage_page, _revision, _status, and the records ones for 'records'), each leads with org_id, and on an organisation the statistics put at a
 # row or two a scan of such an index bounded by the org alone cost the same as the key probe. A collection known only at run time leaves the primary key.
@@ -155,8 +174,8 @@ STATS_KB = """/* pipeshub:graph.get_connector_stats */ WITH r AS (SELECT DISTINC
     GROUP BY 1, 2, 3, 4, 5"""
 STATS_CONNECTOR = """/* pipeshub:graph.get_connector_stats */ WITH RECURSIVE g(id, depth) AS (
       SELECT e.from_id, 1 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = 'apps' AND e.to_id = $2
-      UNION SELECT e.from_id, g.depth + 1 FROM g CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
-        AND e.from_coll = 'recordGroups' AND e.to_coll = 'recordGroups' AND e.to_id = g.id OFFSET 0) e WHERE g.depth < 10),
+      UNION SELECT e.from_id, g.depth + 1 FROM g CROSS JOIN (SELECT 'recordGroups'::text AS rg OFFSET 0) t CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1
+        AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = t.rg AND e.to_id = g.id OFFSET 0) e WHERE g.depth < 10),
     r AS (SELECT DISTINCT e.from_id AS id FROM (SELECT DISTINCT id FROM g) g CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1
         AND e.coll = 'belongsTo' AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = g.id OFFSET 0) e)
     SELECT n.doc->>'recordType' AS "recordType", n.doc->>'indexingStatus' AS "indexingStatus", n.doc->>'extractionStatus' AS "extractionStatus",
@@ -866,8 +885,8 @@ class LookupsMixin(PgBase):
             bound = 100 if depth == -1 else depth
             nest_sql = """/* pipeshub:graph.record_group_nested */ WITH RECURSIVE nest(id, d) AS (
                   SELECT g.id, 0 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = 'recordGroups' AND g.id = $2 AND g.doc->>'orgId' = $3
-                  UNION SELECT c.id, nest.d + 1 FROM nest CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
-                    AND e.to_coll = 'recordGroups' AND e.to_id = nest.id AND e.from_coll = 'recordGroups' OFFSET 0) e JOIN graph.nodes c ON c.org_id = $1 AND c.coll = 'recordGroups' AND c.id = e.from_id
+                  UNION SELECT c.id, nest.d + 1 FROM nest CROSS JOIN (SELECT 'recordGroups'::text AS rg OFFSET 0) t CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1
+                    AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = t.rg AND e.to_id = nest.id OFFSET 0) e JOIN graph.nodes c ON c.org_id = $1 AND c.coll = 'recordGroups' AND c.id = e.from_id
                     AND (c.doc->>'orgId' = $3 OR c.doc->>'orgId' IS NULL) WHERE nest.d < $4)
                 SELECT DISTINCT id FROM nest"""
 
@@ -1152,6 +1171,38 @@ class LookupsMixin(PgBase):
         return [{"docId": r["doc_id"], "recordId": r["node_id"], "kind": r["kind"], "origin": r["origin"],
                  "connectorName": r["connector_name"], "connectorId": r["connector_id"]} for r in rows]
 
+    async def get_records_by_external_ids(self, org_id: str, external_record_ids: list[str], connector_names: list[str]) -> list[dict[str, str]]:
+        ids, names = _uniq(external_record_ids), set(connector_names)
+        if not ids or not names:
+            return []
+        org = current_org_id()
+        # The function that takes long ids refuses the whole list for one of more than 2000 characters, which no item of a source has.
+        short, long = [x for x in ids if 0 < len(x) <= 200], [x for x in ids if 200 < len(x) <= 2000]
+
+        async def go(tx: Tx) -> list[Any]:
+            found: list[Any] = []
+            async with seeks(tx):
+                for i in range(0, len(short), 1000):
+                    found += await tx.fetch(COPIES_OF_ITEMS, org, org_id, short[i:i + 1000], OriginTypes.UPLOAD.value, Connectors.KNOWLEDGE_BASE.value, _COPIES_READ)
+                rows = [r for r in found if r["live"] and r["connector_name"] in names]
+                read, held = Counter(r["external_id"] for r in found), Counter(r["external_id"] for r in rows)
+                # Cut before enough of them were found that count: the rest of these items' copies are read as those of a long id.
+                cut = {x for x, n in read.items() if n >= _COPIES_READ and held[x] < MAX_INDEXED_COPIES_PER_ITEM}
+                rows, by_connector = [r for r in rows if r["external_id"] not in cut], [*long, *sorted(cut)]
+                for i in range(0, len(by_connector), 1000):
+                    rows += await tx.fetch(COPIES_OF_LONG_IDS, org, org_id, by_connector[i:i + 1000])
+            return rows
+        try:
+            rows = await self._q(go, None)
+        except Exception as e:
+            raise GraphQueryError("Could not look up records by external id") from e
+        # The bound is the call's, as on the other stores; it takes the first copy of every item before the second of any, so an item with very many leaves none out.
+        copies: dict[str, list[dict[str, str]]] = {}
+        for r in sorted((r for r in rows if r["connector_name"] in names), key=lambda r: r["id"]):
+            copies.setdefault(r["external_id"], []).append({"id": r["id"], "externalRecordId": r["external_id"], "connectorName": r["connector_name"]})
+        turns = [c for turn in zip_longest(*copies.values()) for c in turn if c is not None]
+        return turns[:len(ids) * MAX_INDEXED_COPIES_PER_ITEM]
+
     async def get_record_key_by_external_id(self, external_id: str, connector_id: str, transaction: str | None = None) -> str | None:
         return await self._key_by_external(external_id, connector_id, transaction)
 
@@ -1274,11 +1325,7 @@ class LookupsMixin(PgBase):
             people = sorted({r["from_id"] for r in gone if r["from_coll"] == "person"})
             if not people:
                 return 0
-            # Each person's email lock first (upsert_person_by_email's, which a writer of a grant from the person holds to its commit), then the
-            # edges in a statement of its own: a grant committed by then keeps the person, and a writer that comes later finds it gone and creates it.
-            await tx.execute("""/* pipeshub:graph.reap_lock_persons */ SELECT pg_advisory_xact_lock(hashtextextended('person:' || $1 || ':' || e.email, 0))
-                FROM (SELECT DISTINCT p.doc->>'email' AS email FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'person' AND p.id = ANY($2::text[])
-                  AND p.doc->>'email' IS NOT NULL ORDER BY 1) e""", org, people)
+            await _lock_people(tx, org, people)      # then the edges, in a statement of its own
             return await tx.fetchval("""/* pipeshub:graph.reap_stranded_persons */ WITH d AS (DELETE FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'person' AND p.id = ANY($2::text[])
                 AND NOT EXISTS (SELECT 1 FROM graph.edges e WHERE e.org_id = p.org_id AND ((e.from_coll = 'person' AND e.from_id = p.id) OR (e.to_coll = 'person' AND e.to_id = p.id)))
                 RETURNING 1) SELECT count(*) FROM d""", org, people)

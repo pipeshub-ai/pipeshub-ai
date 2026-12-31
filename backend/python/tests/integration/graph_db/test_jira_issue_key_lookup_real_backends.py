@@ -76,6 +76,9 @@ async def tickets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
             ("ENG-123", f"{SITE}/browse/ENG-123"),
             ("ENG-10-comment", f"{SITE}/browse/ENG-10?focusedCommentId=1"),
             ("ENG-1", f"{SITE}/browse/ENG-1"),
+            # Linear's web address, its title behind the key.
+            ("OPS-12", "https://linear.app/acme/issue/OPS-12/after-ops-1"),
+            ("OPS-1", "https://linear.app/acme/issue/OPS-1/before-ops-12"),
         ]
         records = [_ticket(org_id, connector_id, key, url) for key, url in rows]
         ids = {key: record.id for (key, _url), record in zip(rows, records, strict=True)}
@@ -108,6 +111,6 @@ async def test_a_key_with_no_issue_of_its_own_finds_nothing(tickets: _Tickets) -
 
 
 async def test_longer_keys_still_find_themselves(tickets: _Tickets) -> None:
-    for key in ("ENG-12", "ENG-123"):
+    for key in ("ENG-12", "ENG-123", "OPS-1", "OPS-12"):
         found = await tickets.graph.get_record_by_issue_key(tickets.connector_id, key)
         assert found is not None and found.id == tickets.ids[key], key

@@ -64,6 +64,8 @@ on:
       - 'deployment/process_monitor.sh'
       - 'deployment/docker-compose/integration/docker-compose.integration.redis-cluster.yml'
       - 'scripts/pr_changes.py'
+      # Cases the Node and Python places tests both run.
+      - 'contracts/custom-source/**'
       - 'scripts/extra-connector-roots.txt'
       - '.github/actions/pr-changes/**'
       - '.github/workflows/unit-test.yml'
@@ -99,10 +101,25 @@ concurrency:
   group: unit-test-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# A fetch of the repository can stall: it took 12 to 20 minutes instead of seconds, and the job then hit its own time
+# limit. A stalled git fetch does not fail by itself, so actions/checkout never got to its retries. With these two, git
+# gives up on a transfer that stays below 100 kB/s for a minute, and the action fetches again (three attempts).
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
+  rerun-gate:
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
   # Which of the jobs below this pull request's changes can affect
   # (scripts/pr_changes.py). Every other event runs them all.
   changes:
+    needs: rerun-gate
+    if: ${{ !contains(needs.rerun-gate.outputs.passed, '"changes"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -126,7 +143,8 @@ jobs:
   # main.yml checks the component map on each pull request, but one that adds a harness file and one that changes the
   # map can each pass and still leave the file with no component on main; the nightly canary catches that.
   harness-test-inventory:
-    if: github.event_name != 'pull_request'
+    needs: rerun-gate
+    if: github.event_name != 'pull_request' && !contains(needs.rerun-gate.outputs.passed, '"harness-test-inventory"')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -152,8 +170,8 @@ jobs:
           if-no-files-found: ignore
 
   nodejs-unit-tests:
-    needs: changes
-    if: needs.changes.outputs.node_unit == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.node_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"nodejs-unit-tests"')
     runs-on: ${{ matrix.os }}
     # The coverage gate counts the Mongo and Redis adapters through their
     # itests, so this job needs the stores the itest jobs use.
@@ -168,6 +186,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         node-version: [22, 24]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['nodejs-unit-tests'] || fromJSON('[]') }}
 
     steps:
       - name: Checkout code
@@ -266,8 +285,8 @@ jobs:
   # one shard's percentage on its own means nothing.
   python-unit:
     name: python-unit (${{ matrix.shard }})
-    needs: changes
-    if: needs.changes.outputs.python_unit == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.python_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"python-unit"')
     # Pinned: the OCR memory-limit step relies on this image's systemd scopes and swap set-up.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -275,17 +294,14 @@ jobs:
       # One fixed place for the fastembed model files, so the cache step, the
       # pre-download step and test_bm25_golden.py all use the same directory.
       FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed-cache
-      # The LibreOffice packages the modules shard installs, and where their .debs are kept between runs. The cache
-      # key names the list, so changing it starts a new cache.
-      LIBREOFFICE_PACKAGES: libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui
-      LIBREOFFICE_DEBS: ${{ github.workspace }}/.libreoffice-debs
 
     strategy:
       fail-fast: false
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, connectors-core, sharepoint, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, box, messaging, connectors-core, sharepoint, sharepoint-access, agents, pipeline, services, gateway, governor, modules, modules-b, harness, harness-core, harness-contracts, core]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['python-unit'] || fromJSON('[]') }}
 
     steps:
       - name: Checkout code
@@ -305,125 +321,33 @@ jobs:
       # only the rest.
       # ImageOS and ImageVersion are the runner process's variables, not the env context's: a key written with
       # env.ImageVersion would render it empty, never change with the image, and never be saved again.
-      - name: Read the runner image
-        id: runner-image
-        if: ${{ matrix.shard == 'modules' }}
-        run: |
-          if [ -z "${ImageOS:-}" ] || [ -z "${ImageVersion:-}" ]; then
-            echo "::error::The runner set no ImageOS or ImageVersion, which the LibreOffice cache key needs"
-            exit 1
-          fi
-          { echo "os=$ImageOS"; echo "version=$ImageVersion"; } >> "$GITHUB_OUTPUT"
-
-      - name: Restore the LibreOffice packages
-        id: libreoffice-debs
-        if: ${{ matrix.shard == 'modules' }}
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
-          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
-          restore-keys: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-
-
       # Real-file conversions run in the modules shard and must not skip there (checked below). The
       # same LibreOffice components as the application image: Writer (doc, odt, rtf), Calc (xls), Impress (ppt).
-      # The ~108 MB download once took 16-26 minutes from the runner's mirror (azure.archive.ubuntu.com, ~100 kB/s)
-      # and the job hit its 30-minute limit mid-pytest. apt only fails over between the image's mirrors
-      # (/etc/apt/apt-mirrors.txt) on an error, never on a slow transfer, so each download attempt is bounded and the
-      # second one goes to archive.ubuntu.com. Rewriting the mirror list leaves the list filenames in place (they
-      # follow the mirror+file: URI), so the retry refreshes their contents before it downloads again. Only the
-      # download is bounded; the install reads local files, so a timeout can never interrupt dpkg.
-      # All network calls (list refreshes and downloads) share one deadline, NETWORK_SECONDS. A download also stops at
-      # ATTEMPT_SECONDS and a refresh at REFRESH_SECONDS, so two stalled refreshes and a stalled download still leave
-      # the retry part of the budget. With the install's own time the step ends, with its own error, inside
-      # timeout-minutes (scripts/test_unit_test_libreoffice_step.py runs every retry path against that).
       - name: Install LibreOffice
         if: ${{ matrix.shard == 'modules' }}
         timeout-minutes: 10
-        env:
-          ATTEMPT_SECONDS: '240'
-          REFRESH_SECONDS: '90'
-          NETWORK_SECONDS: '480'
-          KILL_AFTER_SECONDS: '10'
-        run: |
-          read -ra packages <<< "$LIBREOFFICE_PACKAGES"
-          # apt keeps the .debs it downloads in the restored cache directory, and installs from there.
-          archives=(-o "Dir::Cache::archives=$LIBREOFFICE_DEBS")
-          mkdir -p "$LIBREOFFICE_DEBS"
-          # Every package the install needs is in the cache (the same runner image): no network call at all. When one
-          # is missing, apt stops before dpkg runs, and the download below fetches only what the cache lacks.
-          if compgen -G "$LIBREOFFICE_DEBS/*.deb" >/dev/null \
-            && sudo apt-get install -y --no-install-recommends --no-download "${archives[@]}" "${packages[@]}"; then
-            echo "Installed LibreOffice from the cached packages"
-            exit 0
-          fi
-          deadline=$(( $(date +%s) + NETWORK_SECONDS ))
-          bounded() { # args: cap command...; the cap or what is left of the network deadline, whichever is less
-            local cap=$1 left=$(( deadline - $(date +%s) ))
-            shift
-            if (( left <= 0 )); then
-              echo "::error::The ${NETWORK_SECONDS}s apt network budget is spent"
-              return 1
-            fi
-            (( left < cap )) || left=$cap
-            sudo timeout --kill-after="$KILL_AFTER_SECONDS" "$left" "$@"
-          }
-          download() {
-            bounded "$ATTEMPT_SECONDS" apt-get install -y --no-install-recommends --download-only "${archives[@]}" \
-              -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "${packages[@]}"
-          }
-          # A failed refresh does not end the step (the shell runs with -e): the download that follows decides.
-          # Every refresh and download draws on one deadline, so however many run, the network phase ends within
-          # NETWORK_SECONDS plus one KILL_AFTER_SECONDS grace; the rest of timeout-minutes is the install's.
-          refresh_lists() {
-            bounded "$REFRESH_SECONDS" apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
-              || echo "::warning::Refreshing the apt package lists failed or took too long"
-          }
-          has_lists() { apt-cache show "${packages[0]}" >/dev/null 2>&1; }
-          # Some runner images ship no package lists ("E: Unable to locate package"): the download cannot even start.
-          if ! has_lists; then
-            echo "::warning::The runner has no apt package lists; refreshing them"
-            refresh_lists
-          fi
-          if ! download; then
-            if grep -rqs 'mirror+file:/etc/apt/apt-mirrors.txt' /etc/apt/sources.list /etc/apt/sources.list.d/; then
-              echo "::warning::The LibreOffice download from the runner's apt mirror failed or took over ${ATTEMPT_SECONDS}s; retrying from archive.ubuntu.com"
-              printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
-                | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-              # Fresh lists from archive.ubuntu.com: the image's lists can name versions the archive has since
-              # replaced and no longer serves, and a retry on those lists would ask for the same missing files.
-              refresh_lists
-            else
-              # No mirror list to rewrite: the sources name their host directly, so the second attempt is a fresh list and a retry.
-              echo "::warning::The LibreOffice download failed or took over ${ATTEMPT_SECONDS}s; refreshing the lists and retrying"
-              refresh_lists
-            fi
-            if ! download; then
-              echo "::error::The LibreOffice download failed twice, or ran out of the ${NETWORK_SECONDS}s apt network budget"
-              exit 1
-            fi
-          fi
-          sudo apt-get install -y --no-install-recommends "${archives[@]}" "${packages[@]}"
-          # Drops the cached .debs of versions the lists no longer offer (an older image's), so the cache does not grow.
-          sudo apt-get autoclean "${archives[@]}" || echo "::warning::Pruning the cached LibreOffice packages failed"
-
-      - name: Save the LibreOffice packages
-        if: ${{ matrix.shard == 'modules' && github.event_name != 'pull_request' && steps.libreoffice-debs.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/apt-packages
         with:
-          path: ${{ env.LIBREOFFICE_DEBS }}/*.deb
-          key: libreoffice-debs-${{ steps.runner-image.outputs.os }}-${{ env.LIBREOFFICE_PACKAGES }}-${{ steps.runner-image.outputs.version }}
+          name: libreoffice
+          packages: libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui
 
-      # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans; the
-      # package lists are fresh from the LibreOffice step. OCRmyPDF comes from the hashed lock, with no Ghostscript.
+      # The OCR route's real-tool suite (tests/unit/modules/ocr/real_tools) runs Tesseract on generated scans.
+      # OCRmyPDF comes from the hashed lock, with no Ghostscript.
       # DejaVu Sans draws the Cyrillic scans of the script-routing cases. Hindi is read by Tesseract's Hindi model
       # (tesseract-ocr-hin); its scans are drawn in Noto Sans Devanagari, Tamil and Bengali (fonts-noto-core) with
       # Pillow's raqm layout, which loads FriBiDi (libfribidi0) at run time.
       - name: Install Tesseract
         if: ${{ matrix.shard == 'modules' }}
-        timeout-minutes: 5
-        run: |
-          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd \
-            tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
+        timeout-minutes: 7
+        uses: ./.github/actions/apt-packages
+        with:
+          name: tesseract
+          packages: >-
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-hin fonts-dejavu-core fonts-noto-core
+            libfribidi0
+          attempt-seconds: '90'
+          refresh-seconds: '60'
+          network-seconds: '300'
 
       # The default CPU OCR engine's models, pinned by sha256 (the script refuses a file that does not match), as the
       # image bakes them in.
@@ -597,7 +521,8 @@ jobs:
           name: py-cov-data-${{ matrix.shard }}
           path: backend/python/.coverage.${{ matrix.shard }}*
           include-hidden-files: true
-          retention-days: 1
+          # A later commit that reruns only some shards takes the others' data from here (python-coverage).
+          retention-days: 5
           if-no-files-found: error
 
       # Per-test times: scripts/unit_shards.py durations turns these into the
@@ -612,12 +537,15 @@ jobs:
           if-no-files-found: warn
 
   python-coverage:
-    needs: [changes, python-unit]
+    needs: [rerun-gate, changes, python-unit]
     # Still runs when a shard failed: the coverage result is a separate question,
     # and python-unit-tests fails on the shard either way.
-    if: ${{ !cancelled() && needs.changes.outputs.python_unit == 'true' }}
+    if: ${{ !cancelled() && needs.changes.outputs.python_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"python-coverage"') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
 
     steps:
       - name: Checkout code
@@ -640,13 +568,33 @@ jobs:
           path: backend/python
           merge-multiple: true
 
+      # The shards that passed on an earlier commit did not run on this one (rerun-gate): their data and timings come from
+      # the runs that have them.
+      - name: Download the reports of the shards that passed earlier
+        if: ${{ !cancelled() && (needs.rerun-gate.outputs.files || '[]') != '[]' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FILES: ${{ needs.rerun-gate.outputs.files }}
+        run: |
+          echo "$FILES" | jq -r '.[] | "\(.run) \(.name)"' | while read -r run name; do
+            case "$name" in
+              py-cov-data-*) dir=backend/python ;;
+              *) dir="junit/$name" ;;
+            esac
+            echo "$name from run $run"
+            gh run download "$run" --name "$name" --dir "$dir"
+          done
+
       - name: Check coverage
         working-directory: backend/python
         env:
           COVERAGE_THRESHOLD: ${{ inputs.python-coverage-threshold || 89.8 }}
+          # An earlier commit's data can name a file that this one removed.
+          IGNORE_REMOVED: ${{ (needs.rerun-gate.outputs.files || '[]') != '[]' && '--ignore-errors' || '' }}
         run: |
           coverage combine
-          coverage report --fail-under="$COVERAGE_THRESHOLD"
+          coverage report --fail-under="$COVERAGE_THRESHOLD" $IGNORE_REMOVED
 
       - name: Download test timings
         if: ${{ !cancelled() }}
@@ -662,7 +610,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           shopt -s nullglob
-          reports=(junit/*/*.xml)
+          reports=(junit/*.xml junit/*/*.xml)
           python3 scripts/unit_shards.py durations --source "unit-test run ${{ github.run_id }}" "${reports[@]}" > "$RUNNER_TEMP/durations.json"
           python3 scripts/unit_shards.py balance --durations "$RUNNER_TEMP/durations.json"
 
@@ -699,8 +647,8 @@ jobs:
   # so a failure reads as a behaviour regression rather than a coverage
   # change. Structural only — no model call, no network, no API key.
   python-agent-evals:
-    needs: changes
-    if: needs.changes.outputs.python_unit == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.python_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"python-agent-evals"')
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -734,6 +682,13 @@ jobs:
         working-directory: backend/python
         run: pytest tests/cohesion tests/contracts -m "not docker and not slow" -v
 
+      # The two files of the custom source end-to-end suite that need no running PipesHub. Its live scenarios
+      # (test_live_*.py) run by hand: see the suite's README.
+      - name: Run the custom source client and check tests
+        if: ${{ !cancelled() }}
+        working-directory: backend/python
+        run: pytest tests/e2e/custom_source/test_client.py tests/e2e/custom_source/test_checks_bite.py --address standin -v
+
   # backend/python/tests/integration holds 24 files and only the three under
   # redis_cluster were run by any workflow. Despite the name most need no
   # services: the ones that do are written to skip when the service is
@@ -751,8 +706,8 @@ jobs:
   # every Python pull request depend on the public npm registry and on the
   # pinned packages staying published.
   python-integration-offline:
-    needs: changes
-    if: needs.changes.outputs.python_unit == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.python_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"python-integration-offline"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -791,8 +746,8 @@ jobs:
   # proxy, out-of-memory kills, the in-container deadline, the reaper, cancel
   # and Stop) skip everywhere else, because nothing else builds the image.
   sandbox-live:
-    needs: changes
-    if: needs.changes.outputs.sandbox_live == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.sandbox_live == 'true' && !contains(needs.rerun-gate.outputs.passed, '"sandbox-live"')
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
@@ -859,14 +814,15 @@ jobs:
   # exactly once. On a runner the whole suite took about 14 min of test time; a shard takes about a third of that.
   python-spend-redis:
     name: python-spend-redis (shard ${{ matrix.shard }}/3)
-    needs: changes
-    if: needs.changes.outputs.python_unit == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.python_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"python-spend-redis"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['python-spend-redis'] || fromJSON('[]') }}
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -928,8 +884,8 @@ jobs:
   # not steps of the modules shard: together they take about ten minutes, which a shard may not add to its 30
   # (scripts/unit_shards.py: add a shard rather than raise the limit).
   python-ocr-tools:
-    needs: changes
-    if: needs.changes.outputs.python_unit == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.python_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"python-ocr-tools"')
     # Pinned: the memory-limit step relies on this image's systemd scopes and swap set-up.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -944,13 +900,18 @@ jobs:
         with:
           python-version: '3.12'
 
-      # As in the modules shard; here the package lists are refreshed first (no LibreOffice step runs before).
+      # As in the modules shard.
       - name: Install Tesseract
-        timeout-minutes: 8
-        run: |
-          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
-          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 tesseract-ocr tesseract-ocr-eng \
-            tesseract-ocr-osd tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
+        timeout-minutes: 7
+        uses: ./.github/actions/apt-packages
+        with:
+          name: tesseract
+          packages: >-
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd tesseract-ocr-hin fonts-dejavu-core fonts-noto-core
+            libfribidi0
+          attempt-seconds: '90'
+          refresh-seconds: '60'
+          network-seconds: '300'
 
       - name: Fetch the OCR models
         timeout-minutes: 5
@@ -1020,7 +981,8 @@ jobs:
   # over 10,000 generated worlds; a pull request compares 200 of them in its shard. A job of its own, as a shard has no room for it under its limit.
   dashboard-reference-worlds:
     # The weekly coverage run calls this workflow too, and has no use for it.
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.generate-coverage-reports
+    needs: rerun-gate
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.generate-coverage-reports && !contains(needs.rerun-gate.outputs.passed, '"dashboard-reference-worlds"')
     runs-on: ubuntu-latest
     timeout-minutes: 95
     steps:
@@ -1068,8 +1030,8 @@ jobs:
           python3 ../../scripts/assert_no_skips.py junit-dashboard-tiles.xml --min-tests 150
 
   python-unit-tests:
-    needs: [changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]
-    if: ${{ always() && needs.changes.outputs.python_unit == 'true' }}
+    needs: [rerun-gate, changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]
+    if: ${{ always() && needs.changes.outputs.python_unit == 'true' && !contains(needs.rerun-gate.outputs.passed, '"python-unit-tests"') }}
     runs-on: ubuntu-latest
 
     steps:
@@ -1078,7 +1040,9 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          # A job skipped because it passed on an earlier commit (rerun-gate) counts as passed.
+          echo "$NEEDS" | jq -e '(.["rerun-gate"].outputs.passed // "") as $passed | all(to_entries[];
+            .value.result == "success" or (.value.result == "skipped" and (.key as $job | $passed | contains("\"\($job)\""))))' > /dev/null
 
   redis-cluster-integration-tests:
     # A real 3-master Redis Cluster (grokzen/redis-cluster) is the only way to
@@ -1086,8 +1050,8 @@ jobs:
     # contract suites in tests/unit/services/redis/ only approximate it. This job
     # proves the MemoryDB-readiness refactor against a live cluster on
     # every PR that touches Redis code, not just nightly/manual integration runs.
-    needs: changes
-    if: needs.changes.outputs.redis_cluster == 'true'
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.redis_cluster == 'true' && !contains(needs.rerun-gate.outputs.passed, '"redis-cluster-integration-tests"')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

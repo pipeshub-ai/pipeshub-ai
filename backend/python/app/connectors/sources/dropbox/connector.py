@@ -27,6 +27,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
+    EntityRelations,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -113,7 +114,11 @@ from app.connectors.sources.dropbox.shared_folders import (
 )
 from app.connectors.sources.dropbox.sync_health import SyncHealth
 from app.connectors.sources.dropbox.sync_notices import SyncNotices
-from app.connectors.sources.dropbox.team_directory import read_team_members, withdrawn
+from app.connectors.sources.dropbox.team_directory import (
+    last_editor,
+    read_team_members,
+    withdrawn,
+)
 from app.connectors.sources.dropbox.weblinks import WebLinks
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.ee.permission_sync.dropbox_access import DropboxGrants
@@ -131,6 +136,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    SourcePerson,
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
@@ -378,6 +384,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         self._kept_folders: set[str] = set()
         # Whether the last team list read was whole; True until one is read, so nothing is held back before it.
         self._team_list_complete = True
+        # This run's members by account id, so a file's last editor is named as the member it is.
+        self._people_by_account: dict[str, SourcePerson] = {}
 
     async def init(self) -> bool:
         """Initializes the Dropbox client using credentials from the config service."""
@@ -586,6 +594,12 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 and await self._copies_no_source_access()
             )
             file_record.is_shared = bool(getattr(entry, "sharing_info", None)) or bool(new_permissions) or gated_shared
+            editor = last_editor(entry, self._people_by_account) if is_file else None
+            if editor is not None:
+                file_record.last_modified_by = editor
+            else:
+                # Not told by Dropbox, not "nobody": the stored link stays.
+                file_record.people_unknown = [EntityRelations.LAST_MODIFIED_BY.value]
             file_record.inherit_permissions = True
             file_record.rewrite_permissions = new_permissions is not None
 
@@ -1700,6 +1714,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         """Every member of the team, saved as the connector's users, and the access of those who can no longer
         open anything (suspended, invited, removed) withdrawn. Returns the members."""
         members = await read_team_members(self.data_source)
+        self._people_by_account = members.people_by_account()
         # Active, invited and suspended members alike.
         listing = self._user_listing = SourceUserListing(includes_inactive=True)
         if members.auth_error:

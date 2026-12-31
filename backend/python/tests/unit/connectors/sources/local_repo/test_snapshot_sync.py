@@ -36,6 +36,7 @@ from tests.unit.connectors.sources.local_repo.test_connector import (
     push_uncommitted,
     sha,
 )
+from tests.unit.connectors.sources.local_repo.test_store import commit_and_retire
 
 PRE_SORT = [" lead.tmp", "#hash.tmp", "%pct.tmp", "(paren).tmp", "+plus.tmp", ",comma.tmp", "-dash.tmp", "!bang.tmp"]  # names that sort before ".gitignore"
 
@@ -520,7 +521,8 @@ async def test_the_verifier_and_its_hashing_run_off_the_event_loop(world, monkey
 
 
 def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_device_check(world, monkeypatch):
-    push(world, **{"a.py": "abc\n"})
+    push_uncommitted(world, **{"a.py": "abc\n"})
+    commit_and_retire(world)  # the build's worker has files of the repository open until it ends, after ``commit`` returns
     before = open_under(world.dir)
     real, objects = os.stat, str(world.objects)
 

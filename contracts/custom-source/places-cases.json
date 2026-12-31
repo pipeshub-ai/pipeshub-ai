@@ -1,0 +1,241 @@
+{
+  "about": "Who gets a working place for a custom source push. Run by the Python and the Node tests. A step `take` asks for a place (`times` asks several, named name#1, name#2, ...) and says whether it is held at once (`refused`: not held and not waiting either, else it waits); `release` gives one back (or stops waiting) and names who gets a place then, in order.",
+  "caps": { "process": 16, "org": 8, "source": 4, "urgent": 2, "upload": 4, "orgUpload": 2, "waiting": 16, "urgentWaiting": 4 },
+  "cases": [
+    {
+      "name": "a source holds four places and the fifth request waits",
+      "steps": [
+        { "take": "a", "times": 4, "org": "o1", "source": "s1", "held": true },
+        { "take": "b", "org": "o1", "source": "s1", "held": false },
+        { "release": "a#1", "granted": ["b"] }
+      ]
+    },
+    {
+      "name": "an org holds eight places over its sources, and another org is not held back",
+      "steps": [
+        { "take": "a", "times": 4, "org": "o1", "source": "s1", "held": true },
+        { "take": "b", "times": 4, "org": "o1", "source": "s2", "held": true },
+        { "take": "c", "org": "o1", "source": "s3", "held": false },
+        { "take": "d", "org": "o2", "source": "s3", "held": true },
+        { "release": "b#1", "granted": ["c"] }
+      ]
+    },
+    {
+      "name": "the same source id in two orgs is two sources",
+      "steps": [
+        { "take": "a", "times": 4, "org": "o1", "source": "shared", "held": true },
+        { "take": "b", "times": 4, "org": "o2", "source": "shared", "held": true }
+      ]
+    },
+    {
+      "name": "a process has fourteen ordinary places and keeps two for urgent calls",
+      "steps": [
+        { "take": "a", "times": 4, "org": "o1", "source": "s1", "held": true },
+        { "take": "b", "times": 4, "org": "o2", "source": "s2", "held": true },
+        { "take": "c", "times": 4, "org": "o3", "source": "s3", "held": true },
+        { "take": "d", "times": 2, "org": "o4", "source": "s4", "held": true },
+        { "take": "e", "org": "o5", "source": "s5", "held": false },
+        { "take": "f", "org": "o5", "source": "s5", "kind": "urgent", "held": true },
+        { "release": "f", "granted": [] },
+        { "release": "a#1", "granted": ["e"] }
+      ]
+    },
+    {
+      "name": "a source at its limit gets one urgent removal through, and only one",
+      "steps": [
+        { "take": "a", "times": 4, "org": "o1", "source": "s1", "held": true },
+        { "take": "r1", "org": "o1", "source": "s1", "kind": "urgent", "held": true },
+        { "take": "r2", "org": "o1", "source": "s1", "kind": "urgent", "held": false },
+        { "release": "r1", "granted": ["r2"] }
+      ]
+    },
+    {
+      "name": "an org has one kept place at a time, whatever its number of sources",
+      "steps": [
+        { "take": "a", "times": 4, "org": "o1", "source": "s1", "held": true },
+        { "take": "b", "times": 4, "org": "o1", "source": "s2", "held": true },
+        { "take": "r1", "org": "o1", "source": "s1", "kind": "urgent", "held": true },
+        { "take": "r2", "org": "o1", "source": "s2", "kind": "urgent", "held": false },
+        { "take": "x", "org": "o2", "source": "s9", "kind": "urgent", "held": true },
+        { "release": "r1", "granted": ["r2"] }
+      ]
+    },
+    {
+      "name": "with both kept places taken an urgent call is an ordinary one",
+      "steps": [
+        { "take": "r1", "org": "o1", "source": "s1", "kind": "urgent", "held": true },
+        { "take": "r2", "org": "o2", "source": "s2", "kind": "urgent", "held": true },
+        { "take": "a", "times": 3, "org": "o3", "source": "s3", "held": true },
+        { "take": "r3", "org": "o3", "source": "s3", "kind": "urgent", "held": true },
+        { "take": "r4", "org": "o3", "source": "s3", "kind": "urgent", "held": false }
+      ]
+    },
+    {
+      "name": "a freed kept place goes to the waiting urgent call, not to the older ordinary one",
+      "caps": { "process": 3, "urgent": 1 },
+      "steps": [
+        { "take": "a", "org": "o1", "source": "s1", "held": true },
+        { "take": "b", "org": "o2", "source": "s2", "held": true },
+        { "take": "r1", "org": "o3", "source": "s3", "kind": "urgent", "held": true },
+        { "take": "plain", "org": "o4", "source": "s4", "held": false },
+        { "take": "r2", "org": "o5", "source": "s5", "kind": "urgent", "held": false },
+        { "release": "r1", "granted": ["r2"] },
+        { "release": "a", "granted": ["plain"] }
+      ]
+    },
+    {
+      "name": "a free place goes to the org served longest ago, and one never served goes first",
+      "caps": { "process": 1, "urgent": 0 },
+      "steps": [
+        { "take": "a", "org": "o1", "source": "s1", "held": true },
+        { "release": "a", "granted": [] },
+        { "take": "b", "org": "o2", "source": "s2", "held": true },
+        { "take": "again2", "org": "o2", "source": "s2", "held": false },
+        { "take": "again1", "org": "o1", "source": "s1", "held": false },
+        { "take": "new", "org": "o3", "source": "s3", "held": false },
+        { "release": "b", "granted": ["new"] },
+        { "release": "new", "granted": ["again1"] },
+        { "release": "again1", "granted": ["again2"] }
+      ]
+    },
+    {
+      "name": "inside an org the source served longest ago goes first",
+      "caps": { "process": 1, "urgent": 0 },
+      "steps": [
+        { "take": "a", "org": "o1", "source": "s1", "held": true },
+        { "release": "a", "granted": [] },
+        { "take": "b", "org": "o1", "source": "s2", "held": true },
+        { "take": "w2", "org": "o1", "source": "s2", "held": false },
+        { "take": "w1", "org": "o1", "source": "s1", "held": false },
+        { "release": "b", "granted": ["w1"] }
+      ]
+    },
+    {
+      "name": "uploads hold at most four places, two for one org",
+      "steps": [
+        { "take": "u", "times": 2, "org": "o1", "source": "s1", "kind": "upload", "held": true },
+        { "take": "own", "org": "o1", "source": "s2", "kind": "upload", "held": false },
+        { "take": "v", "times": 2, "org": "o2", "source": "s2", "kind": "upload", "held": true },
+        { "take": "w", "org": "o3", "source": "s3", "kind": "upload", "held": false },
+        { "take": "plain", "org": "o1", "source": "s1", "held": true },
+        { "release": "v#1", "granted": ["w"] },
+        { "release": "u#1", "granted": ["own"] }
+      ]
+    },
+    {
+      "name": "other orgs with only urgent calls cannot keep a removal waiting",
+      "steps": [
+        { "take": "a", "times": 4, "org": "o1", "source": "s1", "held": true },
+        { "take": "b", "times": 4, "org": "o2", "source": "s2", "held": true },
+        { "take": "c", "times": 4, "org": "o3", "source": "s3", "held": true },
+        { "take": "d", "times": 2, "org": "o4", "source": "s4", "held": true },
+        { "take": "h1", "org": "o5", "source": "s5", "kind": "urgent", "held": true },
+        { "take": "j1", "org": "o6", "source": "s6", "kind": "urgent", "held": true },
+        { "take": "h2", "org": "o5", "source": "s5", "kind": "urgent", "held": false },
+        { "take": "j2", "org": "o6", "source": "s6", "kind": "urgent", "held": false },
+        { "take": "mine", "org": "o1", "source": "s1", "kind": "urgent", "held": false },
+        { "release": "h1", "granted": ["mine"] },
+        { "release": "j1", "granted": ["h2"] }
+      ]
+    },
+    {
+      "name": "an org's new source does not pass another org served longer ago",
+      "caps": { "process": 1, "urgent": 0 },
+      "steps": [
+        { "take": "a", "org": "o2", "source": "s2", "held": true },
+        { "release": "a", "granted": [] },
+        { "take": "b", "org": "o1", "source": "s1", "held": true },
+        { "release": "b", "granted": [] },
+        { "take": "busy", "org": "o3", "source": "s3", "held": true },
+        { "take": "new", "org": "o1", "source": "s9", "held": false },
+        { "take": "older", "org": "o2", "source": "s2", "held": false },
+        { "release": "busy", "granted": ["older"] }
+      ]
+    },
+    {
+      "name": "a grant in a kept place does not cost the org its turn",
+      "caps": { "process": 2, "urgent": 1 },
+      "steps": [
+        { "take": "a", "org": "o2", "source": "s2", "held": true },
+        { "take": "r", "org": "o1", "source": "s1", "kind": "urgent", "held": true },
+        { "release": "r", "granted": [] },
+        { "take": "theirs", "org": "o2", "source": "s2", "held": false },
+        { "take": "mine", "org": "o1", "source": "s1", "held": false },
+        { "release": "a", "granted": ["mine"] }
+      ]
+    },
+    {
+      "name": "an org has twelve ordinary requests waiting and four urgent ones at most",
+      "steps": [
+        { "take": "a", "times": 4, "org": "o1", "source": "s1", "held": true },
+        { "take": "w", "times": 12, "org": "o1", "source": "s1", "held": false },
+        { "take": "over", "org": "o1", "source": "s1", "held": false, "refused": true },
+        { "take": "kept", "org": "o1", "source": "s1", "kind": "urgent", "held": true },
+        { "take": "r", "times": 4, "org": "o1", "source": "s1", "kind": "urgent", "held": false },
+        { "take": "r5", "org": "o1", "source": "s1", "kind": "urgent", "held": false, "refused": true },
+        { "take": "other", "times": 4, "org": "o2", "source": "s2", "held": true },
+        { "take": "theirs", "org": "o2", "source": "s2", "held": false }
+      ]
+    },
+    {
+      "name": "urgent requests may use what ordinary ones leave of the waiting list, not more",
+      "caps": { "process": 1, "urgent": 0, "waiting": 3, "urgentWaiting": 1 },
+      "steps": [
+        { "take": "a", "org": "o1", "source": "s1", "held": true },
+        { "take": "u", "times": 3, "org": "o2", "source": "s2", "kind": "urgent", "held": false },
+        { "take": "plain", "org": "o2", "source": "s2", "held": false, "refused": true },
+        { "take": "u4", "org": "o2", "source": "s2", "kind": "urgent", "held": false, "refused": true }
+      ]
+    },
+    {
+      "name": "who stops waiting gets nothing, and a place given back twice frees one only",
+      "caps": { "process": 1, "urgent": 0 },
+      "steps": [
+        { "take": "a", "org": "o1", "source": "s1", "held": true },
+        { "take": "b", "org": "o2", "source": "s2", "held": false },
+        { "take": "c", "org": "o3", "source": "s3", "held": false },
+        { "release": "b", "granted": [] },
+        { "release": "a", "granted": ["c"] },
+        { "release": "a", "granted": [] },
+        { "take": "d", "org": "o4", "source": "s4", "held": false }
+      ]
+    },
+    {
+      "name": "Retry-After grows with the number that wait, up to thirty seconds",
+      "caps": { "process": 1, "urgent": 0, "waiting": 500 },
+      "steps": [
+        { "take": "a", "org": "o1", "source": "s1", "held": true },
+        { "retryAfter": 1, "org": "o1" },
+        { "take": "w", "times": 9, "org": "o2", "source": "s2", "held": false },
+        { "retryAfter": 3, "org": "o2" },
+        { "take": "x", "times": 200, "org": "o3", "source": "s3", "held": false },
+        { "retryAfter": 30, "org": "o3" }
+      ]
+    },
+    {
+      "name": "one source filling the waiting list does not stop another source queueing a removal",
+      "caps": { "process": 1, "urgent": 0, "waiting": 3, "urgentWaiting": 1 },
+      "steps": [
+        { "take": "a", "org": "o1", "source": "noisy", "held": true },
+        { "take": "n", "times": 3, "org": "o1", "source": "noisy", "kind": "urgent", "held": false },
+        { "take": "n4", "org": "o1", "source": "noisy", "kind": "urgent", "held": false, "refused": true },
+        { "take": "r1", "org": "o1", "source": "other", "kind": "urgent", "held": false },
+        { "take": "r2", "org": "o1", "source": "other", "kind": "urgent", "held": false, "refused": true },
+        { "take": "plain", "org": "o1", "source": "third", "held": false, "refused": true }
+      ]
+    },
+    {
+      "name": "an org's kept place goes to its source that had one longest ago, not to who asked first",
+      "caps": { "process": 2, "urgent": 1 },
+      "steps": [
+        { "take": "a", "org": "o1", "source": "s2", "held": true },
+        { "take": "k", "org": "o1", "source": "s2", "kind": "urgent", "held": true },
+        { "take": "w", "times": 3, "org": "o1", "source": "s2", "kind": "urgent", "held": false },
+        { "take": "r", "org": "o1", "source": "s1", "kind": "urgent", "held": false },
+        { "release": "k", "granted": ["r"] },
+        { "release": "r", "granted": ["w#1"] }
+      ]
+    },
+    {"name": "how long to wait is told by the org's own line, not by how many of other orgs wait", "steps": [{"take": "a", "times": 4, "org": "o1", "source": "s1", "held": true}, {"take": "w", "times": 3, "org": "o1", "source": "s1", "held": false}, {"take": "b", "times": 4, "org": "o2", "source": "s2", "held": true}, {"take": "x", "times": 12, "org": "o2", "source": "s2", "held": false}, {"retryAfter": 1, "org": "o1"}, {"retryAfter": 4, "org": "o2"}, {"retryAfter": 1, "org": "o3"}, {"take": "w4", "org": "o1", "source": "s1", "held": false}, {"retryAfter": 2, "org": "o1"}]}
+  ]
+}

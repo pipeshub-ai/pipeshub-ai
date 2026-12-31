@@ -35,16 +35,6 @@ export class PgOrgDeletionData implements OrgDeletionData {
     return first?._id ?? null;
   }
 
-  async setAccountDisabled(
-    orgId: string,
-    userId: string,
-    disabled: boolean,
-  ): Promise<void> {
-    await inBoundOrgUnit(orgId, () =>
-      getUserRepository().setAccountsDisabled(orgId, [userId], disabled),
-    );
-  }
-
   ownedConversations(
     orgId: string,
     userId: string,

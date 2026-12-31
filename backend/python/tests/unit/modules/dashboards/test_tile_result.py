@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_NOTES
 from app.modules.dashboards.result import (
     LINE_MONTHS,
     RunOutcome,
@@ -17,6 +18,12 @@ from app.modules.dashboards.result import (
     tile_result,
 )
 from app.modules.retrieval.record_query.model import Group, RecordQueryResult
+from app.modules.retrieval.record_query.policy import (
+    COMMENTERS_NOT_ALL_READ,
+    ROLES_STILL_CHECKED,
+    STALE_MEMBERSHIP,
+    UNDECLARED_ZERO,
+)
 from tests.unit.modules.retrieval.record_query_reference import tiles as reference
 
 if TYPE_CHECKING:
@@ -49,6 +56,8 @@ class Seen:
     left: bool = False
     unjudged: int = 0
     settled: bool = True
+    # A source does not tell everybody who holds a role, so a record may be missing from what was found.
+    may_be_more: bool = False
     needs_me: bool = False
     role: str = "yes"
     holds_number: bool = True
@@ -60,6 +69,10 @@ class Seen:
     @property
     def unread(self) -> bool:
         return self.left or self.reach_cut
+
+    @property
+    def not_judged(self) -> bool:
+        return bool(self.unjudged) or self.may_be_more
 
 
 @dataclass(frozen=True)
@@ -86,7 +99,7 @@ ROWS = (
         "partial", _always("nothing_visible"), _always(NOTHING)),
     Row("4 no result", lambda s: s.ended != "finished", "failed", lambda s: NO_RESULT[s.ended], _always(NOTHING)),
     Row("5 zero, not all decided", lambda s: not s.total and s.unread, "partial", _always("unfinished"), _always(NOTHING)),
-    Row("6 zero, not judged", lambda s: not s.total and (bool(s.unjudged) or not s.settled),
+    Row("6 zero, not judged", lambda s: not s.total and (s.not_judged or not s.settled),
         "partial", _always("undecided"), _always(NOTHING)),
     Row("7 zero, me on nothing", lambda s: not s.total and s.needs_me and s.role == "no",
         "partial", _always("no_account_matched"), _always(NOTHING)),
@@ -94,13 +107,13 @@ ROWS = (
         "partial", _always("unfinished"), _always(NOTHING)),
     Row("8 zero", lambda s: not s.total, "ok", _always(None),
         lambda s: NO_VALUES if s.tile in ("avg", "min", "max") else VALUE),
-    Row("9a line, not all known", lambda s: s.tile == "line" and (s.unread or bool(s.unjudged)),
+    Row("9a line, not all known", lambda s: s.tile == "line" and (s.unread or s.not_judged),
         "partial", _always("unfinished"), _always(LOWER_BOUND)),
-    Row("9 count, not all known", lambda s: s.tile in COUNTS and (s.unread or bool(s.unjudged)),
+    Row("9 count, not all known", lambda s: s.tile in COUNTS and (s.unread or s.not_judged),
         "partial", _always("at_least"), _always(VALUE)),
     Row("10 measure, not all decided", lambda s: s.tile in MEASURES and s.unread,
         "partial", _always("unfinished"), _always(LOWER_BOUND)),
-    Row("11 measure, not judged", lambda s: s.tile in MEASURES and bool(s.unjudged),
+    Row("11 measure, not judged", lambda s: s.tile in MEASURES and s.not_judged,
         "partial", _always("undecided"), _always(LOWER_BOUND)),
     Row("12 not settled, no number", lambda s: not s.settled and s.tile in MEASURES and not s.holds_number,
         "partial", _always("undecided"), _always(NOTHING)),
@@ -122,10 +135,11 @@ def every_combination() -> list[Seen]:
                  TILES, ("none", "others_all_visible", "others"), NO_RESULT, (False, True), (False, True),
                  ("yes", "no", "unknown", "not_asked"))]
     finished = [Seen(*parts[:1], keys=parts[1], reach_cut=parts[2], total=parts[3], left=parts[4], unjudged=parts[5],
-                     settled=parts[6], needs_me=parts[7], role=parts[8], holds_number=parts[9])
+                     settled=parts[6] != "unsettled", may_be_more=parts[6] == "may be more", needs_me=parts[7], role=parts[8],
+                     holds_number=parts[9])
                 for parts in itertools.product(
                     TILES, ("none", "others_all_visible", "others"), (False, True), (0, TOTAL), (False, True), (0, 2),
-                    (True, False), (False, True), ("yes", "no", "unknown", "not_asked"), (True, False))]
+                    ("settled", "unsettled", "may be more"), (False, True), ("yes", "no", "unknown", "not_asked"), (True, False))]
     return before + ended + finished
 
 
@@ -140,7 +154,7 @@ def engine_result(s: Seen) -> RecordQueryResult:
     return RecordQueryResult(
         total=s.total, value=value, value_missing=s.total if measure and not s.holds_number else 0, groups=groups,
         unknown={"why": s.unjudged} if s.unjudged else {}, unjudged=s.unjudged, checked_all=not s.left,
-        not_exact=[] if s.settled else ["being read again"], approximate=s.left and bool(s.total),
+        not_exact=[COMMENTERS_NOT_ALL_READ] if s.may_be_more else [] if s.settled else ["being read again"], approximate=s.left and bool(s.total),
         rows=[{"record_id": f"r{n}"} for n in range(s.total)] if s.tile == "table" else [],
         next_cursor="next" if s.tile == "table" and s.total else None,
     )
@@ -199,7 +213,7 @@ def test_the_rules_are_those_of_the_reference() -> None:
             continue
         said = reference.verdict(reference.Facts(
             total=0 if s.ended != "finished" else s.total, counts=s.tile not in MEASURES, unsupported=s.refused is not None,
-            access_unread=s.access_unread, names_unseen=s.keys == "others", run=s.ended, left=s.left, undecided=s.unjudged,
+            access_unread=s.access_unread, names_unseen=s.keys == "others", run=s.ended, left=s.left, undecided=int(s.not_judged),
             settled=s.settled, needs_me=s.needs_me, holds_a_role=s.role, with_number=TOTAL if s.holds_number else 0,
             adds_up=s.tile not in ("avg", "min", "max"), line=s.tile == "line"))
         got = shown(s)
@@ -259,6 +273,33 @@ def test_a_table_that_stopped_shows_some_rows_and_offers_no_next_page() -> None:
     assert (whole.reason, [r["record_id"] for r in whole.rows], whole.next_mark) == (None, ["a", "b"], "next")
     stopped = tile_result(_finished(total=9, value=9, rows=rows, next_cursor="next", checked_all=False), TILES["table"], PLAIN)
     assert (stopped.reason, [r["record_id"] for r in stopped.rows], stopped.next_mark) == ("at_least", ["a", "b"], None)
+
+
+@pytest.mark.parametrize("line", [COMMENTERS_NOT_ALL_READ, ROLES_STILL_CHECKED, *sorted({*PARTIAL_ROLE_NOTES.values()})])
+def test_where_a_source_does_not_tell_everybody_the_count_is_at_least_that(line: str) -> None:
+    """Nothing is being read again: the number stays short for good. The rows that were found are all there are to show, in
+    their order, so the next page is offered."""
+    said = {"total": 9, "value": 9, "rows": [{"record_id": "a"}], "next_cursor": "next", "not_exact": [line]}
+    table = tile_result(_finished(**said), TILES["table"], PLAIN)
+    assert (table.status, table.reason, table.value, table.next_mark) == ("partial", "at_least", 9, "next")
+    months = tile_result(_finished(**said, groups=_groups(m2026_02=9)), TILES["line"], PLAIN)
+    assert (months.status, months.value, months.groups, months.lower_bound) == ("partial", None, (), 9)
+    # Beside a source that is read again the number may turn out too high as well.
+    both = tile_result(_finished(**{**said, "not_exact": [line, STALE_MEMBERSHIP]}), TILES["count"], PLAIN)
+    assert (both.reason, both.value) == ("source_unsettled", 9)
+
+
+def test_a_source_that_is_read_again_is_not_said_to_have_at_least_that_many() -> None:
+    for line in (STALE_MEMBERSHIP, UNDECLARED_ZERO, "a line nobody here knows"):
+        assert tile_result(_finished(total=9, value=9, not_exact=[line]), TILES["count"], PLAIN).reason == "source_unsettled"
+
+
+@pytest.mark.parametrize("op", MEASURES)
+def test_a_number_that_leaves_out_a_record_whose_own_is_not_known_is_not_shown(op: str) -> None:
+    result = {"total": 3, "value": 7.0, "value_unknown": 1}
+    got = tile_result(_finished(**result), TILES[op], PLAIN)
+    assert (got.status, got.reason, got.value, got.lower_bound) == ("partial", "undecided", None, 3)
+    assert tile_result(_finished(**result), TILES["count"], PLAIN).status == "ok"  # a count beside it in the same run
 
 
 def test_a_chart_says_how_many_groups_it_leaves_out_only_when_that_is_known() -> None:

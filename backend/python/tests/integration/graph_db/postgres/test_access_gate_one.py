@@ -16,6 +16,7 @@ from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres import permissions as perm
 from app.services.graph_db.postgres.kg.reader import SEEK_ON_GENERIC, seeks
+from app.services.graph_db.postgres.lookups import STATS_CONNECTOR
 from app.services.graph_db.postgres.permissions import _ROLE_RANK
 from tests.support import plan_gate
 
@@ -587,3 +588,46 @@ async def test_a_read_that_leaves_the_holder_open_can_never_plan_on_the_gates_in
             await admin.close()
             await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1 AND from_id LIKE 'rg%'", w.org), write=True)
     assert used and all(not any("_app_by_" in i for i in names) for names in used.values()), used      # graph_0032's edges_app_by_holder or graph_0033's own
+
+
+@pytest.mark.pg_table_lock           # drops an index of the shared edges table inside a transaction it rolls back
+async def test_a_read_of_the_groups_below_a_group_can_never_plan_on_the_index_of_their_parents(w: World, pg_db, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """edges_group_parent leads with the child (org_id, from_id), so for a read by the parent it is a scan of every group edge of the org. The statistics of an org that
+    came after the last ANALYZE put that at one row, the cost of the key. Here every other index of the edges is dropped in a transaction that is rolled back and
+    sequential scans are off, so the reads would plan on it if it could serve them at all."""
+    sent: dict[str, tuple[str, tuple]] = {"a connector's stats": (STATS_CONNECTOR, (w.org, APP, [], [])), "the kept counts": (connector_stats.SUBTREE, (w.org, ["g"], []))}
+
+    def spy(name: str) -> None:
+        real = getattr(w.p, name)
+
+        async def send(sql: str, *args: object, **kw: object) -> list:
+            for what, tag in (("a group's records", "graph.record_group_nested "), ("a group's virtual records", "graph.get_record_group_virtual_record_ids ")):
+                if tag in sql:
+                    sent[what] = (sql, args)
+            return await real(sql, *args, **kw)
+        monkeypatch.setattr(w.p, name, send)
+    spy("_rows")
+    spy("_lrows")
+    await w.p.get_records_by_record_group("g", APP, w.org, -1)
+    await w.p.get_record_group_virtual_record_ids("g")
+    assert len(sent) == 4, sorted(sent)
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    used: dict[str, set[str]] = {}
+    try:
+        tr = admin.transaction()
+        await tr.start()
+        try:
+            others = await admin.fetch("""SELECT i.indexrelid::regclass::text AS name, c.conname FROM pg_index i LEFT JOIN pg_constraint c ON c.conindid = i.indexrelid
+                AND c.conrelid = i.indrelid WHERE i.indrelid = 'graph.edges'::regclass AND i.indexrelid <> 'graph.edges_group_parent'::regclass""")
+            for ix in others:
+                await admin.execute(f"ALTER TABLE graph.edges DROP CONSTRAINT {ix['conname']}" if ix["conname"] else f"DROP INDEX {ix['name']}")
+            await admin.execute("SET LOCAL enable_seqscan = off; SET LOCAL jit = off; SET LOCAL ROLE pipeshub_connectors")
+            await admin.fetchval("SELECT set_config('app.org_id', $1, true)", w.org)
+            for what, (sql, args) in sent.items():
+                got = await admin.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args)
+                used[what] = {n.get("Index Name", "") for n in plan_gate.nodes(json.loads(got) if isinstance(got, str) else got)}
+        finally:
+            await tr.rollback()
+    finally:
+        await admin.close()
+    assert not {what: names for what, names in used.items() if any("edges_group_parent" in i for i in names)}

@@ -1,9 +1,9 @@
-"""The unit-test workflow's "Install LibreOffice" step ends within its own time limit on every retry path.
+"""The apt-packages action ends within the time limit of every step that uses it, on every retry path.
 
-The step's script is run as written in `.github/workflows/unit-test.yml`, with `apt-get`, `apt-cache`, `sudo`, `grep` and
-`tee` replaced by shims, every network call hanging, and the time bounds scaled down. Whatever path the retries take
-(package lists missing or not, a mirror list to rewrite or not), the step must stop with its own error before the
-budget it gives the network is spent, so GitHub's step limit never cancels it first.
+The script of its install step is run as written in `.github/actions/apt-packages/action.yml`, with `apt-get`,
+`apt-cache`, `sudo`, `grep` and `tee` replaced by shims, every network call hanging, and the time bounds scaled down.
+Whatever path the retries take (package lists missing or not, a mirror list to rewrite or not), the step must stop with
+its own error before the budget it gives the network is spent, so GitHub's step limit never cancels it first.
 """
 
 from __future__ import annotations
@@ -20,8 +20,9 @@ from pathlib import Path
 
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "unit-test.yml"
-STEP = "Install LibreOffice"
+GITHUB = Path(__file__).resolve().parents[1] / ".github"
+ACTION = GITHUB / "actions" / "apt-packages" / "action.yml"
+STEP = "Install the packages"
 
 # apt-get: a network call (update, or a download) is logged and hangs; an install from the cached .debs alone is logged
 # and ends with CACHED_RC; the final install (local files) succeeds.
@@ -33,18 +34,31 @@ for a in "$@"; do
 done
 exit 0
 """
-CACHE_STEPS = ("Restore the LibreOffice packages", "Save the LibreOffice packages")
+CACHE_STEPS = ("Restore the packages", "Save the packages")
 
 
-def _job_and_step(name: str = STEP) -> tuple[dict, dict]:
-    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    found = [(job, s) for job in jobs.values() for s in job.get("steps", []) if s.get("name") == name]
+def _action() -> dict:
+    return yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+
+
+def _step(name: str = STEP) -> dict:
+    found = [s for s in _action()["runs"]["steps"] if s["name"] == name]
     assert len(found) == 1, found
     return found[0]
 
 
-def _step(name: str = STEP) -> dict:
-    return _job_and_step(name)[1]
+def _uses() -> list[tuple[str, dict, dict[str, str]]]:
+    """Every workflow step that uses the action: where it is, the step, and its inputs with the action's defaults."""
+    defaults = {name: spec["default"] for name, spec in _action()["inputs"].items() if "default" in spec}
+    out = []
+    for path in sorted((GITHUB / "workflows").glob("*.yml")):
+        text = path.read_text(encoding="utf-8")
+        if "./.github/actions/apt-packages" not in text:
+            continue
+        for job_name, job in yaml.safe_load(text)["jobs"].items():
+            out += [(f"{path.name} {job_name}: {step['name']}", step, {**defaults, **step["with"]})
+                    for step in job.get("steps", []) if step.get("uses") == "./.github/actions/apt-packages"]
+    return out
 
 
 def _shims(root: Path, *, lists: bool, mirror_list: bool) -> Path:
@@ -66,7 +80,7 @@ def _shims(root: Path, *, lists: bool, mirror_list: bool) -> Path:
     return bin_dir
 
 
-class LibreOfficeStepTest(unittest.TestCase):
+class AptPackagesActionTest(unittest.TestCase):
     def _run(
         self, *, lists: bool, mirror_list: bool, attempt: int = 2, refresh: int = 1, network: int = 3,
         cached: tuple[str, ...] = (), cached_rc: int = 1,
@@ -74,7 +88,7 @@ class LibreOfficeStepTest(unittest.TestCase):
         # Without GNU timeout (macOS) every bounded call fails at once and no retry path is exercised.
         if not shutil.which("timeout"):
             self.skipTest("needs GNU timeout, as on the Linux runner")
-        job, step = _job_and_step()
+        step = _step()
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = _shims(Path(tmp), lists=lists, mirror_list=mirror_list)
             log = Path(tmp) / "apt.log"
@@ -83,10 +97,10 @@ class LibreOfficeStepTest(unittest.TestCase):
             debs.mkdir()
             for name in cached:
                 (debs / name).touch()
-            env = {**os.environ, **{k: str(v) for k, v in {**job.get("env", {}), **step.get("env", {})}.items()},
+            env = {**os.environ, "NAME": "tool", "PACKAGES": "tool-a tool-b", "DEBS": str(debs),
                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "ATTEMPT_SECONDS": str(attempt),
                    "REFRESH_SECONDS": str(refresh), "NETWORK_SECONDS": str(network), "KILL_AFTER_SECONDS": "1",
-                   "APT_LOG": str(log), "LIBREOFFICE_DEBS": str(debs), "CACHED_RC": str(cached_rc)}
+                   "APT_LOG": str(log), "CACHED_RC": str(cached_rc)}
             t0 = time.monotonic()
             # GitHub runs a step's script with `bash -e`.
             done = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True, timeout=120, check=False)
@@ -120,13 +134,13 @@ class LibreOfficeStepTest(unittest.TestCase):
         self.assertEqual(calls, ["download", "update", "download"], done.stdout)
 
     def test_a_cache_with_every_package_installs_without_the_network(self) -> None:
-        _, done, calls = self._run(lists=True, mirror_list=True, cached=("libreoffice-core.deb",), cached_rc=0)
+        _, done, calls = self._run(lists=True, mirror_list=True, cached=("tool-a.deb",), cached_rc=0)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(calls, ["cached"], done.stdout)
 
     def test_a_cache_missing_a_package_falls_back_to_the_bounded_download(self) -> None:
         """apt stops before dpkg when a .deb is missing; the download that follows is the one the retries bound."""
-        _, done, calls = self._run(lists=True, mirror_list=False, cached=("libreoffice-core.deb",), cached_rc=100)
+        _, done, calls = self._run(lists=True, mirror_list=False, cached=("tool-a.deb",), cached_rc=100)
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertEqual(calls[:2], ["cached", "download"], done.stdout)
 
@@ -136,18 +150,20 @@ class LibreOfficeStepTest(unittest.TestCase):
 
     def test_the_cache_key_names_the_package_list_and_the_runner_image(self) -> None:
         """A changed package list or runner image is a new key; restore and save name the same files under the same key."""
-        job, install = _job_and_step()
+        env = _step()["env"]
+        self.assertEqual(env["PACKAGES"], "${{ inputs.packages }}")
         restore, save = (_step(name)["with"] for name in CACHE_STEPS)
-        self.assertIn("LIBREOFFICE_PACKAGES", job["env"])
-        self.assertIn('"$LIBREOFFICE_PACKAGES"', install["run"])
         image = ("${{ steps.runner-image.outputs.os }}", "${{ steps.runner-image.outputs.version }}")
-        for key in (restore["key"], save["key"]):
-            for part in ("${{ env.LIBREOFFICE_PACKAGES }}", *image):
-                self.assertIn(part, key)
+        for part in ("${{ inputs.name }}", "${{ inputs.packages }}", *image):
+            self.assertIn(part, restore["key"])
         self.assertEqual(restore["key"], save["key"])
         self.assertEqual(restore["path"], save["path"])
+        self.assertEqual(restore["path"], env["DEBS"] + "/*.deb")
         self.assertTrue(restore["key"].startswith(restore["restore-keys"]))
         self.assertNotIn(image[1], restore["restore-keys"])
+
+    def test_only_a_run_outside_a_pull_request_saves_the_cache(self) -> None:
+        self.assertIn("github.event_name != 'pull_request'", _step("Save the packages")["if"])
 
     def test_the_runner_image_is_read_from_the_runner_or_the_step_fails(self) -> None:
         """ImageOS and ImageVersion are runner process variables: the env context renders them empty, so a key built from
@@ -170,16 +186,36 @@ class LibreOfficeStepTest(unittest.TestCase):
 
     def test_the_worst_retry_sequence_leaves_the_last_download_some_budget(self) -> None:
         """Two refreshes and a download, each cut at its cap after its kill grace, must not spend the whole budget."""
-        env = _step()["env"]
-        attempt, refresh = int(env["ATTEMPT_SECONDS"]), int(env["REFRESH_SECONDS"])
-        network, kill_after = int(env["NETWORK_SECONDS"]), int(env["KILL_AFTER_SECONDS"])
-        self.assertGreater(network - 2 * (refresh + kill_after) - (attempt + kill_after), 0)
+        kill_after = int(_step()["env"]["KILL_AFTER_SECONDS"])
+        for where, _, given in _uses():
+            with self.subTest(where):
+                attempt, refresh = int(given["attempt-seconds"]), int(given["refresh-seconds"])
+                spent = 2 * (refresh + kill_after) + (attempt + kill_after)
+                self.assertGreater(int(given["network-seconds"]) - spent, 0)
 
-    def test_the_step_limit_covers_the_network_budget_and_the_install(self) -> None:
-        step = _step()
-        network, kill_after = int(step["env"]["NETWORK_SECONDS"]), int(step["env"]["KILL_AFTER_SECONDS"])
+    def test_the_limit_of_each_step_covers_the_network_budget_and_the_install(self) -> None:
+        kill_after = int(_step()["env"]["KILL_AFTER_SECONDS"])
         install_reserve = 90                       # the install reads local files: dpkg on ~110 MB of packages
-        self.assertLessEqual(network + kill_after + install_reserve, int(step["timeout-minutes"]) * 60)
+        for where, step, given in _uses():
+            with self.subTest(where):
+                self.assertLessEqual(int(given["network-seconds"]) + kill_after + install_reserve,
+                                     int(step["timeout-minutes"]) * 60)
+
+    def test_steps_that_install_the_same_thing_share_its_cache(self) -> None:
+        """The key names the list, so two lists under one name would keep two caches of nearly the same packages."""
+        lists: dict[str, set[str]] = {}
+        for _, _, given in _uses():
+            self.assertEqual(given["packages"], " ".join(given["packages"].split()))
+            lists.setdefault(given["name"], set()).add(given["packages"])
+        self.assertEqual({name: len(found) for name, found in lists.items()}, {"libreoffice": 1, "tesseract": 1})
+
+    def test_the_unit_tests_install_tesseract_with_the_action_wherever_they_need_it(self) -> None:
+        """A plain apt-get install of it has no second mirror: a slow one used up the step's time."""
+        workflow = (GITHUB / "workflows" / "unit-test.yml").read_text(encoding="utf-8")
+        plain = [step["name"] for job in yaml.safe_load(workflow)["jobs"].values() for step in job.get("steps", [])
+                 if re.search(r"apt-get install[^#]*(tesseract|libreoffice)", step.get("run", ""), re.DOTALL)]
+        self.assertEqual(plain, [])
+        self.assertEqual(sum(given["name"] == "tesseract" for _, _, given in _uses()), 2)
 
     def test_every_time_bound_the_step_declares_is_the_one_its_script_reads(self) -> None:
         """A bound that is declared but never read (or read but never declared) makes the step's limit arithmetic wrong."""

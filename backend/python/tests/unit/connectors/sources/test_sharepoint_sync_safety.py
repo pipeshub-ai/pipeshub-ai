@@ -230,12 +230,31 @@ class TestDriveReconciler:
         async def is_gone(external_id: str) -> Unlisted:
             return Unlisted.GONE if external_id in confirmed_gone else Unlisted.KEPT
 
-        removed = await DriveReconciler(processor, "c1", SimpleNamespace(info=lambda *_: None)).remove_unlisted(
+        unanswered = await DriveReconciler(processor, "c1", SimpleNamespace(info=lambda *_: None)).remove_unlisted(
             "drive-1", {"kept"}, is_gone
         )
 
-        assert removed == 1
+        assert unanswered == 0
         processor.on_record_deleted.assert_awaited_once_with(record_id="r2")
+
+    async def test_one_the_source_does_not_answer_for_is_noted_kept_and_counted(self) -> None:
+        processor = SimpleNamespace(
+            get_records_in_record_group=AsyncMock(return_value=[_record("r1", "silent"), _record("r2", "gone"), _record("r3", "there")]),
+            on_record_deleted=AsyncMock(),
+            note_kept_records=MagicMock(),
+        )
+        answers = {"silent": Unlisted.UNREAD, "gone": Unlisted.GONE, "there": Unlisted.KEPT}
+
+        async def probe(external_id: str) -> Unlisted:
+            return answers[external_id]
+
+        unanswered = await DriveReconciler(processor, "c1", SimpleNamespace(info=lambda *_: None)).remove_unlisted(
+            "drive-1", set(), probe
+        )
+
+        assert unanswered == 1
+        processor.on_record_deleted.assert_awaited_once_with(record_id="r2")
+        assert [c.args for c in processor.note_kept_records.call_args_list] == [("c1", ["r1"]), ("c1", ["r3"])]
 
     async def test_an_unlisted_record_the_source_still_has_is_noted_kept(self) -> None:
         processor = SimpleNamespace(
@@ -266,11 +285,11 @@ class TestDriveReconciler:
         async def probe(external_id: str) -> Unlisted:
             return Unlisted.OUT_OF_SCOPE if external_id == "excluded" else Unlisted.KEPT
 
-        removed = await DriveReconciler(processor, "c1", SimpleNamespace(info=lambda *_: None)).remove_unlisted(
+        unanswered = await DriveReconciler(processor, "c1", SimpleNamespace(info=lambda *_: None)).remove_unlisted(
             "drive-1", set(), probe
         )
 
-        assert removed == 0
+        assert unanswered == 0
         processor.on_record_deleted.assert_not_awaited()
         processor.note_kept_records.assert_called_once_with("c1", ["r2"])
 
@@ -328,18 +347,20 @@ class TestContainerTracker:
 
 
 class TestCoverage:
-    def test_a_connector_that_skipped_part_of_the_source_reports_an_incomplete_full_sync(self) -> None:
+    def test_a_connector_that_skipped_part_of_the_source_reports_it(self) -> None:
         from app.connectors.sources.microsoft.sharepoint_online.connector import (
             SharePointConnector,
         )
 
         connector = SharePointConnector.__new__(SharePointConnector)
         connector._health = SyncHealth()
-        assert connector.full_sync_coverage() == FullSyncCoverage(complete=True)
+        assert connector.full_sync_coverage() == FullSyncCoverage(complete=True, read_failed=False)
 
-        connector._health.skipped("site HR", "boom")
+        connector._health.skipped("site HR", "boom", part="hr")
+        assert connector.full_sync_coverage() == FullSyncCoverage(complete=True, read_failed=True), "kept, and the rest is removed"
 
-        assert connector.full_sync_coverage() == FullSyncCoverage(complete=False)
+        connector._health.skipped("the list of sites", "boom")
+        assert connector.full_sync_coverage() == FullSyncCoverage(complete=False, read_failed=True)
 
 
 def _rest_connector(tokens: list[str]) -> object:
@@ -406,6 +427,17 @@ class TestSharePointRestReads:
 
         assert response.status_code == 200
 
+    @pytest.mark.parametrize(("status", "expected"), [(403, "forbidden"), (404, "not_found"), (500, "upstream_5xx")])
+    async def test_a_refusal_keeps_the_class_of_sharepoints_answer(self, status: int, expected: str) -> None:
+        from app.utils import error_class
+
+        connector = _rest_connector(["t"])
+
+        with pytest.raises(RuntimeError) as refused:
+            await connector._sharepoint_rest_get(_answers(httpx.Response(status)), self.URL, "contoso.sharepoint.com")
+
+        assert error_class.classify_error(refused.value) == expected
+
 
 class _GraphError(Exception):
     def __init__(self, status: int) -> None:
@@ -456,6 +488,7 @@ def _permission_connector(permissions: object) -> object:
         stored[key] = sync_point_data
 
     connector.drive_delta_sync_point = SimpleNamespace(read_sync_point=read, update_sync_point=update)
+    connector._unpublished = {}
     return connector
 
 
@@ -577,7 +610,8 @@ class TestRemovedContainers:
         connector.connector_id = "c1"
         connector.data_entities_processor = processor
         connector._health = SyncHealth()
-        connector._discovery_complete, connector._discovered_site_ids = True, set()
+        connector._site_list_read, connector._discovered_site_ids = True, set()
+        connector._removal_unfinished, connector.drive_delta_sync_point.delete_sync_point = set(), AsyncMock()
         connector._graph_probe = AsyncMock(return_value=(True, None))
         return connector
 

@@ -89,6 +89,7 @@ on:
       # (tests/integration/graph_db/test_connector_off_twin_real_backends.py).
       - 'backend/python/app/connectors/core/base/token_service/**'
       - 'backend/python/app/connectors/api/router.py'
+      - 'backend/python/app/connectors/sources/custom_source/**'
       - 'backend/python/app/modules/transformers/**'
       # Every model call the indexing path makes resolves the AI mode first (test_multimodal_indexing.py runs it).
       - 'backend/python/app/ai_mode/**'
@@ -193,6 +194,8 @@ on:
       # graph_db/test_agent_people_real_backends.py resolves the knowledge tools' people argument on the stores
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # graph_db/test_find_records_tracker_real_backends.py asks the record query's tool on the stores
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/record_query.py'
       # graph_db/test_agent_save_overlap_real_backends.py saves one agent twice at the same moment on the stores
       - 'backend/python/app/modules/agents/service/agent_service.py'
       # graph_db/test_permitted_entity_records_differential.py walks an entity's pages through its tool and its route
@@ -302,10 +305,16 @@ on:
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
+      - 'backend/python/tests/unit/connectors/sources/test_salesforce_field_security.py'
+      - 'backend/python/tests/unit/connectors/sources/test_salesforce_files_follow_their_record.py'
+      - 'backend/python/tests/unit/connectors/sources/test_salesforce_private_files.py'
+      - 'backend/python/tests/unit/connectors/sources/test_salesforce_restored_items.py'
       - 'backend/python/tests/unit/connectors/attributes/cases.py'
       - 'backend/python/tests/unit/connectors/attributes/conformance.py'
       - 'backend/python/tests/unit/connectors/attributes/fakes.py'
+      - 'backend/python/tests/unit/connectors/attributes/github_world.py'
       - 'backend/python/tests/unit/connectors/attributes/notion_world.py'
+      - 'backend/python/tests/unit/connectors/attributes/salesforce_world.py'
       - 'backend/python/tests/unit/connectors/attributes/zendesk_world.py'
       - 'backend/python/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py'
       - 'backend/python/tests/unit/services/graph_db/attr_rev_writers.py'
@@ -317,6 +326,8 @@ on:
       - 'backend/python/tests/unit/agent_loop_lib/sandbox/live_fakes.py'
       - 'backend/python/tests/unit/modules/pipeline/fakes.py'
       - 'backend/python/tests/unit/modules/retrieval/test_record_query_attributes.py'
+      - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
+      - 'backend/python/tests/unit/modules/dashboards/**'
       - 'backend/python/tests/permissions/test_explain.py'
       - 'backend/python/tests/permissions/test_record_index_parity.py'
       - 'backend/python/tests/permissions/test_stamp_graph_stores.py'
@@ -366,6 +377,11 @@ on:
       - 'backend/python/tests/permissions/test_connector_gate_by_org.py'
       - 'backend/python/tests/unit/services/cache/test_accessible_records_cache.py'
       - 'backend/python/tests/permissions/scenarios/**'
+      - 'backend/python/tests/permissions/custom_source_door.py'
+      - 'backend/python/tests/unit/connectors/sources/custom_source/test_attributes.py'
+      - 'backend/python/tests/unit/connectors/sources/custom_source/upload_fakes.py'
+      - 'backend/python/tests/unit/services/messaging/test_record_handler.py'
+      - 'backend/python/tests/unit/services/vector_db/test_collection_registry.py'
       - 'backend/python/tests/worldgen/**'
       - 'backend/python/tests/harness_replay/search.py'
       - 'backend/python/tests/harness_replay/world.py'
@@ -408,17 +424,35 @@ concurrency:
   group: backend-matrix-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
-  # Which suites below this pull request's changes can affect
-  # (scripts/pr_changes.py); every other event runs them all. The backend job's
-  # matrix cannot be filtered, so a leg whose suite did not change starts and
-  # skips every step (SUITE_RUNS) in a few seconds.
-  changes:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  # Which suites below this pull request's changes can affect
+  # (scripts/pr_changes.py); every other event runs them all. The backend job's
+  # matrix cannot be filtered, so a leg whose suite did not change starts and
+  # skips every step (SUITE_RUNS) in a few seconds.
+  changes:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"changes"')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -444,11 +478,12 @@ jobs:
   backend:
     name: ${{ matrix.suite }} · ${{ matrix.backend }}${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
-      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
-       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
-    needs: changes
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"backend"')
+    needs: [rerun-gate, changes]
     runs-on: ubuntu-latest
     # One graph job per store reached 37-43 minutes; its shards take about 15 each (scripts/graph_shards.py), and the GitLab simulator's
     # likewise (scripts/gitlab_shards.py). The boot-resume gate legs
@@ -516,49 +551,85 @@ jobs:
           # One job per shard of the discovered real-graph files; scripts/test_graph_shards.py checks every shard is here for both stores.
           - suite: graph
             backend: neo4j
-            shard: 1/4
+            shard: 1/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
-            shard: 2/4
+            shard: 2/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
-            shard: 3/4
+            shard: 3/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: neo4j
-            shard: 4/4
+            shard: 4/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: neo4j-graph-it redis-messaging-it qdrant-vector-it
+            select: neo4j
+          - suite: graph
+            backend: neo4j
+            shard: 5/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: neo4j-graph-it redis-messaging-it qdrant-vector-it
+            select: neo4j
+          - suite: graph
+            backend: neo4j
+            shard: 6/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: neo4j-graph-it redis-messaging-it qdrant-vector-it
+            select: neo4j
+          - suite: graph
+            backend: neo4j
+            shard: 7/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: neo4j-graph-it redis-messaging-it qdrant-vector-it
             select: neo4j
           - suite: graph
             backend: arangodb
-            shard: 1/4
+            shard: 1/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
-            shard: 2/4
+            shard: 2/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
-            shard: 3/4
+            shard: 3/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
           - suite: graph
             backend: arangodb
-            shard: 4/4
+            shard: 4/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: arango-graph-it redis-messaging-it qdrant-vector-it
+            select: arango
+          - suite: graph
+            backend: arangodb
+            shard: 5/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: arango-graph-it redis-messaging-it qdrant-vector-it
+            select: arango
+          - suite: graph
+            backend: arangodb
+            shard: 6/7
+            compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
+            services: arango-graph-it redis-messaging-it qdrant-vector-it
+            select: arango
+          - suite: graph
+            backend: arangodb
+            shard: 7/7
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
@@ -839,13 +910,14 @@ jobs:
   # same tests against one file store.
   storage:
     name: storage · ${{ matrix.backend }}
-    needs: changes
+    needs: [rerun-gate, changes]
     if: >-
       (github.event_name != 'pull_request' ||
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
-      needs.changes.outputs.matrix_storage == 'true'
+      needs.changes.outputs.matrix_storage == 'true' &&
+      !contains(needs.rerun-gate.outputs.passed, '"storage"')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -960,6 +1032,8 @@ jobs:
         env:
           STORAGE_TYPE: ${{ matrix.storage_type }}
           PORT: ${{ env.STORAGE_PORT }}
+          # Upload links are built from the public address.
+          FRONTEND_PUBLIC_URL: http://127.0.0.1:${{ env.STORAGE_PORT }}
           MONGO_URL: mongodb://127.0.0.1:${{ env.MONGO_STORAGE_IT_PORT }}/storage_it
           TS_NODE_PROJECT: tsconfig.test.json
           # S3 sends *.amazonaws.com to MinIO; the other legs add nothing.
@@ -987,6 +1061,18 @@ jobs:
           TESTS=$(cat "$RUNNER_TEMP/storage-discovered.txt")
           # shellcheck disable=SC2086
           pytest $TESTS -m integration -v -rs --timeout=300 --junitxml="$REPORT"
+
+      # The upload routes of a custom source against this leg's file store. PostgreSQL does not run in this job: there the same tests
+      # use a fake storage, in the graph job.
+      - name: Run custom source uploads on ${{ matrix.backend }}
+        if: always() && steps.discover.outputs.graph == 'true'
+        working-directory: backend/python
+        env:
+          CUSTOM_SOURCE_STORAGE_URL: http://127.0.0.1:${{ env.STORAGE_PORT }}
+          CUSTOM_SOURCE_STORAGE_SECRET: ${{ env.SCOPED_SECRET }}
+        run: |
+          pytest tests/integration/graph_db/test_custom_source_upload_routes.py -m integration -k 'not postgres' -v -rs --timeout=300 --junitxml="$RUNNER_TEMP/custom-source-uploads.xml"
+          python3 ../../scripts/assert_no_skips.py "$RUNNER_TEMP/custom-source-uploads.xml"
 
       # The storage fingerprint (writer windows, verified document read) against this leg's file store and MongoDB. The reference
       # model runs once per workflow run, on the local leg.

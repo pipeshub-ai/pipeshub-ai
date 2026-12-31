@@ -111,15 +111,15 @@ class TestRules:
     @pytest.mark.parametrize(("state", "status"), [
         (None, GraphStatus.NEVER_BUILT),
         (BuildState(None, True, 1), GraphStatus.NEVER_BUILT),
-        (BuildState(5, False, 1, outcome="ready"), GraphStatus.READY),
-        (BuildState(5, True, 1, outcome="ready"), GraphStatus.STALE),
+        (BuildState(5, False, 1, outcome="ready", build_version=EDGE_RULES_VERSION), GraphStatus.READY),
+        (BuildState(5, True, 1, outcome="ready", build_version=EDGE_RULES_VERSION), GraphStatus.STALE),
         (BuildState(5, True, 1, outcome="building"), GraphStatus.BUILDING),
         (BuildState(5, True, 1, outcome="retrying"), GraphStatus.RETRYING),
         (BuildState(5, True, 1, outcome="failed"), GraphStatus.FAILED),
         (BuildState(None, False, 1, outcome="too_large"), GraphStatus.TOO_LARGE),
         (BuildState(5, True, 1, outcome="waiting_on_indexing"), GraphStatus.WAITING_ON_INDEXING),
         # Built before statuses were stored.
-        (BuildState(5, False, 1), GraphStatus.READY),
+        (BuildState(5, False, 1, build_version=EDGE_RULES_VERSION), GraphStatus.READY),
     ])
     def test_graph_status(self, state, status) -> None:
         assert graph_status(state) is status

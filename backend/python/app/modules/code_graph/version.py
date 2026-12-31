@@ -5,7 +5,9 @@ Three versions, because the kinds of change cost differently:
 - PARSER_VERSION: what parsing and projection put in blocks and blobs (a new
   fact, a renamed symbol, a new field). Blocks carry it as ``parserVersion``
   and blobs as ``code_facts_version``; blocks of another version are
-  re-indexed by the upgrade backfill.
+  re-indexed by the upgrade backfill. A change to one language's parse bumps
+  that language in LANGUAGE_PARSER_VERSIONS instead, so only its blocks go
+  stale: a block's version is ``parser_version_for(its language)``.
 - EDGE_RULES_VERSION: how stored facts resolve to edges. A repo whose last
   full edge build ran under another one gets a full edge rebuild from its
   stored blocks and blobs -- no re-index, no LLM.
@@ -18,7 +20,8 @@ plain strings compared for equality, so nothing old fails to load.
 """
 from __future__ import annotations
 
-__all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
+__all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "LANGUAGE_PARSER_VERSIONS", "PARSER_VERSION",
+           "parse_version", "parser_version_for"]
 
 # 2026.10.17: owner-qualified Go/C++ methods, name-matched calls for more
 # languages, JSX/require/decorator/annotation facts, nameFolded.
@@ -52,6 +55,41 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # alias (`cached_property as fcp`) makes an accessor.
 PARSER_VERSION = "2026.12.13"
 
+# One language's own parser version, keyed by its lang_config name: a date like PARSER_VERSION, since readers
+# compare stamps as three integers (symbol_index._version). A language's effective version is the later of this
+# and PARSER_VERSION, so a global bump still re-stamps every language and an old entry is simply outgrown.
+# test_parser_versions.py pins each language's config and handler modules to its version.
+# A value is owed only to what shipped: a PR merged after another live value takes the next free date, strictly
+# after every live PARSER_VERSION and LANGUAGE_PARSER_VERSIONS value (fixes/DECISIONS.md).
+# ruby 2026.12.24: `class A < Base` and `class A < M::Base` are INHERITS facts; `include`/`extend` are IMPLEMENTS
+# (`extend` with context "extend"), also in modules, so a nested module's constants are fields; bare identifiers the
+# method does not bind are CALLS facts; `X.new` and a bare `new` call the class; mixin lines are no CALLS.
+# A compact `class A::B` is named B under A; a type table of method locals and `@ivars` assigned `X.new`.
+# kotlin 2026.12.24: delegation specifiers are heritage facts (`: Base()` INHERITS, `: Iface` and `Iface by x`
+# IMPLEMENTS, an interface's supertypes INHERITS). A type table (written types, `val b = Box()`, explicit imports;
+# shadowing names drop a type), function scopes, `!f()` / `n?.f()` callees, and the body of a delegating
+# `class` / `object` the grammar reads as a trailing lambda; a written type's outer qualifier (`AlertDialog.Builder`),
+# and a `catch` block's own scope.
+# java 2026.12.24: the type table keeps a written type's qualifier (`ImmutableSet.Builder`, `com.acme.Box`).
+# ruby 2026.12.29: a hash value or key (`{key: helper}`) and a keyword parameter's default are calls; a parameter's
+# default expression binds no name; `::Top.new` keeps its top-level marker (qualifier "::").
+# kotlin 2026.12.29: a function's table leaves out its nested functions and `catch` blocks (each its own scope, a
+# `catch` block's own bindings hiding its function's); an explicit import keeps the imported type's full path
+# (`import com.acme.Other as Config` is `com.acme.Other`).
+LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29"}
+
+
+def parse_version(value: str) -> tuple[int, int, int]:
+    """A version as its three integers; anything else raises ValueError."""
+    year, month, day = (int(part) for part in value.split("."))
+    return year, month, day
+
+
+def parser_version_for(language: str | None) -> str:
+    """The parser version a block or blob of ``language`` is stamped with."""
+    own = LANGUAGE_PARSER_VERSIONS.get(language or "")
+    return own if own and parse_version(own) > parse_version(PARSER_VERSION) else PARSER_VERSION
+
 # 2026.10.20: EXTENDS merged into INHERITS (an interface extending one stays
 # INHERITS); the full rebuild this forces replaces stored EXTENDS edges.
 # 2026.11.8: Rust paths placed by a crate resolver, impls as parts of their type, typed receiver chains.
@@ -71,7 +109,18 @@ PARSER_VERSION = "2026.12.13"
 # class-body code (field values, decorators) reads the class's own earlier definitions first.
 # A qualified base through a module's aliased re-export (`pkg.B` for `from .x import A as B`).
 # A Python property read or assignment calls its getter or setter.
-EDGE_RULES_VERSION = "2026.12.12"
+# 2026.12.24: a Ruby base qualified by a namespace the repo does not define (`< ActiveRecord::Base`) is outside
+# the repo, never a same-named repo class. Go imports are IMPORTS_FROM edges to each non-test file of the package;
+# a Ruby bare call is the class chain's method (own, inherited, mixed in), a lowercase one never another file's by
+# name; a qualified Ruby constructor pins its namespace or is external; no OVERRIDES through `extend`.
+# A Ruby call on a constant reaches the class-level methods of what Ruby's constant lookup names (enclosing
+# namespaces outward, then the top level; a reopened class whole); `X.new` and locals typed by it use that lookup,
+# a typed local only instance methods. JVM (Java, Kotlin) files see their package's types (package from the path;
+# another module's same package INFERRED, the caller's own module first; `Outer.Name` only a `Name` nested in
+# `Outer`, a bare name only a top-level type).
+# 2026.12.24 (shared with the tsconfig paths change): a repository connector's tsconfig/jsconfig is read from
+# its stored lines (its `paths` and `baseUrl` apply).
+EDGE_RULES_VERSION = "2026.12.24"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
 # groups' content hashes only, so a bump re-indexes each class while unchanged blocks keep their vectors.

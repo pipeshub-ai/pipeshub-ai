@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import AccessLimit, CollectionNames, PermissionModel
+from app.connectors.core.base.data_processor import data_source_entities_processor
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -75,7 +76,9 @@ def _provider(order: list) -> MagicMock:
 
         return AsyncMock(side_effect=call)
 
-    provider.update_node = note("write", True)
+    provider.get_document = AsyncMock(return_value={"scope": "team"})
+    provider.update_node_fields_if_match = note("write", True)
+    provider.update_node = AsyncMock()
     provider.increment_node_field = note("bump", 7)
     provider.commit_transaction = note("commit")
     provider.rollback_transaction = note("rollback")
@@ -107,7 +110,10 @@ async def test_setting_a_limit_is_one_write(order: list, limit: AccessLimit, fie
 
     await _processor(provider).set_access_limit(CONNECTOR, limit)
 
-    provider.update_node.assert_awaited_once_with(CONNECTOR, APPS, fields, transaction="t")
+    provider.update_node_fields_if_match.assert_awaited_once_with(
+        CONNECTOR, APPS, fields, {"accessLimit": None},
+        transaction="t",
+    )
     provider.begin_transaction.assert_awaited_once()
     assert provider.begin_transaction.await_args.kwargs["explicit"] is True
     # the write, then the generation in the same transaction, then the commit, then what runs after it
@@ -122,11 +128,63 @@ async def test_clearing_removes_the_limit_and_puts_the_types_model_back(order: l
 
     await _processor(provider).clear_access_limit(CONNECTOR, model)
 
-    provider.update_node.assert_awaited_once_with(
-        CONNECTOR, APPS, {"accessLimit": None, "accessLimitKept": None, "accessLimitHeldBy": None, "permissionModel": model.value}, transaction="t",
+    provider.update_node_fields_if_match.assert_awaited_once_with(
+        CONNECTOR, APPS, {"accessLimit": None, "accessLimitKept": None, "accessLimitHeldBy": None, "permissionModel": model.value}, {"accessLimit": None},
+        transaction="t",
     )
     assert [step[0] for step in order] == ["write", "bump", "commit", "mark", "drop"]
     _refreshed_after(order, "commit")
+
+
+async def test_a_full_sync_never_lifts_a_limit_to_nobody() -> None:
+    """NONE is lifted by whoever set it, never by a sync: lifting it would put every stored grant back in force."""
+    provider = _provider([])
+    provider.get_document = AsyncMock(return_value={"scope": "team", "type": "Slack", "accessLimit": AccessLimit.NONE.value})
+    processor = _processor(provider)
+    with patch.object(
+        data_source_entities_processor, "permission_sync_licensed", AsyncMock(return_value=True),
+    ):
+        assert await processor.lift_access_limit(CONNECTOR, PermissionModel.RECORD_LEVEL) is False
+        provider.update_node_fields_if_match.assert_not_awaited()
+        provider.get_document.return_value = {"accessLimit": AccessLimit.CREATOR.value}     # the control
+        assert await processor.lift_access_limit(CONNECTOR, PermissionModel.RECORD_LEVEL) is True
+    provider.update_node_fields_if_match.assert_awaited_once()
+
+
+@pytest.mark.parametrize("act", [
+    lambda p: p.set_access_limit(CONNECTOR, AccessLimit.CREATOR),
+    lambda p: p.set_access_limit(CONNECTOR, AccessLimit.ORG),
+    lambda p: p.clear_access_limit(CONNECTOR, PermissionModel.RECORD_LEVEL),
+], ids=["creator", "org", "clear"])
+async def test_a_limit_to_nobody_is_never_replaced(act) -> None:
+    provider = _provider([])
+    provider.get_document = AsyncMock(return_value={"accessLimit": AccessLimit.NONE.value})
+
+    await act(_processor(provider))
+
+    provider.update_node_fields_if_match.assert_not_awaited()
+    provider.increment_node_field.assert_not_awaited()
+
+
+async def test_a_limit_that_changes_under_the_write_is_not_overwritten() -> None:
+    """NONE written after the read: the conditional write does not land, and the caller hears of it."""
+    stored = {"accessLimit": AccessLimit.CREATOR.value}
+
+    async def write(_key: str, _collection: str, changes: dict, expected: dict, **_: object) -> bool:
+        stored["accessLimit"] = AccessLimit.NONE.value          # somebody else, between the read and this write
+        if expected["accessLimit"] != stored["accessLimit"]:
+            return False
+        stored.update(changes)
+        return True
+
+    provider = _provider([])
+    provider.get_document = AsyncMock(side_effect=lambda *_a, **_k: dict(stored))
+    provider.update_node_fields_if_match = AsyncMock(side_effect=write)
+
+    with pytest.raises(GraphWriteError):
+        await _processor(provider).clear_access_limit(CONNECTOR, PermissionModel.RECORD_LEVEL)
+
+    assert stored == {"accessLimit": AccessLimit.NONE.value}
 
 
 @pytest.mark.parametrize("applied", [True, False], ids=["still_limited", "limit_changed"])
@@ -162,11 +220,12 @@ async def test_what_the_helpers_write_passes_the_app_schema() -> None:
     seen: list[dict] = []
     for act in (
         lambda p: p.set_access_limit(CONNECTOR, AccessLimit.CREATOR),
+        lambda p: p.set_access_limit(CONNECTOR, AccessLimit.NONE),
         lambda p: p.clear_access_limit(CONNECTOR, PermissionModel.RECORD_LEVEL),
     ):
         provider = _provider([])
         await act(_processor(provider))
-        seen.append(provider.update_node.await_args.args[2])
+        seen.append(provider.update_node_fields_if_match.await_args.args[2])
     for fields in seen:
         NodeSchemaValidator().validate_node_update(APPS, fields)
 
@@ -178,7 +237,7 @@ async def test_what_the_helpers_write_passes_the_app_schema() -> None:
 async def test_a_write_the_store_did_not_take_raises_and_rolls_back(order: list, act) -> None:
     """A store may answer False instead of raising (no such app document): that write did not land either."""
     provider = _provider(order)
-    provider.update_node = AsyncMock(return_value=False)
+    provider.update_node_fields_if_match = AsyncMock(return_value=False)
 
     with pytest.raises(GraphWriteError):
         await act(_processor(provider))
@@ -191,7 +250,7 @@ async def test_a_write_the_store_did_not_take_raises_and_rolls_back(order: list,
 
 async def test_a_write_that_raises_reaches_the_caller(order: list) -> None:
     provider = _provider(order)
-    provider.update_node = AsyncMock(side_effect=RuntimeError("the store is down"))
+    provider.update_node_fields_if_match = AsyncMock(side_effect=RuntimeError("the store is down"))
 
     with pytest.raises(RuntimeError, match="the store is down"):
         await _processor(provider).set_access_limit(CONNECTOR, AccessLimit.CREATOR)

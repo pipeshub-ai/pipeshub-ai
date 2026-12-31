@@ -43,10 +43,10 @@ A request carries the definition. It says what to count and nothing about who co
 | the query names another person, or no container or parent it names is shown to the viewer, and nothing was found, whatever the run did | partial, `nothing_visible`; `unfinished` where the list of what they may open was itself cut | none |
 | the run gave no result | failed, `too_slow`, `unavailable`, `too_broad` | none |
 | zero, and candidates were left | partial, `unfinished` | none |
-| zero, and records could not be judged or the zero is not settled | partial, `undecided` | none |
+| zero, and records could not be judged, a source does not tell everybody who holds the role, or the zero is not settled | partial, `undecided` | none |
 | zero of "mine", and the person holds no role anywhere; or that is not known | partial, `no_account_matched`; `unfinished` | none |
 | zero | ok | 0 for a count or a sum, else none ("no values") |
-| found some, not all decided or judged: a line | partial, `unfinished` | none, a lower bound |
+| found some, not all decided or judged, or a source does not tell everybody who holds the role: a line | partial, `unfinished` | none, a lower bound |
 | the same: a count, bars, rows | partial, `at_least` | what was found |
 | the same: a sum, average, smallest, largest | partial, `unfinished` or `undecided` | none, a lower bound |
 | all decided, the source being read again | partial, `source_unsettled`; `undecided` when no match holds the number | yes; none |
@@ -99,7 +99,7 @@ A request carries the definition. It says what to count and nothing about who co
 - **Four answers at a time for one person, each with four runs.** An open page asks for the queries without keys, for two with keys and for the slow tiles again: that is four.
 - **A page mark is bound to person, dashboard, tile, sort and query,** sealed with `retrieval/listing_cursor.CursorSealer`, the one helper for that.
 - **No cache.** A stored answer would need a key of everything `Viewer` holds and of `keep_latest_months`, which is in no dump of the query.
-- **Rows of a table are read again under a check of their own.** The record query's rows hold no due date.
+- **Rows of a table are read again under a check of their own.** The record query's rows hold a due date only where the question reads it.
 
 ## Changing this code
 

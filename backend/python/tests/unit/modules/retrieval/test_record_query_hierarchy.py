@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -290,14 +291,16 @@ async def test_a_record_the_asker_cannot_open_is_not_logged_as_left_out_for_its_
 
 
 async def test_the_answer_through_find_records_states_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    g = tracker()
+    g, epic = tracker(), "3b0c7a52-5d0e-4f43-9f0b-6f1f3a1c2d4e"  # the tool takes an id of the form a stored one has
+    g.children += [(epic, child) for parent, child in g.children if parent == "E"]
+    g.add(replace(g.nodes["E"], id=epic))
     monkeypatch.setattr(tool, "load_entity_access_context", AsyncMock(return_value=context("tracker")))
     monkeypatch.setattr(tool, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(tool, "start_search", lambda *a, **k: None)
     monkeypatch.setattr(tool, "finish_recall", AsyncMock(return_value=None))
     state = {"graph_provider": g, KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(
         mode=KnowledgeGraphMode.FULL, record_query=True)}
-    ok, text = await tool.execute_find_records(state, where=[{"inside": {"id": "E", "depth": 1}}, OPEN])
+    ok, text = await tool.execute_find_records(state, where=[{"inside": {"id": epic, "depth": 1}}, OPEN])
     assert ok and "Total: 2 matching records you can open (exact)" in text and NO_MATCHES_MSG not in text
 
 
@@ -893,7 +896,7 @@ async def test_a_count_stopped_before_it_admitted_anything_states_no_number() ->
 # ---------------------------------------------------------------- store fragments
 
 
-@pytest.mark.parametrize("dialect", ["cypher", "aql"])
+@pytest.mark.parametrize("dialect", ["cypher", "aql", "sql"])
 def test_the_link_hop_spells_only_a_known_direction(dialect: str) -> None:
     from app.services.graph_db.common import record_query_fragments as fragments
 
@@ -904,35 +907,36 @@ def test_the_link_hop_spells_only_a_known_direction(dialect: str) -> None:
         builder.walk_link_hop("p", "c", "lk", "out) DETACH DELETE (p")
 
 
-@pytest.mark.parametrize("dialect", ["cypher", "aql"])
-def test_the_parent_read_takes_the_proof(dialect: str) -> None:
+@pytest.mark.parametrize(("dialect", "families", "containment", "contents"), [
+    ("cypher", "families", "containment", "content"), ("aql", "families", "containment", "content"), ("sql", "$4", "$5", "$6"),
+])
+def test_the_parent_read_takes_the_proof(dialect: str, families: str, containment: str, contents: str) -> None:
     from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.services.graph_db.common import record_query_fragments as fragments
 
     builder = fragments.hierarchy_fragments_for(fragments.Dialect(dialect))
-    text = builder.parent_ids("rec", "families", "containment", "content",
+    text = builder.parent_ids("rec", families, containment, contents,
                               admitted=AdmittedIds.for_system_job("o", ["r1"]))
     # The relations arrive as the bound parameter, never spelled into the text.
-    assert "containment" in text and str(fragments.PARENTS_PER_ROW) in text
+    assert containment in text and str(fragments.PARENTS_PER_ROW) in text
     assert "PARENT_CHILD" not in text and "ATTACHMENT" not in text
     with pytest.raises(TypeError, match="AdmittedIds"):
-        builder.parent_ids("rec", "families", "containment", "content", admitted=("r1",))  # type: ignore[arg-type]
+        builder.parent_ids("rec", families, containment, contents, admitted=("r1",))  # type: ignore[arg-type]
     proof = AdmittedIds.for_system_job("o", ["r1"])
-    for alias, param, relations, content in (("rec) RETURN rec //", "families", "containment", "content"),
-                                             ("rec", "families) RETURN 1 //", "containment", "content"),
-                                             ("rec", "families", "x OR true", "content"),
-                                             ("rec", "families", "containment", "content OR true")):
+    for alias, param, relations, content in (("rec) RETURN rec //", families, containment, contents),
+                                             ("rec", f"{families}) RETURN 1 //", containment, contents),
+                                             ("rec", families, "x OR true", contents),
+                                             ("rec", families, containment, f"{contents} OR true")):
         with pytest.raises(ValueError, match="plain identifier"):
             builder.parent_ids(alias, param, relations, content, admitted=proof)
 
 
-def test_postgresql_builds_the_family_predicate_but_serves_no_walk_yet() -> None:
+def test_every_dialect_builds_the_family_predicate_the_link_hop_and_the_parent_read() -> None:
     from app.services.graph_db.common import record_query_fragments as fragments
 
-    sql = fragments.fragments_for(fragments.Dialect.SQL)
-    assert "jsonb_array_elements($3::jsonb)" in sql.same_family("c", "p", "$3")
-    with pytest.raises(TypeError):
-        fragments.hierarchy_fragments_for(fragments.Dialect.SQL)
+    for dialect in fragments.Dialect:
+        assert fragments.hierarchy_fragments_for(dialect) is fragments.fragments_for(dialect)
+    assert "jsonb_array_elements($3::jsonb)" in fragments.fragments_for(fragments.Dialect.SQL).same_family("c", "p", "$3")
 
 
 def test_every_work_root_type_either_has_a_fallback_or_needs_a_declaration() -> None:

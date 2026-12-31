@@ -96,6 +96,14 @@ export class OrgLifecycleService {
         }
         if (rows.length < APP_PAGE) break;
       }
+      // Push clients are in no list of apps.
+      for (const clientId of await apps.listIngestClientIds(orgId)) {
+        await step(`push client ${clientId}`, async () => {
+          await apps.softDeleteIngestClient(orgId, clientId, null);
+          await tokens.revokeAllForClient(clientId);
+        });
+        appCount += 1;
+      }
     });
     let userIds: string[] = [];
     await step('users', async () => {

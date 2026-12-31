@@ -205,7 +205,7 @@ def test_points_total_and_filter_like_any_number() -> None:
     query = q(where=[{"field": "points", "from": 4}], aggregate={"op": "sum", "field": "points"})
     found = tally(query, rows)
     assert [r["_key"] for r in found.matched] == ["b"] and (found.unknown, found.lacking) == ({}, {"points": 1})
-    assert aggregate_value(q(aggregate={"op": "sum", "field": "points"}), rows) == (8.0, 1)
+    assert aggregate_value(q(aggregate={"op": "sum", "field": "points"}), rows) == (8.0, 1, 0)
 
 
 # -- state categories
@@ -334,7 +334,7 @@ def test_a_match_that_is_no_ticket_is_told_as_a_record_without_the_value(name: s
     assert told == [(f"(no {name} kept)", 3), (f"unknown ({name} not stored)", 1)]
 
 
-@pytest.mark.parametrize(("name", "kind"), [("labels", "MAIL"), ("labels", "PULL_REQUEST"), ("state_category", "DEAL"),
+@pytest.mark.parametrize(("name", "kind"), [("labels", "MAIL"), ("state_category", "DEAL"),
                                            ("state_category", "COMMENT"), ("release", None)])
 def test_a_value_stored_and_not_read_is_not_said_to_be_not_stored(name: str, kind: str | None) -> None:
     other = {**_file("other"), "recordType": kind}
@@ -357,7 +357,7 @@ _TYPES = [*(t.value for t in RecordType), "A_NEW_TYPE", None]
 _NODES = {RecordType.TICKET: "ticket", RecordType.CASE: "ticket", RecordType.TASK: "ticket", RecordType.PROJECT: "project",
           RecordType.RELEASE: "project", RecordType.ITERATION: "project", RecordType.DEAL: "deal", RecordType.PULL_REQUEST: "pullRequest"}
 # Types whose connectors store something like the field that the query does not read, and those that say nothing.
-_NOT_READ = {"labels": {"PULL_REQUEST", "MAIL", "GROUP_MAIL"}, "state_category": {"DEAL", "COMMENT", "INLINE_COMMENT"}}
+_NOT_READ = {"labels": {"MAIL", "GROUP_MAIL"}, "state_category": {"DEAL", "COMMENT", "INLINE_COMMENT"}}
 _NOT_SAID = {"OTHERS", "A_NEW_TYPE", None}
 _SINGLE = [{"field": f.name} for f in FIELDS.values()
            if (f.kind in (FieldKind.VALUE, FieldKind.TEXT) or f.store is Store.PARENT) and not f.multi]
@@ -385,7 +385,8 @@ def _any_row(rng: random.Random, i: int) -> dict[str, Any]:
         "project": {"status": value("Started"), "stateCategory": value("done"), "health": value("AT_RISK"),
                     "startAt": value(MAR_1), "targetAt": value(MAR_1), "completedAt": value(MAR_1)},
         "deal": {"closeDate": value("2026-01-15"), "isWon": value(True, False), "isClosed": value(True, False)},
-        "pullRequest": {"status": value("merged", "odd"), "stateCategory": value("done")},
+        "pullRequest": {"status": value("merged", "odd"), "stateCategory": value("done"), "labels": several("l"),
+                        "milestone": value("M1", ""), "closedAt": value(MAR_1), "mergedAt": value(MAR_1)},
     }
     row: dict[str, Any] = {
         "_key": f"r{i}", "recordType": record_type, "connectorName": rng.choice(["JIRA", "DRIVE"]),
@@ -409,12 +410,14 @@ def _not_known(row: dict[str, Any], name: str) -> bool:
     node = _NODES.get(row["recordType"])
     if name == "state_category":
         return node in ("ticket", "project", "pullRequest") and (row[node] is None or field_value(row, name) is None)
+    if node == "pullRequest" and FIELDS[name].pull_requests:
+        return row[node] is None or row[node][FIELDS[name].property] is None
     return node == "ticket" and (row[node] is None or row[node][FIELDS[name].property] is None)
 
 
 def _has_one(row: dict[str, Any], grouping: dict[str, Any]) -> bool:
     if "field" in grouping:
-        return bool((row["ticket"] or {}).get(FIELDS[grouping["field"]].property))
+        return bool(field_value(row, grouping["field"]))
     if "organization" in grouping:
         return bool(row["organizations"])
     edges = ROLE_EDGES[grouping["person_role"]] if "person_role" in grouping else tuple(ROLE_OF_EDGE)

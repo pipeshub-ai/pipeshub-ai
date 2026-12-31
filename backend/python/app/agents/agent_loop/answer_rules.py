@@ -42,6 +42,8 @@ DISAGREEING_SOURCES_RULE = (
 # THOROUGH_RETRIEVAL, so the fetch policy in Finding Information agrees with
 # the mode text instead of telling the model one block is enough.
 READ_RECORDS_IN_FULL_STATE_KEY = "read_records_in_full"
+# Set there too: the mode's own text, which `instructions` holds after the words a caller gave.
+MODE_TEXT_STATE_KEY = "mode_instructions"
 
 # Names no tool, so it holds for a flat search tool and for the exploration
 # delegate alike.

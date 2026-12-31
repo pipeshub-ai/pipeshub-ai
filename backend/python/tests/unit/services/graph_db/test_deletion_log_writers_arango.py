@@ -222,6 +222,8 @@ _REPLACE_MODE = re.compile(r"""overwriteMode\W{0,6}replace|overwrite_mode\s*=\s*
 REPLACES: dict[tuple[str, str], str] = {
     ("services/graph_db/arango/arango_http_provider.py", "migrate_legacy_relation_edge"):
         "folds one edge collection into another: edges, never records",
+    ("services/graph_db/arango/arango_http_provider.py", "lock_nodes"):
+        "each document by itself, whole: its counter and claims are part of what is written back",
     ("modules/named_entities/graph_ops.py", "*"): "named-entity value documents, never records",
 }
 

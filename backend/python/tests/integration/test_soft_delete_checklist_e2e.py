@@ -39,7 +39,7 @@ import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -62,6 +62,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.registry.folder_scope import remove_records_not_listed
+from app.connectors.services.owed_files import OWED_DIRECTORY
 from app.connectors.services.trash_purge import Outcome, TrashPurger
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
@@ -155,7 +156,7 @@ class _World:
         return await self.graph.get_document(self.ids[name], RECORDS)
 
     async def delete_through_the_route(self, name: str) -> dict:
-        container = SimpleNamespace(logger=lambda: logger, config_service=lambda: MagicMock())
+        container = SimpleNamespace(logger=lambda: logger, config_service=lambda: self.kv)
         request = SimpleNamespace(
             state=SimpleNamespace(user={"userId": self.owner.user_id, "orgId": self.org_id}),
             app=SimpleNamespace(container=container),
@@ -163,6 +164,11 @@ class _World:
         return await router_module.delete_record(
             self.ids[name], request, graph_provider=self.graph, kafka_service=self.kafka
         )
+
+    async def assert_owed(self, *deletes: dict) -> None:
+        """The files of these ``deleteStoredDocuments`` events, and no others, are saved as still to be removed."""
+        saved = {key: (await self.kv.get_config(key))["payload"] for key in await self.kv.list_keys_in_directory(OWED_DIRECTORY)}
+        assert saved == {f"{OWED_DIRECTORY}{self.org_id}/{e['payload']['owedId']}": e["payload"] for e in deletes}
 
     async def purge(self, days_later: float = 15) -> str:
         clock = self.now + int(days_later * DAY_MS)
@@ -628,6 +634,7 @@ async def test_a_users_delete_is_permanent_and_hides_the_file_from_everyone(worl
     assert [e["payload"]["recordId"] for e in world.kafka.of_type(EventTypes.DELETE_RECORD.value)] == [world.ids["policy"]]
     assert [e["payload"]["documentIds"] for e in world.kafka.of_type(EventTypes.DELETE_STORED_DOCUMENTS.value)] == [
         [world.docs["policy"]]]
+    await world.assert_owed(*world.kafka.of_type(EventTypes.DELETE_STORED_DOCUMENTS.value))
     assert _everywhere(await world.sees(world.owner, "policy")) == set()
     assert _everywhere(await world.sees(world.sharee, "policy")) == set()
     assert await world.in_collection("policy") == {"folder browse": False}
@@ -724,9 +731,10 @@ async def test_a_purge_ends_where_the_routes_hard_delete_ends(world: _World) -> 
     assert {"orgId", "recordId", "virtualRecordId", "connectorId"} <= expected.keys(), expected
     got = _without_ids(purge_delete, world, "soft_copy")
     assert {k: got.get(k) for k in expected} == expected, "the purge's deleteRecord carries everything the hard one does"
-    [hard_files] = [e["payload"] for e in hard_events if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
-    assert hard_files["documentIds"] == [world.docs["hard_copy"]]
+    [hard_files] = [e for e in hard_events if e["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value]
+    assert hard_files["payload"]["documentIds"] == [world.docs["hard_copy"]]
     assert world.broker.stored_documents() == {world.kb_id: [world.docs["soft_copy"]]}
+    await world.assert_owed(hard_files, *world.broker.of_type(EventTypes.DELETE_STORED_DOCUMENTS.value))
 
 
 # ---------------------------------------------------------------------------

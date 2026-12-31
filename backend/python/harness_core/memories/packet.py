@@ -363,8 +363,9 @@ class MemoryPacketStep:
     ) -> JsonValue:
         """``noted_refs``: every reference the conversation's earlier notes hold; their passages are not given again.
         ``held``: the history the run's first request starts from; a passage whose words it or the input holds is not
-        given. None (it could not be rendered): nothing is left out for it, never an empty packet."""
-        words = None if held is None else Held.of([*held, UserMessage(content=input_text)])
+        given. None (it is not known): no history is left out, never an empty packet; the run's own input is certain,
+        so it is still held."""
+        words = Held.of([*(held or ()), UserMessage(content=input_text)])
         try:
             return await asyncio.wait_for(self._look(input_text, noted_refs, words), self._deadline_s)
         except TimeoutError:
@@ -373,7 +374,7 @@ class MemoryPacketStep:
             self._log.warning("memory.packet_unavailable", reason=PacketUnavailable.reason_code, errorType=type(exc).__name__)
         return packet_slot("incomplete", self._run_id)
 
-    async def _look(self, input_text: str, noted_refs: Sequence[str], held: Held | None) -> dict[str, JsonValue]:
+    async def _look(self, input_text: str, noted_refs: Sequence[str], held: Held) -> dict[str, JsonValue]:
         seq = await self._host.probe()
         if seq is None:
             return packet_slot("off", self._run_id)
@@ -391,7 +392,7 @@ class MemoryPacketStep:
         # After the gate (the words are Node's) and before the budget, so an echo costs nothing and is never noted.
         # shortcut: echoes still take candidate slots (the search cannot leave them out); refill only if measured
         # crowding out passages of other conversations.
-        echoed = [p for p in allowed if held is not None and held.holds(p)]
+        echoed = [p for p in allowed if held.holds(p)]
         allowed = [p for p in allowed if p not in echoed]
         packet = choose(allowed, self._budget, self._zone)
         if packet.shown:
@@ -496,22 +497,15 @@ def _fixed_text(slots: Mapping[str, JsonValue]) -> str:
 
 class PacketContextShaper:
     """Without the context compiler: the run's packet before its input on each turn, resolved for this request (as
-    ``MemoryContextShaper`` gives the standing note); the fixed note when the packet carries one. ``held``: replaced on
-    each request by the messages it holds, so ``recall_memories`` leaves out what the current request holds."""
+    ``MemoryContextShaper`` gives the standing note); the fixed note when the packet carries one."""
 
-    def __init__(
-        self, inner: TurnShaper, notes: NoteResolver | None, *, log: HarnessLog | None = None,
-        held: list[Message] | None = None,
-    ) -> None:
+    def __init__(self, inner: TurnShaper, notes: NoteResolver | None, *, log: HarnessLog | None = None) -> None:
         self._inner = inner
         self._notes = notes
         self._log = log
-        self._held = held
 
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         shaped = await self._inner.shape(call, turn, state)
-        if self._held is not None:
-            self._held[:] = shaped.messages
         note = packet_note(shaped.slots.get(PACKET_SLOT))
         if note is not None and any(_is_packet_note(m) and m.note_refs == note.refs for m in shaped.messages):
             return shaped

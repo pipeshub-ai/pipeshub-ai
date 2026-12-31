@@ -12,6 +12,7 @@ from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     CollectionNames,
     Connectors,
+    EntityRelations,
     OriginTypes,
     RecordRelations,
 )
@@ -434,8 +435,32 @@ def role_carrier_edge_types() -> list[str]:
 
 def role_carriers_version() -> str:
     """A stable hash of the person-role edge-type set and the writer protocol."""
-    basis = f"{ROLE_CARRIERS_WRITER_PROTOCOL}|{','.join(role_carrier_edge_types())}"
+    return _role_carriers_version_of(role_carrier_edge_types())
+
+
+def _role_carriers_version_of(edge_types: Sequence[str]) -> str:
+    basis = f"{ROLE_CARRIERS_WRITER_PROTOCOL}|{','.join(sorted(edge_types))}"
     return hashlib.sha256(basis.encode()).hexdigest()[:16]
+
+
+# Person-role edge types added to the set without a change of writer protocol. A connector whose pairs are exact under
+# the set without them is exact under the current one once the store is probed for the record types an edge of an added
+# type reaches: the probe, not the assumption that no such edge exists yet, since a writer of this build may have written
+# one while an older build's backfill finished. One way only: a build without them pages every connector again.
+ROLE_CARRIERS_ADDED_EDGE_TYPES: tuple[str, ...] = (EntityRelations.COMMENTED_BY.value,)
+# The probe reads every edge of the added types on the connector's records in one statement, bounded by this. A
+# connector too large for it is paged in full, as for any other change of the set.
+ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS = 10.0
+# How long the client waits for the probe: the server's limit stops only a statement the server is still running, so a
+# server that stops answering would otherwise hold the one backfill worker. A little longer, so the server's own error
+# wins when it does answer.
+ROLE_CARRIERS_PROBE_CLIENT_TIMEOUT_SECONDS = ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS + 1.0
+
+
+def superseded_role_carriers_version() -> str:
+    """The version a connector's pairs were exact for before ``ROLE_CARRIERS_ADDED_EDGE_TYPES`` joined the set."""
+    added = set(ROLE_CARRIERS_ADDED_EDGE_TYPES)
+    return _role_carriers_version_of([t for t in role_carrier_edge_types() if t not in added])
 
 
 def person_edge_directions(edge_types: "Sequence[str]") -> tuple[list[str], list[str]]:
@@ -892,6 +917,7 @@ def record_insert_doc(doc: dict[str, Any]) -> dict[str, Any]:
 # schema rejects fields it does not list, so the endpoint leaves these out.
 # `deletedByUserId` predates the trash and is documented, so it stays in.
 INTERNAL_RECORD_FIELDS = frozenset({
+    "commenterCount",       # the record query compares it with the commenter edges; no client reads it
     "linkKeysDigest",       # link keys: what the record lives at and refers to, and a probe still joining its referrers
     "linkRefsDigest",
     "linksJoinPending",
@@ -915,6 +941,7 @@ INTERNAL_RECORD_FIELDS = frozenset({
     "lastRepublishedAt",
     "republishCount",
     "firstQueuedAt",
+    "rebuildClaimToken",
     "failedAt",
     "indexingAttempts",
     "pageCount",
@@ -1077,8 +1104,8 @@ def waiting_marked(collection: str, fields: dict[str, Any]) -> dict[str, Any]:
     return {**fields, WAITING_MARKER_FIELD: True}
 
 
-# True on an upload the stranded sweep may re-send (a restored file, a pushed record): the sweep's seek of such uploads is keyed on it, so an upload
-# that cannot be re-sent is never read. Written by the two writers that make an upload eligible (a restore, a push) and by the backfill.
+# True on an upload the stranded sweep may re-send (a restored file, a pushed record, a replaced file): the sweep's seek of such uploads is keyed on it, so an upload
+# that cannot be re-sent is never read. Written by the writers that make an upload eligible (a restore, a push, a replaced file) and by the backfill.
 STRAND_REPUBLISH_FIELD = "strandRepublish"
 
 
@@ -1291,13 +1318,14 @@ async def deleted_record_taxonomy_refs(
 
 
 def jira_issue_browse_url_regex(issue_key: str) -> str:
-    """A regex matching a Jira webUrl for exactly ``issue_key``.
+    """A regex matching the webUrl of exactly the ticket ``issue_key``: Jira's ``/browse/<key>`` or Linear's
+    ``/issue/<key>``, which its title may follow.
 
     The key must end the URL or be followed by ``/``, ``?`` or ``#``, so ENG-1
     does not match ENG-12. The leading ``.*`` and trailing ``$`` make it mean
     the same under Neo4j's whole-string ``=~`` and Arango's substring REGEX_TEST.
     """
-    return f".*{re.escape(f'/browse/{issue_key}')}(?:[/?#].*)?$"
+    return f".*/(?:browse|issue)/{re.escape(issue_key)}(?:[/?#].*)?$"
 
 
 async def app_linking_orgs(

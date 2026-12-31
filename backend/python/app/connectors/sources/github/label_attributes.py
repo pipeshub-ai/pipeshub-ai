@@ -1,0 +1,239 @@
+"""One sync's label attributes for the personal GitHub connector: the definitions pass and the values of each issue.
+
+The pass reads every label of every repository in scope and saves them as the connector's catalog scope, once per run
+and before the first issue page is built. Saving is all or nothing: a repository whose labels could not be read, or a
+scope that was not resolved completely, would drop attributes the catalog still holds, so the stored catalog is then
+left as it was and this run's issues keep the values they hold.
+
+The pass runs only while records are written with their values, and only when the account can pay for it without
+spending the calls GitHub sync already owes on it. An issue stored while a pass that ran could not tell its values is
+owed: the issue sweep then holds its watermark, so the next sync lists the issue again. A pass that waited for budget
+owes nothing: holding every watermark would make the next run re-list every repository and spend more of the budget the
+pass waited for, so those issues are stored with their values unknown and the keys are not marked ``indexed``.
+
+With the claim writer on, an issue's upsert records only the version it was read at, and its values are written after
+it as chunk 1 claims. An issue whose values could not be told stores an empty map, so its version moves past its claims
+and its values read as unknown, never as the ones it held. The keys read ``indexed`` only after a run that listed every
+fetched repository from its first issue and wrote every claim.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+from app.config.constants.arangodb import Connectors
+from app.connectors.core.attributes.kit import DefinitionsPass, DefinitionsUnreadable
+from app.connectors.core.attributes.type_gen_floor import type_gen_floor
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+from app.connectors.sources.github import issue_labels
+from app.models import entities
+from app.models.entities import TicketRecord
+from app.modules.attributes.values_pass import ChunkRead
+from app.utils import error_class
+from app.utils.logging_fields import log_event
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+    from app.connectors.core.attributes.kit import AttributeKit
+    from app.models.entities import Record
+    from app.sources.external.github.github_async import GhObject
+
+
+class _BudgetSpent(Exception):
+    """A further page of labels would spend a call GitHub sync already owes on the account."""
+
+
+class LabelAttributes:
+    def __init__(self, connector: Any) -> None:  # noqa: ANN401
+        self.c = connector
+        self._reindexed: dict[str, TicketRecord] = {}  # changed issues a reindex is storing, by external id
+        # The pass each issue's values were read under, until its claims are written: a sync that starts meanwhile
+        # replaces ``found``, and a claim stamped with its generation would pass a read made before a retype as current.
+        # Not cleared by ``reset``, which is that sync starting.
+        self._read_under: dict[str, DefinitionsPass] = {}
+        self.reset()
+
+    def reset(self) -> None:
+        """A new run: the next issue page reads the definitions again."""
+        self.attempted = False
+        self.deferred = False  # the pass waited for budget this run
+        self._spare_pages: int | None = None  # calls left for pages past each repository's first; None: not counted
+        self.found: DefinitionsPass | None = None
+        # Repositories whose issues this run listed whole (from the first issue, not from a watermark or a saved
+        # place) and stored with their values; coverage needs every fetched one.
+        self.listed_whole: set[str] = set()
+        self.claims_unwritten = False
+        self._unvalued: set[str] = set()  # issues stored this run without their values (claim writer only)
+
+    def kit(self) -> AttributeKit:
+        name = self.c.connector_name
+        return issue_labels.attribute_kit_for(self.c.connector_id, getattr(name, "value", str(name)))
+
+    async def load(self, repos: Iterable[GhObject], *, complete: bool) -> None:
+        self.attempted = True
+        self.found = None
+        repos = list(repos)
+        if not complete:
+            log_event(self.c.logger, "github.labels.scope_incomplete", level=logging.WARNING,
+                      connector_id=self.c.connector_id, repos=len(repos))
+            return
+        # The catalog names each repository and its labels to every reader of the connector, so it is open only where
+        # the connector says every record is readable by all its users regardless of grants (the personal connector).
+        shown = getattr(self.c.repo_scope, "hides_by_grants", True) is False
+        definitions = []
+        for repo in repos:
+            if getattr(repo, "has_issues", True) is False:
+                continue
+            try:
+                labels = await self._read(repo)
+            except _BudgetSpent:
+                self._defer(repos=len(repos), calls=len(definitions) + 1, spare=0)
+                return
+            if labels is None:
+                return
+            definitions.append(issue_labels.repository_definition(
+                repo.id, str(getattr(repo, "full_name", "") or ""), labels, shown_to_every_reader=shown,
+            ))
+        try:
+            found = await self.kit().register(self.c.config_service, self.c.data_entities_processor.org_id, definitions,
+                                              floor=type_gen_floor(self.c.data_entities_processor.data_store_provider, self.c.connector_id, self.c.data_entities_processor.org_id))
+        except Exception as e:
+            error_class.log_failure(self.c.logger, "github.labels.register_failed", e, include_error_text=False,
+                                    connector_id=self.c.connector_id, repos=len(definitions))
+            return
+        if found.left_out or found.refused:
+            log_event(self.c.logger, "github.labels.not_all_registered", level=logging.WARNING,
+                      connector_id=self.c.connector_id, definitions=len(found.definitions),
+                      left_out=found.left_out, refused=found.refused)
+        self.found = found
+
+    async def affordable(self, repos: Iterable[GhObject]) -> bool:
+        """Whether the account can pay for one page of labels per repository without spending the calls GitHub sync
+        already owes on it (an unreadable ledger counts as a full window, so the pass then waits). What is left over
+        pays for the further pages, which only the read shows; the pass waits too once it runs out."""
+        repos = list(repos)
+        calls = sum(1 for r in repos if getattr(r, "has_issues", True) is not False)
+        git = getattr(getattr(self.c, "repos", None), "git", None)
+        if calls == 0 or git is None:
+            return True
+        window = git._account_window()
+        spare = window.usable_now - await git._outstanding(window)
+        if spare >= calls:
+            self._spare_pages = spare - calls
+            return True
+        self._defer(repos=len(repos), calls=calls, spare=max(spare, 0))
+        return False
+
+    def _defer(self, *, repos: int, calls: int, spare: int) -> None:
+        self.deferred = True
+        log_event(self.c.logger, "github.labels.pass_deferred", level=logging.WARNING,
+                  connector_id=self.c.connector_id, repos=repos, calls=calls, spare=spare)
+
+    async def _read(self, repo: GhObject) -> list[Mapping[str, Any]] | None:
+        c = self.c
+
+        async def page(number: int) -> Any:  # noqa: ANN401
+            if number > 1 and self._spare_pages is not None:
+                if self._spare_pages <= 0:
+                    raise _BudgetSpent
+                self._spare_pages -= 1
+            return await c.runtime.ds_call(c.data_source.list_labels, repo.id,
+                                           per_page=issue_labels.LABELS_PAGE_SIZE, page=number)
+
+        try:
+            return await issue_labels.read_repository_labels(page)
+        except ReconnectRequiredError:
+            raise
+        except (issue_labels.LabelsUnread, DefinitionsUnreadable) as e:
+            error_class.log_failure(c.logger, "github.labels.unread", e, include_error_text=False,
+                                    connector_id=c.connector_id, repo_id=repo.id)
+            return None
+
+    def values(self, repo: GhObject, issue_payload: Mapping[str, Any]) -> dict[str, Any] | None:
+        """An issue's label values by catalog key; None leaves what the record holds (nothing read this run, or the
+        repository past the fetched window)."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE or self.found is None:
+            return None
+        definition = self.found.fetched.get(str(repo.id))
+        if definition is None or not issue_labels.labels_readable(issue_payload):
+            return None
+        return self.kit().values(issue_labels.issue_record(repo.id, issue_payload), {str(repo.id): definition})
+
+    def values_owed(self, repo: GhObject, issue_payload: Mapping[str, Any]) -> bool:
+        """Whether storing this issue leaves values unwritten that a later read must write: records are written with
+        values, and this run has no definitions because the pass failed or saw an incomplete scope, or the issue's
+        repository is fetched and its labels cannot be read. A repository past the fetched window owes nothing: no
+        read of its issues would write its values. Nor does a pass that waited for budget: re-listing every repository
+        next run would spend the budget it waited for."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return False
+        if self.found is None:
+            return not self.deferred
+        return str(repo.id) in self.found.fetched and not issue_labels.labels_readable(issue_payload)
+
+    def claims_on(self) -> bool:
+        try:
+            return entities.writes_claims(Connectors(getattr(self.c.connector_name, "value", self.c.connector_name)))
+        except ValueError:
+            return False
+
+    def set_values(self, repo: GhObject, issue_payload: Mapping[str, Any], ticket: TicketRecord) -> None:
+        found = self.found
+        values = self.values(repo, issue_payload)
+        claims = entities.writes_claims(ticket.connector_name)
+        self._read_under.pop(ticket.external_record_id, None)
+        if values is None and claims:
+            # The upsert then records this read's version and no claim follows: the values read as unknown.
+            values = {}
+            self._unvalued.add(ticket.external_record_id)
+        elif values is not None and claims and found is not None:
+            self._read_under[ticket.external_record_id] = found
+        ticket.source_attributes = values
+
+    async def write_claims(self, records: Iterable[Record]) -> bool:
+        """Chunk 1 claims of the issues just upserted, at the version each was read at. False when the write failed:
+        the issues' values are then unknown and the batch must be read again."""
+        tickets = [r for r in records if isinstance(r, TicketRecord) and r.source_attributes is not None
+                   and entities.writes_claims(r.connector_name)]
+        read = [t for t in tickets if t.external_record_id not in self._unvalued]
+        self._unvalued.difference_update(t.external_record_id for t in tickets)
+        # Each issue with the keys and generation of the pass its values were read under, never the current one.
+        by_pass: dict[int, tuple[DefinitionsPass, list[TicketRecord]]] = {}
+        for ticket in read:
+            found = self._read_under.pop(ticket.external_record_id, None)
+            if found is not None:
+                by_pass.setdefault(id(found), (found, []))[1].append(ticket)
+        written = True
+        for found, batch in by_pass.values():
+            if not await self.kit().write_first_chunk(
+                self.c.data_entities_processor.data_store_provider, found.fetched.values(),
+                [ChunkRead(t.id, t.source_attributes or {}, int(t.source_version or t.source_updated_at or 0),
+                           found.read_gen) for t in batch],
+                self.c.logger,
+            ):
+                written = False
+        if not written:
+            self.claims_unwritten = True
+        return written
+
+    def await_reindex(self, ticket: Record) -> None:
+        """A changed issue a reindex is about to store: its claims follow the upsert (``GithubConnector.reindex_records``)."""
+        if isinstance(ticket, TicketRecord) and entities.writes_claims(ticket.connector_name):
+            self._reindexed[ticket.external_record_id] = ticket
+
+    def take_reindexed(self, records: Iterable[Record]) -> list[TicketRecord]:
+        found = (self._reindexed.pop(r.external_record_id, None) for r in records)
+        return [t for t in found if t is not None]
+
+    async def record_coverage(self) -> None:
+        """Chunk 1's keys are ``indexed`` once this run listed every fetched repository whole and wrote every claim;
+        otherwise a key not read stays out of ``indexed``. Nothing is recorded without this run's definitions."""
+        if self.found is None or not self.claims_on():
+            return
+        complete = not self.claims_unwritten and set(self.found.fetched) <= self.listed_whole
+        await self.kit().record_coverage(
+            self.c.config_service, self.c.data_entities_processor.org_id, self.found.definitions,
+            self.found.fetched.values(), complete=complete, log=self.c.logger,
+        )

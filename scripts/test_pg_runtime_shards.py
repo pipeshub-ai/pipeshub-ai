@@ -21,6 +21,7 @@ import types
 import unittest
 from pathlib import Path
 from typing import ClassVar
+from unittest import mock
 
 import yaml
 
@@ -66,6 +67,34 @@ class PlanTest(unittest.TestCase):
         ids = [f"{G}/test_a.py::test_x[1]", f"{G}/test_a.py::test_x[2]", f"{G}/test_b.py::test_y[1]"]
         got = shards.estimates(ids, {ids[0]: 90.0, ids[2]: 4.0})
         self.assertEqual(got[ids[1]], 90.0)
+
+    def test_every_file_of_the_folder_carries_the_marker_the_shards_select(self) -> None:
+        """A quick look at the text, on every pull request; `check --collect` looks at each case (`left_out`)."""
+        files = list((shards.PYTHON / G).glob("test_*.py"))
+        self.assertTrue(files)
+        without = sorted(f.name for f in files if "pytest.mark.integration" not in f.read_text(encoding="utf-8"))
+        self.assertEqual(without, [], "no shard runs these files: add `pytestmark = pytest.mark.integration`")
+
+    def test_a_case_without_the_marker_is_named_even_when_its_file_mentions_it(self) -> None:
+        marked = "import pytest\npytestmark = pytest.mark.integration\ndef test_runs(): pass\n"
+        files = {
+            "test_marked.py": marked,
+            "test_only_a_comment.py": "# pytest.mark.integration\ndef test_a(): pass\n",
+            "test_one_of_two.py": "import pytest\n@pytest.mark.integration\ndef test_runs(): pass\ndef test_b(): pass\n",
+            "test_load.py": "import pytest\n@pytest.mark.stress\ndef test_c(): pass\n",                    # left out on purpose
+        }
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(shards, "PYTHON", Path(tmp)):
+            suite = Path(tmp, G)
+            suite.mkdir(parents=True)
+            Path(tmp, "pytest.ini").write_text("[pytest]\nmarkers =\n    integration: x\n    stress: x\n", encoding="utf-8")
+            for name, text in files.items():
+                (suite / name).write_text(text, encoding="utf-8")
+            folder, problem = shards._collect([G, *shards.SELECT])
+            self.assertEqual((sorted(folder), problem), ([f"{G}/test_marked.py::test_runs", f"{G}/test_one_of_two.py::test_runs"], ""))
+            self.assertEqual(
+                sorted(p.rsplit(": ", 1)[1] for p in shards.left_out(folder)),
+                [f"{G}/test_one_of_two.py::test_b", f"{G}/test_only_a_comment.py::test_a"],
+            )
 
     def test_the_plan_does_not_depend_on_the_process(self) -> None:
         ids, durations = world(7)
@@ -600,6 +629,21 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("py-graph.collected", str(uploads[0]["with"]["path"]))
         self.assertTrue(any("pg_runtime_shards.py report" in s.get("run", "") for s in self.jobs["shard-times"]["steps"]))
         self.assertIn("python", self.jobs["shard-times"]["needs"])
+
+    def test_each_source_account_suite_runs_in_one_place_on_both_versions(self) -> None:
+        job = self.jobs["source-accounts"]
+        run, = [s for s in job["steps"] if "-m pytest" in s.get("run", "")]
+        step, = [s for s in self.python["steps"] if (s.get("env") or {}).get("PERM_SOURCE_ACCOUNTS") == "1"]
+        self.assertEqual((run["env"], job["env"]), (step["env"], self.python["env"]))
+        self.assertIn('sel=("tests/integration/graph_db/postgres/${{ matrix.suite }}.py" -m integration ', run["run"])
+        self.assertIn("matrix.shard == 4", step["if"])
+        # `exclude` holds only the combinations that already passed on the pull request (rerun-gate.yml).
+        self.assertEqual((job["strategy"]["matrix"]["pg"], set(job["strategy"]["matrix"])), (["17", "18"], {"pg", "suite", "exclude"}))
+        ran = [f"{shards.SUITE}/{name}.py" for name in job["strategy"]["matrix"]["suite"]]
+        ran += re.findall(rf"{shards.SUITE}/test_\w+\.py", step["run"])
+        self.assertEqual(sorted(ran), [f"{shards.SUITE}/test_{name}.py" for name in (
+            "drive_returned_files_pg", "drive_simulated_sync_pg", "drive_unconfirmed_folder_pg", "identity", "source_account_writers")])
+        self.assertEqual([f for f in ran if not (shards.PYTHON / f).is_file()], [])
 
     def test_a_change_to_the_plan_runs_the_workflow(self) -> None:
         paths = yaml.safe_load(WORKFLOW.read_text())[True]["pull_request"]["paths"]

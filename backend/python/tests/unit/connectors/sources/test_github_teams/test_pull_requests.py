@@ -18,6 +18,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.base.data_processor.record_people import person_links
 from app.connectors.core.registry.filters import Filter, FilterCollection, SyncFilterKey
 from app.connectors.sources.github_teams.comments import CommentsHelper
 from app.connectors.sources.github_teams.common.utils import (
@@ -356,6 +357,39 @@ class TestProcessPullRequest:
 
         assert ru.record.creator_name == "author-carol"
         assert ru.record.review_name == ["rev-dave", "rev-erin"]
+
+    async def test_people_are_linked_by_github_id_without_emails(self) -> None:
+        """GitHub shows no emails, so a PR named by email only linked nobody on a connector without user sync: the
+        author, assignees and requested reviewers are linked by their numeric GitHub id."""
+        c = make_mock_connector()
+        pr = _pr(number=5)
+        pr.assignees = [SimpleNamespace(login="bob", id=704)]
+        ru = await PullRequestsSync(c).process_pull_request(make_repo(repo_id=10), pr)
+
+        links = {(link.edge_type.value, link.source_id, link.display_name) for link in person_links(ru.record)}
+        assert links == {
+            ("CREATED_BY", "701", "author-carol"), ("AUTHORED_BY", "701", "author-carol"),
+            ("ASSIGNED_TO", "704", "bob"),
+            ("REVIEWED_BY", "702", "rev-dave"), ("REVIEWED_BY", "703", "rev-erin"),
+        }
+        assert "authorPerson" not in ru.record.to_arango_record()
+
+    async def test_a_known_email_rides_with_the_github_id(self) -> None:
+        c = make_mock_connector()
+        c.issues.get_app_user_emails = AsyncMock(return_value={"702": "dave@example.com"})
+        ru = await PullRequestsSync(c).process_pull_request(make_repo(repo_id=10), _pr(number=5))
+
+        dave = [link for link in person_links(ru.record) if link.source_id == "702"]
+        assert [(link.edge_type.value, link.email) for link in dave] == [("REVIEWED_BY", "dave@example.com")]
+
+    async def test_a_bot_author_or_reviewer_is_never_linked(self) -> None:
+        c = make_mock_connector()
+        pr = _pr(number=5)
+        pr.user = SimpleNamespace(login="dependabot[bot]", id=49699333, type="Bot")
+        pr.requested_reviewers = [SimpleNamespace(login="a-team-bot", id=705, type="Bot")]
+        ru = await PullRequestsSync(c).process_pull_request(make_repo(repo_id=10), pr)
+
+        assert [link for link in person_links(ru.record) if link.source_id in ("49699333", "705")] == []
 
     async def test_names_the_issues_and_addresses_in_its_text(self) -> None:
         """A PR is joined to the Jira issue its title names and the records its

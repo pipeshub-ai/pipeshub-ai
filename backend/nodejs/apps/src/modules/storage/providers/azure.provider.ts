@@ -24,6 +24,7 @@ import { StorageServiceInterface } from '../services/storage.service';
 import {
   FilePayload,
   StorageServiceResponse,
+  UploadContent,
   Document,
   ObjectPage,
   ConditionalCapabilities,
@@ -43,6 +44,7 @@ import {
   PresignedUrlError,
 } from '../../../libs/errors/storage.errors';
 import { vendorFailure } from './vendor-failure';
+import { readContent } from '../services/ingest-uploads.service';
 import { AzureBlobStorageConfig } from '../config/storage.config';
 import { encodeRFC5987 } from '../utils/utils';
 import {
@@ -702,6 +704,10 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
             ? { create: true, write: true }
             : { read: true },
         ),
+        ...(options.uploadLink === true &&
+          this.containerClient.url.startsWith('https:') && {
+            protocol: SASProtocol.Https,
+          }),
       });
       if (options.method === 'PUT') {
         return {
@@ -963,6 +969,111 @@ class AzureBlobStorageAdapter implements StorageServiceInterface {
         },
       );
     }
+  }
+
+  async statUpload(storageKey: string): Promise<number | null> {
+    await this.waitForContainer();
+    try {
+      const { contentLength: size } =
+        await this.blobAt(storageKey).getProperties();
+      if (typeof size !== 'number') {
+        throw new StorageDownloadError(
+          'Storage returned no size for the object',
+        );
+      }
+      return size;
+    } catch (error) {
+      return this.missingUpload(error);
+    }
+  }
+
+  async inspectUpload(
+    storageKey: string,
+    headBytes: number,
+    maxBytes: number,
+  ): Promise<UploadContent | null> {
+    await this.waitForContainer();
+    try {
+      const { readableStreamBody } = await this.blobAt(storageKey).download();
+      if (readableStreamBody === undefined) {
+        throw new StorageDownloadError(
+          'Storage returned no content for the object',
+        );
+      }
+      return await readContent(readableStreamBody, headBytes, maxBytes);
+    } catch (error) {
+      return this.missingUpload(error);
+    }
+  }
+
+  private missingUpload(error: unknown): null {
+    if ((error as { statusCode?: number }).statusCode === 404) return null;
+    if (error instanceof StorageError) throw error;
+    throw new StorageDownloadError(
+      'Failed to read an uploaded object from Azure Blob Storage',
+      {
+        ...vendorFailure(error),
+      },
+    );
+  }
+
+  /** Removes the blob with its snapshots, and breaks a lease on it first if there is one. */
+  async removeUpload(storageKey: string): Promise<void> {
+    try {
+      await this.waitForContainer();
+      const blob = this.blobAt(storageKey);
+      const remove = (): Promise<unknown> =>
+        blob.deleteIfExists({ deleteSnapshots: 'include' });
+      try {
+        await remove();
+      } catch (error) {
+        const { details } = error as { details?: { errorCode?: string } };
+        if (details?.errorCode !== 'LeaseIdMissing') throw error;
+        await blob.getBlobLeaseClient().breakLease(0);
+        await remove();
+      }
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError(
+        'Failed to delete an uploaded object in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
+    }
+  }
+
+  async promoteUpload(
+    sourceKey: string,
+    destinationKey: string,
+    contentType: string,
+  ): Promise<string | null> {
+    await this.waitForContainer();
+    const source = this.blobAt(sourceKey);
+    const destination = this.blobAt(destinationKey);
+    try {
+      // A blob still marked as a copy of another does not hold bytes that were sent to it, and is not taken.
+      // The content itself is checked against its declared hash afterwards. The copy is bound to the version read here.
+      const { etag, copyId } = await source.getProperties();
+      if (copyId !== undefined) return null;
+      const poller = await destination.beginCopyFromURL(source.url, {
+        sourceConditions: { ifMatch: etag },
+      });
+      await poller.pollUntilDone();
+      // Replaces every HTTP header the uploader's link let it set.
+      await destination.setHTTPHeaders({ blobContentType: contentType });
+      // Nor is the uploader's metadata kept.
+      await destination.setMetadata({});
+    } catch (error) {
+      if (error instanceof StorageError) throw error;
+      throw new StorageUploadError(
+        'Failed to copy an uploaded object in Azure Blob Storage',
+        {
+          ...vendorFailure(error),
+        },
+      );
+    }
+    return destination.url;
   }
 
   /**

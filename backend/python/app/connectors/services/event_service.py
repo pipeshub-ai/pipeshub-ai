@@ -107,6 +107,8 @@ from app.connectors.services.vector_cleanup_events import (
     build_gone_connector_cleanup_events,
     log_cleanup_publish_failure,
 )
+from app.connectors.sources.custom_source.model import SOURCE_TYPE
+from app.connectors.sources.custom_source.removal import record_source_removal
 from app.connectors.sources.local_repo.cleanup import remove_mirror
 from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
 from app.connectors.sources.localKB.handlers.delete_lease import (
@@ -122,10 +124,14 @@ from app.edition_services import (
 from app.exceptions.non_retryable import NonRetryableError
 from app.models.entities import FileRecord, Record
 from app.modules.indexing import refresh_intent
+from app.modules.indexing.conversation_redaction import connector_container_ids
 from app.modules.pipeline.models import RETRYABLE_STAGES, HeadlineField, stage_state_rev
 from app.services.cache.invalidation_hooks import (
     notify_connector_deleted,
     notify_principals_changed,
+)
+from app.services.graph_db.common.cascade_retry import (
+    CONNECTOR_DELETE_STATEMENT_SECONDS,
 )
 from app.services.graph_db.common.utils import (
     NOBODYS_ORG,
@@ -140,7 +146,11 @@ from app.services.graph_db.vector_membership_queries import can_use_membership_c
 from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 from app.utils import error_class
 from app.utils.logging_fields import log_event, log_fields
+from app.utils.store_deadline import statement_limit
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+# A custom source's name in an event, and as ``_stored_type`` answers it.
+_PUSH_CONNECTOR_NAME = SOURCE_TYPE.replace(" ", "").lower()
 
 
 def _stored_type(connector_doc: dict[str, Any] | None) -> str:
@@ -415,13 +425,15 @@ MAX_REQUEUE_IDS = 500
 
 
 class ConnectorCacheMarks(Protocol):
-    """What a connector's on-disk cache lets the delete path undo: the marks a delete leaves for other processes
-    (a tombstone on a shared volume) that must not outlive a delete that was reverted. Implementations never raise
-    for a missing or unreachable cache."""
+    """What a connector's on-disk cache lets the delete path do: the marks a delete leaves for other processes
+    (a tombstone on a shared volume), which must not outlive a delete that was reverted, and the removal of the
+    connector's folder and mark once its rows are gone."""
 
     async def write_delete_marks(self, org_id: str, connector_id: str) -> None: ...
 
     async def clear_delete_marks(self, org_id: str, connector_id: str) -> None: ...
+
+    async def remove_deleted(self, org_id: str, connector_id: str) -> None: ...
 
 
 def _same_source_version(read: object, stored: object) -> bool:
@@ -470,6 +482,18 @@ class EventService:
             self.logger.warning(
                 f"Could not clear the cache's delete marks for connector {connector_id}: {type(exc).__name__}"
             )
+
+    async def _remove_cache(self, org_id: str, connector_id: str) -> None:
+        """Once the rows are gone: the connector's cache folder on this host, then its mark. Best effort: what is in use, or
+        a sync that did not stop still needs the mark for, stays for the janitor's ``connectorCacheOrphans``."""
+        if self.cache_marks is None:
+            return
+        try:
+            coordinator = get_coordinator()
+            if coordinator is not None and not await coordinator.is_running(connector_id):
+                await self.cache_marks.remove_deleted(org_id, connector_id)
+        except Exception as exc:
+            self.logger.warning(f"Could not remove the cache of connector {connector_id}: {type(exc).__name__}")
 
     async def _update_app_status(
         self,
@@ -868,7 +892,7 @@ class EventService:
             created_by = connector_doc.get("createdBy", "")
             last_synced_by = connector_doc.get("lastSyncedBy", "") or None
             connector_instance_name = connector_doc.get("name")
-            
+
             # Use generic connector factory
             connector = await ConnectorFactory.create_connector(
                 name=self._stored_connector_name(connector_doc, connector_name, connector_id),
@@ -1143,6 +1167,13 @@ class EventService:
         # The stored type, not the event's (the resync route takes that from the request body).
         # Scoped here: a caller outside process_event must not keep it on its task (the consumer loop).
         with log_fields(connector_type=_stored_type(connector_doc) or None):
+            # A push source has nothing to sync, whoever asks: a resync button, a schedule, a resume. Ahead of the
+            # full-sync prep. The event's name only for a read that answered nothing.
+            if (_stored_type(connector_doc) or connector_name) == _PUSH_CONNECTOR_NAME:
+                self.logger.info(f"Skipping sync for {connector_id}: content is pushed into it, not synced")
+                await self._drop_queued_intent(connector_id, connector_doc)
+                return True, False
+
             # Ahead of _ensure_connector, which does OAuth and HTTP: no point paying
             # for an init on a connector the database has already disabled.
             if connector_doc and (
@@ -1424,8 +1455,9 @@ class EventService:
         """
         return False
 
-    async def _await_remote_sync_stop(self, connector_id: str) -> bool:
-        """Ask a sync on another process to stop, and wait briefly for it.
+    async def _await_sync_stop(self, connector_id: str, *, waited_here: bool) -> bool:
+        """Ask the connector's sync, on whichever process, to stop, and wait briefly for it. ``waited_here``: the caller has
+        already waited for the work in this process, so a sync that runs here gets no second wait.
 
         The owner notices within one heartbeat interval, so the wait only needs
         to cover that plus a little slack. Returns whether the connector was
@@ -1442,6 +1474,9 @@ class EventService:
             self.logger.error(f"Could not request stop for {connector_id}: {e}")
             return True
 
+        if waited_here and coordinator.is_running_here(connector_id):
+            return False
+
         wait_sec = stop_wait_sec(self.logger)
         deadline = time.monotonic() + wait_sec
         while time.monotonic() < deadline:
@@ -1453,9 +1488,8 @@ class EventService:
                 return True
 
         self.logger.warning(
-            "Connector %s was still syncing on another process after %ss; "
-            "continuing anyway",
-            connector_id, wait_sec,
+            "Connector %s was still syncing %s after %ss; continuing anyway",
+            connector_id, "in this process" if coordinator.is_running_here(connector_id) else "on another process", wait_sec,
         )
         return False
 
@@ -2223,7 +2257,8 @@ class EventService:
                     # Taken when the turn comes, so another replica can take over a delete that only waits here.
                     if not await held.enter_async_context(self._delete_lease(run)):
                         return
-                    outcome = await self._delete_rows(run)
+                    with statement_limit(CONNECTOR_DELETE_STATEMENT_SECONDS):
+                        outcome = await self._delete_rows(run)
                 # After the turn: what follows can take hours and hardly touches the graph.
                 if outcome is _DeleteOutcome.ROWS_GONE:
                     await self._clean_up_after_delete(run)
@@ -2319,6 +2354,7 @@ class EventService:
             await record_pending_late_write_sweep(
                 config_service, self.graph_provider, org_id=org_id, connector_id=connector_id,
             )
+            await record_source_removal(config_service, org_id=org_id, connector_id=connector_id, connector=run.app)
             run.recorded = True
         # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
         # during the graph delete; that handful of keys lives out its 7-day TTL.
@@ -2328,6 +2364,7 @@ class EventService:
         # Before the graph rows go: nothing can list the records after. Raises when they cannot be recorded.
         run.redaction_keys = await record_redaction_intent(
             config_service, org_id=org_id, connector_id=connector_id, record_ids=record_ids,
+            container_ids=await connector_container_ids(self.graph_provider, connector_id),
         )
 
         # The one gate between deleting and putting back: from here on no run puts the connector back. ``ROWS_GONE`` with the
@@ -2374,7 +2411,9 @@ class EventService:
             if not can_use_membership_cleanup(run.app or {}):
                 self.logger.error("Connector predates the membership arrays; its untagged embeddings may persist")
             return await self._resume_after_rows(run)
-        raise RuntimeError(f"the graph delete of connector {connector_id} did not finish: {result.get('error')}")
+        failed = RuntimeError(f"the graph delete of connector {connector_id} did not finish: {result.get('error')}")
+        error_class.mark_error(failed, result.get("error_class"))
+        raise failed
 
     async def _resume_after_rows(self, run: _DeleteRun) -> bool:
         """The rows are gone and this run did not see them go. True when what follows them is still owed; its events are
@@ -2396,7 +2435,7 @@ class EventService:
     async def _stop_work_on(self, org_id: str, connector_id: str, app: dict[str, Any]) -> None:
         """Stop any sync before the data underneath it is deleted.
 
-        Local tasks are cancelled and awaited. A sync on another process gets a stop flag and a bounded wait: if it does
+        Local tasks are cancelled, a sync on another process gets a stop flag, and each gets a bounded wait: if it does
         not stop in time the delete goes on and says so, since a wedged owner would never release before its TTL."""
         await self._write_cache_marks(org_id, connector_id)
         # Clear the owed resync before stopping anything. The finalizer of
@@ -2414,11 +2453,20 @@ class EventService:
         except Exception as clear_err:
             self.logger.warning(f"Could not clear pendingResync for {connector_id} before delete: {clear_err}")
 
+        # Side by side: each picks its runs and cancels them at once, so neither waits for the other, and none that begins later is
+        # cancelled. ``wait``, not ``wait_for``: a run that does not end would hold ``wait_for`` too.
         coordinator = get_coordinator()
+        stops = [reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")]
         if coordinator is not None:
-            await coordinator.cancel_and_wait(connector_id)
-        await reindex_task_manager.cancel_by_prefix(f"reindex:{connector_id}:")
-        await self._await_remote_sync_stop(connector_id)
+            stops.insert(0, coordinator.cancel_and_wait(connector_id))
+        stopping = asyncio.gather(*stops)
+        wait_sec = stop_wait_sec(self.logger)
+        done, _ = await asyncio.wait({stopping}, timeout=wait_sec)
+        if done:
+            stopping.result()
+        else:
+            self.logger.warning("Connector %s was still at work in this process after %ss; continuing anyway", connector_id, wait_sec)
+        await self._await_sync_stop(connector_id, waited_here=not done)
         self._cancel_token_refresh(connector_id)
 
     async def _clean_up_after_delete(self, run: _DeleteRun) -> None:
@@ -2436,6 +2484,7 @@ class EventService:
                 config_service, self.logger, org_id, (run.app or run.intent).get("createdBy"), connector_id,
             ):
                 raise RuntimeError(f"the pushed files of connector {connector_id} could not be removed")
+            await self._remove_cache(org_id, connector_id)
             await set_storage_release_state(
                 config_service, run.intent, ROWS_GONE, expected=(None, ASKED, DELETE_BEGUN),
             )

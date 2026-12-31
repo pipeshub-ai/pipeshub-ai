@@ -84,7 +84,7 @@ CALLS = [
     ("get_code_file_ids", ("o", "g1")), ("_records_of_repository", ("SELECT 1", "g1")),
     ("find_blocks_by_external_ref_prefix", ("o", "c", ["time:"], 10)),
     ("find_uncalled_blocks", ("o", "c", ["r1"], ["function"], ["CALLS"], 10)),
-    ("delete_blocks_for_records", (["r1"],)), ("backfill_block_name_folded", ()), ("backfill_code_path_scope", ()), ("code_path_scope_pending", ()), ("compare_and_set_record_fields", (["r1"], "1", {"a": 1})),
+    ("delete_blocks_for_records", (["r1"],)), ("delete_orphan_blocks", ("o",)), ("backfill_block_name_folded", ()), ("backfill_code_path_scope", ()), ("code_path_scope_pending", ()), ("compare_and_set_record_fields", (["r1"], "1", {"a": 1})),
     ("stage_state_get", ("s",)), ("stage_states_for_revision", ("v", "1")), ("stage_state_create", ({"id": "s"},)),
     ("stage_state_compare_and_set", ("s", "A", "B", {})), ("get_stage_states_with_records", ("o", "c", "entities", "PENDING")),
     ("get_record_content_revs", (["r1"],)), ("stage_states_stale", (["PENDING"], 1, 10)), ("stage_states_delete_for_virtual_records", (["v"],)),
@@ -94,7 +94,8 @@ CALLS = [
 ]
 SWEEPS = {"get_switch_pointers", "get_revision_pointers", "stage_states_stale", "stage_states_unheld_revisions", "stage_states_delete_unheld_revisions",
           "backfill_block_name_folded", "backfill_code_path_scope", "code_path_scope_pending", "stage_states_followers_due"}
-KWARGS = {"stage_state_followers_cas": {"expected_attempt": 1, "expected_after_key": None, "after_key": None, "clear_due": False},
+KWARGS = {"delete_orphan_blocks": {"after": None, "limit": 10, "older_than_ms": 1, "dry_run": True},
+          "stage_state_followers_cas": {"expected_attempt": 1, "expected_after_key": None, "after_key": None, "clear_due": False},
           "get_stage_states_with_records": {"limit": 10}, "get_record_content_revs": {"status_field": "s", "statuses": ["A"]},
           "stage_states_unheld_revisions": {"updated_before_ms": 1}, "stage_states_delete_unheld_revisions": {"updated_before_ms": 1}}
 
@@ -734,3 +735,18 @@ async def test_a_pointer_page_that_ends_on_a_shared_virtual_record_id_holds_ever
         for read in (sys_p.get_switch_pointers, sys_p.get_revision_pointers):
             got = [x for x in await read(vrid[:-1] + chr(ord(vrid[-1]) - 1), 1) if x["virtualRecordId"] == vrid]
             assert sorted(x["orgId"] for x in got) == sorted(orgs)       # a page of one still holds both, so a walk that continues after it misses neither
+
+
+async def test_a_null_prefix_filter_matches_an_absent_or_a_null_field(pg_db) -> None:
+    """CG05: on the code-file path statement and the generic one, a None filter reads a row whose field is absent and one whose field is JSON null."""
+    p = bound(pg_db)
+    rows = [{"_key": "k1", "orgId": p.org, "filePath": "src/a.py", "name": "src/a"}, {"_key": "k2", "orgId": p.org, "filePath": "src/b.py", "name": "src/b", "connectorId": "c"},
+            {"_key": "k3", "orgId": p.org, "filePath": "src/c.py", "name": "src/c", "connectorId": None}]
+    await p.batch_upsert_nodes(rows, "codeFiles")
+    await p.batch_upsert_nodes(rows, "things")
+    for coll, field in (("codeFiles", "filePath"), ("things", "name")):
+        got = await p.get_nodes_by_field_prefix(coll, field, "src/", filters={"orgId": p.org, "connectorId": None}, return_fields=["_key"])
+        assert {r["_key"] for r in got} == {"k1", "k3"}, coll
+        got = await p.get_nodes_by_field_prefix(coll, field, "src/", filters={"orgId": p.org, "connectorId": "c"}, return_fields=["_key"])
+        assert {r["_key"] for r in got} == {"k2"}, coll
+

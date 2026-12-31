@@ -690,7 +690,7 @@ class PgVectorService(IVectorDBService):
             return []
         if sparse is not None:
             lexical.terms_of(sparse)           # a malformed lexical query is refused before either leg runs
-        scope = scope_of(req.filter, req.scope_filter)
+        scope = asked = scope_of(req.filter, req.scope_filter)
         cfg = self._cfg.search
         with org_scope(org):
             if scope.apps is not None and cfg.eliminate_all_apps:
@@ -705,7 +705,7 @@ class PgVectorService(IVectorDBService):
                 legs = [org_context.spawn_in_request(self._dense(coll, req, org, space, scope, leg), name="pgvector-dense-leg")]
                 if sparse is not None:
                     legs.append(org_context.spawn_in_request(
-                        lexical.search(db, org, coll.collection_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg), name="pgvector-lexical-leg"))
+                        lexical.search(db, org, coll.collection_id, space.space_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg, asked=asked), name="pgvector-lexical-leg"))
                 try:
                     answers = list(await asyncio.gather(*legs))
                 except BaseException:

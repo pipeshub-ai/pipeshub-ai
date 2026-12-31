@@ -205,6 +205,10 @@ class RecordSchemaNarrowError(GraphDBError):
 
 class TaxonomyNodeGoneError(GraphDBError):
     """The category, topic or language a record was to be linked to has been deleted meanwhile. The link was not written:
-    write the node again and repeat the whole step."""
+    write the node again and repeat the whole step. ``nodes``: the missing ones as (collection, id), where the store names them."""
 
     log_error_class = "conflict"
+
+    def __init__(self, message: str = "", nodes: frozenset[tuple[str, str]] = frozenset()) -> None:
+        super().__init__(message)
+        self.nodes = nodes

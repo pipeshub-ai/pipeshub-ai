@@ -97,6 +97,15 @@ export interface OrgRepository {
   update(orgId: string, patch: OrgPatch): Promise<OrgDto | null>;
   /** Null when the organisation is not live. */
   setOnboardingStatus(orgId: string, status: string): Promise<OrgDto | null>;
+  /** Remembers that the organisation has, or once had, a custom source; never taken back. */
+  noteCustomSource(orgId: string): Promise<void>;
+  /** After a restore from a backup: a stored no is not known any more, a yes stays. */
+  forgetNoCustomSource(orgId: string): Promise<void>;
+  /**
+   * False only from the organisation's creation or from the migration that adds the column. Null: not known (it lived in a store
+   * without the mark, or the store was restored from a backup), so the caller has to ask the graph. Nothing may turn it into false.
+   */
+  hadCustomSource(orgId: string): Promise<boolean | null>;
   /** Marks the live organisation removed, and when and by whom where the store keeps it; null when it is not live. */
   softDelete(
     orgId: string,

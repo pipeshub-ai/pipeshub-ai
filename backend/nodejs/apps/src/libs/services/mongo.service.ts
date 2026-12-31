@@ -28,6 +28,7 @@ const REQUIRED_COLLECTIONS = [
   'orgAuthConfig',
   'userGroups',
   'users',
+  'usedAddresses',
   'userCredentials',
   'org',
   'org-logos',

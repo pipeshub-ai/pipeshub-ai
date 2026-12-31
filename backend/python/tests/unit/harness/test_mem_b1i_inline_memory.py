@@ -26,6 +26,7 @@ from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.modules.memory_index.items import PartitionKey
 from app.services.vector_db import sparse_embeddings
 from harness_core.driver import RunDriver
+from harness_core.kernel.core.messages import ToolMessage
 from harness_core.logs import HarnessLog
 from harness_core.memories.packet import NONE_NOTE, MemoryPacketStep
 from harness_core.memories.recall_tool import (
@@ -147,7 +148,7 @@ class Stack:
     accepts: frozenset[str] | None = None
 
     async def ask(
-        self, monkeypatch: pytest.MonkeyPatch, *replies: Reply
+        self, monkeypatch: pytest.MonkeyPatch, *replies: Reply, input_text: str = QUERY
     ) -> tuple[ScriptedModelPort, Any]:
         port = ScriptedModelPort(
             ScriptedModel(ModelScript(id="b1i", turns=[Turn(reply=r) for r in replies]))
@@ -199,7 +200,7 @@ class Stack:
             org_id=w.ORG,
             session_id="ses-1",
             spec=w.pinned_spec(tool_ids=[]),
-            input_text=QUERY,
+            input_text=input_text,
         )
         _ = await driver.run_claimed(await w.claim_next(journal))
         await claimer.aclose()
@@ -328,6 +329,25 @@ async def test_b1i_an_inline_chat_run_gets_its_packet_through_node_s_gate_and_re
         or k in {"upsert_points", "create_collection", "delete_points", "delete_collection"}
     ]
     assert any(e.type == "run.completed" for e in journal.events("ses-1"))
+
+
+async def test_b1i_recall_memories_leaves_out_a_passage_the_request_holds(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: the same query on a run whose request does not hold the passage serves it, in a successful search.
+    port, _ = await stack.ask(monkeypatch, _recall("badge number 4471"), Reply(text="Noted."))
+    (served,) = [m for m in port.calls[1].messages if isinstance(m, ToolMessage)]
+    assert not served.is_error and RECALLED in str(served.content)
+    # The assembler hands the kernel's request observer to recall: the run's input holds the passage word for word,
+    # so the search succeeds and serves only what the request does not hold.
+    port, _ = await stack.ask(
+        monkeypatch, _recall("badge number 4471"), Reply(text="Noted."), input_text=RECALLED
+    )
+    (result,) = [m for m in port.calls[1].messages if isinstance(m, ToolMessage)]
+    text = str(result.content)
+    assert not result.is_error
+    assert RECALLED not in text, "the request holds it: not memory"
+    assert SEEDED in text, "the search still ran and served what the request does not hold"
 
 
 async def test_b1i_recall_memories_on_an_inline_chat_run_serves_an_answer_node_allows_as_the_assistant_s(

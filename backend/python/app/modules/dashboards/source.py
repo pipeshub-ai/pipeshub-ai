@@ -53,11 +53,12 @@ logger = logging.getLogger(__name__)
 # milliseconds, a calendar has no day. NaN is inside neither.
 _NUMBERS: Final = (-(2**53), 2**53)
 _DATES: Final = (-62_135_596_800_000, 253_402_300_799_999)
-# Where a row holds each such value: its section (None: the row itself), its name there, and what it may be.
-_BOUNDS: Final = tuple(
+# Where a row holds each such value: its section (None: the row itself), its name there, and what it may be. ``resolved`` of a
+# pull request is read from its own section, by the names there.
+_BOUNDS: Final = (*(("pullRequest", name, _DATES) for name in ("closedAt", "mergedAt")), *(
     (ROW_SECTIONS.get(FIELDS[name].store), str(FIELDS[name].row_name), bounds)
     for names, bounds in ((NUMBER_FIELDS, _NUMBERS), (DATE_FIELDS, _DATES)) for name in names
-    if FIELDS[name].store is not Store.DERIVED)
+    if FIELDS[name].store is not Store.DERIVED))
 _COLUMNS = (*FIXED_FIELDS, *FREE_FIELDS, *DATE_FIELDS, *NUMBER_FIELDS)
 
 
@@ -145,8 +146,8 @@ def _access(viewer: Viewer) -> EntityAccessContext:
 
 
 async def _rows_shown(viewer: Viewer, ids: list[str], deadline: float) -> list[dict[str, Any]]:
-    """The records ``ids`` in their order, read again under a check of their own: the record query's rows have no due
-    date. One the viewer can no longer open is left out."""
+    """The records ``ids`` in their order, read again under a check of their own: the record query's rows have a due
+    date only where the question reads it. One the viewer can no longer open is left out."""
     context = _access(viewer)
     proof = await admit(viewer.graph, context, ids)
     rows = await _Rows(viewer.graph).get_record_query_rows(

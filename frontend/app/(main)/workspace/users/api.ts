@@ -1,7 +1,8 @@
 import { apiClient } from '@/lib/api';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { getUserFacingErrorMessage, isRequestCancelledError } from '@/lib/api/api-error';
 import { isUntoldFailure } from '@/lib/api/error-description';
 import { searchByName } from '@/lib/api/refused-search';
+import { missingSetupOf } from '@/lib/api/setup-required';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { toLookupUserIds } from '@/lib/utils/user-ids';
 import { USER_ROLES } from '../constants';
@@ -355,6 +356,24 @@ export const UsersApi = {
       { params: { createdBy: userId, limit: 1 }, suppressErrorToast: true }
     );
     return data.pagination?.total ?? 0;
+  },
+
+  /**
+   * Asks, before the invite panel opens, whether an invitation can go out beyond email: it needs an embedding
+   * model, which a member cannot add later. When one is missing the setup card has already opened (the API
+   * client does it for any refusal) and this answers false; any other failure answers true, and the invite
+   * routes still refuse what they must.
+   * GET /api/v1/users/invite-readiness
+   */
+  async isInviteReady(): Promise<boolean> {
+    try {
+      await apiClient.get(`${BASE_URL}/invite-readiness`, { suppressErrorToast: true });
+      return true;
+    } catch (error) {
+      // Cancelled because the account changed: the answer belongs to the session that ended.
+      if (isRequestCancelledError(error)) return false;
+      return missingSetupOf(error) === null;
+    }
   },
 
   /**

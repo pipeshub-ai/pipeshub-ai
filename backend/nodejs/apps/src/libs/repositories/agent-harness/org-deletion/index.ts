@@ -9,7 +9,6 @@ export type { OrgDeletionData, OwnedForHandover };
 
 const MONGO: OrgDeletionData = {
   earliestActiveAdmin: mongo.earliestActiveAdmin,
-  setAccountDisabled: mongo.setAccountDisabled,
   ownedConversations: mongo.ownedConversations,
   transferConversations: mongo.transferConversations,
   markConversationsErased: mongo.markConversationsErased,
@@ -30,12 +29,6 @@ export const earliestActiveAdmin = (
   tx?: StoreSession,
 ): Promise<string | null> =>
   orgDeletionData().earliestActiveAdmin(orgId, except, tx);
-export const setAccountDisabled = (
-  orgId: string,
-  userId: string,
-  disabled: boolean,
-): Promise<void> =>
-  orgDeletionData().setAccountDisabled(orgId, userId, disabled);
 export const ownedConversations = (
   orgId: string,
   userId: string,

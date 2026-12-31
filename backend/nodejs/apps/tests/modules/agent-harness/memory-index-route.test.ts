@@ -67,6 +67,7 @@ describe('MEM-V2 V1.3 the memory index authority routes', function () {
       };
     const index = {
       orgs: answer('orgs', [ORG]),
+      deletedOrgs: answer('deletedOrgs', [ORG]),
       partitions: answer('partitions', ['person:u1']),
       existing: answer('existing', ['person:u1']),
       read: answer('read', [{ itemId: KEY, version: 'v', text: 'I moved to Pune', speaker: 'user', saidAt: 1_766_400_000_000, origins: [] }]),
@@ -107,6 +108,7 @@ describe('MEM-V2 V1.3 the memory index authority routes', function () {
   it('answers every read to the worker credential only', async () => {
     for (const [path, body] of [
       ['/orgs', undefined],
+      ['/deleted-orgs', undefined],
       [`/orgs/${ORG}/partitions`, undefined],
       [`/orgs/${ORG}/owners`, { partitionKeys: ['person:u1'] }],
       [`/orgs/${ORG}/items`, { partitionKey: 'person:u1', itemIds: [KEY] }],
@@ -125,6 +127,7 @@ describe('MEM-V2 V1.3 the memory index authority routes', function () {
     });
     expect((await call(`/orgs/${ORG}/changes?partitionKey=person:u1&after=2`)).body).to.deep.equal({ feed: { seq: 4, itemIds: [KEY] } });
     expect(calls.at(-1)).to.deep.equal(['changes', ORG, 'person:u1', 2]);
+    expect((await call('/deleted-orgs')).body).to.deep.equal({ orgIds: [ORG] });
     expect((await call(`/orgs/${ORG}/listing?partitionKey=person:u1&limit=10`)).body).to.deep.equal({
       seq: 4,
       versions: { [KEY]: 'v' },
@@ -147,5 +150,6 @@ describe('MEM-V2 V1.3 the memory index authority routes', function () {
     expect(reply.status).to.equal(503);
     expect(reply.text).to.not.contain('secret');
     expect((await call(`/orgs/${ORG}/changes?partitionKey=person:u1&after=0`)).status).to.equal(503);
+    expect((await call('/deleted-orgs')).status).to.equal(503);
   });
 });

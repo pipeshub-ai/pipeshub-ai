@@ -14,6 +14,7 @@ from functools import cache, partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional
 
 from app import edition
+from app.config import custom_source_stores
 from app.config.secret_key_registry_data import REGISTRY
 from app.services.featureflag.config.config import CONFIG
 from app.utils import error_class
@@ -51,13 +52,15 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION: False,
     CONFIG.KNOWLEDGE_GRAPH_TOOLS: True,
     CONFIG.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: True,
-    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY: False,
+    CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY: True,
     CONFIG.ENABLE_KH_SCOPE_LISTING: False,
     CONFIG.ENABLE_KH_EXACT_TOTALS: False,
     CONFIG.ENABLE_API_TOOLSETS: False,
     CONFIG.ENABLE_CLASSIFY_ON_FIRST_USE: False,
     CONFIG.ENABLE_ARTIFACT_WRITE: False,
     CONFIG.ENABLE_SEARCH_RERANK: False,
+    CONFIG.ENABLE_CUSTOM_SOURCES: False,
+    CONFIG.ENABLE_CODING_SESSIONS: False,
 }
 
 # Flags read here that the Labs page does not list (set in the platform settings directly), so Node's registry
@@ -518,6 +521,31 @@ async def is_kb_push_enabled(config_service: ConfigurationService | None = None)
         return False
     return await read_platform_feature_flag(
         CONFIG.ENABLE_KB_PUSH, config_service, use_cache=True,
+    )
+
+
+async def is_custom_sources_enabled(
+    config_service: ConfigurationService | None = None, *, on_unreadable: OnUnreadable = "safe",
+) -> bool:
+    """Whether custom sources accept pushed content. Defaults to DISABLED, and stays so on a graph store they are not
+    offered on, whatever is stored. ``on_unreadable="raise"``: any failure to read raises, so a gate can say "send it
+    again" instead of "off"."""
+    if config_service is None or not custom_source_stores.offered_here():
+        return False
+    if on_unreadable == "raise" and config_service is not None:
+        # Read raising first: the flag reader answers some failures with "off". What it reads next is the cached copy.
+        await config_service.get_config(PLATFORM_SETTINGS_KEY, default={}, use_cache=True, raise_on_error=True)
+    return await read_platform_feature_flag(
+        CONFIG.ENABLE_CUSTOM_SOURCES, config_service, use_cache=True, on_unreadable=on_unreadable,
+    )
+
+
+async def is_coding_sessions_enabled(config_service: ConfigurationService | None = None) -> bool:
+    """Whether people may upload their coding sessions. Defaults to DISABLED (experimental)."""
+    if config_service is None:
+        return False
+    return await read_platform_feature_flag(
+        CONFIG.ENABLE_CODING_SESSIONS, config_service, use_cache=True,
     )
 
 

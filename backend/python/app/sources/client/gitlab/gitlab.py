@@ -21,6 +21,7 @@ from app.services.base_client import parse_retry_after
 from app.sources.client.http.address_guard import AddressGuardAdapter
 from app.sources.client.iclient import IClient
 from app.utils.oauth_config import oauth_app_public_only, resolve_instance_url
+from app.utils.request_deadline import seconds_left
 
 # Hard ceiling (seconds) on a single ``Retry-After`` wait inside python-gitlab.
 # python-gitlab's per-request rate-limit handling calls ``time.sleep(Retry-After)``
@@ -39,6 +40,9 @@ _GITLAB_MAX_RETRY_AFTER_ENV = "GITLAB_MAX_RETRY_AFTER_SECONDS"
 # that omit per_page (issues, MRs, notes, members, repo trees) get 100
 # instead of 20 — roughly 5× fewer HTTP round-trips across a full sync.
 _GITLAB_PER_PAGE = 100
+
+# Retries of a call made under a deadline (``deadline_after``): 6.3 s of waits, not the 102 s of python-gitlab's ten.
+_RETRIES_UNDER_DEADLINE = 6
 
 
 def _resolve_max_retry_after_seconds(logger: logging.Logger | None = None) -> int:
@@ -331,6 +335,8 @@ class GitLabClientViaToken:
 
         def http_request(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - python-gitlab's own signature
             kwargs.setdefault("obey_rate_limit", False)
+            if seconds_left() is not None:
+                kwargs.setdefault("max_retries", _RETRIES_UNDER_DEADLINE)
             return request(*args, **kwargs)
 
         sdk.http_request = http_request  # type: ignore[method-assign]
@@ -363,6 +369,12 @@ class GitLabClientViaToken:
         orig_send = session.send
 
         def capped_send(request: Any, **kwargs: Any) -> Any:
+            left = seconds_left()
+            if left is not None:
+                if left <= 0:
+                    raise requests.exceptions.ReadTimeout("no time left for this GitLab call", request=request)
+                own = kwargs.get("timeout")
+                kwargs["timeout"] = min(own, left) if isinstance(own, (int, float)) else left
             response = orig_send(request, **kwargs)
             # Before the cap below rewrites Retry-After: the caller that waits wants what GitLab asked for.
             with contextlib.suppress(Exception):

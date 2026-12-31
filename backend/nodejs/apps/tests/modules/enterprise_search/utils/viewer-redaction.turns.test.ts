@@ -12,6 +12,7 @@ import {
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { settlesAt } from '../../../helpers/settles-at'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * The per-record view withholds an answer whole when anything its turn's question names is unreadable to the reader.
@@ -78,7 +79,11 @@ const silent = () => sinon.stub().returns(new Promise(() => undefined))
 const hiddenOf = (m: object | undefined) => (m as { answerHidden?: unknown } | undefined)?.answerHidden
 
 describe('the per-record view judges an answer with its whole turn', () => {
-  afterEach(() => sinon.restore())
+  beforeEach(() => setConversationRepository({ listLabelledAnswers: answersWithoutLabels } as never))
+  afterEach(() => {
+    setConversationRepository()
+    sinon.restore()
+  })
 
   describe('redactMessagesFor', () => {
     it('hides the answer from a reader who cannot open what its question named (control)', async () => {
@@ -286,7 +291,7 @@ describe('the per-record view judges an answer with its whole turn', () => {
     const read = async (rows: ViewerMessage[], chat: () => Promise<object | null>) => {
       const labels = sinon.stub().callsFake(async (_org: string, ids: string[]) => new Map(kept.filter((m) => ids.includes(m._id as string)).map((m) => [m._id, { sessionId: ROOM, seq: m.seq }])))
       const findById = sinon.stub().callsFake(chat)
-      setConversationRepository({ listMessageLabels: labels, findById, listRedactedRecordIds: async () => [] } as never)
+      setConversationRepository({ listMessageLabels: labels, findById, listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [] } as never)
       const out = await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known: settled([]), whole: true })
       const places = labels.args.filter(([, ids]) => (ids as string[]).every((id) => parseInt(id, 16) % 2 === 1)).length
       return { hidden: out.filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: { reason: string } }).answerHidden?.reason), places, chats: findById.callCount }
@@ -317,7 +322,7 @@ describe('the per-record view judges an answer with its whole turn', () => {
         [kept, { findById: never }],
         [asPage, { listMessageLabels: never, findById: async () => ({ _id: ROOM, orgId: ORG, metadata: {} }) }],
       ] as const) {
-        setConversationRepository({ listRedactedRecordIds: async () => [], ...repo } as never)
+        setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [], ...repo } as never)
         const out = await settlesAt(50, () => redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, () => DANA, { known: known(), whole: true }))
         expect(new Set(out.filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: { reason: string } }).answerHidden?.reason))).to.deep.equal(new Set([UNCONFIRMED.reason]))
       }

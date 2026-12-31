@@ -414,7 +414,7 @@ class TestSyncProjectIssues:
 
         mock_record = MagicMock()
         mock_record.version = 0
-        batch = [(mock_record, [])]
+        batch = [(mock_record, [], True)]
 
         async def gen(*a, **kw):
             yield batch, True, 1700000001000
@@ -1655,8 +1655,9 @@ class TestPlaceholderSweep:
 
         await connector._sweep_placeholder_records({"p-1"})
 
-        # Looked up once despite two children pointing at it.
-        assert connector.data_entities_processor.get_record_by_external_id.await_count == 1
+        # Looked up once for each question, despite two children pointing at it: whether the filters leave it out, and
+        # whether it is a stub to go on with.
+        assert connector.data_entities_processor.get_record_by_external_id.await_count == 2
         assert ds.bulk_fetch_issues.await_count == 2
 
     @pytest.mark.asyncio
@@ -1700,7 +1701,7 @@ class TestPlaceholderSweep:
             return_value=[_stub_record("2001")]
         )
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(
-            side_effect=lambda **kw: _stub_record(kw["external_record_id"])
+            side_effect=lambda connector_id, external_record_id, **_: _stub_record(external_record_id)
         )
 
         await connector._sweep_placeholder_records({"p-1"})

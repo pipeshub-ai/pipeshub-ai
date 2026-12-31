@@ -87,7 +87,7 @@ def test_sec_d_04_release_signs_images() -> None:
     assert "cosign sign" in text or "attest-build-provenance" in text
     jobs = yaml.safe_load(text)["jobs"]
     # No tag moves before the images are scanned and (once signing is on) signed by digest.
-    assert {"scan", "sign"} <= set(jobs["promote"]["needs"])
+    assert {"scan", "scan-sandbox", "scan-stores", "sign"} <= set(jobs["promote"]["needs"])
     assert jobs["sign"].get("if", REPOSITORY_GUARD) == REPOSITORY_GUARD
     assert jobs["sign"]["permissions"].get("id-token") == "write"
 

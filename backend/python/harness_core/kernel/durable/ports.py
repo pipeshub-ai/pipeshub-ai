@@ -362,6 +362,13 @@ class TurnShaper(Protocol):
         ...
 
 
+class RequestObserver(Protocol):
+    """Sees each model request as it is sent, compiled or shaped, again for a request rebuilt after a too-large
+    refusal. Sync, no I/O, must not raise: the kernel logs an error's class and sends the request all the same."""
+
+    def __call__(self, call: ModelCall) -> None: ...
+
+
 class ResponseReview(Protocol):
     """Reviews a response that called no tool before the run answers with it:
     a recovery message (an empty or truncated response nudged to continue)
@@ -496,6 +503,7 @@ __all__ = [
     "PostRunStep",
     "AfterRunStep",
     "PreRunStep",
+    "RequestObserver",
     "ResponseReview",
     "RenderedInput",
     "RunRestore",

@@ -32,7 +32,7 @@ _TAXONOMY = {"department", "category", "subcategory", "topic", "language"}
 
 
 class _Store:
-    """A graph store that answers the record query, or (``serves=False``) refuses it as PostgreSQL does."""
+    """A graph store that answers the record query, or (``serves=False``) refuses it."""
 
     def __init__(self, *, serves: bool = True) -> None:
         self._serves = serves
@@ -233,6 +233,15 @@ class TestReadingItBack:
         decided = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY)
         assert knowledge_graph_policy_in({KNOWLEDGE_GRAPH_POLICY_STATE_KEY: decided}) is decided
 
+    def test_every_graph_store_offers_record_query(self) -> None:
+        from app.agents.agent_loop.knowledge_graph_policy import _serves_record_query
+        from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+        from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+        from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+        for provider in (Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
+            assert _serves_record_query(provider.__new__(provider)) is True, provider.__name__
+
     def test_a_graph_store_without_serves_does_not_offer_record_query(self) -> None:
         from app.agents.agent_loop.knowledge_graph_policy import _serves_record_query
 
@@ -262,20 +271,22 @@ class TestReadingItBack:
 
 
 class TestRecordQuery:
-    """`KNOWLEDGE_GRAPH_RECORD_QUERY` (default off) swaps `find_records_by_entity`
+    """`KNOWLEDGE_GRAPH_RECORD_QUERY` (default on) swaps `find_records_by_entity`
     for `find_records`, the exact filter and count tool (`docs/record-query.md`)."""
 
     def test_the_flag_has_this_exact_key(self) -> None:
         assert CONFIG.KNOWLEDGE_GRAPH_RECORD_QUERY == "KNOWLEDGE_GRAPH_RECORD_QUERY"
 
     @pytest.mark.parametrize(("tools", "people", "query", "on", "mode"), [
-        (True, True, None, False, "full"),
+        (True, True, None, True, "full+query"),
         (True, True, True, True, "full+query"),
+        (True, True, False, False, "full"),
         (True, False, True, True, "taxonomy+query"),
         (True, None, True, True, "full+query"),
         (False, True, True, False, "off"),
+        (False, True, None, False, "off"),
     ])
-    async def test_it_is_off_by_default_and_needs_the_entity_tools(
+    async def test_it_is_on_by_default_and_needs_the_entity_tools(
         self, tools: bool | None, people: bool | None, query: bool | None, on: bool, mode: str,
     ) -> None:
         flags = _flags(tools, people)

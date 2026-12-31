@@ -12,7 +12,7 @@ from uuid import uuid4
 import anyio
 from fastapi import HTTPException
 
-from app import platform_events
+from app import edition_services, platform_events
 from app.config.constants.arangodb import (
     AccessLimit,
     CollectionNames,
@@ -32,12 +32,15 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     personal_cap_reached,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.connectors.sources.custom_source.model import PUSH_MODE, is_custom_source
 from app.containers.connector import ConnectorAppContainer
 from app.core.db.errors import ConnectionLost
+from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
 from app.services.graph_db.common.app_visibility import (
     HIDE_WHEN_OFF,
+    KEEP_WHEN_OFF,
     RECORDS_WHEN_OFF,
     records_when_off,
 )
@@ -274,6 +277,7 @@ class ConnectorRegistry:
 
         # In-memory storage for connector metadata
         self._connectors: dict[str, dict[str, Any]] = {}
+        self._retries: set[asyncio.Task] = set()  # held so that they are not collected
 
     async def _get_graph_provider(self) -> IGraphDBProvider:
         """
@@ -772,6 +776,10 @@ class ConnectorRegistry:
                 'createdAtTimestamp': current_timestamp,
                 'updatedAtTimestamp': current_timestamp
             }
+            if push_source := is_custom_source(instance_document):
+                # Nothing turns a push source on and off to sync it: it is live at once, takes content only once a
+                # credential is bound to it, and a pause leaves its records readable.
+                instance_document |= {'ingestMode': PUSH_MODE, 'isActive': True, RECORDS_WHEN_OFF: KEEP_WHEN_OFF}
 
             # Create instance in database
             node_sent = True
@@ -796,6 +804,8 @@ class ConnectorRegistry:
                 raise Exception(
                     f"Failed to create organization relationship for {connector_type}"
                 )
+            if push_source:
+                await edition_services.custom_source_edition().on_create(graph_provider, org_id, instance_key)
 
             self.logger.info(
                 f"Created connector instance '{instance_name}' of type {connector_type} "
@@ -916,6 +926,30 @@ class ConnectorRegistry:
             )
             return False
 
+    async def check_custom_sources(self) -> None:
+        """``custom_source.connector.check_every_source``: its own pass, so that nothing else in the registry sync can
+        keep it from running. What it cannot do is tried again in the background. Never raises."""
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+        from app.connectors.sources.custom_source.connector import (
+            check_every_source,
+            check_until_done,
+        )
+
+        async def open_processor(org_id: str) -> DataSourceEntitiesProcessor:
+            processor = DataSourceEntitiesProcessor(
+                self.logger, await self.container.data_store(), self.container.config_service()
+            )
+            processor.org_id = org_id
+            return processor
+
+        if not await check_every_source(self._get_graph_provider, open_processor):
+            task = spawn_detached(
+                check_until_done(self._get_graph_provider, open_processor), name="custom-source-check")
+            self._retries.add(task)
+            task.add_done_callback(self._retries.discard)
+
     async def sync_with_database(self) -> bool:
         """
         Synchronize registry with database.
@@ -926,6 +960,7 @@ class ConnectorRegistry:
         Returns:
             True if successful, False otherwise
         """
+        await self.check_custom_sources()
         try:
             graph_provider = await self._get_graph_provider()
             # Org by org: on PostgreSQL every read and write runs under one org.
@@ -1261,6 +1296,16 @@ class ConnectorRegistry:
 
         return connector_info
 
+    async def _as_told_to(self, connector_info: dict[str, Any], user_id: str, *, is_admin: bool) -> dict[str, Any]:
+        """The lists name a team connector to every member. How much of its source is not published is for those only who may
+        see its stats."""
+        summary = connector_info.get('lastSyncSummary') or {}
+        if 'unpublished' in summary and not await self.can_user_view_connector(
+            connector_info['_key'], connector_info, user_id, is_admin=is_admin
+        ):
+            connector_info['lastSyncSummary'] = {k: v for k, v in summary.items() if k != 'unpublished'}
+        return connector_info
+
     async def _get_all_connector_instances(self, user_id: str, org_id: str, *, is_admin: bool = False) -> list[dict[str, Any]]:
         """
         Get all connector instances from the database.
@@ -1291,12 +1336,12 @@ class ConnectorRegistry:
             )
             if registry_key in self._connectors:
                 connectors.append(
-                    self._build_connector_info(
+                    await self._as_told_to(self._build_connector_info(
                         doc_type,
                         self._connectors[registry_key],
                         document,
                         include_config=False,
-                    )
+                    ), user_id, is_admin=is_admin)
                 )
         return connectors
 
@@ -1527,7 +1572,7 @@ class ConnectorRegistry:
                 document,
                 include_config=False,
             )
-            connector_instances.append(connector_info)
+            connector_instances.append(await self._as_told_to(connector_info, user_id, is_admin=is_admin))
 
         total_pages = (total_count + limit - 1) // limit if total_count > 0 else 0
         has_prev = page > 1

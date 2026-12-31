@@ -56,7 +56,7 @@ scripts/pg_graph_it_local.sh                                              # ever
 scripts/pg_graph_it_local.sh tests/integration/graph_db/postgres/test_x.py -x   # any pytest arguments, from backend/python
 ```
 
-It needs the images `./install.sh --build` makes (`pipeshubai/postgres:18-9`, `pipeshubai/pipeshub-migrate:local`, `pipeshubai/pipeshub-ai:local`); `DOCKER="sudo docker"` where your user cannot reach Docker.
+It needs the images `./install.sh --build` makes (`pipeshubai/postgres:18-11`, `pipeshubai/pipeshub-migrate:local`, `pipeshubai/pipeshub-ai:local`); `DOCKER="sudo docker"` where your user cannot reach Docker.
 
 ## Gate mode
 

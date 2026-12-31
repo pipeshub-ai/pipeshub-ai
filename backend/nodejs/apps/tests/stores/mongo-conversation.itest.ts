@@ -130,7 +130,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     storeRawRedactionVersion: async (orgId, recordId, version) => {
       const { matchedCount } = await RedactedRecord.collection.updateOne(
         { _id: `${orgId}/${recordId}` as never },
-        { $set: { version, doneAt: new Date() } },
+        { $set: { version, doneAt: new Date() }, $unset: { request: '' } },
       );
       expect(matchedCount).to.equal(1);
     },

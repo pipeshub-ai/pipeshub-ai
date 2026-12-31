@@ -49,6 +49,7 @@ from app.connectors.core.sync.run_context import (
 )
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.models.entities import AppRole, AppUser, AppUserGroup, RecordGroup
 from app.models.permission import EntityType, Permission, PermissionType
@@ -201,12 +202,12 @@ async def test_a_build_that_includes_permission_sync_reads_no_licence(monkeypatc
 def test_the_open_types_are_storage_database_web_and_collections() -> None:
     assert OPEN_CONNECTOR_TYPES == {
         "S3", "MINIO", "CLOUDFLARE R2", "GCS", "AZURE BLOB", "AZURE FILES", "SMB", "CIFS", "POSTGRESQL", "MARIADB", "SNOWFLAKE", "WEB",
-        "RSS", "KB",
+        "RSS", "KB", "CUSTOM SOURCE",
     }
 
 
 @pytest.mark.parametrize("type_", ["S3", "MinIO", "Cloudflare R2", "GCS", "Azure Blob", "Azure Files", "SMB", "CIFS", "PostgreSQL",
-                                   "MariaDB", "Snowflake", "Web", "RSS", "KB"])
+                                   "MariaDB", "Snowflake", "Web", "RSS", "KB", "Custom Source"])
 def test_open_types_are_never_gated(type_: str) -> None:
     assert gated(_app(type_)) is False
 
@@ -738,6 +739,7 @@ async def test_announced_revocations_and_ungranted_records_keep_their_grants() -
     assert await proc.remove_grants_from_records(["rec-1"], CONNECTOR) == 0
     assert await proc.remove_grants_on_records_owned_by(CONNECTOR, ["a@x.com"], ["drive-1"]) == 0
     assert await proc.link_shared_records(CONNECTOR, "swm-1", ["ext-1"]) == 0
+    await proc.remove_open_access_from_record_group(CONNECTOR, "group-1", readers_too=True)
 
     assert _no_writes(tx_store) == []
     tx_store.get_record_by_external_id.assert_not_awaited()
@@ -932,9 +934,37 @@ async def test_only_lifting_the_limit_takes_the_note_away(limit: str | None, sai
     )
 
     graph = AsyncMock()
-    graph.update_node = AsyncMock(return_value=True)
+    graph.get_document = AsyncMock(return_value={})
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
     await GraphTransactionStore(graph, "txn").set_app_access_limit(CONNECTOR, limit, None)
-    assert graph.update_node.await_args.args[2] == {"accessLimit": limit, **said}
+    assert graph.update_node_fields_if_match.await_args.args[2] == {"accessLimit": limit, **said}
+    graph.update_node.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_close_keeps_the_note_of_the_limit_and_the_reopening_takes_it_away() -> None:
+    from app.connectors.core.base.data_store.graph_data_store import (
+        GraphTransactionStore,
+    )
+
+    graph = AsyncMock()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
+    store = GraphTransactionStore(graph, "txn")
+
+    graph.get_document = AsyncMock(return_value={"accessLimit": "CREATOR", "accessLimitKept": True})
+    assert await store.close_app_until_checked(CONNECTOR)
+    assert graph.update_node_fields_if_match.await_args.args[2] == {"accessLimit": "NONE", "accessCheckPending": True}
+
+    graph.get_document = AsyncMock(return_value={"accessLimit": "NONE", "accessCheckPending": True, "accessLimitKept": True})
+    store.get_ingest_old_texts = AsyncMock(return_value=[])  # no item waits with an earlier text
+    with for_org("org-1", job="test"):
+        assert await store.reopen_checked_app(CONNECTOR, "RECORD_LEVEL", only_unshared=False)
+    store.get_ingest_old_texts.assert_awaited_once()
+    assert graph.update_node_fields_if_match.await_args.args[2] == {
+        "accessLimit": None, "permissionModel": "RECORD_LEVEL", "accessCheckPending": None,
+        "accessLimitKept": None, "accessLimitHeldBy": None,
+    }
+    graph.update_node.assert_not_awaited()
 
 
 @pytest.mark.parametrize(("fields", "codes"), [

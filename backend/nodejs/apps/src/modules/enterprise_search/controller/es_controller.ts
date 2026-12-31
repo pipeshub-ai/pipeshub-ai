@@ -59,6 +59,7 @@ import {
   type EditionSessionFilter,
   type ConversationRepository,
   type QuestionWriter,
+  type RedactionRequestRef,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
 import { earlierFileOwnersOf } from '../../../libs/repositories/conversation/chat-files';
@@ -349,13 +350,13 @@ import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { ConversationNotFoundError } from '../services/conversation/domain/errors';
 import {
   gateTellingLive,
+  LiveCopies,
   RunWatchdog,
   REGENERATE_SHUTDOWN_FRAME,
   SHUTDOWN_FRAME,
   STOPPED_FRAME,
   stoppedAnswer,
   StreamedTranscript,
-  tellLiveAnswer,
   TIMEOUT_FRAME,
 } from '../utils/turn-stream';
 import { CheckedRelay } from '../utils/checked-relay';
@@ -1083,6 +1084,15 @@ const redactPageForViewer = async <M extends object>(
       return id === undefined ? [] : [[id, m.parts] as const];
     }),
   );
+  settled.places = new Map(
+    stored.flatMap((row) => {
+      const { _id, seq } = row as { _id?: unknown; seq?: unknown };
+      const id = idOfValue(_id);
+      return id === undefined || typeof seq !== 'number'
+        ? []
+        : [[id, { sessionId: conversation._id, seq }] as const];
+    }),
+  );
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),
@@ -1119,6 +1129,7 @@ const redactPageForViewer = async <M extends object>(
             ) => string | undefined,
             {
               known,
+              sessionId: conversation._id,
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
@@ -3797,16 +3808,21 @@ async function regenerateAnswersInternal(
         viewerOf(userId, orgId, connectionLimitOf(req.user)),
         String(liveConversationId),
       ),
+      () => {
+        if (!finished) copies?.tell();
+      },
     );
-    relayed = checked;
-    if (liveAnswer)
-      gate = gateTellingLive(
-        gate,
+    const copies =
+      liveAnswer &&
+      new LiveCopies(
         liveAnswer,
         contentAccumulator,
         checked,
         liveConversationId,
       );
+    relayed = checked;
+    checked.given(turnRun.sourcesGiven);
+    if (copies) gate = gateTellingLive(gate, copies);
     const watchdog = new RunWatchdog(
       streamExtension.runLimits(turnRun, existingConversation),
       (limit) => {
@@ -3828,7 +3844,10 @@ async function regenerateAnswersInternal(
       }
       return finalizeRun();
     }, gate.lease?.runId);
-    live.stopWatching = () => watchdog.stop();
+    live.stopWatching = () => {
+      watchdog.stop();
+      checked.close();
+    };
     live.ended = untrack;
 
     // Process SSE events, capture complete event, and forward non-complete events
@@ -3862,13 +3881,7 @@ async function regenerateAnswersInternal(
         streamExtension.answer,
         checked,
       );
-      if (liveAnswer) {
-        checked.after(() => {
-          tellLiveAnswer(() => {
-            liveAnswer.text(checked.shown(contentAccumulator.getLiveAnswer()));
-          }, liveConversationId);
-        });
-      }
+      copies?.tell();
     });
 
     const writeAnswered = async (): Promise<void> => {
@@ -7023,6 +7036,8 @@ export async function redactRecordsEverywhere(
   orgId: string,
   recordIds: string[],
   steps: RecordDeleteSteps,
+  // The request of a redaction run again, already recorded (`reopenRedactions`); absent for a new delete.
+  reopened?: string,
 ): Promise<Record<string, unknown>> {
   const { journal, runHistory, approvals, artifacts } = steps;
   // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
@@ -7030,10 +7045,11 @@ export async function redactRecordsEverywhere(
   // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
   // among the citations about to be marked, which the sweep then no longer lists.
   // One request of this call: `finishRedaction` marks the records finished only while no later request replaced it.
-  const request = randomUUID();
+  const request = reopened ?? randomUUID();
   // Requested before any step reads a store: a delete of another source of the same answer counts this one as gone
   // in its journal pass, and a run admitted meanwhile finds the records requested (`admittedHistoryCheck`).
-  await convRepo().requestRedaction(orgId, recordIds, request);
+  if (reopened === undefined)
+    await convRepo().requestRedaction(orgId, recordIds, request);
   // The journal's refs stay until the steps below have used the runs they name (memories, approvals): a failure leaves
   // them, so a retry finds those runs again.
   const journalChanged: { events: number; forget?: () => Promise<void> } =
@@ -7043,6 +7059,7 @@ export async function redactRecordsEverywhere(
   let searchesChanged = await searches().dropRecords(orgId, recordIds);
   const changed = await convRepo().redactRecordText(orgId, recordIds, {
     request,
+    ...(reopened !== undefined && { stillRequested: true }),
     beforeMarking: async () => {
       // The histories runs of these conversations were admitted with, and the memories their turns proposed: a
       // failure leaves the citations unmarked, so the sweep runs the redaction again. Outside the redaction's own unit
@@ -7100,7 +7117,8 @@ export const admittedHistoryCheck =
       admitted.sessionId,
       admitted.orgId,
       convRepo(),
-      (orgId, recordIds) => redactRecordsEverywhere(orgId, recordIds, steps),
+      (orgId, recordIds, request) =>
+        redactRecordsEverywhere(orgId, recordIds, steps, request),
     );
   };
 
@@ -7161,7 +7179,8 @@ export const finishRecordsInternal = async (
 
 /**
  * The deleted-record sweep: a page of the records whose redaction a request left unfinished, or an older release
- * finished, in the token's org; it runs them again (`redactRecordsEverywhere`).
+ * finished, in the token's org; it runs them again (`redactRecordsEverywhere`). With `finished`, the other requested
+ * records: it takes back those asked for something that still exists.
  */
 export const unfinishedRecordsInternal = async (
   req: AuthenticatedServiceRequest,
@@ -7171,9 +7190,10 @@ export const unfinishedRecordsInternal = async (
   try {
     const orgId = req.tokenPayload?.orgId as string | undefined;
     if (!orgId) throw new BadRequestError('Organization ID is required');
-    const { after, limit } = req.body as {
+    const { after, limit, finished } = req.body as {
       after?: string | null;
       limit?: number;
+      finished?: boolean;
     };
     res
       .status(HTTP_STATUS.OK)
@@ -7182,6 +7202,7 @@ export const unfinishedRecordsInternal = async (
           orgId,
           after ?? null,
           limit ?? UNFINISHED_RECORDS_MAX,
+          { finished: finished === true },
         ),
       );
   } catch (error) {
@@ -7191,8 +7212,9 @@ export const unfinishedRecordsInternal = async (
 
 /**
  * The deleted-record sweep, in an org whose graph holds no record: which of these records a redaction was already asked
- * for (cited or only read), so their text is cleared again and no other record's is. And which of them an unredacted
- * citation still names (`cited`): redacting one of those empties the answers that cite it.
+ * for (cited or only read), so their text is cleared again and no other record's is; `requests` gives each one's last
+ * request. And which of them an unredacted citation still names (`cited`): redacting one of those empties the answers
+ * that cite it.
  */
 export const redactedRecordsInternal = async (
   req: AuthenticatedServiceRequest,
@@ -7203,7 +7225,8 @@ export const redactedRecordsInternal = async (
     const orgId = req.tokenPayload?.orgId as string | undefined;
     if (!orgId) throw new BadRequestError('Organization ID is required');
     const { recordIds } = req.body as { recordIds: string[] };
-    const redacted = await convRepo().listRedactedRecordIds(orgId, recordIds);
+    const requests = await convRepo().listRedactionRequests(orgId, recordIds);
+    const redacted = requests.map((r) => r.recordId);
     const cited: string[] = [];
     let after: string | null = null;
     do {
@@ -7217,7 +7240,27 @@ export const redactedRecordsInternal = async (
       cited.push(...page.recordIds);
       after = page.next;
     } while (after !== null);
-    res.status(HTTP_STATUS.OK).json({ redacted, cited });
+    res.status(HTTP_STATUS.OK).json({ redacted, requests, cited });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: these redactions were asked for something that still exists, so they are taken back in the
+ * token's org, each only while no later request replaced the one the sweep read.
+ */
+export const withdrawRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { requests } = req.body as { requests: RedactionRequestRef[] };
+    const withdrawn = await convRepo().withdrawRedactions(orgId, requests);
+    res.status(HTTP_STATUS.OK).json({ withdrawn });
   } catch (error) {
     next(error);
   }

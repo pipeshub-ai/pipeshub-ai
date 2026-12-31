@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.ai_models import REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS
+
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
@@ -308,6 +310,50 @@ class TestVisionVerdict:
         assert any(b.get("type") == "image_url" for b in blocks)
 
 
+_VOYAGE_MULTIMODAL_URL = "https://api.voyageai.com/v1/multimodalembeddings"
+
+
+class _FakeVoyage:
+    """Stands in for `requests.post` in `app.utils.custom_embeddings`, answering in the shape
+    https://docs.voyageai.com/reference/multimodal-embeddings-api documents; records every call."""
+
+    def __init__(self, dimension: int = 1024, *, refuse_images: bool = False) -> None:
+        self.dimension = dimension
+        self.refuse_images = refuse_images
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs) -> MagicMock:
+        self.calls.append(kwargs)
+        body = kwargs["json"]
+        if self.refuse_images and self._is_image_call(kwargs):
+            refused = MagicMock(status_code=400, headers={})
+            refused.json.return_value = {"detail": "The input is not a valid image."}
+            return refused
+        count = len(body.get("inputs") or body.get("input") or [])
+        response = MagicMock(status_code=200, headers={})
+        response.json.return_value = {
+            "object": "list",
+            "data": [{"object": "embedding", "embedding": [0.01] * self.dimension, "index": i} for i in range(count)],
+            "model": body["model"],
+            "usage": {"total_tokens": 1},
+        }
+        return response
+
+    @staticmethod
+    def _is_image_call(call: dict) -> bool:
+        return any(
+            part.get("type") == "image_base64"
+            for item in call["json"].get("inputs", []) for part in item["content"]
+        )
+
+    def image_calls(self) -> list[dict]:
+        return [c for c in self.calls if self._is_image_call(c)]
+
+
+def _voyage_config(model: str) -> dict:
+    return {"provider": "voyage", "configuration": {"model": model, "apiKey": "pa-test-key"}, "isMultimodal": True}
+
+
 class TestImageEmbeddingProbe:
     """`isMultimodal` on an embedding model is what makes indexing send images
     down the image-embedding path; only a handful of providers implement one."""
@@ -438,6 +484,106 @@ class TestImageEmbeddingProbe:
         assert reason not in resp.body.decode()
         logged = " ".join(str(arg) for c in logger.warning.call_args_list for arg in c.args)
         assert reason in logged
+
+    async def test_the_image_probe_embeds_through_a_retry_free_build_of_the_checked_model(self, mock_request) -> None:
+        """Voyage's image provider embeds through `dense_embeddings`; without it every image fails. Its SDK retries
+        would run inside the gateway's, so the probe gets its own build with none; the text model keeps its own."""
+        provider = MagicMock()
+        provider.supports_multimodal.return_value = True
+        provider.embed_images = AsyncMock(return_value=[MagicMock(embedding=[0.2] * 1024)])
+        built: list[MagicMock] = []
+        build_kwargs: list[dict] = []
+
+        def build_model(**kwargs) -> MagicMock:
+            model = MagicMock()
+            model.embed_documents.return_value = [[0.1] * 1024]
+            built.append(model)
+            build_kwargs.append(kwargs)
+            return model
+
+        with patch(f"{MODULE}.get_embedding_model", side_effect=build_model), \
+             patch(FACTORY) as factory:
+            factory.create.return_value = provider
+            from app.api.routes.health import perform_embedding_health_check
+            resp = await perform_embedding_health_check(
+                mock_request, _embedding_config(isMultimodal=True), MagicMock(),
+            )
+
+        assert resp.status_code == 200
+        assert len(built) == 2
+        built[0].embed_documents.assert_called()  # the text probe
+        assert build_kwargs[0].get("sdk_retries") is None  # the text model keeps its SDK retries
+        handed = factory.create.call_args.args[0].dense_embeddings
+        assert handed is built[1]
+        text_build = {k: v for k, v in build_kwargs[0].items() if k != "sdk_retries"}
+        assert build_kwargs[1] == {**text_build, "sdk_retries": 0}  # same provider, config and model
+
+    async def test_voyage_requests_carry_a_finite_timeout(self, mock_request) -> None:
+        """They run in `to_thread_settled`, which waits for a stalled request even after a cancel: without a transport
+        timeout the probe's own deadline could never answer."""
+        fake = _FakeVoyage()
+        with patch("app.utils.custom_embeddings.requests.post", new=fake):
+            from app.api.routes.health import perform_embedding_health_check
+            resp = await perform_embedding_health_check(mock_request, _voyage_config("voyage-multimodal-3"), MagicMock())
+
+        assert resp.status_code == 200, json.loads(resp.body)
+        assert fake.image_calls()
+        assert {c["timeout"] for c in fake.calls} == {REMOTE_EMBEDDING_REQUEST_TIMEOUT_SECONDS}
+
+    async def test_a_voyage_refusal_of_the_image_is_sent_once(self, mock_request) -> None:
+        """A 400 comes back the same however often it is sent: the gateway, the image call's one retry layer, sends it
+        once, and the client's own retries must not repeat it underneath."""
+        fake = _FakeVoyage(refuse_images=True)
+        # No waits between client retries, so a regression fails on the count rather than on the test timeout.
+        with patch("app.utils.custom_embeddings.requests.post", new=fake), \
+             patch("tenacity.wait_exponential.__call__", return_value=0):
+            from app.api.routes.health import perform_embedding_health_check
+            resp = await perform_embedding_health_check(mock_request, _voyage_config("voyage-multimodal-3"), MagicMock())
+
+        assert resp.status_code == 400
+        assert len(fake.image_calls()) == 1
+
+    @pytest.mark.parametrize("model", ["voyage-multimodal-3", "voyage-multimodal-3.5"])
+    async def test_a_voyage_multimodal_model_passes_the_image_probe(self, mock_request, model) -> None:
+        """Real model, factory, provider and gateway; only Voyage's HTTP answer is faked."""
+        fake = _FakeVoyage()
+        with patch("app.utils.custom_embeddings.requests.post", new=fake):
+            from app.api.routes.health import perform_embedding_health_check
+            resp = await perform_embedding_health_check(mock_request, _voyage_config(model), MagicMock())
+
+        body = json.loads(resp.body)
+        assert resp.status_code == 200, body
+        assert body["capabilities"]["multimodal"] is True
+        image_calls = fake.image_calls()
+        assert len(image_calls) == 1
+        assert image_calls[0]["url"] == _VOYAGE_MULTIMODAL_URL
+        part = image_calls[0]["json"]["inputs"][0]["content"][0]
+        assert part["image_base64"].startswith("data:image/png;base64,")
+
+    async def test_each_model_in_a_list_is_image_probed_through_its_own_text_model(self, mock_request) -> None:
+        fake = _FakeVoyage()
+        with patch("app.utils.custom_embeddings.requests.post", new=fake):
+            from app.api.routes.health import perform_embedding_health_check
+            resp = await perform_embedding_health_check(
+                mock_request, _voyage_config("voyage-multimodal-3, voyage-multimodal-3.5"), MagicMock(),
+            )
+
+        assert resp.status_code == 200, json.loads(resp.body)
+        assert [c["json"]["model"] for c in fake.image_calls()] == ["voyage-multimodal-3", "voyage-multimodal-3.5"]
+
+    async def test_a_voyage_text_model_flagged_multimodal_fails_the_probe(self, mock_request) -> None:
+        """A text model would embed the image's base64 as text: a valid-looking, meaningless vector."""
+        fake = _FakeVoyage()
+        with patch("app.utils.custom_embeddings.requests.post", new=fake):
+            from app.api.routes.health import perform_embedding_health_check
+            resp = await perform_embedding_health_check(mock_request, _voyage_config("voyage-3.5"), MagicMock())
+
+        body = json.loads(resp.body)
+        assert resp.status_code == 400
+        assert "no image-embedding support" in body["message"]
+        assert body["details"]["hint"].startswith("Uncheck Multimodal")
+        assert fake.calls, "the text probe should still have run"
+        assert "data:image" not in json.dumps([c["json"] for c in fake.calls])
 
     async def test_a_text_only_model_is_not_probed_for_images(self, mock_request) -> None:
         with self._patch_text_embedding(), \

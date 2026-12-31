@@ -9,9 +9,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import CollectionNames
 from app.edition import extra_node_collections
 from app.migrations.graph_to_pg.model import (
     EDGE,
+    LINK_REF_TYPES,
     NODE,
     PG_EDGE_COLL,
     collapsed,
@@ -24,6 +26,7 @@ from app.migrations.graph_to_pg.ports import (
     Stream,
     UnknownShape,
     refuse_rows_not_copied,
+    source_removal_left,
 )
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
@@ -32,6 +35,7 @@ from app.services.graph_db.arango.arango_http_provider import (
 from app.services.graph_db.arango.connector_delete import DELETE_NOTES
 from app.services.graph_db.attr_rev import RECORD_VALUES
 from app.services.graph_db.deletion_log import DELETION_LOG
+from app.services.graph_db.ingest_rows import INGEST_COLLECTIONS
 from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 
 if TYPE_CHECKING:
@@ -41,6 +45,8 @@ if TYPE_CHECKING:
 _NODES = frozenset([*(n for n, _ in NODE_COLLECTIONS), *extra_node_collections(), *MEMORY_NODE_COLLECTIONS])
 _EDGES = frozenset(n for n, _ in EDGE_COLLECTIONS)
 _NOT_COPIED = frozenset({DELETION_LOG, RECORD_VALUES})      # created on every install, empty until their release switch is on
+# The provider's own collections, not graph data: never copied. Preflight refuses a copy while a custom source exists (stage.py).
+NOT_GRAPH = frozenset(INGEST_COLLECTIONS)
 _PAGE = "FOR d IN @@c FILTER d._key > @after SORT d._key LIMIT @k RETURN d"
 _PAIRS = "FOR e IN @@c COLLECT f = e._from, t = e._to WITH COUNT INTO n FILTER n > 1 RETURN [f, t]"
 _OF_PAIRS = "FOR p IN @pairs FOR e IN @@c FILTER e._from == p[0] AND e._to == p[1] RETURN e"
@@ -48,6 +54,9 @@ _OF_PAIRS = "FOR p IN @pairs FOR e IN @@c FILTER e._from == p[0] AND e._to == p[
 _CROSS = "FOR l IN @@a FOR e IN @@b FILTER e._from == l._from AND e._to == l._to RETURN [l, e]"
 # the org a document names, as org_of reads it (orgId, else org_id): the PostgreSQL writer refuses a node or edge naming another org
 _FOREIGN = "FOR d IN @@c LET o = d.orgId != null ? d.orgId : d.org_id FILTER o != null AND o != @org COLLECT WITH COUNT INTO n RETURN n"
+# link references PostgreSQL has no key for (``_ekey``): the copy would stop at the first one it read
+_UNKEYED_LINKS = ("FOR e IN @@c FILTER e.kind NOT IN @kinds OR (e.kind == 'REFERS_TO' AND (e.relation == null OR e.part == null)) "
+                  "COLLECT kind = e.kind AGGREGATE n = COUNT(1), first = MIN(e._key) RETURN [kind, n, first]")
 _PAIR_BATCH = 1000
 
 
@@ -62,8 +71,8 @@ class ArangoReader:
 
     async def streams(self) -> list[Stream]:
         names = await self._aql("FOR c IN COLLECTIONS() FILTER !STARTS_WITH(c.name, '_') RETURN c.name", {})
-        # Not graph data: a connector delete's own, made by the first one and empty when none is running (``preflight``).
-        names = [n for n in names if n != DELETE_NOTES]
+        # Not graph data: the custom sources' rows, and a connector delete's own, made by the first one and empty when none is running (``preflight``).
+        names = [n for n in names if n not in NOT_GRAPH and n != DELETE_NOTES]
         unknown = sorted(n for n in names if n not in _NODES and n not in _EDGES and n not in _NOT_COPIED)
         if unknown:
             raise UnknownShape(f"collections with no mapping to the PostgreSQL graph: {unknown}")
@@ -96,7 +105,14 @@ class ArangoReader:
         if await self._c.collection_exists(DELETE_NOTES, raise_on_error=True) and await self.count(Stream(NODE, DELETE_NOTES)):
             # The notes hold the ids the delete stashed before deleting; a retry on PostgreSQL would not find the ones already gone.
             problems.append(Problem("connector_delete_running", "connector deletes are running or failed partway: finish or retry them, then copy"))
+        problems += source_removal_left(sum([await self.count(Stream(NODE, c)) for c in INGEST_COLLECTIONS
+                                             if await self._c.collection_exists(c, raise_on_error=True)]))
         edges = {s.coll for s in streams if s.kind == EDGE}
+        links = CollectionNames.LINK_REFS.value
+        if links in edges and (unkeyed := await self._aql(_UNKEYED_LINKS, {"@c": links, "kinds": LINK_REF_TYPES})):
+            problems += [Problem("link_reference", f"{links}: {n} edges of kind {kind!r} are of no kind this version knows, or name no relation or part; "
+                                 f"the first by key is {first}") for kind, n, first in unkeyed]
+            edges.remove(links)      # they have no PostgreSQL key to compare below
         candidates = []          # edges sharing a pair with another: the rows that may become one PostgreSQL row
         for coll in sorted(edges):
             pairs = await self._aql(_PAIRS, {"@c": coll})

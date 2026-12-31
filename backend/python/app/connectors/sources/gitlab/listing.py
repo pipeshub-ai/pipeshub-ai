@@ -8,13 +8,17 @@ checkpoint then moves past it, so it is not read again until it changes.
 Here every request asks again from the last update time already read, so a move or a
 removal cannot shift anything past the reader. GitLab's ``updated_after`` is inclusive,
 so the items at that exact time come back and are dropped by id.
+
+The end date of the Modified filter is not sent to GitLab. An item changed after it has
+left the filter, and only a search without an upper bound shows that: by the same change
+people may have lost it. Such an item comes back as a ``LeftWindow``, for the caller to remove.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from itertools import islice
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from app.sources.client.gitlab.gitlab import GitLabResponse
 
@@ -34,8 +38,17 @@ def _updated(item: object) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+class LeftWindow(NamedTuple):
+    """An item changed after the end date of the Modified filter: what its removal needs, not its text, as a project
+    can hold very many of them."""
+
+    id: int
+    iid: int
+    updated_at: str
+
+
 class UpdateOrderedListing:
-    """Reads every item updated in ``[updated_after, updated_before]``, oldest change first."""
+    """Reads every item updated since ``updated_after``, oldest change first."""
 
     def __init__(self, runtime: "RuntimeHelper", page_size: int = _PAGE_SIZE) -> None:
         self.runtime = runtime
@@ -47,13 +60,19 @@ class UpdateOrderedListing:
         *,
         project_id: int,
         updated_after: datetime | None,
-        updated_before: datetime | None,
+        window_end: datetime | None,
         created_after: datetime | None,
         created_before: datetime | None,
     ) -> GitLabResponse:
-        """``success=False`` with what was read so far when a page fails."""
+        """``success=False`` with what was read so far when a page fails. An item changed after ``window_end`` is a
+        ``LeftWindow``."""
         by_id: dict[int, Any] = {}
         cursor = updated_after
+
+        def take(items: list[Any]) -> None:
+            for item in items:
+                left = window_end is not None and _updated(item) > window_end
+                by_id[item.id] = LeftWindow(item.id, item.iid, item.updated_at) if left else item
 
         async def page(after: datetime | None, before: datetime | None, number: int) -> tuple[GitLabResponse, bool]:
             """One page, and whether GitLab says another follows (``x-next-page``): the
@@ -86,12 +105,11 @@ class UpdateOrderedListing:
                                   status_code=res.status_code)
 
         while True:
-            res, more = await page(cursor, updated_before, 1)
+            res, more = await page(cursor, None, 1)
             if not res.success:
                 return failed(res)
             items = list(res.data or [])
-            for item in items:
-                by_id[item.id] = item
+            take(items)
             if not more or not items:
                 break
             last = _updated(items[-1])
@@ -106,12 +124,9 @@ class UpdateOrderedListing:
                 res, more = await page(last, instant_end, number)
                 if not res.success:
                     return failed(res)
-                for item in res.data or []:
-                    by_id[item.id] = item
+                take(res.data or [])
                 number += 1
             cursor = last + _ONE_MS
-            if updated_before is not None and cursor > updated_before:
-                break
         ordered = sorted(by_id.values(), key=lambda i: (_updated(i), i.id))
         return GitLabResponse(success=True, data=ordered)
 

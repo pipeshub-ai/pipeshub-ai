@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import httpx
 import pytest
@@ -33,6 +34,7 @@ from app.connectors.core.sync.run_context import (
     unread_parts,
 )
 from app.connectors.sources.microsoft.common.outlook_folders import notify_sync_outcome
+from tests.support.log_capture import assert_not_logged
 
 HELP = "helpdesk@contoso.com"
 HELP_INBOX = "help-inbox"
@@ -68,6 +70,34 @@ class TestOutlookPersonalSharedMailboxes:
         assert help_calls and all(bearer(r) == f"Bearer {delegated_token(1)}" for r in help_calls)
         assert not [r for r in personal_api.requests if ANA in personal_api.path_of(r)]
         assert personal.full_sync_coverage().complete is True
+
+    async def test_its_log_lines_do_not_hold_its_address(self, personal, personal_api, caplog, monkeypatch) -> None:
+        serve_me_delta(personal_api, {
+            None: page([], delta_link=me_delta_url("D1")), "D1": page([], delta_link=me_delta_url("D1")),
+        })
+        self.serve_help(personal_api, message("h1", "Printer down"))
+        pick_shared_mailboxes(personal, HELP)
+
+        def fail_for_it(name: str) -> None:
+            real = getattr(personal, name)
+
+            async def call(org_id: str, user: Any, *args: object, **kwargs: object) -> Any:  # noqa: ANN401
+                if user.source_user_id.startswith("shared:"):
+                    raise RuntimeError(f"no answer for {HELP}")
+                return await real(org_id, user, *args, **kwargs)
+
+            monkeypatch.setattr(personal, name, call)
+
+        with caplog.at_level(logging.DEBUG, logger=personal.logger.name):
+            await personal.run_sync()
+            fail_for_it("_create_all_thread_edges_for_user")
+            await personal.run_sync()
+            fail_for_it("_process_single_folder_messages")
+            await personal.run_sync()
+
+        records = [r for r in caplog.records if r.name == personal.logger.name]
+        assert any("(shared mailbox)" in r.getMessage() for r in records)
+        assert_not_logged(records, HELP)
 
     async def test_an_exclusion_saved_through_the_api_syncs_no_shared_mailbox(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})

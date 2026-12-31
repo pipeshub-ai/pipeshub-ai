@@ -43,6 +43,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     PushOutcome,
     PushRecordSkipped,
 )
+from app.connectors.services.owed_files import save_owed_files
 from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
@@ -57,6 +58,7 @@ from app.services.graph_db.push_claim import (
     PushSet,
 )
 from app.services.storage_documents import StorageDocuments, StorageUploadError
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from . import contract as C
@@ -737,7 +739,13 @@ class KbPushService:
                 HEAL[outcome] += 1
 
     async def _cleanup(self, org_id: str, kb_id: str, document_ids: list[str]) -> None:
-        for event in build_stored_document_cleanup_events(org_id=org_id, document_ids=document_ids, connector_id=kb_id):
+        events = build_stored_document_cleanup_events(org_id=org_id, document_ids=document_ids, connector_id=kb_id)
+        try:
+            # The record has already let go of these files, so an event that is not sent leaves them to the saved entry.
+            await save_owed_files(self.kb_service.config_service, events)
+        except Exception as e:
+            log_failure(logger, "push.replaced_files_not_saved", e, level=logging.WARNING, include_error_text=False, connector_id=kb_id)
+        for event in events:
             try:
                 await self.publish_event(event)
             except Exception as e:

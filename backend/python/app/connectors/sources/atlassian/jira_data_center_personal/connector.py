@@ -295,9 +295,8 @@ class JiraDataCenterPersonalConnector(JiraDataCenterConnector):
                 )
             else:
                 self.logger.info(
-                    "Jira DC Personal connector %s: creator_email=%s",
+                    "Jira DC Personal connector %s: the creator has an email",
                     self.connector_id,
-                    self.creator_email,
                 )
 
             # The creator's user-app link is the gate. Projects inherit from the app.

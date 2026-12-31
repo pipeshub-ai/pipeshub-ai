@@ -952,6 +952,140 @@ async def test_a_partners_drive_the_filter_lets_in_again_comes_back(partnership:
     await p.check()
 
 
+async def test_what_one_orgs_sync_moves_asks_about_or_waits_for_changes_nothing_in_the_other(partnership: Partnership) -> None:
+    """Both orgs sync drives and files with the same ids, and Alice has the same address in both. Only our Google account
+    changes: a file moves to another drive, Alice is refused another one while there is no answer for Bob, and a third one
+    can't be read when its folder enters our selection."""
+    p, ours, theirs = partnership, partnership.ours, partnership.theirs
+    files, two = ("moves", "asked", "waits"), "0ATWO"
+    for drive in (FOREIGN, two):
+        p.change(lambda w, drive=drive: w.add_drive(drive, drive, {DAVE: "organizer", ERIN: "reader", CAROL: "organizer"}))
+        p.change(lambda w, drive=drive: w.folder(f"picked-{drive}", "picked", parent=drive))
+    p.change(lambda w: w.folder("beside", "beside", parent=two))
+    p.change(lambda w: w.add_item("moves", "moves.txt", parent=f"picked-{FOREIGN}"))
+    p.change(lambda w: w.add_item("asked", "asked.txt", parent=f"picked-{FOREIGN}", perms=[
+        {"type": "user", "role": "reader", "emailAddress": who} for who in (ALICE, BOB)]))
+    p.change(lambda w: w.add_item("waits", "waits.txt", parent="beside"))
+    ours.filters(folder_ids={"operator": "in", "type": "list", "value": [f"picked-{FOREIGN}", f"picked-{two}"]})
+    await p.sync()
+    ours.world.drives[FOREIGN]["members"][CAROL] = "reader"  # nobody we sync reads its files' sharing any more
+    await ours.sync()
+    assert [await ours.opens(*x) for x in ((CAROL, "moves"), (ALICE, "asked"), (CAROL, "waits"))] == [True, True, False]
+    assert await p.crossings() == []
+
+    def calls(who: str, file_id: str) -> int:
+        return sum(1 for c in ours.http.calls("GET", f"/drive/v3/files/{file_id}") if c.identity == who)
+
+    async def held(sim: Sim) -> list[object]:
+        """What the org stores of the files, who opens them, and the checks its sync still owes."""
+        out: list[object] = []
+        with sim.bound():
+            nodes = await sim.provider.get_nodes_by_filters(
+                CollectionNames.RECORDS.value, {"connectorId": sim.connector_id}, raise_on_error=True)
+            out.append(sorted(json.dumps(n, sort_keys=True, default=str) for n in nodes))
+            owed = await sim.connector.drive_delta_sync_point.read_sync_point("drive_holder_recheck") or {}
+            out.append(sorted(owed.get("items") or []))
+        out += [(who, f) for who in (*sim.people, *sim.guests) for f in files if await sim.opens(who, f)]
+        return out
+
+    before = await held(theirs)
+    assert {(who, f) for who in (DAVE, ERIN) for f in files} <= {*before[2:]} and (ALICE, "asked") in before
+    world, google = ours.world, {"answers": False}
+    world._mutate("moves", lambda: world._bump("moves", parents=[f"picked-{two}"], driveId=two))
+    world.files["asked"].perms[:] = [{"type": "user", "role": "reader", "emailAddress": BOB}]
+    ours.http.fail("GET", "/drive/v3/files/asked", 403, "insufficientFilePermissions", when=lambda r: r.identity == ALICE)
+    ours.http.fail("GET", "/drive/v3/files/(asked|waits)(/permissions)?", 500, "backendError",
+                   when=lambda r: r.identity != ALICE and not google["answers"])
+    await ours.full_resync(unlink=False)
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
+    assert (await held(ours))[1] == ["asked::round"], "the question about Bob is owed"
+    assert calls(CAROL, "moves") and calls(ALICE, "asked") and calls(BOB, "asked"), "each was asked about by its id"
+    assert (await ours.record("moves")).external_record_group_id == two
+    assert [await ours.opens(*x) for x in ((CAROL, "moves"), (ALICE, "asked"), (CAROL, "waits"))] == [True, True, False]
+
+    world.move("beside", f"picked-{two}")
+    await ours.sync()
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
+    assert ours.incomplete and not await ours.opens(CAROL, "waits")
+    waited = calls(CAROL, "waits")
+    await ours.sync()
+    assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
+    assert calls(CAROL, "waits") > waited, "nothing changed at Google: it is on the list of those to read again"
+    assert ours.incomplete
+
+    google["answers"] = True
+    for _ in range(2):
+        await ours.sync()
+        assert await held(theirs) == before and await p.crossings() == [], "the other org is as it was"
+    assert not ours.incomplete and (await held(ours))[1] == []
+    assert [await ours.opens(*x) for x in ((CAROL, "moves"), (ALICE, "asked"), (CAROL, "waits"))] == [True, False, True]
+    await theirs.sync()
+    assert not theirs.incomplete and (await held(theirs))[1:] == before[1:]
+    assert await p.crossings() == []
+
+
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+@pytest.mark.parametrize("roles", ["viewers", "a writer"])
+@pytest.mark.parametrize("sharee", ["read first", "read last"])
+@pytest.mark.parametrize("what", ["moves", "stays"])
+async def test_a_file_shared_with_a_person_who_is_no_member_follows_its_folder(
+    sim: Sim, what: str, sharee: str, roles: str, then: str,
+) -> None:
+    """The person is not told the file's folder. The members are: a changed file that did not move stays theirs, one
+    moved below a limited folder does not."""
+    shared, members = (ALICE, (BOB, CAROL)) if sharee == "read first" else (CAROL, (ALICE, BOB))
+    foreign(sim, {members[0]: "writer" if roles == "a writer" else "reader", members[1]: "reader"}, files=0)
+    for folder in ("F", "G"):
+        sim.world.folder(folder, folder, parent=FOREIGN)
+    sim.world.limit("G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[{"type": "user", "role": "reader", "emailAddress": shared}])
+    await sim.sync()
+    assert await sim.wrong(["c"]) == [] and await sim.opens(members[1], "c")
+    if what == "moves":
+        sim.world.move("c", "G")
+    else:
+        sim.world.rename("c", "new.txt")
+    for step in (then, "sync", "full_resync", "sync"):
+        await (sim.sync() if step == "sync" else sim.full_resync())
+        assert await sim.wrong(["c"]) == [] and not sim.incomplete, step
+
+
+@pytest.mark.parametrize("then", ["sync", "full_resync"])
+async def test_a_file_that_moves_below_a_limited_folder_during_a_sync_stays_there_for_later_readers(
+    sim: Sim, monkeypatch: pytest.MonkeyPatch, then: str,
+) -> None:
+    """Alice is shown it in F, then Bob, who has G, in G. Carol, read last, is no member and is told no folder."""
+    foreign(sim, {ALICE: "reader", BOB: "reader"}, files=0)
+    sim.world.folder("F", "F", parent=FOREIGN)
+    sim.world.folder("G", "G", parent=FOREIGN, perms=[{"type": "user", "role": "reader", "emailAddress": BOB}])
+    sim.world.limit("G")
+    sim.world.add_item("c", "c.txt", parent="F", perms=[{"type": "user", "role": "reader", "emailAddress": CAROL}])
+    await sim.sync()
+    assert await sim.wrong(["c"]) == []
+    process, readers = sim.connector._process_drive_item, []
+
+    async def then_moves(metadata: dict, user_id: str, user_email: str, *args: object, **kwargs: object) -> object:
+        update = await process(metadata, user_id, user_email, *args, **kwargs)
+        if metadata["id"] == "c":
+            readers.append((user_email, metadata.get("parents")))
+            if user_email == ALICE and sim.world.files["c"].meta["parents"] == ["F"]:
+                sim.world.move("c", "G")
+        return update
+
+    monkeypatch.setattr(sim.connector, "_process_drive_item", then_moves)
+    sim.world.rename("c", "new.txt")
+    await (sim.sync() if then == "sync" else sim.full_resync())
+    assert readers == [(ALICE, ["F"]), (BOB, ["G"]), (CAROL, [])]
+    assert (await sim.record("c")).parent_external_record_id == "G"
+    # The first reader was read before it moved: what that read gave ends with the next sync.
+    assert await sim.wrong(["c"]) == (["EXTRA alice c"] if then == "sync" else [])
+    await sim.sync()
+    assert await sim.wrong(["c"]) == []
+    for step in ("sync", "full_resync", "sync"):
+        await (sim.sync() if step == "sync" else sim.full_resync())
+        assert await sim.wrong(["c"]) == [], step
+
+
 async def test_a_manager_keeps_an_item_whose_folder_its_first_reader_cannot_see(sim: Sim) -> None:
     """Alice writes the item first, with its folder hidden from her, and Bob's own pass does not get through: he is a
     Manager, who keeps access below a limited folder, so the grants Alice's pass stores are not hers alone."""

@@ -234,7 +234,7 @@ async def test_queued_duplicates_of_the_finished_record_are_promoted_within_its_
     await record(w, "d7", indexingStatus="QUEUED", connectorId="c9", **same)                  # another connector's copy of the same file is still a duplicate
     with other_org():
         await w.nodes("records", {"_key": "d8", "indexingStatus": "QUEUED", "orgId": "x", **same})
-    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1") == 2
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", run_md5="m") == 2
     for k in ("d1", "d7"):
         d = await w.p.get_document(k, "records")
         assert (d["indexingStatus"], d["hasIndexedCopy"], d["virtualRecordId"], d["extractionStatus"], d["isDirty"]) == ("COMPLETED", True, "v1", "NOT_STARTED", False), "owes its enrichment; the follower settles it"
@@ -244,9 +244,9 @@ async def test_queued_duplicates_of_the_finished_record_are_promoted_within_its_
     assert ref["duplicateReconcilePending"] is True and ref["duplicateReconcileAttempts"] == 0 and ref["duplicateReconcileDueAt"] > 0
     with other_org():
         assert (await w.p.get_document("d8", "records")) is None
-    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1") == 0         # nothing queued is left
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", run_md5="m") == 0         # nothing queued is left
     await record(w, "d9", indexingStatus="QUEUED", **same)
-    assert await w.p.update_queued_duplicates_status("ref", "FAILED", None, reason="boom") == 1
+    assert await w.p.update_queued_duplicates_status("ref", "FAILED", None, reason="boom", run_md5="m") == 1
     d = await w.p.get_document("d9", "records")
     assert (d["indexingStatus"], d["extractionStatus"], d["reason"]) == ("FAILED", "FAILED", "boom") and "virtualRecordId" not in d and "hasIndexedCopy" not in d
     assert "duplicateReconcilePending" in await w.p.get_document("ref", "records")
@@ -261,10 +261,10 @@ async def test_promoted_ids_gets_the_copies_the_promotion_wrote(w: World) -> Non
     with other_org():
         await w.nodes("records", {"_key": "x1", "indexingStatus": "QUEUED", "orgId": "x", **same})
     promoted = ["earlier"]
-    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", promoted_ids=promoted) == 2
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", promoted_ids=promoted, run_md5="m") == 2
     assert promoted[0] == "earlier" and sorted(promoted[1:]) == ["q1", "q2"]
     again: list[str] = []
-    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", promoted_ids=again) == 0 and again == []
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1", promoted_ids=again, run_md5="m") == 0 and again == []
 
 
 async def test_queued_duplicates_are_skipped_when_the_reference_cannot_promote_them(w: World) -> None:
@@ -274,12 +274,12 @@ async def test_queued_duplicates_are_skipped_when_the_reference_cannot_promote_t
     await record(w, "noorg", indexingStatus="COMPLETED", md5Checksum="m", orgId=None)
     await record(w, "dup", indexingStatus="QUEUED", md5Checksum="m")
     for ref in ("nomd5", "noorg", "missing"):
-        assert await w.p.update_queued_duplicates_status(ref, "COMPLETED", "v") == 0
+        assert await w.p.update_queued_duplicates_status(ref, "COMPLETED", "v", run_md5="m") == 0
     assert await field(w, "dup", "indexingStatus") == "QUEUED"
     with other_org():
-        assert await w.p.update_queued_duplicates_status("indexing", "FAILED") == 0
+        assert await w.p.update_queued_duplicates_status("indexing", "FAILED", run_md5="m") == 0
     await record(w, "pending", indexingStatus="COMPLETED", extractionStatus="QUEUED", md5Checksum="m")       # indexed, still classifying
-    assert await w.p.update_queued_duplicates_status("pending", "COMPLETED", "v") == 1
+    assert await w.p.update_queued_duplicates_status("pending", "COMPLETED", "v", run_md5="m") == 1
     assert await field(w, "dup", "indexingStatus") == "COMPLETED"
     assert await field(w, "dup", "extractionStatus") == "NOT_STARTED"
 
@@ -292,10 +292,10 @@ async def test_a_failed_promotion_answers_minus_one_and_the_next_call_promotes(w
     async def boom(*a: object, **k: object) -> None:
         raise ConnectionError("down")
     monkeypatch.setattr(w.p, "batch_update_nodes", boom)
-    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v") == -1
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v", run_md5="m") == -1
     assert await field(w, "dup", "indexingStatus") == "QUEUED"
     monkeypatch.setattr(w.p, "batch_update_nodes", real)
-    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v") == 1
+    assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v", run_md5="m") == 1
 
 
 # ---- no org ----------------------------------------------------------------------------------------------------------------------------------
@@ -317,11 +317,12 @@ def test_every_method_of_the_module_is_in_the_no_org_cases() -> None:
 
 # the methods whose org argument is required: a call names it, and a None one is refused (never the ambient org by default)
 NAMED_ORG = {"get_user_sync_state", "update_user_sync_state"}
+KEYWORDS = {**dict.fromkeys(NAMED_ORG, {"org_id": None}), "update_queued_duplicates_status": {"run_md5": "m"}}
 
 
 @pytest.mark.parametrize("name", sorted(CALLS))
 async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_provider, name: str) -> None:
-    kwargs = {"org_id": None} if name in NAMED_ORG else {}
+    kwargs = KEYWORDS.get(name, {})
     with pytest.raises(MissingOrgContext):
         await getattr(pg_provider, name)(*CALLS[name], **kwargs)
     if name == "backfill_indexed_copy_flags":

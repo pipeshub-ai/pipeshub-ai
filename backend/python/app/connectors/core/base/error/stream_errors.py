@@ -69,6 +69,16 @@ _OUTAGE = {SOURCE_OUTAGE_HEADER: "1"}
 SOURCE_PAUSED_SCOPE_HEADER = "X-Source-Paused-Scope"
 SOURCE_PAUSED_SCOPE_CONNECTOR = "connector"
 
+# On a 429 with Retry-After: the item waits for something at the source to settle (a setting just changed), not for a
+# rate limit. The indexer gives it a wait of its own: for this record alone, in the detail's words, counted apart, and
+# bounded from the record's own first wait. A fixed value, never upstream text.
+SOURCE_WAIT_HEADER = "X-Source-Wait"
+SOURCE_WAIT_SETTLING = "settling"
+
+# On the internal indexing stream's 200: the body starts with keep-alive spaces while the connector is still building
+# it (app/connectors/api/padded_stream.py), so the indexer's overall limit does not apply to it.
+STREAM_PADDED_HEADER = "X-Stream-Padded"
+
 
 def mark_connector_paused(exc: HTTPException) -> HTTPException:
     """Mark a 429 that carries Retry-After as a pause of the whole connector; any other answer is left as it is."""
@@ -164,6 +174,16 @@ def map_source_status(
     # Remaining 4xx: the source understood us and refused. The item is not
     # retrievable as requested, which is not a malformed-request 400.
     return refused(HttpStatusCode.UNPROCESSABLE_ENTITY.value, _NOT_DOWNLOADABLE)
+
+
+def source_settling(message: str, *, retry_after_s: int) -> HTTPException:
+    """429 for an item the source can serve once something there settles; ``message`` says what it waits for, written
+    for the person who sees the record."""
+    return HTTPException(
+        HttpStatusCode.TOO_MANY_REQUESTS.value,
+        message,
+        headers={**_REFUSAL, "Retry-After": str(retry_after_s), SOURCE_WAIT_HEADER: SOURCE_WAIT_SETTLING},
+    )
 
 
 def not_downloadable(message: str, *, connector: str | None = None) -> HTTPException:
@@ -317,6 +337,10 @@ def to_stream_error(exc: BaseException, *, connector: str | None = None) -> HTTP
     if _is_unreachable(exc):
         return _source_outage(HttpStatusCode.BAD_GATEWAY.value, _UNAVAILABLE, connector)
 
+    # Our own settings store did not answer.
+    if _is_a(exc, "FilterSettingsUnavailableError"):
+        return HTTPException(HttpStatusCode.SERVICE_UNAVAILABLE.value, _INTERNAL_UNAVAILABLE)
+
     # Unclassified: the message can carry tokens, signed URLs or internal
     # hostnames, so the caller logs it and the client gets a stable string.
     return HTTPException(HttpStatusCode.INTERNAL_SERVER_ERROR.value, _UNKNOWN)
@@ -419,9 +443,12 @@ def _unwrap_retry_error(exc: BaseException) -> BaseException | None:
 
 def _response_header(exc: BaseException, name: str) -> str | None:
     """Read a header off an SDK exception's response, if present."""
-    # ``response`` for httpx/requests-style errors; ``response_info`` for the Box SDK's BoxAPIError.
-    for attr in ("response", "response_info"):
-        headers = getattr(getattr(exc, attr, None), "headers", None)
+    # ``response`` for httpx/requests-style errors; ``response_info`` for the Box SDK's BoxAPIError; the Graph SDK's
+    # (kiota) ``APIError`` keeps them as ``response_headers``.
+    holders = ((getattr(exc, "response", None), "headers"), (getattr(exc, "response_info", None), "headers"),
+               (exc, "response_headers"))
+    for holder, attr in holders:
+        headers = getattr(holder, attr, None)
         if headers is None:
             continue
         try:

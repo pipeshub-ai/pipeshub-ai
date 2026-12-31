@@ -26,6 +26,7 @@ flowchart LR
 | `request_context.py` | `RequestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
 | `auth.py` | `authMiddleware`, `AuthRejected`, `require_scopes`, `require_service_token`, `deny_service_tokens`, `service_token_org`, `PRE_ORG_SERVICE_ROUTES`; `confirmed_role`: wrap `fetch_caller_role` with it in any role check made after sign-in, so no answer from Node is the sign-in 503, never "not an administrator". The one exception is `may_receive_measurement_frames`: it gates optional fields of an answer, not the answer, so no answer from Node within `MEASUREMENT_ROLE_TIMEOUT_S` drops the fields and the turn goes on (a refused token is still 401) |
 | `token_policy.py` | Regular vs service tokens, `ACCEPTED_SERVICE_SCOPES` |
+| `ingest_scope.py` | `accepts_ingest_token`, `route_accepts_ingest`: the only routes a `connector:ingest` token reaches |
 | `caller_role.py` | `fetch_caller_role`: asks Node whether a token is still live and what role the caller has; `CallerRoleCache` |
 | `admin_gate.py` | `require_admin_caller`: a dependency that lets only org admins through; no answer from Node is the sign-in 503, as at sign-in |
 | `body_limit.py` | `BodyLimitMiddleware`: 413 for an oversized POST, PUT or PATCH body on an exact path |
@@ -59,6 +60,8 @@ flowchart LR
 **A valid signature does not prove a session or an OAuth/PAT token is live.** `resolve_request_role` asks Node through `fetch_caller_role`: a refusal is 401, no answer is 503 `unconfirmed` with `Retry-After: 5`. Fail closed; never treat an unknown answer as valid. Session answers are reused for `SESSION_CHECK_CACHE_SECONDS` (default 30), and only while Node's `_replay` state under the session-end prefix reads `done` (missing, `running` or unparsable: remembered answers are bypassed, and concurrent requests for the same token can still share one lookup; unreadable: 503 `unconfirmed` at once, without asking Node); a failed read of the session-end store drops every remembered answer. Service tokens are not checked there. `fetch_caller_role` forwards only the `Authorization` and MCP relay headers, never cookies, and only ASCII values (the HTTP client cannot encode the rest). Tested in `test_caller_role.py` and `test_auth_reasons.py`.
 
 **Every check reads the same credential.** A request that sends `Authorization` or the MCP relay header more than once is the 401 `repeated_header` (`repeats_a_credential_header`), refused before the token is read, so no check picks a copy. Tested in `test_auth_single_credential_header.py`.
+
+**A `connector:ingest` token is refused unless the route is marked.** It belongs to a client that pushes content to a custom source. `isJwtTokenValid` refuses it by default (`scope_not_accepted`); put `@accepts_ingest_token` (`ingest_scope.py`) under the route decorator to let one through, and only on a push route. With `ENABLE_CUSTOM_SOURCES` off or unreadable the route counts as unmarked. Tested in `tests/unit/api/test_ingest_scope.py`, which probes every route of every service; a route that answers without a token is listed in its `PUBLIC`.
 
 **The org comes from the verified token, never from the request.** `_bind_org_context` binds the token's `orgId`. A service token without one is 401 except on `PRE_ORG_SERVICE_ROUTES`, which must match docs/org-context.md; `test_org_context_binding.py` pins both.
 

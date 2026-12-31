@@ -11,6 +11,7 @@ import { DATE_ONLY_FIELDS, dateOnlyApiName, isoDay } from './date-only-fields';
  * the two lists.
  */
 export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
+  'commenterCount',
   'deferralPending',
   'waitingMarker',
   'strandRepublish',
@@ -30,6 +31,7 @@ export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'lastRepublishedAt',
   'republishCount',
   'firstQueuedAt',
+  'rebuildClaimToken',
   'failedAt',
   'indexingAttempts',
   'pageCount',
@@ -225,6 +227,7 @@ export const ITEM_ONLY_LINKS: ReadonlySet<string> = new Set([
   'ZAMMAD',
   'ZENDESK',
   'ZOOM',
+  'CUSTOM SOURCE',
 ]);
 
 /**

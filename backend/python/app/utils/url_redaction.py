@@ -201,6 +201,50 @@ def redact_url(url: str) -> str:
     return urlunparse((parsed.scheme, hostinfo, parsed.path or "", "", "", ""))
 
 
+# What ends an address inside a path, raw or percent-encoded. A quote inside a name (`o'brien`) or before the @ does not.
+_PATH_TOKEN_END = re.compile(
+    r"""([/"(),;:]|%2[289C]|%3[AB]|(?<![A-Za-z0-9])(?:'|%27)|(?:'|%27)(?![A-Za-z0-9@]|%(?:25)*40))""", re.IGNORECASE
+)
+_ENCODED_SLASH = re.compile(r"(%(?:25)*2F)", re.IGNORECASE)
+_AT_SIGN = re.compile(r"@|%(?:25)*40")  # raw, or percent-encoded once or more
+_ENCODED_DOT = re.compile(r"%(?:25)*2E", re.IGNORECASE)
+
+
+def _holds_email(token: str) -> bool:
+    before, *after = _AT_SIGN.split(_ENCODED_DOT.sub(".", token))
+    # A domain has a dot and no number as its last label, so `@alice` and `package@1.2.3` are no address.
+    names = [part.rstrip(".").rpartition(".") for part in after]
+    return any(bool(domain and last and not last[0].isdigit()) for domain, _, last in names) and bool(before or len(after) > 1)
+
+
+def _mask_addresses(token: str) -> str:
+    """The name of an address may hold an encoded slash, so what stands before one is masked with it; a slash after the
+    address ends it."""
+    if not _AT_SIGN.search(token):
+        return token
+    pieces = _ENCODED_SLASH.split(token)  # text at even places, the slashes between
+    shown: list[str] = []
+    start = 0
+    for i in range(0, len(pieces), 2):
+        if _holds_email(pieces[i]):
+            shown += [REDACTED, *pieces[i + 1:i + 2]]
+            start = i + 2
+    return "".join(shown + pieces[start:])
+
+
+def redact_url_for_request_log(url: str) -> str:
+    """``redact_url`` with each email address in the path masked too, for the log line of a request: Microsoft Graph and
+    Google name a mailbox or a calendar by its address there. Not part of ``redact_url``, whose result is also shown to
+    the person who entered the URL. Linear in the length of the URL."""
+    shown = redact_url(url)
+    scheme, separator, rest = shown.partition("://")
+    host, slash, path = rest.partition("/")
+    if not _AT_SIGN.search(path):
+        return shown
+    masked = "".join(_mask_addresses(token) for token in _PATH_TOKEN_END.split(path))
+    return f"{scheme}{separator}{host}{slash}{masked}"
+
+
 def is_ambiguous_url(url: str) -> bool:
     """True when *url* has an authority whose host the parsers disagree on (``redact_url`` shows
     ``<redacted-url>`` for it), so a pass that keeps part of the URL cannot tell what is a password."""

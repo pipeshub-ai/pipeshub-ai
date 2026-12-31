@@ -119,6 +119,7 @@ import {
   readRecordsInternal,
   redactedRecordsInternal,
   unfinishedRecordsInternal,
+  withdrawRecordsInternal,
   finishRecordsInternal,
   admittedHistoryCheck,
   updateAgent,
@@ -172,6 +173,7 @@ import {
   citedRecordsSchema,
   readRecordsSchema,
   unfinishedRecordsSchema,
+  withdrawRecordsSchema,
   finishRecordsSchema,
   agentChatsSoftDeleteSchema,
   enterpriseSearchCreateSchema,
@@ -290,6 +292,7 @@ function requireTurnDeps(container: Container): ConversationTurnDeps {
 }
 import {
   fillDefaultChatModel,
+  recordAnsweringModel,
   requireChatModel,
 } from '../utils/default-chat-model';
 import { requireConfirmedStorage } from '../../configuration_manager/utils/require-confirmed-storage';
@@ -573,6 +576,14 @@ export function createConversationalRouter(container: Container): Router {
     authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
     ValidationMiddleware.validate(finishRecordsSchema),
     finishRecordsInternal,
+  );
+
+  // The same sweep: redactions an earlier one asked for a record group or an app that still exists are taken back.
+  router.post(
+    '/internal/records/withdraw',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_PURGE),
+    ValidationMiddleware.validate(withdrawRecordsSchema),
+    withdrawRecordsInternal,
   );
 
   // The same sweep's pass over the records whose redaction was left unfinished, or finished by an older release.
@@ -1402,6 +1413,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     ? container.get<KeyValueStoreService>('KeyValueStoreService')
     : undefined;
   const agentModel = requireChatModel(keyValueStoreService);
+  const answeringModel = recordAnsweringModel(keyValueStoreService);
 
   const agentAttachmentUpload = createMulter({
     storage: multer.memoryStorage(),
@@ -1468,7 +1480,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     agentModel,
     ...firstSend,
     guards.caller(),
-    oncePerRunId(createAgentConversation(appConfig, turnDeps)),
+    answeringModel(oncePerRunId(createAgentConversation(appConfig, turnDeps))),
   );
 
   router.post(
@@ -1488,7 +1500,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     guards.caller(),
     agentTurn,
     legacyAgentTurn,
-    oncePerRunId(streamAgentConversation(appConfig, turnDeps)),
+    answeringModel(oncePerRunId(streamAgentConversation(appConfig, turnDeps))),
   );
 
   router.post(
@@ -1505,7 +1517,9 @@ export function createAgentConversationalRouter(container: Container): Router {
     turnRoleGuard,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    oncePerRunId(addMessageToAgentConversation(appConfig, turnDeps)),
+    answeringModel(
+      oncePerRunId(addMessageToAgentConversation(appConfig, turnDeps)),
+    ),
   );
 
   router.post(
@@ -1526,7 +1540,9 @@ export function createAgentConversationalRouter(container: Container): Router {
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    oncePerRunId(addMessageStreamToAgentConversation(appConfig, turnDeps)),
+    answeringModel(
+      oncePerRunId(addMessageStreamToAgentConversation(appConfig, turnDeps)),
+    ),
   );
 
   // Slack bot entry points. They carry a scoped token, not an OAuth/PAT token, so
@@ -1548,10 +1564,12 @@ export function createAgentConversationalRouter(container: Container): Router {
     legacyAgentTurn,
     guards.authorize('send', 'agent'),
     guards.runLease('agent'),
-    addMessageStreamToAgentConversationInternal(
-      appConfig,
-      turnDeps,
-      keyValueStoreService,
+    answeringModel(
+      addMessageStreamToAgentConversationInternal(
+        appConfig,
+        turnDeps,
+        keyValueStoreService,
+      ),
     ),
   );
 
@@ -1573,7 +1591,13 @@ export function createAgentConversationalRouter(container: Container): Router {
     guards.caller(),
     slackAgentRun,
     legacyAgentTurn,
-    streamAgentConversationInternal(appConfig, turnDeps, keyValueStoreService),
+    answeringModel(
+      streamAgentConversationInternal(
+        appConfig,
+        turnDeps,
+        keyValueStoreService,
+      ),
+    ),
   );
 
   router.post(
@@ -1630,7 +1654,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     legacyAgentTurn,
     guards.authorize('regenerate', 'agent'),
     guards.runLease('agent', { op: 'regenerate' }),
-    oncePerRunId(regenerateAgentAnswers(appConfig, turnDeps)),
+    answeringModel(oncePerRunId(regenerateAgentAnswers(appConfig, turnDeps))),
   );
 
   const authenticate = authMiddleware.authenticate;
@@ -2040,6 +2064,9 @@ export function createScheduledTurnPipelines(
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
   const defaultChatModel = fillDefaultChatModel(container);
+  const keyValueStoreService = container.isBound('KeyValueStoreService')
+    ? container.get<KeyValueStoreService>('KeyValueStoreService')
+    : undefined;
   return {
     assistant: [
       authMiddleware.authenticate,
@@ -2068,12 +2095,10 @@ export function createScheduledTurnPipelines(
       ...extensions.firstSend(container),
       guards.caller(),
       legacyTurnMetrics('agent', prometheusChatPathMetrics),
-      requireChatModel(
-        container.isBound('KeyValueStoreService')
-          ? container.get<KeyValueStoreService>('KeyValueStoreService')
-          : undefined,
+      requireChatModel(keyValueStoreService),
+      recordAnsweringModel(keyValueStoreService)(
+        streamAgentConversation(appConfig, turnDeps),
       ),
-      streamAgentConversation(appConfig, turnDeps),
     ] as RequestHandler[],
   };
 }

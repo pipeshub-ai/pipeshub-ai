@@ -2,10 +2,11 @@
 
 import logging
 from collections.abc import Iterator
-from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.exceptions.indexing_exceptions import RecordDeletedError
 from app.models.entities import EntityRecord, EntityType
 from app.modules.transformers.entity_vectorstore import EntityWriteOutcome
@@ -398,6 +399,9 @@ class TestSyncRecordGroupEntity:
             {"id": "u-ann", "name": "Ann Lee", "email": "ann@acme.com"},
             {"id": "u-bob", "name": None, "email": "bob@acme.com"},
         ])
+        orch.graph_provider.get_person_nodes = AsyncMock(return_value=[
+            {"id": "u-bob", "collection": "users", "name": None, "email": "bob@acme.com"},
+        ])
         ctx = self._make_ctx_with_group(record_group_id="rg-1")
         ctx.record.record_name = "Q3 plan.pdf"
 
@@ -409,6 +413,24 @@ class TestSyncRecordGroupEntity:
         assert [(e.entity_id, e.name) for e in people.args[0]] == [("u-ann", "Ann Lee"), ("u-bob", "bob@acme.com")]
         assert people.args[0][0].connector_ids == ["conn-1"] and people.args[0][0].record_group_ids == ["rg-1"]
         orch.graph_provider.get_record_people.assert_awaited_once_with("rec-001", "org-1")
+
+    @pytest.mark.asyncio
+    async def test_a_person_without_a_name_who_is_no_member_gets_no_point_named_by_address(self) -> None:
+        orch = self._make_orchestrator_with_evs()
+        nodes = [
+            {"id": "p-none", "name": None, "email": "none@else.com"},
+            {"id": "p-as-name", "name": "as@else.com", "email": "as@else.com"},
+            {"id": "p-with", "name": "Zed <zed@else.com>", "email": None},
+            {"id": "p-zed", "name": "Zed", "email": "zed@else.com"},
+        ]
+        orch.graph_provider.get_record_people = AsyncMock(return_value=nodes)
+        orch.graph_provider.get_person_nodes = AsyncMock(
+            return_value=[{**n, "collection": "person"} for n in nodes[:3]])
+
+        await orch._sync_record_linked_entities("rec-001", "org-1", "conn-1", None, "FILE")
+
+        calls = orch.entity_vector_store.upsert_entities_batch.await_args_list
+        assert [(e.entity_id, e.name) for c in calls for e in c.args[0]] == [("p-zed", "Zed")]
 
     @pytest.mark.asyncio
     async def test_the_account_a_record_belongs_to_gets_a_point(self) -> None:
@@ -474,6 +496,9 @@ class TestSyncRecordGroupEntity:
         orch.graph_provider.get_record_people = AsyncMock(return_value=[
             {"id": "u-ann", "name": " ", "email": "ann@acme.com"},
             {"id": "u-nobody", "name": "", "email": None},
+        ])
+        orch.graph_provider.get_person_nodes = AsyncMock(return_value=[
+            {"id": "u-ann", "collection": "users", "name": " ", "email": "ann@acme.com"},
         ])
         ctx = self._make_ctx_with_group(record_group_id="rg-1")
 
@@ -871,6 +896,24 @@ class TestIndexedWriteWhenEnrichmentFollows:
         assert row["extractionDeferred"] is True
         # The dispatch reads the same decision, so it cannot queue what this left unqueued.
         assert ctx.settings["enrichment_deferred"] is True
+        assert not ctx.settings["enrichment_follows"]
+
+    @pytest.mark.asyncio
+    async def test_a_custom_source_leaves_classification_for_first_use_with_the_setting_off(self) -> None:
+        """A load of a million items must not make a million model calls."""
+        orch = _make_orchestrator()
+        ctx = _make_ctx()
+        ctx.record.connector_name = Connectors.CUSTOM_SOURCE
+        ctx.settings = {"enrichment_follows": True}
+
+        with patch(
+            "app.modules.transformers.sink_orchestrator.is_classify_on_first_use_enabled",
+            AsyncMock(return_value=False),
+        ):
+            await orch._update_indexing_status(ctx)
+
+        row = orch.graph_provider.update_node_fields_if.await_args.args[2]
+        assert (row["extractionStatus"], row["extractionDeferred"]) == ("NOT_STARTED", True)
         assert not ctx.settings["enrichment_follows"]
 
     @pytest.mark.asyncio
@@ -1659,15 +1702,19 @@ class TestRevisionStampFollowsTheSource:
 
         await orch._update_indexing_status(ctx)
 
-        assert orch.graph_provider.update_node_fields_if.await_args.args[2]["md5Checksum"] == "indexed"
+        row = orch.graph_provider.update_node_fields_if.await_args.args[2]
+        if skip_blob:
+            assert "md5Checksum" not in row, "a rebuild reads no source: the record keeps the checksum the next sync compares with"
+        else:
+            assert row["md5Checksum"] == "indexed"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("hashed", "stored"), [("indexed", "indexed"), (None, "saved-meanwhile")])
+    @pytest.mark.parametrize(("hashed", "stored"), [("indexed", "indexed"), (None, None)])
     async def test_the_stored_blocks_carry_the_checksum_of_the_bytes_they_were_read_from(
         self, hashed: str | None, stored: str,
     ) -> None:
         """The record is read from the graph after the bytes were hashed and a save came in between; a later rebuild trusts what
-        is stored with the blocks. A run that hashed nothing leaves the record's checksum."""
+        is stored with the blocks. A run that hashed nothing names none: the record's may be of other bytes."""
         from app.models.entities import RecordType
         from app.models.record_convert import convert_record_dict_to_record
         from app.modules.indexing.connector_off_events import (

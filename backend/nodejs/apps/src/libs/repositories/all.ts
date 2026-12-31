@@ -27,6 +27,7 @@ import { getSemanticSearchRepository } from './semantic-search';
 import { getSessionFamilyRepository } from './session-family';
 import { getSlackThreadRepository } from './slack-thread';
 import { getSlackUserLinkRepository } from './slack-user-link';
+import { getUsedAddressRepository } from './used-address';
 import { getUserRepository } from './user';
 
 /** Every repository, by directory. A test keeps this list equal to the directories. */
@@ -59,6 +60,7 @@ export const REPOSITORIES: Record<string, () => unknown> = {
   'session-family': getSessionFamilyRepository,
   'slack-thread': getSlackThreadRepository,
   'slack-user-link': getSlackUserLinkRepository,
+  'used-address': getUsedAddressRepository,
   user: getUserRepository,
 };
 

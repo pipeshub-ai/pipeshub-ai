@@ -188,7 +188,7 @@
   "oauth authorize: bad enum, bad url, missing": {
     "code": "VALIDATION_ERROR",
     "statusCode": 400,
-    "message": "Response type must be one of: code.\nClient id is required.\nRedirect uri must be a valid web address (URL).\nScope is required.\nState is required.",
+    "message": "Response type must be one of: code.\nClient id is required.\nRedirect uri must be a valid web address (URL).\nState is required.",
     "errors": [
       {
         "field": "query.response_type",
@@ -206,12 +206,6 @@
         "field": "query.redirect_uri",
         "message": "Redirect uri must be a valid web address (URL).",
         "code": "INVALID_STRING",
-        "value": ""
-      },
-      {
-        "field": "query.scope",
-        "message": "Scope is required.",
-        "code": "INVALID_TYPE",
         "value": ""
       },
       {

@@ -233,6 +233,79 @@
     },
     {
       "schemaVersion": 1,
+      "ref": "mcp:pipeshub/attio@c.30167510e3eb",
+      "kind": "mcp",
+      "publisher": "pipeshub",
+      "name": "attio",
+      "version": "c.30167510e3eb",
+      "orgId": null,
+      "provenance": "release",
+      "source": {
+        "type": "release"
+      },
+      "display": {
+        "name": "Attio",
+        "description": "People, companies, deals, notes, tasks, and meetings in your Attio CRM workspace.",
+        "icon": "/icons/connectors/attio.png",
+        "categories": [
+          "crm",
+          "sales",
+          "contacts"
+        ],
+        "hidden": false
+      },
+      "riskClass": "write-external",
+      "configSchema": {
+        "transport": "streamable_http",
+        "defaultAuthMode": "oauth",
+        "supportedAuthModes": [
+          "oauth"
+        ],
+        "command": null,
+        "args": [],
+        "requiredEnv": [],
+        "optionalEnv": [],
+        "defaultUrl": "https://mcp.attio.com/mcp",
+        "urlEditable": false,
+        "requireOauthClient": false,
+        "authorizationUrl": "https://app.attio.com/oidc/authorize",
+        "tokenUrl": "https://app.attio.com/oidc/token",
+        "defaultScopes": [],
+        "authorizationParams": {},
+        "clientSecretPrefix": null,
+        "supportsDcr": true,
+        "documentationUrl": "https://docs.attio.com/mcp/overview",
+        "authHint": null,
+        "category": "sales",
+        "capabilities": [
+          "Look up people and companies",
+          "Create and update CRM records",
+          "Log notes and follow-up tasks",
+          "Search meetings and call recordings"
+        ],
+        "readOnly": false,
+        "replacedBy": null
+      },
+      "credentialRequirements": [
+        {
+          "mode": "oauth",
+          "owners": [
+            "agent",
+            "user"
+          ],
+          "provider": "attio"
+        }
+      ],
+      "descriptors": {
+        "kind": "tool",
+        "items": []
+      },
+      "descriptorSetDigest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "deprecated": false,
+      "createdAt": 0
+    },
+    {
+      "schemaVersion": 1,
       "ref": "mcp:pipeshub/box@c.79e1afa54c97",
       "kind": "mcp",
       "publisher": "pipeshub",

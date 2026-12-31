@@ -647,7 +647,7 @@ class GraphConnectorOffFilter:
 
 # The revision a run indexes, read with the record before anything is downloaded, for the write that marks it indexed.
 # Never read after the download: the stamp must not name bytes newer than the ones indexed.
-_run_revision: ContextVar[tuple[str, str | None] | None] = ContextVar("indexed_revision_run", default=None)
+_run_revision: ContextVar[tuple[str, str | None, object] | None] = ContextVar("indexed_revision_run", default=None)
 
 
 # The checksum of the bytes a run indexes, for the write that ends it. Filled in by the duplicate check, so it is a holder: what a
@@ -657,7 +657,7 @@ _run_checksum: ContextVar[dict[str, str | None] | None] = ContextVar("indexed_ch
 
 def begin_run_revision(record: Mapping[str, Any]) -> None:
     record_id = record.get("_key") or record.get("id")
-    _run_revision.set((str(record_id), record.get("externalRevisionId")) if record_id else None)
+    _run_revision.set((str(record_id), record.get("externalRevisionId"), record.get("createdAtTimestamp")) if record_id else None)
     _run_checksum.set({})
 
 
@@ -668,13 +668,22 @@ def note_run_checksum(record_id: str | None, md5_checksum: str | None) -> None:
         holder[record_id] = md5_checksum
 
 
+def run_checksum(record_id: str) -> str | None:
+    """The checksum a copy written by this run names: only what the run took of its own bytes. The record's may be of other bytes: a sync
+    saves the one of newer content at any time. Without one the copy names none, and is not shared."""
+    return (_run_checksum.get() or {}).get(record_id)
+
+
+def failed_checksum(record_id: str, read_md5: str | None) -> str | None:
+    """The checksum of the content a failed run speaks for: of the bytes it hashed, else ``read_md5`` (a run can fail before it has any)."""
+    return (_run_checksum.get() or {}).get(record_id, read_md5)
+
+
 def stamp_run_checksum(record: Record) -> None:
-    """For the write of the stored copy: give the record this run stores the checksum of the bytes it indexed, when it hashed them.
+    """For the write of the stored copy: it names the checksum of the bytes this run indexed (``run_checksum``).
 
     The record is read from the graph after the hashing, so a save made in between leaves newer content's checksum on it."""
-    holder = _run_checksum.get()
-    if holder is not None and record.id in holder:
-        record.md5_hash = holder[record.id]
+    record.md5_hash = run_checksum(record.id)
 
 
 def indexed_checksum_fields(record_id: str) -> dict[str, str | None]:
@@ -687,6 +696,21 @@ def indexed_checksum_fields(record_id: str) -> dict[str, str | None]:
     if holder is None or record_id not in holder or store_only_active():
         return {}
     return {"md5Checksum": holder[record_id]}
+
+
+def run_revision(record_id: str) -> tuple[bool, str | None]:
+    """Whether this run noted the revision of ``record_id`` when it began, and the one it noted."""
+    run = _run_revision.get()
+    if run is None or run[0] != record_id:
+        return False, None
+    return True, run[1] if isinstance(run[1], str) and run[1] else None
+
+
+def run_life(record_id: str) -> int | None:
+    """When the record this run read was created; None outside a run. A record deleted and written again under the same
+    id is another record, even with the same text."""
+    run = _run_revision.get()
+    return run[2] if run is not None and run[0] == record_id else None
 
 
 def indexed_revision_fields(record_id: str) -> dict[str, Any]:

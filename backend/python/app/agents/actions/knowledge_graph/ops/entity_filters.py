@@ -27,6 +27,7 @@ from app.agents.actions.knowledge_graph.ops.turn_people import (
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.agents.context.named_sources import nameable_source_ids
+from app.modules.agents.qna.chat_state import remember_shown_nodes
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.entity_permissions import (
     ORGANIZATION_ENTITY_TYPE,
@@ -201,6 +202,7 @@ def remember_record_groups(state: dict[str, Any], group_ids: Sequence[str]) -> N
         if group_id:
             record_scoped.setdefault(group_id, RECORD_GROUP_ENTITY_TYPE)
     state[RECORD_SCOPED_ENTITY_CACHE_KEY] = record_scoped
+    remember_shown_nodes(state, dict.fromkeys(group_ids, ""))
 
 
 def remember_trail_groups(

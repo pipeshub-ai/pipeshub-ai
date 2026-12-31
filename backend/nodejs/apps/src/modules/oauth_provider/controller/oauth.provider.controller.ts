@@ -1,3 +1,5 @@
+import { CONNECTOR_INGEST_SCOPE } from '../../../libs/utils/ingest-scope';
+import { INGEST_APP_CLIENT_ID_PREFIX } from '../constants/constants';
 import { injectable, inject } from 'inversify';
 import { Request, Response, NextFunction } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
@@ -188,15 +190,24 @@ export class OAuthProviderController {
     try {
       this.oauthTokenService.audienceFor(query.resource);
 
-      // Parse and validate scopes
-      const requestedScopes = this.scopeValidatorService.parseScopes(
-        query.scope,
-      );
+      // Parse and validate scopes. With none asked for, the consent page offers every scope the app may hold (for a
+      // dynamically registered client, what it was given at registration), and the POST carries the ones left ticked.
+      const scope = (query.scope ?? '').trim();
+      const requestedScopes =
+        scope !== ''
+          ? this.scopeValidatorService.parseScopes(scope)
+          : [...app.allowedScopes];
       const { granted, notGranted } =
         this.scopeValidatorService.resolveGrantedScopes(
           requestedScopes,
           app.allowedScopes,
         );
+      // Scope left out and nothing to offer (the app may hold no scope, or only retired ones): refused here, since
+      // such a consent page would have no scope to post for approve or deny. A request that names its scopes keeps its
+      // consent page, whose Deny posts them back.
+      if (scope === '' && granted.length === 0) {
+        throw new InvalidScopeError('The app is not allowed any scope');
+      }
 
       // RFC 9700: PKCE is REQUIRED for public clients
       if (!app.isConfidential && !query.code_challenge) {
@@ -989,13 +1000,21 @@ export class OAuthProviderController {
     // Parse requested scopes
     let scopes = app.allowedScopes;
     if (request.scope) {
-      const requestedScopes = this.scopeValidatorService.parseScopes(
-        request.scope,
-      );
-      this.scopeValidatorService.validateScopesForApp(
-        requestedScopes,
-        app.allowedScopes,
-      );
+      // A scope named twice is granted once.
+      const requestedScopes = [
+        ...new Set(this.scopeValidatorService.parseScopes(request.scope)),
+      ];
+      // A push client holds one scope that no other path may validate: it can name that one and nothing else.
+      if (app.clientId.startsWith(INGEST_APP_CLIENT_ID_PREFIX)) {
+        if (requestedScopes.some((s) => s !== CONNECTOR_INGEST_SCOPE)) {
+          throw new InvalidScopeError('Scopes not allowed for this app');
+        }
+      } else {
+        this.scopeValidatorService.validateScopesForApp(
+          requestedScopes,
+          app.allowedScopes,
+        );
+      }
       scopes = requestedScopes;
     }
 

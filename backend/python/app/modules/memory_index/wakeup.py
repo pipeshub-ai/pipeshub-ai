@@ -6,7 +6,7 @@ While ``ENVELOPE_SIGN`` is off nothing is signed, and the org is the one the con
 every other topic; while it is on, only a verified envelope names the org (a stripped message is refused here even in
 shadow mode). A wake-up carries no content, so a forged one can only ask for a pass the authority decides.
 Threat model: with signing off the broker is inside the trust boundary, as on every topic (a broker writer can already
-forge record, sync and delete events for any org), so which harness-on org's due catch-up runs is not guarded here;
+forge record, sync and delete events for any org), so which org's due catch-up runs is not guarded here;
 ``ENVELOPE_SIGN=true`` is that control. What is guarded: a hint for a partition Node never marked creates no state and
 spends nothing (``MemoryIndexHost.catch_up``, ``MemoryProjector.catch_up``), and the consumer keeps no inbox row for it.
 A malformed wake-up can never succeed and is dropped (``NonRetryableError``); a projection failure is logged once and

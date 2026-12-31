@@ -850,21 +850,26 @@ class TestVisited:
         assert differences(box_api, db, ["u-1", "u-2"]) == {}
 
     @pytest.mark.parametrize("status", [403, 404])
-    async def test_an_unread_all_files_root_leaves_the_full_sync_incomplete(self, box_api, db, checkpoints, status) -> None:
-        """u-1's root listing is refused: only u-1 reaches its Team, so a full sync that unlinked would take it."""
+    async def test_an_unread_all_files_root_takes_nothing_from_its_account(self, box_api, db, checkpoints, status) -> None:
+        """u-1's root listing is refused, and only u-1 reaches its Team. A 403 there says that Box refuses the account: its
+        content is left alone, and the unlink still takes what left Box elsewhere. A 404 says nothing certain, so the run
+        is incomplete and unlinks nothing."""
         add(box_api, db, "u-1")
         add(box_api, db, "u-2")
         box_api.add_folder("fold-t", "Team", "u-1")
         box_api.add_file("doc", "doc.txt", "u-1", parent="fold-t")
+        box_api.add_file("gone", "gone.txt", "u-2")
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         box_api.fail("GET", "/2.0/folders/0/items", status, times=100, as_user="u-1")
+        box_api.items.pop("gone")
 
         graph = await platform_full_sync(connector, checkpoints, db)
 
-        assert connector.full_sync_coverage().complete is False
-        graph.unlink_nodes_missed_by_full_sync.assert_not_awaited()
-        assert db.live("doc")
+        assert connector.full_sync_coverage().complete is (status == 403)
+        assert graph.unlink_nodes_missed_by_full_sync.await_count == (status == 403)
+        assert db.live("doc") and "doc" in db.readable(mail("u-1"))
+        assert db.live("gone") is (status == 404)
 
     async def test_a_sub_folder_one_lister_loses_is_listed_by_another(self, box_api, db, checkpoints) -> None:
         """R1-1c below the top: an external owner's Team (u-1 and u-2) holds Specs, whose listing answers u-1 404. The

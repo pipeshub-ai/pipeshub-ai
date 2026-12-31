@@ -25,6 +25,7 @@ import {
   addInTurn,
   checkSeats,
   SEAT_REFUSAL_AT_SIGN_IN,
+  seatRefusal,
   seatRoom,
   SERVICE_ACCOUNTS_HOLD_SEATS,
 } from '../../../../src/ee/modules/license/license-seats';
@@ -468,6 +469,8 @@ describe('licence seat limit', () => {
             created.push(u.email);
             return { ...u };
           }),
+        // nobody here has anything to close: the close step has its own tests
+        prepareReturn: async () => [],
         restoreByEmails: async (_org: string, emails: string[]) =>
           rows
             .filter((u) => emails.includes(u.email) && u.isDeleted)
@@ -494,6 +497,11 @@ describe('licence seat limit', () => {
       setIdentityPort();
       setGroupRepository();
       setActivityRepository();
+    });
+
+    it('the refusal names one user in the singular', () => {
+      expect(seatRefusal(1)).to.match(/^Your license covers 1 user\. /);
+      expect(seatRefusal(2)).to.match(/^Your license covers 2 users\. /);
     });
 
     it('a bulk add beyond the free seats fills them in the order given and refuses the rest', async () => {

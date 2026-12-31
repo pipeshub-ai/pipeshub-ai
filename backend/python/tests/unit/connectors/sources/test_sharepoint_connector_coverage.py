@@ -24,6 +24,7 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SiteMetadata,
     _sharepoint_filter_options_max_search_batches,
 )
+from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import CURRENT
 from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
     EVERYONE_EXCEPT_EXTERNAL,
 )
@@ -34,6 +35,10 @@ from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
 )
 
 MODULE = "app.connectors.sources.microsoft.sharepoint_online.connector"
+
+
+# Draft settings of a library with neither minor versions nor approval: readers see every current version.
+NO_DRAFTS = {"EnableMinorVersions": False, "EnableModeration": False, "DraftVersionVisibility": 0}
 
 
 def _make_connector(*, return_dep: bool = False):
@@ -52,8 +57,10 @@ def _make_connector(*, return_dep: bool = False):
     dep.get_records_in_record_group = AsyncMock(return_value=[])
     dsp = MagicMock()
     cs = MagicMock()
-    cs.get_config = AsyncMock()
+    cs.get_config = AsyncMock(return_value={})
     c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-1", "team", "test-user-id"))
+    c._library_draft_settings = AsyncMock(return_value=NO_DRAFTS)  # libraries without drafts (draft_visibility)
+    c._note_draft_settings = AsyncMock()  # and no stored draft settings to compare
     c.rate_limiter = AsyncMock()
     c.rate_limiter.__aenter__ = AsyncMock(return_value=None)
     c.rate_limiter.__aexit__ = AsyncMock(return_value=None)
@@ -76,7 +83,8 @@ def _rest_pages(*bodies) -> Callable[..., AsyncIterator[dict]]:
 
 
 def _role_assignment(member, role_name="Read") -> dict:
-    return {"Member": member, "RoleDefinitionBindings": {"results": [{"Name": role_name, "RoleTypeKind": 2}]}}
+    level = {"Name": role_name, "RoleTypeKind": 2, "BasePermissions": {"High": "176", "Low": "138612833"}}
+    return {"Member": member, "RoleDefinitionBindings": {"results": [level]}}
 
 
 class TestSharePointSiteUrlConstruction:
@@ -708,7 +716,7 @@ class TestSharePointGetPageContentExtended:
         )
         page_resp = MagicMock()
         page_resp.status_code = HTTPStatus.OK.value
-        page_resp.json.return_value = {"d": {"CanvasContent1": canvas}}
+        page_resp.json.return_value = {"d": {"CanvasContent1": canvas, "OData__UIVersionString": "1.0", "OData__ModerationStatus": 0}}
         mock_http = AsyncMock()
         mock_http.get = AsyncMock(side_effect=[page_resp])
         mock_http.__aenter__ = AsyncMock(return_value=mock_http)
@@ -734,7 +742,7 @@ class TestSharePointGetPageContentExtended:
         canvas = f"<div data-sp-webpartdata='{json.dumps(wp_data)}'></div>"
         page_resp = MagicMock()
         page_resp.status_code = HTTPStatus.OK.value
-        page_resp.json.return_value = {"d": {"CanvasContent1": canvas}}
+        page_resp.json.return_value = {"d": {"CanvasContent1": canvas, "OData__UIVersionString": "1.0", "OData__ModerationStatus": 0}}
         list_resp = MagicMock()
         list_resp.status_code = HTTPStatus.FORBIDDEN.value
         mock_http = AsyncMock()
@@ -1408,6 +1416,8 @@ class TestSharePointCheckUpdatedPageRecord:
         page_record.id = "rec-p"
         c._create_page_record = AsyncMock(return_value=page_record)
         c._get_page_permissions = AsyncMock(return_value=[])
+        # The library shows readers the current version (draft_visibility).
+        c._shown_page_version = AsyncMock(return_value=(CURRENT, None))
         c.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=True)
         result = await c._check_and_fetch_updated_page_record(record)
         assert result is not None
@@ -1448,6 +1458,8 @@ class TestSharePointCheckUpdatedPageRecord:
         page_record = MagicMock()
         c._create_page_record = AsyncMock(return_value=page_record)
         c._get_page_permissions = AsyncMock(return_value=[])
+        # The library shows readers the current version (draft_visibility).
+        c._shown_page_version = AsyncMock(return_value=(CURRENT, None))
         result = await c._check_and_fetch_updated_page_record(record)
         assert result is not None
         assert result[0].id == "rec-p"
@@ -1753,6 +1765,7 @@ class TestSharePointProcessSitePages:
             list_url="https://contoso.sharepoint.com/sites/a/_api/web/lists/getbytitle('Site%20Pages')",
             has_unique_role_assignments=False,
             unique_items={},
+            inheriting_items={"page-1", "page-2"},
         ))
         collected = []
         async for item in c._process_site_pages("site-1", "Site A"):

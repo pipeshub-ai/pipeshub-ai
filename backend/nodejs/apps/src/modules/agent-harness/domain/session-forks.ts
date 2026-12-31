@@ -10,6 +10,7 @@ import {
   allBehind,
   givenUnnamedWords,
   sourcesOfCopy,
+  withoutOlderText,
   type SourcesGiven,
 } from './sources-given';
 import { createHash } from 'node:crypto';
@@ -95,6 +96,8 @@ export interface ForkSourceMessage {
   /** The agent that wrote the answer, where it is not the one whose conversation it is. */
   respondingAgentKey?: string;
   content: string;
+  /** The content as the chat's page shows it to its other participants, where that is not `content` itself. */
+  othersContent?: string;
   /** Citations whose stored document still exists. */
   citations: ForkCitationLink[];
   fields: ForkedMessageFields;
@@ -109,6 +112,8 @@ export interface ForkSourceMessage {
   stored?: StoredAnswer;
   /** Itself a copy: one that names nobody was made before copies kept who said them. */
   copied?: boolean;
+  /** A deleted source emptied it, which its copy does not say. */
+  emptied?: true;
   /** It is stored with what a thread says (`holdsThreadText`), which only its sender's own copy keeps. */
   holdsThread?: true;
 }
@@ -286,7 +291,10 @@ export function foreignEarlier(
       message.messageType === 'bot_response' &&
       (message.senderId ?? ownerId) !== forkerId &&
       message.earlier !== undefined
-        ? withEarlierFiles(message, allBehind(message.fields))
+        ? withEarlierFiles(
+            message,
+            allBehind({ ...message.fields, label: message.label }),
+          )
         : undefined;
     return ids === undefined
       ? []
@@ -370,21 +378,39 @@ export function forkTranscript(
   const turns = withoutOthersThreads(messages, own)
     .map((message, index) => ({ message, index, answer: answerOf[index] }))
     .filter(({ message }) => TURN_MESSAGE_TYPES.has(message.messageType));
+  const isCopied = ({
+    message,
+    index,
+    answer,
+  }: (typeof turns)[number]): boolean =>
+    own(message) ? !left.has(String(index)) : passing.has(String(answer));
+  // An own answer after one the copy holds no more: what it was given of that one's text is told by nothing before it.
+  const firstLeft =
+    turns.find(
+      (turn) =>
+        turn.message.messageType === 'bot_response' &&
+        (turn.message.emptied === true || !isCopied(turn)),
+    )?.index ?? Infinity;
   return projectTurns<(typeof turns)[number], ForkedMessage>(
     turns,
-    ({ message, index, answer }) =>
-      own(message) ? !left.has(String(index)) : passing.has(String(answer)),
+    isCopied,
     ({ message, index, answer }) => ({
       messageType: message.messageType as ForkMessageType,
-      // Another person's question goes without the excerpt it quotes: only its author reads that.
+      // Another person's question goes without the excerpt it quotes: only its author reads that. Their reply to a card
+      // goes as the page shows it.
       content:
         own(message) || message.messageType !== 'user_query'
           ? message.content
-          : splitQuotedSelection(message.content).question,
+          : (message.othersContent ??
+            splitQuotedSelection(message.content).question),
       citations: message.citations,
       fields: withPartAuthor(
         withFilesBehind(
-          copiedFields(message, forkerId, ownerId, agentKey),
+          index > firstLeft
+            ? withoutOlderText(
+                copiedFields(message, forkerId, ownerId, agentKey),
+              )
+            : copiedFields(message, forkerId, ownerId, agentKey),
           message,
           passing.has(earlierOfAnswer(String(answer))),
         ),

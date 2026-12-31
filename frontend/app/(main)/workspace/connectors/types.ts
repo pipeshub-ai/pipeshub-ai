@@ -251,6 +251,8 @@ export interface SyncCustomField {
   unit?: string;
   /** Name of a group in `ConnectorSyncConfig.customFieldGroups`. */
   group?: string;
+  /** Not required (a blank falls back to the default), yet not labelled optional. */
+  hideOptional?: boolean;
   /** Shown only while, for every key, that field's current value is one of the listed values. */
   showWhen?: Record<string, unknown[]>;
 }
@@ -683,6 +685,8 @@ export interface LastSyncSummary {
   deferred?: number;
   pruned?: number;
   sitemapUrls?: number;
+  /** SharePoint: files (at the last complete read) and pages left out because they are not published there. */
+  unpublished?: number;
   stopReason?: 'max_pages' | 'time_limit' | 'stalled' | 'rate_limited' | 'start_not_recorded' | 'graph_busy' | null;
   resumed?: boolean;
   /** Records that still owe a read of their source version time, the reads in the last hour, and the estimated days until none are owed. */

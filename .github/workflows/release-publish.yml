@@ -117,8 +117,10 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
-  # Stops before any build a stable release that could not be signed, or a signing run nobody would have to approve.
-  # GitHub creates a missing environment with no protection on first use, so its reviewer is checked, not assumed.
+  # Stops before any build a stable release that could not be signed, or a tag run nobody would have to approve.
+  # Every build pushes a candidate to Docker Hub. For a pushed tag it uses release-build, which has no reviewer and accepts only
+  # v* tags (creating one is the go-ahead to build; `approve` is the one to sign and publish). A run started with "Run workflow" waits for the reviewer of dockerhub-publish.
+  # GitHub creates a missing environment with no protection on first use, so its rules are checked, not assumed.
   preflight:
     name: Release preflight
     needs: resolve
@@ -145,11 +147,19 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           SIGNING: ${{ vars.RELEASE_SIGNING }}
           ENVIRONMENT_JSON: ${{ runner.temp }}/release-signing.json
+          PUBLISH_ENVIRONMENT_JSON: ${{ runner.temp }}/dockerhub-publish.json
+          PUBLISH_REFS_JSON: ${{ runner.temp }}/dockerhub-publish-refs.json
+          BUILD_REFS_JSON: ${{ runner.temp }}/release-build-refs.json
+          # This job is in no environment, so it sees the token only if it is stored outside them.
+          HUB_TOKEN_OUTSIDE: ${{ secrets.DOCKERHUB_TOKEN != '' }}
           TAG_RULESETS_JSON: ${{ runner.temp }}/tag-rulesets.json
         run: |
           set -euo pipefail
           # Unreadable or absent leaves a file the check refuses.
           gh api "repos/$GITHUB_REPOSITORY/environments/release-signing" > "$ENVIRONMENT_JSON" || true
+          gh api "repos/$GITHUB_REPOSITORY/environments/dockerhub-publish" > "$PUBLISH_ENVIRONMENT_JSON" || true
+          gh api "repos/$GITHUB_REPOSITORY/environments/dockerhub-publish/deployment-branch-policies?per_page=100" > "$PUBLISH_REFS_JSON" || true
+          gh api "repos/$GITHUB_REPOSITORY/environments/release-build/deployment-branch-policies?per_page=100" > "$BUILD_REFS_JSON" || true
           # A public repository's rulesets are readable with this token, all but who may bypass them.
           : > "$TAG_RULESETS_JSON"
           ids="$(gh api "repos/$GITHUB_REPOSITORY/rulesets?includes_parents=true&per_page=100" \
@@ -219,10 +229,28 @@ jobs:
           echo "source=$source" >> "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
+  # The one approval of a pushed tag: the go-ahead to sign and publish if every check passes. It is asked for at the start and
+  # the builds do not wait for it, so it can be given at any time. `sign` and `promote` need it, and every gate besides.
+  # It counts for the first attempt only: a partial re-run keeps this job's result, so there both ask the reviewers themselves.
+  # A rehearsal from a branch signs nothing, so it asks nobody (release-signing accepts only release tags).
+  approve:
+    name: Approve signing and publishing
+    needs: [resolve, preflight]
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_type == 'tag' && 'release-signing' || 'release-rehearsal' }}
+    permissions: {}
+    steps:
+      - name: Approved
+        run: echo "Signing and publishing go ahead once every check has passed."
+
+  # ---------------------------------------------------------------------------
   build:
     name: Build ${{ matrix.variant }}
     needs: [resolve, preflight]
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
+    # spot=false, here and in the other builds: a spot machine can be taken away part way through (it was, 109 minutes into
+    # v2.0.0-rc.2), and the job then starts from the beginning.
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     strategy:
       fail-fast: false
       matrix:
@@ -277,6 +305,8 @@ jobs:
           KEYS: ${{ vars.PIPESHUB_LICENSE_PUBLIC_KEYS }}
         run: echo "keys=$(printf '%s' "$KEYS" | tr '\r\n' '  ')" >> "$GITHUB_OUTPUT"
 
+      # No build cache, here and for the sandbox: GitHub gives a tag's cache to that tag only, so the next release cannot
+      # read it, and writing the app's took 30 to 40 minutes.
       - name: Build and push candidate
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -297,8 +327,6 @@ jobs:
             PIPESHUB_LICENSE_KEYS_REQUIRED=true
           tags: |
             ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.variant == 'slim' && '-slim' || '' }}
-          cache-from: type=gha,scope=${{ matrix.variant }}
-          cache-to: type=gha,scope=${{ matrix.variant }},mode=max
 
       # Every later job takes the image by this digest, never by the candidate tag, which can move.
       - name: Record the candidate's digest
@@ -327,7 +355,8 @@ jobs:
   build-sandbox:
     name: Build sandbox
     needs: [resolve, preflight]
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -356,8 +385,6 @@ jobs:
           tags: |
             ${{ env.SANDBOX_IMAGE }}:${{ needs.resolve.outputs.candidate }}
             ${{ env.SANDBOX_IMAGE }}:${{ needs.resolve.outputs.candidate }}-slim
-          cache-from: type=gha,scope=sandbox
-          cache-to: type=gha,scope=sandbox,mode=max
 
       # Every later job takes the image by this digest, never by the candidate tag, which can move.
       - name: Record the candidate's digest
@@ -384,7 +411,8 @@ jobs:
   build-stores:
     name: Build ${{ matrix.image }}
     needs: [resolve, preflight]
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb/spot=false
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'dockerhub-publish' }}
     strategy:
       fail-fast: false
       matrix:
@@ -452,6 +480,21 @@ jobs:
           tags: |
             ${{ env.MIGRATE_IMAGE }}:${{ needs.resolve.outputs.candidate }}
 
+      # arm64 is emulated here, and now and then apt fails under QEMU with "getline (12: Cannot allocate memory)". Each try
+      # keeps the layers of the one before, and the next step pushes them from the same builder.
+      - name: Build the PostgreSQL layers
+        if: matrix.pg_major && steps.published.outputs.exists == 'false'
+        env:
+          PG_MAJOR: ${{ matrix.pg_major }}
+        run: |
+          for try in 1 2 3 4 5; do
+            if docker buildx build --platform linux/amd64,linux/arm64 --build-arg "PG_MAJOR=${PG_MAJOR}" deployment/docker-compose/postgres; then
+              exit 0
+            fi
+            echo "::warning::try ${try} to build the PostgreSQL ${PG_MAJOR} image failed"
+          done
+          exit 1
+
       - name: Build and push the PostgreSQL candidate
         id: postgres
         if: matrix.pg_major && steps.published.outputs.exists == 'false'
@@ -511,12 +554,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
+      # No sign-in: like the scan job, it only pulls the public candidates.
       - name: Collect the candidate digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -539,7 +577,7 @@ jobs:
   # yet, so this runs against exactly what a user would install.
   verify:
     name: Verify ${{ matrix.deploy }} candidate (${{ matrix.arch }}${{ matrix.graph && format(', {0}', matrix.graph) || '' }})
-    needs: [resolve, build, build-sandbox]
+    needs: [resolve, preflight, build, build-sandbox, build-stores]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -564,9 +602,9 @@ jobs:
             suffix: ''
             arch: arm64
             runner: ubuntu-24.04-arm
-          # Customers can install on ArangoDB instead of Neo4j. Every other row
-          # takes the installer's default (Neo4j), so without this one a release
-          # that cannot start or upgrade on ArangoDB would still be promoted.
+          # Customers can install on ArangoDB instead. Every other row installs on
+          # PostgreSQL, the default, so without this one a release that cannot start
+          # or upgrade on ArangoDB would still be promoted.
           - deploy: slim
             suffix: '-slim'
             arch: amd64
@@ -619,6 +657,19 @@ jobs:
           { echo "APP_CANDIDATE=$(cat "$RUNNER_TEMP/candidates/app${SUFFIX}.ref")"
             echo "SANDBOX_CANDIDATE=$(cat "$RUNNER_TEMP/candidates/sandbox.ref")"; } >> "$GITHUB_ENV"
 
+      # A new install puts documents and the graph on PostgreSQL. No published tag names these two candidates yet, so
+      # they are given here the tags the installer asks for; it uses an image that is on the host when the pull fails.
+      - name: The PostgreSQL candidates under the tags the installer asks for
+        env:
+          TAG: ${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
+          PG_REV: ${{ needs.preflight.outputs.pg_rev }}
+        run: |
+          set -euo pipefail
+          migrate="$(cat "$RUNNER_TEMP/candidates/migrate.ref")"
+          postgres="$(cat "$RUNNER_TEMP/candidates/postgres-18.ref")"
+          docker pull -q "$migrate"; docker tag "$migrate" "${MIGRATE_IMAGE}:${TAG}"
+          docker pull -q "$postgres"; docker tag "$postgres" "${POSTGRES_IMAGE}:18-${PG_REV}"
+
       # Run, not read from build history: the backend needs Node 22 or newer, on each architecture natively.
       - name: Node.js in the candidate image
         run: |
@@ -652,6 +703,8 @@ jobs:
         env:
           PIPESHUB_DEPLOY_TYPE: ${{ matrix.deploy }}
           PIPESHUB_GRAPH_DB: ${{ matrix.graph }}
+          # Asked for by name: the installer then stops when it cannot, instead of falling back to Neo4j.
+          PIPESHUB_STORES: ${{ matrix.graph && 'classic' || 'postgres' }}
           PIPESHUB_VERSION: ${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
           PIPESHUB_EXPECT_VERSION: ${{ needs.resolve.outputs.version }}
           PIPESHUB_EXPECT_COMMIT: ${{ github.sha }}
@@ -713,34 +766,25 @@ jobs:
   # promoted, on either architecture. Trivy runs from a digest-pinned image, never
   # a moving action tag.
   scan:
-    name: Scan ${{ matrix.ref }} (${{ matrix.arch }})
-    needs: [resolve, build, build-sandbox, build-stores]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        ref: [app, app-slim, sandbox, migrate, postgres-18, postgres-17]
-        arch: [amd64, arm64]
-    steps:
-      - name: Collect the candidate digests
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: candidate-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/candidates
+    name: Scan
+    needs: build
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      images: '["app", "app-slim"]'
 
-      - name: Trivy (CRITICAL, fixable)
-        env:
-          WHICH: ${{ matrix.ref }}
-          ARCH: ${{ matrix.arch }}
-          TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
-        run: |
-          set -euo pipefail
-          ref="$(cat "$RUNNER_TEMP/candidates/${WHICH}.ref")"
-          docker run --rm "$TRIVY_IMAGE" image --no-progress --exit-code 1 --platform "linux/${ARCH}" \
-            --severity CRITICAL --ignore-unfixed --scanners vuln "$ref"
+  scan-sandbox:
+    name: Scan
+    needs: build-sandbox
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      images: '["sandbox"]'
+
+  scan-stores:
+    name: Scan
+    needs: build-stores
+    uses: ./.github/workflows/release-scan.yml
+    with:
+      images: '["migrate", "postgres-18", "postgres-17"]'
 
   # ---------------------------------------------------------------------------
   # SEC-D-04 (ADR-SEC-05): sign the verified candidates by digest before any
@@ -750,17 +794,17 @@ jobs:
   # release tag, recorded in Rekor; no key exists to steal. It signs only for a
   # tag push once the owner has turned it on (repository variable
   # RELEASE_SIGNING: keyless; elsewhere also key, for the RELEASE_COSIGN_KEY
-  # secret, which the preflight refuses for this repository), and waits for the release-signing environment's
-  # reviewers: that approval is the owner's go-ahead for each release. Off, its
+  # secret, which the preflight refuses for this repository), and needs the `approve` job:
+  # that approval is the owner's go-ahead for each release. Off, its
   # steps are no-ops and promotion goes ahead with unsigned images, as before.
   sign:
     name: Sign ${{ matrix.image }}
-    needs: [resolve, preflight, verify, verify-stores, security, scan]
+    needs: [resolve, preflight, approve, verify, verify-stores, security, scan, scan-sandbox, scan-stores]
     # No job-level `if`: promote needs this job to succeed, and a skipped job must never stand in for a gate.
     runs-on: ubuntu-latest
-    # A tag run signs, behind the reviewers. A branch rehearsal signs nothing, so it must not need the environment,
-    # which only release tags may use.
-    environment: ${{ github.ref_type == 'tag' && 'release-signing' || 'release-rehearsal' }}
+    # A tag run signs, after `approve`. The reviewers of release-signing are asked again on a re-run, and for a key, which is
+    # kept there. A branch rehearsal signs nothing, so it must not need these environments, which only release tags may use.
+    environment: ${{ github.ref_type != 'tag' && 'release-rehearsal' || (vars.RELEASE_SIGNING == 'key' || github.run_attempt != '1') && 'release-signing' || 'release-build' }}
     permissions:
       contents: read
       id-token: write
@@ -801,6 +845,22 @@ jobs:
             prefix: '17-'
             suffix: ''
     steps:
+      # An approval, or an earlier part of this run, may outlive the tag: one deleted and put on a corrected commit starts a run
+      # of its own. Also first in every later job that would overwrite what that run publishes.
+      - name: The tag still names this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # ^{commit} follows an annotated tag to its commit.
+          query="{repository(owner:\"${GITHUB_REPOSITORY%/*}\",name:\"${GITHUB_REPOSITORY#*/}\"){object(expression:\"refs/tags/${GITHUB_REF_NAME}^{commit}\"){oid}}}"
+          now="$(gh api graphql -f query="$query" --jq '.data.repository.object.oid // "nothing"')" || now="unreadable"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. This job signs and publishes nothing. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Is signing on for this run
         id: plan
         env:
@@ -942,8 +1002,9 @@ jobs:
   # overwrites, so an existing tag is never replaced without promote.
   promote:
     name: Publish release tags
-    needs: [resolve, preflight, verify, verify-stores, security, scan, sign]
+    needs: [resolve, preflight, approve, verify, verify-stores, security, scan, scan-sandbox, scan-stores, sign]
     runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'push' && github.run_attempt == '1' && 'release-build' || 'dockerhub-publish' }}
     permissions:
       contents: read
     outputs:
@@ -960,6 +1021,20 @@ jobs:
       queue: max
       cancel-in-progress: false
     steps:
+      - name: The tag still names this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # ^{commit} follows an annotated tag to its commit.
+          query="{repository(owner:\"${GITHUB_REPOSITORY%/*}\",name:\"${GITHUB_REPOSITORY#*/}\"){object(expression:\"refs/tags/${GITHUB_REF_NAME}^{commit}\"){oid}}}"
+          now="$(gh api graphql -f query="$query" --jq '.data.repository.object.oid // "nothing"')" || now="unreadable"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. This job signs and publishes nothing. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Log in to Docker Hub
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
@@ -1255,6 +1330,8 @@ jobs:
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: ubuntu-latest
+    # No approval of its own, like the chart and the offline bundle: it copies what the approved sign and promote published.
+    environment: release-build
     permissions:
       contents: read
       packages: write
@@ -1347,7 +1424,7 @@ jobs:
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: ubuntu-latest
-    environment: release-signing
+    environment: ${{ vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}
     permissions:
       contents: read
       packages: write
@@ -1447,6 +1524,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: The tag still names this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # ^{commit} follows an annotated tag to its commit.
+          query="{repository(owner:\"${GITHUB_REPOSITORY%/*}\",name:\"${GITHUB_REPOSITORY#*/}\"){object(expression:\"refs/tags/${GITHUB_REF_NAME}^{commit}\"){oid}}}"
+          now="$(gh api graphql -f query="$query" --jq '.data.repository.object.oid // "nothing"')" || now="unreadable"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. This job signs and publishes nothing. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Collect the digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1484,7 +1575,7 @@ jobs:
       (needs.resolve.outputs.promote == 'true' || contains(needs.resolve.outputs.version, '-')) &&
       (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
     runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
-    environment: release-signing
+    environment: ${{ vars.RELEASE_SIGNING == 'key' && 'release-signing' || 'release-build' }}
     permissions:
       contents: write
       id-token: write
@@ -1493,6 +1584,20 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
+      - name: The tag still names this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # ^{commit} follows an annotated tag to its commit.
+          query="{repository(owner:\"${GITHUB_REPOSITORY%/*}\",name:\"${GITHUB_REPOSITORY#*/}\"){object(expression:\"refs/tags/${GITHUB_REF_NAME}^{commit}\"){oid}}}"
+          now="$(gh api graphql -f query="$query" --jq '.data.repository.object.oid // "nothing"')" || now="unreadable"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. This job signs and publishes nothing. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

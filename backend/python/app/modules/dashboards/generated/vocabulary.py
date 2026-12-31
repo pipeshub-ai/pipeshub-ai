@@ -35,10 +35,10 @@ class KeyCondition(RootModel[Literal['person', 'container', 'parent']]):
 
 
 class NotOffered(
-    RootModel[Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state']]
+    RootModel[Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state', 'extension', 'size_bytes', 'mime_type', 'subject']]
 ):
     root: Annotated[
-        Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state'],
+        Literal['organization', 'linked_to', 'entity', 'mentions', 'inside', 'text', 'amount', 'content_state', 'extension', 'size_bytes', 'mime_type', 'subject'],
         Field(
             description='Conditions and fields the record query has and a definition does not: refused by name.'
         ),
@@ -46,10 +46,10 @@ class NotOffered(
 
 
 class Alias(
-    RootModel[Literal['field:issue_type:item_type', 'field:label:labels', 'field:components:component', 'field:fix_version:release', 'field:fix_versions:release', 'field:releases:release', 'field:sprint:iteration', 'field:cycle:iteration', 'field:iterations:iteration', 'role:participant:involved', 'record_type:ISSUE:TICKET']]
+    RootModel[Literal['field:issue_type:item_type', 'field:label:labels', 'field:components:component', 'field:fix_version:release', 'field:fix_versions:release', 'field:releases:release', 'field:sprint:iteration', 'field:cycle:iteration', 'field:iterations:iteration', 'field:size:size_bytes', 'field:file_size:size_bytes', 'field:file_extension:extension', 'field:media_type:mime_type', 'field:content_type:mime_type', 'role:participant:involved', 'role:commented:commenter', 'record_type:ISSUE:TICKET']]
 ):
     root: Annotated[
-        Literal['field:issue_type:item_type', 'field:label:labels', 'field:components:component', 'field:fix_version:release', 'field:fix_versions:release', 'field:releases:release', 'field:sprint:iteration', 'field:cycle:iteration', 'field:iterations:iteration', 'role:participant:involved', 'record_type:ISSUE:TICKET'],
+        Literal['field:issue_type:item_type', 'field:label:labels', 'field:components:component', 'field:fix_version:release', 'field:fix_versions:release', 'field:releases:release', 'field:sprint:iteration', 'field:cycle:iteration', 'field:iterations:iteration', 'field:size:size_bytes', 'field:file_size:size_bytes', 'field:file_extension:extension', 'field:media_type:mime_type', 'field:content_type:mime_type', 'role:participant:involved', 'role:commented:commenter', 'record_type:ISSUE:TICKET'],
         Field(
             description='Other names of a word, as `kind:other name:word`. Never accepted: a refusal names the word.'
         ),

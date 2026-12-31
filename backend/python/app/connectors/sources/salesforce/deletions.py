@@ -199,12 +199,13 @@ class SalesforceDeletions:
         record_type = TRACKED[sobject]
         removed = 0
         if record_type is not None:
-            for node in await self._records_by(field="externalRecordId", values=ids):
-                if node.get("recordType") == record_type.value:
-                    removed += await self._delete(node)
-            # Files filed under a deleted record: Salesforce drops the record's links.
+            # Files filed under a deleted record: Salesforce drops the record's links. They go before it: with the
+            # trash switched off, a file whose record is gone is handed to the record group, and to all who read that.
             for node in await self._records_by(field="externalParentId", values=ids):
                 if node.get("recordType") == RecordType.FILE.value:
+                    removed += await self._delete(node)
+            for node in await self._records_by(field="externalRecordId", values=ids):
+                if node.get("recordType") == record_type.value:
                     removed += await self._delete(node)
         elif sobject == "ContentDocument":
             doc_ids = {i[:15] for i in ids}
@@ -278,6 +279,7 @@ class SalesforceDeletions:
                 groups = await tx_store.get_nodes_by_field_in(
                     collection=CollectionNames.RECORD_GROUPS.value, field="connectorId",
                     values=[self._connector_id],
+                    raise_on_error=True,
                 )
             gone = [g["externalGroupId"] for g in groups or []
                     if g.get("groupType") == RecordGroupType.SALESFORCE_ORG.value
@@ -300,6 +302,7 @@ class SalesforceDeletions:
         async with self._store.transaction() as tx_store:
             nodes = await tx_store.get_nodes_by_field_in(
                 collection=CollectionNames.RECORDS.value, field=field, values=values,
+                raise_on_error=True,
             )
         return [n for n in nodes or [] if n.get("connectorId") == self._connector_id]
 
@@ -307,6 +310,7 @@ class SalesforceDeletions:
         async with self._store.transaction() as tx_store:
             nodes = await tx_store.get_nodes_by_field_in(
                 collection=CollectionNames.RECORDS.value, field="recordType", values=[record_type.value],
+                raise_on_error=True,
             )
         return [n for n in nodes or [] if n.get("connectorId") == self._connector_id]
 

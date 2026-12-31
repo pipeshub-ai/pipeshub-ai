@@ -542,7 +542,7 @@ class FakeGitLab:
         if ref.isdigit():
             return self.projects[int(ref)]
         for project in self.projects.values():
-            if project.path_with_namespace == ref:
+            if project.path_with_namespace.lower() == ref.lower():      # GitLab finds a path in any capitals
                 return project
         raise KeyError("Project")
 

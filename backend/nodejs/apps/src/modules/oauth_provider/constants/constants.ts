@@ -74,6 +74,9 @@ export const SERVICE_TOKEN_PREFIX = 'phsvc_'
  */
 export const SERVICE_TOKEN_APP_CLIENT_ID_PREFIX = 'svc-system:'
 
+/** Clients that push content to a custom source: made only by `createIngestClient`, in nobody's app list. */
+export const INGEST_APP_CLIENT_ID_PREFIX = 'ingest-';
+
 /**
  * Every display-only prefix a credential may carry ahead of its JWT.
  *

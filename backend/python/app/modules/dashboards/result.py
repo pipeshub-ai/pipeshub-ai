@@ -12,7 +12,9 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
+from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_NOTES
 from app.modules.dashboards.words import GROUPS
+from app.modules.retrieval.record_query import policy
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -37,6 +39,9 @@ LINE_MONTHS: Final = GROUPS
 _NO_RESULT: Final[Mapping[Ended, Reason]] = MappingProxyType(
     {"timed_out": "too_slow", "failed": "unavailable", "too_broad": "too_broad"})
 _NOTHING: Final[Mapping[str, int]] = MappingProxyType({})
+# What the record query says when a source does not tell everybody who holds a role: a record may be missing from the count, and
+# none is in it that should not be. Any other of its lines is about a source that is read again, whose number can go either way.
+_MAY_BE_MORE: Final = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, *PARTIAL_ROLE_NOTES.values()})
 
 
 @dataclass(frozen=True)
@@ -121,13 +126,16 @@ def tile_result(outcome: RunOutcome, tile: Mapping[str, Any], facts: ViewerFacts
         "ok", undecided=result.unjudged, lacking=dict(result.lacking), never_carried=dict(result.never_carried),
         archived=result.archived_not_counted)
     unread = outcome.reach_cut or not result.checked_all
-    unjudged = bool(result.unjudged or result.unknown)
+    counts = "measure" not in tile
+    open_ones = bool(result.unjudged or result.unknown)
+    # A record nobody will tell of, or a number that is not known, leaves the answer as open as a record that is not judged.
+    unjudged = (open_ones or (bool(result.not_exact) and _MAY_BE_MORE.issuperset(result.not_exact))
+                or (not counts and bool(result.value_unknown)))
     if not result.total:
         return _zero(result, tile, facts, said, unread=unread, unjudged=unjudged)
-    counts = "measure" not in tile
     if unread or unjudged:
         if counts and tile["type"] != "line":
-            return replace(_valued(result, tile, said, whole=False), status="partial", reason="at_least")
+            return replace(_valued(result, tile, said, whole=not (unread or open_ones)), status="partial", reason="at_least")
         why: Reason = "unfinished" if unread or counts else "undecided"
         return replace(said, status="partial", reason=why, lower_bound=result.total)
     if result.not_exact:

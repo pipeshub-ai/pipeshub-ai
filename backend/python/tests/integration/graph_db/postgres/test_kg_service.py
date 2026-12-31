@@ -11,6 +11,7 @@ from collections import Counter
 import asyncpg
 import pytest
 
+from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg import backfill as bf
 from app.services.graph_db.postgres.kg import bootstrap, drainer, modes, worker
@@ -18,7 +19,10 @@ from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg.worker import KgWorker
 
 from .pg_support import new_org
-from .test_kg_derivation import ctx, edge, prov
+from .test_kg_backfill import serves
+from .test_kg_derivation import ctx, edge, held, prov
+from .test_kg_projection import delete_node, run
+from .test_kh_listing_flat import asks
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(240)]
 
@@ -648,3 +652,63 @@ async def test_a_log_that_cannot_be_drained_before_the_turns_still_gives_each_co
     assert all(0 < due[(org, a)] - time.monotonic() <= bootstrap.RETRY_S for a in ("drv", "drv0")), due      # each turn ran and backs off
     assert await _cursor(p, org) == "done"                                        # the copy went on before the failing drain
     assert "could not be taken to enforce" in caplog.text
+
+
+async def _listed(p, org: str, user: str, app: str, monkeypatch: pytest.MonkeyPatch, kg: bool) -> set[str] | None:
+    """What the listing of ``app`` shows ``user``, whose grants the page reads itself, with the typed graph as the defaults have it, or with every answer from the walk.
+    None: the listing says that the connector is still being prepared, and shows nothing."""
+    with monkeypatch.context() as m, ctx(org):
+        if not kg:
+            m.setenv("PG_KG_READ", "0")
+        try:
+            page = await p.get_knowledge_hub_connector_page_v3(**{**asks(org, app_id=app, grantee_ids=[user], gated_app_ids=["drv", "drv0"]), "granted_ids": None}, user_key=user, limit=50)
+        except KnowledgeHubListingNotReady:
+            return None
+    return {r["id"] for r in page["rows"]}
+
+
+@pytest.mark.parametrize("doc_org", ["its own", "someone-else"])
+async def test_a_record_projected_while_its_connector_was_away_is_read_from_the_walk_until_the_connector_is_copied_again(pg_db, monkeypatch, doc_org: str) -> None:
+    """A connector is deleted and is back before its deletion is projected, and one of its records is projected in between: kg holds that record under no connector. A drain does not
+    put it back, so the connector is off the readers: the access answers are the walk's and the listing waits, until the connector's next turn copies it again. A connector whose
+    document names another organisation opens for nobody, and is copied again all the same."""
+    p, org = prov(pg_db), new_org()
+    await _world(p, org, apps=1)                                          # drv with r1 (granted to u1), r2 and r3; drv0
+    with ctx(org):
+        await p.batch_create_edges([edge("u1", "users", "drv0", "apps"), edge("u2", "users", "drv0", "apps")], "userAppRelation")
+    due: dict = {}
+    while await bootstrap.bring_to_enforce(pg_db, org, due):
+        pass
+    assert await serves(pg_db, org, "drv") and await serves(pg_db, org, "drv0")
+    ids = ["r1", "r2", "r3", "drv"]
+
+    async def answers(tag: str, *, opens: bool, listed: bool) -> None:
+        for user, may in (("u1", {"r1"}), ("u2", set())):
+            rows, seen, walked = await _check(p, org, user, ids, monkeypatch)
+            shows = {(app, kg): await _listed(p, org, user, app, monkeypatch, kg) for app in ("drv", "drv0") for kg in (True, False)}
+            assert rows == await _walk_rows(p, org, user, ids, monkeypatch), (tag, user)
+            assert set(rows) == (may | {"drv"} if opens else set()), (tag, user)
+            for (app, kg), got in shows.items():
+                want = set() if app == "drv0" else None if not listed else may if opens else set()
+                assert got == want, (tag, user, app, kg, got)
+    await answers("before", opens=True, listed=True)
+
+    await delete_node(p, org, "apps", "drv")
+    await run(p, org, {("records", "r1")})                                # a page that names the record comes before the page of the deletion
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "drv", "name": "Drive", "type": "DRIVE", "orgId": org if doc_org == "its own" else doc_org}], "apps")
+        await p.batch_create_edges([edge("u1", "users", "drv", "apps"), edge("u2", "users", "drv", "apps")], "userAppRelation")
+    opens = doc_org == "its own"
+
+    async def away(tag: str) -> None:
+        assert (await held(p, org))["records"]["r1"][1] is None, tag
+        assert not await serves(pg_db, org, "drv"), tag
+        await answers(tag, opens=opens, listed=False)
+    await away("back")
+    await drainer.drain_org(pg_db, org)
+    assert await _log_rows(p, org) == 0
+    await away("drained")
+
+    assert await bootstrap.bring_to_enforce(pg_db, org, due) == 1
+    assert (await held(p, org))["records"]["r1"][1] == "drv" and await serves(pg_db, org, "drv")
+    await answers("copied again", opens=opens, listed=True)
