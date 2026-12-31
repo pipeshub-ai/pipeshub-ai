@@ -4076,29 +4076,32 @@ class DataSourceEntitiesProcessor:
         """Set ``commentersPartial`` on those of ``record_ids`` that store a ``commenterCount``, from what is stored: a
         count that differs from the record's commenter edges leaves a commenter without an edge. No source is read. It
         may also count another org's member, which reads as partial here: a lower bound said too often, never too
-        rarely. A failed read or write raises."""
+        rarely. A commenters write can land between the reads and the write, so a record marked settled is read again
+        after it, and one whose count or edges changed is marked partial: the safe side, until the next write settles
+        it. A failed read or write raises."""
         if not record_ids:
             return
         graph = self.data_store_provider.graph_provider
-        docs = await graph.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "_key", record_ids, return_fields=["_key", COMMENTER_COUNT_FIELD],
-            raise_on_error=True,
+        field = PARTIAL_MARK_OF[EntityRelations.COMMENTED_BY.value]
+        read = await _commenter_state(graph, record_ids)
+        if not read:
+            return
+        ensure_written(
+            await graph.batch_update_nodes(
+                [{"id": key, field: count != linked} for key, (count, linked) in read.items()],
+                CollectionNames.RECORDS.value,
+            ),
+            "the commenter marks of a backfill page",
         )
-        marks = []
-        for doc in docs:
-            count = doc.get(COMMENTER_COUNT_FIELD)
-            if not isinstance(count, int) or isinstance(count, bool):
-                continue
-            key = str(doc.get("_key") or doc.get("id"))
-            edges = await graph.get_edges_from_node(
-                f"{CollectionNames.RECORDS.value}/{key}", CollectionNames.ENTITY_RELATIONS.value, raise_on_error=True,
-            )
-            linked = sum(1 for e in edges or [] if e.get("edgeType") == EntityRelations.COMMENTED_BY.value
-                         and str(e.get("_to") or "").split("/", 1)[0] in _PERSON_COLLECTIONS)
-            marks.append({"id": key, PARTIAL_MARK_OF[EntityRelations.COMMENTED_BY.value]: count != linked})
-        if marks:
+        settled = [key for key, (count, linked) in read.items() if count == linked]
+        if not settled:
+            return
+        after = await _commenter_state(graph, settled)
+        changed = [key for key in settled if after.get(key) != read[key]]
+        if changed:
             ensure_written(
-                await graph.batch_update_nodes(marks, CollectionNames.RECORDS.value),
+                await graph.batch_update_nodes([{"id": key, field: True} for key in changed],
+                                               CollectionNames.RECORDS.value),
                 "the commenter marks of a backfill page",
             )
 
@@ -10899,3 +10902,24 @@ class DataSourceEntitiesProcessor:
     #             exc_info=True
     #         )
     #         return False
+
+
+async def _commenter_state(graph: IGraphDBProvider, record_ids: list[str]) -> dict[str, tuple[int, int]]:
+    """For each of ``record_ids`` that stores a ``commenterCount``: that count and how many of its commenter edges reach
+    a person. A failed read raises."""
+    docs = await graph.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "_key", record_ids, return_fields=["_key", COMMENTER_COUNT_FIELD],
+        raise_on_error=True,
+    )
+    state: dict[str, tuple[int, int]] = {}
+    for doc in docs:
+        count = doc.get(COMMENTER_COUNT_FIELD)
+        if not isinstance(count, int) or isinstance(count, bool):
+            continue
+        key = str(doc.get("_key") or doc.get("id"))
+        edges = await graph.get_edges_from_node(
+            f"{CollectionNames.RECORDS.value}/{key}", CollectionNames.ENTITY_RELATIONS.value, raise_on_error=True,
+        )
+        state[key] = (count, sum(1 for e in edges or [] if e.get("edgeType") == EntityRelations.COMMENTED_BY.value
+                                 and str(e.get("_to") or "").split("/", 1)[0] in _PERSON_COLLECTIONS))
+    return state

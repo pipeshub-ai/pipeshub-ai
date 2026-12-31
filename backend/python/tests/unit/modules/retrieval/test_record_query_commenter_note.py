@@ -2,6 +2,8 @@
 hold commenters it has not written."""
 from __future__ import annotations
 
+import asyncio
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -182,3 +184,30 @@ async def test_whether_anyone_commented_is_at_least_while_a_source_may_hold_unre
     assert await _note(ANYONE, graph, jira=Connectors.JIRA) == NOTE
     assert await _note({"where": [{"person": {"role": "commenter", "missing": False}}]}, graph, slack=Connectors.SLACK) == NOTE
     assert await _note(ANYONE, graph, mail=Connectors.GOOGLE_MAIL) == []
+
+
+async def test_a_slow_probe_stops_at_its_own_budget_and_says_the_line(
+    writes_jira: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The probe only decides a note: an access check slower than its budget must leave the query's time to its scan.
+    monkeypatch.setattr(engine, "PROBE_WAIT_SECONDS", 0.05)
+
+    async def slow_admit(_graph: object, _context: object, keys: object) -> MagicMock:
+        await asyncio.sleep(5)
+        return MagicMock(ids=list(keys))
+
+    monkeypatch.setattr(engine, "admit", slow_admit)
+    graph = _graph({"jira": COMMENTERS_BACKFILL_VERSION}, marked=["r-1"])
+    started = time.monotonic()
+    assert await _note(NO_ROLE, graph, jira=Connectors.JIRA) == NOTE
+    assert time.monotonic() - started < 1
+
+
+@pytest.mark.parametrize(("left", "most"), [(40.0, 2.0), (4.0, 1.0)], ids=["long_query", "short_query"])
+async def test_the_probe_takes_at_most_a_part_of_the_query_time(writes_jira: None, left: float, most: float) -> None:
+    graph = _graph({"jira": COMMENTERS_BACKFILL_VERSION})
+    deadline = engine.clock.monotonic() + left
+    await engine._commenters_not_all_read(graph, _context(jira=Connectors.JIRA), RecordQuery.model_validate(NO_ROLE),
+                                          ["jira"], deadline=deadline)
+    (call,) = graph.get_record_query_candidates.await_args_list
+    assert call.kwargs["timeout_seconds"] <= most + engine._SERVER_GRACE_SECONDS
