@@ -29225,6 +29225,15 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     IN @@relations
                     RETURN 1
             )
+            // Each record copied for is written too: a connector save writes a record and its author edges in one transaction, so one that
+            // committed after this query's snapshot, or is still open, is a write-write conflict that fails the page (nothing kept, the cursor
+            // stays), and one that starts later conflicts in turn and runs again on the copied edges. Without it both authors could stay.
+            LET touched = (
+                FOR r IN page
+                    FILTER POSITION(copies[*]._from, r._id)
+                    UPDATE r WITH {{orgId: r.orgId}} IN @@records
+                    RETURN 1
+            )
             LET done = LENGTH(page) < @limit
             LET patch = MERGE(
                 LENGTH(copies) > 0 ? {{roleCarriers: UNION_DISTINCT(a.roleCarriers || [], [@pair])}} : {{}},

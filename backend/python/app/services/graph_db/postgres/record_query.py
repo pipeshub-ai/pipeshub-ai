@@ -854,7 +854,7 @@ class RecordQueryMixin(PgBase):
             return len(ids)
 
         try:
-            read = await self._q(page, None, write=True)
+            read = await self._q(page, None, write=True, settings=_BY_KEY)   # sql_edges_at keeps its lookups on the index only under these
         except _ClaimLost:
             return None
         return read < size

@@ -156,8 +156,8 @@ newest first, each with its own binary digest and image: new conversations start
 server, so an admin whose `claude` is an older tested version is not refused. A tested version is added as a new
 entry after its candidate gate (`engine-build.sh claude_code --candidate VERSION --digest sha256:HEX --binary PATH`);
 its digest is the sha256 of the binary the gate ran, never one copied from elsewhere. Rebuild the engine images after an upgrade that changes them:
-`./install.sh --enable-engines` builds the ones missing for the running release (or
-`deployment/sandbox-images/engine-build.sh KIND`). A rebuilt image of the same engine version (a dependency fix
+`./install.sh --enable-engines` builds the opencode and Codex images missing for the running release;
+build each other engine's with `deployment/sandbox-images/engine-build.sh KIND` (`acp-dsh` for DeepSeek Harness). A rebuilt image of the same engine version (a dependency fix
 that changes the image and its tag, as DeepSeek Harness's `-l<N>` lock revision does) does not carry waiting tasks
 over: a task pinned to the old image is refused with `engine_image_changed` when it resumes, nothing is run, and
 the person is told to send the message again. Let that engine's tasks finish, or expect them to be re-sent, before

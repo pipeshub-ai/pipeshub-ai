@@ -76,6 +76,7 @@ from app.connectors.core.sync.resume_claim import (
     run_start_stamp,
     start_clock_fields,
 )
+from app.connectors.core.sync.role_checks import check_roles_after_sync
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     RecordOutcome,
@@ -621,6 +622,7 @@ async def _finalize(
     outcome: SyncRunOutcome | None = None,
     summary: dict[str, object] | None = None,
     action_items: "list[ActionItem] | None" = None,
+    permission_warnings: list[dict[str, Any]] | None = None,
     run_record: dict[str, object] | None = None,
     access_gate: DataSourceEntitiesProcessor | None = None,
     notice_connector: "BaseConnector | None" = None,
@@ -698,6 +700,9 @@ async def _finalize(
     )
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
+    if isinstance(permission_warnings, list):
+        # Text, as Neo4j holds no list of objects.
+        ended[ConnectorStateKeys.PERMISSION_WARNINGS] = json.dumps(permission_warnings) if permission_warnings else None
     # Read first: ownership is judged after this await, right before the write.
     if streak is None:
         streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
@@ -1816,6 +1821,7 @@ async def run_sync_task(
         # a stop before then must not file it under this run.
         connector.last_sync_summary = None
         connector.last_action_items = None
+        connector.last_permission_warnings = None
         if full_sync:
             processor, seen = _begin_full_sync_run(connector, connector_id)
         # Until this lands the connector is still served from its stamps (`app_is_served`), and the grants this run writes are hidden from it.
@@ -2121,6 +2127,7 @@ async def run_sync_task(
                         else getattr(connector, "last_sync_summary", None)
                     ),
                     action_items=getattr(connector, "last_action_items", None),
+                    permission_warnings=getattr(connector, "last_permission_warnings", None),
                     full_sync_cut_short=full_sync_cut_short,
                     # Cut short by the shutdown itself. A stop someone asked for
                     # (stop_requested, which also covers one still winding down when
@@ -2163,5 +2170,9 @@ async def run_sync_task(
         finally:
             # After the cleanup task copied the context, so its lines keep the run's fields.
             reset_log_fields(fields_token)
+            if outcome in (SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL):
+                check_roles_after_sync(
+                    graph_provider, getattr(getattr(connector, "data_entities_processor", None), "org_id", None), connector_id,
+                )
         if cancelled_while_ending:
             raise asyncio.CancelledError

@@ -13,13 +13,16 @@ import React from 'react';
  *   4: __bold__             5: ~~strikethrough~~     6: `code`
  *   7: *italic*             8: _italic_
  *
+ * Underscores mark emphasis only at the edges of a word, as in CommonMark:
+ * inside one (`item_type`, `MAX_RETRY_COUNT`) they are part of the name.
+ *
  * Kept as a source string (not a shared `RegExp` instance) because
  * `renderInlineMarkdown` recurses into heading text — a single shared global
  * `RegExp` would have its `lastIndex` clobbered by the inner call, corrupting
  * the outer loop's iteration and causing it to spin forever.
  */
 const INLINE_MARKDOWN_SOURCE =
-  '^#{1,6}[ \\t]+([^\\n]+)$|\\*{3}([^*]+?)\\*{3}|\\*{2}([^*]+?)\\*{2}|__([^_]+?)__|~~([^~]+?)~~|`([^`]+?)`|\\*([^*]+?)\\*|_([^_]+?)_';
+  '^#{1,6}[ \\t]+([^\\n]+)$|\\*{3}([^*]+?)\\*{3}|\\*{2}([^*]+?)\\*{2}|(?<![\\p{L}\\p{N}_])__([^_]+?)__(?![\\p{L}\\p{N}_])|~~([^~]+?)~~|`([^`]+?)`|\\*([^*]+?)\\*|(?<![\\p{L}\\p{N}_])_([^_]+?)_(?![\\p{L}\\p{N}_])';
 
 /**
  * Renders a plain string containing inline markdown (plus ATX headings) into
@@ -36,7 +39,7 @@ export function renderInlineMarkdown(text: string): React.ReactNode {
   let match: RegExpExecArray | null;
 
   // Fresh instance per call — see note on INLINE_MARKDOWN_SOURCE above.
-  const regex = new RegExp(INLINE_MARKDOWN_SOURCE, 'gm');
+  const regex = new RegExp(INLINE_MARKDOWN_SOURCE, 'gmu');
   while ((match = regex.exec(text)) !== null) {
     if (match.index > cursor) {
       nodes.push(text.slice(cursor, match.index));
@@ -86,4 +89,12 @@ export function renderInlineMarkdown(text: string): React.ReactNode {
   }
 
   return nodes.length > 0 ? <>{nodes}</> : text;
+}
+
+/** Kinds of cited text (`blockType`) that are no Markdown: source code, a listing's facts about a record, a name. */
+const VERBATIM_BLOCK_TYPES = new Set(['code', 'listed_facts', 'record_name']);
+
+/** A cited passage: source code and what a listing stated as written, any other text with its inline Markdown. */
+export function renderCitedText(text: string, blockType?: string): React.ReactNode {
+  return blockType && VERBATIM_BLOCK_TYPES.has(blockType) ? text : renderInlineMarkdown(text);
 }

@@ -14,6 +14,7 @@ export function searchResultToCitationData(result: SearchResultItem): CitationDa
   return {
     citationId: `search-${metadata.recordId}-${result.block_index ?? 0}`,
     content: result.content,
+    blockType: metadata.blockType,
     chunkIndex: result.block_index ?? 0,
     recordId: metadata.recordId,
     recordName: metadata.recordName,

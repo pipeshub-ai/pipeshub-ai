@@ -11,7 +11,7 @@ import { getConnectorConfig } from './utils';
 import { RecordProvenance } from '../../../search-results/record-provenance';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { FileIcon } from '@/app/components/ui/file-icon';
-import { renderInlineMarkdown } from '@/app/components/ui/inline-markdown';
+import { renderCitedText } from '@/app/components/ui/inline-markdown';
 import { offersPreview } from '@/app/components/file-preview/utils';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useTranslation } from 'react-i18next';
@@ -220,7 +220,7 @@ export function ReferenceCard({
                   overflow: 'hidden',
                 }}
               >
-                {renderInlineMarkdown(citation.content)}
+                {renderCitedText(citation.content, citation.blockType)}
               </Text>
             </Box>
           )}

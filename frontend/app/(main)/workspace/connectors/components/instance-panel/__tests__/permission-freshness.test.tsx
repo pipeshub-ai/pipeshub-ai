@@ -140,6 +140,33 @@ describe('PermissionFreshness: only when permissions need someone', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(7);
   });
 
+  it('says how many people could not be linked, who they are and what cures it', async () => {
+    getStatus.mockResolvedValue(status({ warnings: [{ code: 'github_people_not_linked', items: 3, people: ['ann', 'bob', 'zoe'] }] }));
+    renderCard();
+    await screen.findByText(/^3 people in GitHub could not be linked/);
+    const item = screen.getByRole('listitem').textContent;
+    expect(item).toContain('GitHub names: ann, bob, zoe');
+    expect(item).toMatch(/verify your company's domain .* show an email address on their GitHub profile/);
+    expect(item).not.toContain('sync account');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('names ten people, then all the server named, and never says these are all when there are more', async () => {
+    const people = Array.from({ length: 12 }, (_, i) => `user-${String(i).padStart(2, '0')}`);
+    getStatus.mockResolvedValue(status({ warnings: [{ code: 'github_people_not_linked', items: 40, people }] }));
+    renderCard();
+    await screen.findByText(/^The first 10 GitHub names: user-00, .*user-09$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }));
+    expect(screen.getByText(/^The first 12 GitHub names: .*user-11$/)).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('says that not everybody could be read, also when nobody is named', async () => {
+    getStatus.mockResolvedValue(status({ warnings: [{ code: 'github_people_unread' }] }));
+    renderCard();
+    await screen.findByText(/^The last sync could not read all people in GitHub/);
+  });
+
   it('names no container when the server sends none', async () => {
     getStatus.mockResolvedValue(status({ warnings: [{ code: 'scheme_unreadable', items: 4 }] }));
     renderCard();
