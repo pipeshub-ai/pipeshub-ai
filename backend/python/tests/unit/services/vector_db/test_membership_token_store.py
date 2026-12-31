@@ -373,6 +373,28 @@ async def test_the_fence_error_is_an_outage_only_when_both_failures_were(
     assert seq.error_class.classify_error(raised.value) == expected
 
 
+@pytest.mark.parametrize(
+    ("tries", "expected"),
+    [
+        ([RuntimeError("read-only"), TimeoutError()], "internal"),
+        ([TimeoutError(), RuntimeError("read-only")], "internal"),
+        ([ConnectionError("down"), TimeoutError()], "unavailable"),
+    ],
+    ids=["refused, then a timeout", "a timeout, then refused", "down, then a timeout"],
+)
+async def test_the_fence_error_counts_every_try_of_the_bump(
+    monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph, tries: list[Exception], expected: str
+) -> None:
+    bump = AsyncMock(side_effect=tries)
+    monkeypatch.setattr(seq, "membership_seq", lambda: SimpleNamespace(bump=bump))
+    monkeypatch.setattr(mark_graph, "batch_upsert_nodes", AsyncMock(side_effect=TimeoutError()))
+    with pytest.raises(seq.MembershipFenceUnavailable) as raised:
+        async with seq.bump_before_write(["a"]):
+            pass
+    assert bump.await_count == len(tries)
+    assert seq.error_class.classify_error(raised.value) == expected
+
+
 async def test_one_orgs_refused_mark_among_timeouts_keeps_the_fence_error_internal(
     monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph
 ) -> None:

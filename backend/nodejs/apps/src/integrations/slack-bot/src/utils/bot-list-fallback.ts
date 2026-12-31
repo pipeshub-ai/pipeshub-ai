@@ -14,20 +14,28 @@ export function canServeLastGoodBots(
 
 /**
  * The refreshed list, or the last good one when the refresh fails or is slow. A slow refresh goes on and fills the
- * cache when it ends. The caller logs a failed refresh.
+ * cache when it ends. A last good list that grows too old during the wait is not served: the refresh then decides.
+ * The caller logs a failed refresh.
  */
-export async function refreshedOrLastGood<T>(
+export async function refreshedOrLastGood<T extends readonly unknown[]>(
   refresh: Promise<T>,
   lastGood: T,
+  loadedAt: number,
 ): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const waitedLongEnough = new Promise<T>((resolve) => {
-    timer = setTimeout(() => resolve(lastGood), BOT_LIST_REFRESH_WAIT_MS);
+    timer = setTimeout(
+      () => resolve(canServeLastGoodBots(lastGood, loadedAt) ? lastGood : refresh),
+      BOT_LIST_REFRESH_WAIT_MS,
+    );
   });
   try {
     return await Promise.race([refresh, waitedLongEnough]);
-  } catch {
-    return lastGood;
+  } catch (error) {
+    if (canServeLastGoodBots(lastGood, loadedAt)) {
+      return lastGood;
+    }
+    throw error;
   } finally {
     clearTimeout(timer);
   }

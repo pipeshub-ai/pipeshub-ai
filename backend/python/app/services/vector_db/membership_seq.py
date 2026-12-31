@@ -334,6 +334,7 @@ async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
     # Why the last try failed, as its class and type only (a driver's text can quote what was sent): a try cut at the timeout reads
     # ``timeout``, a store that is down ``unavailable``, one that refuses the write by its own error type. The exception is not kept.
     why: dict[str, str] = {}
+    bump_failures: set[str] = set()  # the class of every try, for the fence error: a refused try is a fault even if the next one times out
     for attempt in range(BUMP_TRIES):
         try:
             async with asyncio.timeout(STORE_CALL_TIMEOUT_S):
@@ -341,6 +342,7 @@ async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
             return
         except Exception as exc:
             why = {"error_class": error_class.classify_error(exc), "error_type": type(exc).__name__}
+            bump_failures.add(why["error_class"])
             if attempt + 1 < BUMP_TRIES:
                 await asyncio.sleep(random.uniform(0, BUMP_RETRY_JITTER_S))
     bump_failed.inc()
@@ -363,7 +365,7 @@ async def _publish(vrids: list[str], orgs: Sequence[str] | None) -> None:
         # ahead unfenced, whether or not this process itself skips: a mixed fleet has skipping readers beside writers that do not.
         unfenced = MembershipFenceUnavailable("a membership token bump was refused and the refused mark was not written")
         # An outage only when every failure behind it was one: a refused write beside a timeout is still a fault to look at.
-        failures = mark_failures | {why["error_class"]}
+        failures = mark_failures | bump_failures
         if failures <= {"timeout", "unavailable"}:
             error_class.mark_error(unfenced, "timeout" if failures == {"timeout"} else "unavailable")
         raise unfenced

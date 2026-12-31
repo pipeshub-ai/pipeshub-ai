@@ -364,4 +364,30 @@ describe('slack bot registry cache', () => {
     expect((await refreshSlackBotRegistry()).map((bot) => bot.botId)).to.deep.equal(['B2'])
     expect(get.callCount).to.equal(2)
   })
+
+  it('waits for the slow refresh when the last good list turns ten minutes old during the wait', async () => {
+    await refreshSlackBotRegistry()
+    clock.restore()
+    clock = sinon.useFakeTimers({ now: 1_700_000_599_000, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    let answer: (value: unknown) => void = () => undefined
+    ;(axios.get as sinon.SinonStub).returns(new Promise((resolve) => { answer = resolve }))
+
+    const served = refreshSlackBotRegistry()
+    await clock.tickAsync(2000)
+    answer({ data: { configs: [{ botToken: 'xoxb-new', signingSecret: SIGNING_SECRET, id: 'B2' }] } })
+    expect((await served).map((bot) => bot.botId)).to.deep.equal(['B2'])
+  })
+
+  it('fails when the refresh fails after the last good list turned ten minutes old during the wait', async () => {
+    await refreshSlackBotRegistry()
+    clock.restore()
+    clock = sinon.useFakeTimers({ now: 1_700_000_599_000, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    let fail: (error: Error) => void = () => undefined
+    ;(axios.get as sinon.SinonStub).returns(new Promise((_resolve, reject) => { fail = reject }))
+
+    const served = failure(refreshSlackBotRegistry())
+    await clock.tickAsync(1500)
+    fail(new Error('gateway down'))
+    expect(await served).to.equal('gateway down')
+  })
 })
