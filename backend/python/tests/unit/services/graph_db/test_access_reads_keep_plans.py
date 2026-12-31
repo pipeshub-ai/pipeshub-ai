@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 from app.services.graph_db.common.app_opens import cypher_app_level
-from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 APP = {"id": "a1", "name": "Drive", "type": "Drive", "orgId": "o1"}
@@ -135,6 +134,8 @@ class OpenClient(Client):
 
 def _opening(monkeypatch: pytest.MonkeyPatch, apps: list[str]) -> tuple[Neo4jProvider, OpenClient]:
     """A provider whose access check admits the record, so that an open reaches the statement that names the access paths."""
+    from app.services.graph_db.interface.graph_db_provider import AccessCheck
+
     p, _ = provider([])
     collection = {"id": "kb1", "name": "Handbook", "orgId": "o1"}
     client = OpenClient([{"allAccess": [{"type": "KNOWLEDGE_BASE", "source": collection, "role": "WRITER", "folder": None}]}])
