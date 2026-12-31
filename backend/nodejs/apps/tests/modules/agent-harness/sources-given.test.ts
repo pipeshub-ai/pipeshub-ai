@@ -6,10 +6,14 @@ import {
   joinSourcesGiven,
   MAX_READ_GIVEN,
   MAX_SOURCES_GIVEN,
+  openedByAsker,
   parseSourcesGiven,
+  readsDeleted,
+  recordsBehindText,
   type SourcesGiven,
   sourcesGivenToOthers,
   sourcesGivenToRun,
+  sourcesOfCopy,
   withPicksClosed,
   withSourcesLeft,
 } from '../../../src/modules/agent-harness/domain/sources-given';
@@ -37,6 +41,47 @@ describe('the sources of the earlier answers an answer was given', () => {
     expect(parseSourcesGiven(JSON.parse(JSON.stringify(joined)))).to.deep.equal(joined);
     expect(sourcesGivenToOthers(joined)).to.deep.equal({ recordIds: ['a', 'b', 'c'], counted: ['b'], complete: true });
     expect(joinSourcesGiven([counts, { recordIds: [], complete: false }])).to.not.have.property('counted');
+  });
+
+  it('what only a figure the asker was told rests on is told apart, also in a list that was cut, and counts for anyone else', () => {
+    const tallies: SourcesGiven = { recordIds: ['a'], read: ['b', 'c', 'd'], tallied: ['b', 'c', 'd'], complete: true };
+    const joined = joinSourcesGiven([tallies, { recordIds: ['c'], complete: true }, { recordIds: [], read: ['d'], counted: ['d'], complete: true }]);
+    expect(joined).to.deep.equal({ recordIds: ['a', 'c'], read: ['b', 'd'], counted: ['d'], tallied: ['b'], complete: true });
+    expect(parseSourcesGiven(JSON.parse(JSON.stringify(joined)))).to.deep.equal(joined);
+    expect(sourcesGivenToOthers(joined)).to.deep.equal({ recordIds: ['a', 'b', 'c', 'd'], counted: ['b', 'd'], complete: true });
+    expect(joinSourcesGiven([tallies, { recordIds: [], readCut: true, complete: true }])).to.deep.include({ tallied: ['b', 'c', 'd'], readCut: true });
+    expect(withSourcesLeft({ recordIds: [], complete: true }, tallies)).to.deep.include({ read: ['a', 'b', 'c', 'd'], tallied: ['b', 'c', 'd'] });
+    expect(sourcesGivenToRun(joined)).to.deep.equal({ recordIds: ['a', 'c', 'b', 'd'], tallied: ['b'], complete: true });
+    expect(openedByAsker(joined)).to.deep.equal(['a', 'c', 'd']);
+  });
+
+  it('a list past its limit drops what was only tallied first', () => {
+    const read = Array.from({ length: MAX_READ_GIVEN }, (_, i) => `r${i}`);
+    const joined = joinSourcesGiven([{ recordIds: [], read, complete: true }, { recordIds: [], read: ['a', 'b'], tallied: ['a', 'b'], complete: true }]);
+    expect([...(joined.read ?? [])].sort()).to.deep.equal([...read].sort());
+    expect(joined).to.not.have.property('tallied');
+    expect(joined.readCut).to.equal(true);
+  });
+
+  it('a deletion takes no text along that only a figure rests on it, whatever the lists say', () => {
+    const sourcesRead = { recordIds: ['read', 'told'], tallied: ['told'], complete: true };
+    for (const sourcesGiven of [undefined, { recordIds: [], complete: true }, { recordIds: ['told'], readCut: true, complete: true }]) {
+      expect(recordsBehindText({ sourcesRead, sourcesGiven })).to.deep.equal(['read']);
+      expect(readsDeleted({ sourcesRead, sourcesGiven }, new Set(['told']))).to.equal(false);
+      expect(readsDeleted({ sourcesRead, sourcesGiven }, new Set(['read']))).to.equal(true);
+    }
+    // An earlier answer that only told a figure of a record says nothing more of it than one that counted it.
+    const counts = { recordIds: ['x'], counted: ['x'], complete: true };
+    expect(recordsBehindText({ sourcesRead: counts, sourcesGiven: { recordIds: [], read: ['x'], tallied: ['x'], complete: true } })).to.deep.equal([]);
+    expect(recordsBehindText({ sourcesRead: counts, sourcesGiven: { recordIds: ['x'], complete: true } })).to.deep.equal(['x']);
+  });
+
+  it("another person's copy counts what the figures rest on as the answer's other readers did", () => {
+    const row = { sourcesRead: { recordIds: ['a', 'b', 'c'], counted: ['a'], tallied: ['c'], complete: true }, sourcesGiven: { recordIds: [], read: ['d'], tallied: ['d'], complete: true } };
+    expect(sourcesOfCopy(row, [])).to.deep.equal({
+      sourcesRead: { recordIds: ['a', 'b', 'c'], counted: ['a', 'c'], complete: true },
+      sourcesGiven: { recordIds: ['d'], counted: ['d'], complete: true },
+    });
   });
 
   it('one that is incomplete leaves the whole incomplete', () => {

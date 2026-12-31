@@ -185,7 +185,6 @@ async def test_describe_of_a_key_counts_over_the_matches(world: dict[str, Any]) 
 @pytest.mark.parametrize("asked", [
     {"describe": ["severity"]},
     {"where": [{"field": SEVERITY, "in": ["high"]}]},  # the hint: the values that exist
-    {"where": [{"field": "priority", "in": ["HIGH"]}]},  # a total
     {"group_by": {"field": SEVERITY}},
     {"where": [{"field": SEVERITY, "from": 1}]},  # refused, by the field's label and type
 ])

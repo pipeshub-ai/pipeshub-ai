@@ -117,6 +117,7 @@ class SlottedTransport(LLMTransport):
         )
 
     async def _stream(self, messages, **kwargs) -> AsyncIterator[StreamEvent]:
-        async with indexing_llm_slot():
+        estimate = estimate_tokens([messages, kwargs.get("system"), kwargs.get("system_blocks"), kwargs.get("tools")])
+        async with indexing_llm_slot(self._gateway_provider, credential_of(self._inner), estimate):
             async for event in self._inner.stream(messages, **kwargs):
                 yield event

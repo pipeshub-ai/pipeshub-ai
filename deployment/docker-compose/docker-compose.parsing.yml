@@ -79,6 +79,11 @@ services:
       - PDF_TABLE_MODEL_DOC_SECONDS=${PDF_TABLE_MODEL_DOC_SECONDS:-}
       - PIPESHUB_TABLE_SPOOL_DIR=${PIPESHUB_TABLE_SPOOL_DIR:-}
       - INDEX_MAX_REMOTE_IMAGES=${INDEX_MAX_REMOTE_IMAGES:-}
+      # The same limits on indexing model calls as the app: a fixed cap, or one sized from the model's rate limit.
+      - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
+      - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
+      - INDEXING_LLM_AUTO_CONCURRENCY=${INDEXING_LLM_AUTO_CONCURRENCY:-}
+      - INDEXING_LLM_AUTO_MAX=${INDEXING_LLM_AUTO_MAX:-}
       # Model credentials and endpoints the parser may need when a saved model configuration omits them
       # (OCR and table summaries run here): the same values as the app.
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
