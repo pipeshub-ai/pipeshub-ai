@@ -27,7 +27,7 @@ _MAX_TEXT = 2000
 _MAX_CHILDREN = 100
 
 
-def _failed(operation: str, exc: Exception) -> tuple[bool, str]:
+def _failed(operation: str, exc: BaseException) -> tuple[bool, str]:
     """A tool call that raised: logged once without the exception's text, and answered with its class only. The text
     of a client or HTTP error can quote the request (page content, a filter's values) or a token."""
     error_class.log_failure(logger, "notion.tool.failed", exc, include_error_text=False, operation=operation)
@@ -110,18 +110,30 @@ class Notion:
             body = self._json(response)
             # Notion's error object ({"object": "error", "code", "message"}) on a failure, or in a 2xx body.
             if isinstance(body, dict) and body.get("object") == "error":
-                logger.error(f"Notion API error: {body.get('code')}: {body.get('message')}")
+                status = body.get("status") or getattr(response, "status_code", None)
+                logger.error("notion.tool.api_error", extra={"code": body.get("code"), "status_code": status})
                 return False, json.dumps({
                     "error": body.get("message", "Unknown Notion API error"),
                     "error_code": body.get("code"),
-                    "status_code": body.get("status") or getattr(response, "status_code", None),
+                    "status_code": status,
                 })
             if getattr(response, "success", False):
                 data = body if body is not None else str(getattr(response, "data", ""))
                 return True, json.dumps({"message": success_message, "data": data})
-            error = getattr(response, "error", None) or "Unknown Notion API error"
-            logger.error(f"Notion API error: {error}")
-            return False, json.dumps({"error": error, "status_code": getattr(response, "status_code", None)})
+            exc = getattr(response, "exception", None)
+            if isinstance(exc, BaseException):
+                return _failed("request", exc)
+            # No Notion error object: the client's error holds the raw body (a gateway's page, a proxy's text).
+            status = getattr(response, "status_code", None)
+            code = getattr(response, "code", None)
+            logger.error("notion.tool.api_error", extra={"code": code, "status_code": status})
+            answer: dict[str, object] = {
+                "error": f"Notion answered HTTP {status}" if status is not None else "Notion request failed",
+                "status_code": status,
+            }
+            if isinstance(code, str):
+                answer["error_code"] = code
+            return False, json.dumps(answer)
 
         except Exception as e:
             return _failed("handling_response", e)
