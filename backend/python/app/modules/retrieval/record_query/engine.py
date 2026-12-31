@@ -79,12 +79,12 @@ from app.modules.retrieval.record_query.evaluate import (
     STATE_CATEGORY,
     aggregate_value,
     bounded_groups,
+    edge_may_be_untold,
     evaluate,
     field_value,
     is_work_item,
     may_be_in_another_group,
     other_group,
-    partly_written,
     raw_status,
     record_type,
     settle,
@@ -712,14 +712,14 @@ def _roles_unchecked(
 ) -> Counter[str]:
     """How many of the records the user can open are undecided because the roles of their connector are not known yet
     (``_role_carriers``), by role. Not for the commenter role: its carriers never decide it, so asking again would not
-    help, and ``_commenters_not_all_read`` speaks for it. Nor for a role the source tells on some records only
-    (``partly_written``): that record stays unknown after the check too."""
+    help, and ``_commenters_not_all_read`` speaks for it. Nor where a missing edge never says nobody holds the role
+    (``edge_may_be_untold``: a chat record's author): that record stays unknown after the check too."""
     waiting: Counter[str] = Counter()
     if carriers is not None:
         for row in rows:
             if ROLE_CARRIERS not in row:
                 roles = settle(query.where, row).unknown_fields & (ROLE_EDGES.keys() - {COMMENTER})
-                waiting.update(role for role in roles if not partly_written(row, role_edges(role)))
+                waiting.update(role for role in roles if not edge_may_be_untold(row, role_edges(role)))
     return waiting
 
 

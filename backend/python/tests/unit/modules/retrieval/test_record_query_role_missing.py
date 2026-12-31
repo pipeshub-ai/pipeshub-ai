@@ -88,6 +88,23 @@ async def test_a_connector_whose_roles_are_not_known_yet_decides_nothing() -> No
     assert policy.ROLE_NOT_CHECKED.format(n=3, role="assignee") in text and "Not counted" not in text
 
 
+async def test_a_chat_message_with_no_linked_author_is_not_said_to_wait_for_the_check() -> None:
+    """A writer of a chat message can lack an edge whatever the check finds, so asking again would not help."""
+    g = WorkGraph()
+    for key, kind in (("M1", "MESSAGE"), ("T1", "TICKET")):
+        g.add(Node(key, key, record_type=kind), readable=True)
+    g.carriers = {}
+    nobody = {"person": {"role": "author", "missing": True}}
+    q, result = await ask(g, [nobody])
+    assert result.unknown == {"author": 2} and result.roles_unchecked == {"author": 1}  # the ticket alone waits
+    text = render(q, result)
+    assert policy.ROLE_NOT_CHECKED.format(n=1, role="author") in text and policy.ROLE_NOT_WRITTEN.format(n=1, role="author") in text
+    q, result = await ask(g, [nobody, {"field": "record_type", "in": ["MESSAGE"]}])
+    assert result.unknown == {"author": 1} and not result.roles_unchecked
+    text = render(q, result)
+    assert "Not checked yet" not in text and policy.ROLES_STILL_CHECKED not in text and policy.ROLES_NOT_JUDGED in text
+
+
 async def test_two_roles_are_said_in_the_same_order_every_time() -> None:
     q, result = await ask(tracker(known=False), [UNASSIGNED, {"person": {"role": "reporter", "missing": True}}])
     assert result.roles_unchecked == {"assignee": 2, "reporter": 2}  # the ticket nobody is named on, and the file

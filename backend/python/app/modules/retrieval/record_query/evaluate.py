@@ -631,6 +631,13 @@ def partly_written(row: Row, edges: Iterable[str]) -> bool:
 _PARTIAL = frozenset((connector, kind, edge.value) for connector, kind, edge in PARTIAL_ROLE_WRITERS)
 
 
+def edge_may_be_untold(row: Row, edges: Iterable[str]) -> bool:
+    """Whether no edge of ``edges`` on ``row`` never says that nobody holds the role, whatever roles its connector turns
+    out to write: a chat record's writer can lack one (``writers_may_lack_edges``), and a source may tell a role on some
+    records only (``partly_written``)."""
+    return writers_may_lack_edges(edges, row.get("recordType")) or partly_written(row, edges)
+
+
 def _roles_linked(row: Row) -> set[str]:
     held = row.get(ROLES_HELD)
     return {p["role"] for p in row.get("people") or []} if held is None else set(held)
@@ -652,7 +659,7 @@ def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdic
     if (edges == {ASSIGNED_TO} and row.get(ASSIGNEE_STATED_ROW_KEY) is False
             and states_assignees(row.get("connectorName"), row.get("recordType"))):
         return Verdict(missing)
-    if writers_may_lack_edges(edges, row.get("recordType")) or partly_written(row, edges):
+    if edge_may_be_untold(row, edges):
         # A writer can lack an edge (an app, a user of another organization, one whose person node failed to write), and
         # a connector may tell a role on some records only: no edge here is not "nobody".
         return Verdict(None, frozenset({role}))
