@@ -34,9 +34,11 @@ class DrupalWikiAuthError(RuntimeError):
     Not a ``DrupalWikiSyncError``: those are recorded and skipped one item at a time.
     """
 
+    log_error_class = "auth_expired"
 
-def _listing_over(payload: dict[str, Any], what: str) -> bool:
-    """Whether a Spring listing has no window after this one.
+
+def _listing_over(payload: dict[str, Any], what: str, before: dict[str, Any] | None) -> bool:
+    """Whether a Spring listing has no window after this one. ``before`` is the window read before it, None for the first.
 
     An empty window ends the walk, unless it says it is not the last and its own totals do not say it is past the
     end: then the listing is unfinished, and an unfinished listing is never read as complete. Any other window that
@@ -55,6 +57,12 @@ def _listing_over(payload: dict[str, Any], what: str) -> bool:
         raise DrupalWikiSyncError(
             f"Drupal Wiki answered {what} without saying whether it is the last window, so the rest of the listing "
             "could not be told from nothing"
+        )
+    if not last and before is not None and content == before.get("content"):
+        # Asking on would get the same rows for ever.
+        raise DrupalWikiSyncError(
+            f"Drupal Wiki answered {what} with the same rows again instead of the next ones, so the rest of it could not "
+            "be read"
         )
     return last
 

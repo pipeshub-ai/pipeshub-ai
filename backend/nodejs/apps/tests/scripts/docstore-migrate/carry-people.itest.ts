@@ -339,6 +339,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         'agentHarnessInboxPreferences: absent mutedSchedules read as []': 1,
         'agentHarnessInboxPreferences: absent runNoticeEmail read as false': 1,
         'agentHarnessInboxPreferences: absent runNoticeSlack read as false': 1,
+        'agentHarnessInboxPreferences: absent region read as "default"': 2,
       });
       // a second copy converges
       await copyCarried(pg, mongo, MINE);

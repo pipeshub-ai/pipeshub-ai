@@ -39,8 +39,6 @@ from app.connectors.sources.custom_source.attributes import Schemas
 from app.connectors.sources.custom_source.model import Change, Content
 from app.modules.attributes.definition import AttributeDefinition
 from app.services.graph_db.common import utils as graph_utils
-from app.services.graph_db.postgres.base import NotImplementedInPostgres
-from app.services.graph_db.postgres.provider import unimplemented
 from tests.integration.graph_db.test_custom_source_graph_writes import World
 from tests.integration.graph_db.test_custom_source_push_routes import SECRET, _in_org
 from tests.integration.graph_db.test_custom_source_writer import (
@@ -100,11 +98,8 @@ class Asking:
         said: list[str] = []
 
         async def ask() -> None:
-            try:
-                ok, text = await execute_find_records(state, **query)
-                said.append(f"{ok} {text}")
-            except NotImplementedInPostgres as refused:  # PostgreSQL has no record query yet
-                said.append(f"refused: {refused}")
+            ok, text = await execute_find_records(state, **query)
+            said.append(f"{ok} {text}")
 
         await _in_org(self.org, ask)
         return said[0]
@@ -175,26 +170,18 @@ async def asking(s: Source, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, s
     return lambda org, user_id: Asking(s, config, org, user_id)
 
 
-def no_record_query(who: Asking) -> bool:
-    """On PostgreSQL, for as long as its provider says that it has none."""
-    return type(who.source.provider).__name__ == "PostgresGraphProvider" and "get_record_query_candidates" in unimplemented()
-
-
-def answered(who: Asking, found: dict[str, str]) -> dict[str, str]:
+def answered(found: dict[str, str]) -> dict[str, str]:
     """``found``, once each question in it was answered: two failures would look like two equal answers."""
     good = ("200 ", "True ", "False ")
     failed = {what: text[:300] for what, text in found.items() if not text.startswith(good) or LOOKUP_FAILED_MSG in text}
-    if no_record_query(who):
-        # That tool refuses whatever it is asked, and only the other questions count.
-        failed = {what: text for what, text in failed.items() if LOOKUP_FAILED_MSG not in text}
     assert failed == {}
     return found
 
 
 async def _finds_no_attribute(who: Asking) -> None:
-    lists = answered(who, await who.lists())
+    lists = answered(await who.lists())
     assert told(lists) == []
-    nothing = answered(who, await who.about(NOTHING))
+    nothing = answered(await who.about(NOTHING))
     for word in MARKERS:
         found = await who.about(word)
         assert told(found) == []
@@ -233,8 +220,7 @@ async def test_a_reader_of_the_item_finds_no_attribute_in_filters_values_and_sug
     for shown in (lists["listing"], await ann.get("/api/v1/knowledge-hub/nodes", q="Plan")):
         assert shown.startswith("200 ") and item_id in shown and "Plan" in shown
     assert lists["roots"].startswith("200 ") and s.conn in lists["roots"]
-    if not no_record_query(ann):
-        assert "Plan" in lists["all records"]
+    assert "Plan" in lists["all records"]
     await _finds_no_attribute(ann)
     opened = await ann.record(s.id("item", "doc"))
     assert opened.startswith("200 ") and "Plan" in opened
@@ -252,5 +238,5 @@ async def test_these_questions_would_show_an_attribute_that_is_let_through(
     monkeypatch.setattr(AttributeDefinition, "askable", property(lambda _self: True))
     nothing = await ann.about(NOTHING)
     assert (await ann.about(NAME))["describe the key"] != nothing["describe the key"]
-    if not no_record_query(ann):  # a name, unlike a key, is looked up over the records
-        assert (await ann.about(LABEL))["describe the word"] != nothing["describe the word"]
+    # A name, unlike a key, is looked up over the records.
+    assert (await ann.about(LABEL))["describe the word"] != nothing["describe the word"]

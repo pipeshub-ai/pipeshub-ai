@@ -576,13 +576,57 @@ async def test_a_connector_id_of_another_shape_is_not_bound(world: World) -> Non
     assert reason(answer) == (404, "not_found") and world.bound == []
 
 
-async def test_a_paused_source_takes_no_push(world: World) -> None:
+async def test_a_paused_source_s_entries_reach_the_writer_and_each_is_answered(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The writer decides per entry, on the row it locks; nothing is declared for the source on the way."""
+    declared = AsyncMock()
+    monkeypatch.setattr(router.schemas.Schemas, "ensure_standard", declared)
+
+    async def answer(method: str, changes: list) -> list:
+        return [Outcome(0, c.entity, c.external_id, error=Problem("source_paused", False, {"currentAccessVersion": 6}))
+                for c in changes]
+
+    world.writer.answer = answer
     world.graph.apps[0]["isActive"] = False
-    for path, body in (("/items", {"items": [NOTE]}),
-                       ("/delete", {"deletes": [{"entity": "item", "id": "a", "version": 1}]})):
-        assert reason(await world.post(path, body)) == (409, "source_paused")
-    assert world.writer.calls == []
-    assert (await world.post("/status", {"items": ["a"]})).status_code == 200
+    for path, body in (
+        ("/items", {"items": [NOTE]}),
+        ("/delete", {"deletes": [{"entity": "item", "id": "a", "version": 1}]}),
+        ("/items/access", {"items": [{"id": "a", "access": NOTE["access"]}]}),
+    ):
+        response = await world.post(path, body)
+        assert response.status_code == 200, response.text
+        (result,) = response.json()["results"]
+        assert result["error"]["code"] == "source_paused" and result["error"]["retryable"] is False
+        assert result["error"]["details"] == {"currentAccessVersion": 6}
+        assert "higher access version" in result["error"]["message"]
+    assert len(world.writer.calls) == 3
+    declared.assert_not_awaited()
+    world.graph.apps[0]["isActive"] = True
+    world.writer.answer = None
+    assert (await world.post("/items", {"items": [NOTE]})).status_code == 200
+    declared.assert_awaited_once()
+
+
+async def test_a_source_resumed_during_a_push_of_items_gets_its_standard_definitions(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    declared = AsyncMock()
+    monkeypatch.setattr(router.schemas.Schemas, "ensure_standard", declared)
+
+    async def resumed(method: str, changes: list) -> list:
+        world.graph.apps[0]["isActive"] = True
+        return [world.writer.applied(method, change) for change in changes]
+
+    world.writer.answer = resumed
+    world.graph.apps[0]["isActive"] = False
+    answer = await world.post("/items", {"items": [NOTE]})
+    assert answer.status_code == 200 and answer.json()["results"][0]["content"] == "applied", answer.text
+    declared.assert_awaited_once()
+
+
+async def test_a_paused_source_takes_no_schema(world: World) -> None:
+    world.graph.apps[0]["isActive"] = False
+    answer = await world.send("PUT", "/schema", body={"properties": []})
+    assert reason(answer) == (409, "source_paused") and world.writer.calls == []
 
 
 @pytest.mark.parametrize(("code", "status"), [("not_found", 404), ("source_deleting", 409), ("not_authenticated", 401)])
@@ -1077,6 +1121,8 @@ async def test_the_example_of_a_source_has_the_capabilities_of_a_new_one(world: 
     said, answered = dict(example["capabilities"]), (await world.send("GET")).json()["capabilities"]
     # Whether files can be uploaded depends on the storage service, and there is none here.
     assert said.pop("uploads") is True and answered.pop("uploads") is False
+    # Whether there are groups is the one thing that depends on what runs: the example shows a source without them.
+    assert said.pop("groups") is False and answered.pop("groups") is ("groups" in granted)
     assert said == answered
 
 
@@ -1181,7 +1227,9 @@ def test_an_error_may_say_what_works_instead() -> None:
 def test_every_code_has_its_words_and_no_other_does() -> None:
     assert set(entrance.REQUEST_MESSAGES) == set(contract.REQUEST_CODES)
     assert set(router.ENTRY_MESSAGES) == set(contract.ENTRY_CODES)
-    assert set(router.problems.PROBLEM_MESSAGES) == set(contract.PROBLEM_CODES) | {"parent_not_defined", "repeated_large_list"}
+    assert set(router.problems.PROBLEM_MESSAGES) == set(contract.PROBLEM_CODES) | {
+        "parent_not_defined", "group_not_defined", "repeated_large_list",
+    }
 
 
 # ---------------------------------------------------------------- the writer of the process

@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
+import random
 from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -379,7 +381,7 @@ class TestSendConnectRequest:
         assert sent["recipient_user_ids"] == ["u1"]
         assert "redirect_link" not in sent
         assert sent["payload"] == {"connectorId": "c1", "action": "connect_account"}
-        assert sent["title"] == "Connect your Notion account"
+        assert sent["title"] == "Connect your Notion account for the Team Notion connector"
         data = send_email.await_args.kwargs["template_data"]
         link = data["link"]
         assert link.startswith("https://ph.example/connect-account?token=")
@@ -395,7 +397,7 @@ class TestSendConnectRequest:
 
     async def test_a_reconnect_says_so(self) -> None:
         _, publish, send_email, _ = await self._send(reconnect=True)
-        assert publish.await_args.kwargs["title"] == "Reconnect your Notion account"
+        assert publish.await_args.kwargs["title"] == "Reconnect your Notion account for the Team Notion connector"
         assert send_email.await_args.kwargs["template_data"]["reconnect"] is True
 
 
@@ -413,8 +415,37 @@ def _admin_request(user_id: str = "admin") -> MagicMock:
     return request
 
 
+def _random_world(rng: random.Random) -> tuple:
+    users = [{**_user(f"u{i}", org=rng.choice(["org-1"] * 5 + ["org-2"])), "isActive": rng.random() > 0.1}
+             for i in range(rng.randint(1, 7))]
+    me = rng.choice([u["userId"] for u in users] + ["admin"])
+    members: list[dict] = []
+    for j in range(rng.randint(0, 9)):
+        email = rng.choice([u["email"] for u in users] + [f"alias{j}@acme.com", f"x{j}@gmail.com"])
+        if any(m["email"].lower() == email.lower() for m in members):
+            continue
+        member = {"name": f"N{j}", "email": email.upper() if rng.random() < 0.2 else email}
+        if rng.random() > 0.1:
+            member["sourceUserId"] = f"n{j}"
+        members.append(member)
+    connections, used = [], set()
+    for user in users:
+        if rng.random() < 0.5:
+            source = rng.choice([m["sourceUserId"] for m in members if "sourceUserId" in m] + ["off1", "off2", "off3"])
+            if source in used:
+                continue
+            used.add(source)
+            connection = _connection(user["userId"], status=rng.choice([STATUS_ACTIVE, STATUS_ACTIVE, STATUS_REVOKED]))
+            connection.source_user_id = source
+            connections.append(connection)
+    invites = {u["userId"]: Invite(u["userId"], 1, 1, 1, opted_out=rng.random() < 0.3)
+               for u in users if rng.random() < 0.3}
+    return users, me, members, connections, invites
+
+
 class TestRoster:
-    async def _roster(self, *, members, connections=(), invites=None, users=(), lookup_fails=False, **query) -> dict:
+    async def _roster(self, *, members, connections=(), invites=None, users=(), lookup_fails=False, me="admin",
+                      everyone=None, **query) -> dict:
         from app.models.entities import User
 
         routes = _routes()
@@ -429,7 +460,7 @@ class TestRoster:
             return {e.lower(): by_email[e.lower()] for e in emails if e.lower() in by_email}
 
         graph.get_users_by_emails.side_effect = by_emails
-        by_id = {u["userId"]: u for u in users}
+        by_id = {u["userId"]: u for u in (users if everyone is None else everyone)}
         with patch.object(routes, "is_request_admin", return_value=True), \
                 patch.object(routes, "get_user_or_503", new=AsyncMock(side_effect=lambda _g, uid: by_id.get(uid))), \
                 patch.object(routes, "_per_user_connector", new=AsyncMock(return_value={"type": "Notion", "config": {}})), \
@@ -438,7 +469,7 @@ class TestRoster:
                 patch.object(routes, "get_members", new=AsyncMock(return_value=(members, 123))), \
                 patch.object(routes, "list_connections", new=AsyncMock(return_value=list(connections))), \
                 patch.object(routes, "list_invites", new=AsyncMock(return_value=invites or {})):
-            return await routes.get_roster("c1", _admin_request(), graph_provider=graph, **query)
+            return await routes.get_roster("c1", _admin_request(me), graph_provider=graph, **query)
 
     async def test_everyone_listed_is_matched_by_email_with_a_status(self) -> None:
         members = [
@@ -483,7 +514,87 @@ class TestRoster:
         for members in ([a, b], [b, a]):
             result = await self._roster(members=members, connections=[connection], users=[_user("ann")])
             rows = {p["sourceUserId"]: (p["userId"], p["status"]) for p in result["people"]}
-            assert rows == {"n-b": ("ann", "connected"), "n-a": (None, "no_account")}
+            assert rows == {"n-b": ("ann", "connected")}
+
+    async def test_a_person_connected_under_an_account_the_list_lacks_is_listed_once(self) -> None:
+        connection = _connection("ann")
+        connection.source_user_id = "n-elsewhere"
+        members = [{"sourceUserId": "n-a", "name": "Ann", "email": "ann@acme.com"}]
+        result = await self._roster(members=members, connections=[connection], users=[_user("ann")])
+        assert [(p["userId"], p["status"]) for p in result["people"]] == [("ann", "connected")]
+        assert result["counts"]["no_account"] == 0 and result["total"] == 1
+
+    async def test_the_admins_other_account_is_not_listed_as_someone_without_one(self) -> None:
+        connection = _connection("admin")
+        connection.source_user_id = "n-b"
+        members = [{"sourceUserId": "n-a", "email": "admin@acme.com"}, {"sourceUserId": "n-b", "email": "x@acme.com"}]
+        result = await self._roster(members=members, connections=[connection], users=[_user("admin")])
+        assert result["people"] == [] and result["total"] == 0
+
+    async def test_a_member_without_a_source_id_is_not_a_second_row(self) -> None:
+        connection = _connection("ann")
+        connection.source_user_id = "n-b"
+        members = [{"email": "ann@acme.com"}, {"sourceUserId": "n-b", "email": "ann.work@acme.com"},
+                   {"email": "bo@acme.com"}]
+        result = await self._roster(members=members, connections=[connection], users=[_user("ann"), _user("bo")])
+        assert [(p["userId"], p["status"]) for p in result["people"]] == [("bo", "not_invited"), ("ann", "connected")]
+
+    @pytest.mark.parametrize("by_id", [[], [_user("p", org="org-2")]], ids=["left", "moved_org"])
+    async def test_someone_who_left_after_connecting_is_never_named(self, by_id) -> None:
+        connection = _connection("p")
+        connection.source_user_id = "n-b"
+        members = [{"sourceUserId": "n-a", "email": "p@acme.com"}, {"sourceUserId": "n-b", "email": "b@acme.com"}]
+        # The email lookup is organisation-scoped, so it finds nobody; only the read by id may see the old record.
+        result = await self._roster(members=members, connections=[connection], everyone=by_id)
+        assert [(p["userId"], p["status"]) for p in result["people"]] == [(None, "no_account")] * 2
+
+    async def test_a_revoked_other_account_is_listed_once(self) -> None:
+        connection = _connection("p", status=STATUS_REVOKED)
+        connection.source_user_id = "n-b"
+        members = [{"sourceUserId": "n-a", "email": "p@acme.com"}, {"sourceUserId": "n-b", "email": "b@acme.com"}]
+        result = await self._roster(members=members, connections=[connection], users=[_user("p")])
+        assert [(p["userId"], p["status"], p["sourceUserId"]) for p in result["people"]] == [
+            ("p", "needs_reconnect", "n-b")]
+        assert result["total"] == 1
+
+    async def test_two_unconnected_accounts_of_one_person_stay_two_rows(self) -> None:
+        members = [{"sourceUserId": "n-a", "name": "P", "email": "p@acme.com"},
+                   {"sourceUserId": "n-b", "name": "P", "email": "p2@gmail.com"}]
+        result = await self._roster(members=members, users=[_user("p")])
+        assert sorted(p["status"] for p in result["people"]) == ["no_account", "not_invited"]
+
+    async def test_search_and_counts_agree_after_the_other_account_is_dropped(self) -> None:
+        connection = _connection("p")
+        connection.source_user_id = "n-b"
+        members = [{"sourceUserId": "n-a", "email": "p@acme.com"}, {"sourceUserId": "n-b", "email": "b@acme.com"},
+                   {"sourceUserId": "n-c", "email": "c@acme.com"}]
+        result = await self._roster(members=members, connections=[connection], users=[_user("p"), _user("c")],
+                                    q="b@acme")
+        assert [p["userId"] for p in result["people"]] == ["p"]
+        assert result["total"] == 1 and sum(result["counts"].values()) == 2
+
+    async def test_random_rosters_keep_their_invariants(self) -> None:
+        first = int(os.environ.get("ROSTER_SEED", "9100"))
+        for seed in range(first, first + 300):
+            users, me, members, connections, invites = _random_world(random.Random(seed))
+            # The user lookup is organisation-scoped, as the real one is.
+            here = {u["userId"]: u for u in users if u["orgId"] == "org-1"}
+            active = {u["userId"]: u for u in here.values() if u["isActive"]}
+            result = await self._roster(members=members, connections=connections, invites=invites,
+                                        users=list(here.values()), me=me, everyone=users, limit=100)
+            people = result["people"]
+            ids = [p["userId"] for p in people if p["userId"]]
+            assert len(ids) == len(set(ids)), f"seed {seed}: listed twice"
+            assert me not in ids and set(ids) <= set(here), f"seed {seed}: caller or another organisation listed"
+            assert sum(result["counts"].values()) == result["total"], f"seed {seed}: counts"
+            want = ({c.user_id for c in connections} | set(invites)) & set(active) - {me}
+            assert want <= set(ids), f"seed {seed}: a connected or invited member is missing"
+            # Known limit: an account connected by someone who has since left still decides who that member is.
+            gone = {c.source_user_id for c in connections if c.user_id not in active}
+            emails = {u["email"].lower() for i, u in active.items() if i != me}
+            wrong = [p for p in people if p["status"] == "no_account" and p["email"].lower() in emails
+                     and p["sourceUserId"] not in gone]
+            assert not wrong, f"seed {seed}: an active member shown as having no account"
 
     async def test_the_admin_viewing_it_is_left_out_they_connect_themselves(self) -> None:
         members = [{"email": "admin@acme.com"}, {"email": "u1@acme.com"}]
@@ -519,7 +630,7 @@ class TestRoster:
 
 class TestInvitesRoute:
     async def _invite(self, *, user_ids=None, all_people=False, roster_people=(), connections=(), users=None,
-                      invites=None, sent=(True, True), limited_to=None) -> tuple[dict, AsyncMock, list]:
+                      invites=None, sent=(True, True), limited_to=None, auth=None) -> tuple[dict, AsyncMock, list]:
         routes = _routes()
         users = users or {}
         saved: list[Invite] = []
@@ -544,7 +655,7 @@ class TestInvitesRoute:
 
         graph = AsyncMock()
         graph.get_user_connector_instances.side_effect = shown
-        app = {"type": "Notion", "name": "Team Notion", "config": {}}
+        app = {"type": "Notion", "name": "Team Notion", "config": {"auth": auth or {}}}
         if limited_to is not None:
             app["accessLimit"] = {"users": list(limited_to)}
 
@@ -637,6 +748,11 @@ class TestInvitesRoute:
         with pytest.raises(HTTPException) as e:
             await self._invite(user_ids=user_ids, all_people=all_people)
         assert e.value.status_code == 400
+
+    async def test_the_invite_says_whether_notion_will_ask_which_workspace(self) -> None:
+        for auth, sign_in in (({"authType": "OAUTH"}, True), ({"authType": "API_TOKEN"}, False)):
+            _, send, _ = await self._invite(user_ids=["a"], users={"a": _user("a")}, auth=auth)
+            assert send.await_args.args[0].sign_in is sign_in
 
     async def test_only_admins_invite(self) -> None:
         routes = _routes()
@@ -985,6 +1101,7 @@ class TestSyncUsersWhoLeft:
         await user_access.save_invite(store, "c1", Invite("u1", 1, 1, 1))
         await create_link(store, "c1", "u1", "org-1", now_ms=10**13)
         connector.data_entities_processor.get_user_by_user_id.return_value = user
+        connector.data_entities_processor.unlink_authenticator = AsyncMock()
         connector._get_fresh_datasource = AsyncMock()
         connector._assert_required_capabilities = AsyncMock()
         connector._ensure_workspace_from_bot = AsyncMock()

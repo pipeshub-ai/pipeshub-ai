@@ -32,7 +32,7 @@ CODES = frozenset({
     "unsupported_media_type", "if_match_required", "too_many_requests", "server_busy",
     "invalid_entry", "duplicate_id", "version_out_of_range", "item_deleted", "stale_version", "stale_access_version",
     "version_conflict", "access_conflict", "base_version_mismatch", "kind_conflict", "has_children", "too_many_grants",
-    "too_many_items", "groups_not_supported", "org_grants_not_supported", "access_required", "restore_incomplete",
+    "too_many_items", "groups_not_supported", "group_id_retired", "org_grants_not_supported", "access_required", "restore_incomplete",
     "nothing_to_remove", "attribute_invalid", "content_ref_invalid", "content_missing", "upload_not_found",
     "size_mismatch", "type_not_allowed", "file_too_large", "not_uploaded", "text_too_large", "container_not_found",
     "parent_in_other_container", "parent_cycle", "too_deep", "not_processed", "access_applying", "entity_deleting",

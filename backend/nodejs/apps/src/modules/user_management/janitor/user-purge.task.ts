@@ -5,6 +5,7 @@ import { getActivityRepository } from '../../../libs/repositories/activity';
 import { activeOrgIds } from '../../../libs/repositories/agent-harness/active-orgs';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
+import { getDashboardRepository } from '../../../libs/repositories/dashboard';
 import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
 import { getPictureRepository } from '../../../libs/repositories/picture';
 import { getResetLinkRepository } from '../../../libs/repositories/reset-link';
@@ -42,6 +43,8 @@ import { passOnConversations } from '../services/principal-deletion.service';
 import {
   pickHeir,
   projectCollections,
+  handOverDashboardStep,
+  readByTheLiving,
   settleProjectsForDataDelete,
 } from '../services/user-lifecycle.service';
 
@@ -166,7 +169,47 @@ export async function eraseOwnChats(
   );
 }
 
-/** Chats and search history go to their own purge (but for chats a project's people still open), then activities, the calls
+/**
+ * Hands on the dashboards the person still has: a removal that stopped left them, one that found nobody to take them, or, on a
+ * MongoDB without transactions, a restore of an earlier removal that came late. Such a restore finds them only by the person's
+ * entry in each. So the person is taken out of all of them and then looked for once more, until a look finds nothing to hand on:
+ * from then on none can come back to them, whatever still runs, and what they have left is private and goes with them.
+ */
+async function passOnDashboards(
+  { orgId, _id: userId, purge }: UserDto,
+  signal?: AbortSignal,
+): Promise<void> {
+  const dashboards = getDashboardRepository();
+  for (let first = true; ; first = false) {
+    signal?.throwIfAborted();
+    const { total } = await dashboards.list(
+      { orgId, userId },
+      { skip: 0, limit: 1 },
+    );
+    let moved = 0;
+    if (total > 0) {
+      // The request that named an heir can be a day old.
+      const heir = await pickHeir(orgId, userId, purge?.heirUserId ?? null);
+      if (!heir)
+        throw new Error('No admin is there to take the dashboards over');
+      const which = purge?.deleteData
+        ? await readByTheLiving(orgId, userId)
+        : 'all';
+      let step: number;
+      do {
+        signal?.throwIfAborted();
+        step = await handOverDashboardStep(orgId, userId, heir, which);
+        moved += step;
+      } while (step > 0);
+    }
+    if (moved === 0 && !first) return;
+    signal?.throwIfAborted();
+    await dashboards.forgetPerson(orgId, userId, signal);
+  }
+}
+
+/** Dashboards go to the heir (only the shared ones when their data is to be deleted), and the person's id leaves those of others.
+ * Chats and search history go to their own purge (but for chats a project's people still open), then activities, the calls
  * made with their tokens, used reset links, their revoked access tokens, sign-ins (refresh-token families), picture and Slack links. */
 export async function eraseUserDocs(
   user: UserDto,
@@ -190,6 +233,10 @@ export async function eraseUserDocs(
       signal,
     );
   }
+  stillOurs();
+  await passOnDashboards(user, signal);
+  stillOurs();
+  await getDashboardRepository().erasePerson(orgId, userId, signal);
   stillOurs();
   await eraseOwnChats(orgId, userId, deletedAt);
   stillOurs();

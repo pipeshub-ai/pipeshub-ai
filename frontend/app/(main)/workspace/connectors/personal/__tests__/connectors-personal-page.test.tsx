@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   getConnectorInstance: vi.fn(),
   toggleConnector: vi.fn(),
   resyncConnector: vi.fn(),
+  getMyUserAccessConnectors: vi.fn(),
 }));
 vi.mock('../../api', () => ({ ConnectorsApi: api }));
 
@@ -81,6 +82,7 @@ beforeEach(() => {
   api.getActiveConnectors.mockResolvedValue({ connectors: [] });
   api.getConnectorConfig.mockResolvedValue(makeConfig());
   api.toggleConnector.mockResolvedValue({});
+  api.getMyUserAccessConnectors.mockResolvedValue([]);
 });
 afterEach(() => cleanup());
 
@@ -93,6 +95,16 @@ describe('Personal connectors page', () => {
     expect(api.getRegistryConnectors).toHaveBeenCalledWith('personal');
     expect(api.getActiveConnectors).toHaveBeenCalledWith('personal', 1, 100, { suppressErrorToast: true });
     expect(nav.replace).not.toHaveBeenCalled();
+  });
+
+  it('shows the connectors that need your account', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([
+      { connectorId: 'c-1', name: 'Team Notion', type: 'Notion', connected: false, connection: null, signInAvailable: true },
+    ]);
+    renderInTheme(<PersonalConnectorsPage />);
+
+    expect(await screen.findByRole('heading', { name: 'Connectors that need your account' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Connect' })).toBeTruthy();
   });
 
   it('filters by active and inactive instances', async () => {

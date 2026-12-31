@@ -24,7 +24,7 @@ from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.modules.code_graph.family_rules import rules_for
 from app.modules.code_graph.guards import lang_family
 from app.modules.code_graph.module_refs import includes_changed_ref, module_ref
-from app.modules.code_graph.version import PARSER_VERSION
+from app.modules.code_graph.version import parse_version, parser_version_for
 from app.modules.parsers.code_parser.languages.csharp import GLOBAL_USING
 from app.modules.parsers.code_parser.models import (
     DECLARATION,
@@ -158,7 +158,8 @@ def serialize_block_for_graph(
         # which the backfill uses.
         "nameFolded": item.name.lower() if item.name else None,
         # The parser and projection this block was made by (O-10).
-        "parserVersion": PARSER_VERSION,
+        # The stored `language` below decides it, so the stamp and the backfill's per-language count agree.
+        "parserVersion": parser_version_for((meta.language or ctx.language) if meta else None),
         "index": item.index,
         "isBlockGroup": is_block_group,
         "isExternal": False,
@@ -426,6 +427,18 @@ def _chunks(items: list, size: int = _WRITE_CHUNK) -> Iterator[list]:
         yield items[start:start + size]
 
 
+def _keep_producer_stamp(docs: list[dict[str, Any]], produced: str | None) -> None:
+    """A parser older than this side's version table (a pod not yet upgraded) made these blocks: they keep its
+    stamp, so the backfill still finds them stale. A malformed stamp is read as no stamp."""
+    try:
+        older = parse_version(produced) if produced else None
+    except ValueError:
+        return
+    for doc in docs if older else ():
+        if older < parse_version(doc["parserVersion"]):
+            doc["parserVersion"] = produced
+
+
 async def write_code_file_blocks_to_graph(
     *,
     graph_provider: IGraphDBProvider,
@@ -498,6 +511,7 @@ async def write_code_file_blocks_to_graph(
         )
         edges.append(_structural_edge(parent_key, bid, relation, context))
 
+    _keep_producer_stamp(docs, block_containers.code_facts_version)
     fresh_ids = {doc["id"] for doc in docs}
 
     # The two reads are independent: one round trip of latency, not two.

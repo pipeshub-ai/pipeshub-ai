@@ -32,12 +32,13 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     personal_cap_reached,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
-from app.connectors.sources.custom_source.model import PUSH_MODE, is_custom_source
+from app.connectors.sources.custom_source.model import PUSH_MODE, SOURCE_TYPE, is_custom_source
 from app.containers.connector import ConnectorAppContainer
 from app.core.db.errors import ConnectionLost
 from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
+from app.services.featureflag.platform_settings import is_custom_sources_enabled
 from app.services.graph_db.common.app_visibility import (
     HIDE_WHEN_OFF,
     KEEP_WHEN_OFF,
@@ -1296,6 +1297,16 @@ class ConnectorRegistry:
 
         return connector_info
 
+    async def _as_told_to(self, connector_info: dict[str, Any], user_id: str, *, is_admin: bool) -> dict[str, Any]:
+        """The lists name a team connector to every member. How much of its source is not published is for those only who may
+        see its stats."""
+        summary = connector_info.get('lastSyncSummary') or {}
+        if 'unpublished' in summary and not await self.can_user_view_connector(
+            connector_info['_key'], connector_info, user_id, is_admin=is_admin
+        ):
+            connector_info['lastSyncSummary'] = {k: v for k, v in summary.items() if k != 'unpublished'}
+        return connector_info
+
     async def _get_all_connector_instances(self, user_id: str, org_id: str, *, is_admin: bool = False) -> list[dict[str, Any]]:
         """
         Get all connector instances from the database.
@@ -1326,12 +1337,12 @@ class ConnectorRegistry:
             )
             if registry_key in self._connectors:
                 connectors.append(
-                    self._build_connector_info(
+                    await self._as_told_to(self._build_connector_info(
                         doc_type,
                         self._connectors[registry_key],
                         document,
                         include_config=False,
-                    )
+                    ), user_id, is_admin=is_admin)
                 )
         return connectors
 
@@ -1403,6 +1414,11 @@ class ConnectorRegistry:
             beta_enabled = True
             beta_names = []
 
+        # Custom sources are listed only for an organization that turned them on; a switch that cannot be read is off.
+        hide_custom_sources = SOURCE_TYPE in self._connectors and not await is_custom_sources_enabled(
+            self.container.config_service(),
+        )
+
         for connector_type, metadata in self._connectors.items():
             # Filter by scope if specified
             connector_scopes = metadata.get('connectorScopes', [])
@@ -1427,6 +1443,8 @@ class ConnectorRegistry:
                 continue
             # Skip hidden connectors
             if metadata.get('config', {}).get('hideConnector', False):
+                continue
+            if connector_type == SOURCE_TYPE and hide_custom_sources:
                 continue
             connector_info = self._build_connector_info(connector_type, metadata, scope=scope, include_config=False)
             if matches_search(connector_info):
@@ -1455,6 +1473,8 @@ class ConnectorRegistry:
 
             # Skip hidden connectors
             if metadata.get('config', {}).get('hideConnector', False):
+                continue
+            if connector_type == SOURCE_TYPE and hide_custom_sources:
                 continue
             connector_scopes = metadata.get('connectorScopes', [])
             if ConnectorScope.PERSONAL.value in connector_scopes:
@@ -1562,7 +1582,7 @@ class ConnectorRegistry:
                 document,
                 include_config=False,
             )
-            connector_instances.append(connector_info)
+            connector_instances.append(await self._as_told_to(connector_info, user_id, is_admin=is_admin))
 
         total_pages = (total_count + limit - 1) // limit if total_count > 0 else 0
         has_prev = page > 1

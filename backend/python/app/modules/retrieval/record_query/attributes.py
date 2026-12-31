@@ -15,8 +15,9 @@ A record's value for a key is one of three:
 
 - a value: the source's own (or a correction, or the best automatic extraction), canonical;
 - unknown: the key's values are still being read for its connector (its coverage is not ``indexed``), the values chunk
-  holding the key was read before the record last changed, a draft extraction, or a claim that is not a value of the
-  key's type; neither a match nor a miss, counted apart;
+  holding the key was read before the record last changed, a draft extraction, a value the source holds that could not
+  be read whole (``claims.unreadable``: a cut list, a group, a failed read), or a claim that is not a value of the key's
+  type; neither a match nor a miss, counted apart, and never ``missing``;
 - absent: the record's connector carries the key and the record holds no value for it (``missing``).
 
 A record of another connector is outside the key: never a match, never ``missing``.
@@ -35,8 +36,6 @@ from app.modules.attributes.canonical import Case, canonical_keyword, keyword_se
 from app.modules.attributes.claims import (
     EXTRACTED_ATTRIBUTES,
     SOURCE_ATTRIBUTES,
-    SOURCE_VERSION,
-    VALUES_AS_OF,
     ClaimsUnreadable,
     decode_map,
     strip_claims,
@@ -53,7 +52,7 @@ from app.modules.attributes.resolver import (
     parse_extracted_claims,
     resolve,
 )
-from app.modules.attributes.values_pass import chunk_is_current
+from app.modules.attributes.values_pass import connector_stale
 from app.modules.retrieval.record_query.model import (
     FieldCondition,
     check_date_bound,
@@ -299,15 +298,6 @@ def _applies(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
     return d.connector_id == ANY_SOURCE or str(row.get("connectorId") or "") == d.connector_id
 
 
-def _chunk_stale(row: Mapping[str, Any], chunk: int) -> bool:
-    """Whether the record's values of ``chunk`` were read before the record last changed. A record whose claim map was
-    written with the record itself (no source version, no chunk stamps: a connector that keeps its map in the upsert)
-    holds the values of that write, so they are current."""
-    if row.get(SOURCE_VERSION) is None and not row.get(VALUES_AS_OF):
-        return False
-    return not chunk_is_current(row, chunk)
-
-
 def _row_value(value: object) -> object:
     if isinstance(value, frozenset):
         return sorted(value, key=str)
@@ -351,7 +341,7 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
             unknown.append(key)
             continue
         resolution = resolve(
-            d, connector_value=source.get(key), connector_stale=_chunk_stale(row, binding.chunk(key)),
+            d, connector_value=source.get(key), connector_stale=connector_stale(row, d),
             extracted=claims, content_rev=content_rev,
         )
         if resolution.state is ResolvedState.VALUE:

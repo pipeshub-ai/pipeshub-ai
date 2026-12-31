@@ -56,6 +56,7 @@ import {
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
+import { createCodingSessionsRouter } from './modules/coding_sessions/routes/coding_sessions.routes';
 import { createLocalReposRouter } from './modules/local_repos/routes/local_repos.routes';
 import { createGraphViewRouter } from './modules/enterprise_search/routes/graph-view.routes';
 import {
@@ -1344,6 +1345,12 @@ export class Application {
     this.app.use(
       '/api/v1/local-repos',
       createLocalReposRouter(this.tokenManagerContainer),
+    );
+
+    // a person's own Claude Code sessions, uploaded by the plugin (proxy to the connectors service)
+    this.app.use(
+      '/api/v1/coding-sessions',
+      createCodingSessionsRouter(this.tokenManagerContainer),
     );
 
     // the graph explorer's reads: expand and revalidate (permission-aware, never cached)

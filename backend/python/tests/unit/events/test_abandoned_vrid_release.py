@@ -200,6 +200,88 @@ async def test_a_skipped_files_copy_is_released_under_the_guard() -> None:
     assert world.blobs.purges == [(ORG, VRID)]
 
 
+def _skipping_processor(cas_wins: bool = True) -> Processor:
+    processor = object.__new__(Processor)
+    processor.logger = MagicMock()
+    processor.graph_provider = MagicMock()
+    processor.graph_provider.update_node_fields_if_match = AsyncMock(return_value=cas_wins)
+    processor.indexing_pipeline = MagicMock()
+    processor.indexing_pipeline.release_abandoned_virtual_record = AsyncMock(return_value="deleted")
+    processor._drop_code_blocks = AsyncMock()
+    processor._release_skipped_content = AsyncMock()
+    processor._mark_record = AsyncMock()
+    processor.order = []
+    processor.graph_provider.update_node_fields_if_match.side_effect = lambda *a, **k: processor.order.append("cas") or cas_wins
+    processor._release_skipped_content.side_effect = lambda *a: processor.order.append("old")
+    processor.indexing_pipeline.release_abandoned_virtual_record.side_effect = lambda *a: processor.order.append("new") or "deleted"
+    return processor
+
+
+async def _skip(processor: Processor, vrid: str) -> None:
+    async for _ in processor._skip_code_file("a.env", "rec-1", 10, "too_large", "too large", org_id=ORG, virtual_record_id=vrid):
+        pass
+
+
+@pytest.mark.parametrize("swapping", [False, True])
+async def test_a_refusal_during_a_replacement_releases_both_copies(swapping: bool) -> None:
+    """Refused after a replacement copy was started: the old copy the record names and the pending one both go, the pending
+    field first so the running record no longer holds that copy. Without a swap only the copy the record names goes."""
+    from app.modules.indexing import keep_old_copy
+    from app.services.graph_db.common.record_visibility import PENDING_VIRTUAL_RECORD_ID
+
+    processor = _skipping_processor()
+    if swapping:
+        keep_old_copy.begin_swap(keep_old_copy.SwapRun("rec-1", ORG, "v-old", "v-new"))
+    try:
+        await _skip(processor, "v-new")
+    finally:
+        keep_old_copy.end_swap()
+    if swapping:
+        cas = processor.graph_provider.update_node_fields_if_match.await_args
+        assert cas.args[3] == {PENDING_VIRTUAL_RECORD_ID: "v-new"} and cas.kwargs["unset"] == [PENDING_VIRTUAL_RECORD_ID]
+        processor._release_skipped_content.assert_awaited_once_with(ORG, "rec-1", "v-old")
+        processor.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with(ORG, "v-new")
+        assert processor.order == ["cas", "old", "new"]
+    else:
+        processor.graph_provider.update_node_fields_if_match.assert_not_awaited()
+        processor._release_skipped_content.assert_awaited_once_with(ORG, "rec-1", "v-new")
+        processor.indexing_pipeline.release_abandoned_virtual_record.assert_not_awaited()
+    processor._mark_record.assert_awaited_once()
+
+
+async def test_a_failed_old_copy_release_still_releases_the_refused_new_copy() -> None:
+    """The old copy's release raises: the pending copy is released anyway, and the error still reaches the caller."""
+    from app.modules.indexing import keep_old_copy
+
+    processor = _skipping_processor()
+    processor._release_skipped_content.side_effect = RuntimeError("store down")
+    keep_old_copy.begin_swap(keep_old_copy.SwapRun("rec-1", ORG, "v-old", "v-new"))
+    try:
+        with pytest.raises(RuntimeError):
+            await _skip(processor, "v-new")
+    finally:
+        keep_old_copy.end_swap()
+    processor.indexing_pipeline.release_abandoned_virtual_record.assert_awaited_once_with(ORG, "v-new")
+    processor._mark_record.assert_not_awaited()
+
+
+async def test_a_refusal_whose_pending_copy_was_taken_over_is_retried() -> None:
+    """Another run took the pending field meanwhile: its copy is not released, and the event is retried."""
+    from app.events.processor import IndexingError
+    from app.modules.indexing import keep_old_copy
+
+    processor = _skipping_processor(cas_wins=False)
+    keep_old_copy.begin_swap(keep_old_copy.SwapRun("rec-1", ORG, "v-old", "v-new"))
+    try:
+        with pytest.raises(IndexingError):
+            await _skip(processor, "v-new")
+    finally:
+        keep_old_copy.end_swap()
+    processor._release_skipped_content.assert_not_awaited()
+    processor.indexing_pipeline.release_abandoned_virtual_record.assert_not_awaited()
+    processor._mark_record.assert_not_awaited()
+
+
 # a purge that fails --------------------------------------------------------------------------------------------
 
 

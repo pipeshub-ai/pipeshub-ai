@@ -190,15 +190,24 @@ export class OAuthProviderController {
     try {
       this.oauthTokenService.audienceFor(query.resource);
 
-      // Parse and validate scopes
-      const requestedScopes = this.scopeValidatorService.parseScopes(
-        query.scope,
-      );
+      // Parse and validate scopes. With none asked for, the consent page offers every scope the app may hold (for a
+      // dynamically registered client, what it was given at registration), and the POST carries the ones left ticked.
+      const scope = (query.scope ?? '').trim();
+      const requestedScopes =
+        scope !== ''
+          ? this.scopeValidatorService.parseScopes(scope)
+          : [...app.allowedScopes];
       const { granted, notGranted } =
         this.scopeValidatorService.resolveGrantedScopes(
           requestedScopes,
           app.allowedScopes,
         );
+      // Scope left out and nothing to offer (the app may hold no scope, or only retired ones): refused here, since
+      // such a consent page would have no scope to post for approve or deny. A request that names its scopes keeps its
+      // consent page, whose Deny posts them back.
+      if (scope === '' && granted.length === 0) {
+        throw new InvalidScopeError('The app is not allowed any scope');
+      }
 
       // RFC 9700: PKCE is REQUIRED for public clients
       if (!app.isConfidential && !query.code_challenge) {

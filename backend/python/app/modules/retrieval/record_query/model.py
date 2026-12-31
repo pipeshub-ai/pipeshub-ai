@@ -30,12 +30,17 @@ from app.modules.attributes.keys import KEY_SEPARATOR, is_well_formed
 from app.modules.retrieval.record_fields import (
     FIELDS,
     HIERARCHY_WORDS,
+    LAZY_TYPES,
+    MAIL_ADDRESS_FIELDS,
+    MAIL_EXACT_FIELDS,
+    VALUE_ALIASES,
     FieldKind,
     Store,
     canonical_field,
     canonical_record_type,
     canonical_role,
     field,
+    mail_query_value,
 )
 from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
 from app.modules.retrieval.record_query.relative_time import (
@@ -43,6 +48,7 @@ from app.modules.retrieval.record_query.relative_time import (
     TimeAnchor,
     is_relative,
 )
+from app.utils.hide_email import emails_hidden
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -89,7 +95,14 @@ def _field_name(name: object, role_form: Callable[[str], str] | None = None) -> 
         raise ValueError(f"{exc}. {role!r} is a person role, not a field: use {role_form(role)}") from exc
 
 
+# Words that name a role but are neither a field nor a role's other name. ``shared`` is refused here, not read: each
+# source means something else by its shared flag, so no field reads it and the refusal points at the role.
+_ROLE_WORDS: dict[str, str] = {"shared": "shared_with"}
+
+
 def _role_named(name: str) -> str | None:
+    if (word := _ROLE_WORDS.get(name.strip().lower())) is not None:
+        return word
     try:
         return canonical_role(name)
     except ValueError:
@@ -177,14 +190,17 @@ class FieldCondition(_Strict):
             if not self.in_ or self.from_ is not None or self.to is not None:
                 raise ValueError(f"{self.field} takes \"in\": [values]")
             if spec.values:
-                declared = {_value_key(v): v for v in spec.values}
+                declared = {**{_value_key(v): v for v in spec.values}, **VALUE_ALIASES.get(self.field, {})}
                 unknown = {v for v in self.in_ if _value_key(v) not in declared}
                 if unknown:
-                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}")
+                    own = f" (for the source's own words use {spec.own_words_in})" if spec.own_words_in else ""
+                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}{own}")
                 # Echoed and evaluated as stored: "Not started" is not_started.
                 self.in_ = [declared[_value_key(v)] for v in self.in_]
             elif self.field == "record_type":
                 self.in_ = [canonical_record_type(v) for v in self.in_]
+            elif self.field in MAIL_EXACT_FIELDS:
+                self.in_ = _mail_values(self.field, self.in_)
         elif spec.kind in _RANGE_KINDS:
             if self.in_ is not None or (self.from_ is None and self.to is None):
                 raise ValueError(f"{self.field} takes \"from\" and/or \"to\"")
@@ -231,6 +247,31 @@ class FieldCondition(_Strict):
         start = self._bound_ms(self.from_, end=False, calendar=calendar) if self.from_ is not None else None
         end = self._bound_ms(self.to, end=True, calendar=calendar) if self.to is not None else None
         return start, end
+
+
+# What a mail field takes, said when a value is not of that form: a guessed form would be an exact zero that is wrong.
+_MAIL_VALUE_FORMS = {
+    "sender_address": "a whole address (name@domain); for a domain use sender_domain",
+    "recipient_address": "whole addresses (name@domain); for a domain use recipient_domain",
+    "sender_domain": "a domain (acme.com); for an address use sender_address",
+    "recipient_domain": "domains (acme.com); for an address use recipient_address",
+    "thread": "the thread key a result shows (<mailbox>:<thread>), passed back as it is",
+}
+
+
+def _mail_values(name: str, values: list[str]) -> list[str]:
+    """``values`` in the form the mail field ``name`` stores (``record_fields.mail_query_value``), echoed and
+    evaluated as stored; a ValueError for one that is not of that form. The value itself is never repeated: it may be
+    a person's address."""
+    if name not in _MAIL_VALUE_FORMS:
+        return values
+    out: list[str] = []
+    for value in values:
+        stored = mail_query_value(name, str(value))
+        if stored is None:
+            raise ValueError(f"{name} takes {_MAIL_VALUE_FORMS[name]}")
+        out.append(stored)
+    return list(dict.fromkeys(out))
 
 
 class _People(_Strict):
@@ -768,6 +809,11 @@ class RecordQuery(_Strict):
             if name.lower() in HIERARCHY_WORDS:
                 # Answered with how to ask for the hierarchy, never looked up as an attribute.
                 name = HIERARCHY_DESCRIBED
+            elif name.upper() in LAZY_TYPES:
+                # A record type: answered with the fields only it has, from the registry.
+                if name.upper() not in kept:
+                    kept.append(name.upper())
+                continue
             try:
                 name = canonical_field(name)
             except ValueError:
@@ -795,9 +841,24 @@ class RecordQuery(_Strict):
         return any(not is_attribute_key(n) and field(n).store is Store.PARENT for n in named)
 
     @property
+    def described_types(self) -> list[str]:
+        """``describe`` names that are record types: answered with the fields only that type has."""
+        return [n for n in self.describe if n in LAZY_TYPES]
+
+    @property
     def attribute_lookups(self) -> list[str]:
         """``describe`` names that are not declared fields: attributes to find in the catalog."""
-        return [n for n in self.describe if n not in FIELDS and not is_attribute_key(n)]
+        return [n for n in self.describe if n not in FIELDS and not is_attribute_key(n) and n not in LAZY_TYPES]
+
+    @model_validator(mode="after")
+    def _addresses_not_listed(self) -> RecordQuery:
+        """With members' emails hidden, no answer lists addresses: a typed address still filters, but a grouping or a
+        describe of an address field would show every address among the matches."""
+        listed = [*self.describe, *([self.group_by.field] if self.group_by is not None and self.group_by.field else [])]
+        if emails_hidden() and (named := sorted(set(listed) & MAIL_ADDRESS_FIELDS)):
+            domain = named[0].replace("_address", "_domain")
+            raise ValueError(f"addresses are not listed on this install; group or describe by {domain} instead")
+        return self
 
 
 class Group(BaseModel):
@@ -805,6 +866,8 @@ class Group(BaseModel):
     label: str
     count: int
     value: float | None = None
+    # Records of the group whose value of the aggregate's field is not known: ``value`` leaves them out, so is not exact.
+    value_unknown: int = 0
     # An added aggregate's value for the group (``extensions.AggregateExtension``).
     extension_value: Any = None
 
@@ -832,6 +895,9 @@ class RecordQueryResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     # Matched records that do not carry the aggregate's field, so are not in ``value``.
     value_missing: int = 0
+    # Matched records whose value of the aggregate's field is not known: any may hold one ``value`` leaves out, so
+    # while any is, ``value`` is not exact.
+    value_unknown: int = 0
     groups: list[Group] = Field(default_factory=list)
     # More distinct keys than one query holds: the groups are the top among the keys held.
     groups_capped: bool = False
@@ -853,6 +919,8 @@ class RecordQueryResult(BaseModel):
     unassigned: list[Group] = Field(default_factory=list)
     # Admitted records the conditions could not judge, by reason: one that two conditions could not judge is in two.
     unknown: dict[str, int] = Field(default_factory=dict)
+    # Of those a role condition could not judge, how many wait for the check which roles their connector writes, by role.
+    roles_unchecked: dict[str, int] = Field(default_factory=dict)
     # How many records those are in all, each counted once. For code that calls the engine; never rendered.
     unjudged: int = 0
     # Records ruled out only because they hold no value for a field the query asks about, by field: misses.
@@ -862,6 +930,9 @@ class RecordQueryResult(BaseModel):
     never_carried: dict[str, int] = Field(default_factory=dict)
     # Matches counted only because a negated condition met a record with no value for the field, by field.
     included_without_value: dict[str, int] = Field(default_factory=dict)
+    # The record types behind a count, by what was counted: ("total", ""), ("lacking", field), ("included", field) and
+    # ("unassigned", group key) for the one group of matches without the value grouped by.
+    kinds: dict[tuple[str, str], dict[str, int]] = Field(default_factory=dict, exclude=True)
     described: dict[str, list[Group]] = Field(default_factory=dict)
     # Records whose status maps to no state category, by raw status, when the query
     # filters on state category or describes it; a grouping by state category lists them itself.
@@ -875,6 +946,9 @@ class RecordQueryResult(BaseModel):
     # Where ``rows`` starts among the matches, for "records 21-40 of 57".
     offset: int = 0
     next_cursor: str | None = None
+    # The matches in the order the pages show them, for a caller that lists them all (``run_record_query``'s
+    # ``rows_in_order``); empty after a cursor and when the count or the page stopped early. Never rendered.
+    in_order: list[dict[str, Any]] = Field(default_factory=list)
     # The page stopped (deadline, cap, or candidates left unread) before every match after its start was decided:
     # the rows end early, so the answer says so, and continues from ``next_cursor`` when there is one.
     page_stopped: bool = False
@@ -901,6 +975,9 @@ class RecordQueryResult(BaseModel):
     # What the recall check reconciles search against (``recall.py``); never rendered.
     matched_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
     matched_virtual_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
+    # Every record a figure, group or note here rests on, listed or not (``engine._told``): who can open all of them may
+    # read the answer. None: it may rest on one that is not named. Never rendered.
+    told_ids: frozenset[str] | None = Field(default=None, exclude=True)
     connector_ids: list[str] = Field(default_factory=list, exclude=True)
     resolved_query: Any = Field(default=None, exclude=True)  # the RecordQuery as the engine ran it
     # ``describe``d attribute keys over the matches (``attributes.AttributeSummary``), and whether a value extraction found

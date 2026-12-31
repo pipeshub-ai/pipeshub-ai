@@ -56,6 +56,8 @@ import { ProjectFileAccessService } from '../../../src/modules/user_management/s
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
+import { setDashboardRepository } from '../../../src/libs/repositories/dashboard';
+import { noDashboards } from '../../helpers/no-dashboards';
 import { setDelegationRepository } from '../../../src/libs/repositories/delegation';
 import { setSessionFamilyRepository } from '../../../src/libs/repositories/session-family';
 import { setProjectRepository } from '../../../src/libs/repositories/project';
@@ -93,12 +95,14 @@ describe('user and group audit lines (HTTP)', function () {
     setDelegationRepository({ revokeAllForSubject: async () => 0 } as never);
     setSessionFamilyRepository({ revokeForUser: async () => 0 } as never);
     setProjectRepository({ transferOwner: async () => [], list: async () => ({ rows: [], total: 0 }) } as never);
+    setDashboardRepository(noDashboards());
   });
   afterEach(() => {
     setSlackUserLinkRepository();
     setDelegationRepository();
     setSessionFamilyRepository();
     setProjectRepository();
+    setDashboardRepository();
     if (savedHardened === undefined) delete process.env.PIPESHUB_HARDENED;
     else process.env.PIPESHUB_HARDENED = savedHardened;
   });

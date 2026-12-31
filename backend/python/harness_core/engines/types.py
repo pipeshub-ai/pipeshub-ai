@@ -81,14 +81,23 @@ class EngineVersion:
     kind: EngineKind
     version: str
     binary_digest: str
+    # The same release's binaries for other architectures (allowlist ``platforms``). ``binary_digest`` alone names the
+    # version in every pin, journal record and catalog digest, so a run may move between hosts; only the check of the
+    # bytes in a sandbox or an image reads these. Never on the wire: the registry gives them to a launch.
+    platform_digests: frozenset[str] = field(default=frozenset(), compare=False)
 
     def __post_init__(self) -> None:
         if not is_engine_kind(self.kind):
             raise ValueError(f"Unknown engine kind {self.kind!r}")
         if not self.version:
             raise ValueError("Engine version is empty")
-        if not _DIGEST.match(self.binary_digest):
+        if not all(_DIGEST.match(digest) for digest in self.accepted_digests):
             raise ValueError("Engine binary digest must be sha256:<64 hex>")
+
+    @property
+    def accepted_digests(self) -> frozenset[str]:
+        """Every digest the engine's binary may have: the pinned one and those of its other architectures."""
+        return self.platform_digests | {self.binary_digest}
 
     @property
     def ref(self) -> str:

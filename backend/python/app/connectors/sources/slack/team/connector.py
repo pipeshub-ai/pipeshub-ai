@@ -61,9 +61,6 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
 )
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
-from app.connectors.core.base.data_processor.data_source_entities_processor import (
-    DataSourceEntitiesProcessor,
-)
 from app.connectors.core.base.data_processor.record_links import (
     canonical_address,
     related_for_urls,
@@ -103,6 +100,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.slack.common import channel_fields
 from app.connectors.sources.slack.common.apps import SlackWorkspaceApp
 from app.connectors.sources.slack.common.bursts import (
     SlackRegroupMixin,
@@ -110,6 +108,7 @@ from app.connectors.sources.slack.common.bursts import (
     channel_burst_id,
     channel_record_ids,
     is_tombstone,
+    joins_burst,
     live_messages,
     reconcile_window_start,
     thread_burst_id,
@@ -119,7 +118,11 @@ from app.connectors.sources.slack.common.bursts import (
 )
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
-from app.connectors.sources.slack.common.people import SLACKBOT_USER_ID, file_uploader
+from app.connectors.sources.slack.common.people import (
+    SLACKBOT_USER_ID,
+    file_uploader,
+    message_authors,
+)
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
     sanitize_retry_after,
@@ -174,6 +177,9 @@ if TYPE_CHECKING:
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
     from app.connectors.core.base.data_store.data_store import DataStoreProvider
     from app.connectors.core.thread_pool import ThreadPoolLease
     from app.services.rate_budget import AccountBudget
@@ -873,6 +879,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
             if not self.external_client:
                 raise RuntimeError("Call init() first.")
+            # Detached: the copy of older records' authors never holds the sync up, and stops at once when stamped.
+            self.data_entities_processor.start_chat_author_backfill(self.connector_id)
 
             # Set when a read fails and the sync carries on without it; see
             # full_sync_coverage.
@@ -1532,6 +1540,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # must not inherit from the App: membership is the grant.
                 inherit_permissions=False,
                 hide_children=True,
+                channel_type=channel_fields.channel_type(cd),
+                channel_sharing=channel_fields.channel_sharing(cd),
             )
         except Exception as exc:
             log_skipped_part(self.logger, exc, f"_to_channel_record_group({cid}): {exc}")
@@ -2117,6 +2127,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 preview_renderable=False,
                 block_containers=bc,
                 involved_user_source_ids=burst_authors,
+                authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2264,6 +2275,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 m.get("user", "") for m in burst.messages if m.get("user")
             ))
             burst_rec.involved_user_source_ids = burst_authors
+            burst_rec.authors = message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name)
 
         if burst_recs_batch:
             thread_enabled = self.indexing_filters.is_enabled(IndexingFilterKey.THREADS)
@@ -2419,6 +2431,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 m.get("user", "") for m in burst.messages if m.get("user")
             ))
             burst_rec.involved_user_source_ids = burst_authors
+            burst_rec.authors = message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name)
 
         if burst_recs_batch:
             thread_enabled = self.indexing_filters.is_enabled(IndexingFilterKey.THREADS)
@@ -2563,6 +2576,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 preview_renderable=False,
                 block_containers=bc,
                 involved_user_source_ids=burst_authors,
+                authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2724,6 +2738,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 preview_renderable=False,
                 block_containers=bc,
                 involved_user_source_ids=[msg.get("user", "")] if msg.get("user") else [],
+                authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
@@ -3087,6 +3102,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 mentioned_group_ids=self._extract_channel_mentions(text),  # Keep original IDs for edges
                 is_edited=is_edited,
                 involved_user_source_ids=[user_id] if user_id else [],
+                authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
                 # Rebuilt for a reindex, which leaves the link records alone: None keeps
                 # the message's link edges as they are, in step with those records.
                 related_external_records=None,
@@ -3176,6 +3192,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         sorted_msgs = sorted(msgs, key=lambda m: float(m.get("ts", "0")))
         bursts: list[ConversationalBurst] = []
         cur:    list[dict[str, Any]]      = [sorted_msgs[0]]
+        writers: set[str] = set()
+        joins_burst(writers, sorted_msgs[0])
 
         for i in range(1, len(sorted_msgs)):
             curr = sorted_msgs[i]
@@ -3189,6 +3207,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     end_ts=float(cur[-1].get("ts", "0")),
                 ))
                 cur = [curr]
+                writers = set()
+                joins_burst(writers, curr)
                 continue
 
             within_time = (
@@ -3196,7 +3216,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 <= BURST_WINDOW_SECONDS
             )
 
-            if within_time:
+            if within_time and joins_burst(writers, curr):
                 cur.append(curr)
             else:
                 bursts.append(ConversationalBurst(
@@ -3205,6 +3225,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     end_ts=float(cur[-1].get("ts", "0")),
                 ))
                 cur = [curr]
+                writers = set()
+                joins_burst(writers, curr)
 
         # Flush final burst
         bursts.append(ConversationalBurst(
@@ -4053,6 +4075,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 mentioned_user_ids=self._extract_user_mentions(md.get("text", "")),
                 mentioned_group_ids=self._extract_channel_mentions(md.get("text", "")),
                 involved_user_source_ids=[md.get("user", "")] if md.get("user") else [],
+                authors=message_authors([md], ctx.user_id_to_email, ctx.user_id_to_name),
                 related_external_records=self._related_for_messages([md]),
             )
             await self.data_entities_processor.on_record_content_update(updated_rec)

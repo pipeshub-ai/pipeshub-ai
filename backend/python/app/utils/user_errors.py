@@ -180,6 +180,14 @@ GENERATED_FILE_SKIPPED = (
     "a file its generator marked DO NOT EDIT), "
     "so PipesHub skips it to keep search results useful. Nothing needs fixing."
 )
+# Stored on a generated file the connector indexes symbols-only (``Index Generated Code``); the code tools read it as the
+# file's generated mark, so the text is matched exactly.
+GENERATED_SYMBOLS_ONLY = "Generated code: indexed for code navigation only, not embedded or classified."
+# A generated file the code graph cannot hold: it is never embedded as text instead (``Index Generated Code``).
+GENERATED_NOT_PARSED = (
+    "This is generated code whose definitions could not be read (it has too many, or reading them took too long), "
+    "so PipesHub does not index it. Nothing needs fixing."
+)
 LFS_POINTER_SKIPPED = (
     "This file is stored with Git LFS, so the repository holds only a pointer to it, not "
     "its content. PipesHub skips the pointer. Nothing needs fixing."
@@ -363,6 +371,36 @@ def images_without_address_note() -> str:
 
 def is_images_without_address_note(value: object) -> bool:
     return value == _IMAGES_WITHOUT_ADDRESS_NOTE
+
+
+_UNSUPPORTED_CONTENT_PREFIX = "Some content on this page is of a type "
+_UNSUPPORTED_CONTENT_SUFFIX = "'s API does not provide, so it is missing from search and chat."
+
+
+def unsupported_content_note(source: str) -> str:
+    """The note on a page of which ``source`` ("Notion") does not hand over some content."""
+    return f"{_UNSUPPORTED_CONTENT_PREFIX}{source}{_UNSUPPORTED_CONTENT_SUFFIX} Open the page in {source} to see it."
+
+
+def is_unsupported_content_note(value: object) -> bool:
+    return (
+        isinstance(value, str) and value.startswith(_UNSUPPORTED_CONTENT_PREFIX) and _UNSUPPORTED_CONTENT_SUFFIX in value
+    )
+
+
+_UNREAD_PICTURES_NOTE = (
+    "Some pictures or charts in this file could not be read, so they are missing from search and chat. "
+    "To include them, insert them in the file again as PNG or JPEG pictures."
+)
+
+
+def unread_pictures_note() -> str:
+    """The note on a Word file's record when some of its pictures could not be read; a clean re-parse clears it."""
+    return _UNREAD_PICTURES_NOTE
+
+
+def is_unread_pictures_note(value: object) -> bool:
+    return value == _UNREAD_PICTURES_NOTE
 
 
 def is_unreadable_pages_note(value: object) -> bool:

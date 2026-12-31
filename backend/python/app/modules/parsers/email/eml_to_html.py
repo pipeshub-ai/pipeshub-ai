@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from app.modules.parsers.email.msg_to_html import (
     _DROPPED_TAGS,
+    _REDACT,
     MSG_MAX_BYTES,
     attachment_item,
     body_html,
@@ -208,9 +209,18 @@ def _declare_utf8(message: Message) -> None:
             part.set_param("charset", "utf-8")
 
 
-def eml_to_html(content: bytes) -> str:
-    """*content*, an .eml file, as an HTML page. Raises only ``UnreadableFileError`` for a problem with the file, and its
-    ``NeverTextFileError`` for a mail: only a file that is no mail may be indexed as the text it is."""
+def eml_to_html(content: bytes, redact: bool = False) -> str:  # noqa: FBT001, FBT002 - passed positionally by run_blocking
+    """*content*, an .eml file, as an HTML page, its secrets masked when *redact* (in the decoded text: the bodies, headers
+    and attachment names). Raises only ``UnreadableFileError`` for a problem with the file, and its ``NeverTextFileError``
+    for a mail: only a file that is no mail may be indexed as the text it is."""
+    token = _REDACT.set(redact)
+    try:
+        return _eml_to_html(content)
+    finally:
+        _REDACT.reset(token)
+
+
+def _eml_to_html(content: bytes) -> str:
     if len(content) > MSG_MAX_BYTES:
         raise NeverTextFileError("eml", too_large_reason("eml"))
     source, transcoded = _source(content)

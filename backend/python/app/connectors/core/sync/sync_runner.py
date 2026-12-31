@@ -76,6 +76,7 @@ from app.connectors.core.sync.resume_claim import (
     run_start_stamp,
     start_clock_fields,
 )
+from app.connectors.core.sync.role_checks import check_roles_after_sync
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     RecordOutcome,
@@ -621,6 +622,7 @@ async def _finalize(
     outcome: SyncRunOutcome | None = None,
     summary: dict[str, object] | None = None,
     action_items: "list[ActionItem] | None" = None,
+    permission_warnings: list[dict[str, Any]] | None = None,
     run_record: dict[str, object] | None = None,
     access_gate: DataSourceEntitiesProcessor | None = None,
     notice_connector: "BaseConnector | None" = None,
@@ -698,6 +700,9 @@ async def _finalize(
     )
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
+    if isinstance(permission_warnings, list):
+        # Text, as Neo4j holds no list of objects.
+        ended[ConnectorStateKeys.PERMISSION_WARNINGS] = json.dumps(permission_warnings) if permission_warnings else None
     # Read first: ownership is judged after this await, right before the write.
     if streak is None:
         streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
@@ -1093,6 +1098,7 @@ async def _reissue_pending_resync(
             return
         result = await dispatcher.submit(dataclasses.replace(
             resync_spec,
+            trigger="follow_up",
             row_fence=uuid4().hex,
             # A running row here is over: this run's own (its IDLE write failed), or a dead one.
             resume_over_run=(int(started or 0), int(doc.get("updatedAtTimestamp") or 0)) if running else None,
@@ -1576,6 +1582,11 @@ def _is_incomplete(error: BaseException) -> bool:
     return any("Incomplete" in cls.__name__ for cls in type(error).__mro__)
 
 
+def _failure_class(error: BaseException) -> str:
+    """The class of what ended a sync, for its log line, its event and its level alike."""
+    return error_class.google_sign_in_class(error) or error_class.classify_error(error)
+
+
 async def _incomplete_sync_level(
     graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, error: BaseException,
     outcome: SyncRunOutcome,
@@ -1586,7 +1597,7 @@ async def _incomplete_sync_level(
     Returned with the count it was read from, for the finalizer to store: a run that cannot be counted stays an ERROR."""
     if not _is_incomplete(error) or error_class.is_stamped(error):
         return None, None
-    if error_class.level_for(error_class.classify_error(error)) < logging.ERROR:
+    if error_class.level_for(_failure_class(error)) < logging.ERROR:
         return None, None
     streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
     return logging.ERROR if streak is None or streak >= MAIL_AFTER_FAILED_SYNCS else logging.WARNING, streak
@@ -1698,7 +1709,7 @@ def _announce_sync_end(
         records_created=stats.records[RecordOutcome.NEW],
         records_updated=stats.records[RecordOutcome.UPDATED],
         records_deleted=stats.records[RecordOutcome.DELETED],
-        error_class=(error_class.classify_error(error) if error is not None else "cancelled") if failed else None,
+        error_class=(_failure_class(error) if error is not None else "cancelled") if failed else None,
         request_id=current_request_id(),
     )
 
@@ -1811,6 +1822,7 @@ async def run_sync_task(
         # a stop before then must not file it under this run.
         connector.last_sync_summary = None
         connector.last_action_items = None
+        connector.last_permission_warnings = None
         if full_sync:
             processor, seen = _begin_full_sync_run(connector, connector_id)
         # Until this lands the connector is still served from its stamps (`app_is_served`), and the grants this run writes are hidden from it.
@@ -2050,7 +2062,9 @@ async def run_sync_task(
                 # A cancel here must not skip the finalizer below (the coordinator's slot, the lease, the IDLE write):
                 # log at the class's own level and pass the cancel on once the cleanup has run.
                 level, cancelled_while_ending = None, True
-            error_class.log_failure(logger, "sync_run.end", error, level=level, reason=stop_cause, **end_fields)
+            error_class.log_failure(
+                logger, "sync_run.end", error, level=level, error_class=_failure_class(error), reason=stop_cause, **end_fields,
+            )
         elif outcome is SyncRunOutcome.STOPPED:
             log_event(
                 logger, "sync_run.end", level=logging.WARNING if lease_lost else logging.INFO,
@@ -2114,6 +2128,7 @@ async def run_sync_task(
                         else getattr(connector, "last_sync_summary", None)
                     ),
                     action_items=getattr(connector, "last_action_items", None),
+                    permission_warnings=getattr(connector, "last_permission_warnings", None),
                     full_sync_cut_short=full_sync_cut_short,
                     # Cut short by the shutdown itself. A stop someone asked for
                     # (stop_requested, which also covers one still winding down when
@@ -2156,5 +2171,9 @@ async def run_sync_task(
         finally:
             # After the cleanup task copied the context, so its lines keep the run's fields.
             reset_log_fields(fields_token)
+            if outcome in (SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL):
+                check_roles_after_sync(
+                    graph_provider, getattr(getattr(connector, "data_entities_processor", None), "org_id", None), connector_id,
+                )
         if cancelled_while_ending:
             raise asyncio.CancelledError

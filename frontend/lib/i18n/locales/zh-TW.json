@@ -1227,11 +1227,11 @@
       "sourceDeleted": "此回答已隱藏，因為助理為其讀取的某個來源後來被刪除了。請重新提問，以根據你現在能開啟的內容取得回答。",
       "lostReader": "此回答已隱藏，因為它使用了您無權存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員。",
       "notTheirs": {
-        "personal": "此回答已隱藏，因為它是使用提問者的存取權限產生的，而您沒有這些權限。",
+        "personal": "此回答已隱藏，因為它是使用提問者的存取權限產生的，而您沒有這些權限。您可以自行提問，根據您可以開啟的內容取得回答。",
         "agent": "此回答已隱藏，因為它使用了您無法使用的代理程式。",
         "deleted": "此回答已隱藏，因為它使用的某個來源已被刪除。",
         "stopped": "提問者停止了此回答。",
-        "sourcesNotKnown": "此對話中並非所有人都能看到此回答，因為它的來源未知。"
+        "sourcesNotKnown": "此對話中並非所有人都能看到此回答，因為它的來源未知。您可以自行提問，根據您可以開啟的內容取得回答。"
       },
       "unconfirmed": "我們無法檢查您對此回答所用來源的存取權限，因此暫時隱藏。請稍後再試。",
       "askAgain": "重新提問"
@@ -3669,6 +3669,13 @@
       },
       "modelPickerSelected": "已選模型（{{count}}）",
       "modelPickerSelectedHint": "每個模型會個別檢查並儲存。請在此設定其名稱、上下文長度和能力。",
+      "defaultEffortPlatform": "平台預設",
+      "defaultEffortHint": "當聊天或智慧體未選擇時使用。沒有此設定的模型會忽略它。",
+      "customEffortOption": "自訂",
+      "customEffortLabel": "自訂推理力度",
+      "customEffortPlaceholder": "例如 xhigh",
+      "customEffortHint": "依輸入內容原樣傳送給模型，並在儲存時檢查。在聊天或智慧體中選擇的級別仍然優先。",
+      "customEffortInvalid": "最多 32 個字母、數字、點、連字號或底線，並以字母或數字開頭。不能使用 \"none\"。",
       "modelPickerFieldFor": "{{model}} 的{{field}}",
       "modelPickerDefaultFor": "將 {{model}} 設為預設",
       "modelPickerRemoveFor": "移除 {{model}}",
@@ -5248,6 +5255,16 @@
             "label": "遵守 robots.txt",
             "help": "略過網站要求爬蟲不要造訪或建立索引的頁面。"
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "誰可以查看已同步的頁面",
+            "help": "組織中的 Notion 工作區成員：電子郵件與某位 Notion 工作區成員相符的人可以搜尋此連接器能讀取的每個頁面。不包括 Notion 訪客。僅限連接了自己 Notion 帳戶的人：每個人只能找到從該帳戶分享的頁面，未連接的人什麼也找不到。變更後，搜尋結果會在下次同步時更新。切換為僅限已連接的人後，部分頁面可能立即無法開啟。",
+            "options": {
+              "workspace": "組織中的 Notion 工作區成員",
+              "per_user": "僅限連接了自己 Notion 帳戶的人"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5269,7 +5286,12 @@
         "summaryOn": "{{label}}：開",
         "summaryOff": "{{label}}：關",
         "summaryValue": "{{label}}：{{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "存取權限"
+          }
+        }
       },
       "presets": {
         "title": "從範本開始",
@@ -5332,6 +5354,8 @@
         "stopped": "上次同步在完成前已停止",
         "partial": "上次同步已完成，但未涵蓋全部內容",
         "stoppedAfterFailure": "上次同步已停止。再上一次同步失敗：{{reason}}",
+        "unpublished_one": "上次完整讀取時，有 {{count, number}} 個檔案和頁面因未在 SharePoint 中發佈而被排除。若要新增，請在 SharePoint 中發佈，或在篩選條件中開啟「Include unpublished files」。",
+        "unpublished_other": "上次完整讀取時，有 {{count, number}} 個檔案和頁面因未在 SharePoint 中發佈而被排除。若要新增，請在 SharePoint 中發佈，或在篩選條件中開啟「Include unpublished files」。",
         "approximate": "此次同步規模過大，無法準確統計每個項目，因此不顯示數量。",
         "viewRecords": "檢視記錄",
         "run": {
@@ -5341,9 +5365,17 @@
           "content": "正在從 {{source}} 讀取 · 已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更",
           "finishing": "即將完成：正在移除 {{source}} 中已不存在的內容",
           "units": "正在從 {{source}} 讀取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
+          "unpublished": "未發佈 {{n, number}} 個",
+          "leftOut": "被篩選條件排除 {{n, number}} 個",
           "ofTotal": "正在從 {{source}} 讀取 · {{found, number}} / {{total, number}}",
           "throttled": "已暫停：{{source}} 要求我們放慢速度 · 預計 {{time}} 繼續",
           "stalled": "已有 {{n, number}} 分鐘沒有進度。來源可能速度較慢或無法連線。"
+        },
+        "leftOutBy": {
+          "folder": "被資料夾篩選條件排除 {{n, number}} 個",
+          "date": "被日期篩選條件排除 {{n, number}} 個",
+          "extension": "被副檔名篩選條件排除 {{n, number}} 個",
+          "created_by": "被「Created by」篩選條件排除 {{n, number}} 個"
         },
         "indexing": {
           "left": "正在處理以供搜尋 · 剩餘 {{n, number}} 個",
@@ -5371,6 +5403,7 @@
           "changed": "新增或變更",
           "unchanged": "未變更",
           "removed": "已移除",
+          "unpublished": "未發佈",
           "filtered": "被篩選條件排除",
           "failed": "無法建立索引"
         },
@@ -5514,6 +5547,7 @@
         "recordHint": "依名稱搜尋，或貼上項目 ID。搜尋只會顯示您能開啟的項目。",
         "recordSearching": "正在搜尋...",
         "recordSearchFailed": "搜尋失敗。您仍可以貼上項目 ID。",
+        "recordNoneReadable": "您自己無法開啟此連接器中的任何內容，因此沒有可供選擇的項目。通常這表示您在來源端的帳戶尚未連結。若要檢查某人，請向能開啟該項目的人索取其在 PipesHub 中的連結，並將連結中的項目 ID 貼到此處。",
         "recordNoMatches": "沒有您能開啟的項目符合。您仍可以貼上項目 ID。",
         "recordMatches": "相符的項目",
         "check": "檢查",
@@ -5616,9 +5650,14 @@
           "fix": "解決方式：在 {{vendor}} 中為同步帳戶授予 {{permission}} 權限，然後選擇「Sync now」。",
           "showAll": "再顯示 {{count}} 項",
           "warningNoContainer": "同步帳戶無法讀取部分項目的權限，因此這些項目被隱藏。",
-          "rebuild": "此連接器的權限索引需要完整重建。在此之前，搜尋會逐筆檢查結果，因此不會因此隱藏任何內容。",
+          "people_other": "GitHub 中有 {{count}} 人無法連結，因為 GitHub 未顯示其電子郵件地址。他們看不到此連接器中的任何內容。",
+          "peopleNames": "GitHub 使用者名稱：{{names}}",
+          "peopleNamesFirst": "前 {{shown}} 個 GitHub 使用者名稱：{{names}}",
+          "peopleFix": "解決方式：在 GitHub 組織中驗證貴公司的網域，並使用組織擁有者的帳戶進行連線。或者請每個人在其 GitHub 個人檔案中顯示電子郵件地址；對於外部協作者，這是唯一的方式。該地址必須是其在 PipesHub 中使用的地址，並且可能需要一天才會生效。",
+          "peopleUnread": "上次同步未能讀取 GitHub 中的所有人員，因此可能還有其他未連結的人沒有列在這裡。下次同步會重試。如果此提示一直存在，請使用組織擁有者的帳戶進行連線。",
           "unfinished": "某項權限變更沒有順利完成。請執行 PipesHub 的人員檢查此連接器的權限索引。",
           "stale": "部分項目無法由較快的搜尋檢查，會改由經典搜尋尋找。",
+          "late": "此連接器的權限更新已超過一天仍未完成。對於非常大的連接器，這可能是正常的。否則，請執行 PipesHub 的人員檢查索引服務是否正在執行。",
           "sweep": "此連接器的權限更新持續失敗。請執行 PipesHub 的人員檢查其記錄。",
           "other": "此連接器的權限需要有人查看。",
           "unreadable": "無法讀取等待更新的資料夾清單。請讓執行 PipesHub 的人員重建此連接器的權限索引。在此期間，搜尋會逐筆檢查結果。"
@@ -5643,7 +5682,8 @@
           "signInHint": "{{source}} 只列出你擁有完整存取權限的頁面。所選頁面的子頁面（包括新建立的）都會包含在內。之後如需新增更多頁面，請重新登入。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登入未完成。請重試。",
-          "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。"
+          "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。",
+          "signInHintInApp": "{{source}} 只列出你擁有完整存取權限的頁面。只有你選取的頁面會被同步，包括其子頁面（含之後新增的子頁面）。"
         },
         "admin": {
           "title": "已連接的使用者",
@@ -5687,10 +5727,10 @@
           "connectedOf": "{{total}} 人中已有 {{connected}} 人連線",
           "needReconnect_other": "{{count}} 人需要重新連線",
           "search": "依姓名或電子郵件搜尋",
-          "inviteEveryoneHint": "所有尚未連線的人",
           "inviteEveryone": "全部邀請（{{count}}）",
           "noMatches": "沒有符合「{{q}}」的人",
-          "nobody": "目前沒有人。下次同步後會顯示。"
+          "nobody": "目前沒有人。下次同步後會顯示。",
+          "peopleList": "可以連接的人員"
         },
         "link": {
           "title": "連接你的 {{source}} 帳戶",
@@ -5712,7 +5752,33 @@
           "rateLimited": "嘗試次數過多，請一分鐘後重試。",
           "cancelled": "你取消了登入。",
           "signInFailed": "登入未完成。請重試。"
-        }
+        },
+        "workspace": {
+          "noun": "工作區",
+          "connectorNoun": "連接器",
+          "chooseNamed": "當 {{source}} 詢問時，請選擇 {{workspace}}。",
+          "askNamed": "{{source}} 可能會詢問要選擇哪個工作區。請向管理員確認 {{name}} 使用哪一個。",
+          "tokenChooseNamed": "請在 {{workspace}} 中建立權杖。",
+          "tokenAskNamed": "請向管理員確認 {{name}} 使用哪個 {{source}} 工作區。",
+          "choose": "當 {{source}} 詢問時，請選擇 {{workspace}} 工作區。",
+          "ask": "{{source}} 可能會詢問要選擇哪個工作區。請向管理員確認 {{name}} 連接器使用哪一個。",
+          "tokenChoose": "請在 {{workspace}} 工作區中建立權杖。",
+          "tokenAsk": "請向管理員確認 {{name}} 連接器使用哪個 {{source}} 工作區。"
+        },
+        "mine": {
+          "title": "需要你帳號的連接器",
+          "description": "連接你的帳號，即可在搜尋和聊天中看到你在那裡可以開啟的內容。",
+          "loadError": "無法載入需要你帳號的連接器。"
+        },
+        "disconnect": "中斷連接",
+        "disconnectWho": "中斷你在 {{name}} 上的帳號",
+        "disconnectDialog": {
+          "title": "要中斷你在 {{name}} 上的帳號嗎？",
+          "message": "重新連接之前，你將看不到此連接器的結果。",
+          "pickAgain": "要重新連接，請登入 {{source}} 並重新選擇頁面。",
+          "confirming": "正在中斷…"
+        },
+        "disconnected": "已中斷與 {{name}} 的連接"
       },
       "indexPriorityNotice": "為此連接器優先建立索引",
       "indexPriorityNoticeEnterprise": "索引優先順序屬於企業版。"
@@ -12647,5 +12713,171 @@
     "upgradeFailed": "升級至 {{latest}} 失敗，且未還原任何內容。返回之前，請先閱讀安裝資料夾中的 .pipeshub-upgrade.log：其中記錄了先前執行的版本與出錯原因。",
     "upgradeRefused": "伺服器上的升級小幫手拒絕了升級至 {{latest}}。",
     "requestFailed": "無法要求升級。請再試一次，或改為執行升級指令。"
+  },
+  "dashboards": {
+    "title": "儀表板",
+    "files": "檔案",
+    "views": "檔案或儀表板",
+    "atLeast": "至少 {{value}}",
+    "atLeastShort": "≥ {{value}}",
+    "list": {
+      "searchPlaceholder": "搜尋儀表板",
+      "name": "標題",
+      "saved": "上次儲存",
+      "empty": "還沒有儀表板",
+      "emptyHint": "您儲存的儀表板會顯示在這裡。",
+      "noMatches": "沒有儀表板符合您的搜尋",
+      "noMatchesHint": "請嘗試其他字詞。",
+      "loadFailed": "無法載入您的儀表板",
+      "loadFailedHint": "請檢查您的網路連線，然後重試。"
+    },
+    "delete": {
+      "title": "刪除儀表板？",
+      "message": "「{{name}}」及其先前版本將被永久刪除。",
+      "failed": "無法刪除儀表板。請再試一次。",
+      "done": "儀表板已刪除"
+    },
+    "unavailable": {
+      "title": "此工作區尚無法使用儀表板。",
+      "missing": "缺少的項目：",
+      "switchedOff": "精確記錄查詢已在 Labs 中關閉。",
+      "store": "保存知識圖譜的儲存區無法回答記錄查詢。"
+    },
+    "page": {
+      "back": "所有儀表板",
+      "options": "此儀表板的選項",
+      "whose": "顯示您可以開啟的內容",
+      "checked": "檢查時間：{{when}}",
+      "auto": "自動重新整理",
+      "every": "每 {{value}} 分鐘",
+      "off": "僅在我重新整理時",
+      "refreshed": "已重新整理。",
+      "refreshedPartly": "已重新整理，但部分圖塊無法檢查。",
+      "synced": "{{app}} 同步時間：{{when}}",
+      "syncUnknown": "{{app}}：上次同步時間不明",
+      "moreSources": "更多應用程式：{{value}}",
+      "timezone": "日期以 {{zone}} 時區計算。",
+      "narrowed": "您登入所用應用程式的限制縮小了這些數字的範圍。",
+      "denied": "您無法再開啟此內容。",
+      "loadFailed": "無法載入此儀表板",
+      "newer": "此儀表板需要較新版本的 {{productName}}。"
+    },
+    "tile": {
+      "untitled": "圖塊",
+      "options": "{{title}} 的選項",
+      "counts": "統計內容",
+      "hideCounts": "隱藏統計內容",
+      "asTable": "以表格檢視",
+      "asChart": "以圖表檢視",
+      "asNumber": "以數字檢視",
+      "narrow": "縮小篩選範圍可得到精確數字。",
+      "unsettled": "正在重新讀取某個來源，因此結果仍可能變動。",
+      "nothing": "沒有相符項目。",
+      "noValues": "沒有值",
+      "recordsCounted": "已統計的記錄：{{value}}",
+      "unfinished": "檢查尚未完成。請重試。",
+      "tooMany": "記錄太多，無法完成檢查。請縮小篩選範圍。",
+      "foundSoFar": "目前已找到：{{value}}",
+      "undecided": "部分記錄無法判斷，因此沒有可顯示的數字。",
+      "undecidedCount": "無法判斷：{{value}}",
+      "nothingVisible": "這裡沒有您可以開啟的內容。",
+      "noAccount": "我們無法在您已連接的應用程式中找到您的帳戶，因此無法為您統計。",
+      "tooSlow": "耗時過長。請重試。",
+      "unavailable": "無法讀取。請重試。",
+      "tooBroad": "涉及的記錄太多。請縮小篩選範圍。",
+      "switchedOff": "此工作區已關閉記錄查詢。",
+      "people": "此工作區不允許依人員統計。",
+      "store": "此工作區目前無法統計此內容。",
+      "folders": "您的存取權限僅限於某些資料夾或檔案，因此無法為您統計。",
+      "collectionAndFolder": "此處將集合與資料夾、專案或空間組合在一起，無法一起統計。",
+      "newer": "此圖塊需要較新版本的 {{productName}}。",
+      "hiddenPart": "此圖塊使用了您無法開啟的內容。",
+      "stale": "無法重新整理。數值來自 {{time}}。",
+      "withoutNumber": "{{field}} 沒有值：{{total}} 筆中的 {{value}} 筆",
+      "lacking": "未統計，{{field}} 沒有值：{{value}}",
+      "neverCarried": "未統計，這類記錄不保存 {{field}}：{{value}}",
+      "archived": "已封存，未統計：{{value}}",
+      "otherGroups": "未顯示的其他群組：{{value}}",
+      "otherGroupsUnknown": "可能還有更多群組。",
+      "groupsCapped": "找到的群組非常多，因此這些可能不是最大的群組。",
+      "ungrouped": "不屬於任何群組：{{value}}",
+      "older": "更早月份：{{value}}",
+      "someRows": "這只是其中一部分，沒有特定順序。",
+      "rowsShown": "{{shown}} / {{total}}",
+      "showMore": "顯示更多",
+      "moreFailed": "無法讀取後面的列。請重試。",
+      "noValue": "沒有值",
+      "unnamed": "未命名"
+    },
+    "chart": {
+      "person": "人員",
+      "month": "月份",
+      "records": "記錄",
+      "measure": "度量",
+      "value": "值",
+      "barSummary": "{{title}}。長條圖。最大：{{label}}，{{value}}。",
+      "lineSummary": "{{title}}。折線圖，{{from}} 至 {{to}}。最新：{{value}}。最高：{{month}}，{{highest}}。",
+      "lineSummarySoFar": "{{title}}。折線圖，{{from}} 至 {{to}}。最新：{{value}}。"
+    },
+    "measures": {
+      "sum": "總和：{{field}}",
+      "min": "最小值：{{field}}",
+      "max": "最大值：{{field}}",
+      "avg": "平均值：{{field}}"
+    },
+    "fields": {
+      "title": "標題",
+      "record_type": "類型",
+      "status": "狀態",
+      "priority": "優先順序",
+      "state_category": "狀態類別",
+      "deal_outcome": "交易結果",
+      "source": "應用程式",
+      "source_status": "應用程式中的狀態",
+      "item_type": "項目類型",
+      "labels": "標籤",
+      "component": "元件",
+      "release": "版本",
+      "iteration": "迭代",
+      "milestone": "里程碑",
+      "project_status": "專案狀態",
+      "health": "健康狀況",
+      "created": "建立時間",
+      "updated": "更新時間",
+      "resolved": "解決時間",
+      "due": "截止日期",
+      "start_date": "開始日期",
+      "target_date": "目標日期",
+      "completed": "完成時間",
+      "close_date": "結案日期",
+      "points": "點數",
+      "progress": "進度",
+      "resolution_days": "解決所需天數"
+    },
+    "values": {
+      "not_started": "未開始",
+      "in_progress": "進行中",
+      "open": "未關閉",
+      "done": "完成",
+      "cancelled": "已取消",
+      "new": "新增",
+      "resolved": "已解決",
+      "closed": "已關閉",
+      "reopened": "已重新開啟",
+      "pending": "待處理",
+      "waiting": "等待中",
+      "blocked": "受阻",
+      "qa": "QA",
+      "unknown": "未知",
+      "lowest": "最低",
+      "low": "低",
+      "medium": "中",
+      "high": "高",
+      "highest": "最高",
+      "critical": "嚴重",
+      "blocker": "阻礙",
+      "won": "成交",
+      "lost": "未成交"
+    }
   }
 }

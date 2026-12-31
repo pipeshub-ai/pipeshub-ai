@@ -52,7 +52,7 @@ def test_no_reason_is_given_both_for_leaving_a_record_out_and_for_taking_one_in(
     ticket = {"_key": "t", "recordName": "t", "recordType": "TICKET", "connectorName": "JIRA", "ticket": {"labels": []}}
     files = [{"_key": f"f{i}", "recordName": f"f{i}", "recordType": "FILE", "connectorName": "DRIVE"} for i in range(5)]
     text = op.render(query, engine._result(query, [ticket, *files], approximate=False))
-    assert "Included because a negated condition matches a record with no value: 1 with no labels." in text
+    assert "Included because a negated condition matches a record with no value: 1 with no labels: 1 TICKET." in text
     assert "Not matched: 5 are of a kind whose labels we do not keep (" in text
     assert "lack" not in text and "unknown" not in text
 
@@ -75,11 +75,11 @@ NOT_WRITTEN, STORED_BEFORE, NOT_READ = (
 @pytest.mark.parametrize(("kind", "fields", "node", "reason"), [
     ("TICKET", ("labels", "state_category"), {}, NOT_WRITTEN),
     ("PROJECT", ("state_category",), {}, NOT_WRITTEN),
-    ("PULL_REQUEST", ("state_category",), {}, NOT_WRITTEN),
+    ("PULL_REQUEST", ("labels", "state_category"), {}, NOT_WRITTEN),
     ("TICKET", ("labels", "component", "release", "iteration"), {"ticket": {"status": "OPEN"}}, STORED_BEFORE),
     ("MAIL", ("labels",), {}, NOT_READ),
     ("GROUP_MAIL", ("labels",), {}, NOT_READ),
-    ("PULL_REQUEST", ("labels",), {"pullRequest": {"status": "OPEN", "labels": ["done"]}}, NOT_READ),
+    ("PULL_REQUEST", ("labels",), {"pullRequest": {"status": "OPEN"}}, STORED_BEFORE),
     ("DEAL", ("state_category",), {"deal": {"isClosed": True, "isWon": True}}, NOT_READ),
     ("COMMENT", ("state_category",), {}, NOT_READ),
     ("INLINE_COMMENT", ("state_category",), {}, NOT_READ),

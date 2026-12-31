@@ -167,6 +167,17 @@ def test_history_is_newest_first_and_capped() -> None:
     assert runs[0]["runId"] == f"r{SYNC_RUNS_KEPT + 2}"
 
 
+def test_history_keeps_the_last_finished_full_run() -> None:
+    stored: object = None
+    for name, full, outcome in [
+        ("old", True, "succeeded"), ("last", True, "succeeded"), ("stopped", True, "stopped"),
+        *((f"q{i}", False, "succeeded") for i in range(SYNC_RUNS_KEPT * 2)),
+    ]:
+        stored = merged_run_history(stored, {"runId": name, "full": full, "outcome": outcome})
+    names = [run["runId"] for run in parse_run_history(stored)]
+    assert names == [*(f"q{i}" for i in range(SYNC_RUNS_KEPT * 2 - 1, SYNC_RUNS_KEPT, -1)), "last"]
+
+
 def test_unreadable_history_reads_as_empty() -> None:
     assert parse_run_history("not json") == []
     assert parse_run_history(None) == []
@@ -312,6 +323,22 @@ async def test_a_long_read_between_two_writes_is_not_a_stall_while_the_source_an
     finally:
         reset_current_sync_progress(token)
     await call(200)  # outside a sync there is nothing to tell
+
+
+@pytest.mark.parametrize(("wait", "shown"), [("120", True), ("86400", True), ("2", False), (None, False)])
+async def test_a_microsoft_throttle_shows_as_a_pause_and_not_as_a_silent_read(wait: str | None, shown: bool) -> None:
+    progress = _progress()
+    token = set_current_sync_progress(progress)
+    answer = httpx.Response(429, headers={"Retry-After": wait} if wait else {})
+    try:
+        await SendReportHandler().send(
+            httpx.Request("GET", "https://graph.microsoft.com/v1.0/users"), httpx.MockTransport(lambda _request: answer)
+        )
+    finally:
+        reset_current_sync_progress(token)
+    assert (progress.throttled_until is not None) is shown
+    # The call asks again within five minutes, whatever Microsoft names: a day-long pause is not announced.
+    assert (progress.throttled_until or 0) <= get_epoch_timestamp_in_ms() + 300_000
 
 
 def test_an_expired_throttle_is_not_shown() -> None:

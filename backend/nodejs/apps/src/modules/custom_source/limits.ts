@@ -91,6 +91,8 @@ const FINAL_ENTRY_CODES = [
   'too_many_grants',
   'too_many_items',
   'groups_not_supported',
+  'group_id_retired',
+  'source_paused',
   'org_grants_not_supported',
   'access_required',
   'restore_incomplete',
@@ -135,6 +137,7 @@ export const INGEST_ENTRY_CODES: Readonly<
 
 export const INGEST_WARNING_CODES = [
   'parent_not_defined',
+  'group_not_defined',
   'email_pending',
   'repeated_large_list',
 ] as const;

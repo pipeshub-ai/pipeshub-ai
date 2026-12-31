@@ -16,6 +16,7 @@ from app.modules.parsers.code_parser.file_role import (
     has_bundle_header,
     has_generator_header,
     in_tracked_output_dir,
+    in_weak_generated_dir,
     is_generated_content,
     is_ignored_path,
     is_sensitive_path,
@@ -123,8 +124,10 @@ def decide(rel: str, head: Callable[[], bytes | None], linguist: LinguistExclusi
         # build/ and the like a minified script is output too (it would end "not supported", uncounted); a long line elsewhere is source. A path
         # only the unset mark brings in (gen/, third_party/) is also judged by its body, as the name rules judge a look-alike: minified is generated.
         # A file the path rules admitted is not judged by a read that failed (``unreadable=False``): it keeps its stored state.
-        header_only = ok and not (in_tracked_output_dir(rel) and _minifiable(name))
-        if _generated(head, name, header_only=header_only, unreadable=False if ok else None):
+        # A file under `gen/` (by its path source, judged by its body) is judged as the look-alike names below are, as before `gen` was weak.
+        path_ok = ok and not in_weak_generated_dir(rel)
+        header_only = path_ok and not (in_tracked_output_dir(rel) and _minifiable(name))
+        if _generated(head, name, header_only=header_only, unreadable=False if path_ok else None):
             return False, role, "generated"
         return True, FileRole.SOURCE if role is FileRole.GENERATED else role, None
     if is_ignored_path(rel, tracked=True) or role is not FileRole.GENERATED:

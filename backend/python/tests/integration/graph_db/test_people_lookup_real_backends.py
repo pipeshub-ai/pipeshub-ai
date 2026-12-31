@@ -51,8 +51,11 @@ if TYPE_CHECKING:
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900), pytest.mark.xdist_group("graph_fixed_keys")]
 
 
-# The record-query world on each store (a fixture of that module, shared here by name).
-seeded = record_query_world.seeded
+@pytest.fixture(params=["neo4j", "arango"])
+async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Graph]:
+    """The record-query world on the two stores of this file (PostgreSQL: ``postgres/test_people_lookup.py``)."""
+    async with record_query_world.seeded_graph(request.param, monkeypatch) as g:
+        yield g
 
 
 class Store:

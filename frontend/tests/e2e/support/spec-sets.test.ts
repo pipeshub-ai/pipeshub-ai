@@ -64,6 +64,16 @@ describe('WP65-PW spec sets', () => {
     expect(matches(sets.notAuthenticated, spec)).toBe(true);
   });
 
+  it('the dashboards specs serve their own answers, run without a stack, and are named in the job that runs such specs', () => {
+    const spec = `${checkout}/dashboards/states.spec.ts`;
+    expect(matches(sets.servedUi, spec)).toBe(true);
+    expect(matches(sets.notAuthenticated, spec)).toBe(true);
+    // Another folder's spec of the harness lane is not one of them.
+    expect(matches(sets.servedUi, `${checkout}/harness/dashboards-two-people.spec.ts`)).toBe(false);
+    const job = readFileSync(path.join(E2E, '../../../.github/workflows/main.yml'), 'utf8');
+    expect(/SERVED_UI_SPECS: '([^']*)'/.exec(job)?.[1].split(' ')).toContain('tests/e2e/dashboards/');
+  });
+
   it('PF-17-PW the perf specs run in their own project, never the authenticated one', () => {
     const spec = `${checkout}/perf/chat-large-run.perf.spec.ts`;
     expect(matches(sets.perf, spec)).toBe(true);

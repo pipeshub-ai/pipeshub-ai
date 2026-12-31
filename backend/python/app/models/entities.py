@@ -30,6 +30,8 @@ from app.models.blocks import (
     SemanticMetadata,
 )
 from app.models.citation_source import is_live_record_id
+from app.models.mail_fields import MAIL_FIELD_PROPERTIES, writes_mail_fields
+from app.models.mail_state import MAIL_STATE_PROPERTIES
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     SOURCE_VERSION_FIELDS,
@@ -462,7 +464,10 @@ class Priority(str, Enum):
     HIGHEST = "HIGHEST"
     CRITICAL = "CRITICAL"
     BLOCKER = "BLOCKER"
-    UNKNOWN = "UNKNOWN"  # For unmapped or missing priority values
+    # The source holds a priority that maps to none of the above. An item whose source sets no priority stores no value,
+    # so the record query counts it as missing; but the shared mapper still maps a "none" / "no priority" / "0" / "p0"
+    # value to UNKNOWN (GitHub's "No priority" option, Zendesk's ticket without one).
+    UNKNOWN = "UNKNOWN"
 
 
 class Status(str, Enum):
@@ -588,6 +593,12 @@ class SourcePerson(BaseModel):
     @property
     def identifiable(self) -> bool:
         return not self.is_service_account and bool(self.source_id or self.email)
+
+
+class Commenter(SourcePerson):
+    """A person who wrote a comment on a record that every reader of the record can see, and when they last did."""
+
+    last_commented_at: int | None = None
 
 
 #: Whether records are written with ``sourceAttributes``. Off in the release whose record schema first accepts the field:
@@ -804,6 +815,12 @@ class Record(StampedOnce):
     # People the file is shared with directly. None: the connector did not read
     # the shares, so the stored SHARED_WITH edges stay; []: shared with nobody.
     shared_with: list[SourcePerson] | None = Field(default=None)
+    # People who wrote a comment on the record that every reader of it can see, from the same comments its text
+    # shows, in the order of their first such comment. None: the connector did not read them all this time, so the
+    # stored COMMENTED_BY edges and commenterCount stay; []: read, and nobody did (``data_processor/commenters.py``).
+    commenters: list[Commenter] | None = Field(default=None)
+    # Commenters the text does not name as themselves (an alias in place of an agent's name): counted, never linked.
+    commenters_unlinked: int = Field(default=0, ge=0)
     # Person edge types (AUTHORED_BY, OWNED_BY, ...) whose people the connector
     # could not tell this time: their stored edges stay and nothing is linked.
     people_unknown: list[str] = Field(default_factory=list)
@@ -1422,6 +1439,9 @@ class MessageRecord(Record):
     # Source user IDs of all users who authored messages in a burst/single record
     # Used by the processor to create INVOLVED_IN entity relations
     involved_user_source_ids: list[str] = Field(default_factory=list)
+    # Who wrote the messages the record holds (a burst holds several writers), linked as AUTHORED_BY. None when
+    # this save did not read them, so the stored author edges stay. Not stored on the record.
+    authors: list[SourcePerson] | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted message-specific metadata for LLM context"""
@@ -1554,6 +1574,24 @@ class MailRecord(Record):
     internet_message_id: str | None = None
     conversation_index: str | None = None
     label_ids: list[str] | None = None
+    # Shared mail fields (app.models.mail_fields); None is unknown and is never written.
+    from_address: str | None = None
+    from_domain: str | None = None
+    to_addresses: list[str] | None = None
+    cc_addresses: list[str] | None = None
+    recipient_domains: list[str] | None = None
+    has_attachments: bool | None = None
+    is_draft: bool | None = None
+    received_at_timestamp: int | None = None
+    mailbox_id: str | None = None
+    recipients_partial: bool | None = None
+    # The mail's own state (app.models.mail_state); None is unknown. Not written to the store yet: the rule that
+    # accepts them ships a release before any connector writes them, and a writer leaves out every None.
+    is_read: bool | None = None
+    flag_status: str | None = None
+    importance: str | None = None
+    attachment_names: list[str] | None = None
+    list_id: str | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted email-specific metadata for LLM context"""
@@ -1583,7 +1621,7 @@ class MailRecord(Record):
         return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
-        return {
+        doc = {
             "_key": self.id,
             "threadId": self.thread_id or "",
             "isParent": self.is_parent,
@@ -1597,6 +1635,12 @@ class MailRecord(Record):
             "conversationIndex": self.conversation_index,
             "labelIds": self.label_ids or [],
         }
+        if writes_mail_fields(self.connector_name):
+            for attribute, prop in MAIL_FIELD_PROPERTIES.items():
+                value = getattr(self, attribute)
+                if value is not None:
+                    doc[prop] = value
+        return doc
 
 
     def to_kafka_record(self) -> dict:
@@ -1655,6 +1699,8 @@ class MailRecord(Record):
             internet_message_id=mail_doc.get("messageIdHeader"),
             conversation_index=mail_doc.get("conversationIndex"),
             label_ids=mail_doc.get("labelIds", []),
+            **{attribute: mail_doc.get(prop) for attribute, prop in MAIL_FIELD_PROPERTIES.items()},
+            **{attribute: mail_doc.get(prop) for attribute, prop in MAIL_STATE_PROPERTIES.items()},
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.stored_content_from_arango(record_doc),
@@ -1663,6 +1709,10 @@ class MailRecord(Record):
         )
 
 class WebpageRecord(Record):
+    # None: the connector did not read the page's links on this save, so the stored ones are kept. A connector that
+    # reads a page's body for links (Confluence) sets the list; every other webpage holds no links.
+    related_external_records: list[RelatedExternalRecord] | None = Field(default=None, description="Related records the page names; None keeps the stored ones (not persisted)")
+
     def to_kafka_record(self) -> dict:
         return {
             "recordId": self.id,
@@ -1947,8 +1997,10 @@ class CommentRecord(Record):
         )
 
 # How a ticket's source is named beside its own status name ("Status: NEW
-# (Jira: Backlog)"). Only the Jira connectors store `source_status` today.
+# (Jira: Backlog)").
 _SOURCE_STATUS_LABELS: dict[Connectors, str] = {
+    Connectors.GITHUB: "GitHub",
+    Connectors.GITHUB_TEAMS: "GitHub",
     Connectors.JIRA: "Jira",
     Connectors.JIRA_PERSONAL: "Jira",
     Connectors.JIRA_CLOUD_PERSONAL: "Jira",
@@ -3415,6 +3467,12 @@ class PullRequestRecord(Record):
     # The source's own category (merged: done, closed unmerged: cancelled);
     # None lets the normalised status decide when the record is stored.
     state_category: StateCategory | None = None
+    # The PR's people by the source's own account id, email where known. A source that exposes no emails (GitHub)
+    # would otherwise link nobody. None: the connector names them by the email lists above only. Read by
+    # record_people; not stored on the pull request node.
+    author_person: SourcePerson | None = Field(default=None, exclude=True)
+    assignee_people: list[SourcePerson] | None = Field(default=None, exclude=True)
+    reviewer_people: list[SourcePerson] | None = Field(default=None, exclude=True)
 
     def _status_label(self) -> str | None:
         if not self.status:
@@ -3852,6 +3910,10 @@ class RecordGroup(StampedOnce):
     web_url: str | None = Field(default=None, description="Web URL of the record group")
     # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
     hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
+    # A chat conversation's kind (PUBLIC, PRIVATE, DM, GROUP_DM) and sharing (EXTERNAL, ORG, NONE); None when the source
+    # did not say, so a save that did not read them keeps what an earlier one stored.
+    channel_type: str | None = Field(default=None, description="A chat conversation's kind; None when not read")
+    channel_sharing: str | None = Field(default=None, description="A chat conversation's sharing; None when not read")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3905,6 +3967,8 @@ class RecordGroup(StampedOnce):
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
             **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
+            **({"channelType": self.channel_type} if self.channel_type is not None else {}),
+            **({"channelSharing": self.channel_sharing} if self.channel_sharing is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3938,6 +4002,8 @@ class RecordGroup(StampedOnce):
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
             hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
+            channel_type=arango_base_record_group.get("channelType"),
+            channel_sharing=arango_base_record_group.get("channelSharing"),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),

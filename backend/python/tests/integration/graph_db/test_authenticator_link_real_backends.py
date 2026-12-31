@@ -130,3 +130,7 @@ async def test_a_failed_app_read_raises_only_when_asked_to(world: cases.LinkWorl
 
 async def test_a_failed_app_read_stops_the_link_decision(world: cases.LinkWorld) -> None:
     await cases.a_failed_app_read_stops_the_link_decision(world, partial(_broken_app_read, world))
+
+
+async def test_a_per_person_notion_sync_ends_the_view_through_the_sign_in(world: cases.LinkWorld) -> None:
+    await cases.a_per_person_sync_ends_the_view_through_the_sign_in(world)

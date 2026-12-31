@@ -60,6 +60,37 @@ describe('describeConnectorProgress', () => {
     expect(line.text).toContain('run.units');
   });
 
+  it('does not sit at "0 of 1" for the whole read of a single site', () => {
+    const line = describeIt(view({
+      status: 'SYNCING',
+      run: run({ phase: 'content', unit: { kind: 'site', done: 0, total: 1 }, counts: { ...counts, found: 1200, new: 1200 } }),
+    }));
+    expect(line.text).toContain('run.content');
+    expect(line.text).toContain('"found":1200');
+    expect(line.moving).toBe(true);
+  });
+
+  it('says how much the filters leave out, so a read that keeps nothing yet does not look stuck', () => {
+    const leftOut = { ...counts, filtered: 3400 };
+    const one = describeIt(view({ status: 'SYNCING', run: run({ unit: { kind: 'site', done: 0, total: 1 }, counts: leftOut }) }));
+    expect(one.text).toContain('run.content');
+    expect(one.text).toContain('run.leftOut {"n":3400}');
+    const several = describeIt(view({ status: 'SYNCING', run: run({ unit: { kind: 'site', done: 1, total: 3 }, counts: leftOut }) }));
+    expect(several.text).toContain('run.units');
+    expect(several.text).toContain('run.leftOut {"n":3400}');
+    expect(describeIt(view({ status: 'SYNCING', run: run({ unit: { kind: 'site', done: 1, total: 3 } }) })).text).not.toContain('leftOut');
+  });
+
+  it('tells what is not published apart from what the filters leave out', () => {
+    const text = (filtered: number, unpublished: number) => describeIt(view({
+      status: 'SYNCING', run: run({ counts: { ...counts, filtered }, filteredByReason: { unpublished } }),
+    })).text;
+    expect(text(40, 40)).toContain('run.unpublished {"n":40}');
+    expect(text(40, 40)).not.toContain('leftOut');
+    expect(text(42, 40)).toContain('run.leftOut {"n":2}');
+    expect(text(42, 40)).toContain('run.unpublished {"n":40}');
+  });
+
   it('never claims 100% while a sync is still running', () => {
     const line = describeIt(view({ status: 'SYNCING', run: run({ expectedTotal: 10, counts: { ...counts, found: 10 } }) }));
     expect(line.percent).toBe(99);

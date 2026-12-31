@@ -160,6 +160,9 @@ class ConnectorStateKeys:
     # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
+    # What the last sync could not read or match of who may see the content (JSON text). Names people, so only
+    # ``GET /connectors/{id}/permissions/status`` (admins) answers it; ``actionItems`` goes to every member.
+    PERMISSION_WARNINGS = "permissionWarnings"
     ACCESS_LIMIT_KEPT = "accessLimitKept"
     ACCESS_LIMIT_HELD_BY = "accessLimitHeldBy"
     # app.connectors.core.sync.sync_progress: the running sync's live view, the
@@ -198,13 +201,13 @@ CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO = (
 )
 
 
-# Notion's API exposes no per-page sharing, so CONNECTOR_EMAIL_IDENTITY_INFO's
-# promise of per-user access rules cannot hold for it.
+# Shown on the connector type's page and during setup, where connectors of both access modes meet, so it
+# has to be true for each. CONNECTOR_EMAIL_IDENTITY_INFO's promise cannot hold: Notion's API has no sharing.
 CONNECTOR_NOTION_TEAM_ACCESS_INFO = (
-    "Important: Anything this connector syncs becomes searchable by everyone in your "
-    "Notion workspace. Notion's API does not expose per-page sharing, so access cannot be "
-    "restricted to the people a page is shared with. Use the Notion Personal connector if you "
-    "want your pages searchable only by you."
+    "Who can search what this connector syncs: Notion workspace members in your organization (matched "
+    "by email), or only people who connect their own Notion account. Each person who connects finds only "
+    "the pages they share from that account. You choose which when you configure the connector. To keep "
+    "pages only you can search, use the Notion Personal connector."
 )
 
 

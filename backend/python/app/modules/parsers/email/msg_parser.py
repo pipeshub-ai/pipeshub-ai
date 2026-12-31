@@ -25,7 +25,7 @@ class MsgParser:
 
     async def parse(self, content: bytes, record_name: str, config: dict[str, Any] | None = None) -> ParseResult:
         html = await asyncio.to_thread(
-            parse_pool.run_blocking, MAIL_TO_HTML[self.extension], bytes(content),
+            parse_pool.run_blocking, MAIL_TO_HTML[self.extension], bytes(content), bool(config and config.get("redact_secrets")),
             label=record_name, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
         )
         return await self._html.parse(html.encode("utf-8"), record_name, config)

@@ -62,6 +62,8 @@ from tests.unit.modules.retrieval.test_record_query_attributes import (
 
 CONN = "zd-conn-1"
 ORG = "org-zd-1"
+#: What the connector registers: the account's custom fields and the built-in values it adds to every pass.
+CONNECTOR_IDS = zendesk_world.ATTRIBUTE_IDS | frozenset(custom_fields.BUILTIN_SPECS)
 
 
 def _key(field_id: str) -> str:
@@ -265,12 +267,13 @@ class TestDefinitionsPass:
         assert datasource.list_ticket_fields.await_count == 3
         assert zendesk_connector._ticket_fields_read
         stored = await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN)
-        assert {source_field_id(d) for d in stored} == zendesk_world.ATTRIBUTE_IDS
+        assert {source_field_id(d) for d in stored} == CONNECTOR_IDS
 
     async def test_a_walk_that_stops_short_saves_nothing_and_the_run_has_no_values(self, zendesk_connector) -> None:
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         await zendesk_connector._load_ticket_fields()
         before = await GenerationalCatalogStore(zendesk_connector.config_service).load_scope(ORG, CONN)
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         config = zendesk_connector.config_service
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS[:4], "c1"),
                                   _make_response(success=False, error="forbidden", status_code=403)])
@@ -308,6 +311,7 @@ class TestDefinitionsPass:
         await zendesk_connector._load_ticket_fields()
         config = zendesk_connector.config_service
         before = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         lone = _make_response(data={"ticket_fields": zendesk_world.TICKET_FIELDS[0]}, status_code=200)
         _wire(zendesk_connector, [lone])
         zendesk_connector.config_service = config
@@ -324,6 +328,7 @@ class TestDefinitionsPass:
         await zendesk_connector._load_ticket_fields()
         config = zendesk_connector.config_service
         before = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         assert any(d.visibility is Visibility.RECORD for d in before)
         pages = {
             "cut_short": [_fields_page(zendesk_world.TICKET_FIELDS[:4], "c1"),
@@ -351,10 +356,13 @@ class TestDefinitionsPass:
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         await zendesk_connector._load_ticket_fields()
         config = zendesk_connector.config_service
-        before = {d.key: d.visibility for d in await GenerationalCatalogStore(config).load_scope(ORG, CONN)}
+        stored = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
+        before = {d.key: d.visibility for d in stored}
+        await zendesk_connector._read_ticket_fields_generation()  # the next run starts
         _wire(zendesk_connector, [_fields_page([*zendesk_world.TICKET_FIELDS, None], None)])
         zendesk_connector.config_service = config
         await zendesk_connector._load_ticket_fields()
+        assert _unconfirmed(await GenerationalCatalogStore(config).load_scope(ORG, CONN), stored)
         _wire(zendesk_connector, [_fields_page(zendesk_world.TICKET_FIELDS, None)])
         zendesk_connector.config_service = config
         await zendesk_connector._load_ticket_fields()
@@ -422,7 +430,9 @@ class TestDiscoveryEveryRun:
         zendesk_connector._sync_tickets.assert_not_awaited()
         datasource.list_ticket_fields.assert_awaited_once()
         after = await GenerationalCatalogStore(config).load_scope(ORG, CONN)
-        assert after and all(d.visibility is not Visibility.RECORD for d in after)
+        # The channel is open whatever the field list says: its audience is fixed (``custom_fields.BUILTIN_SPECS``).
+        assert after and all(d.visibility is not Visibility.RECORD for d in after
+                             if source_field_id(d) not in custom_fields.BUILTIN_SPECS)
 
     @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
            new_callable=AsyncMock, return_value=({}, {}))
@@ -495,7 +505,7 @@ class TestClaims:
         write.assert_awaited_once()
         connector_id, chunk, keys, reads = write.await_args.args
         assert (connector_id, chunk) == (CONN, 1)
-        assert set(keys) == {_key(f) for f in zendesk_world.ATTRIBUTE_IDS}
+        assert set(keys) == {_key(f) for f in CONNECTOR_IDS}
         assert len(reads) == len(zendesk_world.TICKETS)
         assert reads[0].values[_key("360002")] == "eu_legal"  # stored; the catalog keeps it from every reader
 
@@ -570,7 +580,7 @@ class TestCoverage:
 
     async def test_chunk_one_is_indexed_after_a_run_that_read_every_ticket(self, zendesk_connector, claims_on) -> None:
         states = await self._run(zendesk_connector, every=True)
-        assert set(states) == {_key(f) for f in zendesk_world.ATTRIBUTE_IDS}
+        assert set(states) == {_key(f) for f in CONNECTOR_IDS}
         assert set(states.values()) == {INDEXED}
 
     @pytest.mark.parametrize(("every", "complete", "unwritten"), [(False, True, False), (True, False, False),
@@ -616,7 +626,7 @@ class TestFullReadOwed:
         return await connector._ticket_field_coverage_owed()
 
     def _all(self, state: str) -> dict[str, str]:
-        return {_key(f): state for f in zendesk_world.ATTRIBUTE_IDS}
+        return {_key(f): state for f in CONNECTOR_IDS}
 
     async def test_a_drained_retry_queue_with_chunk_one_building_owes_a_full_read(
             self, zendesk_connector, claims_on) -> None:

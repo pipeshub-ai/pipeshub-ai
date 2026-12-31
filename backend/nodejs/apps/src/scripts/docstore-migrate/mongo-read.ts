@@ -13,6 +13,10 @@ export const idFilter = (id: string): ObjectId | string =>
 export const idString = (id: unknown): string =>
   typeof id === 'string' && !HEX24.test(id) ? id : String(id).toLowerCase();
 
+/** `idString` with the kind of the id before it: an ObjectId and a string of the same text are two documents. */
+export const idKey = (id: ObjectId | string): string =>
+  typeof id === 'string' ? `s:${id}` : `o:${idString(id)}`;
+
 export interface RawBatch {
   docs: Document[];
   /** `_id` of the last document (checkpoint). */

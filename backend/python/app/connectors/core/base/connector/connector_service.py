@@ -6,6 +6,7 @@ import weakref
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from logging import Logger
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Optional
 
@@ -264,6 +265,21 @@ async def init_connector(connector: object) -> bool:
     return initialized
 
 
+class _OfTheRequest:
+    """A connector's attribute that each request sets for itself and never sees set by another: one connector answers
+    several at once, and a picker may read it only after a wait. Gone with the request that set it."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._held: ContextVar[tuple[object, list[str]] | None] = ContextVar(name, default=None)
+
+    def __get__(self, connector: object, owner: type | None = None) -> list[str]:
+        held = self._held.get()
+        return held[1] if held is not None and held[0] is connector else []
+
+    def __set__(self, connector: object, value: list[str]) -> None:
+        self._held.set((connector, value))
+
+
 class BaseConnector(ABC):
     """Base abstract class for all connectors"""
     logger: Logger
@@ -295,6 +311,10 @@ class BaseConnector(ABC):
     # requeue_records takes back only what it can read without that cost.
     REQUEUE_PARKED: bool = False
 
+    # The parents chosen in the form (sites, groups, repositories) that a filter options request was sent.
+    _request_filter_context_group_paths = _OfTheRequest()
+    _request_filter_context_exclude_group_paths = _OfTheRequest()
+
     def __init__(
         self,
         app: App,
@@ -325,6 +345,9 @@ class BaseConnector(ABC):
         # What needs the admin's attention after the last run; stored on the app doc with the
         # run's outcome, in the same write. None leaves what is stored as it is.
         self.last_action_items: list[ActionItem] | None = None
+        # What this run could not read or match of who may see the content, for the connector's admin
+        # (``permissions/status``): `[{code, items?, container?, fix?, people?}]`. None leaves the stored ones.
+        self.last_permission_warnings: list[dict[str, Any]] | None = None
         self.creator_email = None
         # Cached GROUP permission for the pseudo "ConnectorGroup" (see
         # ensure_connector_group_permission). Populated lazily by personal-scope

@@ -52,7 +52,7 @@ class Source:
         self.steps.append("lists dropped")
 
     async def _facts(self, _state: object, _work: object, row: LedgerRow) -> Facts:
-        return Facts(removing_lists=0, has_children=False, has_items=False, below=0, parent_cycle=False, source_uses_all=False,
+        return Facts(paused=False, removing_lists=0, has_children=False, has_items=False, below=0, parent_cycle=False, source_uses_all=False,
                      deleting_below=False, deleting_above=False, stored_grants=self.grants[row.external_id])
 
     async def _transaction(self, ctx: IngestContext, group: list, *_: object) -> tuple:

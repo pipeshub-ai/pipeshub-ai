@@ -23,6 +23,8 @@ from app.api.routes.chatbot import warm_up_entity_vector_store
 from app.api.routes.citation_verification import router as citation_verification_router
 from app.api.routes.code_graph import router as code_graph_router
 from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
+from app.api.routes.dashboard_tiles import close_dashboard_limits
+from app.api.routes.dashboard_tiles import router as dashboard_tiles_router
 from app.api.routes.data_explorer import router as data_explorer_router
 from app.api.routes.entity_tools import router as entity_tools_router
 from app.api.routes.graph_view import router as graph_view_router
@@ -62,6 +64,7 @@ from app.edition_services import (
     register_extra_toolsets,
 )
 from app.health.health import Health
+from app.modules.dashboards.availability import DASHBOARDS_AVAILABLE
 from app.modules.data_explorer.settings import enabled as data_explorer_enabled
 from app.plugins import load_plugins
 from app.services.messaging.config import get_message_broker_type
@@ -326,6 +329,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     query_rate = QueryRateBinding(app_container.config_service(), logger)
     app.state.query_rate = query_rate
     await query_rate.start()
+    # Indexing steps back on a model that people are using.
+    from app.services.llm_gateway.chat_presence import watch_chat
+
+    watch_chat()
 
     # Start all message consumers centrally
     try:
@@ -737,6 +744,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error(f"Error closing blob storage session: {error_text(e)}")
 
     try:
+        await close_dashboard_limits(app)
+    except Exception as e:
+        error_class.log_failure(logger, "dashboards.limits_close_failed", e, include_error_text=False)
+
+    try:
         accessible_records_cache = await app_container.accessible_records_cache()
         await accessible_records_cache.close()
         logger.info("Accessible-records cache closed")
@@ -880,6 +892,8 @@ app.include_router(knowledge_search_router, prefix="/api/v1")
 app.include_router(entity_tools_router, prefix="/api/v1")
 app.include_router(records_router, prefix="/api/v1")
 app.include_router(record_rows_router, prefix="/api/v1")
+if DASHBOARDS_AVAILABLE:  # not mounted at all while off: every method at its addresses answers 404
+    app.include_router(dashboard_tiles_router, prefix="/api/v1")
 app.include_router(chatbot_router, prefix="/api/v1")
 app.include_router(speech_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1/agent")

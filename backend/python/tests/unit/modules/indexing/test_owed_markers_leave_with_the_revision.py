@@ -77,6 +77,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ),
     ("services/janitor/tasks/orphan_vector_points.py", "OrphanVectorPoints._sweep_page"): "a vector filter",
     ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._repair_membership_after_give_up"): "a match condition",
+    ("services/messaging/kafka/handlers/record.py", "RecordEventHandler._index_from_blob"): "a match condition",
 }
 
 

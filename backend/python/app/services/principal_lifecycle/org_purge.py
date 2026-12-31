@@ -321,6 +321,7 @@ def org_keyed_directories() -> tuple[str, ...]:
     from app.harness.credentials.vault import VAULT_ROOT
     from app.modules.attributes.catalog_store import V2_ROOT as ATTRIBUTE_CATALOG_ROOT
     from app.modules.attributes.coverage import COVERAGE_ROOT
+    from app.modules.coding_sessions.service import SESSIONS_DIRECTORY
     from app.modules.demo_data.access import DEMO_DATA_DIRECTORY
     from app.modules.indexing.points_repair import STATE_DIRECTORY
     from app.modules.memory_index.watermarks import WATERMARK_DIRECTORY
@@ -331,7 +332,7 @@ def org_keyed_directories() -> tuple[str, ...]:
     return (STATE_DIRECTORY, PROGRESS_DIRECTORY, DEMO_DATA_DIRECTORY, f"{VAULT_ROOT}/", HANDOVER_DIRECTORY,
             f"{CATALOG_ROOT}/", f"{CHECKPOINT_ROOT}/", REDACTION_INTENTS, WATERMARK_DIRECTORY, f"{ATTRIBUTE_CATALOG_ROOT}/",
             f"{COVERAGE_ROOT}/", f"{PROJECTOR_ROOT}/", f"{CONFIRMATIONS_PREFIX}/", SCHEMA_LOCKS,
-            OWED_DIRECTORY, NOTICE_DIRECTORY)
+            OWED_DIRECTORY, NOTICE_DIRECTORY, SESSIONS_DIRECTORY)
 
 
 async def delete_org_global_keys(config_service: ConfigurationService, org_id: str) -> None:

@@ -42,6 +42,7 @@ _ROUTERS = {
     "toolsets": ("app.api.routes.toolsets", "router"),
     "health": ("app.api.routes.health", "router"),
     "record_access": ("app.api.routes.record_access", "router"),
+    "dashboard_tiles": ("app.api.routes.dashboard_tiles", "router"),
     "record_rows": ("app.api.routes.record_rows", "router"),
     "control_plane_drivers": ("app.api.routes.control_plane_drivers", "router"),
     "ai_models_registry": ("app.api.routes.ai_models_registry", "router"),
@@ -67,6 +68,7 @@ _ROUTERS = {
     "knowledge_publications": ("app.api.routes.knowledge_publications", "router"),
     "openai_models": ("app.api.routes.openai_models", "router"),
     "demo_data": ("app.modules.demo_data.router", "demo_data_router"),
+    "coding_sessions": ("app.api.routes.coding_sessions", "router"),
     "local_repos": ("app.api.routes.local_repos", "router"),
     "kb_push": ("app.connectors.sources.localKB.api.kb_router", "kb_push_router"),
     "permission_explain": (

@@ -46,7 +46,7 @@ from app.events.dedup import (
     will_promote_queued_copies,
 )
 from app.events.emptied_record import drop_previous_vectors_of_emptied_record
-from app.events.processor import Processor
+from app.events.processor import Processor, plan_repository_code
 from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     IndexingError,
@@ -144,6 +144,7 @@ from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.routing import (
     CodeFilePlan,
     CodeFileRoute,
+    SkipCause,
     has_grammar,
     plan_code_file,
     plan_reads_as_lines,
@@ -151,7 +152,9 @@ from app.modules.parsers.code_parser.routing import (
     repository_skip,
 )
 from app.modules.parsers.code_parser.secret_scan import (
+    MAX_SCAN_BYTES,
     RedactionResult,
+    looks_binary,
     redact_secrets_bytes,
 )
 from app.modules.parsers.encryption import raise_if_password_protected_office
@@ -179,9 +182,14 @@ from app.modules.pipeline.record_indexed import (
     RECORD_INDEXED_BUDGET_SECONDS,
     run_record_indexed_hook,
 )
+from app.modules.transformers.document_extraction import mark_generated
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
-from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
+from app.modules.transformers.transformer import (
+    ENRICHMENT_DEFERRED,
+    ENRICHMENT_FOLLOWS,
+    SYMBOLS_ONLY,
+)
 from app.services.base_client import (
     ServiceUnavailableError,
     drained_error,
@@ -231,6 +239,7 @@ from app.services.parsing.interface import (
 )
 from app.services.parsing.text_fallback import (
     INDEXING_NOTE_KEY,
+    READ_AS_TEXT_ROUTES,
     is_clearable_parse_note,
 )
 from app.services.parsing.wait_reason import (
@@ -267,6 +276,9 @@ from app.utils.table_row_memory import (
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.time_ordered_id import new_time_ordered_id
 from app.utils.user_errors import (
+    FILE_TOO_LARGE,
+    GENERATED_NOT_PARSED,
+    GENERATED_SYMBOLS_ONLY,
     INDEXING_NOTE_FIELD,
     MAX_INDEXED_PDF_PAGES,
     PDF_PAGE_LIMIT_NOTE,
@@ -521,6 +533,8 @@ class PreDedupJudgement:
     credentials removed; ``result`` is the redaction's, so the redaction that follows reuses it and never scans twice."""
 
     skip: tuple[CodeFilePlan, int] | None = None
+    # The code route plans these bytes symbols-only (a generated file): it neither follows a twin nor is one.
+    symbols_only: bool = False
     raw: bytes | None = None
     redacted: bytes | None = None
     result: RedactionResult | None = None
@@ -649,6 +663,7 @@ class EventProcessor:
         skip_table_enrichment: bool = False,
         allow_remote_fetch: bool = True,
         language: str | None = None,
+        redact_secrets: bool = False,
     ) -> ParseResult:
         """Parse through the parsing service. A parse the service cut by stopping, which the client could not send again,
         is handed back without an attempt while the revision's limit allows (``_drained_handback``); any other error, and
@@ -667,6 +682,7 @@ class EventProcessor:
                 **({"skip_table_enrichment": True} if skip_table_enrichment else {}),
                 **({} if allow_remote_fetch else {"allow_remote_fetch": False}),
                 **({"language": language} if language else {}),
+                **({"redact_secrets": True} if redact_secrets else {}),
             )
         except Exception as exc:
             if is_drained(exc) and not isinstance(exc, RequeueWithoutAttempt):
@@ -717,6 +733,7 @@ class EventProcessor:
         store_only: bool,
         is_code: bool,
         is_sql: bool,
+        scans_for_secrets: bool = False,
     ) -> bool:
         """Whether an update carries the very bytes the record is already indexed from.
 
@@ -725,7 +742,8 @@ class EventProcessor:
         not the whole content, so the bytes alone do not show the record is current. The record must
         be COMPLETED at this very content revision with an indexed copy, enrichment must not have
         been cut short, and nothing that is not a full index (a parse-now run, a store-only run) is
-        in play. Anything unknown fails closed, to the full run.
+        in play. A record that must be scanned for secrets and never was runs in full, so its copy is
+        redacted. Anything unknown fails closed, to the full run.
         """
         return (
             event_type == EventTypes.UPDATE_RECORD.value
@@ -742,6 +760,7 @@ class EventProcessor:
             and bool(record.get("virtualRecordId"))
             and bool(content_rev)
             and record.get("contentRev") == content_rev
+            and not (scans_for_secrets and record.get("secretsRedacted") is None)
         )
 
     def _pipeline_label(self) -> str:
@@ -771,6 +790,7 @@ class EventProcessor:
         cls, connector: str | None, route: Route | None, record_name: str, code_ext: str | None, extension: str | None,
         event_data: Mapping[str, Any], content: object, record_type: str | None = None, *,
         scans_for_secrets: bool = False, reads_as_code_file: bool = False, service: bool = False, bounds_text: bool = False,
+        plan_code: Callable[[bytes], Awaitable[CodeFilePlan]] | None = None,
     ) -> PreDedupJudgement:
         """The refusal a repository file gets on its bytes, decided once, before the same-bytes skip and the dedup.
 
@@ -782,7 +802,9 @@ class EventProcessor:
         file only where it will run: in process that is a file whose dispatch route is the code route (a mime that routes it
         elsewhere, ``text/html`` for a ``.py``, keeps its reader and its own limits), and through the parsing service every
         file read as a code file (the service path plans it whatever its mime). ``bounds_text`` says the event caps the text of a
-        ``.log``/``.cfg`` before any reader sees it (``bound_text``): a file the lines route does not read is judged as capped."""
+        ``.log``/``.cfg`` before any reader sees it (``bound_text``): a file the lines route does not read is judged as capped.
+        ``plan_code`` is the code route's own planner (``processor.plan_repository_code`` for these bytes); without it the plain
+        ``plan_code_file``, which never plans symbols-only."""
         if not isinstance(content, (str, bytes, bytearray)):
             return PreDedupJudgement()
         if scans_for_secrets and connector == Connectors.CUSTOM_SOURCE.value and route not in _DOCUMENT_ROUTES:
@@ -802,7 +824,7 @@ class EventProcessor:
         judgement = PreDedupJudgement(raw=raw, redacted=redacted, result=result) if scans_for_secrets else PreDedupJudgement()
         file_path = event_data.get("filePath")
         if cls._reads_as_lines(connector, route, record_name, code_ext, extension, event_data, redacted, record_type):
-            skip = repository_skip(record_name, file_path, redacted)
+            skip = repository_skip(record_name, file_path, redacted) or await cls._generated_role_skip(plan_code, redacted)
             size = len(redacted)
         elif code_planned:
             planned = redacted
@@ -810,16 +832,28 @@ class EventProcessor:
                 planned = (await bound_text(redacted))[0]
                 planned = planned.encode("utf-8") if isinstance(planned, str) else bytes(planned)
             size = len(planned)
-            plan = plan_code_file(
+            plan = await plan_code(planned) if plan_code is not None else plan_code_file(
                 *labels_that_type(connector, record_name, file_path), code_ext, planned,
                 repository_file=is_judged_by_name({"recordType": record_type, "connectorName": connector}),
                 repository_connector=is_repository_connector(connector),
             )
             skip = plan if plan.route is CodeFileRoute.SKIP else None
+            judgement.symbols_only = plan.symbols_only
         else:
             skip, size = None, 0
         judgement.skip = None if skip is None else (skip, size)
         return judgement
+
+    @staticmethod
+    async def _generated_role_skip(
+        plan_code: Callable[[bytes], Awaitable[CodeFilePlan]] | None, content: bytes,
+    ) -> CodeFilePlan | None:
+        """The code planner's "skipped as generated" for a file read as lines: a data or text file the connector gave the
+        generated role, with "Index Generated Code" on, has no symbols to keep and is never embedded (``plan_repository_code``)."""
+        if plan_code is None:
+            return None
+        plan = await plan_code(content)
+        return plan if plan.skip_cause is SkipCause.GENERATED else None
 
     @staticmethod
     def _repository_code_file_as_lines(
@@ -1563,22 +1597,33 @@ class EventProcessor:
             _ = await self.stage_ingress.on_indexed(record, trigger=event_type, defer_classify=defer_classify)
 
     @staticmethod
-    def _scans_for_secrets(record_type: str | None, *, reads_as_code_file: bool) -> bool:
-        """Every file from a code repository, whatever parser reads it (S-2).
+    def _scans_for_secrets(
+        record_type: str | None, *, reads_as_code_file: bool, connector: str | None = None, route: Route | None = None,
+    ) -> bool:
+        """Every file read as text from a code repository, whatever parser reads it (S-2).
 
-        Credentials sit in docker-compose.yml, values.yaml and appsettings.json
+        Credentials sit in .env, docker-compose.yml, values.yaml and appsettings.json
         at least as often as in source; those reach the JSON/YAML/XML/Markdown
-        parsers, not the code one. Binary content is left as it is by the scanner.
+        parsers, not the code one, and a pushed repository stores them as FILE records.
+        A repository's PDF, Office file or attachment of another type is not text and
+        is read as it arrived. Binary content is left as it is by the scanner.
         """
-        return reads_as_code_file or record_type == RecordTypes.CODE_FILE.value
+        return (
+            reads_as_code_file or record_type == RecordTypes.CODE_FILE.value
+            or (is_repository_connector(connector) and (route in READ_AS_TEXT_ROUTES or route is Route.PLAIN_TEXT))
+        )
 
     async def _redact_code_secrets(
         self, doc: dict[str, Any], record_name: str, content: bytes | str, *, scanned: PreDedupJudgement | None = None,
-    ) -> bytes | str:
+    ) -> bytes | str | None:
         """Strip credentials from a code file before anything indexes it (S-2).
 
-        ``scanned`` is the pre-dedup judgement of the same text: its redaction is reused, so the file is scanned once."""
+        ``scanned`` is the pre-dedup judgement of the same text: its redaction is reused, so the file is scanned once.
+        None for a file too large to scan: it is not indexed, never indexed unscanned."""
         raw = content.encode("utf-8") if isinstance(content, str) else content
+        # Binary (as the scanner and the readers judge it) is left as it is at any size, not refused as too large.
+        if len(raw) > MAX_SCAN_BYTES and not looks_binary(raw):
+            return None
         if scanned is not None and scanned.result is not None and scanned.raw == raw:
             redacted, result = scanned.redacted, scanned.result
         else:
@@ -1621,8 +1666,13 @@ class EventProcessor:
         late_page_limit: Callable[[InspectedPdf], Awaitable[bool]] | None = None,
         leave_old_copy: Callable[[], Awaitable[None]] | None = None,
         allow_remote_fetch: bool = True,
+        symbols_only: bool = False,
+        redact_secrets: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """New orchestration path: parse → index → enrich via standalone services.
+
+        ``symbols_only``: a generated file indexed for code navigation (``plan_repository_code``): projected and stored,
+        never embedded, reconciled or handed to the stages.
 
         1. POST /api/v1/parse → BlocksContainer (Parsing Service, port 8092)
         2. VectorStore + BlobStorage via SinkOrchestrator.index()
@@ -1669,6 +1719,7 @@ class EventProcessor:
                 skip_table_enrichment=plain_tables,
                 allow_remote_fetch=allow_remote_fetch,
                 language=language,
+                redact_secrets=redact_secrets,
             )
         except BaseException:
             # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late
@@ -1679,10 +1730,20 @@ class EventProcessor:
         # The parsing service has the file; the blocks are what is left to index. The bytes are kept only until the page limit has
         # decided, when it still has to (a parser that reports no page count is counted by pdfium on them).
         held_for_count = file_content if late_page_limit is not None else None
+        content_size = len(file_content)
         file_content = None
         block_container = parse_result.block_container
         if block_container is None:
             raise RuntimeError(f"Parsing service returned no block container for record {record_id}")
+        if symbols_only and (parse_result.metadata or {}).get("skipped"):
+            # The code parser read the file as plain text (too many definitions, a timeout): generated code is never embedded,
+            # so one the code graph cannot hold is not indexed at all, as on the in-process route.
+            async for event in self.processor._skip_code_file(
+                record_name, record_id, content_size, SkipCause.TOO_LARGE.value, GENERATED_NOT_PARSED,
+                org_id=org_id, virtual_record_id=virtual_record_id,
+            ):
+                yield event
+            return
         # IndexingPipeline.apply validates the in-process path; this path never
         # calls it, so without this a malformed container reaches every sink.
         from app.modules.transformers.block_container_validator import (
@@ -1812,9 +1873,12 @@ class EventProcessor:
             prev_virtual_record_id=prev_virtual_record_id,
             settings=run_settings(),
         )
+        if symbols_only:
+            mark_generated(block_container)
+            ctx.settings = {**ctx.settings, SYMBOLS_ONLY: True}
 
         # A store-only run keeps no reconciliation metadata, so a later index embeds every block.
-        if not store_only:
+        if not (store_only or symbols_only):
             with stage("reconcile"):
                 ctx.reconciliation_context = await IndexingPipeline.build_reconciliation_context(
                     ctx, self.logger, self.sink_orchestrator
@@ -1847,8 +1911,9 @@ class EventProcessor:
         await self.sink_orchestrator.index(ctx)
         if self.config_service is not None:
             await complete_run(paid_run, self.config_service, self.logger, sweep=not store_only)
-        if store_only:
-            self.logger.info("Record %s: content stored; not embedded (automatic indexing is off)", record_id)
+        if store_only or symbols_only:
+            if store_only:
+                self.logger.info("Record %s: content stored; not embedded (automatic indexing is off)", record_id)
             yield PipelineEvent(
                 event=IndexingEvent.INDEXING_COMPLETE,
                 data=PipelineEventData(record_id=record_id),
@@ -2559,6 +2624,7 @@ class EventProcessor:
         *,
         content_rev: str | None = None,
         scans_for_secrets: bool = False,
+        mail: bool = False,
         force_index: bool = False,
         md5: str | None = None,
         skip_over_limit_twins: bool = False,
@@ -2581,6 +2647,8 @@ class EventProcessor:
 
         ``scans_for_secrets`` records are not attached to a finished twin
         that was never scanned: its vectors and blob hold the raw content.
+        Nor, for a mail file (``mail``), to any finished twin: one indexed before
+        its decoded text was masked is marked scanned all the same.
 
         ``force_index`` (a user's Force reindex) never attaches to a twin or waits for one: nothing of the twin's
         identity is copied onto the record, which is indexed itself (a shared VRID it already holds is rebuilt, as
@@ -2656,7 +2724,8 @@ class EventProcessor:
             size_in_bytes=size_in_bytes,
         )
 
-        duplicate_records = [r for r in duplicate_records if r is not None]
+        # A symbols-only record (generated code) has no vectors: no record takes its copy.
+        duplicate_records = [r for r in duplicate_records if r is not None and r.get("reason") != GENERATED_SYMBOLS_ONLY]
         if skip_over_limit_twins:
             # The page count of this file is not known, so only a twin with a recorded count within the limit is a copy to
             # reuse: one with no recorded count (indexed before counts were kept, or noted by the start-up audit) is not
@@ -2712,7 +2781,7 @@ class EventProcessor:
 
         while match is not None and match.is_processed:
             decision = await self._reuse_finished_duplicate(
-                doc, match, before_reusing_status, content_rev=content_rev, scans_for_secrets=scans_for_secrets
+                doc, match, before_reusing_status, content_rev=content_rev, scans_for_secrets=scans_for_secrets, mail=mail,
             )
             if decision is not None:
                 return decision
@@ -2734,6 +2803,10 @@ class EventProcessor:
             # In flight, but for a different collection — waiting would buy
             # this record nothing, since that work leaves its own collection
             # empty.
+            return DedupDecision()
+
+        if scans_for_secrets and mail:
+            # Parked, it would take the twin's copy when the twin completes, and that copy is not known to be masked.
             return DedupDecision()
 
         if not await self._twin_shares_parser(doc, match.record):
@@ -2803,6 +2876,7 @@ class EventProcessor:
                 before_reusing_status,
                 content_rev=content_rev,
                 scans_for_secrets=scans_for_secrets,
+                mail=mail,
             ) or DedupDecision()
         if will_promote_queued_copies(twin, enrichment_live_after_ms):
             return DedupDecision(skip_indexing=True)
@@ -2881,17 +2955,19 @@ class EventProcessor:
         *,
         content_rev: str | None = None,
         scans_for_secrets: bool = False,
+        mail: bool = False,
     ) -> DedupDecision | None:
         """None when the stored copy of the duplicate is not known to be of this record's content."""
         attached_vrid = match.record.get("virtualRecordId")
         keeps_old_copy = False
 
-        if scans_for_secrets and match.record.get("secretsRedacted") is None:
+        if scans_for_secrets and (mail or match.record.get("secretsRedacted") is None):
             # Indexed before redaction existed: reusing it would keep the
             # secrets searchable for good. Rebuilding a shared VRID redacts
-            # the twin's copy too.
+            # the twin's copy too. A mail's copy may predate the masking of its
+            # decoded text, and nothing on the record says which.
             self.logger.info(
-                "Duplicate %s was never scanned for secrets; indexing %s instead of reusing it",
+                "Duplicate %s is not known to be scanned for secrets; indexing %s instead of reusing it",
                 _record_key(match.record), _record_key(doc),
             )
             return DedupDecision(
@@ -3505,7 +3581,8 @@ class EventProcessor:
             )
             is_code = _is_code_file(mime_type, code_ext)
             scans_for_secrets = self._scans_for_secrets(
-                record_type, reads_as_code_file=reads_as_code_file
+                record_type, reads_as_code_file=reads_as_code_file, connector=connector or doc.get("connectorName"),
+                route=dispatch.route if dispatch is not None else None,
             )
             shape_fields = await self._spool_shape_fields(
                 dispatch, spool, scans_for_secrets=scans_for_secrets, code_ext=code_ext
@@ -3521,6 +3598,12 @@ class EventProcessor:
             # statuses stay as they are.
             # What the lines route would refuse of these bytes (judged as it will judge them), decided once for the two
             # places that must not keep a copy of such a file: the same-bytes skip and the dedup's twin.
+            async def plan_code(planned: bytes) -> CodeFilePlan:
+                return await plan_repository_code(
+                    self.graph_provider, self.config_service, record_id, doc, record_name, event_data.get("filePath"), code_ext, planned,
+                    repository_connector=is_repository_connector(connector or doc.get("connectorName")),
+                )
+
             judged = await self._judge_before_dedup(
                 connector or doc.get("connectorName"), dispatch.route if dispatch is not None else None, record_name,
                 code_ext, extension, event_data, file_content, doc.get("recordType"),
@@ -3528,6 +3611,7 @@ class EventProcessor:
                 service=self._use_service_pipeline(),
                 bounds_text=dispatch is not None and dispatch.route in _TEXT_ROUTES and file_types.is_bounded_text(code_ext)
                 and not needs_preparing(dispatch.file_type),
+                plan_code=plan_code,
             )
             lines_skip = judged.skip
             if self._is_same_bytes_update(
@@ -3535,6 +3619,7 @@ class EventProcessor:
                 is_code=is_code or reads_as_code_file or record_type == RecordTypes.CODE_FILE.value,
                 is_sql=mime_type in (MimeTypes.SQL_TABLE.value, MimeTypes.SQL_VIEW.value)
                 or (dispatch is not None and dispatch.route in (Route.SQL_TABLE, Route.SQL_VIEW)),
+                scans_for_secrets=scans_for_secrets,
             ) and lines_skip is None and (parser_ok := await self._parser_gate(
                 record, record_id,
                 event_labels=(mime_type, extension, record_name, record_type, event_data.get("filePath")),
@@ -3638,9 +3723,11 @@ class EventProcessor:
             # A store-only run stands on its own: attaching to a finished twin would copy that
             # record's statuses onto one whose statuses must stay as they are.
             with stage("graph.dedup"):
-                dedup_decision = DedupDecision() if store_only else await within_dedup_budget(self._check_duplicate_by_md5(
+                # A symbols-only file (generated code, no vectors) never takes a twin's copy, nor gives its own (below).
+                dedup_decision = DedupDecision() if store_only or judged.symbols_only else await within_dedup_budget(self._check_duplicate_by_md5(
                     file_content, doc, before_reusing_status=before_reusing_status,
                     content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5 or envelope_md5,
+                    mail=dispatch is not None and dispatch.route in (Route.MSG, Route.EML),
                     skip_over_limit_twins=skip_over_limit_twins, spool=spool,
                     # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
                     # identity is never copied onto it before the decision is made.
@@ -3816,7 +3903,8 @@ class EventProcessor:
                 rev=content_rev,
                 node_vrid=keep_old_copy.pending_of(doc) or doc.get("virtualRecordId"),
                 force_reindex=bool(event_data.get("forceReindex")),
-            ):
+            ) and not (scans_for_secrets and doc.get("secretsRedacted") is None):
+                # A record that must be scanned and was not (blocks stored before the scan applied to it) is parsed again.
                 checkpoint = await self.processor.load_checkpoint(embed_marker[EMBED_VRID], org_id, content_rev)
             # The id this run found, against the ones it mints below.
             found_virtual_record_id = virtual_record_id
@@ -4077,8 +4165,19 @@ class EventProcessor:
             if scans_for_secrets:
                 # Once, ahead of both pipelines: blocks, embeddings, LLM
                 # extraction and read_code all derive from these bytes.
-                file_content = await self._redact_code_secrets(doc, record_name, file_content, scanned=judged)
+                redacted = await self._redact_code_secrets(doc, record_name, file_content, scanned=judged)
                 judged.raw = judged.redacted = judged.result = None  # used: the copies are not held through the parse
+                if redacted is None:
+                    # Refused like any repository file: the copy it had indexed before (maybe never scanned) goes too.
+                    async for event in self.processor._skip_code_file(
+                        record_name, record_id, size_bytes, SkipCause.TOO_LARGE.value, FILE_TOO_LARGE,
+                        org_id=org_id, virtual_record_id=virtual_record_id,
+                    ):
+                        if event.event == IndexingEvent.PARSING_COMPLETE:
+                            file_content = None
+                        yield event
+                    return
+                file_content = redacted
 
             route = dispatch.route if dispatch is not None else None
             if dispatch is not None and not lines_route and needs_preparing(dispatch.file_type):
@@ -4120,7 +4219,8 @@ class EventProcessor:
                 # A repository's file is source: its lines are kept as they are, whichever reader its type names.
                 # Like any repository text file, it is held to the code size limit and refused when binary.
                 lines_bytes = file_content.encode("utf-8") if isinstance(file_content, str) else bytes(file_content)
-                if (skip := repository_skip(record_name, event_data.get("filePath"), lines_bytes)) is not None:
+                if (skip := repository_skip(record_name, event_data.get("filePath"), lines_bytes)
+                        or await self._generated_role_skip(plan_code, lines_bytes)) is not None:
                     async for event in self.processor._skip_code_file(
                         record_name, record_id, len(lines_bytes), skip.skip_cause.value, skip.skip_reason,
                         org_id=org_id, virtual_record_id=virtual_record_id,
@@ -4161,15 +4261,9 @@ class EventProcessor:
                     # The parsing service picks a parser from mime and extension
                     # alone, so the decision the in-process code path makes is
                     # made here before the bytes are sent.
-                    plan = plan_code_file(
-                        *labels_that_type(
-                            connector or doc.get("connectorName"), record_name, event_data.get("filePath")
-                        ),
-                        code_ext,
-                        content_bytes,
-                        repository_file=is_judged_by_name(
-                            {"recordType": record_type, "connectorName": connector or doc.get("connectorName")}
-                        ),
+                    plan = await plan_repository_code(
+                        self.graph_provider, self.config_service, record_id, doc, record_name,
+                        event_data.get("filePath"), code_ext, content_bytes, connector_name=connector or doc.get("connectorName"),
                         repository_connector=is_repository_connector(connector or doc.get("connectorName")),
                     )
                     if plan.route is CodeFileRoute.SKIP or (
@@ -4230,6 +4324,9 @@ class EventProcessor:
                     late_page_limit=late_page_limit,
                     leave_old_copy=leave_old_copy,
                     allow_remote_fetch=not record_is_push_origin(doc),
+                    symbols_only=reads_as_code_file and plan.symbols_only,
+                    # A mail's text is decoded by the service's reader, where the scan of the bytes above cannot see it.
+                    redact_secrets=scans_for_secrets and route in (Route.MSG, Route.EML),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
@@ -4683,6 +4780,7 @@ class EventProcessor:
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
                     extension=route.value,
+                    redact_secrets=scans_for_secrets,
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

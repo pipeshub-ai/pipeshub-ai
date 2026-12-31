@@ -45,8 +45,10 @@ or a record's identity. Source timestamps live in ``timestamps.py``.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import difflib
 import hashlib
+import json
 import os
 import uuid
 from collections import deque
@@ -76,6 +78,7 @@ from app.connectors.core.registry.code_indexing_flags import (
     code_branch,
     code_exclude_globs,
     code_indexing_flags,
+    generated_files_enabled,
 )
 from app.connectors.core.registry.code_repo_entries import (
     code_include_for,
@@ -96,12 +99,14 @@ from app.models.entities import (
 from app.modules.code_graph.synced_commit import record_synced_commit
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
-    classify_file_role,
     is_sensitive_path,
+    is_test_location,
 )
 from app.modules.parsers.code_parser.gitattributes import (
     LinguistExclusions,
+    nested_gitattributes_paths,
     parse_linguist_exclusions,
+    with_nested,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.path_policy import (
@@ -109,6 +114,7 @@ from app.modules.parsers.code_parser.path_policy import (
     EXCLUDE_MEANING_VERSION,
     PathPolicy,
     exclude_meaning_stale,
+    rules_key,
 )
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
@@ -127,6 +133,7 @@ from .git_sync import STOPPED, GitSync
 from .models import (
     GitHubLiterals,
     blob_external_id,
+    page_url,
     path_from_external_id,
     tree_external_id,
 )
@@ -205,6 +212,21 @@ _oversized = oversized_file
 
 
 _EXCLUDE_MEANING_KEY = "exclude_meaning"
+# The built-in rules (``rules_key``) the last full walk judged paths under: another value walks the repository once in full.
+_BUILTIN_RULES_KEY = "builtin_rules"
+# Sync point of the nested `.gitattributes` the last listing or difference saw: ``{"files": JSON {path: {"sha", "text"}}}``.
+_LINGUIST_POINT = "code-linguist"
+# Runs in a row a nested `.gitattributes` may fail to read before the repository syncs without its new rules (as past the cap).
+_NESTED_READ_TRIES = 3
+
+
+def _nested_files(point: dict[str, Any] | None) -> dict[str, dict[str, str | None]]:
+    """The nested `.gitattributes` a ``code-linguist`` sync point holds; none for a missing or unreadable value."""
+    try:
+        files = json.loads((point or {}).get("files") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return {p: f for p, f in files.items() if isinstance(f, dict)} if isinstance(files, dict) else {}
 
 
 class _Walk:
@@ -250,6 +272,14 @@ class ReposSync:
         self._pin_refused: set[int] = set()
         # False when the root ``.gitattributes`` could not be read (not merely absent): the policy of this run is then incomplete.
         self._linguist_complete = True
+        # This run's root rules and nested `.gitattributes` ({path: {"sha", "text"}}); the policy holds both.
+        self._root_linguist = LinguistExclusions()
+        self._nested: dict[str, dict[str, str | None]] = {}
+        # False when this run's listing found nested `.gitattributes` it judged the tree without (a streamed listing): the
+        # rules stamp is then not written, so the next run walks again with them.
+        self._rules_settled = True
+        # Switch off: the policy with the nested rules, which only holds back new records (``_apply_nested``); None when on.
+        self._new_only: PathPolicy | None = None
 
     # ------------------------------------------------------------------
     # 1. Entry point: dispatch + checkpoints
@@ -453,16 +483,27 @@ class ReposSync:
         include = code_include_for(c.sync_filters, repo.id, repo.full_name)
 
         self._linguist_complete = True
+        self._rules_settled = True
+        self._new_only = None
+        self._root_linguist = await self._load_linguist_exclusions(repo, current_sha)
         self._policy = PathPolicy(
-            linguist=await self._load_linguist_exclusions(repo, current_sha),
+            linguist=self._root_linguist,
             exclude_globs=code_exclude_globs(c.sync_filters),
             include_specs=include,
+            generated_ok=generated_files_enabled(c.indexing_filters),
         )
         if not self._linguist_complete:
             # With rules that could not be read, a listing judges the tree on a policy the repository does not have, and its prune could remove files
             # the real policy keeps. Nothing is read further or written; an absent file (404) is not this.
             self.logger.warning("Code of %s not synced, existing records kept: its .gitattributes could not be read", repo.full_name)
             return False
+        try:
+            point = await self.c.record_sync_point.read_sync_point(self._sync_point_key(repo.id, _LINGUIST_POINT))
+        except Exception:
+            self.logger.warning("Code of %s not synced, existing records kept: its nested .gitattributes could not be read", repo.full_name, exc_info=True)
+            return False
+        self._nested = _nested_files(point)
+        self._apply_nested(repo)
 
         try:
             checkpoint = await self._read_checkpoint(repo.id)
@@ -493,6 +534,10 @@ class ReposSync:
         ):
             # Saved Exclude entries are read differently than when this repository was last synced: only a walk removes what they now exclude.
             self.logger.info("Exclude Paths of %s are read differently now; running one full sync", repo.full_name)
+            last_sha = None
+        if last_sha is not None and checkpoint.get(_BUILTIN_RULES_KEY) != rules_key(self._policy):
+            # Files the rules now keep (or drop) are found only by a walk: an incremental sync looks at the files a commit touches.
+            self.logger.info("Built-in path rules of %s changed; running one full sync", repo.full_name)
             last_sha = None
         # A pin or branch edit keeps the checkpoint (it is not a reason to walk everything), but a difference sync carries no guard: with Include or
         # Exclude entries set, a commit that lacks the included path would have its records deleted (and a full listing would have refused it).
@@ -581,13 +626,16 @@ class ReposSync:
 
     def _filters_hash(self) -> str:
         policy = self._policy
-        text = "\0".join([f"rules{BUILTIN_RULES_VERSION}.{EXCLUDE_MEANING_VERSION}", *sorted(policy.exclude_globs), "|", *sorted(policy.include_specs)])
+        # With generated code kept, a commit refused without it is listed again; an "off" policy hashes as before.
+        rules = f"rules{BUILTIN_RULES_VERSION}.{EXCLUDE_MEANING_VERSION}" + ("g1" if policy.generated_ok else "")
+        text = "\0".join([rules, *sorted(policy.exclude_globs), "|", *sorted(policy.include_specs)])
         return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
     async def _refuse(self, repo: GhObject, sha: str, why: str) -> None:
         self.logger.error("Code of %s not synced, existing records kept: %s", repo.full_name, why)
-        if not self._linguist_complete:
-            # The rules the refusal was judged on are incomplete: the same commit under the same filters may pass once they are read, so the next run lists again.
+        if not self._linguist_complete or not self._rules_settled:
+            # The rules the refusal was judged on are incomplete, or the listing learnt newer nested ones: the same commit under the same filters may
+            # pass once they apply, so the next run lists again.
             return
         await self.c.record_sync_point.update_sync_point(
             self._sync_point_key(repo.id, "code-refusal"), {"sha": sha, "filters": self._filters_hash(), "why": why},
@@ -597,26 +645,115 @@ class ReposSync:
     # Which paths get records
     # ------------------------------------------------------------------
 
-    async def _load_linguist_exclusions(self, repo: GhObject, sha: str) -> LinguistExclusions:
-        """The repo's root ``.gitattributes`` linguist rules at ``sha``; none when absent."""
+    async def _read_gitattributes(self, repo: GhObject, path: str, sha: str) -> str | None:
+        """The text of the ``.gitattributes`` at ``path`` and commit ``sha``: "" when absent (404) or undecodable, None when the
+        read failed (the policy is then unknown)."""
         c = self.c
         try:
-            res = await c.runtime.ds_call(
-                c.data_source.get_file_contents, repo.owner.login, repo.name, ".gitattributes", sha
-            )
+            res = await c.runtime.ds_call(c.data_source.get_file_contents, repo.owner.login, repo.name, path, sha)
         except Exception as e:
-            self.logger.warning("Could not read .gitattributes for %s: %s", repo.full_name, e)
-            self._linguist_complete = False
-            return LinguistExclusions()
+            self.logger.warning("Could not read %s for %s: %s", path, repo.full_name, e)
+            return None
         if not res.success and getattr(res, "status_code", None) != HttpStatusCode.NOT_FOUND.value:
-            # Absent (404) is "no rules"; any other failure leaves the policy unknown: a refusal judged on it must not be remembered.
-            self._linguist_complete = False
+            return None
         content = getattr(res.data, "content", None) if res.success and res.data is not None else None
         if not content:
-            return LinguistExclusions()
+            return ""
         try:
-            text = base64.b64decode(content).decode(GitHubLiterals.UTF_8.value, errors="replace")
+            return base64.b64decode(content).decode(GitHubLiterals.UTF_8.value, errors="replace")
         except (ValueError, TypeError):
+            return ""
+
+    def _apply_nested(self, repo: GhObject) -> None:
+        """Put this run's nested `.gitattributes` into the policy, after the root's (a deeper file wins).
+
+        OQ-12 interim (b), pending the user: with "Index Generated Code" off the policy stays the root's, so nested rules never
+        remove a record; they only hold back a record not yet stored (``_new_only``, applied in ``_process_records``)."""
+        rules, complete = with_nested(self._root_linguist, {p: f.get("text") or "" for p, f in self._nested.items()})
+        if not complete:
+            self.logger.warning("%s: nested .gitattributes beyond the first ones that fit the cap are not read", repo.full_name)
+        nested = dataclasses.replace(self._policy, linguist=rules)
+        if self._policy.generated_ok:
+            self._policy = nested
+        else:
+            self._new_only = nested if self._nested else None
+
+    async def _refresh_nested(self, repo: GhObject, ref: str, seen: dict[str, str | None], *, removed: set[str] = frozenset(),
+                              whole: bool) -> bool:
+        """Bring the nested `.gitattributes` up to ``ref``: ``seen`` maps paths (any, filtered here) to blob shas (None: not known,
+        so read). ``whole``: ``seen`` is the whole tree, so files not in it are gone. A file whose sha is unchanged is not read again.
+        A read that fails returns False (the rules are unknown: nothing is judged on them) until it has failed ``_NESTED_READ_TRIES``
+        runs in a row; then the file is judged on what is stored for it (nothing, if never read) until its sha changes, as a
+        file past the cap is. The set is saved, and the policy updated."""
+        wanted, complete = nested_gitattributes_paths(seen)
+        if whole and not complete:
+            self.logger.warning("%s: nested .gitattributes beyond the first %s are not read", repo.full_name, len(wanted))
+        files = {} if whole else {p: f for p, f in self._nested.items() if p not in removed}
+        if not whole:
+            wanted = [p for p in wanted if p not in removed]
+        for path in wanted:
+            sha = seen.get(path)
+            stored = self._nested.get(path)
+            if stored is not None and sha is not None and stored.get("sha") == sha:
+                files[path] = stored
+                continue
+            text = await self._read_gitattributes(repo, path, ref)
+            if text is None:
+                failures = int((stored or {}).get("failures") or 0) + 1
+                kept = (stored or {}).get("text") or ""
+                if failures < _NESTED_READ_TRIES:
+                    # Counted, so a file that never reads stops holding the repository back; the stored rules stay meanwhile.
+                    await self._save_nested(repo, {**self._nested, path: {"sha": None, "text": kept, "failures": failures}})
+                    return False
+                self.logger.warning("%s: %s could not be read %s times; judged without its new rules until it changes",
+                                    repo.full_name, path, failures)
+                files[path] = {"sha": sha, "text": kept, "failures": failures}
+                continue
+            files[path] = {"sha": sha, "text": text}
+        if not whole:
+            # The cap is on the whole set: files kept from earlier runs and this delta's together.
+            files = {p: files[p] for p in nested_gitattributes_paths(files)[0]}
+        if not files and not self._nested:
+            return True  # none before, none now: the policy is the run's as it stands
+        if files != self._nested and not await self._save_nested(repo, files):
+            return False
+        self._apply_nested(repo)
+        return True
+
+    async def _save_nested(self, repo: GhObject, files: dict[str, dict[str, Any]]) -> bool:
+        try:
+            await self.c.record_sync_point.update_sync_point(
+                self._sync_point_key(repo.id, _LINGUIST_POINT), {"files": json.dumps(files, sort_keys=True)},
+            )
+        except Exception:
+            self.logger.warning("Could not save the nested .gitattributes of %s", repo.full_name, exc_info=True)
+            return False
+        # Only after the write: memory ahead of the store would let a same-run fallback skip the save it still needs.
+        self._nested = files
+        return True
+
+    async def _learn_nested(self, repo: GhObject, ref: str, seen: dict[str, str | None]) -> None:
+        """After a streamed listing (judged on the stored nested rules): save what it found. A changed set is not settled, so the
+        next run walks again with it."""
+        before = {p: f.get("sha") for p, f in self._nested.items()}
+        policy, new_only = self._policy, self._new_only  # this run goes on judging as its listing did
+        refreshed = await self._refresh_nested(repo, ref, seen, whole=True)
+        self._policy, self._new_only = policy, new_only
+        if not refreshed:
+            self._rules_settled = False
+            return
+        if {p: f.get("sha") for p, f in self._nested.items()} != before:
+            self.logger.warning("%s: nested .gitattributes changed during a streamed listing; they apply from the next sync", repo.full_name)
+            self._rules_settled = False
+
+    async def _load_linguist_exclusions(self, repo: GhObject, sha: str) -> LinguistExclusions:
+        """The repo's root ``.gitattributes`` linguist rules at ``sha``; none when absent."""
+        text = await self._read_gitattributes(repo, ".gitattributes", sha)
+        if text is None:
+            # Absent (404) is "no rules"; any other failure leaves the policy unknown: a refusal judged on it must not be remembered.
+            self._linguist_complete = False
+            return LinguistExclusions()
+        if not text:
             return LinguistExclusions()
         rules = parse_linguist_exclusions(text)
         if rules:
@@ -718,6 +855,8 @@ class ReposSync:
             GitHubLiterals.SYNCED_BRANCH.value: branch,
             GitHubLiterals.FULL_NAME.value: repo.full_name,
             _EXCLUDE_MEANING_KEY: EXCLUDE_MEANING_VERSION,
+            # Written on every update: an incremental sync runs only when the stamp is current, so it never stamps a stale walk.
+            _BUILTIN_RULES_KEY: rules_key(self._policy) if self._rules_settled else None,
         }
         # The entries this commit was listed under, which the next run compares with the saved ones; cleared once a listing ends without any.
         if include:
@@ -766,6 +905,11 @@ class ReposSync:
             for el in (tree.tree or [])
             if el.path
         ]
+        # The nested `.gitattributes` decide paths below them: read before any entry is judged.
+        if not await self._refresh_nested(repo, head_sha, {p: s for p, kind, s, _ in all_entries if kind == "blob"}, whole=True):
+            self._linguist_complete = False  # as a failed root read: the next run retries, nothing is remembered as refused
+            self.logger.warning("Code of %s not synced, existing records kept: a nested .gitattributes could not be read", repo.full_name)
+            return False
         tally = FilterTally(self._policy)
         if tally.active:
             tally.add(p for p, kind, *_ in all_entries if kind == "blob" and _has_stored_form(p))
@@ -857,7 +1001,9 @@ class ReposSync:
         all_ok = True
         walked_paths: set[str] = set()
         folders_walked = blobs_walked = 0
+        seen_nested: dict[str, str | None] = {}
         async for node in self._tree_nodes(repo, head_sha, walk):
+            seen_nested.update((p, s) for p, kind, s, _ in node if kind == "blob" and p.endswith("/.gitattributes"))
             if tally.active:
                 tally.add(p for p, kind, *_ in node if kind == "blob" and _has_stored_form(p))
             kept = self._kept_entries(node)
@@ -872,6 +1018,8 @@ class ReposSync:
                     repo.full_name, n_folders, n_blobs, folders_walked, blobs_walked,
                 )
         all_ok = all_ok and walk.ok
+        if walk.ok:
+            await self._learn_nested(repo, head_sha, seen_nested)
         self.logger.info(
             "Full code sync for %s: %s folder(s), %s file(s) persisted in %s tree call(s)%s",
             repo.full_name, folders_walked, blobs_walked, walk.tree_calls,
@@ -1104,6 +1252,20 @@ class ReposSync:
             self.logger.debug(
                 "SHA reconcile promoted %s delete+add pair(s) to rename for %s", len(extra_renames), repo.full_name
             )
+        changed = {p: (sha or None) for p, sha in {**adds, **modifies}.items()}
+        changed.update((new, sha or None) for _old, new, sha in renames)
+        removed = set(deletes) | {old for old, _new, _sha in renames}
+        if any(p.endswith("/.gitattributes") for p in [*changed, *removed]):
+            before = {p: f.get("text") for p, f in self._nested.items()}
+            if not await self._refresh_nested(
+                repo, to_sha, changed, removed=removed, whole=False,  # the compare's blob shas: a changed one is read again
+            ):
+                self.logger.warning("A nested .gitattributes of %s could not be read; the changes are applied next run", repo.full_name)
+                return False
+            if {p: f.get("text") for p, f in self._nested.items()} != before:
+                # The new rules may keep, drop or re-role files this commit did not touch: only a walk finds them, so the
+                # checkpoint is not stamped current and the next run walks the tree.
+                self._rules_settled = False
         deletes, adds, modifies, renames = self._drop_excluded_changes(deletes, adds, modifies, renames)
 
         # Order is load-bearing: deletes before upserts (file->folder swaps),
@@ -1305,6 +1467,7 @@ class ReposSync:
             for old_path, new_path, new_sha in renames
         ]
         try:
+            moves = await self._moves_without_new_nested_only(moves)
             await c.data_entities_processor.on_records_moved(moves)
         except Exception as e:
             # Caught here (rather than left to propagate) so a rename failure
@@ -1417,7 +1580,7 @@ class ReposSync:
         parent_path = path.rpartition("/")[0] if "/" in path else None
         external_id = tree_external_id(repo.id, path)
         parent_external_id = tree_external_id(repo.id, parent_path) if parent_path else None
-        weburl = f"{repo.html_url}/tree/{self.ref_in_run(repo)}/{path}"
+        weburl = page_url(repo.html_url, "tree", self.ref_in_run(repo), path)
         record = FileRecord(
             id=str(uuid.uuid4()), org_id=c.data_entities_processor.org_id, record_name=name,
             record_type=RecordType.FILE.value, connector_name=c.connector_name, connector_id=c.connector_id,
@@ -1456,7 +1619,7 @@ class ReposSync:
         external_id = blob_external_id(repo.id, path)
         parent_path = path.rpartition("/")[0] if "/" in path else None
         parent_external_id = tree_external_id(repo.id, parent_path) if parent_path else None
-        file_role = classify_file_role(path, name)
+        file_role = self._policy.role(path, name)
         record = CodeFileRecord(
             id=str(uuid.uuid4()), org_id=c.data_entities_processor.org_id, record_name=name,
             record_type=RecordType.CODE_FILE.value, connector_name=c.connector_name, connector_id=c.connector_id,
@@ -1474,12 +1637,14 @@ class ReposSync:
             parent_record_type=(RecordType.FILE if parent_external_id else None),
             # Pinned to the commit the file was synced at: a citation keeps
             # pointing at the lines it quoted after the branch moves (P-8, A-12).
-            weburl=f"{repo.html_url}/blob/{commit_sha or self.ref_in_run(repo)}/{path}",
+            weburl=page_url(repo.html_url, "blob", commit_sha or self.ref_in_run(repo), path),
             commit_sha=commit_sha,
         )
         if not code_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
-        elif file_role is FileRole.TEST and not test_files_enabled:
+        elif (
+            file_role is FileRole.TEST or (file_role is FileRole.GENERATED and is_test_location(path, name))
+        ) and not test_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
         if size is not None and size > CODE_FILE_MAX_SIZE_BYTES:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
@@ -1494,11 +1659,40 @@ class ReposSync:
         if not records:
             return True
         try:
+            records = await self._without_new_nested_only(records)
             await self.c.data_entities_processor.on_new_records([(r, []) for r in records])
             return True
         except Exception as e:
             log_skipped_part(self.logger, e, "Error persisting GitHub code repo records: %s", e)
             return False
+
+    async def _without_new_nested_only(self, records: list[Record]) -> list[Record]:
+        """Drop the code files only a nested `.gitattributes` refuses (switch off, OQ-12 interim (b)) that have no record yet: a
+        stored one is kept and updated, as before nested rules were read. A failed lookup raises (the batch is not written)."""
+        if self._new_only is None:
+            return records
+        held = {
+            r.external_record_id for r in records
+            if isinstance(r, CodeFileRecord) and r.file_path and not self._new_only.keeps_file(r.file_path)
+        }
+        if not held:
+            return records
+        stored = await self.c.data_entities_processor.get_records_by_external_ids(self.c.connector_id, sorted(held))
+        return [r for r in records if r.external_record_id not in held or r.external_record_id in stored]
+
+    async def _moves_without_new_nested_only(self, moves: list[tuple[str, Record, list]]) -> list[tuple[str, Record, list]]:
+        """``_without_new_nested_only`` for renames: a move whose source has no record is an add, so one to a path only a nested
+        `.gitattributes` refuses is dropped; a stored record still moves."""
+        if self._new_only is None:
+            return moves
+        held = {
+            old for old, r, _ in moves
+            if isinstance(r, CodeFileRecord) and r.file_path and not self._new_only.keeps_file(r.file_path)
+        }
+        if not held:
+            return moves
+        stored = await self.c.data_entities_processor.get_records_by_external_ids(self.c.connector_id, sorted(held))
+        return [m for m in moves if m[0] not in held or m[0] in stored]
 
     def _code_files_indexing_enabled(self) -> bool:
         return code_indexing_flags(self.c.indexing_filters)[0]

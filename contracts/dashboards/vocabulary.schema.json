@@ -128,7 +128,8 @@
         "recipient",
         "lead",
         "mentioned",
-        "involved"
+        "involved",
+        "commenter"
       ]
     },
     "RecordType": {
@@ -229,7 +230,19 @@
         "inside",
         "text",
         "amount",
-        "content_state"
+        "content_state",
+        "extension",
+        "size_bytes",
+        "mime_type",
+        "subject",
+        "sender_address",
+        "sender_domain",
+        "recipient_address",
+        "recipient_domain",
+        "has_attachment",
+        "thread",
+        "channel_type",
+        "shared_channel"
       ]
     },
     "Alias": {
@@ -245,7 +258,13 @@
         "field:sprint:iteration",
         "field:cycle:iteration",
         "field:iterations:iteration",
+        "field:size:size_bytes",
+        "field:file_size:size_bytes",
+        "field:file_extension:extension",
+        "field:media_type:mime_type",
+        "field:content_type:mime_type",
         "role:participant:involved",
+        "role:commented:commenter",
         "record_type:ISSUE:TICKET"
       ]
     },

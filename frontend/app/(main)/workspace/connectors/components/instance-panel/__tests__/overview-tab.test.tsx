@@ -366,6 +366,56 @@ describe('OverviewTab: record status', () => {
     expect(screen.queryByText('Last sync')).toBeNull();
   });
 
+  it('says what SharePoint did not publish, and how to add it, though the sync succeeded', async () => {
+    const done = finishedRun(1);
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: done, recentRuns: [done] }));
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 6589 } })} stats={stats({ COMPLETED: 111 })} />
+    );
+    const line = await screen.findByText(/6,589 files and pages were left out because they aren't published in SharePoint/);
+    expect(line.textContent).toContain('“Include unpublished files”');
+    unmount();
+
+    const { unmount: unmountOne } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 1 } })} stats={stats({ COMPLETED: 111 })} />
+    );
+    await screen.findByText(/1 file or page was left out because it isn't published in SharePoint/);
+    unmountOne();
+
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 0 } })} stats={stats({ COMPLETED: 111 })} />);
+    expect(screen.queryByText(/published in SharePoint/)).toBeNull();
+  });
+
+  it('names the filter that left files out, for each full sync', async () => {
+    const counts = { found: 111, new: 111, changed: 0, unchanged: 0, removedCounted: 0, filtered: 162000, containers: 1 };
+    const full = { ...finishedRun(2), full: true, counts, filteredByReason: { date: 6589, folder: 155000, extension: 0, unpublished: 7, later: 3 } };
+    const quick = { ...finishedRun(1), full: false, filteredByReason: { date: 2 } };
+    const huge = { ...finishedRun(3), full: true, counts, approximate: true, filteredByReason: { created_by: 12 } };
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: quick as SyncRun, recentRuns: [quick, full, huge] as SyncRun[] }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 111 })} />);
+    const line = await screen.findByText(/left out by a date filter/);
+    expect(line.textContent).toBe(
+      '155,000 left out by the folder filter · 6,589 left out by a date filter · 7 not published · 3 left out by filters',
+    );
+    expect(screen.queryByText(/“Created by”/), 'a run too large to count each file once').toBeNull();
+  });
+
+  it.each([true, false])('counts what is not published apart from the filters while a sync runs (full: %s)', async (full) => {
+    const run = {
+      ...finishedRun(1), full, phase: 'content', outcome: undefined, finishedAt: undefined, filteredByReason: { unpublished: 40, date: 2 },
+      counts: { found: 3, new: 3, changed: 0, unchanged: 0, removedCounted: 0, filtered: 42, containers: 1 },
+    } as unknown as SyncRun;
+    getConnectorProgress.mockResolvedValue({ ...idleProgress({ lastRun: null, recentRuns: [] }), status: 'SYNCING', run });
+    renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING', lastSyncSummary: { unpublished: 9 } })} stats={null} />
+    );
+    expect((await screen.findByText('Not published')).parentElement?.textContent).toContain('40');
+    expect(screen.getByText('Left out by filters').parentElement?.textContent).toContain('2');
+    expect(screen.queryAllByText(/left out by a date filter/).map((line) => line.textContent), 'a quick sync sees only what changed')
+      .toEqual(full ? ['40 not published · 2 left out by a date filter'] : []);
+    expect(screen.queryByText(/aren't published in SharePoint/), 'the count of the sync before').toBeNull();
+  });
+
   it('opens the failed records in the knowledge base', () => {
     const instance = makeInstance({ isActive: true });
     useConnectorsStore.setState({ isInstancePanelOpen: true, selectedInstance: instance });
@@ -826,6 +876,6 @@ describe('OverviewTab: connected users', () => {
         connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
       />
     );
-    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { limit: 1 }));
+    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { q: undefined, offset: 0, limit: 20 }));
   });
 });

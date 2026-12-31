@@ -135,6 +135,7 @@ from app.config.redaction import REDACTED_PLACEHOLDER
 from app.config.replace_unreadable import replacement_allowed
 from app.connectors.api.connector_stats_cache import connector_stats
 from app.connectors.api.linked_items import OpenIds, with_openable_links
+from app.connectors.api.padded_stream import pad_while_built
 from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -156,6 +157,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     PersonalConnectorCapUnavailableError,
 )
 from app.connectors.core.base.error.stream_errors import (
+    STREAM_PADDED_HEADER,
     connection_failure,
     internal_service_status,
     not_downloadable,
@@ -169,6 +171,10 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthStoreUnavailableError,
     OAuthToken,
     read_oauth_config,
+)
+from app.connectors.core.base.user_access import (
+    forget_workspace_name,
+    save_workspace_name,
 )
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
@@ -962,6 +968,15 @@ async def _invoke_connector_stream(
         err = to_stream_error(e, connector=connector_display)
         _log_by_answer(err, "Error streaming record %s from %s: %s", record.id, connector_display, str(e))
         raise err from e
+
+
+async def _unpadded_connector_stream(
+    connector_obj: BaseConnector, record: Record, user_id: str | None,
+) -> Response | StreamingResponse | None:
+    response = await _invoke_connector_stream(connector_obj, record, user_id)
+    if isinstance(response, Response):  # only pad_while_built may say a body is padded
+        del response.headers[STREAM_PADDED_HEADER]
+    return response
 
 
 _NOT_MODIFIED = 304
@@ -2531,6 +2546,8 @@ async def stream_record_internal(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service]),
     claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONNECTOR_SIGNED_URL)),
+    *,
+    allowPadding: bool = False,
 ) -> dict | StreamingResponse | None:
     """Stream a record's bytes to the indexing service.
 
@@ -2625,9 +2642,17 @@ async def stream_record_internal(
             raise HTTPException(HttpStatusCode.CONFLICT.value, e.detail, headers=e.headers) from e
 
         with streaming_for_indexing(), account_scope(getattr(connector_obj, "rate_budget", None)):
-            return await _invoke_connector_stream(
-                connector_obj, record, token_user_id
-            )
+            work = _unpadded_connector_stream(connector_obj, record, token_user_id)
+            # Padding is spaces before the body: only for JSON blocks, never a file's bytes, and only for a caller that asked.
+            if (
+                allowPadding
+                and getattr(connector_obj, "pads_slow_streams", False) is True
+                and record.record_type in (RecordType.WEBPAGE, RecordType.DATASOURCE)
+            ):
+                return await pad_while_built(
+                    request, work, connector_id=connector_id, record_id=record.id, logger=logger,
+                )
+            return await work
 
     except HTTPException:
         raise
@@ -7604,6 +7629,7 @@ async def update_connector_instance_auth_config(
                 detail=action_failed("save this connector's sign-in details"),
             )
         config_saved = True
+        await forget_workspace_name(config_service, connector_id)
         logger.info(f"Updated auth config for instance {connector_id}")
         await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
@@ -8249,6 +8275,8 @@ async def update_connector_instance_config(
                 detail=action_failed("save this connector's settings")
             )
         logger.info(f"Updated config for instance {connector_id}")
+        if auth_credentials_changed:
+            await forget_workspace_name(config_service, connector_id)
         if auth_updated:
             await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
@@ -9406,6 +9434,10 @@ async def handle_oauth_callback(
         # The provider's token fields (scopes, uid, account_id, team_id) stay off the logs: this route serves every
         # connector and can't tell an opaque id from a login.
         add_request_log_fields(request, has_refresh_token=bool(token.refresh_token))
+        # Kept for people who later connect their own account and must pick this workspace (Notion only names it here).
+        await save_workspace_name(
+            config_service, connector_id, getattr(token, "workspace_id", None), getattr(token, "workspace_name", None)
+        )
 
         # ============================================================
         # 6. Post-Processing: Cache, Token Refresh, Status Update
@@ -10030,14 +10062,9 @@ async def get_filter_field_options(
         exclude_paths = [
             p for p in (exclude_context_group_path or []) if p and str(p).strip()
         ]
-        if scope_paths:
-            setattr(connector, "_request_filter_context_group_paths", scope_paths)
-        if exclude_paths:
-            setattr(
-                connector,
-                "_request_filter_context_exclude_group_paths",
-                exclude_paths,
-            )
+        # On the shared connector, yet read back only by this request (BaseConnector), so with none as well.
+        setattr(connector, "_request_filter_context_group_paths", scope_paths)
+        setattr(connector, "_request_filter_context_exclude_group_paths", exclude_paths)
         wanted = list(dict.fromkeys(v for v in (ids or []) if v and v.strip()))
         if len(wanted) > MAX_FILTER_LABEL_IDS:
             raise HTTPException(
@@ -10066,16 +10093,6 @@ async def get_filter_field_options(
                 raise
             _log_mapped_failure(logger, "connector.filter_options_failed", e, mapped, connector_id=connector_id)
             raise mapped from e
-        finally:
-            if scope_paths:
-                with contextlib.suppress(AttributeError):
-                    delattr(connector, "_request_filter_context_group_paths")
-            if exclude_paths:
-                with contextlib.suppress(AttributeError):
-                    delattr(
-                        connector,
-                        "_request_filter_context_exclude_group_paths",
-                    )
 
         # Return response as dictionary for JSON serialization
         return response.to_dict()

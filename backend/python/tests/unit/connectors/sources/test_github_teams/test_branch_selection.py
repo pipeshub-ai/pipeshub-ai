@@ -26,6 +26,8 @@ from app.connectors.core.registry.filters import (
 from app.connectors.sources.github_teams.filters import FiltersHelper
 from app.connectors.sources.github_teams.repos import ReposSync
 from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
+from app.modules.parsers.code_parser.path_policy import PathPolicy as _PathPolicy
+from app.modules.parsers.code_parser.path_policy import rules_key as _rules_key
 from app.sources.external.github.github_async import GitHubAsyncDataSource
 from app.utils.api_call import ApiCallError
 from tests.support.log_capture import warnings_of
@@ -35,6 +37,8 @@ from tests.unit.connectors.sources.test_github_teams.conftest import (
     make_repo,
     ok_response,
 )
+
+_RULES = _rules_key(_PathPolicy())  # a checkpoint written under this build's built-in rules (one walk owed otherwise)
 
 pytestmark = pytest.mark.anyio
 
@@ -109,7 +113,7 @@ class TestSyncRouting:
         checkpoint = c.record_sync_point.update_sync_point.await_args.args[1]
         # The key predates branch selection; it now holds the synced branch.
         assert checkpoint == {
-            "last_commit_sha": "head-sha", "default_branch": "release/2.x", "full_name": "acme/widgets",
+            "builtin_rules": _RULES, "last_commit_sha": "head-sha", "default_branch": "release/2.x", "full_name": "acme/widgets",
             "exclude_meaning": EXCLUDE_MEANING_VERSION,
         }
 
@@ -118,7 +122,7 @@ class TestSyncRouting:
         c.sync_filters = _branch_filters(["release/2.x"])
         c.runtime.ds_call = AsyncMock(return_value=_branch("head-sha"))
         c.record_sync_point.read_sync_point = AsyncMock(
-            return_value={"last_commit_sha": "old-sha", "default_branch": "main"},
+            return_value={"builtin_rules": _RULES, "last_commit_sha": "old-sha", "default_branch": "main"},
         )
         c.record_sync_point.update_sync_point = AsyncMock()
         sync = _sync(c)
@@ -137,7 +141,7 @@ class TestSyncRouting:
         c.sync_filters = _branch_filters(["release/2.x"])
         c.runtime.ds_call = AsyncMock(return_value=_branch("head-sha"))
         c.record_sync_point.read_sync_point = AsyncMock(
-            return_value={"last_commit_sha": "old-sha", "default_branch": "main"},
+            return_value={"builtin_rules": _RULES, "last_commit_sha": "old-sha", "default_branch": "main"},
         )
         c.record_sync_point.update_sync_point = AsyncMock()
         sync = _sync(c)
@@ -153,7 +157,7 @@ class TestSyncRouting:
         c.sync_filters = _branch_filters(["release/2.x"])
         c.runtime.ds_call = AsyncMock(return_value=_branch("head-sha"))
         c.record_sync_point.read_sync_point = AsyncMock(
-            return_value={"last_commit_sha": "head-sha", "default_branch": "main"},
+            return_value={"builtin_rules": _RULES, "last_commit_sha": "head-sha", "default_branch": "main"},
         )
         c.record_sync_point.update_sync_point = AsyncMock()
         sync = _sync(c)
@@ -169,7 +173,7 @@ class TestSyncRouting:
         c.sync_filters = _branch_filters(["release/2.x"])
         c.runtime.ds_call = AsyncMock(return_value=_branch("head-sha"))
         c.record_sync_point.read_sync_point = AsyncMock(
-            return_value={"last_commit_sha": "old-sha", "default_branch": "release/2.x"},
+            return_value={"builtin_rules": _RULES, "last_commit_sha": "old-sha", "default_branch": "release/2.x"},
         )
         c.record_sync_point.update_sync_point = AsyncMock()
         sync = _sync(c)
@@ -213,6 +217,26 @@ class TestLinksAndStreaming:
         pinned = sync._build_code_file_record(make_repo(), "src/a.py", "blob-sha", True, False, commit_sha="c0ffee")
         assert unpinned.weburl == "https://github.com/acme/widgets/blob/release/2.x/src/a.py"
         assert pinned.weburl == "https://github.com/acme/widgets/blob/c0ffee/src/a.py"
+
+    @pytest.mark.parametrize(("path", "written"), [
+        ("docs/C# notes.md", "docs/C%23%20notes.md"),
+        ("docs/what next?.md", "docs/what%20next%3F.md"),
+        ("docs/100% done.md", "docs/100%25%20done.md"),
+        ("docs/a%20b.md", "docs/a%2520b.md"),
+        ("src/[id]/page (copy).tsx", "src/%5Bid%5D/page%20%28copy%29.tsx"),
+        ("docs/größe.md", "docs/gr%C3%B6%C3%9Fe.md"),
+        ("src/@scope/a_b-c.d+e~1.py", "src/@scope/a_b-c.d+e~1.py"),
+    ])
+    def test_links_write_a_path_as_github_does_and_ids_keep_it_raw(self, path: str, written: str) -> None:
+        c = make_mock_connector()
+        c.sync_filters = _branch_filters(["fix/#12"])
+        sync, repo = ReposSync(c), make_repo(repo_id=7)
+        file = sync._build_code_file_record(repo, path, "blob-sha", True, False)
+        folder = sync._build_folder_record(repo, path, "tree-sha", code_files_enabled=True)
+        assert file.weburl == f"https://github.com/acme/widgets/blob/fix/%2312/{written}"
+        assert folder.weburl == f"https://github.com/acme/widgets/tree/fix/%2312/{written}"
+        assert (file.external_record_id, folder.external_record_id) == (f"/7/blob/{path}", f"/7/tree/{path}")
+        assert file.file_path == path
 
     async def test_unpinned_record_streams_from_the_chosen_branch(self) -> None:
         c = make_mock_connector()

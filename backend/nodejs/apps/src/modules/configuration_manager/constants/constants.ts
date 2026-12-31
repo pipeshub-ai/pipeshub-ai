@@ -209,6 +209,14 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
       'Not available yet when PipesHub stores its data in PostgreSQL.',
   },
   {
+    key: 'ENABLE_CODING_SESSIONS',
+    label: 'Enable Coding Sessions',
+    description:
+      "Let people upload their own Claude Code sessions with the PipesHub plugin and find them in search and chat. Each person's sessions go to a collection only they can open. Disable to reject new uploads; sessions already uploaded are kept.",
+    defaultEnabled: false,
+    beta: true,
+  },
+  {
     key: 'ENABLE_PROMPT_LIBRARY',
     label: 'Enable Prompt Library',
     description:
@@ -267,8 +275,8 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     key: 'KNOWLEDGE_GRAPH_RECORD_QUERY',
     label: 'Exact Record Queries in the Knowledge Graph',
     description:
-      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools; not available when the knowledge graph is stored in PostgreSQL.',
-    defaultEnabled: false,
+      'Let agents filter, count, total and group records exactly (for example by status, priority, dates, amount, person or organisation) with one tool that reads every record the user may open, instead of counting search results. Needs Knowledge Graph Entity Tools.',
+    defaultEnabled: true,
     advanced: true,
   },
   {
@@ -356,6 +364,16 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     description:
       'Show the Knowledge graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes, next to the code graph. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown.',
     defaultEnabled: false,
+    beta: true,
+  },
+  {
+    key: 'ENABLE_DASHBOARDS',
+    label: 'Dashboards',
+    description:
+      'Let people keep dashboards: numbers, charts and lists of records, counted each time for whoever is looking, from what they can already open. Needs Exact Record Queries in the Knowledge Graph.',
+    defaultEnabled: false,
+    // Not listed in Labs until a dashboard can be made in the product.
+    hidden: true,
     beta: true,
   },
   {

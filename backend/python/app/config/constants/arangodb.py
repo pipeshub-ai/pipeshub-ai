@@ -873,6 +873,8 @@ class EntityRelations(Enum):
     MENTIONS = "MENTIONS"
     # Record -> a person the source says it is shared with (not the owner).
     SHARED_WITH = "SHARED_WITH"
+    # Record -> a person who wrote a comment on it that every reader of the record can see.
+    COMMENTED_BY = "COMMENTED_BY"
 
 
 class EntityOrigin(str, Enum):

@@ -12,21 +12,33 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import EntityRelations
-from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
+from app.config.constants.arangodb import Connectors, EntityRelations, MimeTypes
+from app.connectors.core.base.data_processor.record_people import (
+    SINGLE_PERSON_EDGES,
+    holds_one_person,
+)
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
-from app.models.entities import DeliveryStatus, Priority, Status
+from app.models.entities import DeliveryStatus, Priority, RecordType, Status
 from app.models.work_state import StateCategory
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
+    FILE_TYPES,
     PROJECT_TYPES,
+    PULL_REQUEST_TYPES,
     TICKET_TYPES,
     WORK_ITEM_TYPES,
 )
+from app.utils.mail_address import (
+    MAIL_RECIPIENTS_STORED_MAX,
+    normalise_mail_address,
+    normalise_mail_domain,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from app.modules.record_index.packs import PackRegistry
 
 
@@ -46,13 +58,17 @@ class Store(str, Enum):
     RECORD = "record"  # the Record node
     TICKET = "ticket"  # the Ticket node the record IS_OF_TYPE
     DEAL = "deal"  # the Deals node the record IS_OF_TYPE
+    FILE = "file"  # the Files node the record IS_OF_TYPE
     PROJECT = "project"  # the Project node the record IS_OF_TYPE
+    MAIL = "mail"  # the Mail node the record IS_OF_TYPE
     WORK = "work"  # the Ticket or Project node, whichever the record has
     EDGE = "edge"
     # The record's PARENT_CHILD parent of its own family, read with the row and kept only once the access check
     # admits it: a parent the asker cannot open reads as no parent.
     PARENT = "parent"
     DERIVED = "derived"  # computed from other fields, never stored
+    # The record's root record group (a chat record's channel), found by the record's rootRecordGroupId.
+    CHANNEL = "channel"
 
 
 @dataclass(frozen=True)
@@ -75,6 +91,19 @@ class RecordField:
     row_key: str | None = None
     # An empty string stored for the field is read as no value.
     blank_is_missing: bool = False
+    # A pull request's node holds the field too, by the same name; ``evaluate.field_value`` reads it there.
+    pull_requests: bool = False
+    # Stored values that say the source did not tell (a placeholder a writer stores for "not known"): read as no value
+    # and judged unknown, never as a miss.
+    unknown_values: tuple[str, ...] = ()
+    # Every record of the field's types has a value at its source, so one stored with none is not known, not "none".
+    missing_is_unknown: bool = False
+    # The field that holds the same in the source's own words (by record type where there are two), named when one of those
+    # words is asked of this field.
+    own_words_in: str | None = None
+    # Found by name when asked (describe, an error listing the fields), never listed in the tool's base text: mail
+    # fields would grow every prompt for questions most installs never ask.
+    lazy: bool = False
 
     @property
     def row_name(self) -> str | None:
@@ -82,8 +111,32 @@ class RecordField:
 
 
 DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
+MAIL_TYPES = frozenset({RecordType.MAIL.value, RecordType.GROUP_MAIL.value})
+# What mail connectors store as the subject of a mail that has none (Outlook, Gmail). Read as no subject for ever, also
+# after the writers store "" for it: older rows and older builds keep the placeholder.
+NO_SUBJECT = frozenset({"", "no subject", "(no subject)"})
+# The connectors whose records answer no mail field yet: each one is unknown for them, never a value and never "none".
+# A connector leaves this set in its own reviewed change.
+MAIL_FIELDS_NOT_ANSWERED = frozenset({Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value})
+# The records whose labels, milestone and resolved date are read: tickets and pull requests. A pull request's status is
+# not among them: GitLab stores its own words there, so its state is ``state_category``.
+TICKET_OR_PULL_REQUEST_TYPES = TICKET_TYPES | PULL_REQUEST_TYPES
+CHAT_TYPES = frozenset({"MESSAGE"})
+CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
+CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
 
-FIELDS: dict[str, RecordField] = {f.name: f for f in (
+def by_name(fields: tuple[RecordField, ...]) -> dict[str, RecordField]:
+    """The registry, keyed by name. A taken name raises: a dict built from the tuple would keep the later field and
+    drop the earlier one unseen."""
+    out: dict[str, RecordField] = {}
+    for f in fields:
+        if f.name in out:
+            raise ValueError(f"record field {f.name!r} is registered twice")
+        out[f.name] = f
+    return out
+
+
+FIELDS: dict[str, RecordField] = by_name((
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
                 description="the system the record came from, e.g. JIRA, ZENDESK, SALESFORCE"),
     RecordField("record_type", FieldKind.VALUE, Store.RECORD, "recordType", None,
@@ -96,17 +149,21 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("updated", FieldKind.DATE, Store.RECORD, "sourceLastModifiedTimestamp", None,
                 row_key="updatedAt"),
     RecordField("status", FieldKind.VALUE, Store.TICKET, "status", TICKET_TYPES, tuple(s.value for s in Status),
-                description="the status normalised across systems"),
+                description="a ticket's status normalised across systems; a pull request's state is state_category",
+                own_words_in="source_status"),
     RecordField("source_status", FieldKind.TEXT, Store.TICKET, "sourceStatus", TICKET_TYPES,
                 description="the status as the source system names it"),
     RecordField("priority", FieldKind.VALUE, Store.TICKET, "priority", TICKET_TYPES, tuple(p.value for p in Priority)),
-    RecordField("resolved", FieldKind.DATE, Store.TICKET, "resolvedAtTimestamp", TICKET_TYPES, row_key="resolvedAt"),
+    RecordField("resolved", FieldKind.DATE, Store.TICKET, "resolvedAtTimestamp", TICKET_OR_PULL_REQUEST_TYPES,
+                row_key="resolvedAt", pull_requests=True,
+                description="when a ticket was resolved; when a pull request was closed or merged"),
     RecordField("due", FieldKind.DATE, Store.TICKET, "dueDateTimestamp", TICKET_TYPES, calendar_dates=True,
                 row_key="dueAt"),
     RecordField("state_category", FieldKind.VALUE, Store.WORK, "stateCategory", WORK_ITEM_TYPES,
                 tuple(c.value for c in StateCategory),
                 description="the source's status mapped to a category every source shares: "
-                            + ", ".join(c.value for c in StateCategory)),
+                            + ", ".join(c.value for c in StateCategory),
+                own_words_in="source_status for a ticket, project_status for a project, release or iteration"),
     RecordField("content_state", FieldKind.VALUE, Store.RECORD, CONTENT_STATE_PROPERTY, None,
                 tuple(c.value for c in ContentState),
                 description="whether a page or document is live at its source: "
@@ -117,15 +174,17 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     # No fixed values: a connector may store its own type name, which a query must still reach.
     RecordField("item_type", FieldKind.VALUE, Store.TICKET, "type", TICKET_TYPES,
                 description="the item type the source stores: EPIC, FEATURE, STORY, BUG, TASK, ..."),
-    RecordField("labels", FieldKind.VALUE, Store.TICKET, "labels", TICKET_TYPES, multi=True),
+    RecordField("labels", FieldKind.VALUE, Store.TICKET, "labels", TICKET_OR_PULL_REQUEST_TYPES, multi=True,
+                pull_requests=True, description="the labels of a ticket or pull request"),
     RecordField("component", FieldKind.VALUE, Store.TICKET, "components", TICKET_TYPES, multi=True,
                 description="the components the source files the item under"),
     RecordField("release", FieldKind.VALUE, Store.TICKET, "fixVersions", TICKET_TYPES, multi=True,
                 description="the fix versions or releases the source lists"),
     RecordField("iteration", FieldKind.VALUE, Store.TICKET, "iterations", TICKET_TYPES, multi=True,
                 description="the iterations the source lists (Jira sprints, Linear cycles, GitLab iterations)"),
-    RecordField("milestone", FieldKind.VALUE, Store.TICKET, "milestone", TICKET_TYPES,
-                description="the milestone the source sets", blank_is_missing=True),
+    RecordField("milestone", FieldKind.VALUE, Store.TICKET, "milestone", TICKET_OR_PULL_REQUEST_TYPES,
+                description="the milestone the source sets on a ticket or pull request", blank_is_missing=True,
+                pull_requests=True),
     RecordField("points", FieldKind.NUMBER, Store.TICKET, "storyPoints", TICKET_TYPES,
                 description="the normalised estimate, one number per item: the source's story points, estimate or "
                             "weight; where a source has several estimate fields it can combine them (the first one "
@@ -145,11 +204,64 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("completed", FieldKind.DATE, Store.PROJECT, "completedAtTimestamp", PROJECT_TYPES,
                 description="when a project, release or iteration finished", row_key="completedAt"),
     RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", DEAL_TYPES),
+    # Matched whole: a word of a subject asked as the subject would be an exact zero that is wrong. A connector's
+    # placeholder for no subject reads as none (``subject_or_none``).
+    RecordField("subject", FieldKind.TEXT, Store.MAIL, "subject", MAIL_TYPES, lazy=True,
+                description="a mail's whole subject line, matched whole (case ignored); never one word of it"),
+    # The address fields hold the stored form of ``app.utils.mail_address``; a question's value is put in the same form
+    # (``mail_query_value``) and compared whole. Absent is unknown: none of them is written as null, and mail stored
+    # before its connector wrote them holds none.
+    RecordField("sender_address", FieldKind.VALUE, Store.MAIL, "fromAddress", MAIL_TYPES, missing_is_unknown=True,
+                lazy=True, blank_is_missing=True, description="the whole address a mail is from (name@domain), as written; never a name"),
+    RecordField("sender_domain", FieldKind.VALUE, Store.MAIL, "fromDomain", MAIL_TYPES, missing_is_unknown=True,
+                lazy=True, blank_is_missing=True, description="the domain of the address a mail is from (acme.com); a subdomain is another "
+                                       "domain; a company's name is not its domain"),
+    # To and Cc, never Bcc: a Bcc list is only on the sender's copy.
+    RecordField("recipient_address", FieldKind.VALUE, Store.MAIL, "toAddresses", MAIL_TYPES, multi=True,
+                missing_is_unknown=True, lazy=True,
+                description="the whole addresses a mail is to or copied to (To and Cc, not Bcc); \"in\" matches any"),
+    RecordField("recipient_domain", FieldKind.VALUE, Store.MAIL, "recipientDomains", MAIL_TYPES, multi=True,
+                missing_is_unknown=True, lazy=True,
+                description="the domains of a mail's To and Cc addresses; \"in\" matches any"),
+    RecordField("has_attachment", FieldKind.VALUE, Store.MAIL, "hasAttachments", MAIL_TYPES, ("TRUE", "FALSE"),
+                missing_is_unknown=True, lazy=True,
+                description="whether a mail has a real attachment (inline pictures are not); TRUE can hold with no "
+                            "file record (an attached mail or link) and FALSE with one (a logo)"),
+    # Composed at read from the mailbox and the source's thread id, so the key never mixes two mailboxes' threads.
+    RecordField("thread", FieldKind.VALUE, Store.MAIL, "threadId", MAIL_TYPES, missing_is_unknown=True, lazy=True,
+                description="a mail's thread, as the key a result shows (pass it back as it is); name a thread to a "
+                            "person by its subject"),
     RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", DEAL_TYPES, calendar_dates=True),
     RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, DEAL_TYPES, DEAL_OUTCOMES,
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
     RecordField("resolution_days", FieldKind.NUMBER, Store.DERIVED, None, TICKET_TYPES,
                 description="whole days from created to resolved"),
+    # A file's own facts, as its connector stores them on every file: no source call reads them.
+    # GitLab stores "unknown" for a name without an extension it could tell.
+    RecordField("extension", FieldKind.VALUE, Store.FILE, "extension", FILE_TYPES, blank_is_missing=True,
+                unknown_values=("unknown",),
+                description="a file's extension, from its name, lower case without the dot: pdf, docx, png, ...; a "
+                            "folder or a file whose name has no dot has none"),
+    # The unit is in the name: the tool description lists names only, so a model that sees "size" sends 10 for 10 MB.
+    RecordField("size_bytes", FieldKind.NUMBER, Store.RECORD, "sizeInBytes", FILE_TYPES, missing_is_unknown=True,
+                description="a file's size as a whole number of bytes, as its source reports it; convert the user's "
+                            "unit (1 KB = 1,000 bytes, 1 MB = 1,000,000 bytes, unless they say KiB or MiB); a folder "
+                            "has none, and a stored 0 is not known (many sources give no size)"),
+    RecordField("mime_type", FieldKind.VALUE, Store.RECORD, "mimeType", FILE_TYPES,
+                unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
+                description="a file's media type as its source reports it, lower case: application/pdf, image/png, "
+                            "...; a source's own document types keep their own (application/vnd.google-apps.document)"),
+    # Every channel has a kind and a sharing at its source: a channel group stored before they were read holds none, and
+    # that is not known, never "none".
+    RecordField("channel_type", FieldKind.VALUE, Store.CHANNEL, "channelType", CHAT_TYPES, CHANNEL_TYPES,
+                missing_is_unknown=True,
+                description="the kind of chat conversation a message is in: PUBLIC or PRIVATE channel, DM (two people) "
+                            "or GROUP_DM; not known for a channel stored before it was read"),
+    RecordField("shared_channel", FieldKind.VALUE, Store.CHANNEL, "channelSharing", CHAT_TYPES, CHANNEL_SHARINGS,
+                missing_is_unknown=True,
+                description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
+                            "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
+                            "it was read"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -160,18 +272,61 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="the record directly above this one in its source's hierarchy (a story's epic, a "
                             'sub-task\'s story, a page\'s parent page): "in": [record ids] is their direct children '
                             '(as inside at depth 1), "missing": true is records with no parent you can open'),
-)}
+))
 
 # Fields only an extension's resolution names, never offered to the model. They
 # are kept out of FIELDS, so the find_records description, describe, the record
 # index and domain-pack aliases never list them; only their exact name reaches them.
-INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
+INTERNAL_FIELDS: dict[str, RecordField] = by_name((
     RecordField("iteration_id", FieldKind.VALUE, Store.TICKET, "iterationIds", TICKET_TYPES, multi=True,
                 description="the external record ids of the ITERATION records a ticket's iterations name"),
-)}
+))
+if _shared := set(FIELDS) & set(INTERNAL_FIELDS):
+    raise ValueError(f"record fields {sorted(_shared)!r} are both offered and internal")
+
+# A file's own facts: a question on one is about files, so it scans FILE records only (``pushdown``).
+FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
+
+# The record types whose own fields are found by describing the type (``describe=["MAIL"]``), not listed in the tool.
+LAZY_TYPES: frozenset[str] = frozenset(
+    t for f in FIELDS.values() if f.lazy and f.record_types is not None for t in f.record_types)
+
+# The mail fields a question normalises and compares whole: the stored forms are exact, so case is never folded.
+MAIL_ADDRESS_FIELDS: frozenset[str] = frozenset({"sender_address", "recipient_address"})
+MAIL_DOMAIN_FIELDS: frozenset[str] = frozenset({"sender_domain", "recipient_domain"})
+MAIL_EXACT_FIELDS: frozenset[str] = MAIL_ADDRESS_FIELDS | MAIL_DOMAIN_FIELDS | {"has_attachment", "thread"}
+# The Mail node's recipient lists ``recipient_address`` reads together.
+MAIL_RECIPIENT_PROPERTIES: tuple[str, ...] = ("toAddresses", "ccAddresses")
+# The stored lists a writer cuts at ``MAIL_RECIPIENTS_STORED_MAX``: one that long may lack a recipient the mail has.
+MAIL_CUT_LISTS: frozenset[str] = frozenset({"recipient_address", "recipient_domain"})
+MAIL_LIST_CUT_AT = MAIL_RECIPIENTS_STORED_MAX
+# Every stored list a recipient answer reads: recipientDomains is built from To and Cc, so a gap in either is a gap in it.
+MAIL_RECIPIENT_LISTS: tuple[str, ...] = (*MAIL_RECIPIENT_PROPERTIES, "recipientDomains")
+# True on a mail whose To or Cc named an entry that is not an address; written beside the lists, never for Bcc.
+RECIPIENTS_PARTIAL_PROPERTY = "recipientsPartial"
+# The mail schema stores the mark, and a writer of the lists writes it beside them, so its absence beside a stored list
+# reads as partial. Kept as one switch so every reader and store prune turn together.
+RECIPIENTS_PARTIAL_STORED = True
+
+
+def recipients_may_be_missing(mail: Mapping[str, Any]) -> bool:
+    """Whether a mail may have a recipient its stored lists do not hold: a list is absent or at the writers' cut, or
+    (once stored) the partial mark is not false. The one rule every recipient reader and store prune keeps."""
+    if any(not isinstance(mail.get(p), list) or len(mail[p]) >= MAIL_LIST_CUT_AT for p in MAIL_RECIPIENT_LISTS):
+        return True
+    return RECIPIENTS_PARTIAL_STORED and mail.get(RECIPIENTS_PARTIAL_PROPERTY) is not False
+
+
+def recipients_partial_stored() -> bool:
+    """Whether a store prune reads the partial mark; read at call time, so the switch is one constant."""
+    return RECIPIENTS_PARTIAL_STORED
+THREAD_KEY_SEPARATOR = ":"
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
-ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal"}
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail",
+                                  Store.CHANNEL: "channel"}
+# A chat record's channel fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
+CHANNEL_FIELDS: frozenset[str] = frozenset({"channel_type", "shared_channel"})
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
@@ -179,6 +334,8 @@ FIELD_ALIASES: dict[str, str] = {
     "issue_type": "item_type", "label": "labels", "components": "component",
     "fix_version": "release", "fix_versions": "release", "releases": "release",
     "sprint": "iteration", "cycle": "iteration", "iterations": "iteration",
+    "size": "size_bytes", "file_size": "size_bytes", "file_extension": "extension",
+    "media_type": "mime_type", "content_type": "mime_type",
 }
 # No alias lands a source's own field name on a field that may combine several source fields (``points``): a question
 # about that one source field would get the combined number. The source field stays reachable as an attribute.
@@ -191,7 +348,11 @@ HIERARCHY_WORDS: frozenset[str] = frozenset({
 })
 # ``story`` is not a record type, it is an item_type.
 RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
-LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi)
+# A word many trackers use for a value of a field with fixed values, and the value the connectors store for it.
+VALUE_ALIASES: dict[str, dict[str, str]] = {"priority": {"URGENT": Priority.HIGHEST.value}}
+# The list fields of a ticket or pull request node, which the carried-fields table and the list prune answer for. A
+# mail's recipient lists are multi too, but its Mail node says itself whether they are stored (absent is unknown).
+LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi and f.store is not Store.MAIL)
 
 # A role a question names, and the one edge type that holds it. The one list
 # of person roles, in the order find_records_by_person offers them: the record
@@ -210,6 +371,7 @@ ROLE_EDGES: dict[str, tuple[str, ...]] = {
     "lead": (EntityRelations.LEAD_BY.value,),
     "mentioned": (EntityRelations.MENTIONED_IN.value,),
     "involved": (EntityRelations.INVOLVED_IN.value,),
+    "commenter": (EntityRelations.COMMENTED_BY.value,),
 }
 # Roles a record holds one person in: the connectors' writer (``record_people.SINGLE_PERSON_EDGES``) links at most
 # one person per record in each. Someone else in one of them rules a person out; in any other role (several
@@ -217,8 +379,25 @@ ROLE_EDGES: dict[str, tuple[str, ...]] = {
 SINGLE_PERSON_ROLES: frozenset[str] = frozenset(
     role for role, edges in ROLE_EDGES.items() if all(EntityRelations(e) in SINGLE_PERSON_EDGES for e in edges)
 )
+
+
+def holds_one_person_in_role(role: str | None, record_type: object, connector: object) -> bool:
+    """Whether a record of ``record_type`` from ``connector`` holds at most one person in ``role``: true of a role in
+    ``SINGLE_PERSON_ROLES`` except where the source's record holds several writers (a Slack chat record's authors)."""
+    edges = ROLE_EDGES.get(role) if role else None
+    return bool(edges) and all(holds_one_person(EntityRelations(e), record_type, connector) for e in edges)
+
+
+def writers_may_lack_edges(edges: Iterable[str], record_type: object, connector: object) -> bool:
+    """Whether one of ``edges`` holds several writers on a record of ``record_type`` from ``connector`` though it holds
+    one person elsewhere (a Slack chat record's authors). The writer links only the writers that resolve to a person,
+    so there no edge of it never says nobody holds it."""
+    return any(EntityRelations(e) in SINGLE_PERSON_EDGES
+               and not holds_one_person(EntityRelations(e), record_type, connector) for e in edges)
+
+
 # Other names a question may use for a role.
-ROLE_ALIASES: dict[str, str] = {"participant": "involved"}
+ROLE_ALIASES: dict[str, str] = {"participant": "involved", "commented": "commenter"}
 # Edges stored person -> record (Slack threads, extracted mentions); every
 # other person edge is stored record -> person.
 EDGES_FROM_PERSON: frozenset[str] = frozenset({
@@ -242,8 +421,15 @@ def canonical_field(name: str) -> str:
     elif key not in FIELDS:
         key = _pack_aliases().field_aliases().get(key, key)
     if key not in FIELDS:
-        raise ValueError(f"unknown field {name!r}; fields: {', '.join(sorted(FIELDS))}")
+        listed = sorted(n for n, f in FIELDS.items() if not f.lazy)
+        raise ValueError(f"unknown field {name!r}; fields: {', '.join(listed)}. {LAZY_FIELDS_POINTER}")
     return key
+
+
+# Where the fields only one record type has are found; said wherever the fields are listed without them. It names only
+# fields the registry has, so a model is never sent after one that does not exist.
+LAZY_FIELDS_POINTER = 'Fields that only one record type has are not listed: pass describe=["MAIL"] (a record type) for ' \
+    "mail's sender, recipient, subject, attachment and thread fields."
 
 
 def field(name: str) -> RecordField:
@@ -284,13 +470,73 @@ def role_edges(role: str | None) -> tuple[str, ...]:
     return ROLE_EDGES[canonical_role(role)]
 
 
+
+def subject_or_none(value: object) -> object:
+    """A stored mail subject as the record query and the record index read it, as stored: None for none or a
+    placeholder for none."""
+    if value is None or str(value).strip().casefold() in NO_SUBJECT:
+        return None
+    return value
+
+
+def answers_mail_fields(connector_name: object) -> bool:
+    """Whether a record of ``connector_name`` (as stored on the record) may answer a mail field."""
+    return str(connector_name or "") not in MAIL_FIELDS_NOT_ANSWERED
+
+
+def mail_query_value(name: str, value: str) -> str | None:
+    """A question's value of the mail field ``name`` in the form the field stores: an address or a domain in the one
+    stored form (``app.utils.mail_address``), a thread key as given; None when ``value`` is not one."""
+    if name in MAIL_ADDRESS_FIELDS:
+        return normalise_mail_address(value)
+    if name in MAIL_DOMAIN_FIELDS:
+        return normalise_mail_domain(value.strip().removeprefix("@"))
+    if name == "thread":
+        mailbox, sep, thread = value.strip().partition(THREAD_KEY_SEPARATOR)
+        return f"{mailbox}{sep}{thread}" if sep and mailbox and thread else None
+    return value
+
+
+def thread_key(mailbox_id: object, thread_id: object) -> str | None:
+    """The thread key ``<mailboxId>:<threadId>``; None when either is not stored, or the mailbox id holds the separator
+    (the key is split on the first one)."""
+    if not isinstance(mailbox_id, str) or not isinstance(thread_id, str) or not mailbox_id or not thread_id:
+        return None
+    if THREAD_KEY_SEPARATOR in mailbox_id:
+        return None
+    return f"{mailbox_id}{THREAD_KEY_SEPARATOR}{thread_id}"
+
+
+def split_thread_key(key: str) -> tuple[str, str]:
+    """A thread key's mailbox id and thread id, split on the first separator."""
+    mailbox, _, thread = key.partition(THREAD_KEY_SEPARATOR)
+    return mailbox, thread
+
 __all__ = [
     "DEAL_OUTCOMES",
     "EDGES_FROM_PERSON",
     "FIELDS",
     "FIELD_ALIASES",
+    "FILE_FIELDS",
     "HIERARCHY_WORDS",
+    "LAZY_FIELDS_POINTER",
+    "LAZY_TYPES",
     "LIST_FIELDS",
+    "MAIL_ADDRESS_FIELDS",
+    "MAIL_CUT_LISTS",
+    "MAIL_DOMAIN_FIELDS",
+    "MAIL_EXACT_FIELDS",
+    "MAIL_FIELDS_NOT_ANSWERED",
+    "MAIL_LIST_CUT_AT",
+    "MAIL_RECIPIENT_LISTS",
+    "MAIL_RECIPIENT_PROPERTIES",
+    "RECIPIENTS_PARTIAL_PROPERTY",
+    "RECIPIENTS_PARTIAL_STORED",
+    "recipients_may_be_missing",
+    "recipients_partial_stored",
+    "MAIL_TYPES",
+    "THREAD_KEY_SEPARATOR",
+    "NO_SUBJECT",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",
     "PERSON_EDGES_FROM_PERSON",
@@ -300,12 +546,23 @@ __all__ = [
     "ROLE_EDGES",
     "ROLE_OF_EDGE",
     "ROW_SECTIONS",
+    "TICKET_OR_PULL_REQUEST_TYPES",
+    "CHANNEL_FIELDS",
+    "CHAT_TYPES",
+    "VALUE_ALIASES",
     "FieldKind",
     "RecordField",
     "Store",
+    "answers_mail_fields",
     "canonical_field",
     "canonical_record_type",
     "canonical_role",
     "field",
+    "holds_one_person_in_role",
+    "mail_query_value",
+    "split_thread_key",
+    "thread_key",
+    "writers_may_lack_edges",
     "role_edges",
+    "subject_or_none",
 ]

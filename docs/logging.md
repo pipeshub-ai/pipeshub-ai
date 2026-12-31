@@ -185,7 +185,11 @@ except Exception as e:
   A credential refresh, and the code exchange of the connector and toolset OAuth callbacks, also class a token URL that cannot
   be sent to (no `https://`), a token endpoint that answers 2xx without a token, or a token field that is not a timestamp or a
   number of seconds, as `misconfigured` (see Credential refresh).
-  `auth_expired` is a user's or a connector's grant that expired or was revoked. The first decisive exception in the chain wins,
+  `auth_expired` is a user's or a connector's grant that expired or was revoked. A connector's own error for that carries no HTTP
+  status, so its type declares `log_error_class = "auth_expired"` (`ReconnectRequiredError` does); undeclared, it reads as
+  `internal` and alerts on every sync until the owner reconnects. Google's own
+  `RefreshError` is read that way on `sync_run.end` and `task.failed` only (`google_sign_in_class`): a Vertex AI model raises it for a
+  refused service account key, which can be ours and stays `internal`. The first decisive exception in the chain wins,
   outermost first (`__cause__`, else `__context__` unless `from None`). OAuth error codes are read before the HTTP status, our
   own `HTTPException` 5xx counts as `internal`, and our programming errors (`KeyError`, `TypeError`, …) stop the walk. It never raises.
   A broker or store driver's own connection or timeout error (aiokafka, redis-py, asyncpg; none of them is a builtin
@@ -228,7 +232,7 @@ the auth middleware bound.
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `http.request.end` | INFO; DEBUG for a `/health*` answer below 400; INFO for a 4xx (WARNING for `reason=org_mismatch`); WARNING for a 5xx answered without an exception; an unhandled exception: ERROR with its stack (`internal`); an `HTTPException` of 500 or more that was raised: its class's level; WARNING at most, with no second stack, for an exception already logged; INFO with `error_class=cancelled reason=client_disconnect` when the client left before the answer was complete (see "When the client leaves" below) | `method`, `route`, `status`, `duration_ms`, `client_ip`, `outcome`, `error_class` (4xx, 5xx), `reason`, and for an exception the `log_failure` fields plus `cause_type` |
+| `http.request.end` | INFO; DEBUG for a `/health*` answer below 400; INFO for a 4xx (WARNING for `reason=org_mismatch`); WARNING for a 5xx answered without an exception; an unhandled exception: ERROR with its stack (`internal`); an `HTTPException` of 500 or more that was raised: its class's level; WARNING at most, with no second stack, for an exception already logged; INFO with `error_class=cancelled reason=client_disconnect` when the client left before the answer was complete (see "When the client leaves" below) | `method`, `route`, `status`, `duration_ms` (left out where a route asks for it with `leave_out_duration`, because the time of its answer is held to a rule), `client_ip`, `outcome`, `error_class` (4xx, 5xx), `reason`, and for an exception the `log_failure` fields plus `cause_type` |
 | `auth.unexpected_error` | ERROR (`internal`) | the `log_failure` fields without `error_message`; the stack with each exception as `Type: <message omitted>`. Written by the auth gate's catch-alls (`auth.py`), which answer the 500 `auth_error` |
 
 - `route` is the template (`/api/v1/kb/{kb_id}`), the same one `MetricsMiddleware` uses (`app/utils/route_template.py`); a request
@@ -1019,7 +1023,7 @@ which every Postgres graph provider runs through) write one record per call that
 | Event | Level | Fields |
 | --- | --- | --- |
 | `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating; a Neo4j cascade delete refused for transaction memory, which `_delete_nodes_by_keys` splits and sends again) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
-| `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below |
+| `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below. A graph client or the Postgres runtime does not write it within `db_query_log.slow_queries_untold`, for an answer that must not tell how long it took, and leaves `duration_ms` out of `db.query.failed` there; a vector store (`slow_log.py`) writes its own as ever. (At DEBUG the record query still writes how much it scanned and in what time: do not run the query service at DEBUG where dashboards are on) |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
 | `db.schema.read_timed_out`, `db.schema.no_time_left` | WARNING | `collection`, `timeout_s`: an ArangoDB schema update whose live-schema read did not finish within its timeout, or left no time for the write; no write was sent |
@@ -1235,6 +1239,14 @@ Not audited: route-guard refusals (`userAdminCheck`, `requireScopes`), validatio
 service's 400s: no name, the last owner, people who are gone), and system failures. **Known gap:** the team service's
 `update_team` is not atomic. It saves a rename and member removals before checks that can still answer 400 or 500, and those
 saved changes get no line here; the team service's own log has them.
+
+## Dashboard audit events (Node)
+
+The same mechanism, for the dashboards people save. Never a title, a definition, a filter value or a number of theirs.
+
+| Event | Outcome | `reason` | Notes |
+| --- | --- | --- | --- |
+| `dashboard.hand_over`, `dashboard.give_back` | `success` | | a delete gave a person's dashboards to an admin, a restore gave them back; `target` is the person, `count` how many; none is written for none |
 
 ## Configuration audit events (Node)
 

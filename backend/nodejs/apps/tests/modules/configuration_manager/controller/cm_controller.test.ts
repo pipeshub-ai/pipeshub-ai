@@ -1853,7 +1853,7 @@ describe('ConfigurationManager Controller', () => {
       expect(graphFlag.hidden).to.not.equal(true)
     })
 
-    it('should list the knowledge graph flags in Labs: tools and people and companies on', async () => {
+    it('should list the knowledge graph flags in Labs, all three on by default', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()
       const res = createMockResponse()
@@ -1867,7 +1867,7 @@ describe('ConfigurationManager Controller', () => {
       const query = flags.find((f: any) => f.key === 'KNOWLEDGE_GRAPH_RECORD_QUERY')
       expect(tools?.defaultEnabled).to.equal(true)
       expect(people?.defaultEnabled).to.equal(true)
-      expect(query?.defaultEnabled).to.equal(false)
+      expect(query?.defaultEnabled).to.equal(true)
       expect(tools?.advanced).to.equal(true)
       expect(people?.advanced).to.equal(true)
       expect(query?.advanced).to.equal(true)
@@ -1883,6 +1883,21 @@ describe('ConfigurationManager Controller', () => {
 
       const flags = res.json.firstCall.args[0].flags
       expect(flags.find((f: any) => f.key === 'ENABLE_BETA_CONNECTORS')).to.be.undefined
+    })
+
+    it('keeps dashboards out of Labs, off unless stored as on, and tells the page which', async () => {
+      const listed = createMockResponse()
+      await getAvailablePlatformFeatureFlags()(createMockRequest(), listed, createMockNext())
+      expect(listed.json.firstCall.args[0].flags.map((f: any) => f.key)).to.not.include('ENABLE_DASHBOARDS')
+
+      const effective = async (stored: string | null) => {
+        const res = createMockResponse()
+        const store = createMockKeyValueStore({ get: sinon.stub().resolves(stored) })
+        await getEffectivePlatformFeatureFlags(store, undefined, HARNESS_OFF)(createMockRequest(), res, createMockNext())
+        return res.json.firstCall.args[0].featureFlags.ENABLE_DASHBOARDS
+      }
+      expect(await effective(null)).to.equal(false)
+      expect(await effective(`encrypted:${JSON.stringify({ featureFlags: { ENABLE_DASHBOARDS: true } })}`)).to.equal(true)
     })
 
     it('should mark internal flags as advanced and keep them in the list', async () => {
@@ -1969,7 +1984,7 @@ describe('ConfigurationManager Controller', () => {
       const flags = res.json.firstCall.args[0].featureFlags
       expect(flags.KNOWLEDGE_GRAPH_TOOLS).to.equal(true)
       expect(flags.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES).to.equal(true)
-      expect(flags.KNOWLEDGE_GRAPH_RECORD_QUERY).to.equal(false)
+      expect(flags.KNOWLEDGE_GRAPH_RECORD_QUERY).to.equal(true)
     })
 
     it('should default ENABLE_KH_SCOPE_LISTING to false when the store has no entry', async () => {

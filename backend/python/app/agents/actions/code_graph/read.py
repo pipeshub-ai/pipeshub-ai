@@ -442,7 +442,9 @@ def _line_range(
             # A span can end mid-line (a header ends on the indentation of the
             # first member); the next span carries the rest of that line.
             lines[line] = lines.get(line, "") + text
-    first, last = span[0], min(span[1], span[0] + budget - 1)
+    # The window starts at the first line held, so a gap longer than the budget does not end the read.
+    first = min((n for n in lines if span[0] <= n <= span[1]), default=span[0])
+    last = min(span[1], first + budget - 1)
     present = [n for n in range(first, last + 1) if n in lines]
     out: dict[str, Any] = {
         "file_path": file_path,
@@ -463,13 +465,21 @@ def _line_range(
     enclosing = [m for m in overlapping
                  if m["start_line"] <= first and (m.get("end_line") or 0) >= last]
     innermost = min(enclosing, key=lambda m: m["end_line"] - m["start_line"], default=None)
+    # One block per run of consecutive lines: a block's code is exactly its start_line..end_line, so
+    # a reader numbering it and the route cutting it to whole lines both know each line's number.
+    runs: list[list[int]] = []
+    for n in present:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
     out["blocks"] = [{
         "qualified_name": innermost.get("qualified_name") if innermost else None,
         "kind": innermost.get("kind") if innermost else None,
-        "start_line": first,
-        "end_line": last,
-        "code": "\n".join(lines[n] for n in range(first, last + 1) if n in lines),
-    }]
+        "start_line": a,
+        "end_line": b,
+        "code": "\n".join(lines[n] for n in range(a, b + 1)),
+    } for a, b in runs]
     out["symbols"] = [m["qualified_name"] for m in overlapping[:30]]
     if last < span[1] and any(n > last for n in lines):
         out["truncated"] = True

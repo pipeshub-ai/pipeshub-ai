@@ -86,6 +86,7 @@ from app.connectors.sources.google.common.gmail_call_policy import GmailCallPoli
 from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import GmailFailure, classify
+from app.connectors.sources.google.common.gmail_mail_fields import gmail_core_fields
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
@@ -130,6 +131,7 @@ from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
 from app.utils.error_class import error_text, log_skipped_part
 from app.utils.filename_utils import temp_path_for
 from app.utils.logging_fields import log_fields
+from app.utils.mail_address import split_address_header
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
@@ -606,6 +608,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     self.logger.debug(f"Gmail message {message_id} external_record_group_id changed: {existing_external_group_id} -> {current_external_group_id}")
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
+            # The Directory user id: immutable, unlike the address, which can move to another account.
+            mailbox_id = (getattr(self, "_google_user_id_by_email", {}) or {}).get((user_email or "").lower())
 
             # Create MailRecord
             mail_record = MailRecord(
@@ -636,6 +640,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 cc_emails=cc_emails,
                 bcc_emails=bcc_emails,
                 internet_message_id=internet_message_id,
+                **gmail_core_fields(message, parsed_headers, mailbox_id),
             )
 
             # The mailbox record group holds the owner's grant. A message inherits
@@ -1397,13 +1402,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         Returns:
             List of email addresses
         """
-        if not email_string:
-            return []
-
-        # Split by comma and clean up
-        emails = [email.strip() for email in email_string.split(',')]
-        # Filter out empty strings
-        return [email for email in emails if email]
+        # Not a plain comma split: a quoted display name holds commas ("Doe, John" <j@x.com>).
+        return split_address_header(email_string)
 
     def _extract_email_from_header(self, email_header: str) -> str:
         """

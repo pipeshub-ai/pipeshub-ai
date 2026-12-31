@@ -1,7 +1,7 @@
 """``get_person_nodes`` on PostgreSQL, against a real database: the members and outsiders of one email are one person, an id of
 another org names no one, a member and an outsider sharing an id both come back told apart by their collection, and the email
 mates are read through the vetted read of graph_0006 (row-level security keeps a plain statement from the email indexes), the plain
-statement only past the function's bounds. The record-query methods refuse here (``test_postgres_provider.py`` pins that).
+statement only past the function's bounds.
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
 """
@@ -14,7 +14,6 @@ import pytest
 
 from app.core.db.uow import Tx
 from app.core.org_context import OrgContext, bind
-from app.services.graph_db.postgres.base import NotImplementedInPostgres
 
 from .pg_support import OrgBound, StandInProvider, new_org
 
@@ -131,12 +130,6 @@ async def test_a_full_page_of_email_mates_is_read_by_the_plain_statement(world, 
     sent = spy(monkeypatch)
     assert _keys(await a.get_person_nodes(a.org, ["u-ann"])) == [("person", "p-ann"), ("users", "u-ann"), ("users", "u-ann-zd")]
     assert sent == ["get_person_nodes", "get_person_nodes_by_email_vetted", "get_person_nodes_by_email"]
-
-
-async def test_the_record_query_refuses_on_postgresql(world) -> None:
-    a, _ = world
-    with pytest.raises(NotImplementedInPostgres):
-        await a.get_record_query_rows(a.org, admitted=None, pushdown=None)
 
 
 async def test_the_asked_nodes_and_their_email_mates_are_read_in_one_snapshot(world, monkeypatch: pytest.MonkeyPatch) -> None:

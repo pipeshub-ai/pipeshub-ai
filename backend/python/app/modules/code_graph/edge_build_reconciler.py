@@ -28,6 +28,7 @@ from app.modules.code_graph.connectors import (
     normalize_connector_type,
 )
 from app.modules.code_graph.edge_build_trigger import group_has_unfinished_records
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.utils.env_config import env_seconds
 from app.utils.error_class import log_failure
 
@@ -138,7 +139,8 @@ async def request_due_full_rebuilds(
     interval_s: float = FULL_REBUILD_INTERVAL_SECONDS,
 ) -> int:
     """Owe a full rebuild for every built repo whose last full one is older than
-    ``interval_s``. The owed builds are started by later sweeps, within their limit.
+    ``interval_s`` or ran under another EDGE_RULES_VERSION. The owed builds are started
+    by later sweeps, within their limit.
     """
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     store = BuildStateStore(graph_provider, log)
@@ -150,7 +152,8 @@ async def request_due_full_rebuilds(
             state = build.state
             if state.pending or state.last_build is None:
                 continue
-            if state.last_full_build is not None and \
+            # Edges built under another EDGE_RULES_VERSION are owed a full rebuild now, not at the weekly one.
+            if state.build_version == EDGE_RULES_VERSION and state.last_full_build is not None and \
                     now_ms - state.last_full_build < interval_s * 1000:
                 continue
             await store.request_full(build.org_id, build.connector_id, build.record_group_id)

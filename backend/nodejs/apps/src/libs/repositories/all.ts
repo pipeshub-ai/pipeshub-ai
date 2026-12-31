@@ -5,6 +5,7 @@ import { getConnectorsConfigRepository } from './connectors-config';
 import { getCitationVerificationReader } from './citation-verification';
 import { getConversationRepository } from './conversation';
 import { getCredentialRepository } from './credential';
+import { getDashboardRepository } from './dashboard';
 import { getDelegationRepository } from './delegation';
 import { getDocumentRepository } from './document';
 import { getGroupRepository } from './group';
@@ -37,6 +38,7 @@ export const REPOSITORIES: Record<string, () => unknown> = {
   'citation-verification': getCitationVerificationReader,
   conversation: getConversationRepository,
   credential: getCredentialRepository,
+  dashboard: getDashboardRepository,
   delegation: getDelegationRepository,
   document: getDocumentRepository,
   group: getGroupRepository,

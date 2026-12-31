@@ -135,6 +135,7 @@ import * as agentConfigRoutes from '../src/modules/agent-harness/transport/agent
 import * as memoryRoutes from '../src/modules/agent-harness/transport/memory-routes';
 import * as inboxRoutes from '../src/modules/agent-harness/transport/inbox-routes';
 import * as delegationRoutes from '../src/modules/oauth_provider/routes/delegation.routes';
+import * as codingSessionsRoutes from '../src/modules/coding_sessions/routes/coding_sessions.routes';
 import * as localReposRoutes from '../src/modules/local_repos/routes/local_repos.routes';
 import { MailConsumer } from '../src/modules/mail/services/mail.consumer';
 import { BrokerTopic } from '../src/libs/types/messaging.types';
@@ -320,6 +321,7 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   sandbox.stub(memoryRoutes, 'createMemoryRouter').returns(dummyRouter);
   sandbox.stub(inboxRoutes, 'createInboxRouter').returns(dummyRouter);
   sandbox.stub(delegationRoutes, 'createDelegationRouter').returns(dummyRouter);
+  sandbox.stub(codingSessionsRoutes, 'createCodingSessionsRouter').returns(dummyRouter);
   sandbox.stub(localReposRoutes, 'createLocalReposRouter').returns(dummyRouter);
 }
 

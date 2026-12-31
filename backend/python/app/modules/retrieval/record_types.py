@@ -37,6 +37,7 @@ class TypedNode(str, Enum):
     PROJECT = "project"
     PULL_REQUEST = "pull_request"
     DEAL = "deal"
+    FILE = "file"
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,7 @@ RECORD_TYPES: dict[str, RecordTypeSpec] = {t.name: t for t in (
     RecordTypeSpec(RecordType.ITERATION.value, Family.WORK, TypedNode.PROJECT),
     RecordTypeSpec(RecordType.PULL_REQUEST.value, Family.WORK, TypedNode.PULL_REQUEST),
     RecordTypeSpec(RecordType.DEAL.value, Family.WORK, TypedNode.DEAL, MembershipKind.PARENT_CHILD),
-    RecordTypeSpec(RecordType.FILE.value, Family.CONTENT),
+    RecordTypeSpec(RecordType.FILE.value, Family.CONTENT, TypedNode.FILE),
     RecordTypeSpec(RecordType.WEBPAGE.value, Family.CONTENT),
     RecordTypeSpec(RecordType.LINK.value, Family.CONTENT),
     RecordTypeSpec(RecordType.CODE_FILE.value, Family.CONTENT),
@@ -103,6 +104,8 @@ def types_stored_as(*nodes: TypedNode) -> frozenset[str]:
 TICKET_TYPES = types_stored_as(TypedNode.TICKET)
 PROJECT_TYPES = types_stored_as(TypedNode.PROJECT)
 DEAL_TYPES = types_stored_as(TypedNode.DEAL)
+PULL_REQUEST_TYPES = types_stored_as(TypedNode.PULL_REQUEST)
+FILE_TYPES = types_stored_as(TypedNode.FILE)
 # A record with a ticket, project or pull request node has a state category.
 WORK_ITEM_TYPES = types_stored_as(TypedNode.TICKET, TypedNode.PROJECT, TypedNode.PULL_REQUEST)
 CONTENT_TYPES = types_in(Family.CONTENT)
@@ -111,7 +114,9 @@ WORK_TYPES = types_in(Family.WORK)
 __all__ = [
     "CONTENT_TYPES",
     "DEAL_TYPES",
+    "FILE_TYPES",
     "PROJECT_TYPES",
+    "PULL_REQUEST_TYPES",
     "RECORD_TYPES",
     "TICKET_TYPES",
     "WORK_ITEM_TYPES",

@@ -14,7 +14,7 @@ import { apiErrorBody, oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { touchTarget } from '@/app/components/ui/responsive';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { useAuthStore, switchToSignedInWorkspace } from '@/config';
+import { useAuthStore, switchToSignedInWorkspace, ConsentWorkspace } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
@@ -124,6 +124,48 @@ function extractErrorFromRedirectUrl(
   } catch {
     return null;
   }
+}
+
+/** The app's logo is on the app's own server: when it does not load, show the generic icon. */
+function AppLogo({ src }: { src?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (src && !failed) {
+    return (
+      <Box
+        style={{
+          width: 24,
+          height: 24,
+          borderRadius: 4,
+          overflow: 'hidden',
+          flexShrink: 0,
+        }}
+      >
+        <img
+          src={src}
+          alt=""
+          onError={() => setFailed(true)}
+          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+        />
+      </Box>
+    );
+  }
+  return (
+    <Flex
+      align="center"
+      justify="center"
+      style={{
+        width: 24,
+        height: 24,
+        borderRadius: 4,
+        background: 'var(--gray-3)',
+        flexShrink: 0,
+      }}
+    >
+      <span className="material-icons-outlined" style={{ fontSize: 14 }}>
+        settings_applications
+      </span>
+    </Flex>
+  );
 }
 
 type ConsentOutcome =
@@ -282,6 +324,12 @@ export function OAuthAuthorizeView() {
     };
   }, [outcome]);
 
+  // What the person picked stands: no automatic switch after it.
+  const chooseWorkspace = () => {
+    triedWorkspaceSwitchRef.current = true;
+    setReloadKey((k) => k + 1);
+  };
+
   const listedScopes = asArray(consentData?.scopes).map((s) => s.name);
   const tickedScopes = listedScopes.filter((name) => ticked.has(name));
   const toggleScopes = (items: ScopeInfo[], on: boolean) => {
@@ -304,11 +352,12 @@ export function OAuthAuthorizeView() {
 
   const handleConsent = async (consent: 'granted' | 'denied') => {
     if (!clientId || !redirectUri) return;
-    // The server re-checks these against the app, so the person can only narrow the request.
+    // The server re-checks these against the app, so the person can only narrow the request. A request
+    // without scope was offered the app's scopes, and a Deny names those, since the POST needs a scope.
     const postedScope =
       consent === 'granted' && listedScopes.length > 0
         ? tickedScopes.join(' ')
-        : normalizeScopeForPost(scope);
+        : normalizeScopeForPost(scope) || listedScopes.join(' ');
 
     setSubmitting(true);
     try {
@@ -565,39 +614,7 @@ export function OAuthAuthorizeView() {
       >
         <Flex direction="column" gap="4">
           <Flex align="center" gap="2">
-            {consentData.app.logoUrl ? (
-              <Box
-                style={{
-                  width: 24,
-                  height: 24,
-                  borderRadius: 4,
-                  overflow: 'hidden',
-                  flexShrink: 0,
-                }}
-              >
-                <img
-                  src={consentData.app.logoUrl}
-                  alt=""
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-              </Box>
-            ) : (
-              <Flex
-                align="center"
-                justify="center"
-                style={{
-                  width: 24,
-                  height: 24,
-                  borderRadius: 4,
-                  background: 'var(--gray-3)',
-                  flexShrink: 0,
-                }}
-              >
-                <span className="material-icons-outlined" style={{ fontSize: 14 }}>
-                  settings_applications
-                </span>
-              </Flex>
-            )}
+            <AppLogo key={consentData.app.logoUrl} src={consentData.app.logoUrl} />
             <Text size="3" weight="medium" style={{ color: 'var(--gray-12)' }}>
               {appName}
             </Text>
@@ -628,19 +645,24 @@ export function OAuthAuthorizeView() {
 
           <Separator size="4" />
 
-          <Text as="div" size="2" color="gray" style={{ width: '100%' }}>
-            {t('oauthConsent.signedInAs', {
-              display:
-                consentData.user.name && consentData.user.email
-                  ? `${consentData.user.name} (${consentData.user.email})`
-                  : consentData.user.name || consentData.user.email,
-            })}
-            {consentData.workspace ? (
-              <Text as="div" size="2" color="gray">
-                {t('oauthConsent.workspace', { name: consentData.workspace.name })}
-              </Text>
-            ) : null}
-          </Text>
+          <Flex direction="column" gap="2">
+            <Text as="div" size="2" color="gray" style={{ width: '100%' }}>
+              {t('oauthConsent.signedInAs', {
+                display:
+                  consentData.user.name && consentData.user.email
+                    ? `${consentData.user.name} (${consentData.user.email})`
+                    : consentData.user.name || consentData.user.email,
+              })}
+            </Text>
+            <ConsentWorkspace
+              name={consentData.workspace?.name}
+              // An app registered in a workspace connects to that one only.
+              canChoose={consentData.app.isDynamic === true}
+              returnTo={returnToPath}
+              onChosen={chooseWorkspace}
+              disabled={submitting}
+            />
+          </Flex>
 
           <Separator size="4" />
 

@@ -114,6 +114,12 @@ RECORD_PROPERTIES = frozenset({
     # Whether the content is live at its source: accepted from this release, written only behind
     # content_state.CONTENT_STATE_WRITE, which is off, so a record still validates against the previous schema.
     "contentState",
+    # How many people commented on a record: accepted from the release before the one whose connectors in
+    # commenters.COMMENTER_WRITERS write it, so a record a writer wrote still validates against that release's schema.
+    "commenterCount",
+    # Whether a record's commenters are a lower bound: accepted and written in one release. A process of an older
+    # release never narrows a live schema of a higher generation, keeps the property on an upsert and never reads it.
+    "commentersPartial",
 })
 
 

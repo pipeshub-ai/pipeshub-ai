@@ -170,7 +170,7 @@ async def test_im2_the_image_runs_the_pinned_binary_as_the_sandbox_user(
     try:
         assert (await _out(handle, list(engine.version_argv))).splitlines()[-1] == engine.version_output.format(version=engine.release.version.version)
         digest = await _out(handle, ["sha256sum", engine.binary])
-        assert "sha256:" + digest.split()[0] == engine.release.version.binary_digest
+        assert "sha256:" + digest.split()[0] in engine.release.version.accepted_digests
         assert await _out(handle, ["id", "-u"]) == "1000"
         wanted = ("rm", "rg", "git", "bash", "pxh-relay")
         probe = " ".join((*wanted, *engine.absent))
@@ -193,7 +193,7 @@ async def test_im2_labels_name_the_pinned_binary(engine: EngineImage) -> None:
         client.close()
     assert labels["io.pipeshub.engine.kind"] == engine.kind
     assert labels["io.pipeshub.engine.version"] == engine.release.version.version
-    assert labels["io.pipeshub.engine.binary-digest"] == engine.release.version.binary_digest
+    assert labels["io.pipeshub.engine.binary-digest"] in engine.release.version.accepted_digests
     for name, value in engine.labels:
         assert labels[name] == value
     # CC1: only a candidate build carries the candidate label.

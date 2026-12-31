@@ -26,6 +26,7 @@ import binascii
 import contextlib
 import json
 import logging
+import math
 import re
 import time
 import zlib
@@ -85,7 +86,7 @@ GRAPH = "https://graph.microsoft.com/v1.0"
 # answers what it found and a cursor; the frontend asks again. 40 is one burst of SharePoint's shared rate
 # budget (``microsoft_sharepoint`` in app.services.rate_budget.families: 10 a second, bursts of 40).
 PAGE_GRAPH_CALLS = 40
-PAGE_SECONDS = 8.0
+PAGE_SECONDS = 20.0
 # A saved-value lookup reads one folder per value (at most 100) and one site per distinct site.
 LABEL_SECONDS = 20.0
 READS_AT_ONCE = 6
@@ -271,6 +272,9 @@ class _Reads:
                     throttled = None  # the retry starts: its own outcome is the answer from here
                     return await asyncio.wait_for(self._limited(call), left)
             except TimeoutError as e:  # asyncio.wait_for's: the page's time is spent
+                paused = self.connector.resilience.pause_left() if self.connector.resilience is not None else 0
+                if paused > 0:  # spent behind a throttle some other call of the connector met: that is the answer
+                    raise PickerThrottled(math.ceil(paused)) from e
                 raise _OutOfTime() from e
             except APIError as e:
                 status, wait = _status(e), _retry_after(e)

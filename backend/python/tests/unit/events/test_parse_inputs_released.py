@@ -40,6 +40,8 @@ class Bytes(bytearray):
 class Parsed:
     """Stands in for a Docling document, an OCR result or a workbook."""
 
+    pictures: tuple = ()  # the DOCX path looks for charts among them
+
 
 def _alive(refs: dict[str, weakref.ref]) -> list[str]:
     gc.collect()

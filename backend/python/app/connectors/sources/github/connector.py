@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.connector.failure_notices import (
     ReconnectRequiredError,
@@ -61,6 +62,7 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    generated_files_filter_field,
     include_paths_filter_field,
     pinned_revisions_filter_field,
 )
@@ -89,6 +91,7 @@ from app.connectors.sources.github.declaration import GITHUB_DECLARATION
 from app.connectors.sources.github.label_attributes import LabelAttributes
 from app.connectors.sources.github_teams.common.utils import (
     listing_payload,
+    sync_window_start,
     updated_since_filter_field,
 )
 from app.connectors.sources.github_teams.connector import (
@@ -200,6 +203,8 @@ class GitHubPersonalProjectsSync(ProjectsSync):
                     continue
                 owner, name = full_name.split("/", 1)
                 res = await c.runtime.ds_call(c.data_source.get_repo, owner, name)
+                if res.status_code == HttpStatusCode.NOT_FOUND.value and full_name not in self._gone_by_name:
+                    self._gone_by_name.append(full_name)  # sync_all_repos tells the owner
                 if not res.success or not res.data:
                     complete = complete and res.status_code == 404
                     self.logger.warning("Repository not found or inaccessible: %s (%s)", full_name, res.error)
@@ -262,20 +267,31 @@ class GitHubPersonalIssuesSync(IssuesSync):
         group_id = f"{repo.id}-work-items"
         self._checkpoints.pop(group_id, None)
         self._sweeps_owed.discard(group_id)
+        failures_before = labels.claim_write_failures
         ok = await super().fetch_issues_batched(repo)
-        if ok and labels.claims_on() and self._listed_from_the_first_issue(group_id):
-            labels.listed_whole.add(str(repo.id))
+        checkpoint = self._checkpoints.get(group_id)
+        if ok and checkpoint is not None:
+            from_first = self._listed_from_the_first_issue(group_id)
+            if from_first and group_id in labels.owe_met and sync_window_start(self.c.sync_filters) is not None:
+                # The listing starts at the window: issues stored before it moved there are not read again, so their
+                # values stay under the old number. The repository stays out of coverage rather than claim them.
+                from_first = False
+                log_event(self.logger, "github.labels.reread_windowed", level=logging.WARNING,
+                          connector_id=self.c.connector_id, repo_id=str(repo.id))
+            await labels.sweep_done(repo, checkpoint, from_first=from_first,
+                                    claims_written=labels.claim_write_failures == failures_before)
         return ok
 
     def _listed_from_the_first_issue(self, group_id: str) -> bool:
-        """Whether the sweep that just ran listed every issue: the checkpoint it read held no watermark and no place
-        saved by an earlier, interrupted one."""
+        """Whether the sweep that just ran listed every issue: the checkpoint it read held no watermark. A place saved
+        with none is one a run with labels left (``LabelAttributes.sweep_checkpoint``), so reading on from it lists
+        every issue too; one changed in between moves past the watermark this sweep writes, and the next one lists it."""
         checkpoint = self._checkpoints.get(group_id)
-        return (checkpoint is not None and checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
-                and not checkpoint.get(GitHubLiterals.RESUME_PAGE.value))
+        return checkpoint is not None and checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
 
     async def _read_checkpoint(self, external_record_group_id: str) -> dict[str, Any]:
-        checkpoint = await super()._read_checkpoint(external_record_group_id)
+        checkpoint = await self.c.label_attributes.sweep_checkpoint(
+            external_record_group_id, await super()._read_checkpoint(external_record_group_id))
         self._checkpoints[external_record_group_id] = dict(checkpoint)
         return checkpoint
 
@@ -408,6 +424,7 @@ class GitHubPersonalIssuesSync(IssuesSync):
             display_name="Index Test Files",
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=False,
         ))
+        .add_filter_field(generated_files_filter_field())
         .add_filter_field(CommonFields.enable_manual_sync_filter())
         .with_agent_support(False)
     )

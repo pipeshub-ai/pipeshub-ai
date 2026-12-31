@@ -42,8 +42,8 @@ if TYPE_CHECKING:
 
 _NAVIGATE = "knowledgegraph__navigate"
 _ROWS, _IN_PROGRESS = 127, 62
-# The cap for one result under this window holds about 29 of the rows below.
-_WINDOW = 32_000
+# The cap for one result under this window holds about 38 of the rows below, and four such results fit beside the tools.
+_WINDOW = 36_000
 _LONGEST_COPIED_RIGHT = 64
 _THIS_YEAR, _LONG_AGO = 1_780_000_000_000, 1_600_000_000_000
 _ROW = re.compile(r"^- \[.*?\| record_id=(\S+).*$", re.MULTILINE)

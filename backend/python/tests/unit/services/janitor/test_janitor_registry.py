@@ -40,7 +40,9 @@ def test_default_tasks_start_with_the_heartbeat() -> None:
     assert names[0] == "heartbeat"
     assert "kbAbandonedUploads" in names
     assert {"streamGroups", "orgRedisKeys"} <= set(names)
-    assert names[-4:] == ["orphanGraphNodes", "ungrantedPerUserRecords", "orphanVectorPoints", "danglingGraphEdges"]
+    assert names[-5:] == [
+        "orphanGraphNodes", "ungrantedPerUserRecords", "orphanVectorPoints", "danglingGraphEdges", "orphanCodeBlocks",
+    ]
     assert all(isinstance(t, JanitorTask) for t in tasks)
 
 

@@ -179,8 +179,10 @@ class Outside:
 
 
 class Run:
-    def __init__(self, seed: int, remove_first: bool = True, jobs: bool = True) -> None:
+    def __init__(self, seed: int, remove_first: bool = True, jobs: bool = True, pauses: bool = False) -> None:
         self.rng = random.Random(seed)
+        self.pauses = pauses
+        self.refused_paused = self.taken_paused = 0
         self.limits = {
             "MAX_INLINE_GRANTS": self.rng.choice(LONG_LISTS),
             "MAX_MOVE_IN_ONE_TRANSACTION": self.rng.choice(LARGE_MOVES),
@@ -302,6 +304,38 @@ class Run:
 
     # -- one message -------------------------------------------------------------------------------------------------
 
+    @property
+    def paused(self) -> bool:
+        return self.product.capabilities["paused"]
+
+    def shown(self) -> dict:
+        """What a paused source must never add to: who reads what, and which entries there are with what content."""
+        links, readers = self.product.links, self.product.all_readers()
+        return {
+            key: (readers.get(key, frozenset()), links[key].title, links[key].body, self.product.place(key))
+            for key, row in self.product.rows.items() if row.state == "live"
+        }
+
+    def took_only(self, before: dict, step: str) -> None:
+        """Right after one message to a paused source, before any job: nothing was added."""
+        for key, (readers, *kept) in self.shown().items():
+            assert key in before, f"{step}: {key} is new on a paused source"
+            assert readers <= before[key][0], f"{step}: {sorted(readers - before[key][0])} got into {key}"
+            title, body, place = before[key][1:]
+            assert kept[:2] == [title, body], f"{step}: {key} changed its content"
+            # A removal pass calls off a move that was under way: the entry is then nowhere.
+            assert kept[2] in (place, (None, None)), f"{step}: {key} was moved"
+
+    def refused_as_paused(self, given: model.Decision) -> bool:
+        if not given.error or given.error.code != "source_paused":
+            return False
+        assert self.paused and given.writes is None, "refused as paused, and something of it is saved"
+        self.refused_paused += 1
+        self.steps[-1] += " -> source_paused"
+        self.check()
+        self.last = given
+        return True
+
     def send(self, message: object) -> str | None:
         """Give one message to both, compare, and return the refusal's code."""
         if isinstance(message, Push) and not self.product.jobs_run:
@@ -309,8 +343,11 @@ class Run:
                 return None
             message = replace(message, listed=False)  # a file needs a job
         self.steps.append(f"send {message}")
+        before = self.shown() if self.paused else None
         if isinstance(message, Push):
             given = self._push(message)
+            if self.refused_as_paused(given):
+                return "source_paused"
         elif isinstance(message, Edit):
             busy = (message.entity, message.id) in self.product.jobs
             given = self.product.change(
@@ -324,6 +361,9 @@ class Run:
                 )
             )
             key = (message.entity, message.id)
+            if self.refused_as_paused(given):
+                assert message.add, "a removal is refused because the source is paused"
+                return "source_paused"
             if not (busy and given.error) and not self.waits(key, given, message.add):
                 wanted = self.model.edit(message)
                 short = f"answered {given.error or given.result}, expected {wanted}"
@@ -332,6 +372,8 @@ class Run:
                 assert (given.error is None) == (wanted.error is None), short
                 if given.error and wanted.error != "not_live":
                     assert given.error.code == wanted.error
+                if not given.error:
+                    assert {w.ref for w in given.warnings} == wanted.warnings, short
         else:
             key = message[:2]
             links = self.product.links.get(key)
@@ -357,7 +399,11 @@ class Run:
                 answer = given.result or code
                 assert same.get(answer, answer) == same.get(wanted, wanted), f"answered {answer}, expected {wanted}"
         code = given.error.code if given.error else None
+        assert code != "source_paused", "a delete is refused because the source is paused"
         self.steps[-1] += f" -> {code or given.result}"
+        if before is not None:
+            self.taken_paused += given.writes is not None
+            self.took_only(before, self.steps[-1])
         self.check()
         self.last = given
         return code
@@ -415,6 +461,9 @@ class Run:
                 mode="remove_only" if p.remove_only else "apply",
             )
         )
+        if given.error and given.error.code == "source_paused":
+            assert self.stored() == stored, "links changed by a refused entry"
+            return given
         self.one_write(stored, key, given)
         was_live = old_row is not None and old_row.state == "live"
         if was_live and (p.remove_only or given.access == "applying"):
@@ -644,6 +693,9 @@ class Run:
 
     def step(self) -> None:
         rng, outside = self.rng, self.outside
+        if self.pauses and rng.random() < 0.15:
+            self.product.capabilities["paused"] = not self.paused
+            self.steps.append(f"paused={self.paused}")
         act = rng.choices(
             ["make", "title", "access", "edit", "list", "take", "move", "delete", "again", "job", "sync", "people", "expire"],
             [14, 6, 10, 8, 10, 10, 12, 5, 10, 18, 3, 3, 2],
@@ -788,7 +840,8 @@ class Run:
         named = {("group", g[1]) for n in self.model.nodes.values() for g in n.access.grants if g[0] == "group"}
         named |= {(k[0], n.parent) for k, n in self.model.nodes.items() if n.state == "live"}
         for key, node in list(self.model.nodes.items()):
-            if node.state in ("deleted", "swept", "undefined") and key not in named:
+            kept = key[0] == "group" and node.state in ("deleted", "swept")  # its row never expires
+            if node.state in ("deleted", "swept", "undefined") and key not in named and not kept:
                 self.model.forget(key)
                 self.product.rows.pop(key, None)
                 self.product.links.pop(key, None)
@@ -797,6 +850,7 @@ class Run:
         self.check("expire")
 
     def full_sync(self, forgets: str | None = None) -> None:
+        self.product.capabilities["paused"] = False
         self.product.open_sync(f"s{self.product.round + 1}")
         session = self.model.open_sync()
         for _ in range(5):
@@ -809,6 +863,10 @@ class Run:
                 if code == "item_deleted":
                     version = self.last.error.details["deleteVersion"]
                     code = self.send(replace(thing, session=session, restore_of=version))
+                if code == "group_id_retired":
+                    # Told the id is used up, the source has no members under it any more.
+                    self.outside.things[(thing.entity, thing.id)] = replace(
+                        thing, access=replace(thing.access, grants=frozenset()))
                 if code in CONFLICTS:
                     # An earlier message was lost, and a later one without its place got the same number.
                     tick = self.outside.now()
@@ -869,7 +927,7 @@ class Run:
         assert not wrong, f"readers, and what the source system itself says: {wrong}"
 
 
-def play(seed: int, **options: bool) -> None:
+def play(seed: int, **options: bool) -> Run:
     run = Run(seed, **options)
     try:
         with patch.multiple(rules, **run.limits):
@@ -877,6 +935,7 @@ def play(seed: int, **options: bool) -> None:
     except Exception as error:
         last = "\n  ".join(run.steps[-15:])
         raise AssertionError(f"CUSTOM_SOURCE_RANDOM_SEED={seed}: {error!r}\nlast steps:\n  {last}") from error
+    return run
 
 
 def test_a_job_cut_by_a_delete_above_does_not_hold_back_the_next_removal() -> None:
@@ -908,6 +967,29 @@ def test_random_pushes_with_no_jobs_never_open_or_lose_anything(shard: int) -> N
     """The writer as it is now: a delete takes everything below in one transaction, and what needs a job is refused."""
     for seed in seeds(shard):
         play(seed, jobs=False)
+
+
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("jobs", [True, False])
+@pytest.mark.parametrize("shard", range(SHARDS))
+def test_random_pushes_to_a_source_that_is_paused_now_and_then(shard: int, jobs: bool) -> None:
+    """Pushes, change calls and deletes: while paused nothing is added, and after it the source converges."""
+    runs = [play(seed, jobs=jobs, pauses=True) for seed in seeds(shard)]
+    if RUNS >= 2000:  # a replay of one seed need not reach both
+        assert sum(r.refused_paused for r in runs) and sum(r.taken_paused for r in runs), "one side was never tried"
+
+
+@pytest.mark.timeout(120)
+def test_the_paused_run_finds_an_addition_when_nothing_is_refused() -> None:
+    """The control: without the rule the same runs must fail, and for that reason."""
+    found = []
+    with patch.object(rules, "_takes_only", lambda *_: True):
+        for seed in range(100):
+            try:
+                play(seed, pauses=True)
+            except AssertionError as error:
+                found.append(str(error))
+    assert any("on a paused source" in text or "got into" in text for text in found), f"{len(found)} of 100 failed"
 
 
 @pytest.mark.timeout(120)

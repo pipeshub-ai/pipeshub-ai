@@ -188,6 +188,12 @@ def _resumes(entry: Mapping[str, object]) -> tuple[str, ...]:
     return tuple(versions)
 
 
+def _platform_digests(entry: Mapping[str, object]) -> frozenset[str]:
+    """The entry's binaries for architectures other than x86_64; one that lists none there runs the same bytes."""
+    platforms = cast("dict[str, dict[str, object]]", entry.get("platforms") or {})
+    return frozenset(str(p["binaryDigest"]) for p in platforms.values() if "binaryDigest" in p)
+
+
 def _check_kinds(releases: Iterable[EngineRelease]) -> None:
     owner: dict[tuple[str, str], str] = {}
     supplies: dict[str, Supply] = {}
@@ -224,6 +230,7 @@ def _parse(raw: str) -> tuple[EngineRelease, ...]:
             kind=cast("str", entry["kind"]),  # pyright: ignore[reportArgumentType] - checked by EngineVersion
             version=str(entry["version"]),
             binary_digest=str(entry["binaryDigest"]),
+            platform_digests=_platform_digests(entry),
         )
         if version.ref in seen:
             raise DuplicateEngineVersion(f"{version.ref} is pinned twice")

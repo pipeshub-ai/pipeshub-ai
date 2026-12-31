@@ -3110,6 +3110,14 @@ An extraEnv entry of the same name wins. */}}
             - name: MAX_CONCURRENT_INDEXING_LLM_CALLS
               value: {{ .Values.config.maxConcurrentIndexingLlmCalls | quote }}
             {{- end }}
+            {{- if ne (toString .Values.config.indexingLlmAutoConcurrency) "" }}
+            - name: INDEXING_LLM_AUTO_CONCURRENCY
+              value: {{ .Values.config.indexingLlmAutoConcurrency | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingLlmAutoMax) "" }}
+            - name: INDEXING_LLM_AUTO_MAX
+              value: {{ .Values.config.indexingLlmAutoMax | quote }}
+            {{- end }}
             {{- if ne (toString .Values.config.cpuBudget) "" }}
             - name: PIPESHUB_CPU_BUDGET
               value: {{ .Values.config.cpuBudget | quote }}

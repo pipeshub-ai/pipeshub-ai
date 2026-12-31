@@ -156,6 +156,13 @@ class GmailWorld:
         message.labels = sorted(before | set(labels))
         self._record(mailbox, message, "labelsAdded", list(labels), before, set(message.labels))
 
+    def remove_labels(self, owner: str, message_id: str, *labels: str) -> None:
+        mailbox = self.mailboxes[owner]
+        message = mailbox.messages[message_id]
+        before = set(message.labels)
+        message.labels = sorted(before - set(labels))
+        self._record(mailbox, message, "labelsRemoved", list(labels), before, set(message.labels))
+
     def trash(self, owner: str, message_id: str) -> None:
         mailbox = self.mailboxes[owner]
         message = mailbox.messages[message_id]
@@ -290,7 +297,12 @@ class GmailWorld:
 
     def _messages_get(self, req: ApiRequest) -> object:
         message, error = self._live_message(req)
-        return error or message.resource()
+        if error:
+            return error
+        if req.query.get("format") == "minimal":
+            # "Returns only email message ID and labels" (users.messages.get, Format).
+            return {"id": message.id, "threadId": message.thread_id, "labelIds": list(message.labels)}
+        return message.resource()
 
     def _attachments_get(self, req: ApiRequest) -> object:
         message, error = self._live_message(req)

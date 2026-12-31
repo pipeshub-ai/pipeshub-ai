@@ -623,6 +623,9 @@ class BlocksContainer(BaseModel):
     blocks: list[Block] = Field(default_factory=list)
     # PARSER_VERSION of a code parse, so a stored blob says which fact schema it holds.
     code_facts_version: Optional[str] = None
+    # Set by a connector whose source's API left out part of the content: the source's name ("Notion"). Indexing turns
+    # it into the record's note and clears it (``take_unsupported_content_note``). Left out of a dump when unset.
+    unsupported_content_source: Optional[str] = Field(default=None, exclude_if=lambda v: v is None)
 
     def extend(self, other: 'BlocksContainer') -> None:
         """Append *other*'s content, rebasing its indices onto this container.

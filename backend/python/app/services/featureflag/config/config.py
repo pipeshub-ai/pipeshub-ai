@@ -32,6 +32,8 @@ class CONFIG:
     ENABLE_KNOWLEDGE_PUBLICATIONS = "ENABLE_KNOWLEDGE_PUBLICATIONS"
     # The knowledge tab of the graph page. Defaults to disabled; admins turn it on in Labs.
     ENABLE_KNOWLEDGE_GRAPH_VIEW = "ENABLE_KNOWLEDGE_GRAPH_VIEW"
+    # The dashboards page. Defaults to disabled and is not listed in Labs yet.
+    ENABLE_DASHBOARDS = "ENABLE_DASHBOARDS"
     # The org's agent harness (ADR-OPS-08), with the server switch AGENT_HARNESS_WORKER_ENABLED: read only through
     # ``is_agent_harness_on``. Defaults to disabled; admins turn it on in Labs.
     ENABLE_AGENT_HARNESS = "ENABLE_AGENT_HARNESS"
@@ -61,6 +63,9 @@ class CONFIG:
     # then answer 404 as if absent.
     ENABLE_KB_PUSH = "ENABLE_KB_PUSH"
     ENABLE_CUSTOM_SOURCES = "ENABLE_CUSTOM_SOURCES"
+    # Experimental. The route the Claude Code plugin uploads sessions to. Defaults to
+    # disabled; the route then answers 404.
+    ENABLE_CODING_SESSIONS = "ENABLE_CODING_SESSIONS"
     # Query-side record reads also read the artifact set and compare it with the
     # stored record they serve. Defaults to disabled.
     ENABLE_ARTIFACT_READ_SHADOW = "ENABLE_ARTIFACT_READ_SHADOW"
