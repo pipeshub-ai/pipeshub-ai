@@ -92,6 +92,11 @@ class TestFieldsFromGraph:
         assert fields["to_addresses"] == ["good@example.com"]
         assert fields["recipient_domains"] == ["example.com", "partner.example"]
 
+    def test_recipients_that_are_only_legacy_dns_are_unknown_not_empty(self) -> None:
+        fields = mail_core_fields(_message(to_recipients=[_r(LEGACY_DN)]), None)
+        assert fields["to_addresses"] is None and fields["recipient_domains"] is None
+        assert fields["cc_addresses"] == ["pat@partner.example"]
+
     def test_a_sender_that_is_a_legacy_dn_is_unknown(self) -> None:
         fields = mail_core_fields(_message(from_=_r(LEGACY_DN)), None)
         assert fields["from_address"] is None and fields["from_domain"] is None

@@ -13,7 +13,9 @@ Every stored value, index and backfill depends on this form, so a change to it r
 
 from __future__ import annotations
 
+import re
 import unicodedata
+from dataclasses import dataclass
 from email.utils import getaddresses
 from typing import TYPE_CHECKING
 
@@ -219,51 +221,94 @@ def _one_address(entry: str | None) -> str | None:
     # A legacy DN: the parser would read its "(...)" as a comment and its words as an address.
     if not entry or entry.startswith("/"):
         return None
+    # Two mailboxes in one entry are not one address; the parser would hand back the last of them.
+    if len(split_address_header(entry)) != 1:
+        return None
     return _entry_address(entry)
 
 
-def _collect(entries: Iterable[str | None], limit: int | None) -> list[str]:
+# A group that names no member ("undisclosed-recipients:;"): an empty list said on purpose, not an unread one.
+_EMPTY_GROUP = re.compile(r'[^:<>"@,]*:\s*;?')
+
+
+@dataclass(frozen=True)
+class MailAddressList:
+    """What a recipient list gives: its addresses in stored form, and how many entries held no address.
+
+    ``unparsed`` is the count the ruling "not an address is absent, raw kept, counted" asks for; the raw value
+    stays in the source's own field (``to``, ``cc``)."""
+
+    addresses: list[str]
+    unparsed: int
+
+    def known(self) -> list[str] | None:
+        """The addresses as a stored list, or ``None`` (unknown) when entries were given and none was an address:
+        a list read as empty would say the mail had no such recipient."""
+        return None if self.unparsed and not self.addresses else self.addresses
+
+
+def _collect(entries: Iterable[str | None], limit: int | None) -> MailAddressList:
     found: list[str] = []
     seen: set[str] = set()
+    unparsed = 0
     for entry in entries:
         address = _one_address(entry)
-        if address is None or address in seen:
+        if address is None:
+            # An entry with no text (a Graph recipient with no address) is a recipient all the same.
+            if not (entry and _EMPTY_GROUP.fullmatch(entry.strip())):
+                unparsed += 1
+            continue
+        if address in seen:
             continue
         seen.add(address)
         found.append(address)
         if limit is not None and len(found) >= limit:
             break
-    return found
+    return MailAddressList(found, unparsed)
 
 
-def mail_addresses(
+def parse_address_header(
     raw: str | Iterable[str] | None, *, limit: int | None = MAIL_RECIPIENTS_STORED_MAX,
-) -> list[str]:
+) -> MailAddressList:
     """Every address in the header ``raw`` in stored form, in order, deduplicated and cut at ``limit``.
 
     ``raw`` is a header value (Gmail: ``Name <a@b.com>, c@d.com``), a bare address, or a list of header pieces. A
     list is read as one header, so a list that an older parser split inside a quoted display name joins back
     exactly. Each entry is then parsed on its own: the parser gives nothing at all for a header with one malformed
-    entry, so a whole-header parse would lose the good ones. Entries that are not addresses are left out.
+    entry, so a whole-header parse would lose the good ones.
 
-    A source that gives one mailbox per entry (Graph's recipients) uses ``mail_address_entries``: joined into a
+    A source that gives one mailbox per entry (Graph's recipients) uses ``parse_address_entries``: joined into a
     header, an open comment, quote or angle bracket in one entry would swallow the separator before the next."""
     if raw is None:
-        return []
+        return MailAddressList([], 0)
     header = raw if isinstance(raw, str) else ", ".join(entry for entry in raw if entry)
     return _collect(split_address_header(unicodedata.normalize("NFC", header)), limit)
+
+
+def parse_address_entries(
+    entries: Iterable[str | None] | None, *, limit: int | None = MAIL_RECIPIENTS_STORED_MAX,
+) -> MailAddressList:
+    """The addresses of structured entries, one mailbox each, in order, deduplicated and cut at ``limit``.
+
+    Each entry is parsed alone, never joined to or split from another, so its syntax cannot reach a neighbour; an
+    entry that is not exactly one address (two mailboxes in it included) counts as unparsed."""
+    if entries is None:
+        return MailAddressList([], 0)
+    return _collect(entries, limit)
+
+
+def mail_addresses(
+    raw: str | Iterable[str] | None, *, limit: int | None = MAIL_RECIPIENTS_STORED_MAX,
+) -> list[str]:
+    """The addresses of ``parse_address_header``; entries that are not addresses are left out."""
+    return parse_address_header(raw, limit=limit).addresses
 
 
 def mail_address_entries(
     entries: Iterable[str | None] | None, *, limit: int | None = MAIL_RECIPIENTS_STORED_MAX,
 ) -> list[str]:
-    """The stored addresses of structured entries, one mailbox each, in order, deduplicated and cut at ``limit``.
-
-    Each entry is parsed alone, never joined to or split from another, so its syntax cannot reach a neighbour; an
-    entry that is not one address (two addresses with a comma between included) is left out."""
-    if entries is None:
-        return []
-    return _collect(entries, limit)
+    """The addresses of ``parse_address_entries``; entries that are not one address are left out."""
+    return parse_address_entries(entries, limit=limit).addresses
 
 
 def normalise_mail_address(raw: str | None) -> str | None:
