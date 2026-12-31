@@ -142,8 +142,8 @@ class TestNotionTeamWarning:
 
         info = NotionConnector._connector_metadata["connectorInfo"]
         assert info.startswith(
-            "Who can search what this connector syncs: Notion workspace members in your organization "
-            "(matched by email), or only people who connect their own Notion account."
+            "Who can search what this connector syncs: only people who connect their own Notion account (the "
+            "default for a new connector), or Notion workspace members in your organization (matched by email)."
         )
         assert "Everyone in your organization" not in info
         assert "only the pages they share from that account" in info
@@ -163,12 +163,13 @@ class TestNotionTeamWarning:
         assert field["required"] is False
         assert field["hideOptional"] is True
         assert field["optionLabels"]["workspace"] == "Notion workspace members in your organization"
-        assert "email matches a Notion workspace member" in field["description"]
+        assert "matched by email" in field["description"]
         assert "Everyone in your organization" not in field["description"]
         assert field["group"] == "access"
         assert [g["name"] for g in sync["customFieldGroups"]] == ["access"]
-        assert field["defaultValue"] == "workspace"
-        assert field["options"] == ["workspace", "per_user"]
+        # The default for new connectors only; one saved without a value still runs in workspace mode.
+        assert field["defaultValue"] == "per_user"
+        assert field["options"] == ["per_user", "workspace"]
         assert "integration" not in field["description"]
 
     def test_a_save_with_no_or_a_blank_access_choice_is_accepted_and_means_the_workspace(self) -> None:
@@ -199,8 +200,12 @@ class TestNotionTeamWarning:
         assert strings["fields"]["notion"]["accessMode"] == {
             "label": field["displayName"],
             "help": field["description"],
+            # Shown by the form and the settings tab when the workspace option is chosen.
+            "warning": strings["fields"]["notion"]["accessMode"]["warning"],
             "options": field["optionLabels"],
         }
+        assert "including pages they can't open in Notion" in strings["fields"]["notion"]["accessMode"]["warning"]
+        assert field["optionLabels"]["per_user"] in strings["fields"]["notion"]["accessMode"]["warning"]
         assert strings["fieldGroups"]["notion"]["access"]["title"] == sync["customFieldGroups"][0]["displayName"]
 
     def test_team_connector_links_to_the_personal_one(self):

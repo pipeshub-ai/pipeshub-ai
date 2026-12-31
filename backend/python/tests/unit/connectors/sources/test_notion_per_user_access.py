@@ -2838,6 +2838,17 @@ class TestOtherPagesTitles:
         assert [b["id"] for b in attachments] == expected
         assert ("theirs" in block_ids) is not per_user
 
+    @pytest.mark.parametrize("source", [{"type": "block_id", "block_id": "orig"}, {"block_id": "orig"}, {"type": "block_id"}])
+    async def test_a_copy_of_a_synced_block_gives_the_page_no_text_however_it_names_its_original(self, source: dict) -> None:
+        notion = _Workspace({
+            "page": [_block("copy", "synced_block", {"synced_from": source}, has_children=True),
+                     _block("own", "synced_block", {"synced_from": None}, has_children=True)],
+            "copy": [_paragraph("copied", _typed(_SECRET))], "orig": [_paragraph("original", _typed(_SECRET))],
+            "own": [_paragraph("mine", _typed("Kept text"))],
+        })
+        body = json.dumps(await _streamed(_reader(notion)))
+        assert _SECRET not in body and "Kept text" in body
+
 
 class TestPlaceholdersInPerUserMode:
     async def test_each_run_renames_them_and_stops_them_inheriting(self) -> None:

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useCallback, useMemo, useState, Suspense } from 'react';
+import { useEffect, useLayoutEffect, useCallback, useMemo, useRef, useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@radix-ui/themes';
@@ -10,6 +10,7 @@ import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/s
 import { useFeatureFlagsStore, selectCustomSourcesEnabled, selectFeatureFlagsKnown, selectFeatureFlagsLoaded, selectVectorStoreRebuildEnabled } from '@/lib/store/feature-flags-store';
 import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { describeFailure, isUntoldFailure } from '@/lib/api/error-description';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { CONNECTOR_LISTS_ITEM, refreshListsThenInstances, toastItemFailures } from '../utils/failure-messages';
 import { ServiceGate } from '@/app/components/ui/service-gate';
@@ -112,6 +113,7 @@ function TeamConnectorsPageContent() {
     setConnectorTypeInfo,
     clearInstanceData,
     openInstancePanel,
+    setInstancePanelTab,
     setShowConfigSuccessDialog,
     setNewlyConfiguredConnectorId,
     catalogRefreshToken,
@@ -452,6 +454,42 @@ function TeamConnectorsPageContent() {
     },
     [openInstancePanel]
   );
+
+  // A notice's link to one connector's settings (`settingsFor`): open them once that connector has loaded.
+  const settingsFor = searchParams.get('settingsFor');
+  const openedSettingsFor = useRef<string | null>(null);
+  const rereadFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!settingsFor) {
+      openedSettingsFor.current = null;
+      rereadFor.current = null;
+      return;
+    }
+    // The cached list can be older than the connector the notice names: read it again, once.
+    if (teamList && rereadFor.current !== settingsFor && !teamList.connectors?.some((c) => c._key === settingsFor)) {
+      rereadFor.current = settingsFor;
+      void rereadTeamList();
+    }
+    const instance = instances.find((i) => i._key === settingsFor);
+    if (!instance || openedSettingsFor.current === settingsFor) return;
+    openedSettingsFor.current = settingsFor;
+    openInstancePanel(instance);
+    setInstancePanelTab('settings');
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete('settingsFor');
+    router.replace(`/workspace/connectors/team/?${params.toString()}`);
+  }, [settingsFor, instances, teamList, rereadTeamList, openInstancePanel, setInstancePanelTab, searchParams, router]);
+
+  // That read is quiet and is not repeated, so a failure is told here, with a way to try again.
+  useEffect(() => {
+    if (!settingsFor || !teamList || !teamListError || isUntoldFailure(teamListError)) return;
+    addToast({
+      variant: 'error',
+      title: t('workspace.connectors.toasts.loadError'),
+      description: describeFailure(teamListError, t('errorToast.somethingWentWrongDescription')),
+      action: { label: t('action.tryAgain'), onClick: () => void rereadTeamList() },
+    });
+  }, [settingsFor, teamList, teamListError, rereadTeamList, addToast, t]);
 
   const handleToggleSyncActive = useCallback(
     async (instance: ConnectorInstance) => {
