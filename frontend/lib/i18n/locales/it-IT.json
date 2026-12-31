@@ -6747,11 +6747,15 @@
       "resetToDefault": "Ripristina predefinito",
       "customInstructionsTitle": "Prompt",
       "customInstructionsDescription": "Aggiungi istruzioni personalizzate per il Chat Assistant, ad esempio rispondere in una lingua specifica, seguire uno stile di formattazione o applicare qualsiasi comportamento tu voglia. Ogni modalità qui sotto ha le proprie istruzioni, perché risponde alle domande in modo diverso.",
-      "scopeHint": "Queste istruzioni si applicano solo al <bold>Chat Assistant</bold> (modalità Agente qui sotto). Gli agenti personalizzati creati in <bold>Agent Builder</bold> non sono interessati: ogni agente usa il proprio prompt di sistema e le istruzioni configurate sull'agente stesso.",
+      "scopeHint": "Queste istruzioni si applicano solo al <bold>Chat Assistant</bold> (modalità Agente qui sotto) e, se lo attivi, al <bold>server MCP di PipesHub</bold>. Gli agenti personalizzati creati in <bold>Agent Builder</bold> non sono interessati: ogni agente usa il proprio prompt di sistema e le istruzioni configurate sull'agente stesso.",
       "agentTitle": "Agente",
       "agentDescription": "Applicato quando un utente chatta in modalità Agente: l'assistente decide per ogni domanda se usare la conoscenza interna, la ricerca web o entrambe.",
       "agentPlaceholder": "es. Preferisci la conoscenza interna per le domande specifiche sull'azienda. Fai sempre un riepilogo prima di fornire i dettagli.",
-      "agentHelperText": "Questo prompt guida l'AI quando può scegliere liberamente tra conoscenza interna e ricerca web. Le modifiche hanno effetto immediato per le nuove conversazioni."
+      "agentHelperText": "Questo prompt guida l'AI quando può scegliere liberamente tra conoscenza interna e ricerca web. Le modifiche hanno effetto immediato per le nuove conversazioni.",
+      "mcpToggleLabel": "Usa anche nel server MCP di PipesHub",
+      "mcpToggleDescription": "I client MCP come Claude e Cursor ricevono questo prompt prima delle istruzioni di PipesHub quando si connettono. Conservano solo una parte delle istruzioni di un server, quindi il prompt può avere al massimo {{max}} caratteri mentre questa opzione è attiva.",
+      "mcpCharCount": "{{length}} / {{max}} caratteri",
+      "mcpTooLong": "{{length}} / {{max}} caratteri. Per salvare, accorcia il prompt o disattivane l'uso nel server MCP."
     },
     "webSearch": {
       "loading": "Caricamento impostazioni di ricerca web…",

@@ -181,6 +181,11 @@ import {
   SystemPromptsConfig,
 } from '../types/ai-models.types';
 import {
+  MCP_PROMPT_MAX_CHARS,
+  mcpPromptLength,
+  readSystemPrompts,
+} from '../utils/system-prompts';
+import {
   AiModelsConfigRepository,
   AiModelsWriteAborted,
   ensureAiModelBuckets,
@@ -5533,57 +5538,10 @@ export const getCustomSystemPrompt =
     next: NextFunction,
   ) => {
     try {
-      const configManagerConfig = loadConfigurationManagerConfig();
-      const decrypt = (enc: string): string =>
-        EncryptionService.getInstance(
-          configManagerConfig.algorithm,
-          configManagerConfig.secretKey,
-        ).decrypt(enc);
-
-      // 1. Try the new dedicated key first
-      const encryptedPrompts = await keyValueStoreService.get<string>(
-        configPaths.systemPrompts,
-      );
-      if (encryptedPrompts) {
-        const p = JSON.parse(decrypt(encryptedPrompts)) as SystemPromptsConfig;
-        res
-          .status(200)
-          .json({
-            customSystemPrompt: p.customSystemPrompt || '',
-            customSystemPromptWebSearch: p.customSystemPromptWebSearch || '',
-            customSystemPromptAgent: p.customSystemPromptAgent || '',
-          })
-          .end();
-        return;
-      }
-
-      // 2. OSS backward compat: prompts were previously stored inside the aiModels blob
-      const encryptedAIConfig = await keyValueStoreService.get<string>(
-        configPaths.aiModels,
-      );
-      if (encryptedAIConfig) {
-        const aiModels = JSON.parse(
-          decrypt(encryptedAIConfig),
-        ) as AIModelsConfig;
-        res
-          .status(200)
-          .json({
-            customSystemPrompt: aiModels.customSystemPrompt || '',
-            customSystemPromptWebSearch:
-              aiModels.customSystemPromptWebSearch || '',
-            customSystemPromptAgent: aiModels.customSystemPromptAgent || '',
-          })
-          .end();
-        return;
-      }
-
+      const prompts = await readSystemPrompts(keyValueStoreService);
       res
         .status(200)
-        .json({
-          customSystemPrompt: '',
-          customSystemPromptWebSearch: '',
-          customSystemPromptAgent: '',
-        })
+        .json({ ...prompts, mcpPromptMaxChars: MCP_PROMPT_MAX_CHARS })
         .end();
     } catch (error: any) {
       next(error);
@@ -5602,6 +5560,9 @@ export const setCustomSystemPrompt =
         // break existing Internal Search / Web Search saves.
         customSystemPromptAgent = '',
       } = req.body;
+      // Left out, the stored choice stands, so a client that does not know
+      // the switch never turns it off.
+      const useInMcp: unknown = (req.body as { useInMcp?: unknown }).useInMcp;
 
       if (typeof customSystemPrompt !== 'string') {
         throw new BadRequestError('customSystemPrompt must be a string');
@@ -5614,19 +5575,35 @@ export const setCustomSystemPrompt =
       if (typeof customSystemPromptAgent !== 'string') {
         throw new BadRequestError('customSystemPromptAgent must be a string');
       }
+      if (useInMcp !== undefined && typeof useInMcp !== 'boolean') {
+        throw new BadRequestError('useInMcp must be true or false');
+      }
 
-      // Replaces the stored prompts; an unreadable stored value raises instead of being saved over.
-      const promptsConfig: SystemPromptsConfig = {
-        customSystemPrompt,
-        customSystemPromptWebSearch,
-        customSystemPromptAgent,
-      };
+      // An unreadable stored value raises (503) instead of being saved over.
+      let savedUseInMcp = false;
       await savedUnlessConflict(
-        replaceConfig(
+        updateConfig<SystemPromptsConfig>(
           keyValueStoreService,
           configCipher(),
           configPaths.systemPrompts,
-          promptsConfig,
+          (stored) => {
+            savedUseInMcp =
+              typeof useInMcp === 'boolean'
+                ? useInMcp
+                : stored?.useInMcp === true;
+            const length = mcpPromptLength(customSystemPromptAgent);
+            if (savedUseInMcp && length > MCP_PROMPT_MAX_CHARS) {
+              throw new BadRequestError(
+                `customSystemPromptAgent is ${String(length)} characters, and MCP clients are sent at most ${String(MCP_PROMPT_MAX_CHARS)}. Shorten it, or set useInMcp to false.`,
+              );
+            }
+            return {
+              customSystemPrompt,
+              customSystemPromptWebSearch,
+              customSystemPromptAgent,
+              useInMcp: savedUseInMcp,
+            };
+          },
           { maxAttempts: SLACK_BOT_CAS_MAX_RETRIES },
         ),
         SYSTEM_PROMPTS_CHANGED,
@@ -5638,6 +5615,7 @@ export const setCustomSystemPrompt =
         customSystemPrompt,
         customSystemPromptWebSearch,
         customSystemPromptAgent,
+        useInMcp: savedUseInMcp,
       });
     } catch (error: any) {
       next(error);

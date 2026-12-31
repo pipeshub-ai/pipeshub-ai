@@ -11,12 +11,14 @@ describe('PromptsApi.getSystemPrompts', () => {
     await expect(PromptsApi.getSystemPrompts()).rejects.toThrow('500');
   });
 
-  it('defaults missing fields to empty strings', async () => {
+  it('defaults missing fields: empty prompts, MCP off, the 500-character limit', async () => {
     get.mockResolvedValueOnce({ data: {} });
     await expect(PromptsApi.getSystemPrompts()).resolves.toEqual({
       customSystemPrompt: '',
       customSystemPromptWebSearch: '',
       customSystemPromptAgent: '',
+      useInMcp: false,
+      mcpPromptMaxChars: 500,
     });
   });
 });

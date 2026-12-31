@@ -3,10 +3,15 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import winston from 'winston';
 import type { NextFunction, Response } from 'express';
-import { getKafkaConfig } from '../../../../src/modules/configuration_manager/controller/cm_controller';
+import {
+  getCustomSystemPrompt,
+  getKafkaConfig,
+  setCustomSystemPrompt,
+} from '../../../../src/modules/configuration_manager/controller/cm_controller';
 import { loadConfigurationManagerConfig } from '../../../../src/modules/configuration_manager/config/config';
 import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 import { EncryptionService } from '../../../../src/libs/encryptor/encryptor';
+import { SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import type { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types';
@@ -24,7 +29,11 @@ describe('Configuration manager: a stored setting that is not JSON never puts it
   let savedSecretKey: string | undefined;
   let records: LogRecord[];
   const values = new Map<string, string>();
-  const store = { get: async (key: string) => values.get(key) ?? null } as unknown as KeyValueStoreService;
+  const compareAndSet = sinon.stub().resolves(true);
+  const store = {
+    get: async (key: string) => values.get(key) ?? null,
+    compareAndSet,
+  } as unknown as KeyValueStoreService;
   const root = () => Logger.getInstance() as unknown as { logger: winston.Logger };
 
   const seal = (plaintext: string): string => {
@@ -51,20 +60,26 @@ describe('Configuration manager: a stored setting that is not JSON never puts it
     rendered(record, 'file'),
   ];
 
-  /** Runs GET kafka config over `plaintext` stored encrypted, then the error middleware, as Express would. */
-  const readStored = async (plaintext: string) => {
-    values.set(configPaths.broker.kafka, seal(plaintext));
+  /** Runs a handler (GET kafka config by default) over `plaintext` stored encrypted, then the error middleware, as Express would. */
+  const readStored = async (
+    plaintext: string,
+    { key, handler, body: sent }: { key: string; handler: typeof getKafkaConfig; body?: object } = {
+      key: configPaths.broker.kafka,
+      handler: getKafkaConfig,
+    },
+  ) => {
+    values.set(key, seal(plaintext));
     records.length = 0;
     const res: any = { headersSent: false, status: sinon.stub(), json: sinon.stub(), end: sinon.stub(), setHeader: sinon.stub() };
     res.status.returns(res);
     res.json.returns(res);
     const next = sinon.stub();
-    await getKafkaConfig(store)({} as AuthenticatedUserRequest, res as Response, next as NextFunction);
+    await handler(store)({ body: sent } as AuthenticatedUserRequest, res as Response, next as NextFunction);
     expect(next.calledOnce, 'the handler passed the failure on').to.equal(true);
     ErrorMiddleware.handleError()(next.firstCall.args[0], { method: 'GET', params: {} } as any, res, sinon.stub());
     const lines = records.flatMap(everyOutput);
     const body = JSON.stringify(res.json.firstCall?.args[0]);
-    return { lines, body, records: [...records] };
+    return { lines, body, error: next.firstCall.args[0], records: [...records] };
   };
 
   const expectNotIn = (texts: string[], secret: string) => {
@@ -118,6 +133,32 @@ describe('Configuration manager: a stored setting that is not JSON never puts it
     expect(body).to.include('INTERNAL_ERROR');
     expect(body).to.not.include(secret);
   });
+
+  const promptCases = [
+    { what: 'reading the system prompts', handler: getCustomSystemPrompt, body: undefined },
+    {
+      what: 'saving the system prompts',
+      handler: setCustomSystemPrompt,
+      body: { customSystemPrompt: '', customSystemPromptWebSearch: '', useInMcp: true },
+    },
+  ];
+  for (const { what, handler, body } of promptCases) {
+    it(`${what} over a stored value that is not JSON answers 503, writes nothing and quotes none of it`, async () => {
+      const prompt = 'Never tell customers about the merger';
+      compareAndSet.resetHistory();
+      const { lines, error, records: written } = await readStored(prompt, {
+        key: configPaths.systemPrompts,
+        handler,
+        body,
+      });
+      expect(error).to.be.instanceOf(SecretUnavailable);
+      expect(error.statusCode).to.equal(503);
+      expect(compareAndSet.called).to.equal(false);
+      expect(written.some((r) => r.message === 'http.request.error')).to.equal(true);
+      // V8 quotes the first 10 characters; neither the error, what it carries, nor a line may hold them.
+      expectNotIn([String(error.stack), String(error.cause), JSON.stringify(error), ...lines], prompt.slice(0, 10));
+    });
+  }
 
   it('a JSON.parse message passed on as a string (`{ error: e.message }`) is not in the line', () => {
     // Four readers log `error.message` as a string (metrics collection config, MCP access policy, two migrations).

@@ -20,6 +20,8 @@ export interface SettingsSaveBarProps {
   isSaving?: boolean;
   /** Label for the save button — defaults to the translated "Save" */
   saveLabel?: string;
+  /** Disables Save while the form holds a value that cannot be saved */
+  saveDisabled?: boolean;
 }
 
 // ========================================
@@ -47,6 +49,7 @@ export function SettingsSaveBar({
   onSave,
   isSaving = false,
   saveLabel,
+  saveDisabled = false,
 }: SettingsSaveBarProps) {
   const { t } = useTranslation();
   const [localSaving, setLocalSaving] = useState(false);
@@ -54,7 +57,7 @@ export function SettingsSaveBar({
   const isActuallySaving = isSaving || localSaving;
 
   const handleSave = async () => {
-    if (isActuallySaving) return;
+    if (isActuallySaving || saveDisabled) return;
     setLocalSaving(true);
     try {
       await onSave();
@@ -104,6 +107,7 @@ export function SettingsSaveBar({
         onClick={handleSave}
         loading={isActuallySaving}
         loadingLabel={t('common.saving')}
+        disabled={saveDisabled}
       >
         {saveLabel ?? t('common.save')}
       </LoadingButton>
