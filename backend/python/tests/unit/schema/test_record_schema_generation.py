@@ -143,10 +143,12 @@ APPS_PINNED = {
     21: "6dd2e2e0048bac3b0182bec5a2c3ed4d5cb8c215784b4cf19f11826def1628c8",  # + accessLimit NONE, the custom source's fields, accessCheckPending
     22: "17bb4fcbb5d93c357d3c06279514930abdb414959b45423232435d443392ea4d",  # + commentersBackfilled
     23: "7551cd75354b554d17c7ebdcc048cf1c7dbf22682c85a646c79cfafb3facab9b",  # + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion
+    25: "588d31143f19ae35b07e925e10a71ac292c4ab6fd1862806f8cfd2e19e75546d",  # + appMessagesSkipped
 }
 # Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
 MESSAGES_PINNED = {
     1: "8bee417d8ffda7d5a258db46cf62e6d714c0ef1571c818dcdb7d8e1b6130b917",  # + hasAttachments, hasLinks, hasEdits, inThread
+    2: "f975a9a9fe379dfa9f1ac3f51f68dfcef1b9d77e3e67d8a8c624887fca8c8a02",  # + writerKind, appIds, appNames
 }
 
 
