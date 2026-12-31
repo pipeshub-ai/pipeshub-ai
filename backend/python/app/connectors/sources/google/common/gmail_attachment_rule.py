@@ -39,10 +39,13 @@ _OPAQUE = frozenset({"application/pkcs7-mime", "application/x-pkcs7-mime", "mult
 _SIGNATURES = frozenset({"application/pkcs7-signature", "application/x-pkcs7-signature", "application/pgp-signature"})
 # The body is the sender's, and the scan runs on the sync's event loop. A pattern that searches to the end for every
 # opener that never closes ("<a", "<style>", "url(") costs time quadratic in the body, so the scanners below move only
-# forward. They find exactly what these patterns found as findall/finditer: ``<[a-z][^>]*>`` for a tag,
-# ``<style\b[^>]*>(.*?)</style\s*>`` for a style block. Possessive quantifiers (``*+``) do not change what a pattern
+# forward. A tag is read in order, as HTML reads one: a quoted attribute value (after "=") may hold ">", and a tag that
+# never ends, or a quoted value never closed, takes the rest of the body. A style block is what
+# ``<style\b[^>]*>(.*?)</style\s*>`` finds as findall. Possessive quantifiers (``*+``) do not change what a pattern
 # matches here, only that it does not backtrack into a run it cannot use.
 _TAG_START = re.compile(r"<[a-z]", re.IGNORECASE)
+_TAG_STOP = re.compile(r"""[>=]""")
+_QUOTE_AFTER_EQUALS = re.compile(r"""\s*+(["'])""")
 _ATTRIBUTE_VALUE = re.compile(r"""=\s*+(?:"([^"]*+)"|'([^']*+)'|([^\s"'=<>`]++))""")
 _STYLE_START = re.compile(r"<style\b", re.IGNORECASE)
 _STYLE_END = re.compile(r"</style\s*+>", re.IGNORECASE)
@@ -77,11 +80,22 @@ def _cid(value: str) -> str | None:
 def _tags(text: str) -> Iterator[str]:
     position = 0
     while start := _TAG_START.search(text, position):
-        end = text.find(">", start.end())
-        if end < 0:  # no later opener can close either
-            return
-        yield text[start.start():end + 1]
-        position = end + 1
+        cursor = start.end()
+        while True:
+            stop = _TAG_STOP.search(text, cursor)
+            if stop is None:  # the tag never ends: the rest of the body is in it
+                return
+            cursor = stop.end()
+            if stop.group() == ">":
+                break
+            quote = _QUOTE_AFTER_EQUALS.match(text, cursor)
+            if quote:
+                closing = text.find(quote.group(1), quote.end())
+                if closing < 0:  # a value never closed holds the rest of the body
+                    return
+                cursor = closing + 1
+        yield text[start.start():cursor]
+        position = cursor
 
 
 def _style_blocks(text: str) -> Iterator[str]:
