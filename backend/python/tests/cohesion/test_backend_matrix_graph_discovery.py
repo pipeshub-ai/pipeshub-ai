@@ -137,9 +137,13 @@ def test_the_permission_folder_runs_whole_in_its_own_job() -> None:
 
 
 def test_the_local_store_lane_finds_what_ci_finds() -> None:
-    from tests.integration.store_lane import DISCOVER
+    """The lane runs CI's graph files, exclusions included: a simulator suite it picked up could only skip there, and a
+    skip fails the lane."""
+    from tests.integration.store_lane import discovered
 
-    assert DISCOVER.pattern == _graph_shards().GRAPH_NEEDS
+    lane = discovered()
+    assert lane == sorted(_graph_shards().discovered())
+    assert not [p for p in lane if "CONNSIM_URL" in _source(PYTHON_ROOT / p)]
 
 
 def test_a_suite_that_skips_one_backend_is_not_a_graph_suite_job_failure() -> None:
