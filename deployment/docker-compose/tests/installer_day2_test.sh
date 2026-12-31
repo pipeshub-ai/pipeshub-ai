@@ -1970,6 +1970,17 @@ blank vol-new; record new version 1.20.2; QVOL="$QVOL" first_run --version 1.3.0
 check "a new 1.x over a converted volume: cannot go back" "$rc:$out" "1:"
 check "  says so" "$out" "cannot go back"
 refute "  and gives no command to install it" "$out" "get.pipeshub.com/install"
+# A tag that names no release says it is a 1.x only once it is pulled.
+for rec in 1.20.2 1.15.5; do
+  blank "vol-new-rolling-$rec"; record "newrolling$rec" version "$rec"; rm -f "$DOCKER_LOG.pulled"
+  QVOL="$QVOL" LABELS="1.3.0|" first_run --version latest
+  check "a new install whose latest is a 1.x, volume of $rec: refused" "$rc:$out" "1:"
+  if [[ "$rec" == 1.20* ]]; then
+    refute "  with no command to install 1.x" "$out" "get.pipeshub.com/install | PIPESHUB_REF"
+    check "  and where to read how to go back" "$out" "ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  else check "  with the command to install 1.x" "$out" "get.pipeshub.com/install | PIPESHUB_REF"
+  fi
+done
 work="$TMP_ROOT/vol-rb"; rollback_install "$work"; printf 'IMAGE_TAG=slim\nAPP_PORT=3000\n' >"$work/.env"; record rb version 1.20.2; before="$(state_sum "$work")"
 : >"$DOCKER_LOG"; QVOL="$QVOL" rb "$work" 1.2.0; back_refused "rollback.sh over a converted volume with nothing in .env" "$work"
 work="$TMP_ROOT/vol-rb-old"; rollback_install "$work"; record rbold version 1.15.5

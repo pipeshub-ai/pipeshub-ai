@@ -5315,6 +5315,8 @@ refuse_1x() { # args: the version this run starts, its image (for a tag that is 
     stay="Install it with its own installer: curl -fsSL https://get.pipeshub.com/install | PIPESHUB_REF=v${version%-slim} bash -s -- --version ${version}"
     [[ "$VOLUME_SAYS" != unreadable ]] \
       || stay="Could not read ${VOLUME_NOTE}, which may hold data that 2.x has converted, so no command for 1.x is given. Run this again when it can be read."
+    [[ "$VOLUME_SAYS" != 2x ]] \
+      || stay="A Qdrant volume of this project is here that 2.x has converted, and a 1.x release must not run on it, so no command for 1.x is given. To run 1.x again, restore the backup from before the upgrade: ${GUIDE_URL}#going-back-to-1x"
     die "${what} is a ${major}.x release, and this is the installer of 2.x, which installs 2.x only. Nothing was written here. ${stay}"
   fi
   here="$(_unquote "$(_saved_env_val IMAGE_TAG)")"
