@@ -126,14 +126,38 @@ def org_of(row: Mapping[str, Any] | None) -> str | None:
 
 
 def set_request_context(ctx: OrgContext) -> None:
-    """Bind for the rest of the current request task (auth entry points).
+    """Bind for the rest of the current request (auth entry points).
 
-    Each request runs in its own task, so no reset is needed; a second bind for
-    the same request (global middleware, then a router dependency) must name the
-    same org.
+    :func:`fresh_request` starts each request unbound and undoes this bind when it
+    ends; a second bind for the same request (global middleware, then a router
+    dependency) must name the same org.
     """
     _check_nested(ctx)
     _ctx.set(ctx)
+
+
+_cleared_per_request: list[contextvars.ContextVar[Any]] = [_ctx]
+
+
+def clear_per_request(var: contextvars.ContextVar[Any]) -> None:
+    """Have :func:`fresh_request` clear ``var`` too: a variable, None when unset, that also holds the request's org."""
+    if var not in _cleared_per_request:
+        _cleared_per_request.append(var)
+
+
+@contextmanager
+def fresh_request() -> Iterator[None]:
+    """One request, starting with no org bound. A server may start a request's task from the context of an earlier
+    request on the same connection, so an org found bound here is never this request's."""
+    tokens = [(var, var.set(None)) for var in _cleared_per_request]
+    try:
+        yield
+    finally:
+        for var, token in tokens:
+            try:
+                var.reset(token)
+            except ValueError:  # ended in another context than it began in
+                var.set(None)
 
 
 def _check_nested(ctx: OrgContext) -> None:

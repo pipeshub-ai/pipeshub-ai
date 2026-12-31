@@ -1,4 +1,4 @@
-"""Per-request trace context middleware.
+"""Per-request trace context middleware, which also starts each request with no org bound.
 
 Raw ASGI (not ``BaseHTTPMiddleware``) so the contextvar set here propagates into
 the endpoint — ``BaseHTTPMiddleware`` runs the app in a separate task and breaks
@@ -7,6 +7,7 @@ that. Register it outermost so even auth-middleware logs carry the id.
 
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
+from app.core.org_context import fresh_request
 from app.utils.logger import create_logger
 from app.utils.request_context import (
     HEADER_ADMITTED_IN,
@@ -41,10 +42,16 @@ class RequestContextMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope.get("type") != "http":
+        if scope.get("type") not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
+        # Before auth, which binds the token's org and refuses when another is already bound.
+        with fresh_request():
+            await self._serve(scope, receive, send)
 
+    async def _serve(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # A websocket connection too: auth writes the org into the trace context in place (set_context_org),
+        # so an inherited one would be changed for the earlier request.
         headers: List[Tuple[bytes, bytes]] = scope.get("headers") or []
         raw_id = _header(headers, HEADER_REQUEST_ID)
         sanitized = sanitize_root_id(raw_id)

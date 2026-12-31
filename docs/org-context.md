@@ -17,6 +17,8 @@ Only from a verified source, never from a body, query string or header other tha
 | Tool Gateway and Model Gateway (`app/harness/gateway/org_binding.py`) | the org the verified run token names, for the rest of the request (`gateway_token`); a refused token binds nothing. |
 | Harness sweeps (binding token refresh, MCP hub baseline, live-layer reload, and an edition's background jobs) | enumeration under `system(reason)`, each row's work under `for_org` of the org that row names. |
 
+`RequestContextMiddleware` starts each HTTP request and websocket connection of a Python service that installs it with no org bound (`fresh_request`), before sign-in binds the token's: a server may start a request from the context of an earlier one on the same connection. A variable that also holds the request's org registers with `clear_per_request`.
+
 Outside these, no context is bound and `current()` raises `MissingOrgContext`. It is a bug in the caller, not a user error.
 
 Two accessors besides `current()`: `bound_org_id()` answers None where no org (or a cross-org scope) is bound, for a route whose own refusal answers a token with no org; `org_of(row)` is the org a stored row, document or wire record names (`orgId`, else `org_id`), for a tenancy check against the bound org, never a value to bind from.
