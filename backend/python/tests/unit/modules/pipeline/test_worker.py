@@ -39,6 +39,7 @@ from app.services.model_identity.errors import (
 )
 from app.utils.user_errors import ENRICHMENT_FAILED, ENRICHMENT_TOO_LARGE
 from tests.support import stage_worker_harness as _harness
+from tests.support.log_capture import assert_text_free
 from tests.unit.modules.pipeline.fakes import ClassifyStage, StubIO
 
 _BudgetHarness = _harness.BudgetHarness
@@ -1514,7 +1515,7 @@ class TestStageOutcomeOnEndLine:
         h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason="quotes Quarterly-Secret-Plan", failure=failure)
         end = await self._end(h, job, caplog)
         assert (end.stage_outcome, end.stage_failure) == ("failed", code)
-        assert "Quarterly-Secret-Plan" not in str(vars(end))
+        assert_text_free([end], "Quarterly-Secret-Plan")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("attempt", "sends", "waited_h", "code"), [
