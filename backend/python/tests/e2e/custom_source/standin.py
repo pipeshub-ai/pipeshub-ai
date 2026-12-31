@@ -447,7 +447,7 @@ class Standin:
         if body.get("serviceAccountUserId") and not user.get("admin"):
             raise Stop(403, None, "Only an administrator can choose the service account")
         if made.get("isServiceAccount") and not made.get("serviceAccountUserId") and made["knowledge"]:
-            raise Stop(400, None, "Bind the agent to a service account")
+            raise Stop(400, None, "A custom source can be attached to a service-account agent only when it is bound to a service account.")
         self.agents[made["_key"]] = made
         return 201 if parts[1] == "create" else 200, {"status": "success", "agent": {"_key": made["_key"]}}, {}
 
