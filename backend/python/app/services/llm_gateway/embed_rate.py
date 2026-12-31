@@ -98,23 +98,27 @@ _KEYS_LOCK = threading.Lock()
 _KEYS_MAX = 4096
 
 
-def bucket_key_for(provider: str, configuration: Mapping[str, Any] | None, model_name: str | None = None) -> BucketKey:
-    """The bucket of the provider key a stored configuration describes: provider, selected model, endpoint, deployment, project,
-    region (or location) and credential. A pure function of the configuration, so every process and every path (indexing,
-    search, entity store) reaches the same key. The credential is mixed into a keyed digest (the key) and is not stored by the cache
-    that saves the derivation, which is keyed by a SHA-256 of the key's parts, never by their text."""
+def key_parts(provider: str, configuration: object, model_name: str | None = None) -> tuple[str, ...]:
+    """What a model's provider counts its calls by: provider, credential, model, endpoint, deployment, project, region."""
     cfg = configuration if isinstance(configuration, Mapping) else {}
-    model = model_name or next(iter(iter_model_names(cfg)), "")
     credential = "|".join(
         f"{name}={value}"
         for name in ("apiKey", "organizationId", "awsAccessKeyId", "awsAccessSecretKey", "serviceAccountJson")
         if isinstance(value := cfg.get(name), str) and value.strip()
     )
-    endpoint = str(cfg.get("endpoint") or "").strip().rstrip("/")
-    parts = (
-        provider, credential, model, endpoint, str(cfg.get("deploymentName") or ""), str(cfg.get("project") or ""),
-        str(cfg.get("region") or cfg.get("location") or ""),
+    return (
+        provider, credential, model_name or next(iter(iter_model_names(cfg)), ""), str(cfg.get("endpoint") or "").strip().rstrip("/"),
+        str(cfg.get("deploymentName") or ""), str(cfg.get("project") or ""), str(cfg.get("region") or cfg.get("location") or ""),
     )
+
+
+def bucket_key_for(provider: str, configuration: Mapping[str, Any] | None, model_name: str | None = None) -> BucketKey:
+    """The bucket of the provider key a stored configuration describes: provider, selected model, endpoint, deployment, project,
+    region (or location) and credential. A pure function of the configuration, so every process and every path (indexing,
+    search, entity store) reaches the same key. The credential is mixed into a keyed digest (the key) and is not stored by the cache
+    that saves the derivation, which is keyed by a SHA-256 of the key's parts, never by their text."""
+    parts = key_parts(provider, configuration, model_name)
+    _, credential, model, endpoint, *_ = parts
     # The digest is a 100,000-round PBKDF2. It is cached here, per install secret and per key, and not left to the breaker's
     # shared cache (a process that sees many provider keys evicts from that one, and every embedding call would pay again).
     secret = fleet_breaker._install_secret

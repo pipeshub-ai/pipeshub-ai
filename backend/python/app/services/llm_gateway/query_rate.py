@@ -1,6 +1,6 @@
-"""Start-up of the embedding rate limiter in the query service.
+"""Start-up of the model rate buckets where people are answered: the query service, the harness worker, the model gateway.
 
-The query service only **debits** (queries never wait). Its debits must land in the bucket the indexing service paces
+These processes only **debit** (queries never wait). Its debits must land in the bucket the indexing service paces
 on, so it needs the install secret (the key digest) and the shared store. Both are read here without ever creating the
 secret, and a failure never stops the service: debits are skipped and counted until both are bound, and a background task
 retries every ``RETRY_S`` seconds.

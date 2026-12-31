@@ -760,17 +760,29 @@ export const rateLimitSchema = z
   .optional();
 
 export const RATE_LIMIT_MODEL_TYPE_MESSAGE =
-  'rateLimit is supported for embedding models only.';
+  'rateLimit is supported for embedding and chat models only.';
 
-/** Adds an issue at `path` when a non-embedding model carries a non-null `rateLimit`. */
-const refuseRateLimitUnlessEmbedding = (
+/**
+ * The model types whose calls share a rate limit: embeddings, and the chat models that answer people and
+ * read files (chat goes first, then indexing, then classification).
+ */
+const RATE_LIMITED_MODEL_TYPES: ReadonlySet<string | undefined> = new Set([
+  'embedding',
+  'llm',
+  'slm',
+  'reasoning',
+  'multiModal',
+]);
+
+/** Adds an issue at `path` when a model of another type carries a non-null `rateLimit`. */
+const refuseRateLimitWhereNotCounted = (
   type: string | undefined,
   configuration: unknown,
   ctx: z.RefinementCtx,
   path: (string | number)[],
 ): void => {
   if (
-    type === 'embedding' ||
+    RATE_LIMITED_MODEL_TYPES.has(type) ||
     !configuration ||
     typeof configuration !== 'object'
   )
@@ -845,7 +857,7 @@ export const configurationSchema = z.object({
   location: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Location cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("Provider location"),
   model_kwargs: z.record(z.string(), z.any()).optional().describe("Additional model kwargs"),
     rateLimit: rateLimitSchema.describe(
-      'Provider rate limit for this embedding model',
+      'Provider rate limit for this model',
     ),
     servedOnGpu: z
       .boolean()
@@ -901,10 +913,10 @@ export const modelConfigurationSchema = z.object({
   contextLength: z.number().optional().nullable().describe("Context length for the model")
 });
 
-// Every model type but embedding refuses a non-null rateLimit (the bulk route's per-key element).
-const nonEmbeddingModelConfigurationSchema =
+// Every other model type refuses a non-null rateLimit (the bulk route's per-key element).
+const noRateLimitsModelConfigurationSchema =
   modelConfigurationSchema.superRefine((model, ctx) =>
-    refuseRateLimitUnlessEmbedding(undefined, model.configuration, ctx, [
+    refuseRateLimitWhereNotCounted(undefined, model.configuration, ctx, [
       'configuration',
     ]),
   );
@@ -945,7 +957,7 @@ export const updateProviderRequestSchema = z
   })
   .superRefine((request, ctx) =>
     // The model type is in the params, the configuration in the body.
-    refuseRateLimitUnlessEmbedding(
+    refuseRateLimitWhereNotCounted(
       request.params.modelType,
       request.body.configuration,
       ctx,
@@ -1039,11 +1051,11 @@ export const batchAddModelsRequestSchema = z.object({
         }
         seen.add(model.model);
       }
-      refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, [
+      refuseRateLimitWhereNotCounted(body.modelType, body.configuration, ctx, [
         'configuration',
       ]);
       body.models.forEach((model, index) =>
-        refuseRateLimitUnlessEmbedding(
+        refuseRateLimitWhereNotCounted(
           body.modelType,
           model.configuration,
           ctx,
@@ -1094,7 +1106,7 @@ export const addProviderRequestSchema = z.object({
         .describe('Context length for the model'),
     })
     .superRefine((body, ctx) =>
-      refuseRateLimitUnlessEmbedding(body.modelType, body.configuration, ctx, [
+      refuseRateLimitWhereNotCounted(body.modelType, body.configuration, ctx, [
         'configuration',
       ]),
     ),
@@ -1105,18 +1117,18 @@ export const aiModelsConfigSchema = z.object({
   body: z
     .object(
       {
-        ocr: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        ocr: z.array(noRateLimitsModelConfigurationSchema).optional(),
         embedding: z.array(modelConfigurationSchema).optional(),
-        slm: z.array(nonEmbeddingModelConfigurationSchema).optional(),
-        llm: z.array(nonEmbeddingModelConfigurationSchema).optional(),
-        reasoning: z.array(nonEmbeddingModelConfigurationSchema).optional(),
-        multiModal: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        slm: z.array(modelConfigurationSchema).optional(),
+        llm: z.array(modelConfigurationSchema).optional(),
+        reasoning: z.array(modelConfigurationSchema).optional(),
+        multiModal: z.array(modelConfigurationSchema).optional(),
         imageGeneration: z
-          .array(nonEmbeddingModelConfigurationSchema)
+          .array(noRateLimitsModelConfigurationSchema)
           .optional(),
-        tts: z.array(nonEmbeddingModelConfigurationSchema).optional(),
-        stt: z.array(nonEmbeddingModelConfigurationSchema).optional(),
-        decision: z.array(nonEmbeddingModelConfigurationSchema).optional(),
+        tts: z.array(noRateLimitsModelConfigurationSchema).optional(),
+        stt: z.array(noRateLimitsModelConfigurationSchema).optional(),
+        decision: z.array(noRateLimitsModelConfigurationSchema).optional(),
       },
       {
         // Only the unknown-key issue carries this wording; every other issue

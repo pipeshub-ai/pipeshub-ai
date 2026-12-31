@@ -545,6 +545,11 @@ services:
       # model serves every call. A number fixes it. MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
       - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
+      # Chat goes first at a model's provider, then indexing, then classification. Blank keeps it on, with indexing at up to
+      # 70 % of the model's configured rateLimit while people chat and classification below 70 % total use.
+      - MODEL_BUDGET_PRIORITY=${MODEL_BUDGET_PRIORITY:-}
+      - MODEL_BUDGET_INDEXING_PERCENT=${MODEL_BUDGET_INDEXING_PERCENT:-}
+      - MODEL_BUDGET_CLASSIFY_PERCENT=${MODEL_BUDGET_CLASSIFY_PERCENT:-}
       # CPUs and bytes of memory the capacity plan may use, instead of the container's
       # limits. Blank derives them from the container.
       - PIPESHUB_CPU_BUDGET=${PIPESHUB_CPU_BUDGET:-}

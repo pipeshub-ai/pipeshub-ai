@@ -45,6 +45,35 @@ async def _same_store(redis, state: ops.BucketState) -> None:
 SEQUENCES_PER_TEST = 20  # one test stays a few seconds of CPU, far inside the per-test timeout on a loaded runner
 
 
+@pytest.mark.parametrize("limits", [{"rpm": 0, "tpm": 0}, {"rpm": 140, "tpm": 0}, {"rpm": 600, "tpm": 200_000}])
+@pytest.mark.parametrize("seed", range(4))
+async def test_lua_matches_reference_for_the_three_classes(seed, limits) -> None:
+    """Chat, indexing and classification on one key for minutes, refusals between them: every class rule in both engines, on a
+    configured limit and on a learned one."""
+    script, rng = clocked_script(), random.Random(seed)
+    redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+    state, now, codes = ops.BucketState(), START_US, set()
+    for i in range(600):
+        now += rng.choice([1000, 50_000, 300_000, 700_000, 2_000_000])
+        if i % 200 == 150:
+            now += 70_000_000
+        kind = rng.choice(["query", "index", "index", "classify", "classify"])
+        kw: dict[str, object] = {"kind": kind, "member": "p", "cost_r": 1, "cost_t": rng.randint(0, 3000), **limits}
+        if kind == "query":
+            args = ops.args_of("DEBIT", m=50_000, **kw)
+        else:
+            args = ops.args_of("ADMIT", share=700_000, **kw)
+        if rng.random() < 0.04:
+            args = ops.args_of("THROTTLE", rand=rng.random(), epoch=-1, **{**kw, "cost_r": 0, "cost_t": 0})
+        elif rng.random() < 0.1 and kind != "query":
+            args = ops.args_of("SETTLE", share=700_000, ok=1, epoch=int(state.fields.get("pe", 0)), **{**kw, "cost_t": rng.randint(-900, 900)})
+        state, expect = ops.step(state, args, None, now)
+        assert await _lua(redis, script, args, now) == expect, (i, args)
+        await _same_store(redis, state)
+        codes.add((args["op"], kind, expect[0]))
+    assert {("ADMIT", "classify", ops.OK), ("ADMIT", "classify", ops.BUSY), ("ADMIT", "index", ops.PAUSED)} <= codes
+
+
 @pytest.mark.parametrize("shard", range(100 if os.environ.get("RATE_BUCKET_FULL") == "1" else 30))
 async def test_lua_matches_reference(shard) -> None:
     """2,000 seeded random sequences (20 per test; 600 unless RATE_BUCKET_FULL=1) of every op, invalid arguments and clock jumps, each with a
@@ -81,13 +110,13 @@ async def test_lua_matches_reference(shard) -> None:
 
 
 def test_production_script_has_no_clock_argument() -> None:
-    """production reads Redis TIME, takes nothing from ARGV past the seventeen arguments (the last is ``seq``), and the
+    """production reads Redis TIME, takes nothing from ARGV past the eighteen arguments (the last is ``share``), and the
     template defines now in one place only."""
-    assert "ARGV[18]" not in RATE_BUCKET_LUA
-    assert "ARGV[17]" in RATE_BUCKET_LUA
+    assert "ARGV[19]" not in RATE_BUCKET_LUA
+    assert "ARGV[18]" in RATE_BUCKET_LUA
     assert "redis.call('TIME')" in RATE_BUCKET_LUA
     assert RATE_BUCKET_LUA.count("local now") == 1
-    assert "ARGV[18]" in clocked_script()
+    assert "ARGV[19]" in clocked_script()
     assert clocked_script().count("local now") == 1
 
 
@@ -804,7 +833,7 @@ def test_large_request_fleet_wait(seed: int) -> None:
 
 def test_negative_old_jumbo_rule_starves() -> None:
     """a rule that makes a request larger than B wait for an empty backlog starves the large text: starved."""
-    m = mutant(("    if backlog > a.B + a.H:", "    if backlog > (a.B + a.H if max(charge.values(), default=0.0) <= a.B else 0.0):"))
+    m = mutant(("    if backlog > a.B + a.H and", "    if backlog > (a.B + a.H if max(charge.values(), default=0.0) <= a.B else 0.0) and"))
     assert "starved" in check_large_requests(m.step)
 
 

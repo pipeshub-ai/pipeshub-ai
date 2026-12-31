@@ -96,6 +96,7 @@ def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, 
     # every service using this module should not have to load.
     from app.ai_mode.guard import install_ai_mode_guards
     from app.edition_services import decorate_chat_model
+    from app.services.llm_gateway.model_budget import attach_budget
     from app.services.model_identity.transport.instrument import instrument_model
     from app.utils.model_call_events import announce_chat_model
     from app.utils.refused_effort import recover_refused_efforts
@@ -105,7 +106,7 @@ def _decorate_chat_model(model, provider, model_name, config):  # noqa: ANN001, 
     guarded = install_ai_mode_guards(instrument_model(model, provider, config), "llm", provider, config)
     # Last on the HTTP clients: the steps before may replace one by a copy.
     recover_refused_efforts(guarded)
-    model = announce_chat_model(guarded, provider, model_name, config)
+    model = attach_budget(announce_chat_model(guarded, provider, model_name, config), provider, model_name, config)
     return decorate_chat_model(model, provider, model_name, config)
 
 

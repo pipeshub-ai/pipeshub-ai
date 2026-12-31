@@ -98,6 +98,8 @@ KNOBS: tuple[Knob, ...] = (
     _k("EMBEDDING_BATCH_CONCURRENCY", int, None, "downstream", "Embedding requests in flight per batch."),
     _k("INDEXING_LLM_MAX_CONCURRENCY", int, 4, "downstream", "Indexing LLM calls in flight per LLM-calling service. Unset: starts at 4 and adapts up to 12."),
     _k("MAX_CONCURRENT_INDEXING_LLM_CALLS", int, 4, "downstream", "Older name of INDEXING_LLM_MAX_CONCURRENCY."),
+    _k("MODEL_BUDGET_INDEXING_PERCENT", int, 70, "downstream", "Percent of a model's configured rateLimit indexing may use while people use the model."),
+    _k("MODEL_BUDGET_CLASSIFY_PERCENT", int, 70, "downstream", "Total use of a model's configured rateLimit below which classification runs while people use the model."),
     # The profile flag and its two calibration knobs. ``legacy`` (the default) is today's sizing.
     _k("PIPESHUB_CAPACITY_PROFILE", str, "legacy", "override", "Sizing profile: legacy (default) or auto."),
     _k("PIPESHUB_CAPACITY_CELL_CPUS", float, 16.0, "cell", "CPUs one indexing process (cell) is planned for."),

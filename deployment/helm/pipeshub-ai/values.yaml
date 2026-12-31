@@ -910,6 +910,9 @@ config:
   embeddingBatchConcurrency: ""  # (derived) embedding requests in flight per batch
   indexingLlmMaxConcurrency: ""  # (4) indexing LLM calls in flight per LLM-calling service; leaves rate room for chat
   maxConcurrentIndexingLlmCalls: ""  # older name of indexingLlmMaxConcurrency, read when that one is empty
+  modelBudgetPriority: ""  # "false" stops chat from going before indexing, and indexing before classification, at a model's provider
+  modelBudgetIndexingPercent: ""  # percent of a model's configured rateLimit for indexing while people use the model (default 70)
+  modelBudgetClassifyPercent: ""  # total use of that limit below which classification runs meanwhile
   cpuBudget: ""  # CPUs the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   memoryBudget: ""  # bytes the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   capacityProfile: ""  # (legacy) legacy or auto: auto sizes every cap from the pod's CPU and memory

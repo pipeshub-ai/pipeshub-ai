@@ -36,6 +36,7 @@ from app.exceptions.indexing_exceptions import EmbeddingError
 from app.services.llm_gateway import rate_bucket_ops as ops
 from app.services.llm_gateway.embedding_gateway import EmbeddingRateLimited
 from app.services.llm_gateway.rate_bucket_lua import RATE_BUCKET_LUA
+from app.utils.env_utils import env_int
 from app.utils.llm import LLMUnavailableError
 
 if TYPE_CHECKING:
@@ -50,6 +51,8 @@ PG_LOCK_TIMEOUT_MS = 800
 PG_BATCH_S = 0.2
 MEMBER_WRITE_EVERY_US = 5_000_000
 YOUNG_TIMESTAMP_US = 5_000_000
+# Percent of a configured limit that indexing may use while people ask questions (the whole target otherwise).
+INDEXING_PERCENT = env_int("MODEL_BUDGET_INDEXING_PERCENT", 70, lo=1, hi=100)
 _TARGET_PPM = 850_000
 _MARGIN_PPM = 150_000
 _BURST_US = 1_000_000
@@ -183,6 +186,7 @@ class Reply:
     lowest_member: str
     highest_member: str
     seq: int = -1  # an OK admission's number among the key's grants; -1 when the reply carries none
+    queries: bool = False  # a query used the key in the last minute (only for a caller under the class rules)
 
 
 
@@ -203,16 +207,26 @@ def parse_reply(raw: list[Any]) -> Reply:
         head = tuple(int(x) for x in raw[1 : 1 + n])
         rest = raw[1 + n :]
         seq = int(rest[4]) if len(rest) > 4 else -1
-        return Reply(code, head, bool(int(rest[0])), int(rest[1]), text(rest[2]), text(rest[3]), seq)
+        queries = len(rest) > 5 and bool(int(rest[5]))
+        return Reply(code, head, bool(int(rest[0])), int(rest[1]), text(rest[2]), text(rest[3]), seq, queries)
     except RateBucketStoreError:
         raise
     except (IndexError, KeyError, TypeError, ValueError) as e:
         raise RateBucketStoreError("malformed reply") from e
 
 
+def classes_enabled() -> bool:
+    """Whether calls give way by class (``MODEL_BUDGET_PRIORITY``, on by default)."""
+    return os.getenv("MODEL_BUDGET_PRIORITY", "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def indexing_share_ppm() -> int:
+    return INDEXING_PERCENT * 10_000 if classes_enabled() else 0
+
+
 def _args(op: str, limits: RateLimits, **kw: object) -> dict[str, str]:
     return ops.args_of(
-        op, rpm=limits.rpm or 0, tpm=limits.tpm or 0, target=_TARGET_PPM, m=_MARGIN_PPM, B=_BURST_US, H=_HEAD_ROOM_US, **kw
+        op, **{"rpm": limits.rpm or 0, "tpm": limits.tpm or 0, "target": _TARGET_PPM, "m": _MARGIN_PPM, "B": _BURST_US, "H": _HEAD_ROOM_US, **kw}
     )
 
 
@@ -318,7 +332,7 @@ class PgEngine:
             return parsed
 
 
-_TIMESTAMP_FIELDS = frozenset({"lo_r_at", "lo_t_at", "hi_r_at", "hi_t_at", "qa"})
+_TIMESTAMP_FIELDS = frozenset({"lo_r_at", "lo_t_at", "hi_r_at", "hi_t_at", "qa", "iw"})
 
 
 def _worth_writing(old: dict[str, str], new: dict[str, str], reply: Reply, young_us: float) -> bool:
@@ -854,7 +868,7 @@ class Admitter:
                     reply = await self._b.engine.call(
                         self._b.key,
                         _args("ADMIT", limits, member=self._b.member, cost_r=w.cost.requests, cost_t=w.cost.tokens,
-                              single=int(w.allowance.single)),
+                              single=int(w.allowance.single), share=indexing_share_ppm()),
                     )  # fmt: skip
                 except asyncio.CancelledError:
                     raise

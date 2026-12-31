@@ -732,7 +732,7 @@ def test_a_direct_transport_for_a_cloud_model_sends_through_the_guarded_client()
     llm = get_generator_model("openAI", CLOUD)
     transport = build_direct_transport(llm, "gpt-4o-mini")
     assert transport is not None
-    client = transport._client._client
+    client = transport._inner._client._client  # under the budget's counter
     assert any(getattr(hook, guard.GUARD_MARKER, None) is True for hook in client.event_hooks["request"])
 
 

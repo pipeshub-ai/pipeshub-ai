@@ -672,11 +672,11 @@ describe('configuration_manager/validator/validators', () => {
   // Embedding models only: nothing is stored for another type that PipesHub does not act on.
   describe('rateLimit model type', () => {
     const limit = { requestsPerMinute: 5000 }
-    const refused = 'rateLimit is supported for embedding models only.'
+    const refused = 'rateLimit is supported for embedding and chat models only.'
     const issuesOf = (result: { success: boolean; error?: { issues: { message: string; path: PropertyKey[] }[] } }) =>
       result.success ? [] : result.error!.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)
 
-    for (const type of ['llm', 'tts']) {
+    for (const type of ['stt', 'tts']) {
       it(`add: refuses a non-null rateLimit on ${type}`, () => {
         const result = addProviderRequestSchema.safeParse({
           body: { modelType: type, provider: 'openAI', configuration: { model: 'm', rateLimit: limit } },
@@ -747,23 +747,23 @@ describe('configuration_manager/validator/validators', () => {
       }
     })
 
-    it('accepts a valid rateLimit on embedding in every schema', () => {
+    for (const type of ['embedding', 'llm']) it(`accepts a valid rateLimit on ${type} in every schema`, () => {
       const configuration = { model: 'm', rateLimit: limit }
       expect(
-        addProviderRequestSchema.safeParse({ body: { modelType: 'embedding', provider: 'p', configuration } }).success,
+        addProviderRequestSchema.safeParse({ body: { modelType: type, provider: 'p', configuration } }).success,
       ).to.equal(true)
       expect(
         updateProviderRequestSchema.safeParse({
-          params: { modelType: 'embedding', modelKey: 'k' },
+          params: { modelType: type, modelKey: 'k' },
           body: { provider: 'p', configuration },
         }).success,
       ).to.equal(true)
       expect(
         batchAddModelsRequestSchema.safeParse({
-          body: { modelType: 'embedding', provider: 'p', configuration: {}, models: [{ model: 'a', configuration: { rateLimit: limit } }] },
+          body: { modelType: type, provider: 'p', configuration: {}, models: [{ model: 'a', configuration: { rateLimit: limit } }] },
         }).success,
       ).to.equal(true)
-      expect(aiModelsConfigSchema.safeParse({ body: { embedding: [{ provider: 'p', configuration }] } }).success).to.equal(true)
+      expect(aiModelsConfigSchema.safeParse({ body: { [type]: [{ provider: 'p', configuration }] } }).success).to.equal(true)
     })
 
     it('batch: a malformed per-model rateLimit is refused with its own message, at its position', () => {

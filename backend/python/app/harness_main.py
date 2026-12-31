@@ -344,6 +344,11 @@ async def run_worker(
     # here every exit, a startup step that fails included, reaches the ``finally`` below, which stops it.
     usage = run_usage()
     await usage.start(services.config_service())
+    # A run's calls count as a person's in the model's shared budget, which indexing gives way to.
+    from app.services.llm_gateway.query_rate import QueryRateBinding
+
+    query_rate = QueryRateBinding(services.config_service(), logger)
+    await query_rate.start()
     engines_joining = None
     stop = None
     # Every run, lease renewal and tool call here shares this loop: a step that holds it is logged, with its stack when long.
@@ -390,6 +395,7 @@ async def run_worker(
             await claimer.stop()
             # After the claimer: the runs it drained have recorded their spend.
             await usage.stop()
+            await query_rate.close()
         finally:
             # Watched through the drain, when the last runs still share the loop; stopped even when the drain
             # raises or is cancelled, or the watchdog thread would outlive the loop.

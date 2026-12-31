@@ -284,6 +284,11 @@ async def run_gateway(port: int | None = None) -> None:
     # worker's: from here every exit, a startup step that fails included, reaches the ``finally`` that stops it.
     metering = run_usage()
     await metering.start(config_service)
+    # An engine's calls count as a person's in the model's shared budget, which indexing gives way to.
+    from app.services.llm_gateway.query_rate import QueryRateBinding
+
+    query_rate = QueryRateBinding(config_service, services.logger())
+    await query_rate.start()
     try:
         gateway = await create_gateway(config_service, container=services, usage=metering.gateway_usage())
         server = ModelGatewayServer(
@@ -315,6 +320,7 @@ async def run_gateway(port: int | None = None) -> None:
     finally:
         # Last: the calls the server drained have recorded their usage.
         await metering.stop()
+        await query_rate.close()
         shutdown = cast("object", services.shutdown_resources())  # pyright: ignore[reportUnknownMemberType]
         if asyncio.iscoroutine(shutdown):
             await shutdown
