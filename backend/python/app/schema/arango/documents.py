@@ -1130,12 +1130,11 @@ message_record_schema = {
             "hasReplies": {"type": "boolean", "default": False},
             "isReply": {"type": "boolean", "default": False},
             "isEdited": {"type": "boolean", "default": False},
-            # Whether any message of the record shares a file, holds a URL link, was edited, or is pinned. Written true or
-            # false on each save that read the messages; absent is unknown, never false. isEdited is false on bursts.
+            # Whether any message of the record shares a file, holds a URL link, or was edited. Written true or false on
+            # each save that read the messages; absent is unknown, never false. isEdited is false on bursts.
             "hasAttachments": {"type": "boolean"},
             "hasLinks": {"type": "boolean"},
             "hasEdits": {"type": "boolean"},
-            "isPinned": {"type": "boolean"},
             "authorId": {"type": ["string", "null"]},
             "authorEmail": {"type": ["string", "null"]},
             # Burst / thread range timestamps (Slack ts strings)
@@ -1149,7 +1148,7 @@ message_record_schema = {
     "message": "Document does not match the message record schema.",
 }
 
-# Raised by one with every change to ``message_record_schema``'s rule (1: + hasAttachments, hasLinks, hasEdits, isPinned); applied as
+# Raised by one with every change to ``message_record_schema``'s rule (1: + hasAttachments, hasLinks, hasEdits); applied as
 # ``RECORD_SCHEMA_GENERATION`` is. tests/unit/schema/test_record_schema_generation.py pins its hash.
 MESSAGE_SCHEMA_GENERATION = 1
 message_record_schema["rule"]["$comment"] = f"pipeshub-message-schema gen={MESSAGE_SCHEMA_GENERATION}"
@@ -1468,8 +1467,6 @@ record_group_schema = {
             # channel listing; absent is unknown. Plain strings, so a later value is not refused by an older schema.
             "channelType": {"type": "string"},
             "channelSharing": {"type": "string"},
-            # When the channel's pinned messages were last read (ms); a record with no isPinned is unpinned only once this is set.
-            "pinsReadAtTimestamp": {"type": "number"},
             "createdBy":{"type": ["string", "null"]},
             "deletedByUserId":{"type": ["string", "null"]},
             "createdAtTimestamp": {"type": "number"},

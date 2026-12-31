@@ -493,7 +493,9 @@ tags:
 
       An admin creates a source and a credential; your client gets a token with `POST /oauth2/token` and calls these routes. The routes exist only while the install has custom sources switched on.
 
-      **Entries.** A batch call answers `200` with one result for each entry, in the order of the request, and `failed` counts the entries with an `error`. Send again only the entries whose `error.retryable` is `true`: for them waiting is enough. Every other code needs the action in the table below.
+      **Entries.** A batch call answers `200` with one result for each entry, in the order of the request, and `failed` counts the entries with an `error`. Send again only the entries whose `error.retryable` is `true`: for them waiting is enough. Every other code needs the action in the table below. A `200` means that the request was read, not that anything was saved: read the result of every entry.
+
+      **A paused source** takes only what takes access away: a delete, `remove` in `/access/changes`, and a whole list or group that only got shorter. Every entry is answered for itself; one that would add or change anything is refused with `source_paused` and nothing of it is saved, so read every result. While it is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back. After it is resumed, send the list as it is then, without whoever was removed, with a higher version. Do not send an old list again under a new number: it can bring a removed reader back.
 
       **Repeating.** Every call can be sent again after a lost answer. If unsure, send it again. There is no `Idempotency-Key`.
 
@@ -521,7 +523,7 @@ tags:
       | `not_found` | Check the source id and that the credential belongs to it. |
       | `not_offered` | Do not call this route; read `capabilities` of `GET /ingest`. |
       | `body_timeout` | Send the request again; on a slow line, send less at once. |
-      | `source_paused` | Wait until an admin resumes the source, then send again. |
+      | `source_paused` | Uploads and `PUT /schema`: wait until an admin resumes the source, then send again. |
       | `source_deleting` | Stop: the source is being removed. |
       | `not_supported_yet` | Do not repeat it: this is not supported yet. Nothing changed. |
       | `settings_changed` | Read the settings again, then save. |
@@ -543,7 +545,8 @@ tags:
       | `stale_access_version` | Nothing to do if newer permissions are right; otherwise send `access` with a higher `access.version`. |
       | `version_conflict` | Send the entry with a higher version. On a delete: the entry is still there and readable; send the delete again with a higher version. |
       | `access_conflict` | Send the permissions with `/items/access`, or the whole entry with its current place. |
-      | `base_version_mismatch` | Send the whole list instead of a change. |
+      | `base_version_mismatch` | Send the whole list instead of a change. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version and a `version` higher than everything you hold back. |
+      | `source_paused` | After the source is resumed, send the entry as it is then; do not send an old list again under a new number. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back. |
       | `kind_conflict` | Keep the stored `kind`; it cannot change. |
       | `has_children` | Delete what is under it first, or send `cascade: true`. |
       | `too_many_grants` | An item or a group holds at most 1,000, and nothing of a change that would pass it is applied: send its removals on their own. For more readers use groups where `capabilities.groups` is true, several if needed, or grant on a container. |
@@ -585,7 +588,7 @@ tags:
     description: 'Credentials, settings and checks of a custom source, for organization admins who are signed in.
       A source itself is created and removed with the connector routes, and is active at once. Pause it with `POST
       /connectors/{connectorId}/toggle` and `{"type": "sync", "enabled": false}` (`true` resumes); a paused source
-      refuses pushes with `source_paused`.'
+      takes only pushes that take access away.'
 x-pipeshub-nav:
   - name: Identity & Access
     modules:
@@ -13329,6 +13332,9 @@ components:
         filteredByReason:
           type: object
           additionalProperties: { type: integer }
+          description: >-
+            `counts.filtered` by reason. A SharePoint connector counts under `unpublished` what this run came across that is
+            not published there; how many are left out in all is `lastSyncSummary.unpublished` of the connector.
         unit:
           type: object
           nullable: true
@@ -24572,6 +24578,9 @@ components:
             next sync tries again. For a Web connector: pagesSaved (written this run),
             pagesStored (kept after it, which Maximum pages caps), pagesVisited, failed, failedByStatus, robotsSkipped, noindexSkipped, skippedMaxPages,
             deferred, pruned, sitemapUrls, stopReason (max_pages, time_limit, stalled, rate_limited or null) and resumed.
+            For a SharePoint connector: unpublished, how many files (at the last complete read of their library) and pages
+            are left out because they are not published in SharePoint. The lists of connectors leave this number out for
+            someone who may not see the connector's stats.
         actionItems:
           type: array
           description: >-
@@ -35265,7 +35274,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
           description: The `accessVersion` that `/status` answers. If another one is stored, the entry is refused with
-            `base_version_mismatch`; send the whole list.
+            `base_version_mismatch`; send the whole list. While the source is paused, send `remove` alone with the stored version and a `version` higher than what you hold back.
         add:
           type: array
           items:
@@ -35478,6 +35487,7 @@ components:
           - too_many_items
           - groups_not_supported
           - group_id_retired
+          - source_paused
           - org_grants_not_supported
           - access_required
           - restore_incomplete
@@ -36259,6 +36269,7 @@ components:
           - too_many_items
           - groups_not_supported
           - group_id_retired
+          - source_paused
           - org_grants_not_supported
           - access_required
           - restore_incomplete
@@ -36863,7 +36874,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     IngestSourceUnavailable:
-      description: '`source_paused` or `source_deleting`: the source does not take this now.'
+      description: '`source_deleting`, or for uploads and the schema `source_paused`: the source does not take this now.'
       content:
         application/json:
           schema:
@@ -37471,7 +37482,7 @@ x-ingest-codes:
     source_paused:
       status: 409
       retryable: false
-      action: Wait until an admin resumes the source, then send again.
+      action: 'Uploads and `PUT /schema`: wait until an admin resumes the source, then send again.'
     source_deleting:
       status: 409
       retryable: false
@@ -37533,7 +37544,7 @@ x-ingest-codes:
       action: Send the permissions with `/items/access`, or the whole entry with its current place.
     base_version_mismatch:
       retryable: false
-      action: Send the whole list instead of a change.
+      action: 'Send the whole list instead of a change. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version and a `version` higher than everything you hold back.'
     kind_conflict:
       retryable: false
       action: Keep the stored `kind`; it cannot change.
@@ -37546,6 +37557,9 @@ x-ingest-codes:
     too_many_items:
       retryable: false
       action: Delete items, or ask an admin to raise the limit.
+    source_paused:
+      retryable: false
+      action: 'After the source is resumed, send the entry as it is then; do not send an old list again under a new number. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back.'
     groups_not_supported:
       retryable: false
       action: Name people in each grant instead of a group.
@@ -58475,6 +58489,13 @@ paths:
         ranges, a larger span, a malformed value) is ignored and the whole file is sent. A request
         with `If-Range` is answered with a range only while the value is the current strong
         `ETag`; otherwise the whole file is sent. A converted PDF is never answered in parts.
+
+        **Not ready yet.** `429` when the source cannot serve the content yet: it asked for fewer requests, or, for
+        SharePoint, no sync has read the file or page as readers see it now: no complete sync has read the library under
+        its present draft settings and the connector's present setting to include unpublished files, or the stored record
+        still names an older version than the draft that is shown. The app-wide limiter answers `429` too, with its own
+        body. The two SharePoint cases carry `Retry-After: 300`. A source that asked for fewer requests may have named a
+        wait of its own; it is passed on as `Retry-After` (seconds) where the connector reads it, and otherwise left out.
       operationId: streamRecordBuffer
       x-pipeshub-sdk: true
       security:
@@ -58619,7 +58640,8 @@ paths:
             usually 5); retry after that long.
 
             Also answered, without `Retry-After`, when the connector service gave no answer
-            (unreachable or the connection dropped): `{"error": "Failed to retrieve record data"}`.
+            (unreachable or the connection dropped): `{"error": "Failed to retrieve record data"}`, or when
+            the connector's saved filters, which decide whether a SharePoint draft may be read, could not be read.
 
             With `convertTo=application/pdf`, also answered when document conversion is not installed
             on the server (`error.reasonCode` is `converter_unavailable`): retrying does not help.

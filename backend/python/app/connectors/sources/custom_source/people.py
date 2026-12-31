@@ -68,12 +68,15 @@ async def resolve(store: DataStoreProvider, org_id: str, emails: Iterable[str], 
     return out
 
 
-async def recheck(tx: GraphTransactionStore, org_id: str, holders: Mapping[str, Holder]) -> dict[str, Holder]:
+async def recheck(
+    tx: GraphTransactionStore, org_id: str, holders: Mapping[str, Holder], *, record: bool = True,
+) -> dict[str, Holder]:
     """What ``resolve`` answered, with every holder's node locked and, for a user, owned by the account. Raises
-    ``PeopleChanged`` when a node is not that account's any more."""
+    ``PeopleChanged`` when a node is not that account's any more. Without ``record`` no pen is made and nothing is
+    written on a node."""
     now = get_epoch_timestamp_in_ms()
     pens = {h.node_id: a for a, h in holders.items() if h.kind == "pen"}
-    if pens:
+    if pens and record:
         await tx.batch_upsert_nodes(
             [{"_key": i, "id": i, "orgId": org_id, "pushAddress": pens[i], "createdAtTimestamp": now, "updatedAtTimestamp": now}
              for i in sorted(pens)], CollectionNames.PEOPLE.value,
@@ -99,6 +102,6 @@ async def recheck(tx: GraphTransactionStore, org_id: str, holders: Mapping[str, 
             fields["pushAddresses"] = [*node.addresses, *new]
         if fields:
             changed.append({"_key": node_id, "id": node_id, **fields})
-    if changed:
+    if changed and record:
         await tx.batch_update_nodes(changed, CollectionNames.USERS.value)
     return dict(holders)

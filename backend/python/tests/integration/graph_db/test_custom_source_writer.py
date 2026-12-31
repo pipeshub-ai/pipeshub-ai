@@ -952,9 +952,9 @@ async def test_people_are_read_again_only_after_the_source_is_taken(
     steps: list[str] = []
     recheck, touch = writer.people.recheck, GraphTransactionStore.touch_ingest_source
 
-    async def rechecked(*args: Any) -> Any:  # noqa: ANN401
+    async def rechecked(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         steps.append("people")
-        return await recheck(*args)
+        return await recheck(*args, **kwargs)
 
     async def touched(*args: Any) -> Any:  # noqa: ANN401
         steps.append("source")
@@ -1821,11 +1821,11 @@ async def test_group_that_lost_to_another_writer_is_run_again(
     monkeypatch.setattr(provider, "is_write_conflict", lambda e: e is error or real(e))
     recheck, failed = writer.people.recheck, []
 
-    async def fails_once(*args: Any) -> Any:  # noqa: ANN401
+    async def fails_once(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         if not failed:
             failed.append(True)
             raise error
-        return await recheck(*args)
+        return await recheck(*args, **kwargs)
 
     monkeypatch.setattr(writer.people, "recheck", fails_once)
 

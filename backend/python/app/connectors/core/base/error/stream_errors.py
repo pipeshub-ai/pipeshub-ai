@@ -75,6 +75,10 @@ SOURCE_PAUSED_SCOPE_CONNECTOR = "connector"
 SOURCE_WAIT_HEADER = "X-Source-Wait"
 SOURCE_WAIT_SETTLING = "settling"
 
+# On the internal indexing stream's 200: the body starts with keep-alive spaces while the connector is still building
+# it (app/connectors/api/padded_stream.py), so the indexer's overall limit does not apply to it.
+STREAM_PADDED_HEADER = "X-Stream-Padded"
+
 
 def mark_connector_paused(exc: HTTPException) -> HTTPException:
     """Mark a 429 that carries Retry-After as a pause of the whole connector; any other answer is left as it is."""
@@ -332,6 +336,10 @@ def to_stream_error(exc: BaseException, *, connector: str | None = None) -> HTTP
     # failure for self-hosted sources (Confluence DC, GitLab, Nextcloud, MinIO).
     if _is_unreachable(exc):
         return _source_outage(HttpStatusCode.BAD_GATEWAY.value, _UNAVAILABLE, connector)
+
+    # Our own settings store did not answer.
+    if _is_a(exc, "FilterSettingsUnavailableError"):
+        return HTTPException(HttpStatusCode.SERVICE_UNAVAILABLE.value, _INTERNAL_UNAVAILABLE)
 
     # Unclassified: the message can carry tokens, signed URLs or internal
     # hostnames, so the caller logs it and the client gets a stable string.

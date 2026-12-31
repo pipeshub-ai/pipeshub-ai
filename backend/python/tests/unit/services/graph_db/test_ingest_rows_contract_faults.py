@@ -236,7 +236,7 @@ class _Store:
             "removalsLeft": left, "ingestRound": round_,
         })
         return SourceState(
-            status=read.get("status") or "", mode=app.get("ingestMode") or "",
+            status=read.get("status") or "", mode=app.get("ingestMode") or "", paused=app.get("isActive") is False,
             org_grants=bool(app.get("orgGrantsAllowed")), credentials=tuple(app.get("ingestCredentials") or ()),
             removing_lists=removing, removals_left=left, item_limit=app.get("ingestItemLimit"), round=round_,
             resync_required=bool(app.get("resyncRequired")), restore_id=app.get("restoreId"), totals=totals,

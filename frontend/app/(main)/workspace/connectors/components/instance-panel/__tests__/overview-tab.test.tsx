@@ -366,6 +366,40 @@ describe('OverviewTab: record status', () => {
     expect(screen.queryByText('Last sync')).toBeNull();
   });
 
+  it('says what SharePoint did not publish, and how to add it, though the sync succeeded', async () => {
+    const done = finishedRun(1);
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: done, recentRuns: [done] }));
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 6589 } })} stats={stats({ COMPLETED: 111 })} />
+    );
+    const line = await screen.findByText(/6,589 files and pages were left out because they aren't published in SharePoint/);
+    expect(line.textContent).toContain('“Include unpublished files”');
+    unmount();
+
+    const { unmount: unmountOne } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 1 } })} stats={stats({ COMPLETED: 111 })} />
+    );
+    await screen.findByText(/1 file or page was left out because it isn't published in SharePoint/);
+    unmountOne();
+
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 0 } })} stats={stats({ COMPLETED: 111 })} />);
+    expect(screen.queryByText(/published in SharePoint/)).toBeNull();
+  });
+
+  it('counts what is not published apart from the filters while a sync runs', async () => {
+    const run = {
+      ...finishedRun(1), phase: 'content', outcome: undefined, finishedAt: undefined, filteredByReason: { unpublished: 40, date: 2 },
+      counts: { found: 3, new: 3, changed: 0, unchanged: 0, removedCounted: 0, filtered: 42, containers: 1 },
+    } as unknown as SyncRun;
+    getConnectorProgress.mockResolvedValue({ ...idleProgress({ lastRun: null, recentRuns: [] }), status: 'SYNCING', run });
+    renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, status: 'SYNCING', lastSyncSummary: { unpublished: 9 } })} stats={null} />
+    );
+    expect((await screen.findByText('Not published')).parentElement?.textContent).toContain('40');
+    expect(screen.getByText('Left out by filters').parentElement?.textContent).toContain('2');
+    expect(screen.queryByText(/aren't published in SharePoint/), 'the count of the sync before').toBeNull();
+  });
+
   it('opens the failed records in the knowledge base', () => {
     const instance = makeInstance({ isActive: true });
     useConnectorsStore.setState({ isInstancePanelOpen: true, selectedInstance: instance });

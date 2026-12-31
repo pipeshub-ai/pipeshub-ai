@@ -117,7 +117,9 @@ from app.connectors.sources.slack.common.bursts import (
     thread_record_ids,
 )
 from app.connectors.sources.slack.common import channel_fields
-from app.connectors.sources.slack.common.chat_author_backfill import start_chat_author_backfill
+from app.connectors.sources.slack.common.chat_author_backfill import (
+    start_chat_author_backfill,
+)
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.common.people import file_uploader, message_authors

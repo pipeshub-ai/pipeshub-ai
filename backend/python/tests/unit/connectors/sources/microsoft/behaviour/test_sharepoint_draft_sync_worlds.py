@@ -85,6 +85,7 @@ class Settings:
     minor: bool
     approval: bool
     visibility: int
+    included: bool = False  # the connector's own setting: its admin asked for what is not published, too
 
     def wire(self) -> dict:
         return {"EnableMinorVersions": self.minor, "EnableModeration": self.approval,
@@ -195,7 +196,7 @@ class Item:
     # --- oracle
     def drafts_visible(self) -> bool:
         lib = self.lib
-        return lib.visibility == READER or (not lib.minor and not lib.approval)
+        return lib.included or lib.visibility == READER or (not lib.minor and not lib.approval)
 
     def shown(self) -> Version | None:
         if not self.history:
@@ -470,11 +471,13 @@ class Harness:
     """Runs the sync and plays the indexer. After a run (or, ``eager``, the moment a record event is published, as the
     asynchronous indexer may: before the run keeps a library's digest) it fetches each new or changed record. A fetch
     answered with an error indexing tries again keeps what the record had indexed and is tried again after the run, as
-    the waited-out retry would be; any other error leaves the record with nothing indexed."""
+    the waited-out retry would be; any other error leaves the record with nothing indexed. A record indexed at its
+    revision is not fetched again, as the indexer skips it (``connector_off_events.revision_indexed``)."""
 
     def __init__(self, world: World, connector, db: FakeRecordsDb, checkpoints: FakeCheckpointStore) -> None:
         self.world, self.connector, self.db, self.checkpoints = world, connector, db, checkpoints
         self.indexed: dict[str, str | None] = {}
+        self.indexed_revision: dict[str, str | None] = {}
         self.retry: set[str] = set()
         self.seen_content = 0
         self.seen_batches = 0
@@ -519,14 +522,21 @@ class Harness:
             await self.index_one(record.external_record_id)
 
     async def index_one(self, ext: str) -> None:
+        for gone in set(self.indexed_revision) - set(self.db.records):
+            del self.indexed_revision[gone]
         stored = self.db.records.get(ext)
         if stored is None:
             self.retry.discard(ext)
             return
+        revision = stored.external_revision_id
+        if ext not in self.retry and self.indexed_revision.get(ext) == revision:
+            return
         try:
             self.indexed[ext] = await self.fetch(stored)
+            self.indexed_revision[ext] = revision
             self.retry.discard(ext)
         except HTTPException as refused:
+            self.indexed_revision.pop(ext, None)
             if refused.status_code in RETRIED:
                 self.retry.add(ext)
             else:
@@ -540,7 +550,7 @@ class Harness:
             url = await self.connector.get_signed_url(record)
             return world.text_of_url(item, url)
         item = next(i for i in world.pages.values() if i.uid == record.external_record_id)
-        html = await self.connector._get_page_content(SITE_ID, record.external_record_id)
+        html = await self.connector._get_page_content(SITE_ID, record.external_record_id, record.external_revision_id)
         return next((v.text for v in item.history if v.text in (html or "")), None)
 
     def verdicts(self) -> list[tuple[str, str, str]]:
@@ -619,7 +629,14 @@ def token_of(checkpoints: FakeCheckpointStore) -> str | None:
 
 
 # ---------------------------------------------------------------- generated worlds
-async def _generated_worlds(make_world, *, eager: bool) -> tuple[Counter, list]:
+def include_unpublished(h: Harness, on: object) -> None:
+    """The admin saves the connector's setting; ``None``: it was never saved."""
+    h.world.lib.included = h.world.pages_lib.included = on is True
+    h.connector.config_service.config["filters"] = {"sync": {"values": {} if on is None else {
+        "include_unpublished": {"operator": "is", "type": "boolean", "value": on}}}}
+
+
+async def _generated_worlds(make_world, *, eager: bool, switched: bool = False) -> tuple[Counter, list]:
     totals: Counter = Counter()
     overs: list = []
     for w in range(WORLDS):
@@ -628,6 +645,9 @@ async def _generated_worlds(make_world, *, eager: bool) -> tuple[Counter, list]:
         rng = random.Random(seed ^ 0x5EC92)
         for run in range(RUNS):
             done = h.world.act() if run else []
+            if switched and h.world.rng.random() < 0.4:
+                include_unpublished(h, not h.world.lib.included)
+                done.append(f"included:{h.world.lib.included}")
             fault = rng.random() < 0.3 and run not in (0, RUNS - 1)
             kind = rng.choice(["page", "item", "settings", "flip"]) if fault else None
             digest_before = digest_key(h.checkpoints, "library/")
@@ -644,11 +664,12 @@ async def _generated_worlds(make_world, *, eager: bool) -> tuple[Counter, list]:
             h.world.fail_next_page, h.world.fail_item_state, h.world.fail_settings = False, set(), False
             h.world.flip_mid_run = None
             if kind in ("page", "item") and not h.connector._health.complete:
-                # An incomplete listing keeps neither a new delta token nor a new digest. The changes, which are read
+                # An incomplete listing keeps neither a new delta token nor a new digest: it withdraws the one before
+                # when it found other settings. The changes, which are read
                 # before a library is listed again, keep theirs.
                 if token_of(h.checkpoints) not in (token_before, None, h.world.changes_link):
                     overs.append((seed, run, kind, "new delta token after a failed listing", done))
-                if digest_key(h.checkpoints, "library/") != digest_before and kind == "page":
+                if digest_key(h.checkpoints, "library/") not in (digest_before, "unsettled") and kind == "page":
                     overs.append((seed, run, kind, "digest kept after a failed page", done))
                 totals[f"fault-{kind}-seen"] += 1
             if not fault:
@@ -692,7 +713,7 @@ async def test_partial_listing_failure_keeps_no_digest_and_no_token(make_world) 
     h.world.fail_next_page = True
     await h.run()
     assert not h.connector._health.complete
-    assert digest_key(h.checkpoints, "library/") == digest, "digest kept after an incomplete listing"
+    assert digest_key(h.checkpoints, "library/") == "unsettled", "neither the new settings are kept nor the ones before"
     assert token_of(h.checkpoints) in (token, None)  # page 1's nextLink may be kept, never a new deltaLink
     h.world.fail_next_page = False
     await h.run()

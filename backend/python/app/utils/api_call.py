@@ -21,6 +21,7 @@ from app.connectors.core.base.error.stream_errors import (
     SOURCE_REFUSAL_HEADER,
     SOURCE_WAIT_HEADER,
     SOURCE_WAIT_SETTLING,
+    STREAM_PADDED_HEADER,
 )
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.base_client import parse_retry_after
@@ -346,7 +347,11 @@ async def _call_once(
                     digest = _declared_digest(response.headers)  # said by a sender that knows what the body must be (a stored file): checked as it is read
 
                     if spool_body and not is_json:
-                        data = await _read_spooled(response, max_bytes, size_hint, digest, deadline=deadline)
+                        # A connector still building its answer pads it and caps the time itself; the read limit still holds.
+                        padded = response.headers.get(STREAM_PADDED_HEADER) == "1"
+                        data = await _read_spooled(
+                            response, max_bytes, size_hint, digest, deadline=None if padded else deadline,
+                        )
                         if isinstance(data, SpoolHandle):
                             held.append(data)
                         return {"is_json": False, "data": data}
