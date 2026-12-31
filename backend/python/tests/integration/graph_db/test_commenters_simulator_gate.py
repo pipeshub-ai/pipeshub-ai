@@ -131,10 +131,11 @@ class Sim:
 
     async def issues(self) -> list[dict[str, Any]]:
         """Every issue the sync account is served: id, key, project, reporter, assignee, creator."""
+        keys = [p["key"] for p in await self.call("GET", "/rest/api/3/project")]
         out, token = [], None
         while True:
             page = await self.call("POST", "/rest/api/3/search/jql", {
-                "jql": "order by id", "fields": ["project", "reporter", "assignee", "creator"], "maxResults": 100,
+                "jql": f"project in ({', '.join(keys)}) order by id", "fields": ["project", "reporter", "assignee", "creator"], "maxResults": 100,
                 **({"nextPageToken": token} if token else {})})
             out += page["issues"]
             token = page.get("nextPageToken")
