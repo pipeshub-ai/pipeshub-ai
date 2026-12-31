@@ -176,6 +176,26 @@ def test_a_record_linked_at_its_source_stays_cited_when_parts_are_numbered_one_b
     assert [c["chunkIndex"] for c in citations] == [1, 2, 3]
 
 
+@pytest.mark.parametrize("linked_first", [True, False])
+def test_a_record_linked_at_its_source_and_cited_by_its_page_is_one_source(request: pytest.FixtureRequest, *, linked_first: bool) -> None:
+    request.addfinalizer(forget_app_types)
+    remember_app_types({"conf-1": "Confluence"})
+    held = "https://wiki.example/plan"
+    record = {"id": "rec-1", "virtual_record_id": "v1", "record_name": "Plan", "connector_name": "CONFLUENCE", "connector_id": "conf-1", "weburl": held}
+
+    def normalize(text: str) -> tuple[str, list[dict]]:
+        return normalize_citations_and_chunks(
+            text, [], [], ref_to_url={"ref1": "/record/rec-1", "ref2": PAGE_B}, virtual_record_id_to_result={"v1": record}, web_records=[],
+        )
+
+    texts = [f"See [Plan]({held}).", "As the plan says [1](ref1), and more [2](ref2)."]
+    parts = [({"type": "text", "content": text}, False) for text in (texts if linked_first else texts[::-1])]
+    answer, citations = respond._number_each_part(parts, normalize)
+    assert sorted(c["metadata"]["webUrl"] for c in citations) == sorted([held, PAGE_B])
+    assert [c["chunkIndex"] for c in citations] == [1, 2]
+    assert "[1](/record/rec-1)" in answer and f"[2]({PAGE_B})" in answer and f"[Plan]({held})" in answer
+
+
 @pytest.mark.parametrize("shown", ["???", ""])
 async def test_an_error_answer_saves_no_citation_and_no_link_to_one(shown: str) -> None:
     # Something unreadable shown, or nothing at all: the answer is the timeout sentence, and the sub-agent's text

@@ -870,8 +870,14 @@ def _shared_numbers(
     def shared(chip: re.Match[str]) -> str:
         url, own_number = chip["url"], int(chip["num"])
         if url not in numbers and own_number in by_number:
-            numbers[url] = len(citations) + 1
-            citations.append({**by_number[own_number], "chunkIndex": numbers[url]})
+            # The same source under another address of it: a part before this one linked the record at its source.
+            found = {**by_number[own_number], "chunkIndex": len(citations) + 1}
+            numbers[url] = next(
+                (n for c in citations if {**c, "chunkIndex": 0} == {**found, "chunkIndex": 0} and (n := c["chunkIndex"])),
+                len(citations) + 1,
+            )
+            if numbers[url] > len(citations):
+                citations.append(found)
         return f"{chip['space']}[{numbers[url]}]({url})" if url in numbers else chip.group(0)
 
     seen = {int(chip["num"]) for chip in _CITATION_CHIP.finditer(text)}
