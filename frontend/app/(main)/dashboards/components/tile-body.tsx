@@ -96,9 +96,10 @@ function LineBody({ result, title, atLeast, asTable }: TileBodyProps) {
         format={format}
         asTable={asTable}
         heads={{ point: t('dashboards.chart.month'), count: t('dashboards.chart.records') }}
-        summary={highest && last
-          ? t('dashboards.chart.lineSummary', { title, from: points[0].label, to: last.label, value: format(last.count), highest: format(highest.count), month: highest.label })
-          : title}
+        // Of months counted so far, another may turn out to be the highest.
+        summary={!highest || !last ? title : atLeast
+          ? t('dashboards.chart.lineSummarySoFar', { title, from: points[0].label, to: last.label, value: format(last.count) })
+          : t('dashboards.chart.lineSummary', { title, from: points[0].label, to: last.label, value: format(last.count), highest: format(highest.count), month: highest.label })}
       />
       {result.ungrouped ? <Note>{t('dashboards.tile.ungrouped', { value: format(result.ungrouped) })}</Note> : null}
       {result.olderRecords ? <Note>{t('dashboards.tile.older', { value: format(result.olderRecords) })}</Note> : null}

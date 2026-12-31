@@ -5311,6 +5311,12 @@
           "throttled": "Pausiert: {{source}} hat um langsameres Lesen gebeten · weiter ca. {{time}}",
           "stalled": "Seit {{n, number}} Min. kein Fortschritt. Die Quelle ist eventuell langsam oder nicht erreichbar."
         },
+        "leftOutBy": {
+          "folder": "durch den Ordnerfilter ausgeschlossen: {{n, number}}",
+          "date": "durch einen Datumsfilter ausgeschlossen: {{n, number}}",
+          "extension": "durch den Filter für Dateiendungen ausgeschlossen: {{n, number}}",
+          "created_by": "durch den Filter „Created by“ ausgeschlossen: {{n, number}}"
+        },
         "indexing": {
           "left": "Wird durchsuchbar gemacht · verbleibend: {{n, number}}",
           "leftWithEta": "Wird durchsuchbar gemacht · verbleibend: {{n, number}} · {{eta}}",
@@ -5591,9 +5597,9 @@
           "peopleNamesFirst": "Die ersten {{shown}} GitHub-Namen: {{names}}",
           "peopleFix": "Lösung: Verifizieren Sie die Domain Ihres Unternehmens in der GitHub-Organisation und verbinden Sie den Konnektor mit dem Konto eines Organisationsinhabers. Oder bitten Sie jede Person, in ihrem GitHub-Profil eine E-Mail-Adresse zu zeigen; für externe Mitarbeitende ist das der einzige Weg. Es muss die Adresse sein, die sie in PipesHub verwendet, und es kann einen Tag dauern, bis sie bemerkt wird.",
           "peopleUnread": "Die letzte Synchronisierung konnte nicht alle Personen in GitHub lesen. Es können also weitere Personen nicht verknüpft sein, die hier nicht genannt sind. Die nächste Synchronisierung versucht es erneut. Wenn dieser Hinweis bleibt, verbinden Sie den Konnektor mit dem Konto eines Organisationsinhabers.",
-          "rebuild": "Der Berechtigungsindex dieses Konnektors muss vollständig neu aufgebaut werden. Bis dahin prüft die Suche jedes Ergebnis, sodass dadurch nichts verborgen wird.",
           "unfinished": "Eine Berechtigungsänderung wurde nicht sauber abgeschlossen. Bitten Sie die Person, die PipesHub betreibt, den Berechtigungsindex dieses Konnektors zu prüfen.",
           "stale": "Einige Elemente konnten von der schnelleren Suche nicht geprüft werden und werden stattdessen von der klassischen Suche gefunden.",
+          "late": "Berechtigungsaktualisierungen für diesen Konnektor sind seit über einem Tag nicht abgeschlossen. Bei einem sehr großen Konnektor kann das normal sein. Bitten Sie andernfalls die Person, die PipesHub betreibt, zu prüfen, ob der Indexierungsdienst läuft.",
           "sweep": "Berechtigungsaktualisierungen für diesen Konnektor schlagen wiederholt fehl. Bitten Sie die Person, die PipesHub betreibt, die Protokolle zu prüfen.",
           "other": "Bei den Berechtigungen dieses Konnektors muss sich jemand etwas ansehen.",
           "unreadable": "Die Liste der Ordner, die auf ein Update warten, kann nicht gelesen werden. Bitten Sie die Person, die PipesHub betreibt, den Berechtigungsindex dieses Konnektors neu aufzubauen. Die Suche prüft währenddessen jedes Ergebnis."
@@ -5692,6 +5698,18 @@
           "rateLimited": "Zu viele Versuche. Versuchen Sie es in einer Minute erneut.",
           "cancelled": "Sie haben die Anmeldung abgebrochen.",
           "signInFailed": "Die Anmeldung wurde nicht abgeschlossen. Versuchen Sie es erneut."
+        },
+        "workspace": {
+          "noun": "Arbeitsbereich",
+          "connectorNoun": "Konnektor",
+          "chooseNamed": "Wählen Sie {{workspace}} aus, wenn {{source}} danach fragt.",
+          "askNamed": "{{source}} fragt eventuell, welchen Arbeitsbereich Sie wählen möchten. Ihr Administrator kann Ihnen sagen, welchen {{name}} verwendet.",
+          "tokenChooseNamed": "Erstellen Sie das Token in {{workspace}}.",
+          "tokenAskNamed": "Ihr Administrator kann Ihnen sagen, welchen {{source}}-Arbeitsbereich {{name}} verwendet.",
+          "choose": "Wählen Sie den Arbeitsbereich {{workspace}} aus, wenn {{source}} danach fragt.",
+          "ask": "{{source}} fragt eventuell, welchen Arbeitsbereich Sie wählen möchten. Ihr Administrator kann Ihnen sagen, welchen der Konnektor {{name}} verwendet.",
+          "tokenChoose": "Erstellen Sie das Token im Arbeitsbereich {{workspace}}.",
+          "tokenAsk": "Ihr Administrator kann Ihnen sagen, welchen {{source}}-Arbeitsbereich der Konnektor {{name}} verwendet."
         },
         "mine": {
           "title": "Konnektoren, die Ihr Konto benötigen",
@@ -12942,7 +12960,8 @@
       "measure": "Kennzahl",
       "value": "Wert",
       "barSummary": "{{title}}. Balkendiagramm. Größte Gruppe: {{label}}, {{value}}.",
-      "lineSummary": "{{title}}. Liniendiagramm, {{from}} bis {{to}}. Aktuell: {{value}}. Höchster Wert: {{highest}} im {{month}}."
+      "lineSummary": "{{title}}. Liniendiagramm, {{from}} bis {{to}}. Aktuell: {{value}}. Höchster Wert: {{highest}} im {{month}}.",
+      "lineSummarySoFar": "{{title}}. Liniendiagramm, {{from}} bis {{to}}. Aktuell: {{value}}."
     },
     "measures": {
       "sum": "Summe: {{field}}",

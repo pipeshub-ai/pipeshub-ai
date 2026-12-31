@@ -211,6 +211,7 @@ test.describe('by keyboard alone', () => {
     await tabTo(page, /^Created by month\. Line chart/, 'img');
     await page.keyboard.press('ArrowLeft');
     await expect(page.getByTestId('chart-reading')).toHaveText('19May 2026');
+    await expect(page.getByText('May 2026: 19', { exact: true })).toBeAttached();
 
     await tabTo(page, 'Show more', 'button');
     await page.keyboard.press('Enter');
@@ -219,6 +220,15 @@ test.describe('by keyboard alone', () => {
 
   test('delete asks first and goes back to the list', async ({ page }) => {
     const world = await serveDashboards(page, EVERYDAY);
+    await page.goto('/dashboards/');
+    const ofTheRow = page.getByRole('button', { name: `More options for ${TITLE}` });
+    await ofTheRow.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(ofTheRow).toBeFocused();
     await page.goto(PAGE);
     await tabTo(page, 'Options for this dashboard', 'button');
     await page.keyboard.press('Enter');
@@ -232,7 +242,8 @@ test.describe('by keyboard alone', () => {
     await expect(dialog).toHaveCount(0);
     expect(world.deleted).toEqual([]);
 
-    await tabTo(page, 'Options for this dashboard', 'button');
+    // The keyboard is back where it was.
+    await expect(page.getByRole('button', { name: 'Options for this dashboard' })).toBeFocused();
     await page.keyboard.press('Enter');
     await page.keyboard.press('Enter');
     await expect(dialog).toBeVisible();

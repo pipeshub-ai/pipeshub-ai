@@ -30,6 +30,11 @@ afterEach(() => {
   useToastStore.setState({ toasts: [] });
 });
 
+function opensOne() {
+  api.open.mockResolvedValue(dashboard([tile({ id: 't1' })]));
+  api.results.mockResolvedValue(answer([result('t1')]));
+}
+
 const toasts = () => useToastStore.getState().toasts.map((t) => `${t.variant}:${t.title}`);
 
 async function chooseDelete(name: string) {
@@ -107,6 +112,23 @@ describe('deleting', () => {
   });
 
   it.each([
+    ['the list', '', 'More options for Overdue'],
+    ['its own page', 'dashboardId=d-1', 'Options for this dashboard'],
+  ])('gives the keyboard back to the menu it came from, after Cancel and after Escape (%s)', async (_name, query, menu) => {
+    opensOne();
+    go(query);
+    renderPage();
+    for (const leave of [
+      (dialog: HTMLElement) => fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' })),
+      (dialog: HTMLElement) => fireEvent.keyDown(dialog, { key: 'Escape' }),
+    ]) {
+      leave(await chooseDelete(menu));
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe(menu));
+    }
+  });
+
+  it.each([
     ['deleted', () => api.remove.mockResolvedValue(undefined)],
     ['already gone', () => api.remove.mockRejectedValue(failure(404))],
   ])('takes the row away (%s) and keeps the focus in the list', async (_name, arrange) => {
@@ -134,13 +156,32 @@ describe('deleting', () => {
 
   it('from its own page goes back to the list', async () => {
     go('dashboardId=d-1');
-    api.open.mockResolvedValue(dashboard([tile({ id: 't1' })]));
-    api.results.mockResolvedValue(answer([result('t1')]));
+    opensOne();
     api.remove.mockResolvedValue(undefined);
     renderPage();
     const dialog = await chooseDelete('Options for this dashboard');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/dashboards/'));
     expect(api.remove).toHaveBeenCalledWith('d-1');
+  });
+
+  it.each([
+    ['another dashboard', '/dashboards/?dashboardId=d-2', false],
+    ['another page', '/chat/', false],
+    ['the closed page of the same one', '/dashboards/?dashboardId=d-1', true],
+  ])('that ends late goes back to the list only from the dashboard it deleted: the person is on %s', async (_name, now, goes) => {
+    go('dashboardId=d-1');
+    opensOne();
+    const late = deferred<void>();
+    api.remove.mockReturnValue(late.promise);
+    renderPage();
+    const dialog = await chooseDelete('Options for this dashboard');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    // The page of the dashboard is gone before the answer comes: left, or closed by a refusal.
+    cleanup();
+    window.history.replaceState(null, '', now);
+    await act(async () => late.resolve());
+    expect(toasts()).toEqual(['success:Dashboard deleted']);
+    expect(router.replace.mock.calls).toEqual(goes ? [['/dashboards/']] : []);
   });
 });

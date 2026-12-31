@@ -233,15 +233,27 @@ def _one_address(entry: str | None) -> str | None:
 _EMPTY_GROUP = re.compile(r'(?:[^:<>"@,\\]|"(?:[^"\\]|\\.)*")*:\s*;?')
 
 
+def _is_empty_group(text: str) -> bool:
+    """``text`` is a group that names no member. Comments are taken out first, by the same reader as an address's,
+    so one inside the name ("Team (a@x.com):;") is no part of it, and one left open ("Team (private:;") is no group."""
+    segments = _segments(text)
+    return segments is not None and _EMPTY_GROUP.fullmatch("".join(segment for segment, _ in segments).strip()) is not None
+
+
 @dataclass(frozen=True)
 class MailAddressList:
-    """What a recipient list gives: its addresses in stored form, and how many entries held no address.
+    """What a recipient list gives: its addresses in stored form, and its entries that held no address, by kind.
 
-    ``unparsed`` is the count the ruling "not an address is absent, raw kept, counted" asks for; the raw value
-    stays in the source's own field (``to``, ``cc``)."""
+    The raw values stay in the source's own field (``to``, ``cc``); only these counts leave this module."""
 
     addresses: list[str]
-    unparsed: int
+    legacy_dn: int = 0
+    no_address: int = 0
+    malformed: int = 0
+
+    @property
+    def unparsed(self) -> int:
+        return self.legacy_dn + self.no_address + self.malformed
 
     def known(self) -> list[str] | None:
         """The addresses as a stored list, or ``None`` (unknown) when entries were given and none was an address:
@@ -252,13 +264,18 @@ class MailAddressList:
 def _collect(entries: Iterable[str | None], limit: int | None) -> MailAddressList:
     found: list[str] = []
     seen: set[str] = set()
-    unparsed = 0
+    kinds = {"legacy_dn": 0, "no_address": 0, "malformed": 0}
     for entry in entries:
         address = _one_address(entry)
         if address is None:
+            text = unicodedata.normalize("NFC", entry).strip() if entry else ""
             # An entry with no text (a Graph recipient with no address) is a recipient all the same.
-            if not (entry and _EMPTY_GROUP.fullmatch(entry.strip())):
-                unparsed += 1
+            if not text:
+                kinds["no_address"] += 1
+            elif text.startswith("/"):
+                kinds["legacy_dn"] += 1
+            elif not _is_empty_group(text):
+                kinds["malformed"] += 1
             continue
         if address in seen:
             continue
@@ -266,7 +283,7 @@ def _collect(entries: Iterable[str | None], limit: int | None) -> MailAddressLis
         found.append(address)
         if limit is not None and len(found) >= limit:
             break
-    return MailAddressList(found, unparsed)
+    return MailAddressList(found, **kinds)
 
 
 def parse_address_header(
@@ -282,7 +299,7 @@ def parse_address_header(
     A source that gives one mailbox per entry (Graph's recipients) uses ``parse_address_entries``: joined into a
     header, an open comment, quote or angle bracket in one entry would swallow the separator before the next."""
     if raw is None:
-        return MailAddressList([], 0)
+        return MailAddressList([])
     header = raw if isinstance(raw, str) else ", ".join(entry for entry in raw if entry)
     return _collect(split_address_header(unicodedata.normalize("NFC", header)), limit)
 
@@ -295,7 +312,7 @@ def parse_address_entries(
     Each entry is parsed alone, never joined to or split from another, so its syntax cannot reach a neighbour; an
     entry that is not exactly one address (two mailboxes in it included) counts as unparsed."""
     if entries is None:
-        return MailAddressList([], 0)
+        return MailAddressList([])
     return _collect(entries, limit)
 
 

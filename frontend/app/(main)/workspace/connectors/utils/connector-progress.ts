@@ -157,6 +157,21 @@ export function leftOutCounts(run: SyncRun): { byFilters: number; unpublished: n
   return { byFilters: run.counts.filtered - unpublished, unpublished };
 }
 
+const FILTER_REASONS = new Set(['folder', 'date', 'extension', 'created_by']);
+
+/** What a run left out and which filter did it, biggest first: "6,589 left out by a date filter". */
+export function leftOutByReason(t: TFunction, run: SyncRun): string[] {
+  // Past the size where each file can be told apart, one may be counted twice.
+  if (run.approximate) return [];
+  return Object.entries(run.filteredByReason ?? {})
+    .filter(([, n]) => n > 0)
+    .sort(([, a], [, b]) => b - a)
+    .map(([reason, n]) =>
+      reason === 'unpublished' ? t(`${K}.run.unpublished`, { n })
+        : FILTER_REASONS.has(reason) ? t(`${K}.leftOutBy.${reason}`, { n })
+          : t(`${K}.run.leftOut`, { n }));
+}
+
 /** What the run is doing, in one line. */
 function describeRun(t: TFunction, run: SyncRun, source: string, now: number): ProgressLine {
   if (run.throttledUntil) {

@@ -5565,6 +5565,12 @@
           "throttled": "Pozastaveno: zdroj {{source}} požádal o zpomalení · pokračování přibližně {{time}}",
           "stalled": "Žádný postup za {{n, number}} min. Zdroj může být pomalý nebo nedostupný."
         },
+        "leftOutBy": {
+          "folder": "vyřazeno filtrem složek: {{n, number}}",
+          "date": "vyřazeno filtrem data: {{n, number}}",
+          "extension": "vyřazeno filtrem přípony souboru: {{n, number}}",
+          "created_by": "vyřazeno filtrem „Created by“: {{n, number}}"
+        },
         "indexing": {
           "left": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}}",
           "leftWithEta": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}} · {{eta}}",
@@ -5849,9 +5855,9 @@
           "peopleNamesFirst": "Prvních {{shown}} jmen na GitHubu: {{names}}",
           "peopleFix": "Řešení: ověřte doménu své firmy v organizaci na GitHubu a připojte se účtem vlastníka organizace. Nebo požádejte každou osobu, aby ve svém profilu na GitHubu zobrazila e-mailovou adresu; u externích spolupracovníků je to jediná možnost. Musí to být adresa, kterou používá v PipesHubu, a může trvat den, než se projeví.",
           "peopleUnread": "Poslední synchronizace nedokázala načíst všechny osoby z GitHubu, takže mohou být nepropojené i další, které zde nejsou uvedeny. Příští synchronizace to zkusí znovu. Pokud toto upozornění přetrvá, připojte se účtem vlastníka organizace.",
-          "rebuild": "Index oprávnění tohoto konektoru je nutné zcela znovu vytvořit. Do té doby vyhledávání kontroluje každý výsledek, takže kvůli tomu nic není skryto.",
           "unfinished": "Změna oprávnění neskončila čistě. Požádejte provozovatele PipesHub o kontrolu indexu oprávnění tohoto konektoru.",
           "stale": "Některé položky rychlejší vyhledávání nemohlo zkontrolovat, a jsou proto nalezeny klasickým vyhledáváním.",
+          "late": "Aktualizace oprávnění tohoto konektoru se nedokončily déle než den. U velmi velkého konektoru to může být normální. Jinak požádejte provozovatele PipesHub, aby zkontroloval, zda běží služba indexování.",
           "sweep": "Aktualizace oprávnění tohoto konektoru opakovaně selhávají. Požádejte provozovatele PipesHub o kontrolu jeho protokolů.",
           "other": "Na oprávnění tohoto konektoru se musí někdo podívat.",
           "unreadable": "Seznam složek čekajících na aktualizaci nelze přečíst. Požádejte provozovatele PipesHub o opětovné vytvoření indexu oprávnění tohoto konektoru. Vyhledávání mezitím kontroluje každý výsledek."
@@ -5958,6 +5964,18 @@
           "rateLimited": "Příliš mnoho pokusů, zkuste to znovu za minutu.",
           "cancelled": "Přihlášení jste zrušili.",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu."
+        },
+        "workspace": {
+          "noun": "pracovní prostor",
+          "connectorNoun": "konektor",
+          "chooseNamed": "Až se {{source}} zeptá, vyberte {{workspace}}.",
+          "askNamed": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá {{name}}.",
+          "tokenChooseNamed": "Vytvořte token v {{workspace}}.",
+          "tokenAskNamed": "Správce vám řekne, který pracovní prostor {{source}} používá {{name}}.",
+          "choose": "Až se {{source}} zeptá, vyberte pracovní prostor {{workspace}}.",
+          "ask": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá konektor {{name}}.",
+          "tokenChoose": "Vytvořte token v pracovním prostoru {{workspace}}.",
+          "tokenAsk": "Správce vám řekne, který pracovní prostor {{source}} používá konektor {{name}}."
         },
         "mine": {
           "title": "Konektory, které potřebují váš účet",
@@ -13376,7 +13394,8 @@
       "measure": "Ukazatel",
       "value": "Hodnota",
       "barSummary": "{{title}}. Sloupcový graf. Největší: {{label}}, {{value}}.",
-      "lineSummary": "{{title}}. Spojnicový graf, {{from}} až {{to}}. Poslední: {{value}}. Nejvyšší: {{highest}}, {{month}}."
+      "lineSummary": "{{title}}. Spojnicový graf, {{from}} až {{to}}. Poslední: {{value}}. Nejvyšší: {{highest}}, {{month}}.",
+      "lineSummarySoFar": "{{title}}. Spojnicový graf, {{from}} až {{to}}. Poslední: {{value}}."
     },
     "measures": {
       "sum": "Součet: {{field}}",

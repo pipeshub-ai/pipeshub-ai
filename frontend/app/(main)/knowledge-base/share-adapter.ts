@@ -6,6 +6,8 @@ import { fetchShareUsersPaginated } from '@/app/components/share/utils';
 import { i18n } from '@/lib/i18n';
 
 const BASE = '/api/v1/knowledgeBase';
+// The server lets only service accounts hold an address here; the permissions list carries no other mark of one.
+const SERVICE_ACCOUNT_EMAIL_SUFFIX = '@service.pipeshub.internal';
 
 /**
  * Creates a ShareAdapter for a Knowledge Base (Collection).
@@ -57,6 +59,7 @@ export function createKBShareAdapter(kbId: string): ShareAdapter {
           role: ((p.role as string) ?? (p.relationship as string) ?? 'READER') as ShareRole,
           isOwner: ((p.role as string) ?? (p.relationship as string)) === 'OWNER',
           isCurrentUser: !isTeam && id === currentUserId,
+          isServiceAccount: !isTeam && !!(p.email as string | undefined)?.toLowerCase().endsWith(SERVICE_ACCOUNT_EMAIL_SUFFIX),
           isLocked: !isTeam && !!creatorId && (isCreator(p) || ((p.role ?? p.relationship) === 'OWNER' && !viewerIsCreator && id !== currentUserId)),
         };
       });
@@ -86,6 +89,6 @@ export function createKBShareAdapter(kbId: string): ShareAdapter {
       await apiClient.delete(`${BASE}/${kbId}/permissions`, { data: payload, suppressErrorToast: true });
     },
 
-    getSharingUsersPaginated: fetchShareUsersPaginated,
+    getSharingUsersPaginated: (params) => fetchShareUsersPaginated({ ...params, includeServiceAccounts: true }),
   };
 }

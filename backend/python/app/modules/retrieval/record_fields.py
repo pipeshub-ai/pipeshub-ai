@@ -348,19 +348,19 @@ SINGLE_PERSON_ROLES: frozenset[str] = frozenset(
 )
 
 
-def holds_one_person_in_role(role: str | None, record_type: object) -> bool:
-    """Whether a record of ``record_type`` holds at most one person in ``role``: true of a role in
-    ``SINGLE_PERSON_ROLES`` except where the record type holds several writers (a chat record's authors)."""
+def holds_one_person_in_role(role: str | None, record_type: object, connector: object) -> bool:
+    """Whether a record of ``record_type`` from ``connector`` holds at most one person in ``role``: true of a role in
+    ``SINGLE_PERSON_ROLES`` except where the source's record holds several writers (a Slack chat record's authors)."""
     edges = ROLE_EDGES.get(role) if role else None
-    return bool(edges) and all(holds_one_person(EntityRelations(e), record_type) for e in edges)
+    return bool(edges) and all(holds_one_person(EntityRelations(e), record_type, connector) for e in edges)
 
 
-def writers_may_lack_edges(edges: Iterable[str], record_type: object) -> bool:
-    """Whether one of ``edges`` holds several writers on a record of ``record_type`` though it holds one person
-    elsewhere (a chat record's authors). The writer links only the writers that resolve to a person, so there no edge
-    of it never says nobody holds it."""
-    return any(EntityRelations(e) in SINGLE_PERSON_EDGES and not holds_one_person(EntityRelations(e), record_type)
-               for e in edges)
+def writers_may_lack_edges(edges: Iterable[str], record_type: object, connector: object) -> bool:
+    """Whether one of ``edges`` holds several writers on a record of ``record_type`` from ``connector`` though it holds
+    one person elsewhere (a Slack chat record's authors). The writer links only the writers that resolve to a person,
+    so there no edge of it never says nobody holds it."""
+    return any(EntityRelations(e) in SINGLE_PERSON_EDGES
+               and not holds_one_person(EntityRelations(e), record_type, connector) for e in edges)
 
 
 # Other names a question may use for a role.

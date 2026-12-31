@@ -180,6 +180,10 @@ describe('a tile says what state it is in', () => {
     cleanup();
     show({ status: 'partial', reason: 'whatever' as never, value: 5 });
     expect(figure()).toBeNull();
+    cleanup();
+    show({ status: 'ok', reason: 'whatever' as never, value: 5, total: 5 });
+    expect(figure()).toBeNull();
+    expect(screen.getByText('This tile needs a newer version of PipesHub.')).toBeTruthy();
   });
 
   it('the same words whatever the server says beside "nothing you can open"', () => {
@@ -348,6 +352,12 @@ describe('every tile with a number has a table view', () => {
     expect(screen.getByText('In earlier months: 8')).toBeTruthy();
     await choose('View as table');
     expect(cellsOf(screen.getByRole('table'))).toEqual([['Jun 2026', '0'], ['Jul 2026', '1,200'], ['Aug 2026', '2']]);
+  });
+
+  it('line, at least: every number is marked, and no claim about the highest month', () => {
+    const groups = [{ key: '2026-07', label: '2026-07', count: 4 }, { key: '2026-08', label: '2026-08', count: 3 }];
+    show({ status: 'partial', reason: 'at_least', value: 7, total: 7, groups }, { definition: { type: 'line', group_by: { month: 'created' } } });
+    expect(screen.getByRole('img', { name: 'Past due. Line chart, Jul 2026 to Aug 2026. Latest: ≥ 3.' })).toBeTruthy();
   });
 
   it('number, and what it counts on request', async () => {

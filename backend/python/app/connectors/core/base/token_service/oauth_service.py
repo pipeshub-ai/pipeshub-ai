@@ -324,6 +324,9 @@ class OAuthToken:
     account_id: Optional[str] = None
     team_id: Optional[str] = None
     id: Optional[str] = None  # Salesforce identity URL, ending in /<orgId>/<userId>
+    # Notion's token response names the workspace signed in to. Read at sign-in only: not part of to_dict.
+    workspace_id: Optional[str] = None
+    workspace_name: Optional[str] = None
 
     @property
     def is_expired(self) -> bool:

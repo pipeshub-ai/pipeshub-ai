@@ -32,7 +32,7 @@ export const source = (over: Record<string, unknown> = {}) => ({
   appGroup: 'Custom Sources',
   appDescription: 'Content that another system pushes into PipesHub',
   appCategories: [],
-  iconPath: '/icons/connectors/default.svg',
+  iconPath: '/icons/connectors/customsource.svg',
   supportedAuthTypes: ['NONE'],
   scope: 'team',
   isActive: true,
@@ -75,7 +75,12 @@ export async function stub(page: Page, over: Partial<Server> = {}): Promise<Serv
     if (path.startsWith('/api/v1/userGroups/users/')) return answer(route, [{ type: 'admin', name: 'admin' }]);
     // No licence notice on this server: an empty body would break the shell's banners.
     if (path === '/api/v1/license/notice') return answer(route, {}, 404);
-    if (path === '/api/v1/connectors/registry') return answer(route, { connectors: [] });
+    if (path === '/api/v1/connectors/registry') {
+      // As the server does: listed for the team while the switch is on, without anything of a single source.
+      const listed = server.flag && !server.flagsUnread && url.searchParams.get('scope') === 'team';
+      const type = source({ _key: undefined, name: 'Custom Source', isActive: undefined, isConfigured: undefined });
+      return answer(route, { connectors: listed ? [type] : [] });
+    }
     if (path === '/api/v1/connectors' && method === 'GET') return answer(route, { connectors: server.sources });
     if (path === '/api/v1/connectors' && method === 'POST') {
       const { instanceName } = request.postDataJSON() as { instanceName: string };

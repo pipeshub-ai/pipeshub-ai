@@ -47,6 +47,7 @@ export function DeleteDialog({ dashboard, onClose, onDeleted }: { dashboard: ToD
       confirmVariant="danger"
       isLoading={deleting}
       confirmLoadingLabel={t('action.deleting')}
+      returnFocus
       onConfirm={() => void confirm()}
     />
   );
