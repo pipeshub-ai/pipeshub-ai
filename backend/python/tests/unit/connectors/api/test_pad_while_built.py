@@ -26,6 +26,7 @@ from app.services.messaging import config as messaging_config
 from app.utils import api_call
 from app.utils.api_call import ApiCallError, ApiCallTimedOut, make_api_call
 from tests.support.eventually import until
+from tests.support.log_capture import logged_line
 from tests.support.settle import settle
 from tests.unit.services.messaging.spool_support import spool  # noqa: F401
 
@@ -164,7 +165,7 @@ async def test_a_failed_build_frees_its_response_when_the_client_hangs_up(limits
         with pytest.raises(ApiCallTimedOut):
             await download(url)
         await settle(response_ended.wait())
-    assert "record r-1" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "record r-1")
 
 
 @pytest.mark.parametrize("answer", [Response(b'{"detail":"gone"}', status_code=404), None], ids=["404", "none"])
