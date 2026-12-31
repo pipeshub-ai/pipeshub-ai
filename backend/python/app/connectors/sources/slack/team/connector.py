@@ -61,9 +61,6 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
 )
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
-from app.connectors.core.base.data_processor.data_source_entities_processor import (
-    DataSourceEntitiesProcessor,
-)
 from app.connectors.core.base.data_processor.record_links import (
     canonical_address,
     related_for_urls,
@@ -125,11 +122,7 @@ from app.connectors.sources.slack.common.chat_author_backfill import (
 from app.connectors.sources.slack.common.file_urls import slack_hosted_file_url
 from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.common.message_flags import message_flags
-from app.connectors.sources.slack.common.people import (
-    SLACKBOT_USER_ID,
-    file_uploader,
-    message_authors,
-)
+from app.connectors.sources.slack.common.people import file_uploader, message_authors
 from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
     sanitize_retry_after,
@@ -142,6 +135,11 @@ from app.connectors.sources.slack.common.token_renewal import (
     RenewingSlackDataSource,
     SlackTokenRenewal,
     source_outage,
+)
+from app.connectors.sources.slack.common.writers import (
+    SLACKBOT_USER_ID,
+    app_posted,
+    message_app_fields,
 )
 from app.ee.permission_sync.slack_team import SlackWorkspacePermissionsMixin
 from app.exceptions.non_retryable import NonRetryableError
@@ -176,7 +174,7 @@ from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_skipped_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -185,6 +183,9 @@ if TYPE_CHECKING:
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
     from app.connectors.core.base.data_store.data_store import DataStoreProvider
     from app.connectors.core.thread_pool import ThreadPoolLease
     from app.services.rate_budget import AccountBudget
@@ -904,6 +905,11 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "slack_workspace", self.connector_id, self.logger
             )
+            self._read_from_sync_point = False
+            app_messages_indexed = self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
+            if not app_messages_indexed:
+                # Before any record is written, so no answer over this sync reads as exact on who posted.
+                await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, True)
 
             # Phase 1 — Users (warms all user caches as a side-effect)
             await self._sync_users()
@@ -977,6 +983,14 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 )
                 raise RuntimeError("conversations.list failed; channels not listed were not synced")
 
+            if app_messages_indexed and not self._read_from_sync_point and not self._full_sync_read_failed:
+                try:
+                    await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, False)
+                except Exception as exc:
+                    # The mark stays: answers on who posted keep saying they may miss app-only records.
+                    log_skipped_failure(
+                        self.logger, "slack.app_messages_mark.not_cleared", exc, connector_id=self.connector_id,
+                    )
             self.logger.info("✅ Slack sync complete")
 
         except SlackTokenRefusedError:
@@ -1587,6 +1601,9 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         )
         last_data     = await self.messages_sync_point.read_sync_point(sync_key)
         last_ts: Optional[str] = last_data.get("last_sync_time") if last_data else None
+        if last_ts:
+            # Not every conversation is read from its start: app-only records skipped before stay unread.
+            self._read_from_sync_point = True
         self.logger.debug(
             f"[MsgSync] sync_point read: key={sync_key!r}, "
             f"last_data={last_data!r}, last_ts_from_checkpoint={last_ts!r}"
@@ -2138,6 +2155,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags(burst.messages),
+                **message_app_fields(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2491,7 +2509,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             IndexingFilterKey.BOT_MESSAGES
         )
         if not bot_messages_enabled and all(
-            self._is_bot_message(m) for m in burst.messages
+            app_posted(m) for m in burst.messages
         ):
             self.logger.debug(
                 f"[BotFilter] Skipping all-bot burst in channel={ctx.channel_id} "
@@ -2589,6 +2607,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags(burst.messages),
+                **message_app_fields(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2626,7 +2645,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # RecordGroup). Bot replies in user-parent threads are still
                 # indexed because those flow through the normal thread path
                 # downstream.
-                if not bot_messages_enabled and self._is_bot_message(msg):
+                if not bot_messages_enabled and app_posted(msg):
                     self.logger.debug(
                         f"[BotFilter] Skipping bot-parent thread ts={ts} in "
                         f"channel={ctx.channel_id}"
@@ -2663,7 +2682,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # `_process_thread`/`_process_thread_incremental` and never reach this
         # method, so a bot reply in a user thread is unaffected.
         if (
-            self._is_bot_message(msg)
+            app_posted(msg)
             and not self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
         ):
             self.logger.debug(
@@ -2753,6 +2772,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 involved_user_source_ids=[msg.get("user", "")] if msg.get("user") else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags([msg]),
+                **message_app_fields([msg]),
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
@@ -3119,6 +3139,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 involved_user_source_ids=[user_id] if user_id else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags([msg]),
+                **message_app_fields([msg]),
                 # Rebuilt for a reindex, which leaves the link records alone: None keeps
                 # the message's link edges as they are, in step with those records.
                 related_external_records=None,
@@ -3260,7 +3281,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         """A bot parent is not retried while bot messages are not indexed."""
         if self.indexing_filters.is_enabled(
             IndexingFilterKey.BOT_MESSAGES
-        ) or not self._is_bot_message(parent):
+        ) or not app_posted(parent):
             return False
         self.logger.debug(
             f"Thread ts={ts} in {channel_id} has a bot parent and bot messages "
@@ -3454,7 +3475,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # when bot indexing is off; otherwise they participate in
                 # thread-growth detection like any other thread parent.
                 if (
-                    md.get("bot_id")
+                    app_posted(md)
                     and not md.get("user")
                     and not bot_messages_enabled
                 ):
@@ -3465,7 +3486,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 if md.get("thread_ts") == ts:
                     # Bot-parent threads: skip when filter is off
                     # (no parent record, no thread RG, no replies).
-                    if not bot_messages_enabled and self._is_bot_message(md):
+                    if not bot_messages_enabled and app_posted(md):
                         continue
                     try:
                         parent = md
@@ -3961,7 +3982,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # bot indexing is off. With the filter on, treat them like
                 # user messages so edits / thread growth flow through.
                 if (
-                    md.get("bot_id")
+                    app_posted(md)
                     and not md.get("user")
                     and not bot_messages_enabled
                 ):
@@ -3978,7 +3999,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     continue
 
 
-                if not bot_messages_enabled and self._is_bot_message(md):
+                if not bot_messages_enabled and app_posted(md):
                     continue
 
                 try:
@@ -4094,6 +4115,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 involved_user_source_ids=[md.get("user", "")] if md.get("user") else [],
                 authors=message_authors([md], ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags([md]),
+                **message_app_fields([md]),
                 related_external_records=self._related_for_messages([md]),
             )
             await self.data_entities_processor.on_record_content_update(updated_rec)
@@ -4666,10 +4688,6 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         return related_for_urls([
             url for msg in msgs for url in self._extract_urls(msg.get("text", ""))
         ])
-
-    @staticmethod
-    def _is_bot_message(msg: dict[str, Any]) -> bool:
-        return bool(msg.get("bot_id")) or msg.get("subtype") == "bot_message"
 
     @staticmethod
     def _bot_display_name(msg: dict[str, Any]) -> Optional[str]:

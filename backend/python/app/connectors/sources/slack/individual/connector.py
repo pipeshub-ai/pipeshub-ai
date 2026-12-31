@@ -60,9 +60,6 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import BaseConnector
-from app.connectors.core.base.data_processor.data_source_entities_processor import (
-    DataSourceEntitiesProcessor,
-)
 from app.connectors.core.base.data_processor.record_links import (
     canonical_address,
     related_for_urls,
@@ -135,6 +132,7 @@ from app.connectors.sources.slack.common.token_renewal import (
     SlackTokenRenewal,
     source_outage,
 )
+from app.connectors.sources.slack.common.writers import message_app_fields
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -173,6 +171,9 @@ if TYPE_CHECKING:
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
     from app.connectors.core.base.data_store.data_store import DataStoreProvider
     from app.models.permission import Permission
     from app.services.rate_budget import AccountBudget
@@ -1979,6 +1980,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags(burst.messages),
+                **message_app_fields(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2377,6 +2379,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 involved_user_source_ids=burst_authors,
                 authors=message_authors(burst.messages, ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags(burst.messages),
+                **message_app_fields(burst.messages),
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
@@ -2514,6 +2517,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 involved_user_source_ids=[msg.get("user", "")] if msg.get("user") else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags([msg]),
+                **message_app_fields([msg]),
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
@@ -2833,6 +2837,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 involved_user_source_ids=[user_id] if user_id else [],
                 authors=message_authors([msg], ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags([msg]),
+                **message_app_fields([msg]),
                 # Rebuilt for a reindex, which leaves the link records alone: None keeps
                 # the message's link edges as they are, in step with those records.
                 related_external_records=None,
@@ -3475,6 +3480,7 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
                 involved_user_source_ids=[md.get("user", "")] if md.get("user") else [],
                 authors=message_authors([md], ctx.user_id_to_email, ctx.user_id_to_name),
                 **message_flags([md]),
+                **message_app_fields([md]),
                 related_external_records=self._related_for_messages([md]),
             )
             await self.data_entities_processor.on_record_content_update(updated_rec)

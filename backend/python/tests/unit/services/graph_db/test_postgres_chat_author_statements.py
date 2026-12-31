@@ -50,3 +50,11 @@ def test_the_copied_edge_is_the_connector_writers_edge() -> None:
     for key in ("'edgeType', $4::text", "'origin', $6::text", "'source', r.doc->'connectorId'", "'sourceTimestamp', r.doc->'sourceCreatedAtTimestamp'",
                 "'createdAtTimestamp'", "'updatedAtTimestamp'", "jsonb_strip_nulls("):
         assert key in copy, key
+
+
+def test_only_people_are_found_bare_and_copied() -> None:
+    """A member node that is a service account (by ``kind`` or, before ``kind``, by the reserved address) is never an author."""
+    for tag in ("graph.bare_chat_records", "graph.copy_chat_authors"):
+        sql = _sent(tag)
+        assert "coalesce(u.doc->>'kind', '') <> 'service'" in sql, tag
+        assert "<> '@service.pipeshub.internal'" in sql, tag

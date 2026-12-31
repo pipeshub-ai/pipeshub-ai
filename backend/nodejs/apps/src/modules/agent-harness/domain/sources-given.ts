@@ -3,7 +3,9 @@ import {
   countedIds,
   parseSourcesRead,
   readAsAgent,
+  readByAsker,
   withoutReadAsAgent,
+  withTalliesCounted,
 } from './sources-read';
 import { parseTurnLabel } from './turn-labels';
 
@@ -34,6 +36,11 @@ export interface SourcesGiven {
   read?: string[];
   /** Those of the ids here that every one of those runs only counted (`SourcesRead.counted`). */
   counted?: string[];
+  /**
+   * Those of `read` and `asAgents` that nothing but the figures of the asker's own earlier answers rest on
+   * (`SourcesRead.tallied`): they count for everyone else.
+   */
+  tallied?: string[];
   /**
    * What those runs read as a service agent's own identity, by agent: `read` holds these ids too. The answer stays, for
    * its asker as for anyone, only while the agent can still open them.
@@ -183,8 +190,14 @@ const idsNamed = (part: SourcesGiven): string[] => [
 
 /** The ids of `part` its answers say something of, beyond how many there are. */
 const idsTold = (part: SourcesGiven): string[] => {
-  const counted = new Set(part.counted ?? []);
+  const counted = new Set([...(part.counted ?? []), ...(part.tallied ?? [])]);
   return idsNamed(part).filter((id) => !counted.has(id));
+};
+
+/** The ids of `part` that count for the person who asked as well. */
+const idsBeyondTallies = (part: SourcesGiven): string[] => {
+  const tallied = new Set(part.tallied ?? []);
+  return idsNamed(part).filter((id) => !tallied.has(id));
 };
 
 /** Whether a file made of what `part` stands for names all it can repeat. */
@@ -259,20 +272,36 @@ export function joinSourcesGiven(
   const counted = sorted(
     all.flatMap((part) => part.counted ?? []).filter((id) => !told.has(id)),
   );
+  const beyondTallies = new Set(all.flatMap(idsBeyondTallies));
+  const onlyTallied = new Set(
+    all
+      .flatMap((part) => part.tallied ?? [])
+      .filter((id) => !beyondTallies.has(id)),
+  );
   const overRead = read.length > MAX_READ_GIVEN;
-  // The ids the asker could open go first: those are the ones a file of theirs must name.
+  // The ids the asker could open go first: those are the ones a file of theirs must name. What only a figure rests on
+  // goes last.
+  const rankOf = (id: string): number =>
+    onlyTallied.has(id) ? 2 : opened.has(id) ? 0 : 1;
   const kept = overRead
     ? sorted(
-        [
-          ...read.filter((id) => opened.has(id)),
-          ...read.filter((id) => !opened.has(id)),
-        ].slice(0, MAX_READ_GIVEN),
+        [...read]
+          .sort((a, b) => rankOf(a) - rankOf(b))
+          .slice(0, MAX_READ_GIVEN),
       )
     : read;
   const mayLack = kept.filter((id) => !opened.has(id));
   const cut = over || overRead || all.some((part) => part.readCut === true);
   const complete = !over && all.every((part) => part.complete);
   const allNamed = !over && !overRead && all.every(namesAllGiven);
+  const named = new Set([
+    ...kept,
+    ...(over ? [] : asAgents).flatMap((part) => [
+      ...part.recordIds,
+      ...(part.read ?? []),
+    ]),
+  ]);
+  const tallied = sorted([...onlyTallied].filter((id) => named.has(id)));
   const olderText =
     cut &&
     complete &&
@@ -286,6 +315,7 @@ export function joinSourcesGiven(
     ...(!over && unopened.length > 0 && { unopened }),
     ...(kept.length > 0 && { read: kept }),
     ...(!cut && complete && counted.length > 0 && { counted }),
+    ...(tallied.length > 0 && { tallied }),
     // Past the limit an agent's ids go: the chat's earlier answers decide in their place.
     ...(!over && asAgents.length > 0 && { asAgents }),
     ...(mayLack.length > 0 && { mayLack }),
@@ -301,15 +331,16 @@ export function joinSourcesGiven(
 /**
  * What a run is told of its history, for the files it makes: a file can repeat an earlier answer as an answer can, and
  * opens with these records. Whoever reads the file, what those runs read counts, used or not; the used ones go first,
- * so a file that can't keep them all keeps those. `mayLack` are those the file's owner may never have been able to open.
- * Never shown.
+ * so a file that can't keep them all keeps those. `mayLack` are those the file's owner may never have been able to open,
+ * `tallied` those that never count for them. Never shown.
  */
 export function sourcesGivenToRun(
   given: SourcesGiven,
-): Pick<SourcesGiven, 'recordIds' | 'mayLack' | 'complete'> {
+): Pick<SourcesGiven, 'recordIds' | 'mayLack' | 'tallied' | 'complete'> {
   return {
     recordIds: [...new Set([...given.recordIds, ...(given.read ?? [])])],
     ...(given.mayLack !== undefined && { mayLack: given.mayLack }),
+    ...(given.tallied !== undefined && { tallied: given.tallied }),
     complete: namesAllGiven(given),
   };
 }
@@ -358,9 +389,12 @@ export function givenUnnamedWords<T extends { sourcesGiven?: unknown }>(
   return { ...answer, sourcesGiven: withUnnamedWords(given) };
 }
 
-/** The records of `given` its asker could open when the turn started, those the answers used first. */
+/**
+ * The records of `given` its asker could open when the turn started, those the answers used first: a file of theirs closes
+ * with them. Not what only a figure they were told rests on, which they keep.
+ */
 export function openedByAsker(given: SourcesGiven): string[] {
-  const lack = new Set(given.mayLack ?? []);
+  const lack = new Set([...(given.mayLack ?? []), ...(given.tallied ?? [])]);
   return [
     ...given.recordIds,
     ...(given.read ?? []).filter((id) => !lack.has(id)),
@@ -379,6 +413,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
   const asAgents = parseAgentSources(given.asAgents ?? []);
   const mayLack = texts(given.mayLack ?? []);
   const counted = countedIds(given.counted);
+  const tallied = countedIds(given.tallied);
   if (
     recordIds === undefined ||
     urls === undefined ||
@@ -396,6 +431,7 @@ export function parseSourcesGiven(value: unknown): SourcesGiven | undefined {
     ...(unopened.length > 0 && { unopened }),
     ...(read.length > 0 && { read }),
     ...(counted.length > 0 && { counted }),
+    ...(tallied.length > 0 && { tallied }),
     ...(asAgents.length > 0 && { asAgents }),
     ...(mayLack.length > 0 && { mayLack }),
     ...(given.readCut === true && { readCut: true as const }),
@@ -457,17 +493,23 @@ export function allBehind(row: {
 }
 
 /**
- * The records an answer's run read whose deletion takes the answer's text along. One it only counted
- * (`SourcesRead.counted`) is none of them, where its lists name all it rests on and no earlier answer it was given had
+ * The records an answer's run read whose deletion takes the answer's text along. One only its figures rest on
+ * (`SourcesRead.tallied`) is none of them. Nor is one it only counted
+ * (`SourcesRead.counted`), where its lists name all it rests on and no earlier answer it was given had
  * read it: its text may repeat that one. Lists that can't say so name every record.
  */
 export function recordsBehindText(row: {
   sourcesRead?: unknown;
   sourcesGiven?: unknown;
 }): string[] {
-  const stored = (row.sourcesRead as { recordIds?: unknown } | null | undefined)
-    ?.recordIds;
-  const ids = Array.isArray(stored) ? stored.map((id) => String(id)) : [];
+  const { recordIds: stored, tallied } = (row.sourcesRead ?? {}) as {
+    recordIds?: unknown;
+    tallied?: unknown;
+  };
+  const ids = readByAsker({
+    recordIds: Array.isArray(stored) ? stored.map((id) => String(id)) : [],
+    tallied: countedIds(tallied),
+  });
   const counted = new Set(parseSourcesRead(row.sourcesRead)?.counted);
   if (counted.size === 0) return ids;
   const given = parseSourcesGiven(row.sourcesGiven);
@@ -515,6 +557,7 @@ export function withSourcesLeft(
       recordIds: [],
       read,
       ...(left.counted !== undefined && { counted: left.counted }),
+      ...(left.tallied !== undefined && { tallied: left.tallied }),
       mayLack: read,
       ...((left.readCut === true ||
         !left.complete ||
@@ -547,16 +590,21 @@ export function sourcesGivenToOthers(
     mayLack: _mayLack,
     tooMany: _tooMany,
     asAgents: _asAgents,
+    counted,
+    tallied,
     ...rest
   } = given;
+  // They had not asked for the figures: what those rest on counts for them.
+  const onlyCounted = [...(counted ?? []), ...(tallied ?? [])];
+  const said = onlyCounted.length > 0 && { counted: onlyCounted };
   const known = allNamed === true && { allNamed };
   const older = inChat && olderText === true;
   return joinSourcesGiven([
-    { ...rest, ...known },
+    { ...rest, ...said, ...known },
     { recordIds: [], picked: unopened ?? [], complete: true },
     {
       recordIds: read ?? [],
-      ...(given.counted !== undefined && { counted: given.counted }),
+      ...said,
       complete: readCut !== true || older,
       ...known,
       ...(older && { readCut: true as const, olderText }),
@@ -589,10 +637,11 @@ export function sourcesOfCopy(
   ]);
   const given = sourcesGivenToOthers(sourcesGiven);
   return {
-    sourcesRead:
+    sourcesRead: withTalliesCounted(
       own.length > 0 && agents.length === 0
         ? sourcesRead
         : withoutReadAsAgent(sourcesRead),
+    ),
     sourcesGiven:
       asAgents.length === 0
         ? given

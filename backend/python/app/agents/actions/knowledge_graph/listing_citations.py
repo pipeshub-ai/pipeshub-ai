@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from app.models.entities import learn_app_types
+from app.models.entities import learn_app_types, substitute_user_email
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.utils.chat_helpers import (
     CitationRefMapper,
@@ -115,6 +115,9 @@ async def cite_listed_records(
         if record_id in facts:
             listed[record_id] = {**doc, "id": record_id, LISTED_FACTS_KEY: facts[record_id]}
             listed[record_id].pop("sourceAttributes", None)  # the run's journal keeps this copy, and no citation shows them
+            link = doc.get("webUrl")
+            if isinstance(link, str):  # a shared mailbox's link opens as the person who asked
+                listed[record_id]["webUrl"] = substitute_user_email(link, state.get("user_email"), doc.get("connectorName"))
     urls = {rid: listing_citation_url(build_record_page_web_url(frontend_url, rid)) for rid in listed}
     listed = {rid: doc for rid, doc in listed.items() if urls[rid]}
     if not listed:

@@ -892,6 +892,9 @@ class RecordQueryResult(BaseModel):
     # Where ``rows`` starts among the matches, for "records 21-40 of 57".
     offset: int = 0
     next_cursor: str | None = None
+    # The matches in the order the pages show them, for a caller that lists them all (``run_record_query``'s
+    # ``rows_in_order``); empty after a cursor and when the count or the page stopped early. Never rendered.
+    in_order: list[dict[str, Any]] = Field(default_factory=list)
     # The page stopped (deadline, cap, or candidates left unread) before every match after its start was decided:
     # the rows end early, so the answer says so, and continues from ``next_cursor`` when there is one.
     page_stopped: bool = False
@@ -918,6 +921,9 @@ class RecordQueryResult(BaseModel):
     # What the recall check reconciles search against (``recall.py``); never rendered.
     matched_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
     matched_virtual_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
+    # Every record a figure, group or note here rests on, listed or not (``engine._told``): who can open all of them may
+    # read the answer. None: it may rest on one that is not named. Never rendered.
+    told_ids: frozenset[str] | None = Field(default=None, exclude=True)
     connector_ids: list[str] = Field(default_factory=list, exclude=True)
     resolved_query: Any = Field(default=None, exclude=True)  # the RecordQuery as the engine ran it
     # ``describe``d attribute keys over the matches (``attributes.AttributeSummary``), and whether a value extraction found

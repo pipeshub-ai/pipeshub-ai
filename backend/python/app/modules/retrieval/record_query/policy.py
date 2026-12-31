@@ -37,6 +37,7 @@ COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is
 # Said, with the same words, whenever a question about authors meets a chat source whose older records are not all linked to
 # their authors yet (``chat_authors``).
 CHAT_AUTHORS_NOT_ALL_READ = "at least: older chat records of a source in scope do not all name their authors yet"
+APP_MESSAGES_NOT_INDEXED = "messages posted only by apps are not indexed for this source"
 HIERARCHY_GUIDE = (
     'Hierarchy (epics, parents, sub-tasks, subtasks, children, sub-issues): {"inside": {"id": <record id>, "depth": '
     '1-8}} counts what lies within a record (depth 1: its direct children); {"field": "parent", "in": [<record id>]} '

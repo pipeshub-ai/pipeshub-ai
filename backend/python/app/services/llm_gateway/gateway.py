@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Gener
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Protocol, TypedDict, TypeVar, cast
+from typing import Any, NotRequired, Protocol, TypedDict, TypeVar, cast
 
 import httpx
 
@@ -47,6 +47,14 @@ from app.services.llm_gateway.fleet_breaker import (
 )
 from app.services.llm_gateway.fleet_redis import get_fleet_redis
 from app.services.llm_gateway.limiter import CrossLoopSemaphore
+from app.services.llm_gateway.llm_window import (
+    MAX_WAIT_JOB_S,
+    MAX_WAIT_S,
+    LLMWindow,
+    Ticket,
+    WindowBusy,
+    process_window,
+)
 from app.services.llm_gateway.trial_lease import get_trial_renewer
 from app.services.model_identity.call_context import peek_call_context
 from app.services.model_identity.errors import (
@@ -154,6 +162,7 @@ class GatewayHealth(TypedDict):
     limit: int
     in_use: int
     waiting: int
+    window: NotRequired[dict[str, Any]]
     providers: dict[str, ProviderHealth]
 
 
@@ -480,8 +489,11 @@ class LLMGateway:
         failure_threshold: int = DEFAULT_CIRCUIT_BREAKER_THRESHOLD,
         cooldown_seconds: float = DEFAULT_CIRCUIT_BREAKER_COOLDOWN,
         retry_budget: RetryBudget | None = None,
+        window: LLMWindow | None = None,
     ) -> None:
         super().__init__()
+        # Sizes the calls of each provider key from its rate limit; None keeps the fixed cap alone (``llm_window``).
+        self._window = window
         self._retry_budget = retry_budget if retry_budget is not None else RetryBudget()
         self._limiter = CrossLoopSemaphore(limit)
         self._logger = logger or logging.getLogger(__name__)
@@ -496,6 +508,31 @@ class LLMGateway:
     @property
     def limiter(self) -> CrossLoopSemaphore:
         return self._limiter
+
+    @contextlib.asynccontextmanager
+    async def _call_slot(
+        self, provider: str, pk: str, cls: str, est_tokens: int, *, later: bool = False, sent_any: bool = False,
+        requests: int = 0, charged: int = 0,
+    ) -> AsyncIterator[Ticket]:
+        """A place among the calls in flight: the fixed cap's, or the key's window when calls are sized automatically."""
+        if self._window is None:
+            async with self._limiter.slot():
+                yield Ticket()
+            return
+        max_wait_s = MAX_WAIT_S if _job_trace.get() is None else MAX_WAIT_JOB_S
+        # Only this call's own waits raise it: a body that raises ``WindowBusy`` lost its place before anything was sent.
+        try:
+            async with self._window.slot(
+                pk, est_tokens, self._limiter.slot, max_wait_s=max_wait_s, later=later
+            ) as ticket:
+                yield ticket
+        except WindowBusy as exc:
+            # The outage callers already handle: nothing was sent, so the job waits without a slot and is not charged.
+            raise ProviderUnavailableError(
+                f"{provider}: no room within the model's rate limit yet; not calling it",
+                provider=provider, retry_after=exc.retry_after, sent=sent_any, chargeable=charged > 0, pk=pk,
+                size_class=cls, requests=requests, charged=charged,
+            ) from exc
 
     def breaker(self, provider: str) -> CircuitBreaker:
         with self._lock:
@@ -514,6 +551,7 @@ class LLMGateway:
             "limit": self._limiter.limit,
             "in_use": self._limiter.in_use,
             "waiting": self._limiter.waiting,
+            **({"window": self._window.stats()} if self._window is not None else {}),
             "providers": {key: {"state": b.state, "retry_after": b.retry_after()} for key, b in breakers.items()},
         }
 
@@ -618,9 +656,13 @@ class LLMGateway:
             admission = None
             lease = None
             try:
-                async with self._limiter.slot(), self._member_slot(
+                async with self._call_slot(
+                    provider, pk, cls, est_tokens, later=trace is not None or site == "classify", sent_any=sent_any,
+                    requests=requests_total, charged=charged_total,
+                ) as ticket, self._member_slot(
                     provider, pk, cls, sent_any=sent_any, requests=requests_total, charged=charged_total
                 ):
+                    await ticket.confirm()
                     # Admitted with the slot held, right before the request: a call that waited for a slot while others
                     # opened the breaker must see the breaker as it is now.
                     if fleet is None and not (process_probe and attempt == 0) and breaker.is_open:
@@ -652,6 +694,7 @@ class LLMGateway:
                     trial = (admission is not None and admission.trial) or (process_probe and attempt == 0)
                     lease = self._start_lease(fleet, pk, cls, admission) if trial and fleet and admission else None
                     with wire.wire_scope() as seen:
+                        await ticket.begin(seen)
                         try:
                             started = asyncio.get_running_loop().time()
                             if trial:
@@ -661,7 +704,7 @@ class LLMGateway:
                                         self._cut_off_call_outcome, seen, started=started, call_timeout=call_timeout,
                                         caller_budget=caller_budget,
                                     ),
-                                    functools.partial(self._settle_orphan, fleet, breaker, pk, cls, admission, provider),
+                                    functools.partial(self._settle_orphan, fleet, breaker, pk, cls, admission, provider, ticket=ticket),
                                     lease,
                                 )
                             else:
@@ -683,6 +726,7 @@ class LLMGateway:
                                 trace.abandoned += seen.requests
                             if trial:
                                 lease = None  # the trial's request runs on, and its lease ends when it settles
+                                ticket.handed_over = True  # and so does its place in the window
                             raise
                         except Exception as exc:
                             if seen.allowance_refused:
@@ -701,6 +745,7 @@ class LLMGateway:
                             if policy is not None and _is_background_call():
                                 report_background_refusal(policy)
                             judged = self._judge(seen, exc, policy, caller_expired=caller_expired)
+                            ticket.throttled = _is_throttle(exc, policy, seen)
                             if trace is not None:
                                 trace.failed_latency_s = asyncio.get_running_loop().time() - started
                             sent_any = sent_any or seen.sent or judged == wire.FAIL
@@ -742,6 +787,7 @@ class LLMGateway:
                                     rate_limited_after=self._deferral_wait(exc, policy, seen, decision.reason, retry_after),
                                 )
                         else:
+                            ticket.succeeded = True
                             sent_any = sent_any or seen.sent
                             _note_failed_sends(max(0, seen.requests - 1))
                             charged_total += await self._settle_retried(
@@ -1034,16 +1080,21 @@ class LLMGateway:
 
     async def _settle_orphan(
         self, fleet: FleetBreaker | None, breaker: CircuitBreaker, pk: str, cls: str, admission: Admission | None,
-        provider: str, verdict: str,
+        provider: str, verdict: str, *, ticket: Ticket | None = None,
     ) -> None:
         """Record the outcome of a trial that outlived its caller; an undecided one is released."""
-        if verdict == wire.NEUTRAL:
-            if fleet is not None and admission is not None:
-                await self._release_trial(fleet, pk, cls, admission.token)
-            return
-        await self._settle_outcome(fleet, breaker, pk, cls, admission, verdict)
-        if verdict == wire.OK:
-            platform_events.emit("llm.circuit.changed", provider=provider, open=False)
+        try:
+            if verdict == wire.NEUTRAL:
+                if fleet is not None and admission is not None:
+                    await self._release_trial(fleet, pk, cls, admission.token)
+                return
+            await self._settle_outcome(fleet, breaker, pk, cls, admission, verdict)
+            if verdict == wire.OK:
+                platform_events.emit("llm.circuit.changed", provider=provider, open=False)
+        finally:
+            if ticket is not None and ticket.finish is not None:
+                ticket.succeeded = verdict == wire.OK
+                await ticket.finish()
 
     def _cut_off_call_outcome(
         self, seen: wire.WireOutcome, exc: BaseException | None, *, started: float, call_timeout: float, caller_budget: bool
@@ -1246,7 +1297,9 @@ def _build_default() -> LLMGateway:
     from app.utils.concurrency import MAX_CONCURRENT_INDEXING_LLM_CALLS
     from app.utils.worker_scaling import scaled
 
-    return LLMGateway(scaled(MAX_CONCURRENT_INDEXING_LLM_CALLS), retry_budget=process_retry_budget())
+    return LLMGateway(
+        scaled(MAX_CONCURRENT_INDEXING_LLM_CALLS), retry_budget=process_retry_budget(), window=process_window()
+    )
 
 
 def get_llm_gateway() -> LLMGateway:

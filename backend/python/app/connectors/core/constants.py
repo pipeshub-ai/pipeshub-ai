@@ -131,6 +131,9 @@ class ConnectorStateKeys:
     # When a switch-off for revoked credentials turned the connector off and its appDisabled event and owner notice are still
     # owed. Written with isActive false, removed once both are out; the refresh scan delivers one older than its lease.
     SWITCH_OFF_NOTICE_PENDING_AT = "switchOffNoticePendingAt"
+    # True once a sync left out the records only apps posted (a bot-message filter off); a full sync that read every
+    # conversation with the filter on clears it. While set, an answer on who posted is not exact.
+    APP_MESSAGES_SKIPPED = "appMessagesSkipped"
     PENDING_FULL_SYNC = "pendingFullSync"
     # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
     SCOPE_CHANGED_AT = "scopeChangedAt"
@@ -160,6 +163,9 @@ class ConnectorStateKeys:
     # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
+    # What the last sync could not read or match of who may see the content (JSON text). Names people, so only
+    # ``GET /connectors/{id}/permissions/status`` (admins) answers it; ``actionItems`` goes to every member.
+    PERMISSION_WARNINGS = "permissionWarnings"
     ACCESS_LIMIT_KEPT = "accessLimitKept"
     ACCESS_LIMIT_HELD_BY = "accessLimitHeldBy"
     # app.connectors.core.sync.sync_progress: the running sync's live view, the

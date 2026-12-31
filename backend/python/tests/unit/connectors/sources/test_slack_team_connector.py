@@ -577,30 +577,30 @@ class TestExtractUrls:
 
 
 # ===========================================================================
-# 6. _is_bot_message / _bot_display_name
+# 6. app_posted / _bot_display_name
 # ===========================================================================
 
 class TestIsBotMessage:
     def test_with_bot_id(self):
-        from app.connectors.sources.slack.team.connector import SlackConnector
-        assert SlackConnector._is_bot_message({"bot_id": "B123"}) is True
+        from app.connectors.sources.slack.common.writers import app_posted
+        assert app_posted({"bot_id": "B123"}) is True
 
     def test_with_subtype_bot_message(self):
-        from app.connectors.sources.slack.team.connector import SlackConnector
-        assert SlackConnector._is_bot_message({"subtype": "bot_message"}) is True
+        from app.connectors.sources.slack.common.writers import app_posted
+        assert app_posted({"subtype": "bot_message"}) is True
 
     def test_normal_user_message(self):
-        from app.connectors.sources.slack.team.connector import SlackConnector
-        assert SlackConnector._is_bot_message({"user": "U123", "text": "hi"}) is False
+        from app.connectors.sources.slack.common.writers import app_posted
+        assert app_posted({"user": "U123", "text": "hi"}) is False
 
     def test_empty_dict(self):
-        from app.connectors.sources.slack.team.connector import SlackConnector
-        assert SlackConnector._is_bot_message({}) is False
+        from app.connectors.sources.slack.common.writers import app_posted
+        assert app_posted({}) is False
 
     def test_both_bot_id_and_user(self):
-        from app.connectors.sources.slack.team.connector import SlackConnector
+        from app.connectors.sources.slack.common.writers import app_posted
         # bot_id takes precedence
-        assert SlackConnector._is_bot_message({"bot_id": "B123", "user": "U456"}) is True
+        assert app_posted({"bot_id": "B123", "user": "U456"}) is True
 
 
 class TestBotDisplayName:
@@ -1027,9 +1027,9 @@ class TestSlackIndividualConnectorSharedUtils:
         assert u.scheme == ref.scheme and u.hostname == ref.hostname
 
     def test_is_bot_message(self):
-        from app.connectors.sources.slack.team.connector import SlackConnector
-        assert SlackConnector._is_bot_message({"bot_id": "B1"}) is True
-        assert SlackConnector._is_bot_message({"user": "U1"}) is False
+        from app.connectors.sources.slack.common.writers import app_posted
+        assert app_posted({"bot_id": "B1"}) is True
+        assert app_posted({"user": "U1"}) is False
 
     def test_classify_url_jira(self):
         from app.connectors.sources.slack.individual.connector import SlackIndividualConnector
@@ -1855,6 +1855,7 @@ def _connector_pipeline_ready():
     c.data_entities_processor.on_record_content_update = AsyncMock()
     c.data_entities_processor.on_updated_record_permissions = AsyncMock()
     c.data_entities_processor.reindex_existing_records = AsyncMock()
+    c.data_entities_processor.mark_app_messages_skipped = AsyncMock()
     c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_by_weburl = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)

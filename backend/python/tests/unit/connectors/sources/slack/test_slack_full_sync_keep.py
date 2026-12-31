@@ -80,10 +80,10 @@ class TestConnectorsKeepTheirDifferences:
     ) -> None:
         host = SimpleNamespace(
             indexing_filters=MagicMock(is_enabled=MagicMock(return_value=bots_indexed)),
-            _is_bot_message=MagicMock(return_value=is_bot),
             logger=MagicMock(),
         )
-        assert SlackConnector._pending_parent_skipped(host, "C1", "5.0", {"ts": "5.0"}) is skipped
+        parent = {"ts": "5.0", "bot_id": "B1"} if is_bot else {"ts": "5.0", "user": "U1"}
+        assert SlackConnector._pending_parent_skipped(host, "C1", "5.0", parent) is skipped
 
     def test_individual_retries_every_parent(self) -> None:
         assert SlackIndividualConnector._pending_parent_skipped is SlackFullSyncKeepMixin._pending_parent_skipped

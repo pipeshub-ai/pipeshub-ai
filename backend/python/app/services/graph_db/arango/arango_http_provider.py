@@ -28449,7 +28449,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "mail": ml == null ? null : {{subject: ml.subject}},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "message": mg == null ? null : {{inThread: mg.inThread, hasAttachments: mg.hasAttachments,
-                                                         hasLinks: mg.hasLinks, hasEdits: mg.hasEdits}},
+                                                         hasLinks: mg.hasLinks, hasEdits: mg.hasEdits,
+                                                         writerKind: mg.writerKind, appIds: mg.appIds,
+                                                         appNames: mg.appNames}},
                         "attachedFile": LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
                             FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)
                                 AND af.orgId == @org_id AND af.isDeleted != true
@@ -29221,7 +29223,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER e.edgeType == @authored AND (IS_SAME_COLLECTION(@users, v) OR IS_SAME_COLLECTION(@people, v))
                         LIMIT 1 RETURN 1) == 0
                     FOR u, i IN INBOUND r @@relations
-                        FILTER i.edgeType == @involved AND IS_SAME_COLLECTION(@users, u)
+                        FILTER i.edgeType == @involved AND IS_SAME_COLLECTION(@users, u) AND {aql_not_a_service_account("u")}
                         RETURN MERGE({{_from: r._id, _to: u._id, edgeType: @authored, origin: @inferred, source: r.connectorId,
                                        createdAtTimestamp: now, updatedAtTimestamp: now}},
                                      r.sourceCreatedAtTimestamp == null ? {{}} : {{sourceTimestamp: r.sourceCreatedAtTimestamp}})
@@ -33917,7 +33919,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                     name: a.name,
                     type: a.type,
                     permissionModel: a.permissionModel,
-                    accessLimit: a.accessLimit
+                    accessLimit: a.accessLimit,
+                    appMessagesSkipped: a.appMessagesSkipped
                 }}
         )
 

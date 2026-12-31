@@ -64,6 +64,8 @@ graph providers, or the `find_records` agent tool.
 | `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
 | `in_thread` | value: TRUE, FALSE | chat message | `Message.inThread`, written on each save that read the messages (a thread's records, and a channel message or run of them that are all thread replies, are TRUE); absent is unknown, so a record saved before the field existed reads not known until it is read again. `isReply` is not read: older records hold it false without having read it. There is no `has_replies`: the channel record that holds a thread's parent is not saved again when the first reply comes, so its stored `hasReplies` can stay false |
 | `has_attachment`, `has_link`, `edited` | value: TRUE, FALSE | chat message | `Message.hasAttachments`, `.hasLinks`, `.hasEdits`: any message the record holds carries a shared file (a legacy message attachment is not a file), links a web address (`<https://...>` in Slack's text or mrkdwn, a rich_text link element in its blocks, or a legacy attachment's title link or text; mentions, channels and mail addresses do not count), or was edited (`slack/common/message_flags.py`). Written true or false on every save, never null; a record saved before they existed holds none and is unknown, except that one with a live file stored as its `ATTACHMENT` has an attachment. The stored `isEdited` is not offered. A save that only adds them leaves the revision, so it publishes no indexing event |
+| `writer_kind` | value: HUMAN, APP, MIXED | chat message | `Message.writerKind`: whether people, apps or both posted the record's messages (`slack/common/writers.py`, one definition for the authors, the bot-message filter and this field). Leave app noise out with `in [HUMAN, MIXED]`. Absent is unknown; a record of only system messages has none |
+| `posting_app` | value, list | chat message | `Message.appIds` (key: the app id, else the bot id) and `Message.appNames` (the app's name, never the per-message `username`). A value that is a stored key matches that app across a rename; any other matches a stored name, case aside. A grouping is by key, labelled with the name on its newest admitted record. `[]` for a record people wrote (a miss); absent (unknown) for older records, a record with more than 20 apps, or an app message that names no app. No list of apps exists beside the records, so an app is seen only through records the asker can read. When a sync ran with app messages left out, the connector holds `appMessagesSkipped` and an answer on either field over it is not exact |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`); else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -739,6 +741,31 @@ fact read under `record_query/` or the knowledge-graph tools without
 `admitted`, and a grant term in the fragment builders. **A new read of record
 facts takes `AdmittedIds`.**
 
+### Who else may read the answer
+
+In a chat other people can read, an answer is shown to a reader only while they can open **every record it rests on**,
+listed or only counted. So the reply has to name them. `tally` keeps the id of each row a figure speaks of: the
+matches, the rows left out for a value they lack ("12 lack due"), and the undecided ones ("Not counted: 3 ..."). The
+engine adds the archived records it left out, and hands all of them on as `RecordQueryResult.told_ids`; the tool adds
+every possible match and the records behind "Left out: ...". A record that just does not match is in no figure and is
+not named.
+
+- **`tallied`.** What only a figure rests on is kept apart from what the run read (`remember_tallied`, `sourcesRead.tallied`
+  on the answer, `harness/tallied` in the journal). It counts for everyone but the person who asked: they keep a number
+  they were told, and the answer keeps its text once one of those records is deleted. A record whose row is shown counts
+  as read.
+- **Not whole unless accounted for.** `told_ids` is None, and the reply is marked as one no id names (`note_unnamed`: nobody
+  but the asker is shown the answer), when the count stopped early, and for whatever tells more than the rows say: links,
+  `inside`, `parent`, mentions, organisations, attributes, added conditions and aggregates, a note beside the figures, a
+  person named with no match beside them, a phrase counted without a filter. A refusal, a failure and a cancelled call are
+  marked too. The list in `_tells_of_rows_alone` names what is accounted for, so a new kind of condition or note is not until
+  someone says what it rests on.
+- **At most 2,000 records an answer** (`MAX_SOURCES_READ`). Past it nothing is tallied and the answer is not whole.
+- **A zero** with no figure beside it rests on nothing: it says what the asker can open holds none.
+
+`test_find_records_names_what_it_tells.py` holds the rule as a property: leave out one record at a time, and wherever the
+reply changes by a letter, that record is named.
+
 ## Provider contract
 
 Two calls. The engine scans once, decides access, then reads rows by id:
@@ -1278,6 +1305,48 @@ Neo4j, ArangoDB and PostgreSQL implement both calls;
 `tests/integration/graph_db/test_record_query_real_backends.py` runs one
 contract suite on all three and compares each with a Python reference over the
 same seeded graph.
+
+## Lists the server writes into an answer
+
+A model that copies a long list row by row loses rows, and most of the time such an answer takes is the copying. In
+stored test answers no list of up to 10 rows lost one, and three of eight lists over 100 did. So for more than 10
+matches the first page ends with an offer (`server_lists.LIST_OFFER_MSG`): a marker the model puts where the list
+belongs, `[[list L1-7f3a | key=Ticket | status=Status]]`, with the columns it wants and their headings in the answer's
+language. `agents/agent_loop/server_lists.py` replaces the marker with a table of all matches.
+
+**Switch.** `PIPESHUB_SERVER_WRITTEN_LISTS=true` on the query service; off by default. Off, every reply and every answer
+is as without it. Answers already written are plain text and do not depend on it.
+
+**Where.** `ServerListTransport` is the outermost layer around the run's model transports, so the rows stand in the
+model's own text before anything reads it: the live text, its numbered copy, the saved answer and its transcript, the
+history of the next question, API clients. There is no special element to know. The rows do not count as the model's
+output and are not cut by its limit.
+
+**What may be shown.** The rows are the ones the query admitted for this asker (`run_record_query(rows_in_order=...)`,
+`RecordQueryResult.in_order`), kept in memory for the run. A marker names a list of the run by a handle with random
+characters, never a record; one that names no list of the run, in a title, an earlier answer or the person's own words,
+is text. Each row is cited and noted as read (`cite_listed_records`, `remember_record_ids`) when it is written, and one
+that cannot be cited is left out, so the rules for a cited record hold for every row. Where the page's own rows have no
+citation nothing is offered.
+
+**A record's text is text.** `plain_cell` escapes what would format a cell and parts what would start a link, HTML, an
+entity, a formula, a citation or a file card with U+200B. Not with a backslash: the page reads `\[` as the start of a
+formula.
+
+**How much.** 500 rows per answer, all its lists together (`MAX_ROWS_IN_ANSWER`): the live view is sent the whole answer
+again with each refresh. `| from=501` goes on, up to the 2,000 rows a run keeps of one list (`MAX_ROWS_OF_LIST`; 6,000 of all
+its lists, `MAX_ROWS_KEPT`): of 2,500 matches rows 2,001 to 2,500 are not kept, and a list from there on writes `0 / 2500`
+and no row. The question has to be narrowed for them. Under a list that is not whole stands `1–500 / 2000`, in figures as the
+server does not know the answer's language; the same line stands where the answer names another number than the list's.
+
+**Not offered** for ten matches or fewer, after a cursor, for a count that stopped early, with `text`, in a Private AI
+mode (it keeps only citations of what the model was shown), with `PIPESHUB_ENABLE_FINAL_ANSWER`, in a durable harness run
+and to API and MCP callers. The offer is for the model alone: `without_list_offer` takes it out of the step's text the
+page shows, of the saved transcript and of a turn kept for its approval.
+
+**The log.** `answer_list.finished`, one line per finished answer that was offered a list, holds counts only: lists
+offered and written, rows written, and how many rows of an offered list the model copied by itself. Rows a model left
+out are not added: in the stored answers most were left out on purpose.
 
 ## Recall check
 

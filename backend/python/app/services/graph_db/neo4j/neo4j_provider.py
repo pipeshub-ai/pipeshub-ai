@@ -12179,7 +12179,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
               // then a limited one for whom its limit admits.
               AND __APP_OF_ORG__ AND __TEAM_APP_IN_ORG__
               AND ((__UNLIMITED__) OR __LIMIT_ADMITS__)
-            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit}}) AS apps
+            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit, .appMessagesSkipped}}) AS apps
         }}
 
         WITH u, principals, apps,
@@ -31616,7 +31616,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             WITH a, mine, page,
                  [r IN page WHERE r.recordType = $message
                     AND NOT EXISTS {{ MATCH (r)-[x:{rel}]->(:User|Person) WHERE x.edgeType = $authored }}
-                    AND EXISTS {{ MATCH (:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved }}] AS bare
+                    AND EXISTS {{ MATCH (m:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_m} }}] AS bare
             SET a._LOCK_ = true
             REMOVE a._LOCK_
             WITH a, page, bare, timestamp() AS now,
@@ -31626,7 +31626,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             CALL {{
                 WITH bare, now, mine
                 UNWIND CASE WHEN mine THEN bare ELSE [] END AS r
-                MATCH (u:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved
+                MATCH (u:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_u}
                 MERGE (r)-[e:{rel} {{edgeType: $authored}}]->(u)
                 ON CREATE SET e.origin = $inferred, e.source = r.connectorId, e.createdAtTimestamp = now,
                               e.updatedAtTimestamp = now, e.sourceTimestamp = r.sourceCreatedAtTimestamp
@@ -31647,7 +31647,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
-            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier),
+            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier,
+                        person_m=cypher_not_a_service_account("m"), person_u=cypher_not_a_service_account("u")),
             parameters={**params, "limit": limit, "message": RecordType.MESSAGE.value,
                         "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
                         "inferred": EntityOrigin.INFERRED.value},
@@ -31788,7 +31789,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   message: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
                     RETURN {{inThread: mg.inThread, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
-                            hasEdits: mg.hasEdits}} LIMIT 1
+                            hasEdits: mg.hasEdits, writerKind: mg.writerKind, appIds: mg.appIds,
+                            appNames: mg.appNames}} LIMIT 1
                   }}),
                   attachedFile: EXISTS {{
                     MATCH (rec)-[af:NODE_RELATION]->(f:Record)

@@ -120,6 +120,9 @@ CHAT_TYPES = frozenset({"MESSAGE"})
 CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
 CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
 FLAG_VALUES = ("TRUE", "FALSE")
+WRITER_KINDS = ("HUMAN", "APP", "MIXED")
+# The posting apps' names, beside their keys in the row's message part: a posting_app condition matches either.
+POSTING_APP_NAMES_ROW_KEY = "appNames"
 
 FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
@@ -241,6 +244,14 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 missing_is_unknown=True,
                 description="TRUE for a chat record any of whose messages was edited after it was posted; not known "
                             "for records saved before it was read"),
+    RecordField("writer_kind", FieldKind.VALUE, Store.MESSAGE, "writerKind", CHAT_TYPES, WRITER_KINDS,
+                missing_is_unknown=True,
+                description="who posted a chat record's messages: HUMAN (people only), APP (apps only) or MIXED (both); "
+                            "leave app noise out with in [HUMAN, MIXED]; not known for records saved before it was read"),
+    RecordField("posting_app", FieldKind.VALUE, Store.MESSAGE, "appIds", CHAT_TYPES, multi=True, missing_is_unknown=True,
+                description="an app that posted in a chat record, by the name it posts under or the group value a "
+                            "breakdown gives; a name matches records stored under that name, a group value follows the "
+                            "app across a rename; none for records people alone wrote"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
