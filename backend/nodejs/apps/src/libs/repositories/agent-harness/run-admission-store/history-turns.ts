@@ -40,7 +40,8 @@ export const runHistoryTurns = (
  * A card reply's option ids as far as they check against the cards `cardTurns` showed: the run's input gets those,
  * the user's turn keeps those, and ids that do not check reach neither. `answersACard` false (`idsMayAnswerACard`):
  * the message is a request of its own, and no id is kept. A regenerate restores the turn's stored ids before this
- * check, so a turn whose ids no longer check loses them too.
+ * check, so a turn whose ids no longer check loses them too. `withheld`: ids sent while no live worker reads them;
+ * the turn keeps those that check, and the input gets none.
  */
 export const withCheckedCardAnswers = <
   I extends { cardAnswers?: CardAnswer[] },
@@ -49,17 +50,22 @@ export const withCheckedCardAnswers = <
   turn: UserTurn,
   cardTurns: ReadonlyArray<Record<string, unknown>>,
   answersACard: boolean,
+  withheld?: CardAnswer[],
 ): { input: I; turn: UserTurn } => {
-  if (input.cardAnswers === undefined) return { input, turn };
+  const sent = input.cardAnswers ?? withheld;
+  if (sent === undefined) return { input, turn };
   const kept = answersACard
-    ? checkedHistoryCardAnswers(cardTurns, input.cardAnswers)
+    ? checkedHistoryCardAnswers(cardTurns, sent)
     : undefined;
   const { cardAnswers: _sent, ...restInput } = input;
   const { answers: _stored, ...restTurn } = turn;
   return kept === undefined
     ? { input: restInput as I, turn: restTurn }
     : {
-        input: { ...input, cardAnswers: kept },
+        input:
+          input.cardAnswers === undefined
+            ? input
+            : { ...input, cardAnswers: kept },
         turn: { ...restTurn, answers: kept },
       };
 };
