@@ -5766,7 +5766,6 @@
           "peopleNamesFirst": "I primi {{shown}} nomi su GitHub: {{names}}",
           "peopleFix": "Soluzione: verifica il dominio della tua azienda nell'organizzazione GitHub e connettiti con l'account di un proprietario dell'organizzazione. Oppure chiedi a ogni persona di mostrare un indirizzo email nel proprio profilo GitHub; per i collaboratori esterni è l'unico modo. Deve essere l'indirizzo che usa in PipesHub, e può volerci un giorno prima che venga rilevato.",
           "peopleUnread": "L'ultima sincronizzazione non è riuscita a leggere tutte le persone di GitHub, quindi altre potrebbero non essere collegate senza essere indicate qui. La prossima sincronizzazione riprova. Se questo avviso rimane, connettiti con l'account di un proprietario dell'organizzazione.",
-          "rebuild": "L'indice delle autorizzazioni di questo connettore deve essere ricostruito completamente. Fino ad allora la ricerca verifica ogni risultato, quindi nulla viene nascosto.",
           "unfinished": "Una modifica alle autorizzazioni non è stata completata correttamente. Chiedi a chi gestisce PipesHub di controllare l'indice delle autorizzazioni di questo connettore.",
           "stale": "Alcuni elementi non sono stati verificati dalla ricerca più veloce e vengono trovati invece dalla ricerca classica.",
           "sweep": "Gli aggiornamenti delle autorizzazioni continuano a non riuscire per questo connettore. Chiedi a chi gestisce PipesHub di controllarne i log.",
