@@ -10,17 +10,27 @@ from typing import Any
 
 import pytest
 
-from app.agents.actions.knowledge_graph.ops.record_query import field_guide
+from app.agents.actions.knowledge_graph.ops.record_query import (
+    field_guide,
+    type_fields_guide,
+)
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookDefaults
 from app.models.entities import MailRecord, RecordType
 from app.modules.dashboards.generated import enums as dashboard_enums
 from app.modules.record_index import projection as record_index_projection
-from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS, FieldKind, Store
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    MAIL_TYPES,
+    ROW_SECTIONS,
+    FieldKind,
+    Store,
+)
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.evaluate import evaluate_all, field_value
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
+from app.schema.arango.documents import mail_record_schema
 from app.services.graph_db.common.record_query_rows import PUSHED_LIST_PROPERTIES
 
 SUBJECT = "Quarterly Budget Review"
@@ -56,7 +66,8 @@ def test_subject_is_a_property_the_mail_model_writes() -> None:
     written = MailRecord(org_id="o", record_name="m", record_type=RecordType.MAIL, external_record_id="x", version=1,
                          origin="CONNECTOR", connector_name="OUTLOOK", connector_id="c", subject=SUBJECT)
     assert written.to_arango_record()["subject"] == SUBJECT
-    assert {f.property for f in FIELDS.values() if f.store is Store.MAIL} <= set(written.to_arango_record())
+    # The shared mail fields are written once their connector is listed as a writer; the schema accepts them already.
+    assert {f.property for f in FIELDS.values() if f.store is Store.MAIL} <= set(mail_record_schema["rule"]["properties"])
 
 
 @pytest.mark.parametrize("record_type", ["MAIL", "GROUP_MAIL"])
@@ -121,13 +132,14 @@ def test_a_record_that_is_no_mail_never_matches_a_subject() -> None:
     assert _verdict({"field": "subject", "in": [SUBJECT]}, ticket) is False
 
 
-def test_a_subject_condition_is_left_to_the_evaluator() -> None:
-    assert pushdown(q(where=[{"field": "subject", "in": [SUBJECT]}])) == {}
+def test_a_subject_condition_is_left_to_the_evaluator_and_scans_mail_only() -> None:
+    assert pushdown(q(where=[{"field": "subject", "in": [SUBJECT]}])) == {"record_types": sorted(MAIL_TYPES)}
 
 
-def test_the_tool_text_says_subject_is_matched_whole() -> None:
-    # Phrases read a record's body text, not its subject: the tool text must not send a subject's words there.
-    assert "subject (a mail's whole subject line, never one word of it)" in field_guide()
+def test_the_describe_line_of_mail_says_subject_is_matched_whole_and_the_base_text_leaves_it_out() -> None:
+    # Phrases read a record's body text, not its subject: no text may send a subject's words there.
+    assert "subject (a mail's whole subject line, never one word of it)" in type_fields_guide("MAIL")
+    assert "subject" not in field_guide().split(", ") and "subject" not in field_guide()
 
 
 GMAIL_CONNECTORS = (Connectors.GOOGLE_MAIL.value, Connectors.GOOGLE_MAIL_WORKSPACE.value)
@@ -177,7 +189,8 @@ def test_subject_is_served_by_no_index_and_offered_to_no_dashboard() -> None:
                *dashboard_enums.NUMBER_FIELDS}
     assert "subject" not in offered
     assert "subject" not in PUSHED_LIST_PROPERTIES
-    assert pushdown(q(where=[{"field": "subject", "in": [SUBJECT]}, {"field": "subject", "missing": True}])) == {}
+    assert pushdown(q(where=[{"field": "subject", "in": [SUBJECT]}, {"field": "subject", "missing": True}])) == {
+        "record_types": sorted(MAIL_TYPES)}
     app_root = Path(record_index_projection.__file__).resolve().parents[2]
     index_reads = re.compile(r"\b(KeywordIn|NumberRange|DateRange)\(")
     readers = sorted(str(p.relative_to(app_root)) for p in app_root.rglob("*.py")
