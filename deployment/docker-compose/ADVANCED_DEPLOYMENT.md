@@ -381,7 +381,7 @@ The installer prints this when it detects the old pinned names.
 
 The installer of 2.x starts 2.x releases only. When you run it over a 1.x install it changes nothing, and it offers either the upgrade or these steps. Use them only when it offered them. If it said that the install **cannot go back**, 2.0 has already converted the search data: see [Going back to 1.x](#going-back-to-1x) instead. The steps check the search data's own record themselves and stop before changing a file when 2.x has opened it, or when the record cannot be read.
 
-In a checkout of the repository, check out the release's tag with the command the installer prints. In an install folder made by the one-line installer, run the steps below, after you have set the first two lines: `cd` to your install folder, and `v` to the release the installer named (`1.3.0-slim` for a slim install), or to a newer 1.x release if there is one. They stop at the first error and can be run again. The Compose file of 2.x is set aside as `docker-compose.yml.2x` first, because the one-line installer does not put 1.x files over it: an upgrade to 2.x that starts in this folder after that brings its own Compose file, which stops the installer. While an upgrade is running they stop. Steps that stop before the installer runs put the file back. If you end them with Ctrl-C, run them again, or rename `docker-compose.yml.2x` to `docker-compose.yml` to stay on the files of 2.x:
+In a checkout of the repository, check out the release's tag with the command the installer prints. In an install folder made by the one-line installer, run the steps below, after you have set the first two lines: `cd` to your install folder, and `v` to the release the installer named (`1.3.0-slim` for a slim install), or to a newer 1.x release if there is one. They stop at the first error and can be run again. The Compose file of 2.x is set aside as `docker-compose.yml.2x` first, because the one-line installer does not put 1.x files over it: an upgrade to 2.x that starts in this folder after that brings its own Compose file, which stops the installer. While an upgrade is running they stop. Steps that stop before the installer runs put the file back. Ctrl-C does too:
 
 ```bash
 (
@@ -389,21 +389,19 @@ In a checkout of the repository, check out the release's tag with the command th
   cd ~/pipeshub
   v=1.3.0
   f=docker-compose.yml
-  stop() {
-    [ -e docker-compose.yml ] || [ ! -e "$f" ] || mv "$f" docker-compose.yml
-    echo "Stopped before changing anything: $*" >&2
-    exit 1
-  }
-  not_locked() {
+  put_back() { [ -e docker-compose.yml ] || [ ! -e docker-compose.yml.2x ] || mv docker-compose.yml.2x docker-compose.yml; }
+  stop() { put_back; echo "Stopped before changing anything: $*" >&2; exit 1; }
+  locked() {
     o="$(head -n 1 .pipeshub-upgrade.lock/owner 2>/dev/null)" || o=""
-    if [ -d .pipeshub-upgrade.lock ] && { [ -z "$o" ] || ps -p "$o" >/dev/null 2>&1; }; then
-      stop "an upgrade, backup or restore is running in this folder (.pipeshub-upgrade.lock). Run these steps again once it has finished."
-    fi
+    [ -d .pipeshub-upgrade.lock ] && { [ -z "$o" ] || ps -p "$o" >/dev/null 2>&1; }
   }
-  not_locked
+  busy="an upgrade, backup or restore is running in this folder (.pipeshub-upgrade.lock). Run these steps again once it has finished."
+  ! locked || stop "$busy"
+  trap put_back EXIT
+  trap 'stop "interrupted."' INT TERM
   if grep -q pipeshub-qdrant-version docker-compose.yml 2>/dev/null; then mv docker-compose.yml docker-compose.yml.2x; fi
   [ -e docker-compose.yml ] || f=docker-compose.yml.2x
-  not_locked
+  ! locked || stop "$busy"
 
   p="${PIPESHUB_PROJECT:-$(sed -nE 's/^[[:blank:]]*(export[[:blank:]]+)?COMPOSE_PROJECT_NAME=//p' .env | tail -n 1 | sed -E 's/[[:space:]]+(#.*)?$//' | tr -d "\"'\r")}"
   volume="${p:-pipeshub-ai}_qdrant_storage"
@@ -425,9 +423,10 @@ In a checkout of the repository, check out the release's tag with the command th
 
   d="$(mktemp -d)"
   curl -fsSL https://get.pipeshub.com/install -o "$d/install.sh" || stop "the installer could not be downloaded."
+  trap - EXIT INT TERM
   PIPESHUB_REF="v${v%-slim}" PIPESHUB_DIR="$PWD" bash "$d/install.sh" --upgrade --version "$v" &&
     [ -s docker-compose.yml ] && [ "$(head -n 1 .pipeshub-release 2>/dev/null)" = "v${v%-slim}" ] || {
-    if [ -f docker-compose.yml.2x ] && grep -q PIPESHUB_DATA_2X install.sh && [ ! -e docker-compose.yml ]; then cp docker-compose.yml.2x docker-compose.yml; fi
+    if ! locked && [ ! -e docker-compose.yml ] && grep -q PIPESHUB_DATA_2X install.sh; then cp -n docker-compose.yml.2x docker-compose.yml || true; fi
     echo "PipesHub $v was not installed; see the messages above. Run these steps again once that is fixed." >&2
     exit 1
   }

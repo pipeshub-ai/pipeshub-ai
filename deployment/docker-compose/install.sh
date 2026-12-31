@@ -5276,7 +5276,7 @@ The image ${image} has no labels of a PipesHub release. $(name_it_2x "$image")"
 # Whether an image is a build of the operator's own, and not PipesHub's from Docker Hub.
 own_build() { # args: image
   local ref="${1#docker.io/}"
-  [[ "$ref" != "${DEFAULT_APP_IMAGE_REPO}:"* && "$ref" != "${DEFAULT_APP_IMAGE_REPO}@"* ]]
+  [[ "$ref" != "$DEFAULT_APP_IMAGE_REPO" && "$ref" != "${DEFAULT_APP_IMAGE_REPO}:"* && "$ref" != "${DEFAULT_APP_IMAGE_REPO}@"* ]]
 }
 
 # What runs 2.x when an image cannot be read. PipesHub's own images are never to be tagged as another release.
@@ -5354,12 +5354,18 @@ app_image_of_overrides() { # args: tag
 
 # Judges the image that such a file names; fails when there is none. An image of the operator's own that names no release
 # is their affair. PipesHub's own without labels are of 1.x.
+_OVERRIDE_PULLED=""
 judge_override_image() { # args: tag
   local image tag="" major
   image="$(app_image_of_overrides "$1")"
   [[ -n "$image" ]] || return 1
   tag="${image%@*}"; tag="${tag##*/}"
   if [[ "$tag" == *:* ]]; then tag="${tag##*:}"; else tag=""; fi
+  # An upgrade starts what the registry has now, not the copy here (release_major does the same for a number).
+  if $FLAG_UPGRADE && [[ ! "$tag" =~ ^v?[0-9]+\.[0-9] && "$image" != "$_OVERRIDE_PULLED" ]] && may_pull; then
+    docker pull "$image" >&2 || true
+    _OVERRIDE_PULLED="$image"
+  fi
   [[ "$tag" =~ ^v?[0-9]+\.[0-9] || "$(names_a_release "$image")" == yes ]] || ! own_build "$image" || return 0
   major="$(release_major "$tag" "$image")"
   [[ "$major" == 0 || "$major" == 1 ]] || return 0
@@ -6975,9 +6981,14 @@ if ! ${SKIP_WIZARD:-false}; then
       printf "    Available tags: https://hub.docker.com/r/pipeshubai/pipeshub-ai/tags\n\n"
       prompt_input IMAGE_TAG "Image tag to deploy?" "${_saved_tag:-$DEFAULT_IMAGE_TAG}"
     fi
-    refuse_return_to_1x "$IMAGE_TAG"
-    if ! $ENV_EXISTS || $INSTALL_SEPARATE; then refuse_1x "$IMAGE_TAG" "" false
-    elif ! $FLAG_PRINT_ENV_ONLY; then refuse_1x "$IMAGE_TAG" "" true
+    # The saved tag, kept: what an override starts in its place is judged. A version asked for is judged in any case.
+    if $ENV_EXISTS && ! $INSTALL_SEPARATE && [[ -z "${CLI_VERSION:-${PIPESHUB_VERSION:-}}" && "$IMAGE_TAG" == "${_saved_tag:-}" ]] \
+        && judge_override_image "$IMAGE_TAG"; then :
+    else
+      refuse_return_to_1x "$IMAGE_TAG"
+      if ! $ENV_EXISTS || $INSTALL_SEPARATE; then refuse_1x "$IMAGE_TAG" "" false
+      elif ! $FLAG_PRINT_ENV_ONLY; then refuse_1x "$IMAGE_TAG" "" true
+      fi
     fi
   fi
 

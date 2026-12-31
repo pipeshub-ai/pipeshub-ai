@@ -1710,6 +1710,18 @@ stay_folder steps-locked-file; mkdir "$work/.pipeshub-upgrade.lock"; echo "$$" >
 printf '#!/bin/sh\necho "mv $*" >>"$MV_LOG"\nexec /bin/mv "$@"\n' >"$TMP_ROOT/race-bin/mv"; chmod +x "$TMP_ROOT/race-bin/mv"; export MV_LOG="$TMP_ROOT/mv.log"; : >"$MV_LOG"
 rm "$TMP_ROOT/race-bin/curl"; PATH="$TMP_ROOT/race-bin:$PATH"; follow; PATH="$real_path"
 check_exact "  and no file is moved while it runs" "$rc $(grep -c docker-compose "$MV_LOG")" "1 0"; rm "$TMP_ROOT/race-bin/mv"; unset MV_LOG
+# Cut off between the move and the installer: the file is back whatever ended them.
+for cut in "mktemp fails" "a signal"; do
+  stay_folder "steps-${cut//[^a-z]/}"; before="$(folder_sum "$work")"
+  if [[ "$cut" == mktemp* ]]; then tool=mktemp; printf '#!/bin/sh\nexit 1\n' >"$TMP_ROOT/race-bin/mktemp"
+  else tool=curl; printf '#!/bin/sh\nkill -TERM $PPID\n' >"$TMP_ROOT/race-bin/curl"; fi
+  chmod +x "$TMP_ROOT/race-bin/$tool"; PATH="$TMP_ROOT/race-bin:$PATH"; follow; PATH="$real_path"; rm "$TMP_ROOT/race-bin/$tool"
+  check_exact "$cut before the installer runs: the Compose file is back" "$([[ $rc != 0 ]] && echo stopped) $(folder_sum "$work")" "stopped $before"
+done
+# Another run took the lock after these steps looked, and is about to put its files in place.
+printf '#!/usr/bin/env bash\nmkdir -p "$PIPESHUB_DIR/.pipeshub-upgrade.lock"; echo %s >"$PIPESHUB_DIR/.pipeshub-upgrade.lock/owner"; exit 1\n' "$$" >"$TMP_ROOT/loses-the-lock"
+stay_folder steps-loser; ONE_LINER_FILE="$TMP_ROOT/loses-the-lock" follow
+check_exact "steps whose installer finds the lock taken leave the Compose file to the run that has it" "$([[ $rc != 0 ]] && echo stopped) $(ls "$work/docker-compose.yml" 2>/dev/null)" "stopped "
 stay_folder steps-dead-lock; with_updater "$work"; mkdir "$work/.pipeshub-upgrade.lock"; echo 99999999 >"$work/.pipeshub-upgrade.lock/owner"; follow
 check_exact "a lock whose run is gone does not stop them" "$rc $(on_old)" "0 1"
 echo "-- the steps look at the search data first --"
@@ -2044,6 +2056,19 @@ check_exact "    and saves nothing" "$(folder_sum "$work")" "$before"
 work="$TMP_ROOT/override-1x-ours"; custom_image "$work" pipeshubai/pipeshub-ai:slim
 OVERRIDE_IMAGE=pipeshubai/pipeshub-ai:slim LABELS="$ONE_X" HAVE="redis:7 mongo:8 pipeshubai/pipeshub-ai:slim" HEALTHY=1 run_in "$work" --yes
 check "  PipesHub's own without labels, which is of 1.x: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+work="$TMP_ROOT/override-1x-bare"; custom_image "$work" pipeshubai/pipeshub-ai
+OVERRIDE_IMAGE=pipeshubai/pipeshub-ai LABELS="$ONE_X" HAVE="redis:7 mongo:8 pipeshubai/pipeshub-ai" HEALTHY=1 run_in "$work" --yes
+check "  the same with no tag: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+for ask in "--upgrade" "--upgrade --no-pull"; do
+  work="$TMP_ROOT/override-rolling${ask//[^a-z]/}"; custom_image "$work" pipeshubai/pipeshub-ai:slim; sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env"; rm -f "$DOCKER_LOG.pulled"
+  OVERRIDE_IMAGE=pipeshubai/pipeshub-ai:slim LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HAVE="redis:7 mongo:8 pipeshubai/pipeshub-ai:slim" HEALTHY=1 run_in "$work" $ask --yes
+  check_exact "  $ask with a slim that is a 2.x in the registry and an older 1.x here" "$rc $(grep -c 'docker pull pipeshubai/pipeshub-ai:slim' "$DOCKER_LOG")" "$([[ "$ask" == *no-pull ]] && echo 1 0 || echo 0 1)"
+done
+work="$TMP_ROOT/override-reconfigure"; custom_image "$work" mirror.local/app:2.0.0
+OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" --reconfigure --yes
+check_exact "  --reconfigure beside a saved IMAGE_TAG=1.3.0: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"
+OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" --reconfigure --version 1.2.0 --yes
+check "  --reconfigure --version 1.2.0, now that 2.x has started: refused" "$rc:$out" "This install cannot go back from 1.3.0 to 1.2.0"
 work="$TMP_ROOT/override-other"; custom_image "$work" mirror.local/app:2.0.0
 left_as_is "  an override that names no image leaves IMAGE_TAG=1.3.0 refused" "$work" --yes
 work="$TMP_ROOT/mine-reposwitch"; new_install "$work" slim; rm -f "$DOCKER_LOG.pulled"
