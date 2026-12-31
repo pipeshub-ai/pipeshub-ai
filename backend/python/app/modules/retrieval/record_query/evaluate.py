@@ -466,7 +466,8 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
     if value is None:
         value = field_value(row, name)
     if value is not None:
-        return False
+        # No recipient stored is not "none" where the stored lists may lack one.
+        return (value == [] and name in MAIL_CUT_LISTS and _of_types(FIELDS[name], row) and _cut(row))
     spec = field_spec(name)
     if _may_be_unknown(spec) and _of_types(spec, row) and _not_written(spec, row):
         return True

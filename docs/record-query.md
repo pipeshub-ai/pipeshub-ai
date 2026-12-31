@@ -303,7 +303,7 @@ A top-level `in` on a mail field a store can compare whole (`sender_address`,
 every property the condition reads, none of them holds an asked value (in the
 stored form, compared exactly), no list among them is at the cut, and its
 connector answers mail fields; every other record stays. `thread` goes down as
-its two halves, each a superset of the keys asked. An `any_of` whose every
+its two halves, each a superset of the keys asked, and each drops a mail only where the other half is stored too (`held`): a mail with either half blank composes no thread, so it is unknown, not a miss. An `any_of` whose every
 branch is one of these (mail involving an address) goes down as their union,
 `any_mail`: dropped only when a known miss on every branch. `subject` stays in
 the evaluator (case-folded, with the connectors' placeholders). A question that

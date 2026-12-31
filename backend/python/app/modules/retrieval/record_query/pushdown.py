@@ -28,7 +28,7 @@ resolved, or resolved to nothing, as a condition that names nothing.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, Required, TypedDict
 
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.claims import UNREADABLE_NEEDLE
@@ -77,9 +77,10 @@ class PushedList(TypedDict):
     values: list[str]  # upper case; any of them
 
 
-class PushedMail(TypedDict):
-    properties: list[str]  # Mail node properties (``PUSHED_MAIL_PROPERTIES``); a wanted value in any of them keeps it
-    values: list[str | bool]  # in stored form, compared exactly
+class PushedMail(TypedDict, total=False):
+    properties: Required[list[str]]  # Mail node properties (``PUSHED_MAIL_PROPERTIES``); a wanted value in any keeps it
+    values: Required[list[str | bool]]  # in stored form, compared exactly
+    held: list[str]  # text properties that must be stored too before the entry drops a mail (the other half of a key)
 
 
 class PushedAttribute(TypedDict):
@@ -271,8 +272,9 @@ def _mail_entries(cond: FieldCondition) -> list[PushedMail]:
     if cond.field == "thread":
         # Each half of the key on its own: a superset of the keys asked, so only known misses go.
         keys = [split_thread_key(v) for v in values]
-        return [PushedMail(properties=["mailboxId"], values=sorted({m for m, _ in keys})),
-                PushedMail(properties=["threadId"], values=sorted({t for _, t in keys}))]
+        # A half drops a mail only beside the other: a mail with either half blank composes no thread, so is unknown.
+        return [PushedMail(properties=["mailboxId"], values=sorted({m for m, _ in keys}), held=["threadId"]),
+                PushedMail(properties=["threadId"], values=sorted({t for _, t in keys}), held=["mailboxId"])]
     if cond.field == "has_attachment":
         return [PushedMail(properties=["hasAttachments"], values=sorted({v == "TRUE" for v in values}))]
     return [PushedMail(properties=list(_MAIL_PUSHED[cond.field]), values=sorted(set(values)))]

@@ -290,6 +290,7 @@ from app.services.graph_db.common.record_query_rows import (
     mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
+    pushed_mail_held,
     pushed_mail_properties,
     record_query_seed,
     walk_levels,
@@ -31934,6 +31935,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         lists = mail_lists_guarded(props)
         held = " AND ".join([*(f"m.{p} IS NOT NULL" + (f" AND m.{p} <> ''" if p in PUSHED_MAIL_TEXT else "")
                                for p, is_list in props if not is_list),
+                             *(f"m.{p} IS NOT NULL AND m.{p} <> ''" for p in pushed_mail_held(entry)),
                              *(f"m.{p} IS NOT NULL" for p in lists),
                              *(["m.recipientsPartial = false"] if lists and recipients_partial_stored() else [])])
         hits = " OR ".join(f"any(v IN m.{p} WHERE v IN ${name})" if is_list else f"m.{p} IN ${name}"

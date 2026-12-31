@@ -65,6 +65,7 @@ from app.services.graph_db.common.record_query_rows import (
     mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
+    pushed_mail_held,
     pushed_mail_properties,
     record_query_seed,
     walk_levels,
@@ -291,6 +292,8 @@ def _mail_miss(p: Params, entry: PushedMail) -> str:
         else:
             arms.append(f"coalesce({stored}, 'null') <> 'null'" + (f" AND {stored} <> '\"\"'" if prop in PUSHED_MAIL_TEXT else ""))
             hits.append(f"{wanted}::jsonb @> jsonb_build_array({stored})")
+    arms += [f"coalesce(m.doc->'{prop}', 'null') <> 'null' AND m.doc->'{prop}' <> '\"\"'"
+             for prop in pushed_mail_held(dict(entry))]
     arms += [f"jsonb_typeof(m.doc->'{prop}') = 'array'" for prop in lists]
     if lists and recipients_partial_stored():
         arms.append("m.doc->'recipientsPartial' = 'false'::jsonb")

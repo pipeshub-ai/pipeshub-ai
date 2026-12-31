@@ -446,8 +446,8 @@ def test_a_mail_condition_is_pushed_as_the_mail_key_and_scans_mail_only() -> Non
             {"properties": ["fromDomain"], "values": ["acme.com"]},
             {"properties": ["toAddresses", "ccAddresses"], "values": [BOB]},
             {"properties": ["hasAttachments"], "values": [False]},
-            {"properties": ["mailboxId"], "values": ["mbx-1", "mbx-2"]},
-            {"properties": ["threadId"], "values": ["T1", "T2"]},
+            {"properties": ["mailboxId"], "values": ["mbx-1", "mbx-2"], "held": ["threadId"]},
+            {"properties": ["threadId"], "values": ["T1", "T2"], "held": ["mailboxId"]},
         ],
     }
 

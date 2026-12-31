@@ -59,7 +59,7 @@ CLASSIFICATION_FAILED: tuple[str, ...] = (ProgressStatus.FAILED.value,)
 CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICATION_FAILED
 
 __all__ = [
-    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "pushed_list_property", "pushed_mail_properties", "mail_lists_guarded", "ORGANIZATION_EDGES", "PERSON_EDGES",
+    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "pushed_list_property", "pushed_mail_properties", "pushed_mail_held", "mail_lists_guarded", "ORGANIZATION_EDGES", "PERSON_EDGES",
     "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
     "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",
@@ -87,6 +87,19 @@ def pushed_mail_properties(entry: dict[str, Any]) -> list[tuple[str, bool]]:
         out.append((known, PUSHED_MAIL_PROPERTIES[known]))
     if not out:
         raise ValueError("a mail entry names no property")
+    pushed_mail_held(entry)
+    return out
+
+
+def pushed_mail_held(entry: dict[str, Any]) -> list[str]:
+    """The text properties a pushed ``mail`` entry needs stored beside its own (``PushedMail.held``); a ValueError for
+    any name not among ``PUSHED_MAIL_TEXT``."""
+    out: list[str] = []
+    for prop in entry.get("held") or ():
+        known = next((k for k in PUSHED_MAIL_TEXT if k == prop), None)
+        if known is None:
+            raise ValueError(f"not a mail text property: {prop!r}")
+        out.append(known)
     return out
 
 
