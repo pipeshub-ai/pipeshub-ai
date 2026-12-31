@@ -1,6 +1,7 @@
 """GitHub label keys renumbered (a catalog rebuilt after its history was lost): before the save, each retyped
-repository loses its issues watermark and saved place, so its next sweep lists every issue; the sweep writes a
-watermark again only once it completes."""
+repository is marked owed in its issues checkpoint; the next sweep of a run that reads the labels drops its watermark
+and saved place and lists every issue. A run whose label pass waited leaves the mark, and the keys are indexed once
+every repository was listed whole, in one run or over several."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from app.connectors.sources.github import label_attributes as la
 from app.connectors.sources.github.label_attributes import LabelAttributes
 from app.connectors.sources.github_teams.issues import IssuesSync
 from app.modules.attributes import catalog_store as cs
+from app.modules.attributes import coverage as cov
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from tests.unit.connectors.sources.test_github_issue_labels import (
     CONNECTOR,
@@ -20,11 +22,14 @@ from tests.unit.connectors.sources.test_github_issue_labels import (
     _label,
     _labels_by_repo,
     _listed_issue,
-    _SyncPoints,
     _sweep,
+    _SyncPoints,
     claims_on,  # noqa: F401
 )
-from tests.unit.connectors.sources.test_github_teams.conftest import make_repo, ok_response
+from tests.unit.connectors.sources.test_github_teams.conftest import (
+    make_repo,
+    ok_response,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -89,8 +94,7 @@ async def test_a_renumber_drops_each_retyped_repository_s_watermark_before_the_s
 
     assert labels.found is not None and labels.found.retyped
     for key in (API, WEB):
-        assert store.data[key]["last_sync_time"] is None and store.data[key]["listing_resume_page"] is None
-        assert store.data[key]["issue_total"] == 4
+        assert store.data[key] == {**LISTED, la.REREAD_OWED: True, la.LISTED_WHOLE: None}
     assert gens == [0, 0], "owed before the save published a count"
 
 
@@ -123,7 +127,7 @@ async def test_the_owe_survives_a_run_cut_off_between_it_and_the_save(monkeypatc
     await labels.load(_repos(), complete=True)
 
     assert labels.found is None
-    assert store.data[API]["last_sync_time"] is None and store.data[WEB]["last_sync_time"] is None
+    assert store.data[API][la.REREAD_OWED] and store.data[WEB][la.REREAD_OWED]
 
 
 @pytest.mark.usefixtures("claims_on")
@@ -139,3 +143,84 @@ async def test_the_next_sweep_lists_an_owed_repository_whole_and_only_then_write
 
     assert "901" in c.label_attributes.listed_whole
     assert store.data[API]["last_sync_time"] is not None
+
+
+def _owing_sweep(c: Any, checkpoint: dict[str, Any]) -> tuple[Any, Any, _SyncPoints]:  # noqa: ANN401
+    repo = make_repo(repo_id=901, name="api")
+    sync = _sweep(c, repo, [_listed_issue(5, [_label(12, "P1")])], ok_response([_label(12, "P1")]))
+    c.record_sync_point = store = _SyncPoints()
+    store.data[API] = dict(checkpoint)
+    c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+    return repo, sync, store
+
+
+def _wait_for_budget(c: Any) -> None:  # noqa: ANN401
+    async def waits(_repos: object) -> bool:
+        c.label_attributes._defer(repos=1, calls=1, spare=0)
+        return False
+
+    c.label_attributes.affordable = waits
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_run_whose_label_pass_waited_keeps_the_owe_and_its_watermark() -> None:
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.REREAD_OWED: True})
+    _wait_for_budget(c)
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    assert c.label_attributes.deferred and c.label_attributes.found is None
+    assert store.data[API][la.REREAD_OWED] is True
+    assert store.data[API]["last_sync_time"] is not None and "901" not in c.label_attributes.listed_whole
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_sweep_from_the_first_issue_whose_label_pass_waited_owes_the_listing_itself() -> None:
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": None, "listing_resume_page": 3})
+    _wait_for_budget(c)
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    assert store.data[API][la.REREAD_OWED] is True and not store.data[API].get(la.LISTED_WHOLE)
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_run_that_reads_the_labels_meets_the_owe_from_the_first_issue() -> None:
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, "listing_resume_page": 3,
+                                         "listing_resume_since": 1_700_000_000_000, la.REREAD_OWED: True})
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    since = [call.kwargs.get("since") for call in c.runtime.ds_call.await_args_list
+             if call.args[0] is c.data_source.list_issues]
+    assert since == [None]
+    assert "901" in c.label_attributes.listed_whole
+    assert store.data[API][la.REREAD_OWED] is None and store.data[API][la.LISTED_WHOLE] is True
+    assert store.data[API]["last_sync_time"] is not None
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_sweep_reading_on_from_a_place_saved_with_no_watermark_lists_every_issue() -> None:
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": None, "listing_resume_page": 3})
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    assert "901" in c.label_attributes.listed_whole and store.data[API][la.LISTED_WHOLE] is True
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_repository_listed_whole_in_an_earlier_run_counts_toward_coverage() -> None:
+    c = _connector()
+    repo, sync, _store = _owing_sweep(c, {"last_sync_time": 1_700_000_000_000, la.LISTED_WHOLE: True})
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    labels = c.label_attributes
+    assert "901" not in labels.listed_whole and "901" in labels.covered
+    await labels.record_coverage()
+    stored = await cov.CoverageStore(c.config_service).load(ORG, CONNECTOR)
+    assert set(stored.values()) == {cov.INDEXED}

@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import Connectors
 from app.models.entities import CLAIM_WRITING_CONNECTORS
-from tests.unit.connectors.attributes.test_type_gen_floor_writers import APP, SCOPE_SAVERS, _kit_saves
+from tests.unit.connectors.attributes.test_type_gen_floor_writers import (
+    APP,
+    SCOPE_SAVERS,
+    _kit_saves,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path

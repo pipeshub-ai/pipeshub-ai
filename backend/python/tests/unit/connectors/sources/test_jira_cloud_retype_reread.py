@@ -10,14 +10,20 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.connectors.sources.atlassian.jira_cloud import connector as jira
-from app.connectors.sources.atlassian.jira_cloud.connector import ATTRIBUTES_REREAD_SYNC_KEY, ISSUE_PLACEMENT
+from app.connectors.sources.atlassian.jira_cloud.connector import (
+    ATTRIBUTES_REREAD_SYNC_KEY,
+    ISSUE_PLACEMENT,
+)
 from app.models import entities
 from app.modules.attributes import catalog_store as cs
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.definition import AttributeType
 from app.services.graph_db import attr_rev
 from tests.unit.connectors.sources.test_jira_cloud_connector import _make_mock_response
-from tests.unit.connectors.sources.test_jira_cloud_custom_attributes import FIELD_LIST, _connector
+from tests.unit.connectors.sources.test_jira_cloud_custom_attributes import (
+    FIELD_LIST,
+    _connector,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -203,3 +209,134 @@ async def test_a_project_listed_whole_for_a_retype_counts_toward_coverage() -> N
     assert await connector._record_attribute_coverage(
         [(_Project(), None)], {"full_sync_project_ids": set(), "listed_whole_project_ids": {"P1"},
                                "failed_project_keys": []})
+
+
+@pytest.mark.asyncio
+async def test_a_retried_issue_is_built_again_though_jira_reports_it_unchanged() -> None:
+    from tests.unit.connectors.sources.test_jira_cloud_connector import (
+        _make_connector,
+        _make_issue,
+    )
+
+    connector = _make_connector()
+    connector.site_url = "https://company.atlassian.net"
+    connector.indexing_filters = None
+    existing = MagicMock(id="rec-1", version=1, is_placeholder=False, source_updated_at=1705401045000)
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
+    connector._handle_attachment_deletions_from_changelog = AsyncMock(return_value=[])
+    connector._fetch_issue_attachments = AsyncMock(return_value=[])
+    issue = _make_issue(updated="2024-01-16T10:30:45.000+0000")
+
+    assert (await connector._build_issue_records([issue], "proj-1", []))[0] == [], "a listing skips it"
+    rebuilt, _ = await connector._build_issue_records([issue], "proj-1", [], rebuild_unchanged=True)
+    assert [(r.version, changed) for r, _p, changed in rebuilt][:1] == [(1, False)]
+
+
+@pytest.mark.asyncio
+async def test_the_retry_read_asks_for_unchanged_issues_too() -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    points = _with_points(connector)
+    points.saved["project_PROJ"] = {"last_sync_time": 5, "last_issue_updated": 1_700_000_000_000,
+                                    "issue_placement": ISSUE_PLACEMENT, "issues_to_retry": json.dumps(["10001"])}
+    _walking(connector, points)
+    retried: list[dict[str, Any]] = []
+    walk = connector._fetch_issues_batched
+
+    def fetch(*a: object, **kw: object) -> AsyncIterator:
+        if kw.get("issue_ids"):
+            retried.append(kw)
+        return walk(*a, **kw)
+
+    connector._fetch_issues_batched = fetch
+    await connector._sync_project_issues(MagicMock(short_name="PROJ", external_group_id="P1"), [], 1)
+    assert [(kw["issue_ids"], kw.get("rebuild_unchanged")) for kw in retried] == [(["10001"], True)]
+
+
+def _owed_project(points: _Points, **checkpoint: Any) -> None:  # noqa: ANN401
+    points.saved["project_PROJ"] = {"last_sync_time": 5, "last_issue_updated": 1_700_000_000_000,
+                                    "issue_placement": ISSUE_PLACEMENT, "issues_to_retry": json.dumps([]), **checkpoint}
+    points.saved[ATTRIBUTES_REREAD_SYNC_KEY] = {"token": "t1"}
+
+
+@pytest.mark.asyncio
+async def test_the_listing_is_marked_done_only_after_the_issues_it_could_not_write_are_saved() -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    points = _with_points(connector)
+    _owed_project(points)
+    _walking(connector, points)
+    walk = connector._fetch_issues_batched
+    writes: list[set[str]] = []
+    update = points.update
+
+    async def noting(key: str, data: dict[str, Any]) -> None:
+        writes.append(set(data) & {"issues_to_retry", "attributes_reread"})
+        await update(key, data)
+
+    connector.issues_sync_point.update_sync_point = AsyncMock(side_effect=noting)
+
+    async def failing_one(*a: object, **kw: object) -> AsyncIterator:
+        async for batch in walk(*a, **kw):
+            connector._issues_to_retry.add("10001")  # an unchanged issue that did not build
+            yield batch
+
+    connector._fetch_issues_batched = failing_one
+    stats = await connector._sync_project_issues(MagicMock(short_name="PROJ", external_group_id="P1"), [], 1)
+    marks = [i for i, w in enumerate(writes) if "attributes_reread" in w]
+    saved = [i for i, w in enumerate(writes) if "issues_to_retry" in w
+             and json.loads(points.saved["project_PROJ"]["issues_to_retry"]) == ["10001"]]
+    assert marks and saved and saved[0] < marks[0]
+    assert json.loads(points.saved["project_PROJ"]["issues_to_retry"]) == ["10001"]
+    assert stats["listed_whole"] and not stats["reread_covered"], "covered only once the retry is written"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("retry", "covered"), [([], True), (["10001"], False)])
+async def test_a_project_that_met_the_retype_in_an_earlier_run_is_covered_while_nothing_is_left_to_retry(
+    retry: list[str], covered: bool,
+) -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    points = _with_points(connector)
+    _owed_project(points, attributes_reread="t1")
+    _walking(connector, points)
+    if retry:
+        walk = connector._fetch_issues_batched
+
+        async def still_failing(*a: object, **kw: object) -> AsyncIterator:
+            async for batch in walk(*a, **kw):
+                connector._issues_to_retry.update(retry)
+                yield batch
+
+        connector._fetch_issues_batched = still_failing
+    stats = await connector._sync_project_issues(MagicMock(short_name="PROJ", external_group_id="P1"), [], 1)
+    assert not stats["listed_whole"]
+    assert stats["reread_covered"] is covered
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_listings_split_over_two_runs_index_chunk_one_but_not_the_values_passes() -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    _with_points(connector)
+    await connector._load_attribute_fields()
+    recorded: list[bool] = []
+    record = connector._attribute_kit().record_coverage
+
+    async def noting(*a: object, **kw: Any) -> bool:  # noqa: ANN401
+        recorded.append(kw["complete"])
+        return await record(*a, **kw)
+
+    kit = connector._attribute_kit()
+    kit.record_coverage = noting
+    connector._attribute_kit = lambda: kit
+
+    class _Project:
+        def __init__(self, pid: str) -> None:
+            self.external_group_id = pid
+
+    projects = [(_Project("P1"), None), (_Project("P2"), None)]
+    first = await connector._record_attribute_coverage(projects, {
+        "listed_whole_project_ids": {"P1"}, "reread_covered_project_ids": {"P1"}, "failed_project_keys": ["B"]})
+    second = await connector._record_attribute_coverage(projects, {
+        "listed_whole_project_ids": {"P2"}, "reread_covered_project_ids": {"P1", "P2"}, "failed_project_keys": []})
+    assert recorded == [False, True]
+    assert (first, second) == (False, False), "the passes read only this run's issues"

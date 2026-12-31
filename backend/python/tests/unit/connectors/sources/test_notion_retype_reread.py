@@ -178,3 +178,46 @@ async def test_a_read_that_does_not_complete_leaves_the_data_source_owed(failure
     await connector._reread_owed_data_sources()
 
     assert _owed(connector, points) == [world.DS_DEALS]
+
+
+def _answer(rows: list[dict[str, Any]], **extra: Any) -> SimpleNamespace:  # noqa: ANN401
+    body = {"object": "list", "results": rows, "has_more": False, "next_cursor": None, **extra}
+    return SimpleNamespace(success=True, status_code=200, error=None, data=SimpleNamespace(json=lambda: body))
+
+
+async def _owing_deals(answers: list[Any]) -> tuple[Any, _Points]:
+    connector, _, points = await _registered([])
+    await points.update_sync_point(connector._reread_sync_point_key(), {"dataSources": json.dumps([world.DS_DEALS])})
+    connector._get_fresh_datasource.return_value.query_data_source_by_id = AsyncMock(side_effect=answers)
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=_row_record(DEAL_ROW))
+    return connector, points
+
+
+@pytest.mark.usefixtures("writing", "floor")
+async def test_a_query_capped_at_its_result_limit_writes_what_it_reached_and_stays_owed() -> None:
+    capped = {"request_status": {"type": "incomplete", "incomplete_reason": "query_result_limit_reached"}}
+    connector, points = await _owing_deals([_answer([DEAL_ROW], has_more=True, next_cursor="c2", **capped),
+                                            _answer([SECOND_DEAL], **capped)])
+    await connector._reread_owed_data_sources()
+    assert connector.data_entities_processor.data_store_provider.write_claim_chunk.await_count == 2
+    assert _owed(connector, points) == [world.DS_DEALS]
+
+
+@pytest.mark.usefixtures("writing", "floor")
+@pytest.mark.parametrize("cursor", [None, "c1"])
+async def test_more_pages_that_cannot_be_reached_leave_the_data_source_owed(cursor: str | None) -> None:
+    pages = [_answer([DEAL_ROW], has_more=True, next_cursor="c1")] if cursor else []
+    pages.append(_answer([DEAL_ROW], has_more=True, next_cursor=cursor))
+    connector, points = await _owing_deals(pages)
+    await connector._reread_owed_data_sources()
+    assert connector._get_fresh_datasource.return_value.query_data_source_by_id.await_count == len(pages)
+    assert _owed(connector, points) == [world.DS_DEALS]
+
+
+@pytest.mark.usefixtures("writing", "floor")
+async def test_a_refused_token_reaches_the_sync_to_be_refreshed() -> None:
+    refused = SimpleNamespace(success=False, status_code=401, error="HTTP 401", data=SimpleNamespace(status=401))
+    connector, points = await _owing_deals([refused])
+    with pytest.raises(connector_module.ApiCallError):
+        await connector._reread_owed_data_sources()
+    assert _owed(connector, points) == [world.DS_DEALS]
