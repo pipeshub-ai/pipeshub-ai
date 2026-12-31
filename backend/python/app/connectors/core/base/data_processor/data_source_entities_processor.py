@@ -9928,6 +9928,13 @@ class DataSourceEntitiesProcessor:
                 if not (result or {}).get("success", False):
                     raise RuntimeError(f"record delete failed: {(result or {}).get('reason')}")
 
+            # A repository's code-graph build state is keyed by its group: left behind, the scheduled rebuild asks for it
+            # again and again. Also with the trash on (a restore asks for a build again); the build runner forgets one a
+            # running build writes back. Removed before the group, so a failure leaves the group for a retry of every step.
+            async with self.data_store_provider.transaction() as tx_store:
+                for group_id in group_ids:
+                    await tx_store.delete_sync_point(code_build_state_key(group_id))
+
             if soft_delete and record_ids:
                 self.logger.debug(
                     f"Keeping record group (external_id: {external_group_id}): records in the trash still belong to it"
@@ -9948,12 +9955,6 @@ class DataSourceEntitiesProcessor:
             else:
                 async with self.data_store_provider.transaction() as tx_store:
                     await tx_store.delete_nodes_and_edges(group_ids, CollectionNames.RECORD_GROUPS.value)
-            # A repository's code-graph build state is keyed by its group: left behind, the scheduled rebuild asks for it
-            # again and again. Also with the trash on (a restore asks for a build again); the build runner forgets one a
-            # running build writes back.
-            async with self.data_store_provider.transaction() as tx_store:
-                for group_id in group_ids:
-                    await tx_store.delete_sync_point(code_build_state_key(group_id))
             # Each code file's delete kept its names for the group's next build, which never comes (trash on: a restored
             # file is present again, which such a point never serves).
             for group_id in group_ids:

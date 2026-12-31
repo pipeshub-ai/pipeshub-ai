@@ -2446,6 +2446,19 @@ class TestOnRecordGroupDeleted:
         assert await proc.on_record_group_deleted("ext-grp-1", "conn-1") is False
         tx_store.delete_nodes_and_edges.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_the_group_stays_when_its_build_state_could_not_be_deleted(self) -> None:
+        """A retry then finds the group and repeats every step, the deleted-file markers and the access cache included."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        tx_store.get_record_group_by_external_id.return_value = MagicMock(id="g1", name="G")
+        tx_store.get_edges_to_node = AsyncMock(return_value=[])
+        tx_store.delete_sync_point = AsyncMock(side_effect=RuntimeError("db fail"))
+
+        assert await proc.on_record_group_deleted("ext-grp-1", "conn-1") is False
+        tx_store.delete_nodes_and_edges.assert_not_called()
+
     @staticmethod
     def _kept_for_the_trash(marked: bool | None) -> tuple:
         proc = _make_processor()
