@@ -4,12 +4,14 @@ One content (one virtualRecordId) is held by many records, each reached by a dif
   r1  connector A, granted to U directly;
   r2  connector A, granted to V only (another reader's grant);
   r3  connector B, granted to U through a group;
-  r4  connector OFF (turned off), granted to U;
+  r4  connector OFF, turned off by an admin with its records hidden while off, granted to U;
+  r6  connector DEL, being deleted, granted to U;
+  r8  connector IDLE, inactive but set to keep its records served while off, granted to U;
   r5  a connector whose App is gone (deleted), granted to U;
   r7  connector A, granted to U, deleted;
   r9  connector A, granted to U, a placeholder;
   rx  the same content in another organization, granted there (and to U, where a store can hold such an edge).
-U must get exactly (r1, r3), V exactly (r2,). The list has the keys of ``records_by_vrid`` and starts with the record it
+U must get exactly (r1, r3, r8), V exactly (r2,). The list has the keys of ``records_by_vrid`` and starts with the record it
 cites. A check that cannot read the store raises; it never answers an empty "no access". Neo4j, ArangoDB and PostgreSQL.
 """
 
@@ -27,6 +29,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from tests.integration.graph_permissions.fixture_graph import (
     DRIVE,
+    TS,
     _node,
     app,
     perm,
@@ -52,8 +55,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 ARANGO_DB = "all_records_by_vrid_it"
 logger = logging.getLogger("all-records-by-vrid-it")
 VRID = "vr-copies"
-A, B, OFF, GONE = "app-a", "app-b", "app-off", "app-gone"
-U_SEES = ("r1", "r3")
+A, B, OFF, DEL, IDLE, GONE = "app-a", "app-b", "app-off", "app-del", "app-idle", "app-gone"
+U_SEES = ("r1", "r3", "r8")
 V_SEES = ("r2",)
 
 
@@ -87,6 +90,10 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         yield _Store(graph, org, f"{org}-x", graph, request.param)
 
 
+def _with(node: dict, **props: Any) -> dict:  # noqa: ANN401
+    return {**node, "props": {**node["props"], **props}}
+
+
 def _world() -> tuple[list[dict], list[dict]]:
     nodes = [
         _node("User", "u", email="u@example.com", fullName="U", userId="u-uid"),
@@ -94,20 +101,23 @@ def _world() -> tuple[list[dict], list[dict]]:
         _node("Group", "gu", name="GU"),
         app(A, "Drive A", connector=DRIVE, app_group="G"),
         app(B, "Drive B", connector=DRIVE, app_group="G"),
-        {**app(OFF, "Drive off", connector=DRIVE, app_group="G"), "props": {
-            **app(OFF, "Drive off", connector=DRIVE, app_group="G")["props"], "isActive": False}},
+        _with(app(OFF, "Drive off", connector=DRIVE, app_group="G"), isActive=False, recordsWhenOff="hide", adminOffAt=TS),
+        _with(app(DEL, "Drive deleting", connector=DRIVE, app_group="G"), status="DELETING"),
+        # Off is not hidden by itself: a connector serves its records while off unless it says to hide them.
+        _with(app(IDLE, "Drive idle", connector=DRIVE, app_group="G"), isActive=False, recordsWhenOff="keep"),
     ]
     done = {"virtualRecordId": VRID, "indexingStatus": "COMPLETED"}
     nodes += [
         rec("r1", "r1", connector_id=A, **done), rec("r2", "r2", connector_id=A, **done),
         rec("r3", "r3", connector_id=B, **done), rec("r4", "r4", connector_id=OFF, **done),
-        rec("r5", "r5", connector_id=GONE, **done), rec("r7", "r7", connector_id=A, isDeleted=True, **done),
+        rec("r5", "r5", connector_id=GONE, **done), rec("r6", "r6", connector_id=DEL, **done),
+        rec("r8", "r8", connector_id=IDLE, **done), rec("r7", "r7", connector_id=A, isDeleted=True, **done),
         rec("r9", "r9", connector_id=A, isPlaceholder=True, **done),
     ]
-    edges = [user_app(user, a) for user in ("u", "v") for a in (A, B, OFF)]
+    edges = [user_app(user, a) for user in ("u", "v") for a in (A, B, OFF, DEL, IDLE)]
     edges += [
         perm("u", "r1"), perm("v", "r2"), perm("u", "gu"), perm("gu", "r3", grant_type="GROUP"),
-        perm("u", "r4"), perm("u", "r5"), perm("u", "r7"), perm("u", "r9"),
+        perm("u", "r4"), perm("u", "r5"), perm("u", "r6"), perm("u", "r8"), perm("u", "r7"), perm("u", "r9"),
     ]
     return nodes, edges
 
@@ -186,10 +196,10 @@ async def test_another_organization_s_copy_never_appears(store: _Store) -> None:
     assert other.all_records_by_vrid == {VRID: (store.sid("rx"),)}, other
 
 
-async def test_a_turned_off_deleted_or_placeholder_copy_never_appears(store: _Store) -> None:
+async def test_a_hidden_off_deleting_gone_deleted_or_placeholder_copy_never_appears(store: _Store) -> None:
     await _seeded(store)
     got, _ = await _copies(store, "u")
-    assert not {"r4", "r5", "r7", "r9"} & set(got), f"{store.kind}: {got}"
+    assert not {"r4", "r5", "r6", "r7", "r9"} & set(got), f"{store.kind}: {got}"
 
 
 async def test_the_connector_scope_narrows_the_list(store: _Store) -> None:
