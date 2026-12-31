@@ -88,3 +88,40 @@ export async function takeAway(api: APIRequestContext, title: string): Promise<v
 }
 
 export const tile = (page: Page, title: string) => page.getByRole('region', { name: title, exact: true });
+
+const MONTH = new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+const PRIORITY: Record<string, string> = { HIGHEST: 'Highest', HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low' };
+
+async function asTable(page: Page, title: string): Promise<string[][]> {
+  await tile(page, title).getByRole('button', { name: `Options for ${title}` }).click();
+  await page.getByRole('menuitem', { name: 'View as table' }).click();
+  const table = tile(page, title).getByRole('table');
+  await expect(table).toBeVisible();
+  const rows = table.getByRole('row');
+  return (await rows.evaluateAll((all) => all.map((row) => [...row.querySelectorAll('th,td')].map((c) => c.textContent ?? '')))).slice(1);
+}
+
+/** Every tile of the seed's dashboard shows what this person can open, and no more. */
+export async function expectNumbers(page: Page, title: string, want: Expected): Promise<void> {
+  await expect(page.getByRole('heading', { name: title })).toBeVisible(COUNTED);
+  for (const [title, value] of [['All tickets', want.all], ['My overdue tickets', want.mine], ['Points', want.points]] as const) {
+    await expect(tile(page, title).getByTestId('tile-figure')).toHaveText(String(value), COUNTED);
+  }
+  expect(Object.fromEntries(await asTable(page, 'By priority'))).toEqual(
+    Object.fromEntries(Object.entries(want.byPriority).map(([key, n]) => [PRIORITY[key], String(n)])),
+  );
+  expect(await asTable(page, 'Created')).toEqual(
+    Object.keys(want.byMonth).sort().map((month) => [MONTH.format(new Date(`${month}-15T00:00:00Z`)), String(want.byMonth[month])]),
+  );
+  const links = tile(page, 'What I have to do').getByRole('table').getByRole('link');
+  await expect(links).toHaveCount(want.myTitles.length);
+  expect((await links.allTextContents()).sort()).toEqual(want.myTitles);
+  // For whoever cannot open it, a project reads as one that never was.
+  for (const [title, count] of [['Under one ticket', want.underOneTicket], ['In one project', want.inOneProject], ['In a project that never was', null]] as const) {
+    const one = tile(page, title);
+    if (count === null) {
+      await expect(one.getByText('Nothing here that you can open.')).toBeVisible(COUNTED);
+      await expect(one.getByTestId('tile-figure')).toHaveCount(0);
+    } else await expect(one.getByTestId('tile-figure')).toHaveText(String(count), COUNTED);
+  }
+}

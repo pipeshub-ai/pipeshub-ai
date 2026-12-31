@@ -24,7 +24,14 @@ type Json = Record<string, unknown>;
 type Requester = Pick<AuthenticatedUserRequest, 'headers'>;
 
 export interface TileDescription extends Json {
-  tiles: Array<{ tile: string | number; status: string; reason?: string }>;
+  tiles: Array<{
+    tile: string | number;
+    status: string;
+    reason?: string;
+    sentence?: unknown;
+  }>;
+  /** What the definition names by a key, each with its name; null for what the person cannot see. */
+  names?: unknown;
 }
 
 const isObject = (value: unknown): value is Json =>

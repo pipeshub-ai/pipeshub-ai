@@ -461,6 +461,43 @@
         }
       }
     },
+    "PersonRemoved": {
+      "description": "PersonIds after keys were taken out; `ids` holds those that stayed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "person"
+      ],
+      "properties": {
+        "person": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "role",
+            "removed"
+          ],
+          "properties": {
+            "role": {
+              "$ref": "vocabulary.schema.json#/$defs/PersonRole"
+            },
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/Key"
+              },
+              "description": "Keys. The word `me` is not one, in small letters or in capitals: the reader refuses it, and `is` says it."
+            },
+            "removed": {
+              "const": true,
+              "description": "One or more keys were taken out here, for somebody who may not see what they name; how many is not said. A tile whose query holds this counts nothing until it is repaired."
+            }
+          }
+        }
+      }
+    },
     "PersonMissing": {
       "description": "Nobody holds the role (true), or somebody does (false).",
       "type": "object",
@@ -515,6 +552,38 @@
         }
       }
     },
+    "ContainerRemoved": {
+      "description": "ContainerIds after keys were taken out; `ids` holds those that stayed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "container"
+      ],
+      "properties": {
+        "container": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "removed"
+          ],
+          "properties": {
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/Key"
+              }
+            },
+            "removed": {
+              "const": true,
+              "description": "One or more keys were taken out here, for somebody who may not see what they name; how many is not said. A tile whose query holds this counts nothing until it is repaired."
+            }
+          }
+        }
+      }
+    },
     "ParentIds": {
       "description": "Records directly under one of the records.",
       "type": "object",
@@ -538,6 +607,38 @@
               "items": {
                 "$ref": "#/$defs/Key"
               }
+            }
+          }
+        }
+      }
+    },
+    "ParentRemoved": {
+      "description": "ParentIds after keys were taken out; `ids` holds those that stayed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "parent"
+      ],
+      "properties": {
+        "parent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "removed"
+          ],
+          "properties": {
+            "ids": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/Key"
+              }
+            },
+            "removed": {
+              "const": true,
+              "description": "One or more keys were taken out here, for somebody who may not see what they name; how many is not said. A tile whose query holds this counts nothing until it is repaired."
             }
           }
         }
@@ -623,13 +724,22 @@
           "$ref": "#/$defs/PersonIds"
         },
         {
+          "$ref": "#/$defs/PersonRemoved"
+        },
+        {
           "$ref": "#/$defs/PersonMissing"
         },
         {
           "$ref": "#/$defs/ContainerIds"
         },
         {
+          "$ref": "#/$defs/ContainerRemoved"
+        },
+        {
           "$ref": "#/$defs/ParentIds"
+        },
+        {
+          "$ref": "#/$defs/ParentRemoved"
         },
         {
           "$ref": "#/$defs/ParentMissing"

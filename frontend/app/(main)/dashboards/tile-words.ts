@@ -46,6 +46,8 @@ export function unsupported(reason: string | null | undefined, t: TFunction): st
       return t('dashboards.tile.folders');
     case 'collection_and_folder':
       return t('dashboards.tile.collectionAndFolder');
+    case 'needs_repair':
+      return t('dashboards.tile.needsRepair');
     default:
       return t('dashboards.tile.newer');
   }

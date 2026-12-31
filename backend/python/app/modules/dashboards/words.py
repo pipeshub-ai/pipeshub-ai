@@ -180,18 +180,25 @@ def _listed(kind: Literal["plain", "value"] | KeyCondition, texts: list[str]) ->
     return (*several, *_joined(((Word(text, kind),) for text in texts), ", "))
 
 
+def _keyed(kind: KeyCondition, named: Mapping[str, Any]) -> Words:
+    """The keys of a condition, and that one was taken out; how many is not known."""
+    if not named.get("removed", False):
+        return _listed(kind, named["ids"])
+    return _joined((*((Word(key, kind),) for key in named.get("ids", ())), (Word("something that was taken out"),)), ", ")
+
+
 def _condition(condition: Mapping[str, Any], week: str) -> Words:
     if "field" in condition:
         return _field_condition(condition, week)
     if "person" in condition:
         return _person(condition["person"])
     if "container" in condition:
-        return (Word("it is inside "), *_listed("container", condition["container"]["ids"]))
+        return (Word("it is inside "), *_keyed("container", condition["container"]))
     if "parent" in condition:
         parent = condition["parent"]
         if "missing" in parent:
             return (Word("it has no parent you can open" if parent["missing"] else "it has a parent you can open"),)
-        return (Word("it is directly under "), *_listed("parent", parent["ids"]))
+        return (Word("it is directly under "), *_keyed("parent", parent))
     if "not" in condition:
         return (Word("not ("), *_condition(condition["not"], week), Word(")"))
     ((kind, group),) = condition.items()
@@ -207,7 +214,7 @@ def _person(person: Mapping[str, Any]) -> Words:
         return (Word(f"{'nobody' if person['missing'] else 'somebody'} is {role}"),)
     if "is" in person:
         return (Word(f"{role} is you"),)
-    return (Word(f"{role} is "), *_listed("person", person["ids"]))
+    return (Word(f"{role} is "), *_keyed("person", person))
 
 
 def _field_condition(condition: Mapping[str, Any], week: str) -> Words:

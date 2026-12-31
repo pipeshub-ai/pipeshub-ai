@@ -13274,7 +13274,8 @@
       "noMatches": "Vašemu hledání neodpovídá žádný přehled",
       "noMatchesHint": "Zkuste jiná slova.",
       "loadFailed": "Vaše přehledy se nepodařilo načíst",
-      "loadFailedHint": "Zkontrolujte připojení a zkuste to znovu."
+      "loadFailedHint": "Zkontrolujte připojení a zkuste to znovu.",
+      "readers": "Kolik lidí ho může číst: {{value}}"
     },
     "delete": {
       "title": "Smazat přehled?",
@@ -13315,6 +13316,7 @@
       "moreSources": "Další aplikace: {{value}}",
       "timezone": "Dny se počítají v časovém pásmu {{zone}}.",
       "narrowed": "Omezení aplikace, přes kterou jste přihlášeni, tato čísla zužuje.",
+      "usesHidden": "Tento přehled používá něco, co nemůžete otevřít.",
       "denied": "Toto už nemůžete otevřít.",
       "loadFailed": "Tento přehled se nepodařilo načíst",
       "newer": "Tento přehled vyžaduje novější verzi {{productName}}."
@@ -13349,6 +13351,7 @@
       "collectionAndFolder": "Spojuje kolekci se složkou, projektem nebo prostorem. Nelze je počítat dohromady.",
       "newer": "Tato dlaždice vyžaduje novější verzi {{productName}}.",
       "hiddenPart": "Tato dlaždice používá něco, co nemůžete otevřít.",
+      "needsRepair": "Osoba nebo místo, podle kterého tato dlaždice počítala, bylo odebráno. Dokud se filtr neopraví, nepočítá nic.",
       "stale": "Obnovení se nezdařilo. Hodnoty z {{time}}.",
       "withoutNumber": "Bez hodnoty pro {{field}}: {{value}} z {{total}}",
       "lacking": "Nezapočteno, bez hodnoty pro {{field}}: {{value}}",
@@ -13434,6 +13437,29 @@
       "blocker": "Blokující",
       "won": "Vyhráno",
       "lost": "Prohráno"
+    },
+    "share": {
+      "title": "Sdílet přehled",
+      "words": "Co si přečtou",
+      "notice": "Každý vidí svá vlastní čísla. Dlaždice, která počítá „přiřazeno mně“, počítá jejich úkoly, ne vaše, a nikdo neotevře záznam, který předtím otevřít nemohl. Tato slova si mohou zkopírovat a kopie jim zůstanou.",
+      "changed": "Tento přehled se od otevření změnil. Přečtěte si, co v něm teď stojí, a pak ho sdílejte.",
+      "tooMany": "Přehled lze sdílet nejvýše se 100 lidmi.",
+      "unread": "Co vaše dlaždice počítají, se teď nepodařilo načíst, takže nebyl nikdo přidán. Zkuste to za chvíli znovu.",
+      "notMembers": "Jeden z těchto lidí už není členem. Vyberte je znovu.",
+      "left": "Někdo, kdo už tu není"
+    },
+    "shared": {
+      "by": "Sdílí {{name}}",
+      "bySomebody": "Sdíleno s vámi",
+      "nowOwnedBy": "Nyní patří: {{name}}",
+      "ownNumbers": "Každý vidí svá vlastní čísla",
+      "copy": "Vytvořit vlastní kopii",
+      "copied": "Vaše kopie je uložena. Vidíte ji jen vy.",
+      "copyChanged": "Tento přehled se od otevření změnil. Přečtěte si, co v něm teď stojí, a pak ho zkopírujte.",
+      "copyTooMany": "Máte tolik přehledů, kolik si jedna osoba může ponechat. Chcete-li uložit další, jeden smažte.",
+      "copyFailed": "Kopii se nepodařilo vytvořit. Zkuste to znovu.",
+      "stoppedBy": "{{name}} ukončil(a) sdílení ({{when}}). Teď ho můžete otevřít jen vy.",
+      "stopped": "Správce ukončil sdílení ({{when}}). Teď ho můžete otevřít jen vy."
     }
   }
 }

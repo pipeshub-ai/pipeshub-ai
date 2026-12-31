@@ -12,16 +12,22 @@ import { requireAppSession } from '../../../libs/middlewares/require-app-session
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import type { AppConfig } from '../../tokens_manager/config/config';
+import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
 import { createDashboardsController } from '../controller/dashboards.controller';
 import { requirePerson } from '../middlewares/require-person.middleware';
 import { TileService } from '../services/tile-service';
 import {
+  adminUnshareSchema,
+  copyDashboardSchema,
   createDashboardSchema,
   listDashboardsSchema,
+  listSharedSchema,
   openDashboardSchema,
+  peopleSchema,
   previewSchema,
   resultsSchema,
   saveDashboardSchema,
+  takeOutUnseenSchema,
 } from '../validators/dashboards.validators';
 
 export const DASHBOARDS_API_PREFIX = '/api/v1/dashboards';
@@ -117,6 +123,55 @@ export function createDashboardsRouter(container: Container): Router {
     requireAppSession,
     requirePerson,
     dashboards.remove,
+  );
+
+  router.post(
+    '/:dashboardId/copy',
+    authenticate,
+    requireAppSession,
+    requirePerson,
+    ValidationMiddleware.validate(copyDashboardSchema),
+    dashboards.copy,
+  );
+  router.post(
+    '/:dashboardId/take-out-unseen',
+    authenticate,
+    requireAppSession,
+    requirePerson,
+    ValidationMiddleware.validate(takeOutUnseenSchema),
+    dashboards.takeOutUnseen,
+  );
+
+  for (const [act, run] of [
+    ['share', dashboards.share],
+    ['unshare', dashboards.unshare],
+  ] as const)
+    router.post(
+      `/:dashboardId/${act}`,
+      authenticate,
+      requireAppSession,
+      requirePerson,
+      ValidationMiddleware.validate(peopleSchema),
+      run,
+    );
+  // An administrator can stop a share without seeing what is shared. The role is read from the store at each request.
+  router.get(
+    '/admin/shared',
+    authenticate,
+    requireAppSession,
+    requirePerson,
+    userAdminCheck,
+    ValidationMiddleware.validate(listSharedSchema),
+    dashboards.listShared,
+  );
+  router.post(
+    '/:dashboardId/admin-unshare',
+    authenticate,
+    requireAppSession,
+    requirePerson,
+    userAdminCheck,
+    ValidationMiddleware.validate(adminUnshareSchema),
+    dashboards.adminUnshare,
   );
 
   return router;

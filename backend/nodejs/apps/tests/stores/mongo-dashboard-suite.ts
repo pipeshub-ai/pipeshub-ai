@@ -16,7 +16,10 @@ import { Users } from '../../src/modules/user_management/schema/users.schema';
 import { asRequestUser } from '../helpers/request-org-context';
 import { describeDashboardContract, definition, type DashboardFixture } from './contract/dashboard.contract';
 import { describeDashboardModel } from './contract/dashboard.model';
-import { describeDashboardLeaving } from './contract/dashboard-leaving.contract';
+import { describeDashboardLives } from './contract/dashboard-lives.contract';
+import { describeDashboardPairs } from './contract/dashboard-pairs.contract';
+import { describeDashboardLeaving, type LeavingFixture } from './contract/dashboard-leaving.contract';
+import { describeDashboardSharing, describeSharingWithPeople } from './contract/dashboard-sharing.contract';
 
 type Doc = Record<string, unknown>;
 
@@ -24,6 +27,9 @@ const RENAMED: Record<string, string> = { _id: 'id', orgId: 'org', ownerUserId: 
 const named = (doc: Doc): Doc => Object.fromEntries(Object.entries(doc).map(([k, v]) => [RENAMED[k] ?? k, v]));
 const oid = (id: string): Types.ObjectId => new mongoose.Types.ObjectId(id);
 const newId = (): string => new mongoose.Types.ObjectId().toHexString();
+
+/** A date, so nobody's id, that the other store has no need of: `settle` in the repository. */
+const ONLY_HERE = 'pendingUntil';
 
 /** The paths of the schema and of what is stored: a pipeline can write one that the schema does not have. */
 async function columns(): Promise<string[]> {
@@ -37,6 +43,7 @@ async function columns(): Promise<string[]> {
     for (const [path, value] of Object.entries(named(doc)))
       if (Array.isArray(value)) for (const v of value as Doc[]) Object.keys(v).forEach((p) => found.add(`${path}.${p}`));
       else found.add(path);
+  expect(found.delete(ONLY_HERE), 'still a path of the schema').to.equal(true);
   return [...found];
 }
 
@@ -98,7 +105,7 @@ export function describeMongoDashboards(): void {
 
     const stored = async (orgId: string): Promise<Doc[]> => (await Dashboard.collection.find<Doc>({ orgId: oid(orgId) }).sort({ _id: 1 }).toArray()).map(named);
 
-    describeDashboardLeaving(() => ({
+    const people = (): LeavingFixture => ({
       rsAvailable: process.env.REPLICA_SET_AVAILABLE === 'true',
       newOrg: async () => {
         const name = randomUUID().slice(0, 8);
@@ -110,9 +117,16 @@ export function describeMongoDashboards(): void {
         const { matchedCount } = await Users.collection.updateOne({ _id: oid(userId), orgId: oid(orgId) }, { $set: { role } });
         expect(matchedCount).to.equal(1);
       },
+      become: async (orgId, userId, state) => {
+        const { matchedCount } = await Users.collection.updateOne({ _id: oid(userId), orgId: oid(orgId) }, { $set: state === 'disabled' ? { isDisabled: true } : { kind: 'service' } });
+        expect(matchedCount).to.equal(1);
+      },
       as: (orgId, fn) => asRequestUser({ orgId }, fn),
       stored,
-    }));
+    });
+    describeDashboardLeaving(people);
+    describeSharingWithPeople(people);
+    describeDashboardLives(people);
 
     // Where nothing commits together, nothing holds a restore open: elsewhere the new removal waits for the old restore.
     if (process.env.REPLICA_SET_AVAILABLE !== 'true')
@@ -174,6 +188,8 @@ export function describeMongoDashboards(): void {
     });
     describeDashboardContract(fixture);
     describeDashboardModel(fixture);
+    describeDashboardSharing(fixture);
+    describeDashboardPairs(fixture);
 
     it('counts what a person has, and finds a free place for one more, without reading a dashboard: one can hold 3 MB', async () => {
       const [orgId, userId] = [newId(), newId()];
@@ -183,6 +199,15 @@ export function describeMongoDashboards(): void {
       expect(places.executionStats).to.include({ nReturned: 2, totalDocsExamined: 0 });
       const count = await Dashboard.collection.aggregate([{ $match: mine }, { $group: { _id: 1, n: { $sum: 1 } } }]).explain('executionStats');
       expect(JSON.stringify(count)).to.contain('"totalDocsExamined":0').and.not.match(/"totalDocsExamined":[1-9]/);
+    });
+
+    it('deletes a dashboard that was never opened once its time is over, and no other', async () => {
+      const at = (await Dashboard.collection.indexes()).filter((i) => i.expireAfterSeconds !== undefined);
+      expect(at.map((i) => [i.key, i.expireAfterSeconds])).to.deep.equal([[{ pendingUntil: 1 }, 0]]);
+      const [orgId, userId] = [newId(), newId()];
+      await repo.create({ owner: { orgId, userId }, definition: definition('x') });
+      const [d] = await stored(orgId);
+      expect(d, 'without the date it is never deleted').to.not.have.property('pendingUntil');
     });
 
     it('finds what a restore and an erase look for without reading every dashboard', async () => {

@@ -45,6 +45,7 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
   const id = (i: number) => `t${i + 1}`;
   const dashboard: Dashboard = {
     id: 'd-1',
+    relation: 'owner',
     version: 3,
     shareRevision: 0,
     definition: {
@@ -73,7 +74,7 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
   await page.route(/\/api\/v1\/dashboards(\?|$)/, (route) => {
     const search = (new URL(route.request().url()).searchParams.get('search') ?? '').toLowerCase();
     const items = [TITLE, 'Releases of this quarter'].filter((title) => title.toLowerCase().includes(search) && !(title === TITLE && world.deleted.length))
-      .map((title, i) => ({ id: `d-${i + 1}`, title, savedAt: new Date(Date.now() - 3_600_000).toISOString() }));
+      .map((title, i) => ({ id: `d-${i + 1}`, title, savedAt: new Date(Date.now() - 3_600_000).toISOString(), relation: 'owner', readers: 0 }));
     return json(route, { items, pagination: { page: 1, limit: 25, totalCount: items.length, totalPages: 1 } });
   });
   await page.route(/\/api\/v1\/dashboards\/d-1(\?|$)/, (route) => {
@@ -176,5 +177,6 @@ export const STATES: (ServedTile & { words: string[] })[] = [
   { definition: number('No field'), result: { value: 7, total: 7, lacking: { due: 3 }, neverCarried: { due: 12 } }, words: ['Not counted, without a value for Due: 3', 'Not counted, as Due is not kept for them: 12'] },
   { definition: number('Names something hidden'), result: none('partial', 'nothing_visible'), description: { namesNothingYouCanOpen: true }, words: ['Nothing here that you can open.', "This tile uses something you can't open."] },
   { definition: number('Two kinds of place'), result: null, description: { status: 'unsupported', reason: 'collection_and_folder' }, words: ["This combines a collection with a folder, project or space. They can't be counted together."] },
+  { definition: number('To repair'), result: none('unsupported', 'needs_repair'), words: ['A person or place this counted by was taken out. It counts nothing until its filter is repaired.'] },
   { definition: { type: undefined, title: undefined, width: 'third' }, result: null, description: { status: 'unsupported', reason: 'newer_version' }, words: ['This tile needs a newer version of PipesHub.'] },
 ];

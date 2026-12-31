@@ -313,6 +313,9 @@ export interface DashboardsDashboards {
   repeat_digest: string | null;
   place: number | null;
   created_at: Date;
+  shares_changed_at: Date | null;
+  sharing_stopped_by: string | null;
+  sharing_stopped_at: Date | null;
 }
 
 export interface DashboardsItemPins {

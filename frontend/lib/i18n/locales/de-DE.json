@@ -12840,7 +12840,8 @@
       "noMatches": "Keine Dashboards passen zu Ihrer Suche",
       "noMatchesHint": "Versuchen Sie es mit anderen Wörtern.",
       "loadFailed": "Ihre Dashboards konnten nicht geladen werden",
-      "loadFailedHint": "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut."
+      "loadFailedHint": "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+      "readers": "Personen, die es lesen können: {{value}}"
     },
     "delete": {
       "title": "Dashboard löschen?",
@@ -12881,6 +12882,7 @@
       "moreSources": "Weitere Apps: {{value}}",
       "timezone": "Tage werden in der Zeitzone {{zone}} gezählt.",
       "narrowed": "Eine Beschränkung der App, über die Sie angemeldet sind, schränkt diese Zahlen ein.",
+      "usesHidden": "Dieses Dashboard verwendet etwas, das Sie nicht öffnen können.",
       "denied": "Sie können dies nicht mehr öffnen.",
       "loadFailed": "Dieses Dashboard konnte nicht geladen werden",
       "newer": "Dieses Dashboard benötigt eine neuere Version von {{productName}}."
@@ -12915,6 +12917,7 @@
       "collectionAndFolder": "Hier sind eine Sammlung und ein Ordner, Projekt oder Bereich verbunden. Sie können nicht zusammen gezählt werden.",
       "newer": "Diese Kachel benötigt eine neuere Version von {{productName}}.",
       "hiddenPart": "Diese Kachel verwendet etwas, das Sie nicht öffnen können.",
+      "needsRepair": "Eine Person oder ein Ort, nach dem hier gezählt wurde, wurde entfernt. Bis der Filter repariert ist, wird nichts gezählt.",
       "stale": "Aktualisierung fehlgeschlagen. Werte von {{time}}.",
       "withoutNumber": "Kein Wert für {{field}}: {{value}} von {{total}}",
       "lacking": "Nicht gezählt, ohne Wert für {{field}}: {{value}}",
@@ -13000,6 +13003,29 @@
       "blocker": "Blocker",
       "won": "Gewonnen",
       "lost": "Verloren"
+    },
+    "share": {
+      "title": "Dashboard teilen",
+      "words": "Was sie lesen werden",
+      "notice": "Jede Person sieht ihre eigenen Zahlen. Eine Kachel, die „mir zugewiesen“ zählt, zählt ihre Tickets, nicht Ihre, und niemand kann danach etwas öffnen, das vorher verschlossen war. Diese Worte können kopiert werden, und Kopien bleiben bei ihnen.",
+      "changed": "Dieses Dashboard wurde geändert, seit Sie es geöffnet haben. Lesen Sie, was jetzt darin steht, und teilen Sie es dann.",
+      "tooMany": "Ein Dashboard kann mit höchstens 100 Personen geteilt werden.",
+      "unread": "Was Ihre Kacheln zählen, konnte gerade nicht gelesen werden, daher wurde niemand hinzugefügt. Versuchen Sie es in einer Minute erneut.",
+      "notMembers": "Eine dieser Personen ist kein Mitglied mehr. Wählen Sie die Personen neu aus.",
+      "left": "Jemand, der nicht mehr da ist"
+    },
+    "shared": {
+      "by": "Geteilt von {{name}}",
+      "bySomebody": "Mit Ihnen geteilt",
+      "nowOwnedBy": "Gehört jetzt {{name}}",
+      "ownNumbers": "Alle sehen ihre eigenen Zahlen",
+      "copy": "Eigene Kopie erstellen",
+      "copied": "Ihre Kopie ist gespeichert. Nur Sie können sie sehen.",
+      "copyChanged": "Dieses Dashboard wurde geändert, seit Sie es geöffnet haben. Lesen Sie, was jetzt darin steht, und kopieren Sie es dann.",
+      "copyTooMany": "Sie haben so viele Dashboards, wie eine Person behalten kann. Löschen Sie eines, um ein weiteres zu speichern.",
+      "copyFailed": "Die Kopie konnte nicht erstellt werden. Versuchen Sie es erneut.",
+      "stoppedBy": "{{name}} hat das Teilen beendet ({{when}}). Nur Sie können es jetzt öffnen.",
+      "stopped": "Das Teilen wurde administrativ beendet ({{when}}). Nur Sie können es jetzt öffnen."
     }
   }
 }

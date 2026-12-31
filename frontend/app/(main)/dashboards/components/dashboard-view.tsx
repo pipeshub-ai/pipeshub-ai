@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Button, Flex, IconButton, Select, Text, VisuallyHidden } from '@radix-ui/themes';
@@ -8,13 +8,17 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useNow } from '@/app/(main)/jobs/use-now';
 import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
+import { ShareSidebar } from '@/app/components/share';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ItemActionMenu } from '@/knowledge-base/components/item-action-menu';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { formatNumber } from '../format';
 import type { RefresherState, Tiles } from '../refresh';
-import type { Dashboard } from '../types';
+import { createDashboardShareAdapter } from '../share-adapter';
+import { sharedBy } from '../sharing-words';
+import type { Dashboard, SharingState } from '../types';
 import { useOpenDashboard } from '../use-open-dashboard';
+import { CopyButton } from './copy-button';
 import { DeleteDialog, type ToDelete } from './delete-dialog';
 import { Page, PageHeader } from './page-header';
 import { PageMessage } from './page-message';
@@ -45,7 +49,24 @@ function aboutLines(state: RefresherState, t: TFunction): string[] {
   return lines;
 }
 
-function OpenDashboard({ dashboard, refresher }: { dashboard: Dashboard; refresher: Tiles }) {
+/** What the person has to know about who else reads this, or whose it is. */
+function SharingLine({ dashboard, sharing }: { dashboard: Dashboard; sharing: SharingState | null }) {
+  const { t } = useTranslation();
+  let line: string | null = null;
+  if (dashboard.relation === 'reader') {
+    const { name, since } = dashboard.owner;
+    line = `${since && name ? t('dashboards.shared.nowOwnedBy', { name }) : sharedBy(name, t)} · ${t('dashboards.shared.ownNumbers')}`;
+  } else if (sharing?.sharingStopped) {
+    const { by, at } = sharing.sharingStopped;
+    const when = formatRelativeTime(Date.parse(at));
+    line = by ? t('dashboards.shared.stoppedBy', { name: by, when }) : t('dashboards.shared.stopped', { when });
+  } else if (sharing?.readers?.length) {
+    line = `${t('dashboards.list.readers', { value: formatNumber(sharing.readers.length) })} · ${t('dashboards.shared.ownNumbers')}`;
+  }
+  return line ? <Text as="p" size="1" mb="1" style={{ color: 'var(--text-secondary)', overflowWrap: 'anywhere' }}>{line}</Text> : null;
+}
+
+function OpenDashboard({ dashboard, refresher, onOutdated }: { dashboard: Dashboard; refresher: Tiles; onOutdated: () => void }) {
   const { t } = useTranslation();
   const router = useRouter();
   const definition = dashboard.definition!;
@@ -53,6 +74,16 @@ function OpenDashboard({ dashboard, refresher }: { dashboard: Dashboard; refresh
   const [interval, setInterval] = useState<number | null>(definition.refreshSeconds);
   const [toDelete, setToDelete] = useState<ToDelete | null>(null);
   const [spoken, setSpoken] = useState('');
+  const [sharing, setSharing] = useState<SharingState | null>(dashboard.relation === 'owner' ? dashboard : null);
+  const [isShareOpen, setIsShareOpen] = useState(false);
+  const shareAdapter = useMemo(() => {
+    if (dashboard.relation !== 'owner') return null;
+    const readAgain = () => {
+      setIsShareOpen(false);
+      onOutdated();
+    };
+    return createDashboardShareAdapter(dashboard, t, { onChanged: setSharing, onOutdated: readAgain });
+  }, [dashboard, t, onOutdated]);
   const asked = useRef(false);
   // The ages on the page grow while nothing else changes.
   useNow(true, 30_000);
@@ -84,13 +115,26 @@ function OpenDashboard({ dashboard, refresher }: { dashboard: Dashboard; refresh
           <MaterialIcon name="refresh" size={14} />
           {t('action.refresh')}
         </Button>
-        <ItemActionMenu
-          triggerLabel={t('dashboards.page.options')}
-          actions={[{ icon: 'delete', label: t('action.delete'), color: 'red', onClick: () => setToDelete({ id: dashboard.id, title: definition.title }) }]}
-        />
+        {shareAdapter ? (
+          <>
+            <Button variant="soft" color="gray" size="1" className="touch-size" onClick={() => setIsShareOpen(true)}>
+              <MaterialIcon name="person_add" size={14} />
+              {t('action.share')}
+            </Button>
+            <ItemActionMenu
+              triggerLabel={t('dashboards.page.options')}
+              actions={[{ icon: 'delete', label: t('action.delete'), color: 'red', onClick: () => setToDelete({ id: dashboard.id, title: definition.title }) }]}
+            />
+          </>
+        ) : null}
+        {dashboard.relation === 'reader' ? <CopyButton dashboard={dashboard} onOutdated={onOutdated} /> : null}
       </PageHeader>
       <VisuallyHidden role="status">{spoken}</VisuallyHidden>
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 'var(--space-3) var(--space-4) var(--space-6)' }}>
+        <SharingLine dashboard={dashboard} sharing={sharing} />
+        {dashboard.relation === 'owner' && dashboard.withheld === 'not_visible' ? (
+          <Text as="p" size="1" mb="1" style={{ color: 'var(--text-secondary)' }}>{t('dashboards.page.usesHidden')}</Text>
+        ) : null}
         <Flex align="center" gap="2" wrap="wrap" mb="1">
           <Text size="1" style={{ color: 'var(--text-secondary)' }}>{t('dashboards.page.whose')}</Text>
           {state.checkedAt !== null ? (
@@ -128,6 +172,7 @@ function OpenDashboard({ dashboard, refresher }: { dashboard: Dashboard; refresh
         />
       </div>
       <DeleteDialog dashboard={toDelete} onClose={() => setToDelete(null)} onDeleted={() => router.replace('/dashboards/')} />
+      {shareAdapter ? <ShareSidebar open={isShareOpen} onOpenChange={setIsShareOpen} adapter={shareAdapter} /> : null}
     </Page>
   );
 }
@@ -137,7 +182,7 @@ export function DashboardView({ id }: { id: string }) {
   const { opening, reopen } = useOpenDashboard(id);
 
   if (opening.phase === 'open' && opening.refresher) {
-    return <OpenDashboard key={`${opening.dashboard.id} ${opening.dashboard.version}`} dashboard={opening.dashboard} refresher={opening.refresher} />;
+    return <OpenDashboard key={`${opening.dashboard.id} ${opening.dashboard.version}`} dashboard={opening.dashboard} refresher={opening.refresher} onOutdated={reopen} />;
   }
   let body;
   if (opening.phase === 'loading') body = <CardGridSkeleton />;

@@ -1,5 +1,6 @@
 'use client';
 
+import type { ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 
 // ============================================================================
@@ -120,6 +121,8 @@ export interface ShareAdapter {
 
   /** Shown under the search box, for what sharing this entity implies. */
   notice?: string;
+  /** Shown under the notice: what exactly is shared, where that is more than a sentence. */
+  details?: ReactNode;
   /** Shown under the search box while a team is picked, for what a team's members get. */
   teamNotice?: string;
   /** Said after sharing when it may not be enough to open the item; "Access shared" is not claimed then. */
