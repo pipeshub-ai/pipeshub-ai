@@ -183,6 +183,23 @@ async def test_a_stopped_scan_labels_every_aggregate_and_group_approximate(engin
     assert "exact" not in text.replace("(approximate", "")
 
 
+async def test_a_size_question_past_the_scan_cap_says_at_least_and_labels_the_sum_approximate(engine: AsyncMock) -> None:
+    engine.return_value = RecordQueryResult(total=20000, approximate=True, stopped="limit", value=5_000_000.0)
+    _, text = await op.execute_find_records(
+        _state(), where=[{"field": "size_bytes", "from": 1_000_000}], aggregate={"op": "sum", "field": "size"}, limit=0,
+    )
+    assert text.startswith("Total: at least 20000")
+    assert "sum of size_bytes: 5,000,000 (approximate)" in text
+
+
+async def test_an_aggregate_says_apart_records_without_the_field_and_those_not_known(engine: AsyncMock) -> None:
+    engine.return_value = RecordQueryResult(total=5, value=40.0, value_missing=2, value_unknown=1)
+    _, text = await op.execute_find_records(_state(), aggregate={"op": "avg", "field": "size_bytes"}, limit=0)
+    assert "avg of size_bytes: 40 (not exact)" in text
+    assert "Not in the avg: 2 matching records do not carry size_bytes." in text
+    assert "Not in the avg: 1 matching records whose size_bytes is not known; any value they hold is not in the avg." in text
+
+
 class _Shown(LabelLedger):
     """A ledger that only keeps the records a writer put in front of the model."""
 

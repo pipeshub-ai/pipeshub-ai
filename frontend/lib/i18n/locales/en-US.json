@@ -5756,10 +5756,10 @@
           "needReconnect_one": "{{count}} needs to reconnect",
           "needReconnect_other": "{{count}} need to reconnect",
           "search": "Search people by name or email",
-          "inviteEveryoneHint": "Everyone who hasn't connected yet",
           "inviteEveryone": "Invite all ({{count}})",
           "noMatches": "No one matches “{{q}}”",
-          "nobody": "No one to show yet. People appear after the next sync."
+          "nobody": "No one to show yet. People appear after the next sync.",
+          "peopleList": "People who can connect"
         },
         "link": {
           "title": "Connect your {{source}} account",
@@ -5781,7 +5781,21 @@
           "rateLimited": "Too many attempts, try again in a minute.",
           "cancelled": "You cancelled the sign-in.",
           "signInFailed": "The sign-in did not finish. Try again."
-        }
+        },
+        "mine": {
+          "title": "Connectors that need your account",
+          "description": "Connect your account to see what you can open there in search and chat.",
+          "loadError": "We couldn't load the connectors that need your account."
+        },
+        "disconnect": "Disconnect",
+        "disconnectWho": "Disconnect your account from {{name}}",
+        "disconnectDialog": {
+          "title": "Disconnect your account from {{name}}?",
+          "message": "You stop seeing results from this connector until you connect again.",
+          "pickAgain": "To connect again, you sign in with {{source}} and pick your pages again.",
+          "confirming": "Disconnecting…"
+        },
+        "disconnected": "Disconnected from {{name}}"
       },
       "indexPriorityNotice": "Prioritize indexing for this connector",
       "indexPriorityNoticeEnterprise": "Indexing priority is part of the Enterprise Edition."

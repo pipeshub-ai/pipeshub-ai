@@ -13,6 +13,7 @@ from app.connectors.core.registry.filters import (
     FilterType,
     SyncFilterKey,
 )
+from app.models.entities import SourcePerson
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
 
 from ..models import GitHubLiterals
@@ -74,6 +75,21 @@ def milestone_title(raw: dict[str, Any]) -> str | None:
     if not isinstance(title, str):
         return None
     return title.strip() or None
+
+
+def github_person(user: Any, emails: dict[str, str]) -> SourcePerson | None:  # noqa: ANN401
+    """A GitHub user object as a ``SourcePerson``: its numeric id (the id ``AppUser.source_user_id`` holds), its login
+    for display, and its email where user sync bound the id to one. A bot or an organisation account is never linked
+    as a person. None for a user with no id.
+    """
+    user_id = getattr(user, "id", None) if user is not None else None
+    if user_id is None:
+        return None
+    account_type = str(getattr(user, "type", None) or "")
+    return SourcePerson(
+        source_id=str(user_id), email=emails.get(str(user_id)), display_name=getattr(user, "login", None),
+        is_service_account=account_type in ("Bot", "Organization"),
+    )
 
 
 def updated_since_filter_field() -> FilterField:

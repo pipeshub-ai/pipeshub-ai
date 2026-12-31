@@ -21,12 +21,15 @@ you can tag. A pull request it opens starts no checks on its own; close and
 reopen it to run them. By hand, it is:
 
 ```bash
+git fetch origin --tags                            # it also records what changed since a candidate of v0.7.1
 cd backend && python -m db.released_heads v0.7.1   # rewrites backend/db/released_heads.json
 ```
 
-A pre-release or a hotfix needs no change only when its migration heads are the
+Run it once per release, with the final version (`2.1.0`): `v2.1.0-rc.1` and every
+later candidate can be tagged from that preparation, and so can `v2.1.0`. A
+pre-release or a hotfix needs no change only when its migration heads are the
 ones the file already records (`python -m db.released_heads --check` exits 0); one
-that adds a migration runs the writer above first. Then tag the commit that holds it:
+that adds a migration, or changes one a candidate shipped, runs the writer above first (or **Release — prepare** again). Then tag the commit that holds it:
 
 ```bash
 # Creates the tag and the GitHub release together, with the release notes (their
@@ -100,17 +103,43 @@ not on Docker Hub yet, and leaves `latest` and `slim` alone, so one run is
 enough to give someone a build to try. Useful before a risky release, and for
 checking the pipeline itself after changing it.
 
+## Fixes after the cut
+
+A release is prepared and tagged on a branch, `release/2.1`, so that `main` stays
+open. A fix goes to `main` first, always. With the label `backport release/2.1`,
+added before or after the merge, it also goes to the release:
+
+- `release-copy.yml` copies it to a branch of its own and opens a pull request to
+  the release branch. If the label came after the merge, start that workflow by
+  hand with the pull request's number.
+- A pull request it opens starts no checks on its own; close and reopen it to run
+  them.
+- Merge it to `main` with **Squash and merge**: a merge that puts several commits on
+  `main` is not copied, and the job fails.
+- If it does not apply there, or it changes a workflow file, the pull request gets
+  a comment with the commands to copy it by hand.
+
+Create the label with the branch: `gh label create "backport release/2.1"`.
+
+Every merge to a release branch starts the long tests on it
+(`release-branch-tests.yml`): unit, PostgreSQL, migrations, permissions, the arm64
+first run and the security gate. Tag a commit on which they passed. A release
+branch without that file, cut before it was added, starts nothing: start the six
+workflows on it by hand (`gh workflow run unit-test.yml --ref release/2.1`, and so
+on).
+
 ## The Helm chart version
 
 `version` and `appVersion` in `deployment/helm/pipeshub-ai/Chart.yaml` are
-always the PipesHub version, release candidates included. **Release — prepare**
+always the PipesHub version. A release candidate may find the final version
+there; its published chart carries the candidate's own. **Release — prepare**
 sets both in the same pull request as the migration heads (by hand, edit the two
 lines), and a tag whose chart says otherwise stops at the preflight, before any
 build. So a change to the chart alone ships as a patch release.
 
 Between merging that pull request and publishing the release, the chart on that
-branch names an image that does not exist yet: tag soon. To install from the
-branch in that time, set `image.tag` and `config.sandboxDockerImage` to the last
+branch names an image that does not exist yet, also while release candidates of it
+are tested. To install from the branch in that time, set `image.tag` and `config.sandboxDockerImage` to the last
 release's images, or use the last release's published chart.
 
 ## Release notes: Deployment changes

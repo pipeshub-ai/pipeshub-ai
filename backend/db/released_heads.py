@@ -22,14 +22,17 @@ _TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 _REVISION_FILE = re.compile(r"\d{4}_[^/]*\.(?:py|sql)")
 
 
-def tree_epochs() -> dict[str, int]:
-    heads, _ = epoch_lint.expected_heads(locations.version_locations())
+def tree_epochs(db_dir: Path = locations.DB_DIR) -> dict[str, int]:
+    heads, _ = epoch_lint.expected_heads(locations.version_locations(db_dir / "versions"))
     return {branch: epoch for branch, (epoch, _) in sorted(heads.items())}
 
 
-def write(release: str, path: Path = FILE) -> None:
-    """``edited`` is empty: the release ships the revisions as they are."""
-    path.write_text(json.dumps({"release": release, "epochs": tree_epochs(), "edited": []}, indent=2) + "\n")
+def write(release: str, db_dir: Path = locations.DB_DIR, path: Path | None = None) -> None:
+    """``edited`` is what changed since the release's newest candidate, if one is tagged in this clone: the release ships those revisions
+    as they are now, but installs of the candidate ran the old ones. Without a candidate it is empty."""
+    candidate = newest_tag(_git(db_dir, "tag", "--list", f"{release}-*").decode().split())
+    edited = tag_release(candidate, db_dir)[1] if candidate else ()
+    (path or db_dir / FILE.name).write_text(json.dumps({"release": release, "epochs": tree_epochs(db_dir), "edited": sorted(edited)}, indent=2) + "\n")
 
 
 def write_from_tag(tag: str, db_dir: Path = locations.DB_DIR) -> None:
@@ -107,19 +110,33 @@ def tag_release(tag: str, db_dir: Path = locations.DB_DIR) -> tuple[dict[str, in
     return {branch: epoch for branch, (epoch, _) in sorted(heads.items())}, edited
 
 
+def _listed_at(tag: str, release: str, db_dir: Path) -> set[str]:
+    """The ``edited`` of ``tag``'s own copy of the file, if it names ``release``: changed since an earlier candidate, and shipped so by ``tag``."""
+    if not _ls(db_dir, tag, "--", FILE.name):
+        return set()
+    data = json.loads(_git(db_dir, "show", f"{tag}:./{FILE.name}"))
+    return set(data.get("edited", ())) if data["release"] == release else set()
+
+
 def check_release(db_dir: Path = locations.DB_DIR) -> str:
     """The mismatch, or "" when the file's epochs are the heads of the release it names and of the newest release tag in this clone, and
-    ``edited`` lists exactly the revisions the named release shipped that differ from its copy (the lints read those again). A file written
-    for a release newer than every tag passes: it is not tagged yet, and the release workflow's ``--check`` holds the tagged tree."""
+    ``edited`` lists the revisions the named release shipped that differ from its copy (the lints read those again), and no other but what it
+    listed when that release was tagged. A file written for a release newer than every tag passes, once ``edited`` agrees with that release's
+    newest candidate, if one is tagged: it is not tagged yet, and the release workflow's ``--check`` holds the tagged tree."""
     data = json.loads((db_dir / FILE.name).read_text())
     named = data["release"]
     if not _TAG.fullmatch(named):
         return f"{FILE.name} names {named!r}, not a release tag"
+    listed = set(data["edited"])
     tags = _git(db_dir, "tag", "--list", "v*").decode().split()
     if not (newest := newest_tag(tags)):
         return "no release tag in this clone: fetch the newest and the one the file names (git fetch --depth=1 origin tag <tag>)"
     if named not in tags:
         if tag_order(named) > tag_order(newest):
+            # Prepared once for the release: what its newest candidate shipped is held to the same rule.
+            if newest.split("-", 1)[0] == named and not (edited := tag_release(newest, db_dir)[1]) <= listed <= edited | _listed_at(newest, named, db_dir):
+                return (f"{FILE.name} lists {sorted(data['edited'])} as edited; the revisions {newest} shipped that differ from its copy are "
+                        f"{sorted(edited)} (if the change is meant: python -m db.released_heads {named})")
             return ""
         return f"{FILE.name} names {named}, which is not a tag in this clone and is older than the newest release {newest}"
     for tag in dict.fromkeys((named, newest)):
@@ -127,7 +144,7 @@ def check_release(db_dir: Path = locations.DB_DIR) -> str:
         if heads != data["epochs"]:
             return (f"{FILE.name} records {data['epochs']}, release {tag} ships {heads}"
                     + (f" (a release cut on another branch: python -m db.released_heads --from-tag {tag})" if tag != named else ""))
-        if tag == named and sorted(edited) != sorted(data["edited"]):
+        if tag == named and not edited <= listed <= edited | _listed_at(named, named, db_dir):
             return (f"{FILE.name} lists {sorted(data['edited'])} as edited since {named}; the revisions {named} shipped that differ from its "
                     f"copy are {sorted(edited)}")
     return ""

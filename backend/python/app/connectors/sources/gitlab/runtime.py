@@ -449,7 +449,7 @@ class RuntimeHelper:
 
                 refresh_token = (config.get("credentials") or {}).get("refresh_token")
                 if not refresh_token:
-                    self.logger.error("No refresh token in connector config; cannot refresh GitLab token.")
+                    self.logger.warning("No refresh token in connector config; cannot refresh GitLab token.")
                     self._cannot_refresh = NO_REFRESH_TOKEN
                     return False
 
@@ -500,7 +500,7 @@ class RuntimeHelper:
         if self._current_token() != sent_with:
             # A new sign-in was installed while the check ran; the next call uses it.
             return
-        self.logger.error(
+        self.logger.warning(
             "GitLab rejected the connector's credentials (HTTP 401: %s) and they cannot be renewed (%s). The token "
             "was revoked, expired or is wrong, or its OAuth app was removed. The sync stops until the connector is "
             "reconnected.", response.error, why,
