@@ -101,3 +101,26 @@ def test_recipient_domains_come_from_every_recipient_not_the_cut_lists() -> None
     fields = address_fields("a@x.com", to, [])
     assert len(fields["to_addresses"]) == MAIL_RECIPIENTS_STORED_MAX
     assert fields["recipient_domains"] == ["x.com", "y.com"]
+
+
+def test_a_recipient_list_with_no_address_in_it_is_unknown_not_empty() -> None:
+    # Graph named a recipient (a legacy DN) but no address: the mail did have a To recipient.
+    fields = address_fields("a@x.com", ["/O=EXCHANGELABS/OU=X/CN=RECIPIENTS/CN=JDOE"], [])
+    assert fields["to_addresses"] is None
+    assert fields["cc_addresses"] == []
+    assert fields["recipient_domains"] is None
+
+
+def test_an_unknown_recipient_list_is_not_written_and_reads_back_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mail_fields, "MAIL_FIELD_WRITERS", frozenset({Connectors.OUTLOOK}))
+    fields = address_fields("a@x.com", ["/O=EXCHANGELABS/OU=X/CN=RECIPIENTS/CN=JDOE"], [])
+    doc = _record(**fields).to_arango_record()
+    assert "toAddresses" not in doc and "recipientDomains" not in doc
+    assert doc["ccAddresses"] == []
+    record_doc = {
+        "_key": "r1", "orgId": "o1", "recordName": "s", "recordType": "MAIL", "externalRecordId": "m1",
+        "version": 0, "origin": "CONNECTOR", "connectorName": Connectors.OUTLOOK.value, "connectorId": "c1",
+        "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+    }
+    record = MailRecord.from_arango_record({"threadId": "t", "isParent": False, **doc}, record_doc)
+    assert record.to_addresses is None and record.recipient_domains is None and record.cc_addresses == []

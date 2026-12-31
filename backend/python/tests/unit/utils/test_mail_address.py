@@ -22,6 +22,8 @@ from app.utils.mail_address import (
     mail_domains,
     normalise_mail_address,
     normalise_mail_domain,
+    parse_address_entries,
+    parse_address_header,
     split_address_header,
 )
 
@@ -99,6 +101,10 @@ ENTRY_CORPUS = [
     (["bad@example.com )", "good@example.com"], ["good@example.com"]),
     # An entry is one mailbox: a comma inside it is not a separator, so two addresses in one entry are none.
     (["a@x.com, b@y.com"], []),
+    # The same with display names: the parser would hand back the last mailbox, b@y.com.
+    (["A <a@x.com>, B <b@y.com>"], []),
+    (['"Doe, John" <j@x.com>, B <b@y.com>'], []),
+    (["a@x.com;b@y.com"], []),
     (['"Doe, John" <John.Doe@Example.com>'], ["john.doe@example.com"]),
     (["Ops@Bücher.de", LEGACY_DN, "ops@bücher.de", "", None, "nobody"], ["ops@xn--bcher-kva.de"]),
     ([], []),
@@ -115,6 +121,30 @@ def test_an_entry_and_a_header_holding_only_it_give_the_same_address() -> None:
     for raw, expected in ADDRESS_CORPUS:
         if raw is not None and "," not in raw and ";" not in raw:
             assert mail_address_entries([raw]) == ([expected] if expected else []), raw
+
+
+@pytest.mark.parametrize(
+    ("entries", "addresses", "unparsed"),
+    [
+        ([LEGACY_DN], [], 1),
+        (["bad@example.com (", "nobody"], [], 2),
+        ([""], [], 1),  # a Graph recipient with no address is a recipient all the same
+        ([LEGACY_DN, "good@example.com"], ["good@example.com"], 1),
+        (["undisclosed-recipients:;"], [], 0),  # a group naming no one is a list said to be empty
+        ([], [], 0),
+    ],
+)
+def test_entries_that_are_not_addresses_are_counted(entries, addresses, unparsed) -> None:
+    parsed = parse_address_entries(entries)
+    assert (parsed.addresses, parsed.unparsed) == (addresses, unparsed)
+
+
+def test_a_list_of_only_non_addresses_is_unknown_not_empty() -> None:
+    assert parse_address_entries([LEGACY_DN]).known() is None
+    assert parse_address_header("John Doe").known() is None
+    assert parse_address_entries([]).known() == []
+    assert parse_address_header("undisclosed-recipients:;").known() == []
+    assert parse_address_entries([LEGACY_DN, "a@x.com"]).known() == ["a@x.com"]
 
 
 def test_a_header_is_still_read_as_one_header() -> None:
