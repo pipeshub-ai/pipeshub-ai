@@ -2852,7 +2852,7 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     "$(grep -cE '^(export[[:space:]]+)?COMPOSE_PROFILES=' "$work/.env"):$(grep -cx 'sandbox"' "$work/.env")" "1:0"
   # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
   (
-    for fn in env_file_set env_assignments env_line_value persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
+    for fn in env_file_set env_assignments env_line_value persist_env_var image_ref_verify_mode pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
     . "$work/pin-fns.sh"
     image_verify_mode() { echo off; }; warn() { :; }
     pin_release_image() { printf '%s@sha256:%s' "$2" "$(printf 'd%.0s' {1..64})"; }

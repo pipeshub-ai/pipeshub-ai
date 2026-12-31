@@ -9372,8 +9372,11 @@ PIPESHUB_SIGNER_ISSUER="https://token.actions.githubusercontent.com"
 # PIPESHUB_SIGNER_REPOSITORY=owner/repo and, if it is not release-publish.yml,
 # PIPESHUB_SIGNER_WORKFLOW=file.yml. They are names, not a pattern: the identity
 # stays that one workflow at a v* tag under the same issuer, so no value widens it.
-# warn until the first signed release is published, then require: releases
-# before signing have no signature to check (RELEASE-CHECKLIST.md, SEC-D-04).
+# From this release on, the release workflow publishes no stable release unsigned, so an image tagged with one is
+# required to verify unless PIPESHUB_IMAGE_VERIFY says otherwise (image_ref_verify_mode).
+FIRST_SIGNED_RELEASE="2.0.0"
+# The default for every other tag: releases before signing have no signature to check. The rolling tags (latest, slim)
+# follow it until the maintainers set it to require (RELEASE-CHECKLIST.md, SEC-D-04).
 IMAGE_VERIFY_DEFAULT="warn"
 
 image_verify_mode() { # args: requested -> require|warn|off; anything else fails closed
@@ -9398,6 +9401,19 @@ image_pinned_ref() { # args: image ref
     esac
   done < <(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" 2>/dev/null)
   return 0
+}
+
+# The mode for one image. With no mode requested, a PipesHub image (a mirror keeps its name) tagged with a release that is
+# published signed must verify. One with no registry digest was loaded here, not pulled, and keeps the default.
+image_ref_verify_mode() { # args: requested image_ref -> require|warn|off
+  local name="${2%@*}"
+  name="${name##*/}"
+  if [[ -z "$1" && "$name" =~ ^(pipeshub-ai|pipeshub-sandbox|pipeshub-migrate):v?([0-9]+\.[0-9]+\.[0-9]+)(-slim)?$ ]] \
+    && semver_gte "${BASH_REMATCH[2]}" "$FIRST_SIGNED_RELEASE" && [[ -n "$(image_pinned_ref "$2")" ]]; then
+    printf 'require\n'
+  else
+    image_verify_mode "$1"
+  fi
 }
 
 cosign_run() { # args: cosign arguments; a host cosign if there is one, else the pinned cosign image
@@ -9486,9 +9502,11 @@ env_file_set() { # args: key value; written as persist_env_var writes it, mode 6
 
 # Checks the two PostgreSQL images as Compose will start them and prints the migration image's digest, to pin.
 check_pg_images() { # args: mode check(true|false)
-  local image pinned
+  local image ref mode pinned
   image="$(app_service_config image pipeshub-migrate)"
-  pinned="$(pin_release_image migration "${image:-$(migrate_image)}" "$1" "$2")" || return 1
+  ref="${image:-$(migrate_image)}"
+  mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$ref")"  # its tag is the release, as the app's is
+  pinned="$(pin_release_image migration "$ref" "$mode" "$2")" || return 1
   # An override that names its own migration image decides what runs, so there is no digest to save for it.
   if [[ -z "$image" || "${image%%@*}" == "$(migrate_image)" ]]; then printf '%s\n' "$pinned"; fi
   # Checked, not pinned: its tag names one revision of the image, which a release never publishes again.
@@ -9501,14 +9519,16 @@ check_pg_images() { # args: mode check(true|false)
 # bundle's signature and image IDs were checked before the load. A local build
 # pins nothing.
 pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
-  local mode check="$1" app sandbox="" migrate=""
+  local mode ref_mode check="$1" app sandbox="" migrate=""
   mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"
   [[ "$mode" == off ]] && warn "Image signature checks are off (PIPESHUB_IMAGE_VERIFY=off)."
   [[ "$check" != true && "$mode" != off && -z "${OFFLINE_BUNDLE:-}" ]] && warn "Images were not pulled, so their signatures were not checked here."
   _COSIGN_ERR="$(mktemp)"
-  app="$(pin_release_image app "$_APP_IMAGE" "$mode" "$check")" || exit 1
+  ref_mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$_APP_IMAGE")"
+  app="$(pin_release_image app "$_APP_IMAGE" "$ref_mode" "$check")" || exit 1
   if [[ "$2" == true ]]; then
-    sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$mode" "$check")" || exit 1
+    ref_mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$_SANDBOX_IMAGE")"
+    sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$ref_mode" "$check")" || exit 1
   fi
   if runs_migration_job; then
     # ensure_pg_images fetches one that is absent on a --no-pull run too.

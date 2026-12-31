@@ -26,8 +26,8 @@ lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "     
 
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 # The constants and helpers the functions read.
-eval "$(grep -E '^(DEFAULT_MIGRATE_IMAGE_REPO|PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT)=' "$INSTALLER")"
-for fn in image_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image check_pg_images env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
+eval "$(grep -E '^(DEFAULT_MIGRATE_IMAGE_REPO|PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT|FIRST_SIGNED_RELEASE)=' "$INSTALLER")"
+for fn in semver_gte image_verify_mode image_ref_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image check_pg_images env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
   eval "$(extract_fn "$fn" "$INSTALLER")"
 done
 eval "$(grep -E '^(migrate_image|runs_migration_job|pg_docstore_override|pg_only_override)\(\) \{.*\}$' "$INSTALLER")"
@@ -228,6 +228,53 @@ PIPESHUB_IMAGE_VERIFY=warn pin_release_images true true >/dev/null 2>&1
 lacks "an install on MongoDB checks neither" "$(cat "$STUB_LOG")" "postgres"
 persist_requested_image_source
 check "and keeps no migration pin" "$(cat "$ENV_FILE")"$'\n' $'PIPESHUB_MIGRATE_PINNED=\n'
+
+echo "== No mode set: a release published signed must verify =="
+rel=registry.example/release hub=registry.example/release/pipeshub-ai mirror=registry.example:5000/mirror/pipeshub-ai
+cat >>"$STUB_DIGESTS" <<DIG
+$rel/pipeshub-ai:2.0.0 $rel/pipeshub-ai@$D1
+$rel/pipeshub-sandbox:2.0.0 $rel/pipeshub-sandbox@$D2
+$rel/pipeshub-ai:2.10.0-slim $rel/pipeshub-ai@$D2
+$rel/pipeshub-ai:1.3.0 $rel/pipeshub-ai@$D2
+$rel/pipeshub-ai:2.0.0-rc.1 $rel/pipeshub-ai@$D2
+$rel/pipeshub-ai:latest $rel/pipeshub-ai@$D2
+registry.example:5000/mirror/pipeshub-ai:2.0.0 registry.example:5000/mirror/pipeshub-ai@$D2
+registry.example:5000/own/app:2.0.0 registry.example:5000/own/app@$D2
+DIG
+printf '%s\n' "$hub:2.0.0@$D1" >>"$STUB_SIGNED"
+# args: app image, with_sandbox, PIPESHUB_IMAGE_VERIFY (none: unset) -> exit status, then the app pin of a run that goes on
+unset_run() {
+  (
+    unset PIPESHUB_IMAGE_VERIFY PIPESHUB_APP_PINNED
+    [[ -z "${3:-}" ]] || PIPESHUB_IMAGE_VERIFY="$3"
+    _APP_IMAGE="$1" _SANDBOX_IMAGE=$rel/pipeshub-sandbox:2.0.0 _REQUESTED_SOURCE_VARS=()
+    pin_release_images true "$2" >"$TMP_ROOT/unset.out" 2>&1
+    printf '0 %s' "$PIPESHUB_APP_PINNED"
+  ) || printf 'refused'
+}
+is() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1"; printf "         expected: %s\n         got: %s\n" "$3" "$2"; fi; }
+is "a signed release runs, pinned" "$(unset_run "$hub:2.0.0" false)" "0 $hub:2.0.0@$D1"
+is "its unsigned sandbox stops the run" "$(unset_run "$hub:2.0.0" true)" "refused"
+check "and the refusal names it" "$(cat "$TMP_ROOT/unset.out")" "Refusing to start PipesHub: the sandbox image $rel/pipeshub-sandbox:2.0.0@$D2"
+is "a later slim release that does not verify is refused" "$(unset_run "$hub:2.10.0-slim" false)" "refused"
+is "so is an unsigned mirror" "$(unset_run "$mirror:2.0.0" false)" "refused"
+is "unless the operator sets warn" "$(unset_run "$mirror:2.0.0" false warn)" "0 $mirror:2.0.0@$D2"
+is "a release from before signing runs with the warning" "$(unset_run "$hub:1.3.0" false)" "0 $hub:1.3.0@$D2"
+check "which is said" "$(cat "$TMP_ROOT/unset.out")" "has no valid PipesHub release signature"
+is "a pre-release may be unsigned" "$(unset_run "$hub:2.0.0-rc.1" false)" "0 $hub:2.0.0-rc.1@$D2"
+is "a rolling tag has the default mode" "$(image_ref_verify_mode '' "$hub:latest")" "$IMAGE_VERIFY_DEFAULT"
+is "an image of another name has its own versions" "$(unset_run registry.example:5000/own/app:2.0.0 false)" "0 registry.example:5000/own/app:2.0.0@$D2"
+is "an image loaded here, with no registry digest, runs by tag" "$(unset_run "$hub:2.5.0" false)" "0 "
+is "a mode that is set wins over the release" "$(image_ref_verify_mode off "$hub:2.0.0") $(image_ref_verify_mode require "$hub:1.3.0")" "off require"
+# Its migration image is tagged with the release too, so it must verify. PostgreSQL's own tag names no release.
+printf '%s\n' "$rel/pipeshub-migrate:2.0.0 $rel/pipeshub-migrate@$P1" >>"$STUB_DIGESTS"
+pg_run() { (IMAGE_TAG=2.0.0 PIPESHUB_MIGRATE_IMAGE="$rel/pipeshub-migrate" PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; app_service_config() { [[ "$*" == "image postgres" ]] && echo $rel/postgres:17-9; }; unset_run "$hub:2.0.0" "$1"); }
+printf '%s\n' "$rel/postgres:17-9 $rel/postgres@$D2" >>"$STUB_DIGESTS"
+is "its unsigned migration image stops the run" "$(pg_run false)" "refused"
+check "and the refusal names the migration image" "$(cat "$TMP_ROOT/unset.out")" "Refusing to start PipesHub: the migration image $rel/pipeshub-migrate:2.0.0@$P1"
+printf '%s\n' "$rel/pipeshub-migrate:2.0.0@$P1" "$rel/pipeshub-sandbox:2.0.0@$D2" >>"$STUB_SIGNED"
+is "PostgreSQL keeps the default mode beside signed images" "$(pg_run true)" "0 $hub:2.0.0@$D1"
+check "with the warning" "$(cat "$TMP_ROOT/unset.out")" "The PostgreSQL image $rel/postgres:17-9@$D2 has no valid PipesHub release signature"
 
 echo "== Compose runs the pinned references =="
 compose="$(cat "$SCRIPT_DIR/../docker-compose.yml")"
