@@ -26,6 +26,7 @@ from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.jira.write_outcome import (
     CREATE_UNCONFIRMED,
+    TRANSITION_UNCONFIRMED,
     UPDATE_UNCONFIRMED,
     failure_text,
     write_unconfirmed,
@@ -1475,7 +1476,7 @@ class JiraDataCenter:
         status: str | None = None,
         custom_fields: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
-        edit_sent = False
+        write_sent = False
         try:
             project_key = ""
             try:
@@ -1564,7 +1565,7 @@ class JiraDataCenter:
                 })
 
             if fields:
-                edit_sent = True
+                write_sent = True
                 # Change issue type first so custom fields validate against the target type.
                 if "issuetype" in fields and len(fields) > 1:
                     type_resp = await self.client.edit_issue_v2(issueIdOrKey=issue_key, fields={"issuetype": fields.pop("issuetype")})
@@ -1605,6 +1606,7 @@ class JiraDataCenter:
             transition_success = True
             transition_error = None
             if transition:
+                write_sent = True
                 try:
                     tr = await self.client.do_transition_v2(issueIdOrKey=issue_key, transition=transition)
                     if tr.status not in (HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value):
@@ -1618,7 +1620,16 @@ class JiraDataCenter:
                             pass
                 except Exception as e:
                     transition_success = False
-                    transition_error = str(e)
+                    if write_unconfirmed(e):
+                        if not fields:
+                            raise
+                        transition_error = TRANSITION_UNCONFIRMED
+                    else:
+                        transition_error = failure_text("changing the status", e)
+            if transition and not transition_success and not fields:
+                return False, json.dumps({
+                    "error": f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}",
+                })
 
             try:
                 issue_response = await self.client.get_issue_v2(issueIdOrKey=issue_key)
@@ -1663,7 +1674,7 @@ class JiraDataCenter:
             return True, json.dumps(result)
         except Exception as e:
             logger.error(f"Error updating issue: {_error_text(e)}")
-            return False, json.dumps({"error": UPDATE_UNCONFIRMED if edit_sent and write_unconfirmed(e) else failure_text("updating issue", e)})
+            return False, json.dumps({"error": UPDATE_UNCONFIRMED if write_sent and write_unconfirmed(e) else failure_text("updating issue", e)})
 
     @tool(
         path="/tools/jira_data_center/get_projects",

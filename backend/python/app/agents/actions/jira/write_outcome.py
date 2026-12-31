@@ -12,6 +12,7 @@ UPDATE_UNCONFIRMED = (
     "Jira did not confirm in time, so the change may already have been made. "
     "Check the issue in Jira before trying again."
 )
+TRANSITION_UNCONFIRMED = "Jira did not confirm in time, so it may already have been made; check the issue's status"
 
 
 def write_unconfirmed(error: Exception) -> bool:

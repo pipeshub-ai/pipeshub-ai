@@ -1558,6 +1558,21 @@ class TestUpdateIssue:
         assert ok is True and json.loads(payload)["data"]["key"] == "P-1"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error", "says"), [
+        (httpx.ConnectTimeout(""), "Nothing was changed"),
+        (httpx.ReadTimeout(""), "may already have been made"),
+    ])
+    async def test_a_status_change_that_got_no_answer_is_never_a_success(self, error: Exception, says: str) -> None:
+        jira = _build_jira()
+        jira.client.get_issue_v2 = AsyncMock(return_value=_mock_response(200, {"key": "P-1", "fields": {"project": {"key": "P"}}}))
+        jira.client.get_transitions_v2 = AsyncMock(
+            return_value=_mock_response(200, {"transitions": [{"id": "5", "name": "Done", "to": {"name": "Done"}}]}))
+        jira.client.do_transition_v2 = AsyncMock(side_effect=error)
+        ok, payload = await jira.update_issue("P-1", status="Done")
+        assert jira.client.do_transition_v2.await_count == 1
+        assert ok is False and says in payload
+
+    @pytest.mark.asyncio
     async def test_an_update_that_never_reached_jira_says_so(self) -> None:
         jira = _build_jira()
         jira.client.get_issue_v2 = AsyncMock(return_value=_mock_response(200, {"fields": {"project": {"key": "P"}}}))

@@ -14,6 +14,7 @@ from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.jira.write_outcome import (
     CREATE_UNCONFIRMED,
+    TRANSITION_UNCONFIRMED,
     UPDATE_UNCONFIRMED,
     write_unconfirmed,
 )
@@ -2166,7 +2167,7 @@ class Jira:
         custom_fields: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Update an existing JIRA issue"""
-        edit_sent = False
+        write_sent = False
         try:
             # Fetch the issue first to get the authoritative project key from the data
             project_key = ""
@@ -2318,7 +2319,7 @@ class Jira:
                 })
 
             if fields:
-                edit_sent = True
+                write_sent = True
                 # Jira validates custom fields against the current issue type at request time.
                 # When changing type + setting custom fields in one request, the custom fields
                 # are checked against the original type and silently dropped or rejected.
@@ -2398,6 +2399,7 @@ class Jira:
             transition_success = True
             transition_error = None
             if transition:
+                write_sent = True
                 try:
                     tr = await self.client.do_transition(issueIdOrKey=issue_key, transition=transition)
                     if tr.status not in [HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value]:
@@ -2412,7 +2414,12 @@ class Jira:
                         logger.warning(f"Transition to '{status}' failed for {issue_key}: {transition_error}")
                 except Exception as e:
                     transition_success = False
-                    transition_error = "Jira could not be reached; try the status change again in a moment"
+                    if write_unconfirmed(e):
+                        if not fields:
+                            raise
+                        transition_error = TRANSITION_UNCONFIRMED
+                    else:
+                        transition_error = "Jira could not be reached; try the status change again in a moment"
                     logger.warning(f"Exception during transition to '{status}' for {issue_key}: {_error_text(e)}")
             if transition and not transition_success and not fields:
                 return False, json.dumps({
@@ -2461,7 +2468,7 @@ class Jira:
 
         except Exception as e:
             failure = _jira_failure("updating issue", e)
-            return (False, json.dumps({"error": UPDATE_UNCONFIRMED})) if edit_sent and write_unconfirmed(e) else failure
+            return (False, json.dumps({"error": UPDATE_UNCONFIRMED})) if write_sent and write_unconfirmed(e) else failure
 
     @tool(
         path="/tools/jira/get_projects",
