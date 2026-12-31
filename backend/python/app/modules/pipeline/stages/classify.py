@@ -36,6 +36,13 @@ from app.modules.pipeline.models import (
 )
 from app.modules.pipeline.policy import PipelinePolicy
 from app.modules.pipeline.stage import StageIO
+from app.modules.pipeline.stage_reasons import (
+    AI_SETTINGS_DEFERRED,
+    ENTITY_LOOKUP_DEFERRED,
+    EXTRACTION_SERVICE_DOWN,
+    EXTRACTION_SERVICE_FAILED,
+    MODEL_PROVIDER_DOWN,
+)
 from app.modules.pipeline.stages.record_io import StoredRecordMissing
 from app.modules.transformers.document_extraction import (
     ExtractionContentFilteredError,
@@ -239,19 +246,19 @@ class ClassifyStage:
             # does when the Extraction service answers the same outage (a 424 that sent nothing); ``waited_for`` keeps
             # the pause wall's reason from blaming the model provider.
             return StageResult(
-                outcome=StageOutcome.PAUSED, reason=f"Classification deferred: {exc}", sent=False,
+                outcome=StageOutcome.PAUSED, reason=f"{AI_SETTINGS_DEFERRED}: {exc}", sent=False,
                 waited_for="AI settings store",
             )
         except LLMUnavailableError as exc:
             # The model provider is down, not the document: wait without burning attempts.
-            return StageResult.paused_for(exc, f"Model provider unavailable: {exc}", traced=current_pause_fields())
+            return StageResult.paused_for(exc, f"{MODEL_PROVIDER_DOWN}: {exc}", traced=current_pause_fields())
         except (ServiceUnavailableError, ServiceBackpressureError) as exc:
             # The Extraction service is down, its breaker is open, or it asked callers to slow down. Its 429 comes
             # before any model work (the slot wait), and an open circuit or a refused connection sent nothing; a request
             # it may have received and never answered may have reached the model, so it counts as one failed send,
             # never charged (whether the provider failed is not known here).
             # The client has charged the job for a request the service may have received (``_charge_lost_reply``).
-            reason = f"Extraction service unavailable: {exc}"
+            reason = f"{EXTRACTION_SERVICE_DOWN}: {exc}"
             if getattr(exc, "delivered", False):
                 traced = current_pause_fields()
                 if traced:
@@ -267,7 +274,7 @@ class ClassifyStage:
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Classification failed: {exc}")
         except ServiceCallError as exc:
             if exc.status_code is None or exc.status_code in TRANSIENT_STATUS_CODES:
-                return StageResult(outcome=StageOutcome.RETRY, reason=f"Extraction service failed: {exc}")
+                return StageResult(outcome=StageOutcome.RETRY, reason=f"{EXTRACTION_SERVICE_FAILED}: {exc}")
             return StageResult(outcome=StageOutcome.FAILED, reason=f"Extraction service rejected the document: {exc}")
         if metadata is None:
             return StageResult(outcome=StageOutcome.SKIPPED, reason="nothing to classify", record_view=job.view)
@@ -306,7 +313,7 @@ class ClassifyStage:
             # from the run's trace), and its classification is kept with the pause (``output``): the next wake only saves
             # it (``resume_paused``) instead of paying for the model call again.
             return StageResult(
-                outcome=StageOutcome.PAUSED, reason=f"Entity resolution deferred: {exc}", sent=False,
+                outcome=StageOutcome.PAUSED, reason=f"{ENTITY_LOOKUP_DEFERRED}: {exc}", sent=False,
                 waited_for="vector or graph database", output=classified,
             )
         except EntityLookupUnavailableError as exc:

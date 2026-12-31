@@ -57,6 +57,7 @@ from app.modules.pipeline.stage import (
     StageIO,
     StageStateStore,
 )
+from app.modules.pipeline.stage_reasons import MODEL_ACCESS_REFUSED
 from app.services.llm_gateway.fleet_hold import RECONCILE_EVERY_TICKS
 from app.services.llm_gateway.gateway import JobTrace, llm_job
 from app.services.messaging.config import (
@@ -183,13 +184,6 @@ def _now_ms() -> int:
 
 def _default_worker_id() -> str:
     return f"{socket.gethostname()}:{os.getpid()}"
-
-
-MODEL_ACCESS_REFUSED = (
-    "The model gateway does not let PipesHub's background key use this model, so retrying cannot help. "
-    "Allow the model for that key in the gateway, or clear the key in the connection's identity forwarding "
-    "settings, then re-index."
-)
 
 
 def _fail_refused_model_access(result: StageResult, refusals: Sequence[GatewayPolicyError]) -> StageResult:

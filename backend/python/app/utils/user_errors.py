@@ -137,7 +137,8 @@ ENRICHMENT_TOO_LARGE = (
     "categories. An admin can lower the model's context length in Workspace → AI Models, then Reindex the file (for a "
     "file of a code repository, the whole repository). Splitting it into smaller files also helps."
 )
-RECOVERY_REQUEUED = "Indexing was interrupted and has been queued to run again."
+ENRICHMENT_CONTENT_FILTERED = "The AI provider's content filter refused this document, so it was not classified"
+RECOVERY_REQUEUED ="Indexing was interrupted and has been queued to run again."
 RECOVERY_RETRY = "Indexing was interrupted and will be retried automatically."
 STORED_CONTENT_MISSING = (
     "We couldn't find this file's saved contents. Try Reindex; if that fails, "
