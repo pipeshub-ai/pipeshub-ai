@@ -95,8 +95,10 @@ async def test_an_edge_postgresql_cannot_store_is_refused_alone(bad: dict) -> No
 async def test_a_link_to_a_category_the_source_lost_is_refused_alone() -> None:
     """The provider refuses the whole batch for one such link; the rest of the page must still be written."""
     kept: list[str] = []
+    writes = []
 
     async def create(edges: list[dict], _coll: str) -> None:
+        writes.append(len(edges))
         if gone := {(e["to_collection"], e["to_id"]) for e in edges if e["to_id"] == "gone"}:
             raise TaxonomyNodeGoneError("1 of the taxonomy nodes to link are gone", frozenset(gone))
         kept.extend(e["from_id"] for e in edges)
@@ -105,6 +107,7 @@ async def test_a_link_to_a_category_the_source_lost_is_refused_alone() -> None:
     [(ident, why)] = await PgGraphWriter(SimpleNamespace(batch_create_edges=create), "o1").write(rows)
     assert ident == rows[3].ident and "not in PostgreSQL" in why
     assert kept == ["r0", "r1", "r2", "r4", "r5", "r6"]
+    assert writes == [7, 6]      # one more write for the page, not one for each link
 
 
 @pytest.mark.parametrize(("kind", "coll", "accepted"), [
@@ -219,6 +222,13 @@ def test_the_flags_of_each_command_are_read() -> None:
     assert parse(["reset", "--yes"]) == ("reset", {"--yes": True})
     assert parse(["reset", "--wipe-target", "--confirm", "o1"]) == ("reset", {"--wipe-target": True, "--confirm": "o1"})
     assert parse(["verify", "--sample", "2", "--seed", "0"]) == ("verify", {"--sample": 2, "--seed": 0})
+
+
+async def test_a_failure_inside_the_parallel_streams_is_reported_by_its_own_name(capsys) -> None:
+    async def build(_logger: object) -> None:
+        raise ExceptionGroup("streams", [ExceptionGroup("pages", [UnknownShape("a row of no known shape")])])
+    assert await main(["status"], build) == 1
+    assert json.loads(capsys.readouterr().out) == {"ok": False, "error": "UnknownShape", "detail": "a row of no known shape"}
 
 
 async def test_a_usage_error_exits_2_before_any_store_is_opened(tmp_path) -> None:

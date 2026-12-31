@@ -254,6 +254,25 @@ async def test_a_node_postgresql_refuses_is_named_with_its_reason_by_preflight_a
     assert {k: row[k] for k in ("row", "diff", "digest")} == problem["keys"][0]      # one accept file covers it in both
 
 
+async def test_links_to_categories_are_copied_after_them_and_one_to_a_refused_category_is_refused_alone(rig: Neo4jRig, capsys) -> None:
+    """Neo4j holds no link to nothing, so the category PostgreSQL lacks is one it refused."""
+    now = 1_700_000_000_000
+    for label, rel in (("Topics", "BELONGS_TO_TOPIC"), ("Languages", "BELONGS_TO_LANGUAGE")):
+        await rig.cypher(f"CREATE (t:{label} {{id: 'kept', name: 'Kept'}}) WITH t MATCH (r:Record) WITH t, r ORDER BY r.id LIMIT 5 "
+                         f"CREATE (r)-[:{rel} {{createdAtTimestamp: $n}}]->(t)", n=now)
+    await rig.cypher("CREATE (t:Topics {id: 'refused', name: $name}) WITH t MATCH (r:Record) "
+                     "WITH t, r ORDER BY r.id LIMIT 1 CREATE (r)-[:BELONGS_TO_TOPIC {createdAtTimestamp: $n}]->(t)", name="a\x00b", n=now)      # PostgreSQL holds no U+0000
+    await rig.mode(True)
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and report["refused"] == 2, report
+    node, link = sorted(report["refused_rows"], key=lambda r: json.loads(r["row"])[0] != "node")
+    assert json.loads(node["row"])[:2] == ["node", "topics"] and node["refused_because"], report
+    assert json.loads(link["row"])[:2] == ["edge", "belongsToTopic"] and "not in PostgreSQL" in link["refused_because"], report
+    _, report = await rig.run(capsys, "verify")
+    assert report["collections"]["edge:belongsToLanguage"] == {"source": 5, "target": 5}
+    assert report["collections"]["edge:belongsToTopic"] == {"source": 6, "target": 5}
+
+
 @pytest.mark.parametrize("change", ["MATCH (p:SyncPoint) WHERE p.id IS NULL WITH p LIMIT 1 CREATE (:SyncPoint {id: p.syncPointKey, mark: 'x'}) RETURN 1 AS ok",
                                     "MATCH (p:SyncPoint), (r:Record) WHERE p.id IS NULL WITH p, r LIMIT 1 CREATE (p)-[:IS_OF_TYPE]->(r) RETURN 1 AS ok"])
 async def test_a_sync_point_the_copy_would_lose_is_refused(rig: Neo4jRig, capsys, change: str) -> None:
