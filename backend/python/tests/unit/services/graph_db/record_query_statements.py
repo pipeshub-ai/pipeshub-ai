@@ -16,7 +16,7 @@ from app.modules.retrieval.record_query.pushdown import (
     PushedLinks,
     PushedPeople,
 )
-from app.services.graph_db.common.record_query_rows import PUSHED_LIST_PROPERTIES
+from app.services.graph_db.common.record_query_rows import PUSHED_LIST_PROPERTIES, PUSHED_MAIL_PROPERTIES
 from app.services.graph_db.postgres import record_query as pg
 
 ORG = "0" * 24
@@ -38,6 +38,8 @@ EVERY = Pushdown(
     organizations=[["acme"]], links=[PushedLinks(ids=["other"], relation="BLOCKS")], state_categories=[["open"]], entities=[{"type": t, "id": t} for t in ENTITIES],
     lists=[{"property": p, "values": ["X"]} for p in sorted(PUSHED_LIST_PROPERTIES)], attributes=[{"needle": '"a/b":', "values": ["x"], "chunk": 1}],
     any_attributes=[[{"needle": '"a/b":', "values": []}, {"needle": '"a/c":', "values": ["y"], "chunk": 2}]],
+    mail=[{"properties": [p], "values": ["x"]} for p in sorted(PUSHED_MAIL_PROPERTIES)],
+    any_mail=[[{"properties": ["fromAddress"], "values": ["x"]}, {"properties": ["toAddresses", "ccAddresses"], "values": ["x"]}]],
 )
 # One query for each start of a scan, and the walk.
 _STARTS = (
