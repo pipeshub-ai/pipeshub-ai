@@ -465,12 +465,12 @@ def _store_keeps(pushed: dict[str, Any], row: dict[str, Any]) -> bool:
 
     def miss(entry: dict[str, Any]) -> bool:
         props = pushed_mail_properties(entry)
-        if any(mail.get(p) is None for p, _ in props):
+        if any(mail.get(p) in (None, "") for p, is_list in props if not is_list):
             return False
-        hit = any(bool(set(mail[p]) & set(entry["values"])) if is_list else mail[p] in entry["values"]
-                  for p, is_list in props)
-        cut = any(is_list and len(mail[p]) >= MAIL_LIST_CUT_AT for p, is_list in props)
-        return not hit and not cut
+        if any(is_list for _, is_list in props) and record_fields.recipients_may_be_missing(mail):
+            return False
+        return not any(bool(set(mail[p]) & set(entry["values"])) if is_list else mail[p] in entry["values"]
+                       for p, is_list in props)
 
     return (all(not miss(e) for e in pushed.get("mail", []))
             and all(not all(miss(e) for e in branches) for branches in pushed.get("any_mail", [])))
