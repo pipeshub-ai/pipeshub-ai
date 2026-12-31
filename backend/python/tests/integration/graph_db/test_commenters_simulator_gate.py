@@ -484,8 +484,8 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         return {d["externalRecordId"]: d for app in (*A, *B) for d in await org.records(app) if d.get("recordType") == "TICKET"}
 
     await sync_jira()
-    for app, key in ((A[0], a_key), (B[0], b_key)):
-        held = {d["externalRecordId"] for d in await org.records(app) if d.get("recordType") == "TICKET"}
+    for connector_id, key in ((A[0], a_key), (B[0], b_key)):
+        held = {d["externalRecordId"] for d in await org.records(connector_id) if d.get("recordType") == "TICKET"}
         assert held == {str(i["id"]) for i in by_project[key]}, (key, len(held))
     stored = await jira_records()
     assert stored and all(COMMENTER_COUNT_FIELD not in d or d[COMMENTER_COUNT_FIELD] is None for d in stored.values())
