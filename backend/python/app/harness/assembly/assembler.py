@@ -114,6 +114,7 @@ from app.harness.assembly.tool_environment import (
 )
 from app.harness.assembly.tool_sources import (
     ASKS_USER,
+    HELD_TOOL_IDS_STATE,
     PLATFORM,
     McpSource,
     SkillsSource,
@@ -224,6 +225,7 @@ from harness_core.journal.types import (
 )
 from harness_core.kernel.budget.pricing import get_context_window
 from harness_core.kernel.durable.capability import (
+    HELD,
     NEEDS_CONNECT,
     WITHDRAWN,
     withdrawn_mark,
@@ -269,7 +271,12 @@ from harness_core.provenance.rules import (
 )
 from harness_core.provenance.stamp import ProvenanceStamp, ResultReview
 from harness_core.tools.durable_port import RegistryToolPort
-from harness_core.tools.read_cache import ReadScope, RunReadCache, cacheable_reads
+from harness_core.tools.read_cache import (
+    ReadScope,
+    RunReadCache,
+    cacheable_reads,
+    checked_each_call,
+)
 from harness_core.tools.registry import ToolRegistry
 from harness_core.tools.tags import TAG_EFFECT_READ
 
@@ -376,6 +383,8 @@ class Catalog:
     # because the run's first attempt was built without them (``withhold``, WP79-FU-5), by tool id, with the
     # server's label.
     withheld: dict[str, str] = dataclasses.field(default_factory=dict)
+    # Granted tools this attempt holds back on purpose, until an admin confirms them: not offered, and not lost.
+    held: frozenset[str] = frozenset()
 
     def withhold(self, marks: Mapping[str, JsonValue]) -> None:
         """Withhold the granted tools ``marks`` names (``tool:<id>`` with the withdrawal mark the run's first attempt
@@ -435,6 +444,7 @@ class Catalog:
         }
         # A withheld tool is observed as withdrawn: a later attempt of a run that had it fails naming its server.
         granted.update({f"tool:{tool_id}": withdrawn_mark(server) for tool_id, server in self.withheld.items()})
+        granted.update({f"tool:{tool_id}": HELD for tool_id in self.held})
         return granted
 
     def deferred(self) -> tuple[str, ...]:
@@ -594,13 +604,14 @@ def build_catalog(
     missing_extra: Sequence[str] = (),
     sign_in_rejected: Mapping[str, str] | None = None,
     withheld: Mapping[str, str] | None = None,
+    held: Iterable[str] = (),
 ) -> Catalog:
     """Exactly the pin: granted tools only if the grant names them, every
     pinned capability present. ``run`` is already narrowed of ``withheld``, which the catalog only records."""
     granted = set(run.tool_ids)
     whole = set(run.mcp_at_first_use)
 
-    def held(grant: str | None) -> bool:
+    def covered(grant: str | None) -> bool:
         if grant is None or grant in granted:
             return True
         instance = _instance_of(grant)
@@ -610,7 +621,7 @@ def build_catalog(
         pin = run.mcp_carried_pins.get(instance)
         return pin is None or grant.split("/", 1)[1] in pin
 
-    kept = tuple(t for t in sourced if held(t.grant))
+    kept = tuple(t for t in sourced if covered(t.grant))
     present = {t.tool_id for t in kept if t.grant == t.tool_id}
     groups = {t.group for t in kept if t.group is not None}
     missing = [f"tool:{tool_id}" for tool_id in run.tool_ids if tool_id not in present]
@@ -624,6 +635,7 @@ def build_catalog(
         kept,
         sign_in_rejected=sign_in_rejected if sign_in_rejected is not None else {},
         withheld=dict(withheld or {}),
+        held=frozenset(held),
     )
 
 
@@ -1439,13 +1451,23 @@ async def load_run_tools(
         if log is not None:
             log.info("run.tools_withheld", tools=sorted(withheld), servers=sorted(set(withheld.values())))
     run = without_unset_web_search(run, unset=env.context.web_search_unset, log=log)
+    # Held on purpose (`PeopleListGate`) is not lost: the run goes on without them. Held again on every attempt, so
+    # a run pinned before, or confirmed once and no longer, is never offered one.
+    held = frozenset(env.context.tool_state.get(HELD_TOOL_IDS_STATE, ())) & set(run.tool_ids)
+    held -= {t.tool_id for t in sourced}
+    if held:
+        run = without_tools(run, held)
+        if log is not None:
+            log.info("run.tools_held", tools=sorted(held))
     # Settings a retry cannot fix: the run fails now with words that name the toolset, never the bounded wait.
     misconfigured = misconfigured_toolsets(run, sourced, env.context.toolset_load_failures)
     if misconfigured:
         if log is not None:
             log.warning("run.toolset_misconfigured", toolsets=sorted(misconfigured))
         raise misconfigured_refusal(misconfigured, env.context.toolset_config_fixes, env.context.agent_toolsets)
-    catalog = build_catalog(run, registry, sourced, missing_skills, sign_in_rejected=rejected, withheld=withheld)
+    catalog = build_catalog(
+        run, registry, sourced, missing_skills, sign_in_rejected=rejected, withheld=withheld, held=held,
+    )
     descriptors: ToolDescriptorSource = container.tool_descriptors()
     if mcp is not None and pinned_live:
         # A lazy server is held to its pins at its first listing (D-LAZY-5), not here: the claim reads them as given.
@@ -1710,7 +1732,7 @@ def _shape(
         # C7.14: the same connector read asked again in this run is answered from the first answer.
         read_cache=RunReadCache(
             ReadScope(run.org_id, run.actor_id or "", run.run_id),
-            cacheable_reads(effects, catalog.provenance()),
+            cacheable_reads(effects, catalog.provenance()) - checked_each_call(registry, effects),
             log=log,
             metrics=read_cache_metrics(),
             executor="loop",

@@ -23,8 +23,9 @@ import pytest
 
 from app.agent_loop_lib.tools.base import Tag
 from app.agent_loop_lib.tools.decorators import tool
+from app.agents.agent_loop.compact_prompt import CompactPromptBuilder
 from app.agents.agent_loop.context import AgentContext
-from app.agents.agent_loop.tool_loader import PipesHubToolLoader
+from app.agents.agent_loop.tool_loader import PipesHubToolLoader, confirmation_note
 from app.agents.tools.factories.registry import ClientFactoryRegistry
 from app.harness.assembly.context import RunContext
 from app.harness.assembly.tool_environment import (
@@ -32,6 +33,7 @@ from app.harness.assembly.tool_environment import (
     toolset_tool_id,
 )
 from app.modules.agents.qna.chat_state import build_initial_state
+from harness_core.effects.failures import ToolFailure
 from harness_core.testing import ModelScript, Reply, ScriptedModel, Turn
 from harness_core.testing.durable import ScriptedModelPort
 from tests.support.log_capture import logged_line
@@ -449,3 +451,33 @@ def test_a_tool_that_reads_every_teams_members_lists_people() -> None:
 
     tags = getattr(Linear.get_teams, TOOL_META_ATTR).tags
     assert Tag("people", "enumerate") in tags
+
+
+@pytest.mark.parametrize("assembly", sorted(ASSEMBLIES))
+async def test_a_held_tool_is_recorded_and_the_model_told_it_waits(factory: _RecordingFactory, assembly: str) -> None:
+    context = await ASSEMBLIES[assembly](_agent(service=True), _config())
+    await PipesHubToolLoader().load(context)
+
+    assert [(path, reason) for _, path, reason in context.held_tools] == [("/tools/jira/list_users", "not_confirmed")]
+    note = confirmation_note(context)
+    assert "list_users" in note and "search_issues" not in note
+    assert note in CompactPromptBuilder(held_note=note).build_blocks(None, None, None, [], {})[1]  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("assembly", sorted(ASSEMBLIES))
+async def test_a_confirmation_taken_back_after_the_load_refuses_the_next_call(
+    factory: _RecordingFactory, assembly: str,
+) -> None:
+    config = _config(confirmed=True)
+    context = await ASSEMBLIES[assembly](_agent(service=True), config)
+    registry = await PipesHubToolLoader().load(context)
+    assert not context.held_tools and not confirmation_note(context)
+    listing = registry.resolve_by_name(LIST_USERS)
+    assert (await listing.execute()).success
+
+    await config.delete_config(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}")
+
+    with pytest.raises(ToolFailure) as refused:
+        await listing.execute()
+    assert "administrator to confirm" in str(refused.value)
+    assert (await registry.resolve_by_name(SEARCH_USERS).execute()).success

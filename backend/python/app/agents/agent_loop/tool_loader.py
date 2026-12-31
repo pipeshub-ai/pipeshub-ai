@@ -67,6 +67,7 @@ from app.sources.client.config_error import ClientConfigError
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event, log_once
 from app.utils.record_access import knowledge_user_id_of
+from harness_core.effects.failures import ToolRefusal
 from harness_core.mcp_hub.names import export_description
 from harness_core.tool_identity import ToolBinding, scoped_group, scoped_tool
 
@@ -368,6 +369,8 @@ class PeopleListGate:
         self._context = context
         self._confirmation: dict[str, Any] | None = None
         self._confirmed: dict[str, frozenset[str]] | None = None
+        #: Why each tool this gate held back was held, by tool name.
+        self.reasons: dict[str, str] = {}
 
     async def _confirmed_tools(self) -> dict[str, frozenset[str]]:
         if self._confirmed is None:
@@ -411,11 +414,47 @@ class PeopleListGate:
                 held, reason = {t.name for t in listing}, "credential_not_confirmed"
         if not held:
             return tools
+        self.reasons.update(dict.fromkeys(held, reason))
         log_event(
             logger, "toolset.people_lists_held", toolset=ts_name, tools=len(held),
             agent_key=self._context.credential_owner, reason=reason,
         )
         return [t for t in tools if t.name not in held]
+
+    def checked_per_call(
+        self, ts_name: str, tool: "Tool", selected: set[str] | None, *,
+        instance_id: str | None = None, account: "CredentialAccount | None" = None,
+    ) -> "Tool":
+        """A listing tool offered on a shared credential asks again before every call, so that a confirmation taken
+        back during a run counts from the next call."""
+        if TAG_PEOPLE_ENUMERATE not in tool.tags or not shares_credential(self._context):
+            return tool
+
+        async def still_confirmed() -> None:
+            if not await PeopleListGate(self._context).hold(
+                ts_name, [tool], selected, instance_id=instance_id, account=account,
+            ):
+                raise ToolRefusal("failed", TOOL_WAITS_FOR_CONFIRMATION)
+
+        return tool.also_gated(still_confirmed)
+
+
+TOOL_WAITS_FOR_CONFIRMATION = "This tool waits for an administrator to confirm this agent's tools."
+_WAITS_FOR_A_PERSON = frozenset({"not_confirmed", "credential_not_confirmed"})
+
+
+def confirmation_note(context: "AgentContext") -> str:
+    """What the model is told about tools held until an administrator confirms them; "" when none is."""
+    names = sorted({
+        path.rsplit("/", 1)[-1] for _, path, reason in context.held_tools if reason in _WAITS_FOR_A_PERSON
+    })
+    if not names:
+        return ""
+    return (
+        f"**Waiting for an administrator's confirmation: {', '.join(names)}.** You cannot use these until an "
+        "administrator confirms this agent's tools; when asked for what they do, say so, and do not try to get it "
+        "another way."
+    )
 
 
 def _normalized_toolset_name(toolset: dict) -> str:
@@ -455,6 +494,7 @@ class PipesHubToolLoader:
         tool_count = 0
 
         configured_apps = self._build_configured_apps_set(context.agent_toolsets)
+        context.held_tools = []
 
         for ts_name, ts_meta in toolset_reg.get_all_toolsets().items():
             ts_class = ts_meta.get("class")
@@ -664,14 +704,23 @@ class PipesHubToolLoader:
         named = selected if selected is not None else explicit
         if named is not None and retired:
             named = named | {successor for t, successor in retired if _short_name(t) in named}
+        asked = list(tools)
         tools = await gate.hold(ts_name, tools, named, instance_id=bound_instance, account=account)
         if retired:
+            asked += [t for t, _ in retired]
             kept = {
                 t.name for t in await gate.hold(
                     ts_name, [t for t, _ in retired], named, instance_id=bound_instance, account=account,
                 )
             }
             retired = [(t, successor) for t, successor in retired if t.name in kept]
+        for t in asked:
+            if (reason := gate.reasons.get(t.name)) is not None:
+                held_as = None if binding is None else ToolBinding(
+                    str(binding.get("name") or ts_name), binding.get("instanceId") or None,
+                    t.declared_path.rsplit("/", 1)[-1],
+                )
+                context.held_tools.append((held_as, t.path, reason))
         if bound_instance:
             from app.harness.write_identity.ports import write_identity_port
 
@@ -703,7 +752,7 @@ class PipesHubToolLoader:
         )
         personal = bool(approval_instance) and instance_creator.instance_is_personal(approval_instance[0])
         count = 0
-        for t in tools:
+        for t in [gate.checked_per_call(ts_name, t, named, instance_id=bound_instance, account=account) for t in tools]:
             try:
                 registry.register_tool(t, extra_tags=provider_tags)
                 count += 1

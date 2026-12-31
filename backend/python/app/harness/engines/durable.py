@@ -225,7 +225,12 @@ from harness_core.telemetry.metrics import NOOP_GATEWAY_METRICS
 from harness_core.tools.call_tool import CALL_TOOL
 from harness_core.tools.durable_port import RegistryToolPort
 from harness_core.tools.errors import ToolNotFoundError
-from harness_core.tools.read_cache import ReadScope, RunReadCache, cacheable_reads
+from harness_core.tools.read_cache import (
+    ReadScope,
+    RunReadCache,
+    cacheable_reads,
+    checked_each_call,
+)
 from harness_core.tools.tags import (
     TAG_LIFECYCLE_TERMINAL,
     TAG_SPAWN,
@@ -1109,7 +1114,7 @@ class PipesHubEngineAssembler:
             # C7.14: the same connector read asked again in this run is answered from the first answer.
             read_cache=RunReadCache(
                 ReadScope(claim.org_id, claim.run.actor_id if claim.run is not None else "", claim.run_id),
-                cacheable_reads(served, rules),
+                cacheable_reads(served, rules) - checked_each_call(registry, served),
                 log=log,
                 metrics=read_cache_metrics(),
                 executor="engine",

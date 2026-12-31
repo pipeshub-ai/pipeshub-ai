@@ -56,6 +56,7 @@ from app.agents.agent_loop.hooks.code_graph_unlock import CODE_GRAPH_TOOLSET
 # from app.agents.agent_loop.hooks.repo_instructions import SECTION_STATE_KEY
 from app.agents.agent_loop.sandbox_bridge import sandbox_network_enabled  # noqa: F401 — re-export for test patching
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
+from app.agents.agent_loop.tool_loader import confirmation_note
 from app.agents.agent_loop.search_query_guidance import keyword_search_query_rule
 from app.agents.agent_loop.section_order import PROMPT_PARTS_STATE, given_part
 from app.modules.agents.capability_summary import build_capability_summary
@@ -1120,6 +1121,7 @@ class PipesHubPromptBuilder:
                 lazy=spec.tool_disclosure == "lazy" and "search_tools" in tool_names,
             )
             + (_WEB_SEARCH_UNSET if self._context.web_search_unset and not surfaces.has_web_search else "")
+            + (f"\n\n{note}" if (note := confirmation_note(self._context)) else "")
         ) or None)
         tpl.set("deep_research", _DEEP_RESEARCH if self._context.deep_research and surfaces.has_web_search else None)
         tpl.set("exact_numbers", _build_exact_numbers(

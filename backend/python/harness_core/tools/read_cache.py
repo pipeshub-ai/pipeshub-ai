@@ -35,7 +35,7 @@ from harness_core.provenance.rules import CONNECTOR_RULE
 from harness_core.telemetry.metrics import NOOP_READ_CACHE_METRICS, ReadCacheObserved
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
     from pydantic import JsonValue
 
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         ReadCacheMetrics,
         ReadCacheOutcome,
     )
+    from harness_core.tools.registry import ToolRegistry
 
 # Long enough for a run that asks the same thing again a few steps later; short enough that a change the person makes
 # at the service meanwhile is read within minutes.
@@ -75,6 +76,15 @@ def cacheable_reads(effects: Mapping[str, ToolEffect], rules: Mapping[str, Prove
         and effect.effect == "read"
         and effect.idempotent
         and effect.sink.egress == "self"
+    )
+
+
+def checked_each_call(registry: ToolRegistry, names: Iterable[str]) -> frozenset[str]:
+    """Those of ``names`` whose tool is asked again on every call: an answer kept from an earlier one would skip that."""
+    registered = frozenset(registry.names())
+    return frozenset(
+        name for name in names
+        if name in registered and getattr(registry.resolve_by_name(name), "checked_each_call", False)
     )
 
 

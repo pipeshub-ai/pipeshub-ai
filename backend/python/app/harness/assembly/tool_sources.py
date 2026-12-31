@@ -27,7 +27,7 @@ from harness_core.provenance.rules import MCP_RULE, WEB_RULE
 from harness_core.tools.tags import PROVIDER_TAG_KEY, PROVIDERS, TAG_PROVIDER_PLATFORM
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from pydantic import JsonValue
 
@@ -101,6 +101,26 @@ def declared_provider(tags: Iterable[Tag]) -> str | None:
     """The provider a tool's registration declares (``provider`` tag), or None when it declares none or several."""
     declared = {tag.value for tag in tags if tag.key == PROVIDER_TAG_KEY}
     return next(iter(declared)) if len(declared) == 1 and declared <= PROVIDERS else None
+
+
+#: The ids of the tools this attempt holds back on purpose, under this key of the context's tool state.
+HELD_TOOL_IDS_STATE = "held_tool_ids"
+
+
+def _held_tool_ids(env: ToolEnvironment, bound: Mapping[str, str]) -> frozenset[str]:
+    """The pinned ids of the tools the loader held back (``PeopleListGate``), formed as a loaded tool's are."""
+    from harness_core.tool_identity import granted_ref, type_key
+
+    ids: set[str] = set()
+    for binding, path, _ in env.context.held_tools:
+        if binding is not None:
+            unpinned = f"{binding.kind}@{binding.instance or 'unknown'}/{binding.tool}"
+            ids.add(granted_ref(binding, env.granted_toolsets, bound) or unpinned)
+            continue
+        parts = [part for part in path.split("/") if part]
+        if len(parts) >= 2:
+            ids.add(f"{type_key(parts[-2])}@unknown/{parts[-1]}")
+    return frozenset(ids)
 
 
 class ToolsetSource:
@@ -194,6 +214,7 @@ class ToolsetSource:
             HarnessLog.named(
                 "app.harness.assembly", orgId=run.org_id, sessionId=run.session_id, runId=run.run_id
             ).warning("tools.provider_undeclared", tools=sorted(undeclared))
+        env.context.tool_state[HELD_TOOL_IDS_STATE] = _held_tool_ids(env, bound)
         hidden = frozenset(retired)
         return [replace(t, hidden=True) if t.name in hidden else t for t in sourced]
 

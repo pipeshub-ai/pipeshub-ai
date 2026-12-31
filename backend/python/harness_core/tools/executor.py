@@ -34,7 +34,12 @@ from harness_core.effects.ambiguity import (
     track_sends,
     unknown_effect,
 )
-from harness_core.effects.failures import known_code, retry_after_s, tool_error_code
+from harness_core.effects.failures import (
+    ToolRefusal,
+    known_code,
+    retry_after_s,
+    tool_error_code,
+)
 from harness_core.effects.types import EffectUnknown
 from harness_core.kernel.core.exceptions import RunAborted
 from harness_core.kernel.core.messages import malformed_call_error
@@ -94,6 +99,7 @@ MAX_LOGGED_TOOL_NAME = 128
 _END_FIELD_KEYS = ("error_class", "status", "mcp_reason")
 _UNKNOWN_TOOL = MappingProxyType({"reason": "unknown_tool", "error_class": "not_found"})
 _EXCEPTION = MappingProxyType({"reason": "exception"})
+_REFUSED = MappingProxyType({"reason": "denied", "error_class": "forbidden"})
 
 
 def log_tool_call_end(
@@ -761,6 +767,8 @@ class ToolExecutor:
             # A tool's own "may have happened" is an ambiguous send of this call.
             note_ambiguous_send(type(exc).__name__)
             return ToolOutput(success=False, error=str(exc), cause=exc, end_fields=_EXCEPTION)
+        except ToolRefusal as exc:
+            return ToolOutput(success=False, error=str(exc), error_code=exc.code, end_fields=_REFUSED)
         except Exception as exc:
             return ToolOutput(
                 success=False, error=str(exc), error_code=tool_error_code(exc), retry_after_s=retry_after_s(exc),

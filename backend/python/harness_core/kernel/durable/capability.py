@@ -60,6 +60,11 @@ TOOL_WITHDRAWN = "mcp_tool_withdrawn"
 TOOLSET_MISCONFIGURED = "toolset_misconfigured"
 
 
+# What an attempt observes of a granted tool it holds back on purpose (it waits for a confirmation): neither lost nor
+# changed, whichever attempt had it.
+HELD = {"held": "confirmation"}
+
+
 def withdrawn_mark(server: str) -> dict[str, str]:
     return {WITHDRAWN: server}
 
@@ -97,6 +102,7 @@ def capability_changes(recorded: Mapping[str, object], observed: Mapping[str, ob
         for key in {*recorded, *observed}
         if recorded.get(key) != observed.get(key)
         and NEEDS_CONNECT not in (recorded.get(key), observed.get(key))
+        and HELD not in (recorded.get(key), observed.get(key))
     )
 
 

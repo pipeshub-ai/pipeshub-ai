@@ -455,6 +455,23 @@ class BoundMethodTool(Tool):
         clone._meta = replace(self._meta, tags=list(tags))
         return clone
 
+    #: Whether a call must be asked again each time, so it is never answered from an earlier one (``also_gated``).
+    checked_each_call: bool = False
+
+    def also_gated(self, gate: Callable[[], Awaitable[None]]) -> BoundMethodTool:
+        """This tool with ``gate`` awaited before every call too, after the gate it already has."""
+        first = self._gate
+
+        async def both() -> None:
+            if first is not None:
+                await first()
+            await gate()
+
+        clone = copy.copy(self)
+        clone._gate = both
+        clone.checked_each_call = True
+        return clone
+
     @property
     def bound_instance(self) -> object | None:
         """The toolset instance the method is bound to (its authenticated client)."""

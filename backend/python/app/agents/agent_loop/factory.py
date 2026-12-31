@@ -249,6 +249,7 @@ from app.agents.agent_loop.tool_approvals import (
 )
 from app.agents.agent_loop.tool_loader import (
     PipesHubToolLoader,
+    confirmation_note,
     note_sandbox_unavailable,
 )
 from app.agents.agent_loop.tool_summarizer import PipesHubToolSummarizer
@@ -1186,6 +1187,7 @@ class PipesHubAgentFactory:
         if chat_profile.compact:
             prompt_builder = CompactPromptBuilder(
                 context.custom_instructions, context.project_instructions, context.response_language,
+                confirmation_note(context),
             )
 
         spec = AgentSpec(
