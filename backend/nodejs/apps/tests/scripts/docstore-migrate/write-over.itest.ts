@@ -223,9 +223,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none'])
     const ONLINE = { MIGRATE_TEST_HOOKS: '1' };
     const TEST_ENV = { MIGRATE_TEST_HOOKS: '1', MIGRATE_FENCE_CLIENT_OPTIONS: JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 }), MIGRATE_FENCE_TEST_MS: '200' };
     const saved = Object.keys(TEST_ENV).map((k) => [k, process.env[k]] as const);
-    const store = process.env.DOC_STORE;
+    let store: string | undefined;
     let w: World;
     before(async () => {
+      // not when the file is loaded: a file that ran before this one may have set it since
+      store = process.env.DOC_STORE;
       Object.assign(process.env, TEST_ENV);
       w = await startWorld(bin, 'migrate_unique', DB);
     });
