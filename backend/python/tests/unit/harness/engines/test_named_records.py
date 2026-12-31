@@ -179,6 +179,23 @@ def test_what_only_a_figure_rests_on_closes_a_file_to_others_and_not_to_the_pers
     assert ledger.every_source(ENGINE, accounted=adds_no_content) == {"rec-1", "rec-counted"}
 
 
+@pytest.mark.parametrize("told", ["memory", "skill"])
+def test_a_record_a_figure_rests_on_is_named_when_a_memory_or_a_skill_gave_it_too(told: str) -> None:
+    """The person was told the figure, and read what the memory or the skill says of the record: a file of it closes with it."""
+    label = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-told"}]}
+    stream, ledger = Stream(), SessionSourceLedger()
+    _admit(stream, ENGINE, "p_alice")
+    figures: dict[str, Any] = {"skillLabels": [marks_unnamed(ATTEMPT), tallied_entry({"rec-told", "rec-counted"})]}
+    _ = stream.add(CITATIONS_EVENT, {**figures, "callId": "c1"}, run_id=ENGINE, attempt_id=ATTEMPT)
+    if told == "memory":
+        _ = stream.add(MEMORY_RECALLED_EVENT, {"entries": [{"label": label}]}, run_id=ENGINE)
+    else:
+        _ = stream.add(CITATIONS_EVENT, {"callId": "c2", "skillLabels": [{"skill": "how-to", "label": label}]}, run_id=ENGINE, attempt_id=ATTEMPT)
+    ledger.apply(stream.events)
+    assert named_records(ledger, ENGINE) == {"rec-told"}
+    assert {"rec-told", "rec-counted"} <= (ledger.source_records(ENGINE) or set())
+
+
 def _imported(*, writer: str = "node", person: str = "p_alice", sources: Any = None) -> SessionSourceLedger:  # noqa: ANN401
     """An earlier run whose history was imported from answers of which one used a connector, then this one."""
     stream, ledger = Stream(), SessionSourceLedger()

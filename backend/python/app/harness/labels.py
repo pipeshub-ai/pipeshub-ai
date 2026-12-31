@@ -273,6 +273,19 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
     return labels
 
 
+def _told_beside_figures(events: Iterable[JournalEvent]) -> set[str]:
+    """The records the labels of recalled memories, skills and other earlier-written content name in ``events``: what a
+    run was given to read, also where a figure of it rests on the same record (``TALLIED``)."""
+    labels: list[TurnLabel] = []
+    for event in events:
+        if event.type == MEMORY_RECALLED_EVENT:
+            labels += recalled_labels(event.data)
+        elif event.type == CITATIONS_EVENT and isinstance(entries := event.data.get("skillLabels"), list):
+            others: list[JsonValue] = [e for e in entries if not (isinstance(e, dict) and e.get("skill") == TALLIED)]
+            labels += skill_labels({"skillLabels": others})
+    return {s.record_id for label in labels for s in label.sources if s.record_id}
+
+
 def marks_unnamed(attempt_id: str) -> dict[str, JsonValue]:
     """The entry of an attempt's ``skillLabels`` that says it (``MARKS_UNNAMED``). It names the attempt: what another
     one journaled never stands for it."""
@@ -1187,6 +1200,7 @@ class SessionSourceLedger:
                     rid for event in self.provenance.events_of(run) if event.type == CITATIONS_EVENT
                     for rid in counted_in(event.data, skill=TALLIED)
                 }
+                tallied -= _told_beside_figures(self.provenance.events_of(run)) if tallied else set()
                 named.update(
                     s.record_id for s in self.provenance.sources(run)
                     if isinstance(s, RecordRef) and s.record_id not in tallied
