@@ -491,9 +491,10 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     for person in (restricted_person, internal_person):
         assert person["display_name"] not in text, person["account_id"]
         uk = org.user_key[person["email"].lower()]
-        total, said, rows = await org.ask(SA, [jira_id], _commenter(uk))
+        # Scoped to project B, which holds no record past the cap (project A's capped issue would say "at least").
+        total, said, rows = await org.ask(SA, [jira_id], _commenter(uk), in_b)
         assert (total, said) == (0, False), (person["account_id"], total, said)
-        total, said, rows = await org.ask(SA, [jira_id], {"person": {"ids": [uk]}})
+        total, said, rows = await org.ask(SA, [jira_id], {"person": {"ids": [uk]}}, in_b)
         assert said is False and hushed_doc["id"] not in rows, (person["account_id"], said)
 
     # ---- 3. The cap, and the scope of "at least" --------------------------------------------------------------
