@@ -75,6 +75,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     get_entity_access_context,
 )
+from app.modules.retrieval.person_identity import people_of
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -297,6 +298,14 @@ class Org:
         docs = await self.p.get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": app_id})
         return [{**d, "id": d.get("id") or d.get("_key")} for d in docs
                 if not d.get("isDeleted") and not d.get("isPlaceholder")]
+
+    async def explain(self, email: str, apps: list[str], *where: dict[str, Any]) -> dict[str, Any]:
+        """The parts of a question's answer that say why it counted what it did: notes, lines and unjudged records."""
+        result = await run_record_query(self.p, await self.context(email),
+                                        RecordQuery.model_validate({"where": list(where), "limit": 50}),
+                                        deadline_seconds=120, apps=apps)
+        return {"notes": result.notes, "not_exact": result.not_exact, "unknown": result.unknown,
+                "roles_unchecked": result.roles_unchecked, "unjudged": result.unjudged, "stopped": result.stopped}
 
     async def marked(self, email: str, apps: list[str], *where: dict[str, Any]) -> list[tuple[Any, ...]]:
         """The records the commenter probe of this question finds and the asker opens, as the record query runs it: what
@@ -585,7 +594,9 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         raise AssertionError(("B", total, said, truth_count(named, b_key, reader), named in await org.commenters(target),
                               bool(seen), (await org.ask(SA, B, _commenter(uk)))[:2],
                               (await org.ask(reader, B, {"person": {"ids": [uk]}}))[:2],
-                              (await org.ask(reader, B, {"field": "record_type", "in": ["TICKET"]}))[:2]))
+                              (await org.ask(reader, B, {"field": "record_type", "in": ["TICKET"]}))[:2],
+                              await org.explain(reader, B, _commenter(uk)),
+                              [(p.member, sorted(p.ids)) for p in await people_of(org.p, org.org, [uk])], uk))
     total, said, _ = await org.ask(reader, A, _commenter(uk))
     assert said is True and total <= truth_count(named, a_key, reader), (total, said)
     total, said, _ = await org.ask(reader, A, {"person": {"ids": [uk]}})
