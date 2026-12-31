@@ -54,8 +54,10 @@ def test_value_fields_list_their_values() -> None:
     free = {"item_type", "labels", "component", "release", "iteration", "milestone", "health", "extension"}
     # A mail's addresses, domains and thread key are open values too, in a stored form of their own.
     mail = {"sender_address", "sender_domain", "recipient_address", "recipient_domain", "thread"}
+    # The apps that posted in a chat record, by key or by name.
+    chat = {"posting_app"}
     assert {n for n, f in FIELDS.items() if f.kind is FieldKind.VALUE and f.store is not Store.RECORD
-            and not f.values} == free | mail
+            and not f.values} == free | mail | chat
 
 
 def test_every_role_maps_to_real_edge_types_and_no_role_means_all() -> None:
