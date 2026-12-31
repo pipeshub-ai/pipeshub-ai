@@ -122,6 +122,7 @@ if TYPE_CHECKING:
     )
 
     from app.modules.retrieval.entity_permissions import AdmittedIds
+    from app.modules.retrieval.record_query.folded import RowFields
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.cache.interface import IAccessibleRecordsCache
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
@@ -32002,7 +32003,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             LIMIT $scan_cap
             WITH rec, {self._entity_candidate_newest} AS sort_ts
             ORDER BY sort_ts DESC, rec.id ASC
-            RETURN rec.id AS id, sort_ts
+            RETURN collect([rec.id, sort_ts]) AS keys
             """
         return query, params
 
@@ -32056,7 +32057,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             # caller that grows the cap scan the same candidates again.
             "scan_cap": cap + 1,
         }
-        options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
+        # All keys are one list in one row: the driver waits for each row by itself, which for thousands of them cost more than the scan.
+        options: dict[str, Any] = {"plain": True, **({"timeout": timeout_seconds} if timeout_seconds is not None else {})}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
         if unhinted is not None and unhinted[0] != query:
             rows = await self._execute_hinted(
@@ -32064,7 +32066,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             )
         else:
             rows = await self._run_or_plan_behind(query, parameters, **options)
-        keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
+        keys = [CandidateKey(str(record_id), int(sort_ts or 0)) for r in rows or [] for record_id, sort_ts in r["keys"]]
         return RecordCandidates(keys[:cap], capped=len(keys) > cap, walk=walk, walk_capped=walk_capped)
 
     async def get_recent_record_keys(
@@ -32213,7 +32215,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}})
             WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
-            RETURN {{{row}, entities: {entities}{parents}}} AS row
+            RETURN collect({{{row}, entities: {entities}{parents}}}) AS found
             """,
             parameters={
                 **entity_params,
@@ -32226,9 +32228,61 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 "org_edges": list(ORGANIZATION_EDGES),
                 "linked_per_row": LINKED_PER_ROW,
             },
+            plain=True,
             **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
         )
-        return [dict(r["row"]) for r in rows or []]
+        return [row for r in rows or [] for row in r["found"]]
+
+    _RECORD_QUERY_NODES: ClassVar[dict[str, str]] = {"ticket": "Ticket", "project": "Project", "pullRequest": "Prs", "deal": "Deals",
+                                               "file": "File", "mail": "Mail"}
+
+    def _count_record_query_cypher(self, fields: RowFields, *, hinted: bool = True) -> str:
+        """Each combination of ``fields`` with its count. The names of the properties are parameters, so that the text, and with it the
+        plan, is one for all questions about the same nodes."""
+        held = ["[p IN $record_fields | rec[p]]"]
+        held += [f"head(COLLECT {{ MATCH (rec)-[:IS_OF_TYPE]->(n:{self._RECORD_QUERY_NODES[name]}) RETURN [p IN $fields_of_{name} | n[p]] LIMIT 1 }})"
+                 for name in fields.sections]
+        if fields.commenter_edges:
+            held.append(f"""COUNT {{ MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)
+                WHERE ce.edgeType = '{EntityRelations.COMMENTED_BY.value}' AND cp.orgId = $org_id }}""")
+        if fields.person:
+            person = {"role": "pr.edgeType", "id": "p.id", "collection": "CASE WHEN p:Person THEN 'person' ELSE 'users' END",
+                      "name": "p.fullName", "email": "p.email"}
+            held.append(f"""COLLECT {{
+                MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person)
+                WHERE p.orgId = $org_id AND pr.edgeType IN $person_edges AND (p.id IN $fact_people OR pr.edgeType IN $fact_person_edges)
+                RETURN [{', '.join(person[name] for name in fields.person)}] ORDER BY pr.edgeType, p.id }}""")
+        return f"""
+            UNWIND $record_ids AS rid
+            MATCH (rec:Record {{id: rid}}) {_RECORD_ID_SEEK_HINT if hinted else ""}
+            WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
+            WITH [{', '.join(held)}] AS held, count(*) AS n
+            RETURN collect([held, n]) AS found
+            """
+
+    async def count_record_query_rows(
+        self, org_id: str, *, admitted: AdmittedIds, pushdown: Pushdown, fields: RowFields, timeout_seconds: float | None = None,
+    ) -> list[tuple[dict[str, Any], int]]:
+        """See :meth:`IGraphDBProvider.count_record_query_rows`."""
+        admitted.check_org(org_id)
+        if not org_id or not admitted.ids:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        facts = pushdown.get("facts") or {}
+        parameters: dict[str, Any] = {
+            "org_id": org_id, "record_ids": list(dict.fromkeys(admitted.ids)), "record_fields": fields.record_properties,
+            **{f"fields_of_{name}": fields.section_properties(name) for name in fields.sections},
+        }
+        if fields.person:
+            parameters |= {"person_edges": list(PERSON_EDGES), "fact_people": list(facts.get("people") or ()),
+                           "fact_person_edges": list(facts.get("person_edges") or ())}
+        query = self._count_record_query_cypher(fields)
+        rows = await self._execute_hinted(
+            query, self._count_record_query_cypher(fields, hinted=False), parameters, None, index=_RECORD_ID_INDEX, plan_behind=True, plain=True,
+            **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [(fields.named(held), int(n)) for r in rows or [] for held, n in r["found"]]
 
     # ------------------------------------------------------------------
     # Taxonomy entity resolution (per-org canonical nodes)

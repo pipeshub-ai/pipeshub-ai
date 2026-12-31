@@ -823,6 +823,35 @@ level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
 
+`count_record_query_rows(org_id, *, admitted, pushdown, fields, timeout_seconds)`
+says of the admitted ids what their rows say of `fields`, each different
+combination once with how many records hold it. `run_record_query(folded=True)`
+uses it instead of the rows for a caller that shows numbers and never which
+records they were counted from: many thousand records of a few kinds come back
+as a few rows. The access check is asked as before, for each record.
+
+- `folded.folds` lists what may be counted so: conditions on a field or a
+  person, a grouping by a field, a month or a person, the built-in aggregates,
+  and no rows. Every other question is read record by record, and so is any
+  kind added later until it is listed there.
+- `folded.row_fields` says which values the evaluator reads for a query. A
+  combination is an `AskedRow`: reading a value that was not asked for raises,
+  through `get`, `[]` and `in`, in a section too, and it cannot be copied into
+  a dict. So a field forgotten there ends in an error, never in "no value".
+- The result names no record: `matched_ids` and `matched_virtual_ids` are
+  None, so a caller that needs them fails instead of finding none.
+- The scan cap is kept to the window: a stopped count can be up to a window
+  above it, and says "at least" all the same.
+- What a value rests on is read with it: the source of a mail or of a pull
+  request's milestone (a value that source never sends is not known, instead of
+  none), whether a file is a folder, and for the commenter role how many
+  commenters the source counted and how many of them are linked.
+- Neo4j, ArangoDB and PostgreSQL each answer with one statement of their own.
+  The default, for a provider without one, reads the rows and folds them in
+  Python. Two values are one combination only where they are the same number
+  (1 and 1.0). The names of the properties are parameters, so that a store
+  plans few texts.
+
 ## Attributes: a source's own fields
 
 A field name with a `/` is an attribute key from the attribute catalog

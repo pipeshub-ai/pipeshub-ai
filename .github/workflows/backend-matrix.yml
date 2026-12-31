@@ -211,6 +211,8 @@ on:
       - 'backend/python/app/modules/dashboards/**'
       - 'backend/python/tests/unit/modules/dashboards/*.py'
       - 'backend/python/tests/unit/modules/retrieval/record_query_reference/*.py'
+      # graph_db/test_record_query_folded_real_backends.py asks the questions of this file on the stores
+      - 'backend/python/tests/unit/modules/retrieval/test_record_query_folded.py'
       # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
       - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
       - 'backend/python/app/modules/retrieval/title_hits.py'
@@ -318,6 +320,7 @@ on:
       - 'backend/python/tests/unit/connectors/attributes/zendesk_world.py'
       - 'backend/python/tests/unit/connectors/sources/atlassian/jira/test_custom_attributes_golden.py'
       - 'backend/python/tests/unit/services/graph_db/attr_rev_writers.py'
+      - 'backend/python/tests/unit/services/graph_db/record_query_statements.py'
       - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'

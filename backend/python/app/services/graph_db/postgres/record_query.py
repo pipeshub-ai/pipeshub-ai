@@ -91,6 +91,7 @@ if TYPE_CHECKING:
 
     from app.core.db import Tx
     from app.modules.retrieval.entity_permissions import AdmittedIds
+    from app.modules.retrieval.record_query.folded import RowFields
     from app.modules.retrieval.record_query.pushdown import (
         Pushdown,
         PushedAttribute,
@@ -347,19 +348,25 @@ def _whole_and_capped(select: str, decides: str | None, cap: str) -> str:
             f"count(*) FILTER (WHERE NOT ({decides})) OVER (ROWS UNBOUNDED PRECEDING) AS others FROM ({select}) y) x)")
 
 
-def _people_of_row(p: Params, facts: PushedFacts) -> str:
+def _person_edges_of_row(p: Params) -> str:
+    """Everybody the record is linked to in a role, whichever way the edge is stored."""
     kinds = p.add(list(PERSON_EDGES))
 
     def arm(near: str, far: str) -> str:
         edges = sql_edges_at("e", near, "r.id", f"e.coll = 'entityRelations' AND e.{far}_coll IN {_PEOPLE} AND e.ekey = ANY({kinds}::text[]) AND n.doc->>'orgId' = $1",
                              joined=f" CROSS JOIN {sql_node('n', f'e.{far}_coll', f'e.{far}_id')}")
         return f"(SELECT e.ekey AS role, n.id, n.coll AS collection, n.doc->'fullName' AS name, n.doc->'email' AS email {edges})"
+    return f"{arm('from', 'to')} UNION ALL {arm('to', 'from')}"
+
+
+def _people_of_row(p: Params, facts: PushedFacts) -> str:
+    edges = _person_edges_of_row(p)
     decides = []
     if facts.get("people"):
         decides.append(f"y.id = ANY({p.add(list(facts['people']))}::text[])")
     if facts.get("person_edges"):
         decides.append(f"y.role = ANY({p.add(list(facts['person_edges']))}::text[])")
-    return _whole_and_capped(f"{arm('from', 'to')} UNION ALL {arm('to', 'from')}", " OR ".join(decides) or None, "$3")
+    return _whole_and_capped(edges, " OR ".join(decides) or None, "$3")
 
 
 def _organizations_of_row(p: Params, facts: PushedFacts) -> str:
@@ -389,6 +396,28 @@ def _commenter_edges_of_row(p: Params) -> str:
     edges = sql_edges_at("e", "from", "r.id", f"e.coll = 'entityRelations' AND e.to_coll IN {_PEOPLE} AND e.ekey = {p.add(EntityRelations.COMMENTED_BY.value)}::text AND n.doc->>'orgId' = $1",
                          joined=f" CROSS JOIN {sql_node('n', 'e.to_coll', 'e.to_id')}")
     return f"(SELECT count(*) FROM (SELECT 1 {edges}) c)"
+
+
+def _combination(p: Params, facts: PushedFacts, fields: RowFields) -> tuple[str, str]:
+    """The values of ``fields`` the record ``r`` holds, as one json array in the order ``RowFields.named`` reads, and the ``FROM`` item its type nodes come from."""
+    def values(doc: str, properties: Sequence[str]) -> str:
+        return f"jsonb_build_array({', '.join(f'{doc}->{p.add(name)}::text' for name in properties)})"
+
+    held, joined = [values("r.doc", fields.record_properties)], ""
+    if fields.sections:
+        nodes = {section: _TYPED[section][0] for section in fields.sections}
+        of_each = " ".join(f"WHEN '{collection}' THEN {values('w.doc', fields.section_properties(section))}" for section, collection in nodes.items())
+        kinds = ", ".join(f"'{collection}'" for collection in nodes.values())
+        edges = sql_edges_at("e", "from", "r.id", f"e.coll = 'isOfType' AND e.to_coll IN ({kinds})", joined=f" CROSS JOIN {sql_node('w', 'e.to_coll', 'e.to_id')}")
+        joined = f" CROSS JOIN LATERAL (SELECT jsonb_object_agg(t.coll, t.held) AS nodes FROM (SELECT w.coll, CASE w.coll {of_each} END AS held {edges}) t) typed"
+        held += [f"typed.nodes->'{collection}'" for collection in nodes.values()]
+    if fields.commenter_edges:
+        held.append(_commenter_edges_of_row(p))
+    if fields.person:
+        decides = f"y.id = ANY({p.add(list(facts.get('people') or ()))}::text[]) OR y.role = ANY({p.add(list(facts.get('person_edges') or ()))}::text[])"
+        person = ", ".join(f"y.{name}" for name in fields.person)
+        held.append(f"(SELECT coalesce(jsonb_agg(jsonb_build_array({person}) ORDER BY y.role, y.id), '[]') FROM ({_person_edges_of_row(p)}) y WHERE {decides})")
+    return f"jsonb_build_array({', '.join(held)})", joined
 
 
 def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str, Any]:
@@ -682,6 +711,22 @@ class RecordQueryMixin(PgBase):
                 row["parentIds"] = list(r["parents"])
             rows.append(row)
         return rows
+
+    async def count_record_query_rows(
+        self, org_id: str, *, admitted: AdmittedIds, pushdown: Pushdown, fields: RowFields, timeout_seconds: float | None = None,
+    ) -> list[tuple[dict[str, Any], int]]:
+        """See :meth:`IGraphDBProvider.count_record_query_rows`. Two values are one to PostgreSQL when they are equal as json: the same text, the same number."""
+        admitted.check_org(org_id)
+        org = _bound(org_id) if org_id else current_org_id()
+        if not org_id or not admitted.ids:
+            return []
+        scope = _sql.admitted_records("r", "$2", admitted=admitted)
+        p = Params([org, list(dict.fromkeys(scope.params["$2"]))])
+        held, joined = _combination(p, pushdown.get("facts") or {}, fields)
+        sql = f"""/* pipeshub:graph.count_record_query_rows */ SELECT c.held, count(*) AS n FROM (SELECT {held} AS held
+            FROM {scope.text}{joined} WHERE r.doc->>'orgId' = $1 AND {sql_live_record('r')} OFFSET 0) c GROUP BY c.held"""
+        found = await self._q(lambda tx: _read(tx, sql, *p.values), None, timeout_ms=_timeout_ms(timeout_seconds), custom_plan=True, settings=_BY_KEY)
+        return [(fields.named(_items(r["held"])), int(r["n"])) for r in found]
 
     # ---- role carriers ----------------------------------------------------------------------------------------------------------------------------------
     @functools.cached_property

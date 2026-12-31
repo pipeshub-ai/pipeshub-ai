@@ -579,6 +579,7 @@ if TYPE_CHECKING:
     )
 
     from app.modules.retrieval.entity_permissions import AdmittedIds
+    from app.modules.retrieval.record_query.folded import RowFields
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
     from app.services.graph_db.copy_fence import CopyFence
@@ -29201,6 +29202,61 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         return [dict(r) for r in rows or [] if r]
+
+    _RECORD_QUERY_NODES: ClassVar[dict[str, CollectionNames]] = {
+        "ticket": CollectionNames.TICKETS, "project": CollectionNames.PROJECTS,
+        "pullRequest": CollectionNames.PULLREQUESTS, "deal": CollectionNames.DEALS,
+        "file": CollectionNames.FILES, "mail": CollectionNames.MAILS,
+    }
+
+    def _count_record_query_aql(self, fields: RowFields) -> str:
+        """Each combination of ``fields`` with its count. The hash method is named, as the sorted one takes some lists that differ for one
+        (``[null]`` and ``[]``)."""
+        held = ["@record_fields[* RETURN r[CURRENT]]"]
+        held += [f"""FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{self._RECORD_QUERY_NODES[name].value}", v) LIMIT 1
+                        RETURN @fields_of_{name}[* RETURN v[CURRENT]])""" for name in fields.sections]
+        if fields.commenter_edges:
+            held.append(f"""LENGTH(FOR cp, ce IN 1..1 OUTBOUND r {CollectionNames.ENTITY_RELATIONS.value}
+                        FILTER ce.edgeType == "{EntityRelations.COMMENTED_BY.value}" AND cp.orgId == @org_id
+                            AND (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", cp) OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", cp))
+                        RETURN 1)""")
+        if fields.person:
+            person = {"role": "pr.edgeType", "id": "p._key", "collection": "PARSE_IDENTIFIER(p).collection", "name": "p.fullName",
+                      "email": "p.email"}
+            held.append(f"""(FOR p, pr IN 1..1 ANY r {CollectionNames.ENTITY_RELATIONS.value}
+                        FILTER (IS_SAME_COLLECTION("{CollectionNames.USERS.value}", p) OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", p))
+                            AND p.orgId == @org_id AND pr.edgeType IN @person_edges
+                            AND (p._key IN @fact_people OR pr.edgeType IN @fact_person_edges)
+                        SORT pr.edgeType, p._key
+                        RETURN [{", ".join(person[name] for name in fields.person)}])""")
+        return f"""
+            FOR rid IN @record_ids
+                LET r = DOCUMENT(CONCAT("{CollectionNames.RECORDS.value}/", rid))
+                FILTER r != null AND r.orgId == @org_id AND r.isDeleted != true
+                COLLECT held = [{", ".join(held)}] WITH COUNT INTO n OPTIONS {{ method: "hash" }}
+                RETURN [held, n]
+            """
+
+    async def count_record_query_rows(
+        self, org_id: str, *, admitted: AdmittedIds, pushdown: Pushdown, fields: RowFields, timeout_seconds: float | None = None,
+    ) -> list[tuple[dict[str, Any], int]]:
+        """See :meth:`IGraphDBProvider.count_record_query_rows`."""
+        admitted.check_org(org_id)
+        if not org_id or not admitted.ids:
+            return []
+        facts = pushdown.get("facts") or {}
+        found = await self.execute_query(
+            self._count_record_query_aql(fields),
+            bind_vars={
+                "org_id": org_id, "record_ids": list(dict.fromkeys(admitted.ids)), "record_fields": fields.record_properties,
+                **{f"fields_of_{name}": fields.section_properties(name) for name in fields.sections},
+                **({"person_edges": list(PERSON_EDGES), "fact_people": list(facts.get("people") or ()),
+                    "fact_person_edges": list(facts.get("person_edges") or ())} if fields.person else {}),
+            },
+            **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [(fields.named(held), int(n)) for held, n in found or []]
 
     async def get_taxonomy_entity_membership(
         self,

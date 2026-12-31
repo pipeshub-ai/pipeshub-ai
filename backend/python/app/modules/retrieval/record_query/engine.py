@@ -101,6 +101,7 @@ from app.modules.retrieval.record_query.extensions import (
     WalkSummary,
     registry,
 )
+from app.modules.retrieval.record_query.folded import AskedRow, folds, row_fields
 from app.modules.retrieval.record_query.membership import (
     DeclarationReader,
     no_declarations,
@@ -152,6 +153,7 @@ if TYPE_CHECKING:
     from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.modules.retrieval.record_query.evaluate import Row
     from app.modules.retrieval.record_query.extensions import Walk
+    from app.modules.retrieval.record_query.folded import RowFields
     from app.modules.retrieval.record_query.paging import SortKey
     from app.services.graph_db.common.record_query_rows import (
         CandidateKey,
@@ -251,6 +253,7 @@ async def run_record_query(
     pointers: bool = True,
     closing_line: bool = True,
     rows_in_order: int = 0,
+    folded: bool = False,
 ) -> RecordQueryResult:
     """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
     maps, with the resolved value of each bound key. ``anchor`` is the ``now`` relative date bounds are read at (the
@@ -267,6 +270,9 @@ async def run_record_query(
     how long it took: for a caller whose answer must tell neither, in a log either.
     ``rows_in_order``: how many of the matches the result hands on beyond its page, as decided for this asker in this
     query (``RecordQueryResult.in_order``).
+    ``folded``: the caller needs the numbers and not the records. Where the query allows it (``folded.folds``) the store
+    then says each combination of the deciding values once with its count, and the result names no record: its
+    ``matched_ids`` and ``told_ids`` are None. The cap is then kept to the window: a stopped count may be up to a window above it.
 
     ``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
@@ -310,6 +316,9 @@ async def run_record_query(
     commenters_note = await _commenters_not_all_read(graph_provider, context, query, connector_ids)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
+    by_combination = folded and not rows_in_order and attributes is None and folds(query)
+    asked = row_fields(query, people_known=people_and_companies) if by_combination else None
+    combinations: list[AskedRow] = []
     decided: dict[str, Row | None] = {}
     after = decode_cursor(query.sort, query.cursor) if query.cursor else None
 
@@ -355,6 +364,14 @@ async def run_record_query(
             # A walked candidate was decided with the walk; one it does not reach is out.
             proof = (_walked(walk).restrict(k.id for k in keys if k.id in walk.members) if walk is not None else
                      await admit(graph_provider, context, (k.id for k in keys)))
+            if asked is not None:
+                counted = await _counted(graph_provider, context, proof, pushed, asked, deadline) if proof.ids else []
+                combinations += counted
+                admitted_count += sum(row.times for row in counted)
+                decided.update((k.id, None) for k in keys)  # sent once: a rescan leaves it out
+                if admitted_count >= scan_cap:
+                    break
+                continue
             try:
                 rows = await graph_provider.get_record_query_rows(
                     context.org_id, admitted=proof, pushdown=pushed,
@@ -400,6 +417,8 @@ async def run_record_query(
             break
         kept.add(k.id)
     admitted_rows = [{**decided[k.id], "sortTs": k.sort_ts} for k in found.keys if k.id in kept]
+    if asked is not None:
+        admitted_rows, over = combinations, admitted_count > scan_cap
     undecided = any(k.id not in decided for k in found.keys)
     stop, resume = _page_bounds(query, found.keys, decided, kept, after) if timed else (None, None)
     stopped = None
@@ -418,7 +437,7 @@ async def run_record_query(
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
                      not_exact=[*_qualifiers(query, walk), *_roles_still_checked(query, admitted_rows, carriers), *commenters_note,
                                 *_partly_written_roles(context, query, connector_ids)],
-                     stopped=stopped is not None, rows_in_order=rows_in_order)
+                     stopped=stopped is not None, rows_in_order=rows_in_order, named=asked is None)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -457,7 +476,7 @@ async def run_record_query(
         logger.info(
             "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
             "not_classified=%d ms=%d",
-            qid, context.org_id, scans, len(found.keys), len(admitted_rows), result.total, result.approximate,
+            qid, context.org_id, scans, len(found.keys), sum(getattr(r, "times", 1) for r in admitted_rows), result.total, result.approximate,
             result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
         )
     return result
@@ -489,6 +508,24 @@ def _told(result: RecordQueryResult, archived: list[Row]) -> frozenset[str] | No
             or not _NOT_EXACT_OF_NO_OTHER.issuperset(result.not_exact)):
         return None
     return result.told_ids.union(str(r["_key"]) for r in archived)
+
+
+async def _counted(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, admitted: AdmittedIds, pushed: Pushdown,
+    asked: RowFields, deadline: float,
+) -> list[AskedRow]:
+    """The combinations the admitted records make."""
+    try:
+        found = await graph_provider.count_record_query_rows(
+            context.org_id, admitted=admitted, pushdown=pushed, fields=asked,
+            timeout_seconds=max(0.0, deadline - clock.monotonic()) + _SERVER_GRACE_SECONDS,
+        )
+        rows = [asked.asked_row(row, times) for row, times in found]
+    except Exception as exc:
+        raise EntityAccessError("Record query failed") from exc
+    if sum(row.times for row in rows) > len(admitted.ids):
+        raise EntityAccessError("Record query failed: a store counted a record twice")
+    return rows
 
 
 def leaves_out_archived(query: RecordQuery) -> bool:
@@ -1278,8 +1315,9 @@ def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
     stop: SortKey | None = None, resume: SortKey | None = None, not_exact: Sequence[str] = (),
-    stopped: bool = False, rows_in_order: int = 0,
+    stopped: bool = False, rows_in_order: int = 0, named: bool = True,
 ) -> RecordQueryResult:
+    """``named``: the rows are records. Without it each stands for several, and the result says of no record that it matched."""
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
     figure = aggregate_value(query, matched)
@@ -1287,7 +1325,7 @@ def _result(
     shown, start, next_cursor, page_stopped = page(
         matched, sort=query.sort, cursor=query.cursor, limit=query.limit, value_of=field_value, stop=stop,
         resume=resume,
-    )
+    ) if named else ([], 0, None, False)
     # Classification reads a record's text: one that will never have any is not handed to it.
     waiting = {r["_key"]: r for r in [*shown, *found.not_classified]
                if classification_pending(r) and not never_has_text(r)}
@@ -1326,9 +1364,9 @@ def _result(
         matched_rows=list(matched) if query.text is not None else [],
         in_order=in_order(matched, sort=query.sort, value_of=field_value, most=rows_in_order)
         if rows_in_order and query.cursor is None and stop is None and not approximate and not stopped else [],
-        matched_ids=frozenset(str(r["_key"]) for r in matched),
-        matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
-        told_ids=frozenset(found.told),
+        matched_ids=frozenset(str(r["_key"]) for r in matched) if named else None,
+        matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")) if named else None,
+        told_ids=frozenset(found.told) if named else None,
         attribute_summaries={k: attr.summarize(k, matched, definition=_definition(binding, k))
                              for k in query.describe if is_attribute_key(k)},
         named=dict(Counter(k for r in admitted for k in r.get(attr.NAMED) or ())),

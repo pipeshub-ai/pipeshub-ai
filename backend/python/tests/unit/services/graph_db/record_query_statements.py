@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, patch
 
 from app.core.org_context import OrgContext, bind
 from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.folded import row_fields
+from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
     PushedFacts,
@@ -29,7 +31,7 @@ _ANSWERS: dict[str, dict[str, Any]] = {
     "graph.page_role_carriers": {"pair": "TICKET:ASSIGNED_TO"}, "graph.advance_role_carriers": {"mine": True, "forward": True}, "kg.record_query_copied": {"sk": 1},
     "graph.probe_role_carriers": {"pair": "TICKET:COMMENTED_BY"}, "graph.carry_role_carriers": {"mine": True}, "graph.get_commenter_backfill_stamps": {"id": "app", "doc": {}},
 }
-_NO_ROWS = ("graph.get_record_query_rows", "graph.get_role_carriers", "graph.add_role_carriers")
+_NO_ROWS = ("graph.get_record_query_rows", "graph.count_record_query_rows", "graph.get_role_carriers", "graph.add_role_carriers")
 
 ENTITIES = ("topic", "category", "record", "record_group", "person", "organization", "named_entity")
 # Every condition a query can push.
@@ -44,6 +46,12 @@ _STARTS = (
     EVERY, Pushdown(), Pushdown(record_types=["TICKET"]), Pushdown(records=[["r"]]), Pushdown(containers=[["group"]]), Pushdown(people=[PushedPeople(edges=["ASSIGNED_TO"], ids=["ann"])]),
     Pushdown(links=[PushedLinks(ids=["other"], relation=None)]), Pushdown(organizations=[["acme"]]), *(Pushdown(entities=[{"type": t, "id": t}]) for t in ENTITIES),
     Pushdown(walk={"ids": ["root"], "record_types": ["TICKET"], "link_relations": ["BLOCKS"], "link_direction": "any", "depth": 2}),
+)
+
+# Questions a store answers by combinations: of the record alone, of every type node, and of people with their commenter edges.
+COUNTED = (
+    {}, *({"group_by": {"field": f}} for f in ("state_category", "labels", "health", "extension", "deal_outcome", "subject")),
+    {"group_by": {"person_role": "commenter"}},
 )
 
 
@@ -74,6 +82,9 @@ async def _send() -> dict[str, str]:
                     await store.get_record_query_candidates(ORG, connector_ids=["app"], pushdown=pushed, within=within)
             for asked in (PushedFacts(), facts, PushedFacts(all_organizations=True)):
                 await store.get_record_query_rows(ORG, admitted=AdmittedIds.for_system_job(ORG, ["record"]), pushdown=Pushdown(entities=EVERY["entities"], facts=asked))
+            for question in COUNTED:
+                await store.count_record_query_rows(ORG, admitted=AdmittedIds.for_system_job(ORG, ["record"]), pushdown=Pushdown(facts=facts),
+                                                    fields=row_fields(RecordQuery.model_validate({**question, "limit": 0})))
             await store.get_role_carriers(ORG, ["app"])
             with patch.object(pg, "records_after", AsyncMock(return_value=["record"])):      # another module's read
                 await store.backfill_role_carriers(ORG, "app", limit=1)

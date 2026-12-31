@@ -919,8 +919,9 @@ class RecordQueryResult(BaseModel):
     # Every match as the text step reads it, in the engine's order; only for a query with text. Never rendered.
     matched_rows: list[dict[str, Any]] = Field(default_factory=list, exclude=True)
     # What the recall check reconciles search against (``recall.py``); never rendered.
-    matched_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
-    matched_virtual_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
+    # None: the records were counted without being named (``folded``), so whoever needs to know which must not ask so.
+    matched_ids: frozenset[str] | None = Field(default_factory=frozenset, exclude=True)
+    matched_virtual_ids: frozenset[str] | None = Field(default_factory=frozenset, exclude=True)
     # Every record a figure, group or note here rests on, listed or not (``engine._told``): who can open all of them may
     # read the answer. None: it may rest on one that is not named. Never rendered.
     told_ids: frozenset[str] | None = Field(default=None, exclude=True)

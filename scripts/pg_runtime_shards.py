@@ -80,9 +80,10 @@ BUDGET_SECONDS = (JOB_LIMIT_MINUTES - SETUP_MINUTES) * 60 / RUNNER_SPREAD
 # three) and the custom source suites (12 min for 490 cases one after another, on a busy host): 13 together, two less than while the claim
 # suites ran there too. Shard 7 runs the PostgreSQL cases of the shared graph suites beside the folder (scripts/pg_shared_graph_files.py; 13.5 min on a
 # local run of PostgreSQL 18 in Docker, two thirds of it in the linear access and graph view paging files; at most 16). Shard 8 runs those of the
-# record query suites (2 to 3 min on GitHub's runners, PostgreSQL 17 and 18; at most 4). A shard whose other
+# record query suites (2 to 3 min on GitHub's runners, PostgreSQL 17 and 18) and of the dashboard tiles and folded counts (under 3 min on a busy
+# host); at most 7 together. A shard whose other
 # suites alone reach the others' load gets no case of the folder, and pytest fails a run without a case: split its suites over the shards then.
-SHARD_EXTRA_SECONDS = {2: 16 * 60, 3: 15 * 60, 4: 13 * 60, 5: 5 * 60, 7: 16 * 60, 8: 4 * 60}
+SHARD_EXTRA_SECONDS = {2: 16 * 60, 3: 15 * 60, 4: 13 * 60, 5: 5 * 60, 7: 16 * 60, 8: 7 * 60}
 HEAVY_SECONDS = 45.0
 SPLIT_FILE_SECONDS = 240.0
 # A case with no measured time (a new test) is estimated at this percentile of the measured times of its directory's cases, never at a

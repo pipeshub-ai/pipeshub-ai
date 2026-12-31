@@ -21,6 +21,7 @@ import logging
 import os
 import types
 import uuid
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -40,6 +41,7 @@ from app.modules.dashboards.contract import Definition, read_stored
 from app.modules.dashboards.describe import NamesUnread
 from app.modules.dashboards.evaluator import Asked, answer, answer_description
 from app.modules.dashboards.limits import Limits
+from app.modules.dashboards.source import RecordsSource
 from app.modules.dashboards.viewer import Viewer
 from app.modules.demo_data import access as demo
 from app.modules.retrieval import entity_permissions
@@ -53,6 +55,7 @@ from tests.integration.graph_db.postgres.pg_support import (
     copy_kg_of_org,
     new_org,
 )
+from tests.integration.graph_db.postgres.test_kg_read import flip
 from tests.integration.graph_db.test_record_query_real_backends import _cleanup
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -133,13 +136,15 @@ def _nested(data: dict[str, Any]) -> list[dict[str, Any]]:
     return [c for query in data["queries"].values() for c in t.conditions(query["where"])]
 
 
-@pytest.fixture(params=["neo4j", "arango", "postgres", "postgres_kg"])
+@pytest.fixture(params=["neo4j", "arango", "postgres", "postgres_kg", "postgres_served"])
 async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[IGraphDBProvider]:
     async with contextlib.AsyncExitStack() as stack:
         if request.param.startswith("postgres"):
             graph, database, _ = await stack.enter_async_context(connect_postgres(logger))
-            # What a finished typed copy of the connectors holds, a scan starts from.
-            graph.copied_from = database if request.param == "postgres_kg" else None
+            # A scan starts from what a finished typed copy of the connectors holds. Access is decided from one only once it was
+            # verified and is served; before that each record is walked, as without a copy.
+            graph.copied_from = None if request.param == "postgres" else database
+            graph.served = request.param == "postgres_served"
         else:
             try:
                 graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB))
@@ -176,7 +181,11 @@ async def written(graph: IGraphDBProvider, records: list[w.Record]) -> AsyncIter
     try:
         await _write(world, records)
         if isinstance(graph, OrgBound) and graph.copied_from is not None:
-            await copy_kg_of_org(graph.copied_from, world.org)
+            if graph.served:
+                promoted, connectors = await flip(graph.copied_from, world.org)
+                assert promoted == connectors > 0
+            else:
+                await copy_kg_of_org(graph.copied_from, world.org)
         yield world
     finally:
         await _cleanup(world.graph, world.org)
@@ -271,6 +280,7 @@ def roles_are_known(case: t.Case) -> bool:
 
 
 async def test_every_person_is_shown_what_the_reference_says(store: IGraphDBProvider) -> None:
+    """And gets one answer whether the store counts the records by what they have in common, as for the page, or hands over each."""
     cases = [c for c in said_by_a_dashboard(SEED, WORLDS + WORLDS // 5 + 1) if roles_are_known(c[0])][:WORLDS]
     assert len(cases) == WORLDS
     seen: set[tuple[str, str | None]] = set()
@@ -281,9 +291,16 @@ async def test_every_person_is_shown_what_the_reference_says(store: IGraphDBProv
             asked = Asked(world.asked(definition), ("t1",))
 
             async def one(request: t.Request) -> None:
-                got = await answer(asked, lambda: world.viewer(request), Limits(served.Leases()), org_id=world.org,
-                                   user_id=world.id(request.asker), started=clock.monotonic())
+                got, each = [await answer(
+                    asked, lambda: world.viewer(request), Limits(served.Leases()), org_id=world.org, user_id=world.id(request.asker),
+                    started=clock.monotonic(), source_of=partial(RecordsSource, folded=folded)) for folded in (True, False)]
                 shown = served.shown_in(world.said(got.body), case.tile)
+                # A page mark is sealed anew each time; that there is one is compared. A sentence that names somebody is left out when
+                # the numbers are there before the name is, which is a matter of time.
+                both = [[{**tile, "nextPageMark": bool(tile.get("nextPageMark")), "sentence": None} for tile in body["tiles"]]
+                        for body in (got.body, each.body)]
+                if both[0] != both[1]:
+                    out.append((case.seed, request, "folded and not", *both))
                 want = served.as_far_as_said(t.expected(case.records, case.tile, request), shown)
                 seen.add((shown.status, shown.reason))
                 if found := t.findings(shown, want, case.records, case.tile, request):

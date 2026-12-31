@@ -21,6 +21,7 @@ from app.modules.attributes.claims import (
 from app.modules.attributes.definition import AttributeDefinition, AttributeType
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.attributes import AttributeBinding
+from app.modules.retrieval.record_query.folded import RowFields
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
@@ -134,6 +135,25 @@ async def test_no_value_of_a_row_read_is_written_into_its_statement() -> None:
     assert "DROP" not in sql
     for text in ("person", "edge", "company", "link", "record", "topic", "category", "organization"):
         assert f"{MARK}{text}" in str(list(args)).replace("\\'", "'"), text
+    assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(1, len(args) + 1))
+
+
+async def test_no_value_of_a_count_is_written_into_its_statement_and_each_is_read_once() -> None:
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    tx = MagicMock(fetch=AsyncMock(side_effect=lambda sql, *args: sent.append((sql, args)) or [{"held": '[["TICKET"], null, 2, []]', "n": 3}]))
+    store = pg.RecordQueryMixin.__new__(pg.RecordQueryMixin)
+    store._q = lambda fn, _transaction, **_unit: fn(tx)
+    fields = RowFields((("recordType", f"{MARK}own"),), {"ticket": (("priority", f"{MARK}node"),)}, ("role", "id"), commenter_edges=True)
+    with bind(OrgContext(ORG, None, "job", "job:test", "t")):
+        found = await store.count_record_query_rows(
+            ORG, admitted=AdmittedIds.for_system_job(ORG, [f"{MARK}record", f"{MARK}record"]), fields=fields,
+            pushdown=Pushdown(facts=PushedFacts(people=[f"{MARK}person"], person_edges=[f"{MARK}edge"])))
+    assert found == [({"recordType": "TICKET", "ticket": None, "commenterEdges": 2, "people": []}, 3)]
+    ((sql, args),) = sent
+    assert "DROP" not in sql
+    for text in ("own", "node", "person", "edge", "record"):
+        assert f"{MARK}{text}" in str(list(args)).replace("\\'", "'"), text
+    assert args[1] == [f"{MARK}record"]
     assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(1, len(args) + 1))
 
 

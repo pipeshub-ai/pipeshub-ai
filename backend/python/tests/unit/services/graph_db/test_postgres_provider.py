@@ -91,7 +91,7 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
 
 
 # The record query, its role-carrier note and the commenter backfill stamps it reads: the knowledge-graph policy offers find_records only where a store serves all of them.
-RECORD_QUERY_METHODS = ("get_record_query_candidates", "get_record_query_rows", "get_role_carriers", "backfill_role_carriers", "get_commenter_backfill_stamps")
+RECORD_QUERY_METHODS = ("get_record_query_candidates", "get_record_query_rows", "count_record_query_rows", "get_role_carriers", "backfill_role_carriers", "get_commenter_backfill_stamps")
 
 
 def test_the_record_query_is_served_as_a_whole() -> None:
@@ -105,12 +105,14 @@ def test_the_record_query_is_served_as_a_whole() -> None:
 async def test_a_record_query_call_with_no_org_bound_raises_and_one_for_another_org_too() -> None:
     from app.core.org_context import MissingOrgContext, OrgContext, OrgMismatch, bind
     from app.modules.retrieval.entity_permissions import AdmittedIds
+    from app.modules.retrieval.record_query.folded import RowFields
 
     p = PostgresGraphProvider(logging.getLogger("t"), MagicMock())
     calls = {
         # Each asks for nothing: the answer would be empty, and a missing org must not look like that.
         "get_record_query_candidates": lambda org: p.get_record_query_candidates(org, connector_ids=[], pushdown={}),
         "get_record_query_rows": lambda org: p.get_record_query_rows(org, admitted=AdmittedIds.for_system_job(org, []), pushdown={}),
+        "count_record_query_rows": lambda org: p.count_record_query_rows(org, admitted=AdmittedIds.for_system_job(org, []), pushdown={}, fields=RowFields(())),
         "get_role_carriers": lambda org: p.get_role_carriers(org, []),
         "backfill_role_carriers": lambda org: p.backfill_role_carriers(org, "app-1"),
         "get_commenter_backfill_stamps": lambda org: p.get_commenter_backfill_stamps(org, []),

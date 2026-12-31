@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 from neo4j.exceptions import ClientError
 
+from app.modules.retrieval.record_query.folded import RowFields
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.db_query_log import query_ended, slow_queries_untold
 from app.utils.logger import log_record_fields
@@ -29,6 +30,8 @@ ORG, ID = "org-of-the-caller", "id-of-the-caller"
 READS: dict[str, Callable[[Neo4jProvider, dict[str, Any]], Awaitable[Any]]] = {
     "people": lambda p, _: p.get_person_nodes(ORG, [ID]),
     "rows": lambda p, limit: p.get_record_query_rows(ORG, admitted=SimpleNamespace(ids=[ID], check_org=lambda _: None), pushdown={}, **limit),
+    "counts": lambda p, limit: p.count_record_query_rows(
+        ORG, admitted=SimpleNamespace(ids=[ID], check_org=lambda _: None), pushdown={}, fields=RowFields((("recordType", "recordType"),)), **limit),
     "candidates": lambda p, limit: p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown={}, **limit),
     "a walk": lambda p, limit: p._record_query_walk(ORG, {"walk": {
         "ids": [ID], "depth": 1, "link_relations": [], "record_types": [], "relations": ["PARENT_CHILD"]}}, 10, limit.get("timeout_seconds")),
@@ -127,15 +130,20 @@ class WithoutTheIndex(Store):
         return rows
 
 
+HINTED: dict[str, Callable[[Neo4jProvider, dict[str, Any]], Awaitable[Any]]] = {
+    "candidates": lambda p, limit: p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown=UNDECIDED, **limit), "counts": READS["counts"]}
+
+
+@pytest.mark.parametrize("read", HINTED)
 @pytest.mark.parametrize("refuses", [True, False])
-async def test_without_the_index_the_statement_that_was_cut_off_is_the_one_planned(refuses: bool) -> None:
+async def test_without_the_index_the_statement_that_was_cut_off_is_the_one_planned(refuses: bool, read: str) -> None:
     store = WithoutTheIndex(refuses=refuses)
     p = provider(store)
     p._index_online, p._hint_indexes_missing = set(), set()
 
     async def asked() -> bool:
         try:
-            await p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown=UNDECIDED, timeout_seconds=0.05)
+            await HINTED[read](p, {"timeout_seconds": 0.05})
         except TimeoutError:
             return False
         return True

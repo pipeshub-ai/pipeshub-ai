@@ -81,23 +81,36 @@ class _Rows:
         self._graph = graph
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - whatever the store has under that name
+        if "record_query" in name and name != "get_record_query_candidates":
+            raise AttributeError(f"{name} reads values of records: give it the bounds of this class first")
         return getattr(self._graph, name)
 
     async def get_record_query_rows(self, *args: Any, **kw: Any) -> list[Row]:  # noqa: ANN401
         rows = await self._graph.get_record_query_rows(*args, **kw)
         for row in rows:
-            for section, name, (least, most) in _BOUNDS:
-                held = row if section is None else row.get(section)
-                if held and isinstance(value := held.get(name), int | float) and not least <= value <= most:
-                    row.update({name: None} if section is None else {section: {**held, name: None}})
+            _leave_out_odd(row)
         return rows
+
+    async def count_record_query_rows(self, *args: Any, **kw: Any) -> list[tuple[Row, int]]:  # noqa: ANN401
+        found = await self._graph.count_record_query_rows(*args, **kw)
+        for row, _ in found:
+            _leave_out_odd(row)
+        return found
+
+
+def _leave_out_odd(row: Row) -> None:
+    for section, name, (least, most) in _BOUNDS:
+        held = row if section is None else row.get(section)
+        if held and isinstance(value := held.get(name), int | float) and not least <= value <= most:
+            row.update({name: None} if section is None else {section: {**held, name: None}})
 
 
 class RecordsSource:
-    """The tiles of one definition, every date of theirs read at one ``anchor``."""
+    """The tiles of one definition, every date of theirs read at one ``anchor``. ``folded``: whoever asks shows the numbers
+    and never needs to know which records they were counted from; a result then says so (``matched_ids`` is None)."""
 
-    def __init__(self, definition: Definition, anchor: TimeAnchor) -> None:
-        self._definition, self._anchor = definition, anchor
+    def __init__(self, definition: Definition, anchor: TimeAnchor, *, folded: bool = False) -> None:
+        self._definition, self._anchor, self._folded = definition, anchor, folded
 
     async def run(self, viewer: Viewer, run: QueryRun, deadline: float) -> RunOutcome:
         try:
@@ -136,7 +149,8 @@ class RecordsSource:
             user_id=viewer.user_id, anchor=self._anchor,
             people_and_companies=viewer.policy is not None and viewer.policy.people_and_companies,
             deadline_seconds=max(0.0, deadline - ENGINE_MARGIN_SECONDS - clock.monotonic()), closing_line=told, apps=apps,
-            pointers=False)  # none of its notes is said
+            pointers=False,  # none of its notes is said
+            folded=self._folded)
 
 
 def _access(viewer: Viewer) -> EntityAccessContext:

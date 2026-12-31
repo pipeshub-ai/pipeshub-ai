@@ -260,7 +260,7 @@ _ACCESS_MODULE = Path("app/modules/retrieval/entity_permissions.py")
 # Jobs with no asker that may read record facts; each stores or checks access another way.
 _SYSTEM_JOB_CALLERS = frozenset({Path("app/modules/record_index/backfill.py")})
 # Provider methods that return record facts; each takes ``admitted`` and no bare ids.
-_FACT_METHODS = frozenset({"get_record_query_rows"})
+_FACT_METHODS = frozenset({"get_record_query_rows", "count_record_query_rows"})
 _FACT_CALLER_DIRS = (Path("app/modules/retrieval/record_query"), Path("app/agents/actions/knowledge_graph"))
 _GRANT_TERMS = ("PERMISSION", "INHERIT_PERMISSIONS", "grantedIds", "kh_")
 _FRAGMENTS = _APP / "services" / "graph_db" / "common" / "record_query_fragments.py"
