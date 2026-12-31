@@ -235,6 +235,7 @@ class DoclingDocToBlocksConverter():
         block_groups = []
         blocks = []
         processed_refs = set() # check by block_source_id
+        chart_text_indices: dict[int, list[int]] = {}  # a chart's image block -> its text blocks, for the group they are in
 
         def _enrich_metadata(block: Block|BlockGroup, item: dict[str, Any], doc_dict: dict[str, Any], default_page_number: int | None = None) -> None:
             page_metadata = doc_dict.get("pages", {})
@@ -333,7 +334,7 @@ class DoclingDocToBlocksConverter():
                 result = await _process_item(child, doc, level + 1, block_group.index if block_group else None)
                 if result:
                     if isinstance(result, Block):
-                        child_block_indices.append(result.index)
+                        child_block_indices.extend([result.index, *chart_text_indices.get(result.index, [])])
                     elif isinstance(result, BlockGroup):
                         child_block_group_indices.append(result.index)
 
@@ -403,9 +404,11 @@ class DoclingDocToBlocksConverter():
                         comments=[],
                         # The picture's own ref: it tells ``note_for_unread_pictures`` that this chart was read.
                         source_id=ref_path,
+                        parent_index=parent_index,
                     )
                     _enrich_metadata(text_block, item, doc_dict, default_page_number=page_number)
                     blocks.append(text_block)
+                    chart_text_indices.setdefault(block.index, []).append(text_block.index)
             children = item.get("children", [])
             for child in children:
                 await _process_item(child, doc, level + 1)

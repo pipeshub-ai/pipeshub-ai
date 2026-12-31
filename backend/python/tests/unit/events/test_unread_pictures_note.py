@@ -12,6 +12,7 @@ from docling_core.types.doc.document import (
     DoclingDocument,
     DocumentOrigin,
     ImageRef,
+    NodeItem,
     PictureClassificationMetaField,
     PictureClassificationPrediction,
     PictureMeta,
@@ -19,7 +20,11 @@ from docling_core.types.doc.document import (
     TableData,
     TabularChartMetaField,
 )
-from docling_core.types.doc.labels import DocItemLabel, PictureClassificationLabel
+from docling_core.types.doc.labels import (
+    DocItemLabel,
+    GroupLabel,
+    PictureClassificationLabel,
+)
 
 from app.models.blocks import BlockType
 from app.modules.parsers.chart_table_text import CHART_BLOCK_CHARS, MAX_CHART_ROWS
@@ -65,10 +70,12 @@ def _table(rows: list[list[str]]) -> TableData:
 CHART_ROWS = [["", "Sales"], ["Q1", "4.3"], ["Q2", "2.5"]]
 
 
-def _add_chart(doc: DoclingDocument, rows: list[list[str]] | None, *, title: str | None = None) -> None:
+def _add_chart(
+    doc: DoclingDocument, rows: list[list[str]] | None, *, title: str | None = None, parent: NodeItem | None = None,
+) -> None:
     """A native chart as Docling's Word reader hands it over: classified, with its numbers when it could read them."""
     prediction = PictureClassificationPrediction(class_name=PictureClassificationLabel.BAR_CHART)
-    doc.add_picture(image=None).meta = PictureMeta(
+    doc.add_picture(image=None, parent=parent).meta = PictureMeta(
         classification=PictureClassificationMetaField(predictions=[prediction]),
         tabular_chart=TabularChartMetaField(title=title, chart_data=_table(rows)) if rows is not None else None,
     )
@@ -104,6 +111,18 @@ async def test_a_word_charts_values_are_indexed_as_text() -> None:
         "Chart: Sales by quarter (bar chart)\n| Category | Sales |\n| --- | --- |\n| Q1 | 4.3 |\n| Q2 | 2.5 |"
     )
     assert blocks[3].data == "After the chart."
+
+
+async def test_a_charts_text_stays_in_the_pictures_group() -> None:
+    doc = _document(WORD_MIME, pictures=[])
+    group = doc.add_group(label=GroupLabel.INLINE)
+    doc.add_text(label=DocItemLabel.TEXT, text="Before the chart.", parent=group)
+    _add_chart(doc, CHART_ROWS, parent=group)
+    container = await _docling().create_blocks(doc)
+
+    assert [block.type for block in container.blocks] == [BlockType.TEXT, BlockType.TEXT, BlockType.IMAGE, BlockType.TEXT]
+    assert [block.parent_index for block in container.blocks] == [None, 0, 0, 0]
+    assert [(r.start, r.end) for r in container.block_groups[0].children.block_ranges] == [(1, 3)]
 
 
 async def test_a_long_word_chart_says_how_many_rows_are_indexed() -> None:

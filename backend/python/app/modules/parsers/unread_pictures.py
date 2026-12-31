@@ -3,7 +3,8 @@
 Docling keeps such a picture (an unsupported or damaged image) without its image, and a picture block without an image is
 left out of the index. Only Word files are noted: a deck's charts reach the blocks the same way, and their text is indexed
 beside them (``pptx/chart_smartart.py``). A Word file's native chart is a picture without an image as well: the blocks
-converter indexes its values as text beside it, and it is noted only when there were no values to index.
+converter indexes its values as text beside it, and it is noted only when there were no values to index (or none that one
+table can state: an XY chart whose series have different X values, ``word_charts.py``).
 """
 from __future__ import annotations
 
