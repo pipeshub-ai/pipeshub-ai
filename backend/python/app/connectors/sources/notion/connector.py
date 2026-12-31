@@ -2300,6 +2300,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         whose parent is another data source is left: its membership is the walk's to save."""
         kit = self._property_kit()
         cursor: str | None = None
+        capped = False
         while True:
             body: dict[str, Any] = {"page_size": self._SYNC_PAGE_SIZE}
             if cursor:
@@ -2308,11 +2309,18 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             response = await datasource.query_data_source_by_id(data_source_id=ds_id, request_body=body)
             if self._is_definitive_not_found(response):
                 return True
+            if response is not None and not response.success and response.status_code == _UNAUTHORIZED_STATUS:
+                # Raised, so the sync refreshes the token and runs again; read as a False, the owe would only wait.
+                raise ApiCallError(f"HTTP {_UNAUTHORIZED_STATUS}", _UNAUTHORIZED_STATUS)
             if not response or not response.success or not response.data:
                 return False
             data = response.data.json()
             if not isinstance(data, dict) or not isinstance(data.get("results"), list):
                 return False
+            # A query stops at 10,000 results with has_more false and every page marked incomplete
+            # (https://developers.notion.com/reference/query-a-data-source, "Pagination limit"): the rows it reached are
+            # written, the ones past it are unread, so the data source stays owed.
+            capped = capped or (data.get("request_status") or {}).get("type") == "incomplete"
             reads: list[ChunkRead] = []
             for page in data["results"]:
                 if not isinstance(page, dict) or not page.get("id") or property_attributes.row_data_source(page) != ds_id:
@@ -2326,9 +2334,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self.data_entities_processor.data_store_provider, props.defs.fetched.values(), reads, self.logger,
             ):
                 return False
-            if not data.get("has_more") or not data.get("next_cursor"):
-                return True
-            cursor = data["next_cursor"]
+            if not data.get("has_more"):
+                return not capped
+            next_cursor = data.get("next_cursor")
+            if not next_cursor or next_cursor == cursor:
+                return False  # more is listed but cannot be reached
+            cursor = next_cursor
 
     async def _type_gen_only(self) -> _PropertyRead:
         """For a run whose definitions are unread: the scope's type generation alone, which a clear is stamped with.

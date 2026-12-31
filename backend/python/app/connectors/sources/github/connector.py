@@ -267,19 +267,21 @@ class GitHubPersonalIssuesSync(IssuesSync):
         self._checkpoints.pop(group_id, None)
         self._sweeps_owed.discard(group_id)
         ok = await super().fetch_issues_batched(repo)
-        if ok and labels.claims_on() and self._listed_from_the_first_issue(group_id):
-            labels.listed_whole.add(str(repo.id))
+        checkpoint = self._checkpoints.get(group_id)
+        if ok and checkpoint is not None:
+            await labels.sweep_done(repo, checkpoint, from_first=self._listed_from_the_first_issue(group_id))
         return ok
 
     def _listed_from_the_first_issue(self, group_id: str) -> bool:
-        """Whether the sweep that just ran listed every issue: the checkpoint it read held no watermark and no place
-        saved by an earlier, interrupted one."""
+        """Whether the sweep that just ran listed every issue: the checkpoint it read held no watermark. A place saved
+        with none is one a run with labels left (``LabelAttributes.sweep_checkpoint``), so reading on from it lists
+        every issue too; one changed in between moves past the watermark this sweep writes, and the next one lists it."""
         checkpoint = self._checkpoints.get(group_id)
-        return (checkpoint is not None and checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
-                and not checkpoint.get(GitHubLiterals.RESUME_PAGE.value))
+        return checkpoint is not None and checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
 
     async def _read_checkpoint(self, external_record_group_id: str) -> dict[str, Any]:
-        checkpoint = await super()._read_checkpoint(external_record_group_id)
+        checkpoint = await self.c.label_attributes.sweep_checkpoint(
+            external_record_group_id, await super()._read_checkpoint(external_record_group_id))
         self._checkpoints[external_record_group_id] = dict(checkpoint)
         return checkpoint
 

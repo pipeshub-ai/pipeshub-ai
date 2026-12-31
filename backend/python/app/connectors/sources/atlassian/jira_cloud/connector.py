@@ -4484,6 +4484,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         failed_project_statuses: dict[str, Optional[int]] = {}
         full_sync_project_ids: set[str] = set()
         listed_whole_project_ids: set[str] = set()
+        reread_covered_project_ids: set[str] = set()
         leveled_reread_project_ids: set[str] = set()
         self._people_read_due = []
         self._people_unfinished = False
@@ -4511,6 +4512,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     full_sync_project_ids.add(project.external_group_id)
                 if project_stats.get("listed_whole"):
                     listed_whole_project_ids.add(project.external_group_id)
+                if project_stats.get("reread_covered"):
+                    reread_covered_project_ids.add(project.external_group_id)
                 if project_stats.get("leveled_reread"):
                     leveled_reread_project_ids.add(project.external_group_id)
                 if self._issue_build_failures:
@@ -4537,6 +4540,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             "failed_project_statuses": failed_project_statuses,
             "full_sync_project_ids": full_sync_project_ids,
             "listed_whole_project_ids": listed_whole_project_ids,
+            "reread_covered_project_ids": reread_covered_project_ids,
             "leveled_reread_project_ids": leveled_reread_project_ids,
         }
 
@@ -4748,6 +4752,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             for start in range(0, len(retry_ids), SUBTASK_REREAD_CHUNK):
                 async for retry_batch, _more, _ts in self._fetch_issues_batched(
                     project_key, project_id, jira_users, None, None, issue_ids=retry_ids[start:start + SUBTASK_REREAD_CHUNK],
+                    rebuild_unchanged=True,
                 ):
                     returned |= {str(item[0].external_record_id) for item in retry_batch if isinstance(item[0], TicketRecord)}
                     if retry_batch:
@@ -4834,11 +4839,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         if is_new_project and not self._issue_search_cut_short:
             self._read_in_full[project_id] = frozenset(read | self._issues_to_retry | self._issues_failed_to_build)
             await self._put_stubs_for_parents_left_out(named - self._read_in_full[project_id])
-        if listed_whole and reread_token and not self._issue_search_cut_short:
-            # After the listing, never before: an issue it could not write in full is in the retry list it saved.
-            await self._update_project_sync_checkpoint(project_key, attributes_reread=reread_token)
-            log_event(self.logger, "jira.custom_fields.reread_done", connector_id=self.connector_id,
-                      project_key=project_key)
 
         # Final checkpoint update if we processed any issues (ensures last_sync_time stays close to last_issue_updated)
         if last_issue_updated_in_batch:
@@ -4903,6 +4903,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         if pickers_known:
             await self._save_picker_groups(project_key, stored_pickers, every_issue=every_issue, reread_levels=reread_levels)
         saved_retry = await self._save_issues_to_retry(project_key, saved_retry)
+        reread_met = bool(reread_token) and (project_sync_data or {}).get("attributes_reread") == reread_token
+        if listed_whole and reread_token and not self._issue_search_cut_short:
+            # Only after the retry list is saved: an issue the listing could not write in full is read again from it.
+            await self._update_project_sync_checkpoint(project_key, attributes_reread=reread_token)
+            reread_met = True
+            log_event(self.logger, "jira.custom_fields.reread_done", connector_id=self.connector_id,
+                      project_key=project_key)
         if self.data_entities_processor.full_sync_running(self.connector_id) is True:
             if self._issue_search_cut_short:
                 # The issues Jira did not list are unknown, so the whole project stays as stored;
@@ -4935,6 +4942,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             "updated_count": stats["updated_count"],
             "is_new_project": is_new_project,
             "listed_whole": listed_whole and not self._issue_search_cut_short,
+            # Every issue written since the retype: listed whole in this run or an earlier one, nothing left to retry.
+            "reread_covered": reread_met and not saved_retry,
             # Any second pass rewrote leveled issues, so their stubs are re-secured too.
             "leveled_reread": reread is not None or placement_reread or people_reread,
         }
@@ -5219,6 +5228,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         parent_ids: list[str] | None = None,
         issue_ids: list[str] | None = None,
         naming: str | None = None,
+        rebuild_unchanged: bool = False,
     ) -> AsyncGenerator[tuple[list[tuple[Record, list[Permission], bool]], bool, Optional[int]], None]:
         """
         Fetch issues for a project in batches, yielding processed records.
@@ -5366,6 +5376,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 batch_issues, project_id, users,
                 is_new_project=is_new_project,
                 stored_only=stored_only or bool(issue_ids),  # searched without the date filters as well
+                rebuild_unchanged=rebuild_unchanged,
             )
 
             # Hard-delete source-removed attachments (with Qdrant vector cleanup).
@@ -5546,25 +5557,30 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _record_attribute_coverage(self, projects: list, sync_stats: dict[str, Any]) -> bool:
         """Chunk 1's keys are indexed once one sync read every project's issues in full with the values asked for and wrote
-        every one of their chunk-1 claims; until then they are building, as every key past chunk 1 is until its values
-        pass finishes. Answers whether this sync was such a complete read, which the values passes also need."""
+        every one of their chunk-1 claims, or once every project has been listed whole since the last retype with nothing left
+        to retry; until then they are building, as every key past chunk 1 is until its values pass finishes. Answers
+        whether this sync itself read every project in full, which the values passes need."""
         if not self._writes_claims():
             return False
         project_ids = {str(group.external_group_id) for group, _ in projects}
         # A project listed whole for a retype was read in full too, unchanged issues included.
         full = {str(p) for p in (*(sync_stats.get("full_sync_project_ids") or ()),
                                  *(sync_stats.get("listed_whole_project_ids") or ()))}
+        # A retype's listings may end in different runs: a project that met the retype's token in an earlier one and
+        # has nothing left to retry holds every chunk-1 value too. The values passes read only this run's issues, so
+        # they still need every project listed in this run.
+        covered = full | {str(p) for p in sync_stats.get("reread_covered_project_ids") or ()}
         # A pass with issue build failures or a partial search returns normally, and a new project's still counts
         # as full: its project is incomplete, so its skipped issues' claims were never read.
-        complete = bool(project_ids and project_ids <= full and not sync_stats.get("failed_project_keys")
-                        and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten
-                        and not self._skipped_project_keys)
+        whole = bool(project_ids and not sync_stats.get("failed_project_keys")
+                     and not sync_stats.get("incomplete_project_keys") and not self._claims_unwritten
+                     and not self._skipped_project_keys)
         await self._attribute_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id,
-            self._attribute_definitions, self._attribute_fields.values(), complete=complete, log=self.logger,
-            carried=self._attribute_chunks_carried,
+            self._attribute_definitions, self._attribute_fields.values(), complete=whole and project_ids <= covered,
+            log=self.logger, carried=self._attribute_chunks_carried,
         )
-        return complete
+        return whole and project_ids <= full
 
     def _start_values_passes(self, *, complete: bool) -> None:
         """Read the later values chunks of the issues this sync wrote chunk 1 for, in a task beside the rest of the
@@ -6224,6 +6240,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         is_new_project: bool = False,
         *,
         stored_only: bool = False,
+        rebuild_unchanged: bool = False,
     ) -> tuple[list[tuple[Record, list[Permission], bool]], list[str]]:
         """
         Build issue records with permissions from raw issue data, respecting Jira hierarchy.
@@ -6267,7 +6284,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             try:
                 issue_records, issue_delete_ids, skipped = await self._build_records_for_issue(
                     issue, project_id, user_by_account_id, atlassian_domain, is_new_project,
-                    stored_only=stored_only,
+                    stored_only=stored_only, rebuild_unchanged=rebuild_unchanged,
                 )
             except Exception as e:
                 log_skipped_part(
@@ -6300,6 +6317,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         is_new_project: bool,
         *,
         stored_only: bool = False,
+        rebuild_unchanged: bool = False,
     ) -> tuple[list[tuple[Record, list[Permission], bool]], list[str], bool]:
         """Build the records for a single issue — its TicketRecord plus attachment
         FileRecords — and collect the ids of attachments removed at source (via changelog)
@@ -6380,7 +6398,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Skip processing if issue is unchanged, unless this is a full sync
         # (is_new_project=True means sync points were wiped, so edges need to be
         # recreated even for unchanged issues; _process_record is idempotent).
-        if not is_issue_changed and not is_new_project:
+        # Nor on a retry: the issue is listed because its last write was not whole, which a build that failed during a
+        # whole listing leaves with the version Jira still reports.
+        if not is_issue_changed and not is_new_project and not rebuild_unchanged:
             return records, delete_ids, True
 
         if issue_data["parent_unread"]:

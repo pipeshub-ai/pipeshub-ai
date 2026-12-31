@@ -14,12 +14,16 @@ pass waited for, so those issues are stored with their values unknown and the ke
 With the claim writer on, an issue's upsert records only the version it was read at, and its values are written after
 it as chunk 1 claims. An issue whose values could not be told stores an empty map, so its version moves past its claims
 and its values read as unknown, never as the ones it held. The keys read ``indexed`` only after a run that listed every
-fetched repository from its first issue and wrote every claim.
+fetched repository from its first issue and wrote every claim, in that run or an earlier one (``LISTED_WHOLE``).
 
 A save that retypes keys (a catalog renumbered after its history was lost: label keys are always many-valued enums)
 leaves every value stored under the old number unknown, and a listing from a watermark never reaches an issue that did
-not change. So before that save the retyped repositories lose their watermark and saved place, and their next sweep
-lists every issue; the sweep writes a watermark again only once it completes.
+not change. So before that save each retyped repository is marked owed (``REREAD_OWED``, in its issues checkpoint). A
+sweep in a run that read the labels drops an owed repository's watermark and saved place and the mark together, so it
+lists every issue; one in a run without labels leaves both, so a waiting pass never makes a run re-list a repository.
+A sweep from the first issue in such a run stores issues without values, so it marks the repository owed itself. A
+place saved with no watermark is therefore always one a run with labels left, and a sweep that reads on from it still
+lists every issue.
 """
 
 from __future__ import annotations
@@ -50,6 +54,13 @@ if TYPE_CHECKING:
     from app.sources.external.github.github_async import GhObject
 
 
+#: In a repository's issues checkpoint: its issues must be listed from the first one by a run that reads the labels.
+REREAD_OWED = "labels_reread_owed"
+#: In a repository's issues checkpoint: a sweep listed every issue with its values since the mark above was last met.
+LISTED_WHOLE = "labels_listed_whole"
+_WORK_ITEMS = "-work-items"
+
+
 class _BudgetSpent(Exception):
     """A further page of labels would spend a call GitHub sync already owes on the account."""
 
@@ -73,6 +84,8 @@ class LabelAttributes:
         # Repositories whose issues this run listed whole (from the first issue, not from a watermark or a saved
         # place) and stored with their values; coverage needs every fetched one.
         self.listed_whole: set[str] = set()
+        # Repositories an earlier run listed whole (``LISTED_WHOLE``) whose sweep this run completed.
+        self.covered: set[str] = set()
         self.claims_unwritten = False
         self._unvalued: set[str] = set()  # issues stored this run without their values (claim writer only)
 
@@ -126,10 +139,45 @@ class LabelAttributes:
         repo_ids = sorted({attribute_keys.parse_key(k).parts[-1] for k in keys})
         for repo_id in repo_ids:
             await self.c.record_sync_point.update_sync_point(
-                IssuesSync._checkpoint_key(f"{repo_id}-work-items"),
-                {GitHubLiterals.LAST_SYNC_TIME.value: None, **resume_fields_to_clear(None)},
-            )
+                IssuesSync._checkpoint_key(f"{repo_id}{_WORK_ITEMS}"), {REREAD_OWED: True, LISTED_WHOLE: None})
         log_event(self.c.logger, "github.labels.reread_owed", connector_id=self.c.connector_id, repos=len(repo_ids))
+
+    async def sweep_checkpoint(self, group_id: str, checkpoint: dict[str, Any]) -> dict[str, Any]:
+        """The issues checkpoint a sweep starts from, after meeting or noting what the repository is owed (see the
+        module docstring). A write that fails raises, so the sweep does not run on a mark it could not keep."""
+        if not group_id.endswith(_WORK_ITEMS) or not entities.SOURCE_ATTRIBUTES_WRITE or not self.claims_on():
+            return checkpoint
+        if self.found is None:
+            if checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is not None or checkpoint.get(REREAD_OWED):
+                return checkpoint
+            change: dict[str, Any] = {REREAD_OWED: True, LISTED_WHOLE: None}
+        elif not checkpoint.get(REREAD_OWED):
+            return checkpoint
+        elif group_id.removesuffix(_WORK_ITEMS) in self.found.fetched:
+            change = {REREAD_OWED: None, LISTED_WHOLE: None, GitHubLiterals.LAST_SYNC_TIME.value: None,
+                      **resume_fields_to_clear(None)}
+        else:
+            change = {REREAD_OWED: None}  # past the fetched window: no read of its issues writes its values
+        await self.c.record_sync_point.update_sync_point(IssuesSync._checkpoint_key(group_id), change)
+        if GitHubLiterals.LAST_SYNC_TIME.value in change:
+            log_event(self.c.logger, "github.labels.reread_started", connector_id=self.c.connector_id,
+                      repo_id=group_id.removesuffix(_WORK_ITEMS))
+        return {**checkpoint, **change}
+
+    async def sweep_done(self, repo: GhObject, checkpoint: dict[str, Any], *, from_first: bool) -> None:
+        """A sweep of ``repo`` that started from ``checkpoint`` completed: listed from the first issue with this run's
+        values, it is marked listed whole; one that only read on from a watermark counts if an earlier sweep was."""
+        if self.found is None or not self.claims_on():
+            return
+        repo_id = str(repo.id)
+        if not from_first:
+            if checkpoint.get(LISTED_WHOLE):
+                self.covered.add(repo_id)
+            return
+        self.listed_whole.add(repo_id)
+        if not self.claims_unwritten and not checkpoint.get(LISTED_WHOLE):
+            await self.c.record_sync_point.update_sync_point(
+                IssuesSync._checkpoint_key(f"{repo_id}{_WORK_ITEMS}"), {LISTED_WHOLE: True})
 
     async def affordable(self, repos: Iterable[GhObject]) -> bool:
         """Whether the account can pay for one page of labels per repository without spending the calls GitHub sync
@@ -250,11 +298,12 @@ class LabelAttributes:
         return [t for t in found if t is not None]
 
     async def record_coverage(self) -> None:
-        """Chunk 1's keys are ``indexed`` once this run listed every fetched repository whole and wrote every claim;
-        otherwise a key not read stays out of ``indexed``. Nothing is recorded without this run's definitions."""
+        """Chunk 1's keys are ``indexed`` once every fetched repository was listed whole, in this run or an earlier
+        one since its last retype, and this run wrote every claim; otherwise a key not read stays out of ``indexed``.
+        Nothing is recorded without this run's definitions."""
         if self.found is None or not self.claims_on():
             return
-        complete = not self.claims_unwritten and set(self.found.fetched) <= self.listed_whole
+        complete = not self.claims_unwritten and set(self.found.fetched) <= self.listed_whole | self.covered
         await self.kit().record_coverage(
             self.c.config_service, self.c.data_entities_processor.org_id, self.found.definitions,
             self.found.fetched.values(), complete=complete, log=self.c.logger,
