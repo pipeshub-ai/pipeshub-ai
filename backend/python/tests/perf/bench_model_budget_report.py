@@ -18,6 +18,9 @@ from pathlib import Path
 
 ROOM, WARM, BIN = 140, 60, 5
 BURSTS = ((120, 180), (300, 360))
+TITLES = {"known": "Known limit", "unknown": "Unknown limit", "queue": "Server that queues", "burst": "Bursts of chat (shaded) during a sync, unknown limit",
+          "backlog": "1,520 files at once"}  # fmt: skip
+VERSIONS = {"main": "before", "adaptive": "more calls at once, no order", "priority": "chat first, then indexing, then classification"}
 CLASSES = ("query", "index", "classify")
 LOWER_IS_BETTER = {"chat p50 s", "chat p95 s", "chat refused", "search p95 s", "429s", "429s to chat", "429s of the embedding model", "classify files failed", "longest classify gap s",
                    "minutes to classify all", "classify lateness p50 min", "classify lateness p95 min",
@@ -176,7 +179,7 @@ def main(root: Path) -> None:
                 found[situation][version][name].append(value)
                 w.writerow([situation, version, number, name, round(value, 3)])
             if number == "1":
-                timeline(d, root / f"timeline-{situation}-{version}", f"{situation}, {version}")
+                timeline(d, root / f"timeline-{situation}-{version}", f"{TITLES[situation]}: {VERSIONS.get(version, version)}")
     follow = [[s.name, *row] for s in sorted(root.iterdir()) if (s / "priority/1/run.json").exists() for row in followed(s / "priority/1")]
     with (root / "followed-calls.csv").open("w", newline="") as f:
         w = csv.writer(f)
