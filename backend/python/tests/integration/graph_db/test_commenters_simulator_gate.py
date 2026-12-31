@@ -74,7 +74,6 @@ from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
-from app.sources.external.common.atlassian import ALLOWED_SITE_HOSTS_ENV
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_neo4j,
@@ -89,7 +88,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(3000)]
 logger = logging.getLogger("commenters-sim-gate")
 SIM = os.environ.get("CONNSIM_URL", "").rstrip("/")
 SA = "svc-pipeshub-sync@simcorp.example.com"
-# The Confluence connector reaches a site by its Atlassian host name; the router below sends it to the simulator.
+# The connectors reach a site by its Atlassian host name (the address guard refuses loopback); the router below sends
+# that name to the simulator once the guard has passed it.
 SITE = "http://confluence-sim.atlassian.net"
 TS = 1_700_000_000_000
 PAGE_TYPES = {RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value}
@@ -360,8 +360,6 @@ async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
     if not SIM:
         pytest.skip("set CONNSIM_URL to a simulator serving jira and confluence (rtest-remote.sh --sim)")
     Router(monkeypatch).install()
-    # The operator opt-in for a simulator as a Jira Cloud site (``atlassian_cloud_site_root``).
-    monkeypatch.setenv(ALLOWED_SITE_HOSTS_ENV, urlsplit(SIM).hostname or "")
     async with contextlib.AsyncExitStack() as stack:
         if request.param == "postgres":
             provider, _db, org_id = await stack.enter_async_context(connect_postgres(logger))
@@ -434,7 +432,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
 
     # ---- 1. Stored before the connector wrote commenters: "at least" until the backfill's stamp ---------------
     monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset())
-    jira = await org.add_connector(Connectors.JIRA.value, base_url=SIM)
+    jira = await org.add_connector(Connectors.JIRA.value, base_url=SITE)
     jira_id = jira.connector_id
     await org.full_sync(jira)
     stored = {d["externalRecordId"]: d for d in await org.records(jira_id) if d.get("recordType") == "TICKET"}
