@@ -567,6 +567,15 @@ async def test_a_preview_cut_inside_the_offer_shows_none_of_it(n: int) -> None:
     assert {without_list_offer(reply[:end]) for end in range(begun, len(reply) + 1)} == {told}
 
 
+@pytest.mark.parametrize("before", ["- ", "| ", ""])
+def test_a_record_named_like_an_offer_stays_and_so_does_what_follows(before) -> None:
+    named = f"Total: 12\n{before}Listing these 12 records in your answer: a parser regression"
+    assert without_list_offer(named) == named
+    more = f"{named} |\n{before}Listing these 12 records in your answer: do not write | ENG-2"
+    offer = _Run().offer([_row(i) for i in range(12)])
+    assert without_list_offer(f"{more}\n{offer}") == without_list_offer(more) == more
+
+
 async def test_tool_calls_and_other_parts_of_the_reply_stay() -> None:
     run = _Run()
     run.offer([_row(i) for i in range(12)])

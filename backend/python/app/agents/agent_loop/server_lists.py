@@ -60,9 +60,11 @@ MAX_ROWS_KEPT = 6_000
 _ROWS_PER_PIECE = 50
 _LONGEST_MARKER = 1_000
 
+_OFFER_LEAD = (
+    "do not write the rows out yourself. Put the next line, alone on a line, where the list belongs; the server shows "
+)
 LIST_OFFER_MSG = (
-    "Listing these {n} records in your answer: do not write the rows out yourself. Put the next line, alone on a line, "
-    "where the list belongs; the server shows {shown} there as a table, each with its citation:\n"
+    "Listing these {n} records in your answer: " + _OFFER_LEAD + "{shown} there as a table, each with its citation:\n"
     "[[list {handle} | {example}]]\n"
     "Columns you may use: {columns}. After each \"=\" write the column's heading in the language of your answer. You "
     "need no further page for it. Write rows yourself only for a part of these records (the first few, a selection) or "
@@ -74,8 +76,10 @@ _FIRST_ROWS_MSG = (
 )
 
 _OFFER = re.compile(
+    # On a line of its own and in our own words: a record may be named like the first of them.
     # A step's preview is cut at a length: an offer cut there goes to its end.
-    r"\n?Listing these \d+ records in your answer: (?:.*? or a grouping\.(?: An answer holds .*?\| from=\d+| [^\n]*\Z)?|.*)",
+    r"(?:\A|\n)Listing these \d+ records in your answer: "
+    rf"(?:{re.escape(_OFFER_LEAD)}(?:.*? or a grouping\.(?: An answer holds .*?\| from=\d+| [^\n]*\Z)?|.*)|(?P<cut>[^\n]*)\Z)",
     re.DOTALL,
 )
 
@@ -119,7 +123,9 @@ def plain_cell(text: object) -> str:
 def without_list_offer(text: str) -> str:
     """A tool's reply for anybody but this run's model: a reader of its steps, or a later request, whose lists have other
     handles."""
-    return _OFFER.sub("", text) if "Listing these " in text else text
+    if "Listing these " not in text:
+        return text
+    return _OFFER.sub(lambda m: "" if m["cut"] is None or _OFFER_LEAD.startswith(m["cut"]) else m[0], text)
 
 
 def _name(value: str) -> str:
