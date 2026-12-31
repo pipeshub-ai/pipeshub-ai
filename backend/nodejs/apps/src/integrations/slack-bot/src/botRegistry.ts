@@ -8,6 +8,10 @@ import { injectRequestHeaders } from '../../../libs/context/request-context';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import type { SlackCaller, SlackCallerQuery } from './caller-identity';
 import { withHome } from './identity/home';
+import {
+  canServeLastGoodBots,
+  refreshedOrLastGood,
+} from './utils/bot-list-fallback';
 
 export interface SlackBotConfig {
   botToken: string;
@@ -146,10 +150,16 @@ export async function refreshSlackBotRegistry(
     return slackBotsCache;
   }
 
-  if (inFlightRefresh) {
-    return inFlightRefresh;
+  const lastGood = slackBotsCache;
+  const refresh = inFlightRefresh ?? startRefresh();
+  // A forced refresh is asked for because the held list was not enough, so it never gets that list back.
+  if (options?.force || !canServeLastGoodBots(lastGood, slackBotsCacheLoadedAt)) {
+    return refresh;
   }
+  return refreshedOrLastGood(refresh, lastGood);
+}
 
+function startRefresh(): Promise<SlackBotConfig[]> {
   inFlightRefresh = (async () => {
     try {
       const bots = await fetchAvailableSlackBots();
@@ -157,6 +167,13 @@ export async function refreshSlackBotRegistry(
       slackBotsCacheLoadedAt = Date.now();
       return slackBotsCache;
     } catch (error) {
+      if (canServeLastGoodBots(slackBotsCache, slackBotsCacheLoadedAt)) {
+        // Message only: an axios failure carries the Authorization header.
+        console.warn(
+          'Failed to refresh the Slack bot list, the last good one stays in use:',
+          error instanceof Error ? error.message : String(error),
+        );
+      }
       throw error;
     } finally {
       inFlightRefresh = null;
