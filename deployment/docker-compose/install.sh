@@ -5344,11 +5344,21 @@ The image ${2} has no labels of a PipesHub release. $(name_it_2x "$2")"
 ${stay}"
 }
 
-# The app's image when a file in PIPESHUB_COMPOSE_OVERRIDES names one of its own, which the saved tag then says nothing
-# about; nothing otherwise. Compose is asked with a made-up pin: the base file's image comes back as that.
+# Whether this run starts the files that COMPOSE_FILE in .env names (engines_compose_files): the runs that switch engines.
+reads_saved_compose_file() {
+  [[ -n "${SAVED_COMPOSE_FILE:-}" ]] || return 1
+  if $FLAG_ADD_CLAUDE_CODE; then return 0; fi
+  if $FLAG_UPGRADE; then $FLAG_ENABLE_ENGINES; return; fi
+  { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && ! $FLAG_RECONFIGURE
+}
+
+# The app's image when a file this run reads beside docker-compose.yml names one of its own, which the saved tag then says
+# nothing about; nothing otherwise. Compose is asked with a made-up pin: the base file's image comes back as that.
 app_image_of_overrides() { # args: tag
   local image probe="pipeshub.invalid/app:probe"
-  [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]] || return 0
+  # Judged before the engine steps select these files; one that is missing is reported there (this runs in a subshell).
+  if reads_saved_compose_file; then engines_compose_files no-ca >/dev/null 2>&1
+  else [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]] || return 0; fi
   image="$(PIPESHUB_APP_PINNED="$probe" IMAGE_TAG="$1" docker compose "${COMPOSE_FILES[@]}" --env-file "$ENV_FILE" config pipeshub-ai 2>/dev/null \
     | awk '/^  [^ ]/ { service = $1 } service == "pipeshub-ai:" && /^    image: / { gsub(/["\047]/, "", $2); print $2 }')" || return 0
   [[ "$image" == "$probe" ]] || printf '%s' "$image"
@@ -5358,7 +5368,8 @@ app_image_of_overrides() { # args: tag
 # is their affair. PipesHub's own without labels are of 1.x.
 _OVERRIDE_PULLED=""
 judge_override_image() { # args: tag
-  local image tag="" major
+  local image tag="" major named_in=PIPESHUB_COMPOSE_OVERRIDES
+  ! reads_saved_compose_file || named_in="COMPOSE_FILE or PIPESHUB_COMPOSE_OVERRIDES"
   image="$(app_image_of_overrides "$1")"
   [[ -n "$image" ]] || return 1
   tag="${image%@*}"; tag="${tag##*/}"
@@ -5371,7 +5382,7 @@ judge_override_image() { # args: tag
   [[ "$tag" =~ ^v?[0-9]+\.[0-9] || "$(names_a_release "$image")" == yes ]] || ! own_build "$image" || return 0
   major="$(release_major "$tag" "$image")"
   [[ "$major" == 0 || "$major" == 1 ]] || return 0
-  die "The app image ${image}, which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of ${major}.x, and this is the installer of 2.x, which runs 2.x only. Nothing was started. Name a 2.x image in that file, or take the image out of it."
+  die "The app image ${image}, which a file in ${named_in} names, is of ${major}.x, and this is the installer of 2.x, which runs 2.x only. Nothing was started. Name a 2.x image in that file, or take the image out of it."
 }
 
 # refuse_1x for an existing install, before anything of it changes: the version asked for, else the saved tag. A tag that

@@ -2080,6 +2080,14 @@ OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0
 check_exact "  --reconfigure beside a saved IMAGE_TAG=1.3.0: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"
 OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" --reconfigure --version 1.2.0 --yes
 check "  --reconfigure --version 1.2.0, now that 2.x has started: refused" "$rc:$out" "This install cannot go back from 1.3.0 to 1.2.0"
+# A run that switches engines starts the files COMPOSE_FILE names.
+for ask in "--enable-engines" "--disable-engines" "--upgrade --enable-engines --no-pull"; do
+  work="$TMP_ROOT/override-site${ask//[^a-z]/}"; custom_image "$work" mirror.local/app:1.3.0; mv "$work/custom.yml" "$work/site.yml"
+  sed -i.bak -e 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' -e '/^PIPESHUB_COMPOSE_OVERRIDES=/d' "$work/.env"; echo COMPOSE_FILE=docker-compose.yml:site.yml >>"$work/.env"
+  OVERRIDE_IMAGE=mirror.local/app:1.3.0 HAVE="redis:7 mongo:8 mirror.local/app:1.3.0" HEALTHY=1 run_in "$work" $ask --yes
+  check "  $ask with a 1.x image in a file of COMPOSE_FILE: refused" "$rc:$out" "which a file in COMPOSE_FILE or PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+  check_exact "    after reading that file" "$(grep -c -- '-f docker-compose.yml -f site.yml .*config pipeshub-ai' "$DOCKER_LOG") $(grep -c ' up ' "$DOCKER_LOG")" "1 0"
+done
 work="$TMP_ROOT/override-other"; custom_image "$work" mirror.local/app:2.0.0
 left_as_is "  an override that names no image leaves IMAGE_TAG=1.3.0 refused" "$work" --yes
 work="$TMP_ROOT/mine-reposwitch"; new_install "$work" slim; rm -f "$DOCKER_LOG.pulled"
