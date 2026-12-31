@@ -213,7 +213,7 @@ const assignToolApprovalToPayload = (
  * The option ids a card reply picked (`answers`), on every path: the assistant's and an agent's chats both show
  * cards. Python checks them against the card it saved before it uses them.
  */
-const assignCardAnswersToPayload = (
+export const assignCardAnswersToPayload = (
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
 ): void => {

@@ -439,6 +439,41 @@ describe('es_controller editing the last question', () => {
     expect(writtenTitles()).to.deep.equal([])
   })
 
+  it('asks a card reply again with the decision and ids it was stored with, not the clock\'s', async () => {
+    // The card it answered expired long ago: without the stored decision the AI service reads the text as a new request.
+    const ids = [{ questionUuid: 'q-1', optionIds: ['opt_eu'] }]
+    const run = await startStream(
+      editFlow({ question: 'the European one', questionFields: { openCardReply: true, answers: ids } }),
+      controllerModule, undefined, { wait: false },
+    )
+    await settle()
+    run.ai.send('RUN_FINISHED', finalAnswer('Here is the European report.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
+    const body = run.ai.streamCalls[0]?.body as { query: string; openCardReply?: unknown; answers?: unknown }
+    expect(body.query).to.equal('the European one')
+    expect(body.openCardReply).to.equal(true)
+    expect(body.answers).to.deep.equal(ids)
+  })
+
+  it('an edited question is asked with neither: its words are new', async () => {
+    const run = await startStream(
+      editFlow({ edit: 'What changed in v2?', question: 'the European one', questionFields: { openCardReply: true, answers: [{ questionUuid: 'q-1', optionIds: ['opt_eu'] }] } }),
+      controllerModule, undefined, { wait: false },
+    )
+    await settle()
+    run.ai.send('RUN_FINISHED', finalAnswer('v2 changed the export.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
+    const body = run.ai.streamCalls[0]?.body as Record<string, unknown>
+    expect(body).to.not.have.property('openCardReply')
+    expect(body).to.not.have.property('answers')
+  })
+
   describe('a turn that went through a question card', () => {
     const rowsOf = (run: Awaited<ReturnType<typeof startStream>>) =>
       run.messages().map((m) => `${String(m.messageType)}: ${String(m.content)}`)

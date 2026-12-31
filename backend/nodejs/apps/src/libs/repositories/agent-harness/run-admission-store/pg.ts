@@ -9,6 +9,7 @@ import {
 import {
   admittedOpenCardReply,
   runHistoryTurns,
+  storedHistoryTurns,
   withCheckedCardAnswers,
 } from './history-turns';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
@@ -385,6 +386,8 @@ export class PgRunAdmissionStore
       throw notLastAnswer();
     }
     let previousConversations: Array<Record<string, unknown>> = [];
+    // The turns as stored, before the sender's history stubbed others' (decides text typed after their card).
+    let storedTurns: Array<Record<string, unknown>> = [];
     let sourcesGiven = command.sourcesGiven;
     let imported: ImportPlan | null = null;
     let binding: SessionBinding | null = null;
@@ -582,6 +585,7 @@ export class PgRunAdmissionStore
               ownerRef: audience.ownerRef,
             };
       const { readByOthers } = binding as SessionBinding;
+      storedTurns = storedHistoryTurns(history);
       previousConversations = runHistoryTurns(history, sender, readByOthers);
       // The run's history withholds every option that names a record, so a reply's ids are checked against the cards
       // as stored, in the turns this person's history holds.
@@ -617,6 +621,7 @@ export class PgRunAdmissionStore
           input.query,
           now,
           askedAgain,
+          storedTurns,
         ),
       ),
     ));
@@ -638,6 +643,7 @@ export class PgRunAdmissionStore
       input.query,
       now,
       askedAgain,
+      storedTurns,
     );
     if (open !== undefined) turn = { ...turn, openCardReply: open };
 

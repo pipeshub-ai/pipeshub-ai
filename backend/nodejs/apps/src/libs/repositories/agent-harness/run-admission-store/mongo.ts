@@ -19,6 +19,7 @@ import {
 import {
   admittedOpenCardReply,
   runHistoryTurns,
+  storedHistoryTurns,
   withCheckedCardAnswers,
 } from './history-turns';
 import {
@@ -339,6 +340,8 @@ export class MongoRunAdmissionStore
           throw notLastAnswer();
         }
         let previousConversations: Array<Record<string, unknown>> = [];
+        // The turns as stored, before the sender's history stubbed others' (decides text typed after their card).
+        let storedTurns: Array<Record<string, unknown>> = [];
         let sourcesGiven = command.sourcesGiven;
         let imported: ImportPlan | null = null;
         let binding: SessionBinding | null = null;
@@ -569,6 +572,7 @@ export class MongoRunAdmissionStore
                   ownerRef: audience.ownerRef,
                 };
           const { readByOthers } = binding as SessionBinding;
+          storedTurns = storedHistoryTurns(history);
           previousConversations = runHistoryTurns(
             history,
             sender,
@@ -617,6 +621,7 @@ export class MongoRunAdmissionStore
               input.query,
               now,
               askedAgain,
+              storedTurns,
             ),
           ),
         ));
@@ -638,6 +643,7 @@ export class MongoRunAdmissionStore
           input.query,
           now,
           askedAgain,
+          storedTurns,
         );
         if (open !== undefined) turn = { ...turn, openCardReply: open };
 
