@@ -1,4 +1,4 @@
-"""The ``cid:`` scan of a Gmail HTML body takes time linear in the body, and finds what the rule's patterns find.
+"""The ``cid:`` scan of a Gmail HTML body takes time that grows linearly with the body, and finds what the rule's patterns find.
 
 The body is sender-controlled and the scan runs on the connector's event loop, so an input made of openers that never
 close (``<a``, ``<style>``, ``url(``) must not cost time quadratic in its length.
@@ -10,14 +10,38 @@ import html
 import random
 import re
 import time
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.connectors.sources.google.common import gmail_attachment_rule as rule
 
-# The scan of a body this size, if quadratic, takes tens of seconds; linear, a few milliseconds.
-BODY_CHARS = 256 * 1024
-SECONDS_ALLOWED = 2.0
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+# A ratio, not a time bound: coverage and a shared core slow both sizes alike. Linear work grows by GROWTH when the body
+# does, quadratic work by GROWTH squared; the fastest of three runs, since load only ever adds time. The floor keeps a
+# scan of a few milliseconds from failing on timer noise.
+SMALL_CHARS = 16 * 1024
+GROWTH = 4
+MAX_RATIO = 8
+FLOOR_SECONDS = 0.02
+
+
+def fastest_seconds(run: Callable[[], object]) -> float:
+    times = []
+    for _ in range(3):
+        started = time.perf_counter()
+        run()
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
+def assert_linear(make: Callable[[int], Callable[[], object]]) -> None:
+    small = fastest_seconds(make(SMALL_CHARS))
+    large = fastest_seconds(make(SMALL_CHARS * GROWTH))
+    assert large < small * MAX_RATIO + FLOOR_SECONDS, f"{small:.4f}s at {SMALL_CHARS} chars, {large:.4f}s at {GROWTH}x"
+
 
 # The rule as first written, with plain regexes: what the scan must keep finding.
 _TAG = re.compile(r"<[a-z][^>]*>", re.IGNORECASE)
@@ -39,40 +63,49 @@ def reference_cid_references(text: str) -> set[str]:
     return {cid for cid in map(rule._cid, values) if cid}
 
 
-def repeated(piece: str) -> str:
-    return piece * (BODY_CHARS // len(piece))
+def repeated(piece: str, chars: int) -> str:
+    return piece * (chars // len(piece))
 
 
-ADVERSARIAL = {
-    "unclosed tags": repeated("<a "),
-    "unclosed style blocks": repeated("<style>"),
-    "style openers with no end": repeated("<style "),
-    "url openers in a style block": "<style>" + repeated("url(") + "</style>",
-    "url with spaces and no close": "<style>url(" + " " * BODY_CHARS + "</style>",
-    "url openers in an attribute": '<p style="' + repeated("url(") + '">',
-    "quoted url openers": "<style>" + repeated('url("x') + "</style>",
-    "attribute values with spaces": "<p " + repeated("=  ") + ">",
+ADVERSARIAL: dict[str, Callable[[int], str]] = {
+    "unclosed tags": lambda n: repeated("<a ", n),
+    "unclosed style blocks": lambda n: repeated("<style>", n),
+    "style openers with no end": lambda n: repeated("<style ", n),
+    "url openers in a style block": lambda n: "<style>" + repeated("url(", n) + "</style>",
+    "url with spaces and no close": lambda n: "<style>url(" + " " * n + "</style>",
+    "url openers in an attribute": lambda n: '<p style="' + repeated("url(", n) + '">',
+    "quoted url openers": lambda n: "<style>" + repeated('url("x', n) + "</style>",
+    "attribute values with spaces": lambda n: "<p " + repeated("=  ", n) + ">",
 }
 
 
-@pytest.mark.parametrize("body", list(ADVERSARIAL.values()), ids=list(ADVERSARIAL))
-def test_a_body_of_openers_that_never_close_is_scanned_in_linear_time(body: str) -> None:
-    started = time.perf_counter()
-    found = rule._cid_references(body)
-    elapsed = time.perf_counter() - started
-    assert elapsed < SECONDS_ALLOWED, f"{elapsed:.2f}s for {len(body)} chars"
-    assert found == set()
+@pytest.mark.parametrize("build", list(ADVERSARIAL.values()), ids=list(ADVERSARIAL))
+def test_a_body_of_openers_that_never_close_is_scanned_in_linear_time(build: Callable[[int], str]) -> None:
+    assert rule._cid_references(build(SMALL_CHARS)) == set()
+
+    def scan_of(chars: int) -> Callable[[], object]:
+        body = build(chars)  # built outside the timed run
+        return lambda: rule._cid_references(body)
+
+    assert_linear(scan_of)
+
+
+def related_mail(body: str) -> dict:
+    html_data = base64.urlsafe_b64encode(body.encode()).decode()
+    return {"mimeType": "multipart/related", "parts": [
+        {"mimeType": "text/html", "body": {"data": html_data}},
+        {"mimeType": "image/png", "filename": "logo.png", "headers": [{"name": "Content-ID", "value": "<logo>"}]},
+    ]}
 
 
 def test_the_rule_over_such_a_body_answers_in_linear_time() -> None:
-    html = base64.urlsafe_b64encode(ADVERSARIAL["unclosed style blocks"].encode()).decode()
-    payload = {"mimeType": "multipart/related", "parts": [
-        {"mimeType": "text/html", "body": {"data": html}},
-        {"mimeType": "image/png", "filename": "logo.png", "headers": [{"name": "Content-ID", "value": "<logo>"}]},
-    ]}
-    started = time.perf_counter()
-    assert rule.gmail_has_attachment(payload) is True
-    assert time.perf_counter() - started < SECONDS_ALLOWED
+    assert rule.gmail_has_attachment(related_mail(ADVERSARIAL["unclosed style blocks"](SMALL_CHARS))) is True
+
+    def rule_over(chars: int) -> Callable[[], object]:
+        payload = related_mail(ADVERSARIAL["unclosed style blocks"](chars))
+        return lambda: rule.gmail_has_attachment(payload)
+
+    assert_linear(rule_over)
 
 
 FRAGMENTS = [
