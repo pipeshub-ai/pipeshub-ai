@@ -3300,6 +3300,10 @@ _MAIL_FIELDS: dict[str, dict[str, Any]] = {
               "ccAddresses": [], "recipientDomains": ["many.example"], "hasAttachments": False, "isDraft": False,
               "mailboxId": "mbx-1", "threadId": "T2"},
     "m-bare": {},  # stored before its connector wrote the fields
+    # Its source gave no thread id: the writer stores an empty one, which is no thread.
+    "m-no-thread": {"fromAddress": "zed@else.example", "fromDomain": "else.example", "toAddresses": [],
+                    "ccAddresses": [], "recipientDomains": [], "hasAttachments": False, "isDraft": False,
+                    "mailboxId": "mbx-1"},
     "m-gmail": {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
                 "recipientDomains": ["partner.example"], "hasAttachments": True, "isDraft": False, "mailboxId": "mbx-3",
                 "threadId": "T1"},
@@ -3366,8 +3370,11 @@ async def test_the_mail_fields_are_read_from_the_mail_node_and_pruned_as_the_eva
     assert told.total == 0 and told.unknown == {"recipient_address": 3}  # the cut list, the bare mail, Gmail
     told = await _told(g, {"field": "has_attachment", "in": ["true"]})
     assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"has_attachment": 2})
+    keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [{"field": "thread", "in": ["mbx-1:T1"]}]})))
+    kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+    assert {"m-ann", "m-no-thread", "m-bare", "m-gmail"} <= kept and not kept & {"m-bob", "m-other", "m-cut"}
     told = await _told(g, {"field": "thread", "in": ["mbx-1:T1"]})
-    assert (told.total, _names(g, told)) == (1, ["m-ann"])
+    assert (told.total, _names(g, told), told.unknown) == (1, ["m-ann"], {"thread": 3})
     told = await _told(g, {"field": "record_type", "in": ["MAIL"]}, {"field": "content_state", "in": ["draft"]})
     assert _names(g, told) == ["m-bob"]
 
