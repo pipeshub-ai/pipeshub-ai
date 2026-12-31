@@ -234,6 +234,7 @@ export const bindSchedules: HarnessBinder = ({
         logger?.warn('schedule.run_end_failed', {
           orgId: run.orgId,
           runId: run.runId,
+          outcome: 'failure',
           errorType: error instanceof Error ? error.name : typeof error,
         });
       }
@@ -248,6 +249,7 @@ export const bindSchedules: HarnessBinder = ({
         logger?.warn('schedule.run_move_failed', {
           orgId: run.orgId,
           runId: run.runId,
+          outcome: 'failure',
           errorType: error instanceof Error ? error.name : typeof error,
         });
       }
