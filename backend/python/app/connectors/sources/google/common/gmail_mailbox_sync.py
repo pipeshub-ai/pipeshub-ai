@@ -14,7 +14,11 @@ The rules it keeps:
 - Trash and spam are out of scope, as users.threads.list leaves them out: a message moved there is removed, and
   a trashed message inside a live thread is not synced.
 - Gmail drops history after about a week (users.history.list answers 404). The mailbox is then read in full and,
-  once that read completed without errors, the records of messages it did not find are removed.
+  once that read completed without errors, the records of messages it did not find are removed. The full read
+  writes every message's labels as Gmail has them now, so it also repairs labels history no longer reports.
+- A label change that leaves a message in its folder group (read, starred, a user label) is written as the
+  stored labels alone: no record is rebuilt and nothing is indexed again. History usually names the message
+  without its labels, so they come from one minimal read; a read that fails keeps the change for the next sync.
 - Nothing is removed on an error or an empty answer: only on Gmail saying the message is gone or out of scope.
 """
 
@@ -27,7 +31,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import RecordRelations, RecordTypes
+from app.config.constants.arangodb import CollectionNames, RecordRelations, RecordTypes
 from app.connectors.sources.google.common.gmail_errors import GmailFailure, classify
 from app.connectors.sources.google.common.gmail_history_changes import (
     HISTORY_TYPES,
@@ -54,6 +58,7 @@ if TYPE_CHECKING:
 BuildRecords = Callable[[dict[str, Any], str], Awaitable[list[tuple[Record, list[Permission]]]]]
 MAILBOX_GROUPS = ("INBOX", "SENT", "OTHERS")
 _RECONCILE_PAGE = 500
+_LABEL_WRITE_PAGE = 500
 
 
 class HistoryExpired(Exception):
@@ -80,9 +85,12 @@ class GmailMailboxApi:
         self._datasource = datasource
         self._user_id = user_id
         self._policy = policy
+        #: Calls made, by method and format, so a sync's quota cost can be read off (each retry is one more).
+        self.calls: dict[str, int] = {}
 
     async def _run(self, what: str, call: Callable[[Any], Awaitable[Any]]) -> Any:  # noqa: ANN401 - Gmail's JSON
         async def attempt() -> Any:  # noqa: ANN401
+            self.calls[what] = self.calls.get(what, 0) + 1
             return await call(await self._datasource())
 
         return await self._policy.run(attempt, what)
@@ -95,12 +103,12 @@ class GmailMailboxApi:
             userId=self._user_id, maxResults=100, pageToken=page_token, q=q))
 
     async def get_thread(self, thread_id: str, fmt: str = "full") -> dict[str, Any]:
-        return await self._run("threads.get", lambda ds: ds.users_threads_get(
+        return await self._run(f"threads.get:{fmt}", lambda ds: ds.users_threads_get(
             userId=self._user_id, id=thread_id, format=fmt))
 
-    async def get_message(self, message_id: str) -> dict[str, Any]:
-        return await self._run("messages.get", lambda ds: ds.users_messages_get(
-            userId=self._user_id, id=message_id, format="full"))
+    async def get_message(self, message_id: str, fmt: str = "full") -> dict[str, Any]:
+        return await self._run(f"messages.get:{fmt}", lambda ds: ds.users_messages_get(
+            userId=self._user_id, id=message_id, format=fmt))
 
     async def list_history(self, start: str, page_token: str | None) -> dict[str, Any]:
         try:
@@ -161,8 +169,9 @@ class GmailMailboxSync:
         self._batch: list[tuple[Record, list[Permission]]] = []
         self._siblings: list[tuple[str, str]] = []
         self._read_again: set[str] = set()
+        self._labels: dict[str, tuple[str, ...]] = {}  # record id -> labels Gmail has now, written by _write_labels
         self._state: dict[str, Any] | None = None  # the sync point of the run in progress
-        self.stats = {"threads": 0, "messages": 0, "deleted": 0, "moved": 0}
+        self.stats = {"threads": 0, "messages": 0, "deleted": 0, "moved": 0, "relabelled": 0}
 
     # ---- sync point --------------------------------------------------------------------------------------
 
@@ -354,6 +363,7 @@ class GmailMailboxSync:
             if not await self._apply_change(change):
                 failed_messages.add(mid)
         await self._flush()
+        await self._write_labels()
         state.update({"historyId": str(current or changes.last_history_id or start),
                       "retryThreads": sorted(failed_threads | self._read_again),
                       "retryMessages": sorted(failed_messages)})
@@ -370,19 +380,28 @@ class GmailMailboxSync:
         existing = await self._stored(change.message_id)
         labels = change.labels
         message: dict[str, Any] | None = None
+        read_now = False
+        if labels is None and existing is not None:
+            # Most changes to a stored message are label changes that keep its folder group: the minimal format
+            # (labels only) costs a third of a full read, which is made below only if the group moved.
+            ok, minimal = await self._read_message(change.message_id, "minimal")
+            if not ok:
+                return False
+            if minimal is None:
+                await self._remove_message(change.message_id)
+                return True
+            labels, read_now = tuple(minimal.get("labelIds") or []), True
         moved = existing is not None and labels is not None and \
             existing.external_record_group_id != self._group_for(labels)
-        if labels is None or moved or (existing is None and change.in_scope):
-            try:
-                message = await self.api.get_message(change.message_id)
-            except Exception as error:
-                if classify(error) is GmailFailure.NOT_FOUND:
-                    await self._remove_message(change.message_id)
-                    return True
-                self.health.record(self.mailbox, error, f"message {change.message_id}")
-                self.logger.warning(f"Could not read Gmail message {change.message_id}; it will "
-                                    f"be read again on the next sync: {error_text(error)}")
+        # Labels just read are Gmail's answer now: mail they put in the trash is removed without a full read.
+        trashed_now = read_now and bool(set(labels or ()) & OUT_OF_SCOPE_LABELS)
+        if labels is None or (moved and not trashed_now) or (existing is None and change.in_scope):
+            ok, message = await self._read_message(change.message_id, "full")
+            if not ok:
                 return False
+            if message is None:
+                await self._remove_message(change.message_id)
+                return True
             labels = tuple(message.get("labelIds") or [])
         if set(labels) & OUT_OF_SCOPE_LABELS:
             await self._remove_message(change.message_id)
@@ -391,6 +410,8 @@ class GmailMailboxSync:
         if existing is not None:
             if message is not None and existing.external_record_group_id != self._group_for(labels):
                 await self._move(message, thread_id)
+            else:
+                self._labels[existing.id] = labels
             return True
         if message is None:
             return True
@@ -405,6 +426,51 @@ class GmailMailboxSync:
         previous = await self._previous_in_thread(order or [], change.message_id, internal)
         await self._add_message(message, thread_id, previous)
         return True
+
+    async def _read_message(self, message_id: str, fmt: str) -> tuple[bool, dict[str, Any] | None]:
+        """(read, message) in ``fmt``: message None when Gmail says it is gone; read False when Gmail could not be
+        read just now (an outage is not a deletion)."""
+        try:
+            return True, await self.api.get_message(message_id, fmt)
+        except Exception as error:
+            if classify(error) is GmailFailure.NOT_FOUND:
+                return True, None
+            self.health.record(self.mailbox, error, f"message {message_id}")
+            self.logger.warning(f"Could not read Gmail message {message_id}; it will "
+                                f"be read again on the next sync: {error_text(error)}")
+            return False, None
+
+    async def _write_labels(self) -> None:
+        """Writes the labels of messages whose labels changed inside their folder group, as a metadata change of
+        the mail alone. One read of the stored labels per page; only those that differ are written. A store
+        failure raises, so the sync point stays where it was and the changes come again."""
+        pending, self._labels = self._labels, {}
+        ids = sorted(pending)
+        missing = written = 0
+        for start in range(0, len(ids), _LABEL_WRITE_PAGE):
+            page = ids[start:start + _LABEL_WRITE_PAGE]
+            stored = {doc.get("_key") or doc.get("id"): doc.get("labelIds") or []
+                      for doc in await self.processor.get_nodes_by_field_in(
+                          CollectionNames.MAILS.value, "_key", page, ["_key", "labelIds"], raise_on_error=True)}
+            changed = [{"_key": rid, "labelIds": list(pending[rid])} for rid in page
+                       if rid in stored and sorted(stored[rid]) != sorted(pending[rid])]
+            missing += sum(1 for rid in page if rid not in stored)
+            if changed and await self.processor.batch_update_nodes(changed, CollectionNames.MAILS.value) is False:
+                # A mail removed since the read above (deleted or trashed meanwhile) is not written, and the store
+                # does not say which: read again and count only the labels that are now stored.
+                keys = [node["_key"] for node in changed]
+                now = {doc.get("_key") or doc.get("id"): doc.get("labelIds") or []
+                       for doc in await self.processor.get_nodes_by_field_in(
+                           CollectionNames.MAILS.value, "_key", keys, ["_key", "labelIds"], raise_on_error=True)}
+                landed = sum(1 for rid in keys if rid in now and sorted(now[rid]) == sorted(pending[rid]))
+                missing += len(keys) - landed
+                written += landed
+            elif changed:
+                written += len(changed)
+        self.stats["relabelled"] += written
+        if ids:
+            self.logger.debug("gmail_labels.written", extra={"checked": len(ids), "written": written,
+                                                            "missing": missing})
 
     async def _thread_order(self, thread_id: str) -> list[dict[str, Any]] | None:
         """The thread's messages (id, date, labels) in the minimal format: a third of the quota of a full read."""
