@@ -3,7 +3,8 @@
  * numbers, Save keeps it once however often it is pressed, and its page opens. Somebody the chat is shared with is given no
  * card, and nothing of what was suggested or counted.
  */
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import type { APIRequestContext } from '@playwright/test';
+import { expect, test } from '../fixtures/base.fixture';
 import {
   ADMIN, answersOf, COUNTED, lanesMember, lanesSeed, ownTitle, ROUTES, signedIn, takeAway, tile, titled, type Person, type Seed,
 } from './support/dashboards';

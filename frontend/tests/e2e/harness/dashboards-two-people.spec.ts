@@ -4,7 +4,8 @@
  * page or in any answer. Then the one who sees more signs out and the other signs in, in the same browser, and nothing of the
  * first is left.
  */
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from '../fixtures/base.fixture';
 import { adminApi } from '../helpers/labs-flag.helper';
 import {
   ADMIN, answersOf, COUNTED, lanesMember, lanesSeed, make, ownTitle, ROUTES, signedIn, takeAway, tile, titled, type Expected, type Person,
