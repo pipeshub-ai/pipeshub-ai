@@ -11,7 +11,6 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from tests.support import it_backends
 
 from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db.record_commenters_support import (
@@ -27,6 +26,7 @@ from tests.integration.graph_db.test_record_people_real_backends import (
     _cleanup,
     _edges,
 )
+from tests.support import it_backends
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator

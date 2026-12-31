@@ -3,7 +3,6 @@ hold commenters it has not written."""
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -192,15 +191,22 @@ async def test_a_slow_probe_stops_at_its_own_budget_and_says_the_line(
     # The probe only decides a note: an access check slower than its budget must leave the query's time to its scan.
     monkeypatch.setattr(engine, "PROBE_WAIT_SECONDS", 0.05)
 
+    never = asyncio.Event()
+    cancelled = asyncio.Event()
+
     async def slow_admit(_graph: object, _context: object, keys: object) -> MagicMock:
-        await asyncio.sleep(5)
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
         return MagicMock(ids=list(keys))
 
     monkeypatch.setattr(engine, "admit", slow_admit)
     graph = _graph({"jira": COMMENTERS_BACKFILL_VERSION}, marked=["r-1"])
-    started = time.monotonic()
-    assert await _note(NO_ROLE, graph, jira=Connectors.JIRA) == NOTE
-    assert time.monotonic() - started < 1
+    # The bound only ends a regressed probe early; the probe's own budget is what the test checks.
+    assert await asyncio.wait_for(_note(NO_ROLE, graph, jira=Connectors.JIRA), 10) == NOTE
+    assert cancelled.is_set()
 
 
 @pytest.mark.parametrize(("left", "most"), [(40.0, 2.0), (4.0, 1.0)], ids=["long_query", "short_query"])

@@ -306,7 +306,7 @@ class Org:
         """The parts of a question's answer that say why it counted what it did: notes, lines and unjudged records."""
         result = await run_record_query(self.p, await self.context(email),
                                         RecordQuery.model_validate({"where": list(where), "limit": 50}),
-                                        deadline_seconds=120, apps=apps)
+                                        deadline_seconds=120, apps=apps, people_and_companies=True)
         context = await self.context(email)
         resolved = await engine.resolve_people(self.p, context, RecordQuery.model_validate({"where": list(where)}))
         pushed = pushdown(resolved)
@@ -371,10 +371,11 @@ class Org:
         return await get_entity_access_context(self.p, org_id=self.org, user_id=f"user-{self.user_key[email.lower()]}")
 
     async def ask(self, email: str, apps: list[str], *where: dict[str, Any]) -> tuple[int, bool, set[str]]:
-        """(total, whether the commenter line was said, record ids of the rows) of a question asked as ``email``."""
+        """(total, whether the commenter line was said, record ids of the rows) of a question asked as ``email``, under a
+        policy that shows people (without it a row carries no person, so no person condition can match)."""
         result = await run_record_query(self.p, await self.context(email),
                                         RecordQuery.model_validate({"where": list(where), "limit": 50}),
-                                        deadline_seconds=120, apps=apps)
+                                        deadline_seconds=120, apps=apps, people_and_companies=True)
         rows = {str(r.get("record_id")) for r in result.rows}
         return result.total, COMMENTERS_NOT_ALL_READ in result.not_exact, rows
 
@@ -389,6 +390,13 @@ def _matches(got: set[str], entries: list[dict[str, Any]]) -> bool:
     address (a deleted account, a customer), which links to a person node."""
     people = _accounts(entries)
     return {g for g in got if "@" in g} == _people_in(people) and len(got) == len(people)
+
+
+def _as_confluence_links(truth: dict[str, Any], inactive: set[str]) -> dict[str, Any]:
+    """The Confluence truth as the connector can link it: a comment names its author by account id alone, and the
+    user sync reads active accounts only, so a deactivated account's comment links to a person with no address."""
+    return {k: v and {**v, "commenters": [{**e, "email": ""} if e["account_id"] in inactive else e
+                                          for e in v["commenters"]]} for k, v in truth.items()}
 
 
 def _people_in(entries: list[dict[str, Any]]) -> set[str]:
@@ -438,6 +446,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await sim.mutate(*({"op": "user_email", "user": p["email"], "visible": True} for p in people))
     humans = [p for p in people if p["active"] and p["account_type"] == "atlassian"]
     by_email = {p["email"].lower(): p for p in people}
+    inactive = {p["account_id"] for p in people if not p["active"]}
     await org.setup(people)
 
     # ---- the Jira world: the cases made at the source before the first sync -----------------------------------
@@ -636,19 +645,24 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await org.full_sync(confluence)
     assert (await org.p.get_commenter_backfill_stamps(org.org, [conf_id])).get(conf_id) == COMMENTERS_BACKFILL_VERSION
     pages = [d for d in await org.records(conf_id) if d.get("recordType") in PAGE_TYPES]
-    ctruth = await sim.confluence_truth([d["externalRecordId"] for d in pages])
+    ctruth = _as_confluence_links(await sim.confluence_truth([d["externalRecordId"] for d in pages]), inactive)
     commented = [d for d in pages if ctruth[d["externalRecordId"]] and ctruth[d["externalRecordId"]]["commenters"]]
     assert len(commented) >= 3, "the gate needs three commented pages (CONNSIM_PAGES)"
     held_back, app_page = commented[0], commented[1]
     conf_app = (await sim.call("POST", "/_sim/confluence/app-accounts", {"name": "Page Robot"}))["accountId"]
     await sim.call("POST", "/_sim/confluence/comments", {"page": app_page["externalRecordId"], "author": conf_app})
-    gone_person = quiet[4] if len(quiet) > 4 else quiet[0]
+    # The inline comment's author is a Confluence user (a commenter elsewhere), not on this page yet: the simulator does
+    # not check an author's access, and the sync links only the accounts its user sync read.
+    on_app_page = _people_in(ctruth[app_page["externalRecordId"]]["commenters"])
+    gone_email = sorted({e for d in commented for e in _people_in(ctruth[d["externalRecordId"]]["commenters"])}
+                        - on_app_page)[0]
+    gone_person = by_email[gone_email]
     gone = await sim.call("POST", "/_sim/confluence/comments", {"page": app_page["externalRecordId"],
                                                                  "author": gone_person["account_id"], "location": "inline"})
     for d in pages:
         if d["id"] != held_back["id"]:
             await org.stream(confluence, d["externalRecordId"])
-    ctruth = await sim.confluence_truth([d["externalRecordId"] for d in pages])
+    ctruth = _as_confluence_links(await sim.confluence_truth([d["externalRecordId"] for d in pages]), inactive)
     for d in pages:
         stored_doc = await org.doc(d["id"])
         if d["id"] == held_back["id"]:
@@ -657,7 +671,12 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         entries = ctruth[d["externalRecordId"]]["commenters"]
         got = await org.commenters(d["id"])
         assert stored_doc.get(COMMENTER_COUNT_FIELD) == len(_accounts(entries)), (d["externalRecordId"], entries, got)
-        assert _matches(got, entries), (d["externalRecordId"], entries, sorted(got))
+        if not _matches(got, entries):
+            others = [await org.p.get_document(g.split("/", 1)[1], CollectionNames.PEOPLE.value) for g in got if "@" not in g]
+            raise AssertionError((d["externalRecordId"], sorted(_people_in(_accounts(entries)) - got),
+                                  sorted(g for g in got if "@" in g and g not in _people_in(entries)),
+                                  [{k: o.get(k) for k in ("email", "fullName", "sourceUserId", "externalId")} for o in others if o],
+                                  [(e["account_type"], e["locations"], bool(e["email"])) for e in entries]))
         assert stored_doc.get(COMMENTERS_PARTIAL_FIELD) is False, d["externalRecordId"]
     assert conf_app in {e["account_id"] for e in ctruth[app_page["externalRecordId"]]["commenters"]}
     assert gone_person["email"].lower() in await org.commenters(app_page["id"])

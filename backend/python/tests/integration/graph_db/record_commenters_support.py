@@ -12,8 +12,6 @@ import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
-from tests.support.in_memory_config import InMemoryConfigService
-
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -31,6 +29,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.models.entities import Commenter, RecordType, SourcePerson, TicketRecord
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
