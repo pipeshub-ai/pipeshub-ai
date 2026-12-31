@@ -122,11 +122,27 @@ describe('PermissionFreshness: only when permissions need someone', () => {
     expect(screen.getByRole('listitem').textContent).toContain("The list of folders waiting to update can't be read.");
   });
 
+  it.each(['healthy', 'overflow'] as const)('a rebuild that finishes on its own is a note, not something that needs attention (%s)', async (state) => {
+    getStatus.mockResolvedValue(status({ state, attention: ['needs_full_pass'] }));
+    renderCard();
+    expect(await screen.findByText(/there is nothing to do/)).toBeTruthy();
+    expect(screen.queryByText(/Needs attention/)).toBeNull();
+    expect(screen.queryByText(/rebuilt in full/)).toBeNull();
+  });
+
+  it('a rebuild that keeps failing needs attention, and is not called nothing to do', async () => {
+    getStatus.mockResolvedValue(status({ attention: ['needs_full_pass', 'sweep_failing'] }));
+    renderCard();
+    expect(await screen.findByText('Needs attention (1)')).toBeTruthy();
+    expect(screen.getByText(/Permission updates keep failing/)).toBeTruthy();
+    expect(screen.queryByText(/there is nothing to do/)).toBeNull();
+  });
+
   it('words each attention code, and an unknown code generally', async () => {
-    getStatus.mockResolvedValue(status({ attention: ['needs_full_pass', 'something_new'] }));
+    getStatus.mockResolvedValue(status({ attention: ['stale_points', 'something_new'] }));
     renderCard();
     await screen.findByText('Needs attention (2)');
-    expect(screen.getByText(/needs a full rebuild/)).toBeTruthy();
+    expect(screen.getByText(/found by the classic search/)).toBeTruthy();
     expect(screen.getByText("Something about this connector's permissions needs a person to look at it.")).toBeTruthy();
   });
 

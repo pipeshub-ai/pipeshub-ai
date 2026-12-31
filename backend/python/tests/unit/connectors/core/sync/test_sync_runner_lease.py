@@ -364,7 +364,7 @@ class TestDeclinedResyncIsReissued:
         dispatcher.submit.assert_awaited_once()
         # The row fence keeps the follow-up from starting beside a run its consumer's process cannot see.
         [sent] = dispatcher.submit.await_args.args
-        assert sent.row_fence and dataclasses.replace(sent, row_fence=None) == spec
+        assert sent.row_fence and dataclasses.replace(sent, row_fence=None) == dataclasses.replace(spec, trigger="follow_up")
         # Re-issuing before the lease ends would just be declined again.
         assert order == ["end", "resubmit"]
 
