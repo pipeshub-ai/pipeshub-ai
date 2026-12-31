@@ -1104,8 +1104,8 @@ class Processor:
 
             # Phase 2: Create blocks (involves LLM calls for tables)
             block_containers = await processor.create_blocks(conv_res)
+            pictures_note = note_for_unread_pictures(block_containers, conv_res)
             conv_res = None
-            pictures_note = note_for_unread_pictures(block_containers)
             if pictures_note:
                 await self._note_unreadable_pages(recordId, [], note=pictures_note)
 

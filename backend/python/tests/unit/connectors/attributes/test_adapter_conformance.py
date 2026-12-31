@@ -69,7 +69,8 @@ def test_the_suite_fails_an_adapter_whose_number_list_holds_one_text_item() -> N
 def test_every_check_has_a_broken_adapter_or_cannot_be_broken_through_the_kit() -> None:
     # Keys, origins, claim methods, coverage, the catalog save and the unreadable marker are written only by the kit: an
     # adapter has no way to get them wrong.
-    unbreakable = {"source_scoped_only", "coverage_for_every_key", "heals_after_a_v1_write", "unreadable_never_reads_empty"}
+    unbreakable = {"source_scoped_only", "coverage_for_every_key", "heals_after_a_v1_write", "unreadable_never_reads_empty",
+                   "retype_reads_unknown_until_read_again"}
     assert set(BROKEN) | unbreakable == set(CHECKS)
 
 

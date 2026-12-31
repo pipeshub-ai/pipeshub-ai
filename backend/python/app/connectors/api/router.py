@@ -135,6 +135,7 @@ from app.config.redaction import REDACTED_PLACEHOLDER
 from app.config.replace_unreadable import replacement_allowed
 from app.connectors.api.connector_stats_cache import connector_stats
 from app.connectors.api.linked_items import OpenIds, with_openable_links
+from app.connectors.api.padded_stream import pad_while_built
 from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
@@ -156,6 +157,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     PersonalConnectorCapUnavailableError,
 )
 from app.connectors.core.base.error.stream_errors import (
+    STREAM_PADDED_HEADER,
     connection_failure,
     internal_service_status,
     not_downloadable,
@@ -962,6 +964,15 @@ async def _invoke_connector_stream(
         err = to_stream_error(e, connector=connector_display)
         _log_by_answer(err, "Error streaming record %s from %s: %s", record.id, connector_display, str(e))
         raise err from e
+
+
+async def _unpadded_connector_stream(
+    connector_obj: BaseConnector, record: Record, user_id: str | None,
+) -> Response | StreamingResponse | None:
+    response = await _invoke_connector_stream(connector_obj, record, user_id)
+    if isinstance(response, Response):  # only pad_while_built may say a body is padded
+        del response.headers[STREAM_PADDED_HEADER]
+    return response
 
 
 _NOT_MODIFIED = 304
@@ -2531,6 +2542,8 @@ async def stream_record_internal(
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     config_service: ConfigurationService = Depends(Provide[ConnectorAppContainer.config_service]),
     claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONNECTOR_SIGNED_URL)),
+    *,
+    allowPadding: bool = False,
 ) -> dict | StreamingResponse | None:
     """Stream a record's bytes to the indexing service.
 
@@ -2625,9 +2638,17 @@ async def stream_record_internal(
             raise HTTPException(HttpStatusCode.CONFLICT.value, e.detail, headers=e.headers) from e
 
         with streaming_for_indexing(), account_scope(getattr(connector_obj, "rate_budget", None)):
-            return await _invoke_connector_stream(
-                connector_obj, record, token_user_id
-            )
+            work = _unpadded_connector_stream(connector_obj, record, token_user_id)
+            # Padding is spaces before the body: only for JSON blocks, never a file's bytes, and only for a caller that asked.
+            if (
+                allowPadding
+                and getattr(connector_obj, "pads_slow_streams", False) is True
+                and record.record_type in (RecordType.WEBPAGE, RecordType.DATASOURCE)
+            ):
+                return await pad_while_built(
+                    request, work, connector_id=connector_id, record_id=record.id, logger=logger,
+                )
+            return await work
 
     except HTTPException:
         raise

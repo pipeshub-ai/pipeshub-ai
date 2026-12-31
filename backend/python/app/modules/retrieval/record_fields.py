@@ -342,11 +342,12 @@ def role_edges(role: str | None) -> tuple[str, ...]:
 
 
 
-def subject_or_none(value: object) -> str | None:
-    """A stored mail subject as the record query and the record index read it: None for none or a placeholder for none."""
+def subject_or_none(value: object) -> object:
+    """A stored mail subject as the record query and the record index read it, as stored: None for none or a
+    placeholder for none."""
     if value is None or str(value).strip().casefold() in NO_SUBJECT:
         return None
-    return str(value)
+    return value
 
 
 def answers_mail_fields(connector_name: object) -> bool:
