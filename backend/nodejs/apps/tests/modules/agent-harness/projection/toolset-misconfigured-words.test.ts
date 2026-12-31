@@ -45,6 +45,28 @@ describe('toolset_misconfigured: the person reads which toolset and what to fix'
   });
 });
 
+describe('two_connections_of_one_app: the run ends at once and says to ask again', () => {
+  const failed = (message?: string): Timeline =>
+    ({
+      end: { status: 'failed', errorType: 'two_connections_of_one_app', ...(message !== undefined ? { message } : {}) },
+      approvals: [],
+      turns: [],
+      questions: [],
+      answer: null,
+    }) as unknown as Timeline;
+  const words =
+    "This task was set up with two Jira connections, which can't be used together, so nothing was done. Send your message again.";
+
+  it("relays the worker's message, as a run that never started", () => {
+    expect(runFailure(failed(words))).to.deep.equal({ code: 'two_connections_of_one_app', message: words });
+    expect(failedBeforeStarting(failed(words))).to.equal(true);
+  });
+
+  it('without a message it still says what to do', () => {
+    expect(runFailure(failed()).message).to.match(/two connections of one app.*Send your message again/);
+  });
+});
+
 describe('capability_wait: the person sees what the run waits for, not "Waiting to start"', () => {
   const RUN = 'run-cap';
   let seq = 0;

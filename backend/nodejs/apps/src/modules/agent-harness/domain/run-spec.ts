@@ -1029,21 +1029,21 @@ export function resolveRunSpec(
   const profile = authority !== null ? null : (subject.engineProfile ?? null);
   const effort = pinnedEffort(definition, input, profile);
   const assistant = definition === null ? assistantGrant(input) : null;
-  const granted =
-    assistant !== null
-      ? { tools: assistant.tools, mcp: [] }
-      : grantedTools(
-          definition as AgentRunDefinition,
-          input,
-          // Only a run admitted to pin them is claimed by a worker that verifies them.
-          (run.requires?.features ?? []).includes(DESCRIPTOR_PINS_FEATURE),
-        );
   const repository =
     (executor.kind === 'engine' || authority !== null) &&
     subject.repository !== undefined &&
     subject.repository !== null
       ? pinnedRepository(subject.repository)
       : null;
+  const granted =
+    assistant !== null
+      ? { tools: assistant.tools, mcp: [] }
+      : grantedTools(
+          onRepositoryConnection(definition as AgentRunDefinition, repository),
+          input,
+          // Only a run admitted to pin them is claimed by a worker that verifies them.
+          (run.requires?.features ?? []).includes(DESCRIPTOR_PINS_FEATURE),
+        );
   const { mcp } = granted;
   const tools = withPullRequestGrant(granted.tools, repository);
 
@@ -1227,6 +1227,38 @@ const pinnedRepository = (
   ...(repository.baseRef !== undefined ? { baseRef: repository.baseRef } : {}),
   toolsetInstanceId: repository.toolsetInstanceId,
 });
+
+/**
+ * The assistant's definition names one connection of each app, the first signed in. A chat's repository may be on
+ * another GitHub connection, and a run loads one per app, so the assistant's GitHub tools are granted on the
+ * repository's: it lists every connection the person is signed in to. Where the definition already holds it, or holds
+ * two (instance tool ids), nothing changes. A saved agent keeps the connection it was built with.
+ */
+function onRepositoryConnection(
+  definition: AgentRunDefinition,
+  repository: NonNullable<PipeshubRunSpecExtension['repository']> | null,
+): AgentRunDefinition {
+  const instance = repository?.toolsetInstanceId;
+  if (
+    instance === undefined ||
+    definition.agentKey !== ASSISTANT_AGENT_DEFINITION_KEY
+  ) {
+    return definition;
+  }
+  const github = definition.toolsets.filter(
+    (toolset) => toolset.name === GITHUB_TOOLSET && toolset.instanceId !== null,
+  );
+  const [only] = github;
+  if (only === undefined || github.length > 1 || only.instanceId === instance) {
+    return definition;
+  }
+  return {
+    ...definition,
+    toolsets: definition.toolsets.map((toolset) =>
+      toolset === only ? { ...toolset, instanceId: instance } : toolset,
+    ),
+  };
+}
 
 /**
  * GIT-FLOW (GT-04): the GitHub toolset's `create_pull_request` on the repository's toolset instance joins the grant,

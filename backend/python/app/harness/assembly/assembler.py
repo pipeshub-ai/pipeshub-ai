@@ -123,6 +123,7 @@ from app.harness.assembly.tool_sources import (
     mcp_tool_pins,
 )
 from app.harness.assembly.trigger import trigger_note
+from app.harness.assembly.two_connections import two_connections_refusal
 from app.harness.assembly.workspace_view import (
     WorkspaceContextHost,
     WorkspaceContextShaper,
@@ -1439,6 +1440,11 @@ async def load_run_tools(
         if log is not None:
             log.info("run.tools_withheld", tools=sorted(withheld), servers=sorted(set(withheld.values())))
     run = without_unset_web_search(run, unset=env.context.web_search_unset, log=log)
+    two_connections = two_connections_refusal(env.context.agent_toolsets, run.repository_toolset)
+    if two_connections is not None:
+        if log is not None:
+            log.warning("run.two_connections_of_one_app")
+        raise two_connections
     # Settings a retry cannot fix: the run fails now with words that name the toolset, never the bounded wait.
     misconfigured = misconfigured_toolsets(run, sourced, env.context.toolset_load_failures)
     if misconfigured:

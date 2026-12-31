@@ -763,3 +763,47 @@ describe('agentCapabilities on a durable run input', () => {
     expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, actions: 'off' } }).success).to.equal(false);
   });
 });
+
+describe("the chat's repository connection is the GitHub one the assistant's run loads", () => {
+  const github = (instanceId: string) => ({
+    name: 'github',
+    instanceId,
+    tools: [{ name: 'get_issue', fullName: 'github.get_issue' }],
+  });
+  const engine = {
+    kind: 'engine' as const,
+    engine: {
+      kind: 'coder',
+      version: '1.0.0',
+      binaryDigest: `sha256:${'a'.repeat(64)}`,
+      profileDigest: `sha256:${'b'.repeat(64)}`,
+    },
+  };
+  const granted = (agentKey: string, toolsets: ReturnType<typeof github>[]): string[] =>
+    resolveRunSpec(
+      {
+        ...subject({ definition: agentDefinition({ agentKey, toolsets }) }),
+        repository: { url: 'https://github.com/acme/widgets', baseRef: 'main', toolsetInstanceId: 'gh-second' },
+      },
+      DURABLE,
+      () => engine,
+    ).grants.tools.map((grant) => grant.toolId).filter((id) => id.startsWith('github@'));
+
+  it('grants every GitHub tool on it, not on the first connection too', () => {
+    expect(granted('agentIdPlaceholder', [github('gh-first')])).to.deep.equal([
+      'github@gh-second/create_pull_request',
+      'github@gh-second/get_issue',
+    ]);
+  });
+
+  it('keeps a saved agent on the connection it was built with', () => {
+    expect(granted('agent-1', [github('gh-first')])).to.include('github@gh-first/get_issue');
+  });
+
+  it('changes nothing where the definition holds both', () => {
+    expect(granted('agentIdPlaceholder', [github('gh-first'), github('gh-second')])).to.include.members([
+      'github@gh-first/get_issue',
+      'github@gh-second/get_issue',
+    ]);
+  });
+});

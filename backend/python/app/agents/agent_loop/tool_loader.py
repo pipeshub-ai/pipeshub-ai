@@ -396,7 +396,10 @@ class PeopleListGate:
         if selected is None:
             held, reason = {t.name for t in listing}, "not_selected"
         else:
-            from app.agents.agent_tool_confirmation import admits_credential, confirmed_instance_tools
+            from app.agents.agent_tool_confirmation import (
+                admits_credential,
+                confirmed_instance_tools,
+            )
 
             confirmed = await self._confirmed_tools()
             # Only what the agent names now: an entry with no tools loads them all, and a confirmation given when an
@@ -421,6 +424,17 @@ class PeopleListGate:
 def _normalized_toolset_name(toolset: dict) -> str:
     """An agent toolset entry's name in the form `configured_name_matches` compares."""
     return (toolset.get("name") or "").lower().replace(" ", "").replace("_", "")
+
+
+def _connection_label(binding: dict[str, Any] | None) -> str | None:
+    """The bound connection's name, where it says more than the app's."""
+    if binding is None:
+        return None
+    name = str(binding.get("instanceName") or "").strip()
+    app = str(binding.get("displayName") or binding.get("name") or "").strip()
+    if not name or name.casefold() in (app.casefold(), str(binding.get("name") or "").casefold()):
+        return None
+    return export_description(name, limit=64)
 
 
 class PipesHubToolLoader:
@@ -586,6 +600,10 @@ class PipesHubToolLoader:
             instance_id = None
             group, prefix, rebase, label = group_name, ts_path_prefix, None, None
             binding = instance_creator.binding_for_app(ts_name) if external else None
+            # The connection's own name, so that the model can say which site its tools are on.
+            label = _connection_label(binding)
+            if label is not None:
+                ts_description = f"{ts_description} ({label})" if ts_description else label
         else:
             instance_id = str(target["instanceId"])
             group = scoped_group(group_name, instance_id, shared=True)
