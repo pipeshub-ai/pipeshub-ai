@@ -361,3 +361,15 @@ async def test_a_parameter_of_another_type_is_another_plan() -> None:
     assert client.max_running == 2  # one planner per type; the second string waits for the first
     client.release.set()
     await asyncio.gather(none_key, str_key, same_type)
+
+
+@pytest.mark.asyncio
+async def test_a_string_of_another_size_class_is_planned_once_for_the_requests_that_meet() -> None:
+    # Neo4j plans a longer cursor apart from a short one: one request makes that plan, and the others wait for it.
+    client = FakeClient()
+    client.release.set()
+    p = provider(client)
+    await p._kh_query("MATCH (a:App) RETURN a", {"sortKey": "short"})
+    client.calls.clear()
+    await asyncio.gather(*(p._kh_query("MATCH (a:App) RETURN a", {"sortKey": f"a much longer key {i}"}) for i in range(3)))
+    assert ["EXPLAIN " in c["query"] for c in client.calls] == [True, False, False, False]

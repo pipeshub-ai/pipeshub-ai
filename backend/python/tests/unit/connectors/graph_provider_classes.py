@@ -20,7 +20,7 @@ READS = frozenset("""
     read_deletion_log get_records_changed_since get_connector_record_keys read_resolved_values
     count_version_time_pending get_version_time_pending_page page_records_for_version_time
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
-    kh_exact_totals kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
+    kh_exact_totals kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads warm_search_plans
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
     kh_refresh_plans

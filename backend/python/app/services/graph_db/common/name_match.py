@@ -25,6 +25,8 @@ from typing import Any
 _FILE_NAME = re.compile(r"(.+)\.([A-Za-z0-9]{1,10})", re.DOTALL)
 _SEPARATORS = ("-", "_", ".")
 _REPLACEMENTS = (("ς", "σ"), *((separator, " ") for separator in _SEPARATORS))
+# The bind values of `name_query_params` that hold what was typed, so are of any length.
+NAME_QUERY_TEXTS = ("kh_search", "kh_stem", "kh_ext")
 
 
 def name_query_key(query: str) -> str:

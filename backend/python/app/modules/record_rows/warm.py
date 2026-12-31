@@ -4,7 +4,8 @@ A cold store spends seconds planning and reading the statements of a rows answer
 checks, the projection): measured about 42 s for a first answer at 25,000 documents against about 4 s warm, so the first
 answers after a start or a store restart run past the rows deadline and answer ``unavailable``. This sends, per org, the
 exact answer a real call sends (``compute_rows`` with the default request and its field list, as up to ``WARM_USERS`` of
-the org's active users, every answer discarded), each org on its own budget, ``ORG_CONCURRENCY`` orgs at a time.
+the org's active users, every answer discarded), each org on its own budget, ``ORG_CONCURRENCY`` orgs at a time. Before
+them it has the store plan the connector access read (``warm_search_plans``), which a search runs too.
 
 It runs at start (the query service waits up to ``READY_WAIT_SECONDS`` for it before it reports ready, then it carries on
 in the background) and again when the server's start time changes (``server_started_at``, read every ``CHECK_SECONDS``;
@@ -78,6 +79,12 @@ class RowsWarmup:
         self.first_done = asyncio.Event()
 
     async def _warm_org(self, org_id: str) -> None:
+        # The answers below run the connector access read only when one of the warmed users has a connector.
+        try:
+            await self.graph.warm_search_plans(org_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, level=logging.WARNING,
+                                    include_error_text=False, op="rows_warmup", step="search_plans")
         users = await self.graph.get_users(org_id, active=True)
         ext = edition_services.record_rows_ext()
         req = RowsRequest.parse({}, ext)

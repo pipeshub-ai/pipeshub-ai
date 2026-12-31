@@ -248,6 +248,7 @@ from app.services.graph_db.common.containment import containment_param, walk_con
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
+    NAME_QUERY_TEXTS,
     cypher_file_name,
     cypher_name_key,
     name_query_params,
@@ -25575,23 +25576,34 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps
         """
 
+    def _kh_gate_statement(self) -> str:
+        """The gate alone, for ``$user_key`` in ``$org_id``. Neo4j keys a cached plan on the text, and this one takes seconds to
+        plan: each read of the gate alone sends this same text, so they share one plan."""
+        return f"""
+        MATCH (u:User {{id: $user_key}})
+        {self._kh_gate_cypher()}
+        RETURN granteeIds AS grantees, gatedApps
+        """
+
     async def get_gated_apps(
         self, user_key: str, org_id: str, transaction: str | None = None,
     ) -> list[dict]:
         """The App nodes of ``org_id`` this user passes the connector gate for."""
-        query = f"""
-        MATCH (u:User {{id: $user_key}})
-        {self._kh_gate_cypher()}
-        UNWIND gatedApps AS appId
-        MATCH (app:App {{id: appId}})
-        WITH DISTINCT app
-        RETURN properties(app) AS app
-        """
-        # Seconds to plan, over one user: the plan is kept, as `get_user_apps` keeps its own.
-        results = await self._kh_query(query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction)
+        # The gate by its shared statement, then the Apps by id: read in one statement, they would need a long plan of their own.
+        gate = await self._kh_query(
+            self._kh_gate_statement(), parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        )
+        app_ids = list(dict.fromkeys(a for a in (gate[0].get("gatedApps") or [] if gate else []) if a))
+        if not app_ids:
+            return []
+        rows = await self._kh_query(
+            f"MATCH (app:App) WHERE app.id IN $app_ids AND {cypher_app_in_org('app', '$org_id')} RETURN properties(app) AS app",
+            parameters={"app_ids": app_ids, "org_id": org_id}, txn_id=transaction,
+        )
+        apps = {r["app"]["id"]: r["app"] for r in rows or [] if r.get("app")}
         return [
-            self._neo4j_to_arango_node(dict(r["app"]), CollectionNames.APPS.value)
-            for r in results or [] if r.get("app")
+            self._neo4j_to_arango_node(dict(apps[app_id]), CollectionNames.APPS.value)
+            for app_id in app_ids if app_id in apps
         ]
 
     async def get_hidden_app_ids(
@@ -25618,14 +25630,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         defines them). Resolved once per request rather than inside each query.
         A collection with no grant stays out.
         """
-        query = f"""
-        MATCH (u:User {{id: $user_key}})
-        {self._kh_gate_cypher()}
-        RETURN granteeIds AS grantees, gatedApps
-        """
         # The gate is a long statement to plan: through `_kh_query` a request keeps the cached plan, and the plan keeper renews it.
         results = await self._kh_query(
-            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+            self._kh_gate_statement(), parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
         )
         payload = results[0] if results else {}
         return {
@@ -25928,11 +25935,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         self, query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None,
         *, timeout: float | None = None,
     ) -> list[dict]:
-        """Run a knowledge-hub statement with its list parameters inside one map
-        parameter. Neo4j keys a cached plan on the size class of every list
-        parameter (0, 1, 2-10, 11-100, ...): a listing whose grants, ancestors or
-        placed nodes change class is planned again, one to two seconds for these
-        statements. A list inside a map carries no size, so each statement is
+        """Run a knowledge-hub statement with its list parameters, and the text of
+        a name search, inside one map parameter. Neo4j keys a cached plan on the
+        size class of every list and string parameter (0, 1, 2-10, 11-100, ...): a
+        listing whose grants, ancestors or placed nodes change class, or a search
+        for a longer name, is planned again, one to two seconds for these
+        statements. A value inside a map carries no size, so each statement is
         planned once."""
         parameters = parameters or {}
         # Every grant test also reads the other connectors' grants (`_kh_grants_cross`), always: one text, so one plan, per statement.
@@ -25951,9 +25959,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             query = self._KH_PROBE_HOLDERS.sub(
                 r"WHERE (\1:User|Group|Role|Teams OR \2) AND \1.id IN $kh_grantees OR \1:SourceAccount AND \1.id IN $kh_sa }", query)
             parameters = {**parameters, "kh_sa": accounts}
-        names = tuple(sorted(k for k, v in parameters.items() if isinstance(v, list)))
+        names = tuple(sorted(k for k, v in parameters.items() if isinstance(v, list) or k in NAME_QUERY_TEXTS))
         if names:
-            # Only the lists this statement reads are sent: callers share one
+            # Only those this statement reads are sent: callers share one
             # parameter set between statements, and a grant list is megabytes.
             read = self._kh_lists_read(query, names)
             query = self._kh_lists_in_map(query, read)
@@ -25996,6 +26004,24 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             if len(planned) >= self._KH_PLANNED_MAX:
                 planned.clear()
             planned.add(key)
+            self._kh_confirm(key, time.monotonic())
+
+    def _kh_confirmed(self) -> dict[str, float]:
+        """When Neo4j was last known to hold each cached plan: ``_kh_plan_key -> time``."""
+        return vars(self).setdefault("_kh_confirmed_plans", {})
+
+    def _kh_confirm(self, plan_key: str, at: float) -> None:
+        confirmed = self._kh_confirmed()
+        if plan_key not in confirmed and len(confirmed) >= self._KH_PLANNED_MAX:
+            confirmed.clear()
+        confirmed[plan_key] = max(at, confirmed.get(plan_key, at))
+
+    def _kh_confirmed_lately(self, plan_key: str) -> bool:
+        """Whether the plan was made or used within ``_KH_SERVER_CHECK_S``; always, when that is 0 (the check is off)."""
+        if self._KH_SERVER_CHECK_S <= 0:
+            return True
+        at = self._kh_confirmed().get(plan_key)
+        return at is not None and time.monotonic() - at < self._KH_SERVER_CHECK_S
 
     # Neo4j discards a cached plan once the counts it was made with have moved past a threshold that shrinks as the plan
     # ages (from 75% to about 7% at its 7-hour target): a few hours on, the records one sync adds send the next request
@@ -26025,7 +26051,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     @staticmethod
     def _kh_size_class(value: object) -> int | None:
         """The size class a plan-cache key gives a top-level string or list parameter (0, 1, then powers of ten); None for others.
-        A list inside a map carries no size (`_kh_query`), so only top-level values count."""
+        A value inside a map carries no size (`_kh_query`), so only top-level values count."""
         if not isinstance(value, (str, list)):
             return None
         n = len(value)
@@ -26038,7 +26064,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         return f"{key}|{sizes}" if sizes else key
 
     def _kh_seen(self, key: str, query: str, parameters: dict[str, Any]) -> list[Any]:
-        key = self._kh_plan_key(key, parameters)  # each cached plan is kept fresh on its own
+        """The entry of the cached plan ``key`` names (`_kh_plan_key`): each plan is kept fresh on its own."""
         seen, now = self._kh_statements(), time.monotonic()
         entry = seen.get(key)
         if entry is not None:
@@ -26119,14 +26145,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             if timeout <= 0:
                 raise KnowledgeHubListingBusy(timed_out=True)
         planning, planned = self._kh_plans()
-        # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan).
+        # Neo4j keys a cached plan on the text and on the type of each parameter (a null sort key is another plan), a string's
+        # size class included: a page cursor of another length waits for one planning too, instead of each request making it.
         types = sorted((k, type(v).__name__) for k, v in parameters.items())
-        key = hashlib.sha1(f"{query}\n{types}".encode()).hexdigest()
+        key = self._kh_plan_key(hashlib.sha1(f"{query}\n{types}".encode()).hexdigest(), parameters)
         self._kh_renew_if_unkept(self._kh_seen(key, query, parameters))
         if timeout is not None:
-            limited, plan_key = self._kh_limited(), self._kh_plan_key(key, parameters)
-            entry = limited.pop(plan_key, None)
-            limited[plan_key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
+            limited = self._kh_limited()
+            entry = limited.pop(key, None)
+            limited[key] = entry or [query, self._kh_nobodys_parameters(parameters), 0.0, None]
             if len(limited) > self._KH_BEHIND_STATEMENTS:
                 del limited[next(iter(limited))]
         # A caller's own limit (the access check's) bounds its wait for a plan and every statement it runs, the
@@ -26136,10 +26163,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         limit = self._KH_QUERY_TIMEOUT_S if timeout is None else timeout
         # One wait budget per request, even when a failed planner hands the planning on.
         deadline = time.monotonic() + (self._KH_PLAN_WAIT_S if timeout is None else timeout)
-        # shortcut: a text is trusted as planned until the server restarts (`_kh_server_restarted`); a plan Neo4j evicts
-        # from a running server is planned again by every request at once (bounded by the query timeout).
+        # A running server can drop a plan too (a full cache, a new index), and says nothing of it. So a plan neither made nor
+        # used for `_KH_SERVER_CHECK_S` is asked for again by one request while the others wait: a short round trip when it is
+        # still cached, one planning instead of a copy per request when it is not. A plan dropped sooner after its last use is
+        # still planned by every request at once. A caller with its own limit does not wait for this: a check goes on sending
+        # its own read, and a refused one has its statements planned behind it (`_kh_plan_behind_refusal`).
         text, waited = self._kh_text(query), False
-        while key not in planned:
+        while key not in planned or (timeout is None and not self._kh_confirmed_lately(key)):
             task, waited = planning.get(key), True
             if task is None or task.done():
                 # The task has no provider frame of its own: it inherits this one, so its db.query record names the listing method.
@@ -26174,11 +26204,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline, or at its caller's own limit, whichever it is doing, and a statement already sent
         # ends at that limit on the server.
+        sent = time.monotonic()
         try:
-            return await self._kh_timed(self._kh_until_deadline(
+            rows = await self._kh_timed(self._kh_until_deadline(
                 self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
                 None if timeout is None else limit,
             ))
+            self._kh_confirm(key, sent)  # a statement that ran had its plan cached, so one in steady use is not asked for
+            return rows
         except BaseException:
             # A caller that gave up from outside counts as well.
             if timeout is not None:
@@ -26264,7 +26297,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     # A restarted Neo4j has no plan cached, while this process still trusts every text it planned: each request would plan
     # its statements at once, every copy competing for the same CPUs. So a request on its way in reads the server's start
     # time, at most once per interval (one read shared by the requests that arrive meanwhile); a new one forgets the
-    # planned texts, and one request per text plans again while the others wait. 0 turns it off.
+    # planned texts, and one request per text plans again while the others wait. A plan unused for this long is confirmed
+    # the same way before it is trusted again (`_kh_confirmed_lately`). 0 turns both off.
     _KH_SERVER_CHECK_S = env_seconds("NEO4J_KH_SERVER_CHECK", 30.0)
     # An unreadable start time (a server on its way up, or one that refuses the procedure) is asked for again this soon.
     _KH_SERVER_RETRY_S = 5.0
@@ -26297,6 +26331,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         state["next"] = time.monotonic() + self._KH_SERVER_CHECK_S
         if started is not None and state["started"] is not None and started != state["started"]:
             self._kh_plans()[1].clear()
+            self._kh_confirmed().clear()
             log_event(self.logger, "kh.listing.server_restarted", level=logging.INFO)
         if started is not None:
             state["started"] = started
@@ -29744,6 +29779,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             await self._kh_v3_connector_grant_scopes(user_key, app_id, None)
             await self.get_knowledge_hub_connector_grants(user_key, current_org_id(), app_id)
         await asyncio.wait_for(reads(), self._KH_PLAN_WAIT_S)
+
+    # Ids no node has, as long as real ones (a user's is 24 characters, a connector's a UUID): the plan cache tells lengths apart.
+    _WARM_USER_ID = "-" * 24
+    _WARM_CONNECTOR_ID = "-" * 36
+
+    async def warm_search_plans(self, org_id: str) -> None:
+        """See the interface: the seed read of ``_get_virtual_ids_for_connector``, one text for every user and connector. It finds
+        no user, so nothing is read below it. The wait is bounded as a request's is; past it the planning goes on."""
+        await asyncio.wait_for(
+            self._get_virtual_ids_for_connector(self._WARM_USER_ID, org_id, self._WARM_CONNECTOR_ID, raise_on_error=True),
+            self._KH_PLAN_WAIT_S)
 
     async def kh_scope_restamp_stale(self, org_id: str) -> list[dict[str, Any]]:
         """Stamp every connector of the org without a fresh stamp of this version, one by one, when the listing is enabled.

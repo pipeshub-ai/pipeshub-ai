@@ -38,6 +38,9 @@ class _WarmGraph(RowsGraph):
     async def server_started_at(self) -> object | None:
         return self.started
 
+    async def warm_search_plans(self, org_id: str) -> None:
+        await self._enter("warm_search_plans", org_id=org_id)
+
 
 def _graph() -> _WarmGraph:
     return _WarmGraph(random_world(random.Random(1)))
@@ -57,6 +60,31 @@ async def test_each_org_sends_the_answer_a_real_call_sends_as_up_to_three_users(
     graph.calls.clear()
     await ask(graph, "u0", {})  # a real default call
     assert {tuple(f) for f in _fields(graph)} == {tuple(f) for f in warmed}, "the same field list, so the same statement"
+
+
+async def test_the_search_plans_are_warmed_first_even_for_an_org_without_users() -> None:
+    graph = _graph()
+    await warm.RowsWarmup(graph, None, LOG).warm_once()
+    names = [name for name, _ in graph.calls]
+    assert names[0] == "warm_search_plans" and names.count("warm_search_plans") == 1
+    assert graph.calls[0][1]["org_id"] == graph.ns.org
+
+    class NoUsers(_WarmGraph):
+        async def get_users(self, *_: object, **__: object) -> list[dict]:
+            return []
+
+    empty = NoUsers(random_world(random.Random(1)))
+    await warm.RowsWarmup(empty, None, LOG).warm_once()
+    assert [name for name, _ in empty.calls] == ["warm_search_plans"]
+
+
+async def test_a_failed_search_plan_is_logged_and_the_answers_are_still_warmed(caplog: pytest.LogCaptureFixture) -> None:
+    graph = _WarmGraph(random_world(random.Random(1)), faults=("warm_search_plans",))
+    with caplog.at_level(logging.WARNING):
+        await warm.RowsWarmup(graph, None, LOG).warm_once()
+    assert len([name for name, _ in graph.calls if name == "record_filter_readable"]) == warm.WARM_USERS
+    fields = failure_line(caplog.records, "graph.provider.step_failed", "unavailable", logging.WARNING)
+    assert (fields.get("op"), fields.get("step")) == ("rows_warmup", "search_plans")
 
 
 async def test_every_rows_request_reads_the_same_field_list_as_the_warm_up() -> None:
