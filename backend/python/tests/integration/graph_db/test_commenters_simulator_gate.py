@@ -22,8 +22,9 @@ What it checks, per store:
   scoped to a project by its source). Scoped to project B, a named commenter question is exact and equals
   the truth; scoped to A it says "at least" and its total is at most the truth; an asker who cannot open that issue
   gets an exact answer. The assignee role never carries the line.
-- Confluence: a page not streamed yet keeps the line while its connector is in scope and only then; a connector with
-  "Index page comments" off writes no count and keeps the line; Jira alone stays exact.
+- Confluence: a page not streamed yet keeps the line while its connector is in scope and only then; a page the sync
+  account loses sight of is dropped and its commenters are not counted; a connector with "Index page comments" off
+  writes no count and keeps the line; Jira alone stays exact.
 - A comment deleted and one restricted, then a full sync: their authors' edges go and the issue's revision changes.
 
 Needs a simulator serving Jira and Confluence on one port (CONNSIM_URL) and a store:
@@ -578,7 +579,13 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await sync_jira()
     truth = (await check_jira("after one more comment"))["truth"]
     total, said, _ = await org.ask(reader, B, _commenter(uk))
-    assert said is False and total == truth_count(named, b_key, reader) >= 1, (total, said)
+    if not (said is False and total == truth_count(named, b_key, reader) >= 1):
+        target = records[str(b_target["id"])]["id"]
+        seen = await org.p.filter_accessible_record_ids([target], f"user-{org.user_key[reader]}", org.org)
+        raise AssertionError(("B", total, said, truth_count(named, b_key, reader), named in await org.commenters(target),
+                              bool(seen), (await org.ask(SA, B, _commenter(uk)))[:2],
+                              (await org.ask(reader, B, {"person": {"ids": [uk]}}))[:2],
+                              (await org.ask(reader, B, {"field": "record_type", "in": ["TICKET"]}))[:2]))
     total, said, _ = await org.ask(reader, A, _commenter(uk))
     assert said is True and total <= truth_count(named, a_key, reader), (total, said)
     total, said, _ = await org.ask(reader, A, {"person": {"ids": [uk]}})
@@ -600,7 +607,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     pages = [d for d in await org.records(conf_id) if d.get("recordType") in PAGE_TYPES]
     ctruth = await sim.confluence_truth([d["externalRecordId"] for d in pages])
     commented = [d for d in pages if ctruth[d["externalRecordId"]] and ctruth[d["externalRecordId"]]["commenters"]]
-    assert len(commented) >= 2, "the gate needs two commented pages (CONNSIM_PAGES)"
+    assert len(commented) >= 3, "the gate needs three commented pages (CONNSIM_PAGES)"
     held_back, app_page = commented[0], commented[1]
     conf_app = (await sim.call("POST", "/_sim/confluence/app-accounts", {"name": "Page Robot"}))["accountId"]
     await sim.call("POST", "/_sim/confluence/comments", {"page": app_page["externalRecordId"], "author": conf_app})
@@ -636,6 +643,18 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await org.full_sync(confluence)
     await org.stream(confluence, app_page["externalRecordId"])
     assert gone_person["email"].lower() not in await org.commenters(app_page["id"])
+
+    # A page the sync account loses sight of (a read restriction that leaves it out): the next full sync drops it, so
+    # none of its commenters is counted and the answer stays exact.
+    veiled = next(d for d in commented[2:] if d["id"] not in (held_back["id"], app_page["id"]))
+    await sim.call("PUT", f"/wiki/rest/api/content/{veiled['externalRecordId']}/restriction",
+                   [{"operation": "read", "restrictions": {"user": [{"accountId": gone_person["account_id"]}]}}])
+    assert (await sim.confluence_truth([veiled["externalRecordId"]]))[veiled["externalRecordId"]]["served"] is False
+    await org.full_sync(confluence)
+    veiled_doc = await org.doc(veiled["id"])
+    assert not veiled_doc or veiled_doc.get("isDeleted") is True, "a page the sync account cannot see is kept"
+    assert not await org.commenters(veiled["id"])
+    assert (await org.ask(asker, [conf_id], {"person": {"ids": [anyone]}}))[1] is False, "a hidden page"
 
     off = await org.add_connector(Connectors.CONFLUENCE.value, base_url=SITE, indexing=COMMENTS_OFF)
     await org.full_sync(off)
