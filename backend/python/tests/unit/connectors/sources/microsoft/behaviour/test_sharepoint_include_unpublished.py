@@ -92,6 +92,16 @@ async def test_what_is_left_out_is_counted(make_world) -> None:
     assert await _counted(h) == ({"unpublished": 2}, 9), "no file changed: the library's count stands, the pages are read anew"
 
 
+async def test_what_a_date_leaves_out_is_counted_pages_too(make_world) -> None:
+    h = await _library(make_world, published=5, never=0, pages=2)
+    later = 4102444800000  # 2100-01-01
+    h.connector.config_service.config["filters"] = {"sync": {"values": {
+        "modified": {"operator": "is_after", "type": "datetime", "value": {"start": later, "end": None}},
+    }}}
+    assert await _counted(h) == ({"date": 7}, 0)
+    assert not h.db.records
+
+
 async def test_a_run_that_leaves_them_out_ends_well_and_its_card_says_so(make_world) -> None:
     """Everything was read, so the run is a success: without the count nobody learns why the files are missing."""
     h = await _library(make_world, published=3, never=7, pages=2)

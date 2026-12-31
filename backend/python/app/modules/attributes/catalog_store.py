@@ -33,11 +33,20 @@ records: it raises the floor to the count it is about to publish before the poin
 stamp, a writer that took its number before the loss included. A save that finds a floor under no pointer, or under a
 pointer with no count (a build from before the floor saved the scope and dropped every number), reads it as a lost
 history: every key takes a new number above ``max(floor, now)``, so every key's ``type_gen`` is above 0, the check is
-on and every old stamp is below it; with no pointer, every key's epoch is raised too, since the projector still holds
-the epochs the lost pointer named. With no pointer and no floor the save cannot tell a lost scope from a new one and
+on and every old stamp is below it. Every key's epoch is raised too: with no pointer the projector still holds the
+epochs the lost pointer named, and under an uncounted pointer the older build's projector, which has no guard, may have
+projected a value read under an old type as current. With no pointer and no floor the save cannot tell a lost scope from a new one and
 starts at the time, as before. A floor read or raise the store did not serve fails the save (an outage is not "no
-floor"), except a save over a pointer that holds a count and publishes that same count: it needs no floor, so a
-visibility change is never held back by the graph store, and the floor is checked again by the next save. Residual: a
+floor"), with one exception: a floor read the store did not serve, in a save over a pointer that holds a count that
+publishes that same count, a save that changes nothing included. That save issues no number, so the unread floor
+decides nothing in it: it goes on without raising the floor, so an unreadable floor does not hold back a visibility
+change or fail an unchanged run's register (which would send the connector to restrict every field). The same holds
+for a raise the store did not serve in such a save: one that finds the floor missing or below the count still tries to
+put it back, and when the store refuses the write it logs ``attribute_catalog.type_gen_floor_unraised`` and goes on,
+since the gap was there before the save and stays after it, and failing would only keep a field made staff-only open.
+A raise the store did not serve fails every save that publishes a higher count. A floor lost on its own is put back by
+the next save the store serves; that matters only if the pointer is lost too before then, and then the clock seed
+below applies. Residual: a
 scope whose pointer and floor are both lost while its records stay starts again at the time with every key at 0, so its
 old values read as current until each key is retyped; a save with no floor (a scope no connector stamps) keeps that
 clock seed.
@@ -280,9 +289,27 @@ async def _read_floor(floor: TypeGenFloor | None, held_count: int | None) -> tup
         return None, e
 
 
-async def _keep_floor(floor: TypeGenFloor | None, held: int | None, count: int | None) -> None:
-    if floor is not None and count is not None and count > (held or 0):
+def _log_floor_unread(error: Exception, org_id: str, scope: str) -> None:
+    error_class.log_failure(logger, "attribute_catalog.type_gen_floor_unread", error, level=logging.WARNING,
+                            include_error_text=False, target_org_id=org_id, scope=scope)
+
+
+async def _keep_floor(floor: TypeGenFloor | None, held: int | None, count: int | None, *, excused: bool,
+                      org_id: str, scope: str) -> None:
+    """Raise the floor to ``count`` when it is below. The raise is always tried; with ``excused`` (a save that publishes
+    the count the pointer already holds, so issues no number) a raise the store did not serve is logged and the save goes
+    on: the gap was there before the save and stays after it, and failing would only keep a field made staff-only open.
+    Any other save fails on it, since writers stamp the count it publishes."""
+    if floor is None or count is None or count <= (held or 0):
+        return
+    try:
         await floor.raise_to(count)
+    except Exception as e:
+        if not excused:
+            raise
+        error_class.log_failure(logger, "attribute_catalog.type_gen_floor_unraised", e, level=logging.WARNING,
+                                include_error_text=False, target_org_id=org_id, scope=scope, count=count,
+                                held_floor=held)
 
 
 class CatalogReadCache:
@@ -570,7 +597,8 @@ class GenerationalCatalogStore:
         it, before the seal and ``collect``: a caller that fences later writes on its own saves still learns a
         generation it published when what follows the swap raises or is cancelled. ``floor``: the scope's type
         generation floor beside its records (module docstring); raised before every swap that publishes a higher count,
-        and on a save that changes nothing when it is below the pointer's."""
+        and on a save that keeps the pointer's count when it is below it (a raise the store refuses there is logged,
+        not raised)."""
         # ``floor`` is also the name of the epoch floor below.
         gen_floor = floor
         kept = self._admitted(org_id, scope, definitions)
@@ -594,10 +622,13 @@ class GenerationalCatalogStore:
             uncounted = held_floor is not None and held_count is None
             if (pointer is not None and pointer.get("digest") == digest and not rolled_back and not rebuild
                     and not uncounted):
-                # A floor lost on its own (the sync point deleted) is put back under the count before anything else.
-                if floor_unread is not None:
-                    raise floor_unread
-                await _keep_floor(gen_floor, held_floor, held_count)
+                if floor_unread is None:
+                    # A floor lost on its own (the sync point deleted) is put back under the count before anything else.
+                    await _keep_floor(gen_floor, held_floor, held_count, excused=True, org_id=org_id, scope=scope)
+                else:
+                    # Publishes no number, so the floor decides nothing here. Failing would send the connector to
+                    # restrict every field for a run whose fields did not change.
+                    _log_floor_unread(floor_unread, org_id, scope)
                 if sealed:
                     # Writes nothing unless a generation is past its grace: a settled scope's syncs are its only
                     # collection trigger.
@@ -641,8 +672,12 @@ class GenerationalCatalogStore:
             epochs, floor = _next_epochs(old, new_shapes, None if old_floor is None else int(old_floor))
             # A lost pointer took the epochs with it while the projector kept the ones it last saw, and read as empty
             # the scope would restart at 0: an unchanged key's documents would keep values read under its old type.
-            epochs_lost = lost or (lost_history and pointer is None)
-            if rolled_back or epochs_lost:
+            # A lost history under a pointer moves them too: ``type_gen`` is not in the projection shape, so a save that
+            # renumbers every key without retyping one moves no epoch, and a document an older build's projector
+            # projected (it has no guard) would keep a value read under an old type as current.
+            epochs_lost = lost or lost_history
+            every_key = rolled_back or epochs_lost
+            if every_key:
                 # The v1 build may have projected documents under shapes no generation recorded, and lost pages held
                 # epochs no one can read: no epoch is trusted. The time in seconds is above any count of saves.
                 seen = [d.key_epoch for d in old] + [int(old_floor or 0), floor or 0]
@@ -650,14 +685,12 @@ class GenerationalCatalogStore:
                 epochs = dict.fromkeys(epochs, above)
                 floor = above
             type_gens, type_gen = _next_type_gens(old, kept, (pointer or {}).get(TYPE_GEN), seed_s,
-                                                  every_key=rolled_back or lost or lost_history,
+                                                  every_key=every_key,
                                                   joined_count=pointer is not None)
             if floor_unread is not None:
                 if type_gen != held_count:
                     raise floor_unread
-                error_class.log_failure(logger, "attribute_catalog.type_gen_floor_unread", floor_unread,
-                                        level=logging.WARNING, include_error_text=False, target_org_id=org_id,
-                                        scope=scope)
+                _log_floor_unread(floor_unread, org_id, scope)
             pages = paginate([_page_row(row, epochs[row["key"]], type_gens[row["key"]]) for row in rows])
             gen = f"{now:013d}-{secrets.token_hex(4)}"
             await self._write_pages(org_id, scope, gen, pages)
@@ -678,7 +711,8 @@ class GenerationalCatalogStore:
             # Before the swap: once the pointer names the count, writers stamp it, and the floor must already hold it.
             # A swap that then loses leaves the floor higher than any count, which only costs a larger number later.
             if floor_unread is None:
-                await _keep_floor(gen_floor, held_floor, type_gen)
+                await _keep_floor(gen_floor, held_floor, type_gen,
+                                  excused=held_count is not None and type_gen == held_count, org_id=org_id, scope=scope)
             if await self._config.compare_and_set_config(directory + _POINTER, copy.deepcopy(pointer), new_pointer):
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,

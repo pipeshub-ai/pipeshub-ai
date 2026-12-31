@@ -1082,6 +1082,36 @@ class TestShutdownContainerResources:
         mock_stop_producer.assert_awaited_once()
         mock_startup_shutdown.assert_awaited_once()
 
+    @pytest.mark.parametrize("fails", [False, True])
+    async def test_the_role_checks_stop_after_the_syncs_and_before_what_they_use(self, *, fails: bool) -> None:
+        """A sync that is cut short starts a check as it ends, so they are stopped once no sync is left."""
+        from app.connectors_main import shutdown_container_resources
+
+        mock_container = _make_container()
+        mock_container.kafka_consumers = []
+        mock_container.messaging_producer = None
+        order: list[str] = []
+
+        def step(name: str, *, raises: bool = False) -> AsyncMock:
+            async def run(*_: object, **__: object) -> int:
+                order.append(name)
+                if raises:
+                    raise RuntimeError(name)
+                return 0
+
+            return AsyncMock(side_effect=run)
+
+        with (
+            patch("app.connectors_main.get_coordinator", return_value=MagicMock(cancel_all=step("syncs cancelled"), stop=step("leases stopped"))),
+            patch("app.connectors_main.join_cleanup_tasks", step("syncs ended")),
+            patch("app.connectors.core.sync.role_checks.stop_role_checks", step("role checks stopped", raises=fails)),
+            patch("app.connectors_main.stop_kafka_consumers", new_callable=AsyncMock),
+            patch("app.connectors_main.stop_messaging_producer", step("producer stopped")),
+            patch("app.connectors_main.startup_service.shutdown", new_callable=AsyncMock),
+        ):
+            await shutdown_container_resources(mock_container)
+        assert order == ["syncs cancelled", "syncs ended", "role checks stopped", "leases stopped", "producer stopped"]
+
     async def test_cancel_all_error_continues(self):
         """Error in cancel_all does not prevent other shutdown steps."""
         from app.connectors_main import shutdown_container_resources
@@ -1543,6 +1573,51 @@ class TestLifespan:
         ):
             async with lifespan(mock_app):
                 pass  # Should not raise
+
+    async def test_the_role_checks_run_while_the_service_does_and_stop_with_it(self) -> None:
+        """The pass that finds connectors whose roles are not checked ends before the container's shutdown, which stops what it queued."""
+        from app.connectors_main import lifespan
+
+        mock_container = _make_container()
+        gp = _make_graph_provider()
+        mock_container.data_store = AsyncMock(return_value=_make_data_store(gp))
+        mock_app = MagicMock()
+        mock_registry = MagicMock()
+        mock_registry._connectors = {}
+        mock_toolset_registry = MagicMock()
+        mock_toolset_registry.list_toolsets.return_value = []
+        events: list[str] = []
+        begun = asyncio.Event()
+
+        async def checks(graph_provider: object, _logger: object) -> None:
+            assert graph_provider is gp
+            events.append("begun")
+            begun.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                events.append("ended")
+
+        async def shutdown(_container: object) -> None:
+            events.append("container shut down")
+
+        with (
+            patch("app.connectors_main.get_initialized_container", new_callable=AsyncMock, return_value=mock_container),
+            patch("app.connectors_main.initialize_connector_registry", new_callable=AsyncMock, return_value=mock_registry),
+            patch("app.connectors_main.startup_service.initialize", new_callable=AsyncMock),
+            patch("app.connectors_main.start_messaging_producer", new_callable=AsyncMock),
+            patch("app.connectors_main.resume_sync_services", new_callable=AsyncMock),
+            patch("app.connectors_main.start_kafka_consumers", new_callable=AsyncMock, return_value=[]),
+            patch("app.connectors_main.shutdown_container_resources", shutdown),
+            patch("os.getenv", side_effect=_mock_os_getenv("neo4j")),
+            patch("app.connectors_main.get_toolset_registry", return_value=mock_toolset_registry),
+            patch("app.connectors_main.get_oauth_config_registry", return_value=MagicMock()),
+            patch("app.connectors.core.sync.role_checks.check_unchecked_connectors_forever", checks),
+        ):
+            async with lifespan(mock_app):
+                await asyncio.wait_for(begun.wait(), 20)
+                assert events == ["begun"]
+        assert events == ["begun", "ended", "container shut down"]
 
     async def test_shutdown_error_is_caught(self):
         """Error during shutdown is caught and does not propagate."""

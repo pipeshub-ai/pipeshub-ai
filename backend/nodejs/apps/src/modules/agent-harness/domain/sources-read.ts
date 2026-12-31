@@ -61,6 +61,12 @@ export interface SourcesRead {
    */
   counted?: string[];
   /**
+   * Those of `recordIds` that the figures of a record query rest on, matched or left out, of which the run was shown
+   * nothing else. Anyone else who reads the answer is judged by them as by the rest. The person who asked is not: they keep
+   * a number they were told, and the answer keeps its text once one of them is deleted.
+   */
+  tallied?: string[];
+  /**
    * Whether a memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none.
    * Absent on a list stored before lists said so: its label and its run's journal tell.
    */
@@ -86,6 +92,11 @@ const RECORD_ID_KEYS = ['recordId', 'record_id', 'id', '_key'] as const;
 const ANSWER_SOURCES = 'harness/answer_sources';
 /** Among `skillLabels`: the records of its event that the call only counted (`SourcesRead.counted`). */
 const COUNTED = 'harness/counted';
+/**
+ * Among `skillLabels`: the records the figures of its event rest on (`SourcesRead.tallied`). `knownRecordIds` leaves them
+ * out, so what reads that list alone for the person who asked, or for a deletion, does not count them.
+ */
+const TALLIED = 'harness/tallied';
 /** Among `skillLabels`: a memory the run looked up (`memory:<id>`). */
 const LOOKED_UP_MEMORY = 'memory:';
 
@@ -122,6 +133,7 @@ class Collector {
   /** What earlier turns had read, whoever read it: it doesn't change whom this run read as. */
   private readonly told = new Set<string>();
   private readonly counted = new Set<string>();
+  private readonly tallied = new Set<string>();
   private complete = true;
   /** Whether every id so far was read as the agent, and whether the next ones are. */
   private asAgent = true;
@@ -193,6 +205,14 @@ class Collector {
     }
   }
 
+  /** Records the figures of a query rest on. */
+  tally(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.tallied.add(id);
+      if (!this.agentReads) this.asAgent = false;
+    }
+  }
+
   unknown(): void {
     this.complete = false;
   }
@@ -202,33 +222,41 @@ class Collector {
     this.readBy(other.asAgent === true);
     const told = new Set(other.told ?? []);
     const counted = new Set(other.counted ?? []);
+    const tallied = new Set(other.tallied ?? []);
     this.count(counted);
+    this.tally(tallied);
     for (const id of other.recordIds) {
       if (told.has(id)) this.told.add(id);
-      else if (!counted.has(id)) this.add(id);
+      else if (!counted.has(id) && !tallied.has(id)) this.add(id);
     }
     if (!other.complete) this.complete = false;
   }
 
   result(): SourcesRead | undefined {
-    const sorted = [
-      ...new Set([...this.ids, ...this.told, ...this.counted]),
-    ].sort();
-    if (sorted.length === 0 && this.complete) return undefined;
-    const asAgent = this.asAgent && this.ids.size + this.counted.size > 0;
-    const recordIds = sorted.slice(0, MAX_SOURCES_READ);
+    const read = new Set([...this.ids, ...this.told, ...this.counted]);
+    const all = new Set([...read, ...this.tallied]);
+    if (all.size === 0 && this.complete) return undefined;
+    const asAgent =
+      this.asAgent && this.ids.size + this.counted.size + this.tallied.size > 0;
+    const isCut = all.size > MAX_SOURCES_READ;
+    // Nothing says of a list that was cut which of it was only tallied, so none of that is on it.
+    const recordIds = [...(isCut ? read : all)]
+      .sort()
+      .slice(0, MAX_SOURCES_READ);
     const told = recordIds.filter(
-      (id) => !this.ids.has(id) && !this.counted.has(id),
+      (id) => this.told.has(id) && !this.ids.has(id) && !this.counted.has(id),
     );
     const counted = recordIds.filter(
       (id) => this.counted.has(id) && !this.ids.has(id) && !this.told.has(id),
     );
+    const tallied = recordIds.filter((id) => !read.has(id));
     return {
       recordIds,
-      complete: this.complete && sorted.length <= MAX_SOURCES_READ,
+      complete: this.complete && !isCut,
       ...(asAgent && { asAgent }),
       ...(told.length > 0 && { told }),
       ...(counted.length > 0 && { counted }),
+      ...(tallied.length > 0 && { tallied }),
     };
   }
 }
@@ -239,6 +267,20 @@ const listsAnswer = (entry: unknown): entry is Json =>
   isObject(entry) && entry.skill === ANSWER_SOURCES;
 const listsCounted = (entry: unknown): entry is Json =>
   isObject(entry) && entry.skill === COUNTED;
+const listsTallied = (entry: unknown): entry is Json =>
+  isObject(entry) && entry.skill === TALLIED;
+
+/** The records those of `labels` list that `lists` names. */
+const listedIn = (
+  labels: unknown,
+  lists: (entry: unknown) => entry is Json,
+): Set<string> =>
+  new Set(
+    (Array.isArray(labels) ? (labels as unknown[]) : [])
+      .filter(lists)
+      .flatMap((entry) => parseTurnLabel(entry.label)?.sources ?? [])
+      .flatMap((source) => (source.kind === 'live' ? [] : [source.recordId])),
+  );
 
 /**
  * `read` with `allNamed` when the worker listed, right before the answer the run ended with, all that reached it, and
@@ -365,13 +407,9 @@ export function sourcesReadOfRun(
       if (Array.isArray(list)) for (const item of list) out.item(item);
     }
     const labels: unknown = data.skillLabels;
-    const counted = new Set(
-      (Array.isArray(labels) ? labels : [])
-        .filter(listsCounted)
-        .flatMap((entry) => parseTurnLabel(entry.label)?.sources ?? [])
-        .flatMap((source) => (source.kind === 'live' ? [] : [source.recordId])),
-    );
+    const counted = listedIn(labels, listsCounted);
     out.count(counted);
+    out.tally(listedIn(labels, listsTallied));
     const known = data.knownRecordIds;
     if (Array.isArray(known))
       for (const id of known) if (!counted.has(id as string)) out.id(id);
@@ -379,7 +417,13 @@ export function sourcesReadOfRun(
       out.earlier(
         Array.isArray(labels)
           ? labels.filter(
-              (entry) => !listsAnswer(entry) && !listsCounted(entry),
+              (entry) =>
+                !listsAnswer(entry) &&
+                !listsCounted(entry) &&
+                !(
+                  listsTallied(entry) &&
+                  parseTurnLabel(entry.label)?.complete === true
+                ),
             )
           : labels,
       );
@@ -515,6 +559,7 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     ? value.told.filter((id): id is string => typeof id === 'string')
     : [];
   const counted = complete ? countedIds(value.counted) : [];
+  const tallied = countedIds(value.tallied);
   return {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
@@ -523,9 +568,24 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     ...(value.asAgent === true && { asAgent: true }),
     ...(told.length > 0 && { told }),
     ...(counted.length > 0 && { counted }),
+    ...(tallied.length > 0 && { tallied }),
     ...(typeof value.memories === 'boolean' && { memories: value.memories }),
   };
 }
+
+/**
+ * What of a list counts for the person who asked: all it names but what a query's figures rest on
+ * (`SourcesRead.tallied`).
+ */
+export const readByAsker = (
+  read: Pick<SourcesRead, 'recordIds' | 'tallied'> | undefined,
+): string[] => {
+  if (read === undefined) return [];
+  const tallied = new Set(read.tallied ?? []);
+  return tallied.size === 0
+    ? read.recordIds
+    : read.recordIds.filter((id) => !tallied.has(id));
+};
 
 /** What a stored `sourcesRead` says its run read as a service agent (`SourcesRead.asAgent`); undefined when none. */
 export function readAsAgent(value: unknown): ReadonlySet<string> | undefined {
@@ -540,6 +600,14 @@ export function withoutReadAsAgent(value: unknown): unknown {
   if (!isObject(value) || !('asAgent' in value)) return value;
   const { asAgent: _asAgent, ...rest } = value;
   return rest;
+}
+
+/** `value` as another person's copy keeps it: who has it is not who was told the figures, so what they rest on counts. */
+export function withTalliesCounted(value: unknown): unknown {
+  if (!isObject(value) || !('tallied' in value)) return value;
+  const { tallied, ...rest } = value;
+  const counted = [...countedIds(rest.counted), ...countedIds(tallied)];
+  return counted.length === 0 ? rest : { ...rest, counted: counted.sort() };
 }
 
 /**

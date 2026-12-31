@@ -16,7 +16,7 @@ import pytest
 
 from app.connectors.sources.notion import connector as connector_module
 from app.connectors.sources.notion import property_attributes
-from app.connectors.sources.notion.connector import NotionConnector
+from app.connectors.sources.notion.connector import NotionConnector, _is_unread
 from app.connectors.sources.notion.declaration import NOTION_DECLARATION
 from app.connectors.sources.notion.property_attributes import (
     FULL_ACCESS,
@@ -282,6 +282,19 @@ def _search_answer(results: list[dict[str, Any]], *, more: str | None = None, in
     return SimpleNamespace(success=True, status_code=200, error=None, data=SimpleNamespace(json=lambda: body))
 
 
+class _SyncPoints:
+    """Sync points whose writes merge, as the graph's do: a retype's owed re-read is stored here before the save."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, dict[str, Any]] = {}
+
+    async def read_sync_point(self, key: str) -> dict[str, Any]:
+        return dict(self.data.get(key, {}))
+
+    async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
+        self.data.setdefault(key, {}).update(data)
+
+
 def _connector(answers: list[Any]) -> tuple[NotionConnector, InMemoryConfigService]:
     processor = MagicMock()
     processor.org_id = "org-1"
@@ -296,6 +309,7 @@ def _connector(answers: list[Any]) -> tuple[NotionConnector, InMemoryConfigServi
     datasource.search = AsyncMock(side_effect=answers)
     connector._get_fresh_datasource = AsyncMock(return_value=datasource)
     connector._per_user = False
+    connector.pages_sync_point = _SyncPoints()  # type: ignore[assignment]
     return connector, config
 
 
@@ -789,7 +803,8 @@ async def test_a_clear_while_the_definitions_are_unread_carries_the_scopes_type_
 async def test_a_clear_is_not_written_while_the_scopes_type_generation_is_unread(
         writing: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """With neither the definitions nor the type generation read, a clear has no number to carry: it is not written
-    and the save answers False, so the walk reads the page again."""
+    and the save answers False. Its revision may not move again, so the page is saved as unread for the walk to read
+    it again; otherwise the former row's values would stay current."""
     connector, config = _connector([_search_answer(world.DATA_SOURCES[:1], incomplete=True)])
     await _synced_catalog(config)
     gen = await _scope_type_gen(config)
@@ -800,8 +815,12 @@ async def test_a_clear_is_not_written_while_the_scopes_type_generation_is_unread
     before = dict(graph.nodes[moved.id])
     connector._set_row_values(moved, moved_page)
     _route_claims_to(connector, graph)
+    connector.data_entities_processor.batch_update_nodes = AsyncMock(return_value=True)
     assert not await connector._write_row_values([moved])
     assert graph.nodes[moved.id] == before
+    nodes = connector.data_entities_processor.batch_update_nodes.await_args.args[0]
+    assert [n["_key"] for n in nodes] == [moved.id]
+    assert _is_unread(nodes[0]["externalRevisionId"]) and _is_unread(moved.external_revision_id)
 
 
 def _retyped_data_sources() -> list[dict[str, Any]]:

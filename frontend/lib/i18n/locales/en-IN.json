@@ -1209,11 +1209,11 @@
       "sourceDeleted": "This answer is hidden because the assistant read a source for it that was deleted since. Ask again to get an answer from what you can open now.",
       "lostReader": "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.",
       "notTheirs": {
-        "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have.",
+        "personal": "This answer is hidden because it was made with the access of the person who asked, which you don't have. Ask the question yourself to get an answer from what you can open.",
         "agent": "This answer is hidden because it used an agent you can't use.",
         "deleted": "This answer is hidden because a source it used was deleted.",
         "stopped": "The person who asked stopped this answer.",
-        "sourcesNotKnown": "Not everyone in this chat can see this answer, because its sources aren't known."
+        "sourcesNotKnown": "Not everyone in this chat can see this answer, because its sources aren't known. Ask the question yourself to get an answer from what you can open."
       },
       "unconfirmed": "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.",
       "askAgain": "Ask again"
@@ -5283,6 +5283,12 @@
           "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
           "stalled": "No progress for {{n, number}} min. The source may be slow or unreachable."
         },
+        "leftOutBy": {
+          "folder": "{{n, number}} left out by the folder filter",
+          "date": "{{n, number}} left out by a date filter",
+          "extension": "{{n, number}} left out by the file extension filter",
+          "created_by": "{{n, number}} left out by the “Created by” filter"
+        },
         "indexing": {
           "left": "Making searchable · {{n, number}} left",
           "leftWithEta": "Making searchable · {{n, number}} left · {{eta}}",
@@ -5453,6 +5459,7 @@
         "recordHint": "Search by name, or paste an item ID. The search shows only items you can open.",
         "recordSearching": "Searching...",
         "recordSearchFailed": "The search did not work. You can still paste an item ID.",
+        "recordNoneReadable": "You cannot open anything in this connector yourself, so there are no items to choose from. Usually this means that your own account in the source is not linked. To check someone, ask a person who can open the item for its link in PipesHub, and paste the item ID from that link here.",
         "recordNoMatches": "Nothing you can open matches. You can still paste an item ID.",
         "recordMatches": "Matching items",
         "check": "Check",
@@ -5556,7 +5563,12 @@
           "fix": "Fix: give the sync account {{permission}} in {{vendor}}, then choose Sync now.",
           "showAll": "Show {{count}} more",
           "warningNoContainer": "Some items are hidden because the sync account cannot read their permissions.",
-          "rebuild": "This connector's permission index needs a full rebuild. Until then search checks each result, so nothing is hidden by it.",
+          "people_one": "{{count}} person in GitHub could not be linked, because GitHub shows no email address for them. They see nothing from this connector.",
+          "people_other": "{{count}} people in GitHub could not be linked, because GitHub shows no email address for them. They see nothing from this connector.",
+          "peopleNames": "GitHub names: {{names}}",
+          "peopleNamesFirst": "The first {{shown}} GitHub names: {{names}}",
+          "peopleFix": "Fix: verify your company's domain in the GitHub organization and connect with an organization owner's account. Or ask each person to show an email address on their GitHub profile; for outside collaborators this is the only way. It must be the address they use in PipesHub, and it can take a day until it is noticed.",
+          "peopleUnread": "The last sync could not read all people in GitHub, so others may not be linked without being named here. The next sync tries again. If this stays, connect with an organization owner's account.",
           "unfinished": "A permission change did not finish cleanly. Ask whoever runs PipesHub to check this connector's permission index.",
           "stale": "Some items could not be checked by the faster search and are found by the classic search instead.",
           "sweep": "Permission updates keep failing for this connector. Ask whoever runs PipesHub to check its logs.",

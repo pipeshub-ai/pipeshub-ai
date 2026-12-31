@@ -17,6 +17,17 @@ const DOC_FULL = oid();
 const DOC_NO_ARRAYS = oid();
 const DOC_NULL_INITIATOR = oid();
 
+const DASHBOARD = (title: string, tile: string): Record<string, unknown> => ({
+  schemaVersion: 1,
+  title,
+  layout: 'grid',
+  timezone: 'viewer',
+  weekStartsOn: 'monday',
+  refreshSeconds: 300,
+  queries: { open: { where: [{ field: 'labels', in: ['$title', 'a.b'] }, { field: 'points', from: 0.5 }] } },
+  tiles: [{ id: tile, type: 'number', title: 'Open', width: 'third', query: 'open' }],
+});
+
 export const ids = { APP_1, DOC_FULL, DOC_NO_ARRAYS, DOC_NULL_INITIATOR };
 
 export const contentDocs = (): Record<string, unknown[]> => ({
@@ -89,6 +100,51 @@ export const contentDocs = (): Record<string, unknown[]> => ({
   prompts: [
     { _id: oid(), orgId: ORG_A, createdBy: USER_1, title: 'Weekly bugs', content: '  Explain List<String>\n', visibility: 'org', createdAt: new Date('2026-03-01T10:00:00.000Z'), updatedAt: new Date('2026-03-02T10:00:00.000Z') },
     { _id: oid(), orgId: ORG_B, createdBy: USER_2, title: 'Mine', content: 'private text', visibility: 'private', createdAt: new Date('2026-03-01T10:00:00.000Z'), updatedAt: new Date('2026-03-01T10:00:00.000Z') },
+  ],
+  dashboards: [
+    {
+      _id: oid(),
+      orgId: ORG_A,
+      ownerUserId: USER_2,
+      version: 3,
+      shareRevision: 4,
+      nextTile: 6,
+      definition: DASHBOARD('$now', 't5'),
+      savedBy: USER_2,
+      savedAt: at('2026-03-04T10:00:00.123Z'),
+      versions: [
+        { version: 1, definition: DASHBOARD('First', 't1'), savedBy: null, savedAt: at('2026-03-02T10:00:00.000Z') },
+        { version: 2, definition: DASHBOARD('Second', 't2'), savedBy: USER_1, savedAt: at('2026-03-03T10:00:00.000Z') },
+      ],
+      shares: [
+        { principalType: 'user', principalId: String(USER_2), sharedBy: USER_1, sharedAt: at('2026-03-02T11:00:00.000Z') },
+        { principalType: 'user', principalId: String(USER_1), sharedBy: null, sharedAt: at('2026-03-02T12:00:00.000Z') },
+      ],
+      handOvers: [
+        { userId: USER_2, at: at('2026-03-02T13:00:00.000Z') },
+        { userId: USER_1, at: at('2026-03-03T13:00:00.000Z') },
+      ],
+      createdAt: at('2026-03-02T10:00:00.000Z'),
+    },
+    {
+      _id: oid(),
+      orgId: ORG_B,
+      ownerUserId: USER_2,
+      version: 1,
+      shareRevision: 0,
+      nextTile: 2,
+      // a later version of the application may have written this one: it is copied as it is
+      definition: { schemaVersion: 9, title: 'From the future', whatever: [{ a: 1.5 }] },
+      savedBy: null,
+      savedAt: at('2026-03-01T10:00:00.000Z'),
+      versions: [],
+      shares: [],
+      handOvers: [],
+      repeatKey: 'k-1',
+      repeatDigest: 'd'.repeat(64),
+      place: 1,
+      createdAt: at('2026-03-01T10:00:00.000Z'),
+    },
   ],
   projects: [
     {

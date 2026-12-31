@@ -20,6 +20,7 @@ from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
     MAIL_SCHEMA_GENERATION,
+    MESSAGE_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
@@ -27,6 +28,7 @@ from app.schema.arango.documents import (
     agent_skills_schema,
     app_schema,
     mail_record_schema,
+    message_record_schema,
     record_group_schema,
     record_schema,
     user_schema,
@@ -96,6 +98,7 @@ RECORD_GROUPS_PINNED = {
     # here only; 4 is above both.
     4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
     5: "f071595bd793614ba9c9800663995b4e92e172ff1f1cf5421a506bb91c2af301",  # + CONTAINER groupType, CUSTOM SOURCE connectorName
+    6: "912ca3920d4140ed4f953d65dd4e90e92cc34a64feae08d3207a55138db8200e",  # + channelType, channelSharing
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -140,6 +143,12 @@ APPS_PINNED = {
     20: "f2d5a3f30aa713dcd2ae67f2d148832a408d1330ae03411c71a813369d794dc7",  # + accessLimitHeldBy
     21: "6dd2e2e0048bac3b0182bec5a2c3ed4d5cb8c215784b4cf19f11826def1628c8",  # + accessLimit NONE, the custom source's fields, accessCheckPending
     22: "17bb4fcbb5d93c357d3c06279514930abdb414959b45423232435d443392ea4d",  # + commentersBackfilled
+    23: "7551cd75354b554d17c7ebdcc048cf1c7dbf22682c85a646c79cfafb3facab9b",  # + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion
+    24: "8d37e7f29bc77611df6bb394398951709d8ea5a0e96d6da660d08d8ec5b010ca",  # + permissionWarnings
+}
+# Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
+MESSAGES_PINNED = {
+    1: "8bee417d8ffda7d5a258db46cf62e6d714c0ef1571c818dcdb7d8e1b6130b917",  # + hasAttachments, hasLinks, hasEdits, inThread
 }
 
 
@@ -187,6 +196,21 @@ def test_only_the_records_schema_message_is_a_narrowing() -> None:
     assert is_record_schema_error('{"errorNum":1620,"errorMessage":"Document does not match the record schema."}')
     assert not is_record_schema_error('{"errorNum":1620,"errorMessage":"Document does not match the file record schema."}')
     assert not is_record_schema_error('{"errorNum":1200,"errorMessage":"Document does not match the record schema."}')
+
+
+def test_the_messages_rule_hash_is_pinned_to_its_generation() -> None:
+    assert MESSAGE_SCHEMA_GENERATION in MESSAGES_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(message_record_schema) == MESSAGES_PINNED[MESSAGE_SCHEMA_GENERATION], (
+        "message_record_schema changed: raise MESSAGE_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(message_record_schema) == MESSAGE_SCHEMA_GENERATION
+
+
+def test_the_chat_flags_are_booleans_that_are_never_null() -> None:
+    """Absent is unknown; a stored null would read as neither, so the schema refuses it."""
+    props = message_record_schema["rule"]["properties"]
+    for name in ("hasAttachments", "hasLinks", "hasEdits"):
+        assert props[name] == {"type": "boolean"}, name
 
 
 def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
@@ -249,6 +273,7 @@ def test_the_agent_skills_rule_hashes_are_pinned_to_their_generation(
 # Change mail_record_schema's rule (MAIL_RECIPIENTS_STORED_MAX included) -> bump MAIL_SCHEMA_GENERATION, then pin the new hash here.
 MAILS_PINNED = {
     1: "0c7f7e79bd226b5b37e062303df7d7fe1340323b79ed30c10c851268c0b66fec",  # the address fields, the mailbox id, the attachment flag
+    2: "13e24aeec268938480425f66a7bf1c376636126c04749fde72e296385c5a1747",  # + isRead, flagStatus, importance, attachmentNames, listId, recipientsPartial
 }
 
 
@@ -278,6 +303,7 @@ _LEDGER_TABLES = (
     "agent_skills",
     "agent_skill_versions",
     "mails",
+    "messages",
 )
 _LEDGER_LINE = re.compile(
     rf"({'|'.join(_LEDGER_TABLES)}) ([1-9][0-9]*) ([0-9a-f]{{64}})"
@@ -334,6 +360,7 @@ _TABLES = {
     "agent_skills": AGENT_SKILLS_PINNED,
     "agent_skill_versions": AGENT_SKILL_VERSIONS_PINNED,
     "mails": MAILS_PINNED,
+    "messages": MESSAGES_PINNED,
 }
 _H1, _H2, _H3 = "1" * 64, "2" * 64, "3" * 64
 _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"

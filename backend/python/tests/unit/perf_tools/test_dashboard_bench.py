@@ -3,11 +3,13 @@ it measured something else than it says. Its numbers need a real store and are n
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import datetime as dt
 import functools
 import inspect
 import json
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -16,10 +18,11 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
 from app.core import org_context
+from app.modules.dashboards.evaluator import apart
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import SCAN_CAP
 from app.modules.retrieval.record_query.model import MAX_GROUPS, RecordQuery
-from tests.perf.dashboards import tiles
+from tests.perf.dashboards import many_people, tiles
 from tests.perf.dashboards.big_source import CLOCK, Source, spread
 from tests.unit.modules.retrieval.record_query_reference import world as w
 from tests.unit.modules.retrieval.record_query_reference.memory_store import (
@@ -382,3 +385,104 @@ async def test_the_page_report_keeps_stopped_runs_apart_and_counts_the_loads_the
 def test_the_spread_of_one_run_is_that_run() -> None:
     assert spread([5.0]) == {"runs": 1, "p50": 5.0, "p95": 5.0, "p99": 5.0, "max": 5.0}
     assert spread([float(n) for n in range(1, 101)]) == {"runs": 100, "p50": 50.0, "p95": 95.0, "p99": 99.0, "max": 100.0}
+
+
+# --- many people at once ----------------------------------------------------------------------------------------------------------
+
+async def test_the_page_of_many_people_counts_what_was_written() -> None:
+    """Six tiles, asked for in three requests, and for each person the numbers their page must show."""
+    graph, size, people = AsyncMock(), 1_000, 7
+    source = Source(graph, "org-t")
+    await many_people.write_source(source, size, people)
+    assert [len(group) for group in apart(many_people.page(source))] == [4, 1, 1]
+    written = [ticket for call in graph.batch_upsert_records.await_args_list for ticket in call.args[0]]
+    held = {e["_from"].split("/")[1]: e["_to"] for call in graph.batch_create_entity_relations.await_args_list for e in call.args[0]}
+    for who in range(people):
+        mine = [r for r in written if held[r.id].endswith(f"-u-{many_people.person(who)}")]
+        team = [r for r in written if r.record_group_id == source.container("team")]
+        want = [n for some in (written, mine, team) for n in (len(some), sum(r.status == "OPEN" for r in some))]
+        assert many_people.wanted(size, people, who) == want
+
+
+def test_a_number_the_source_cannot_give_is_named() -> None:
+    def said(*values: tuple[str, int | None]) -> list[dict[str, Any]]:
+        return [{"tile": f"t{n + 1}", "status": status, "value": value} for n, (status, value) in enumerate(values)]
+
+    whole, part = many_people.wanted(1_000, 50, 0), "partial"
+    right = said(("ok", whole[0]), (part, whole[1] - 1), ("ok", whole[2]), ("failed", None), (part, whole[4]), ("ok", whole[5]))
+    off = said(("ok", whole[0] - 1), (part, whole[1] + 1), ("ok", whole[2]), ("failed", None), (part, None), ("ok", whole[5]))
+    assert many_people.wrong([(right, [])], 1_000, 50) == []
+    assert [line.split(":")[0] for line in many_people.wrong([(off, [])], 1_000, 50)] == ["p0, t1", "p0, t2"]
+
+
+def test_the_load_of_many_people_stops_when_its_store_is_not_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NEO4J_IT_URI", raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        many_people.main(["--store", "neo4j"])
+    assert "NEO4J_IT_URI" in str(stopped.value.code)
+
+
+def test_a_source_too_small_for_the_chat_beside_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEO4J_IT_URI", "bolt://nowhere")
+    least = many_people.CHAT_RECORDS * many_people.TEAM_SHARE
+    with pytest.raises(SystemExit) as stopped:
+        many_people.main(["--store", "neo4j", "--people", "2", "--size", str(least - 1)])
+    assert stopped.value.code == 2
+    run = AsyncMock(return_value=0)
+    monkeypatch.setattr(many_people, "bench", run)
+    assert many_people.main(["--store", "neo4j", "--people", "2", "--size", str(least)]) == 0
+
+
+async def test_a_chat_read_that_fails_fails_the_measurement(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads = 0
+
+    async def read(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        nonlocal reads
+        reads += 1
+        raise PermissionError("not theirs")
+
+    monkeypatch.setattr(many_people, "get_entity_access_context", read)
+    with pytest.raises(ExceptionGroup) as failed:
+        async with many_people.chatting(Source(AsyncMock(), "org-t")):
+            await asyncio.sleep(0.01)
+    assert (failed.group_contains(PermissionError), reads) == (True, 1)
+
+
+async def test_the_chat_ends_with_what_it_runs_beside(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def read(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(many_people, "get_entity_access_context", read)
+    async with many_people.chatting(Source(AsyncMock(), "org-t")) as took:
+        await asyncio.sleep(0.01)
+    assert len(took) == 1  # still waiting at the end: it counts with what it waited
+
+
+@pytest.mark.parametrize("wrong_at", [None, 0, 3, 6])
+async def test_a_wrong_number_in_any_page_is_an_exit_code(monkeypatch: pytest.MonkeyPatch, wrong_at: int | None) -> None:
+    """Of the page that warms the store up, of one opened alone, and of those opened together."""
+    calls = 0
+
+    async def measure(*_: Any, **__: Any) -> dict[str, Any]:  # noqa: ANN401
+        nonlocal calls
+        calls += 1
+        return {"tiles": {"ok": 6}, "wrong": ["p0, t1: 2, the source holds 1"] if calls - 1 == wrong_at else [], "page complete s": {"max": 1.0}}
+
+    @contextlib.asynccontextmanager
+    async def beside(_: Any) -> AsyncIterator[list[float]]:  # noqa: ANN401
+        yield [1.0]
+
+    @contextlib.asynccontextmanager
+    async def store(_: str) -> AsyncIterator[AsyncMock]:
+        yield AsyncMock(count_nodes_by_filters=AsyncMock(return_value=1_000))
+
+    monkeypatch.setattr(many_people, "measure", measure)
+    monkeypatch.setattr(many_people, "chatting", beside)
+    monkeypatch.setattr(many_people, "open_store", store)
+    monkeypatch.setattr(many_people, "IDLE_SECONDS", 0)
+    args = SimpleNamespace(store="neo4j", reuse="org-bench-1000-x", size=1_000, people=2, alone=2, turns=[0, 8], json=None)
+    try:
+        assert await many_people.bench(args) == (wrong_at is not None)
+    finally:
+        logging.disable(logging.NOTSET)
+    assert calls == 7

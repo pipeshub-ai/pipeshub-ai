@@ -18,6 +18,7 @@ from logging import Logger
 from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi.responses import StreamingResponse
@@ -97,7 +98,7 @@ from app.connectors.sources.zendesk import (
     oauth_urls,  # noqa: F401 - registers the OAuth URL rule the router and token refresh apply
 )
 from app.connectors.sources.zendesk.common.apps import ZendeskApp
-from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
+from app.connectors.sources.zendesk.declaration import zendesk_declaration
 from app.connectors.utils.value_mapper import ValueMapper
 from app.ee.permission_sync.zendesk import (
     ALL_TICKETS_GROUP_ID,
@@ -177,6 +178,12 @@ STAFF_ROLES = ["agent", "admin"]
 # Sideloaded users are looked up while their page is processed, so one page is all that
 # has to fit. Bounded because the connector process outlives any one sync.
 SIDELOADED_USER_CACHE_SIZE = 20_000
+# The same bound for the names and metric sets the ticket pages sideload to name a ticket's built-in values.
+SIDELOADED_NAME_CACHE_SIZE = 20_000
+# Asked of the ticket pages only while values are written: they name a ticket's brand and form and carry its solved
+# time. Sideloads the Tickets API lists for many tickets; ``slas`` is single-ticket only, so it is not asked.
+# https://developer.zendesk.com/documentation/api-basics/working-with-data/side_loading/
+VALUE_SIDELOADS = "organizations,brands,ticket_forms,metric_sets"
 PAGE_SIZE = 100
 # show_many returns at most 100 tickets per call.
 SHOW_MANY_TICKETS_LIMIT = 100
@@ -209,9 +216,14 @@ FOLDER_CUSTOMER_GROUPS_DROPPED_AT = 3
 # 3: no tags, agent-only status label, assignee or submitting agent; staff named as end users see
 # them. A requester given READ reads the ticket's one stored copy.
 TICKET_GRANT_MODEL = 3
-# 4: model 3 plus the ticket's custom field values. Only while values are written, so tickets are
-# re-read once when writing starts, and not before.
+# 4: model 3 plus the ticket's custom field values and built-in values (``custom_fields.BUILTIN_SPECS``). Only while
+# values are written, so tickets are re-read once when writing starts, and not before. That re-read also gives the
+# tickets synced before it their due date, which ships in the same release so that no ticket reads "no due date" for
+# want of a read.
 TICKET_VALUES_MODEL = 4
+# The most tickets kept by id (``dueDatePendingIds``) to read again for the due date a run could not name because the
+# account's time zone was unread. Past it ``dueDatesBeyondRetry`` asks for one full read once the zone reads again.
+DUE_DATE_RETRY_CAP = 500
 # Bumped when what indexing stores for an article changes while its body does not (2: a staff
 # comment author is named by their alias). Part of the revision, so the articles an earlier model
 # indexed are re-read once and, their revision moving, indexed again.
@@ -234,6 +246,10 @@ NOT_ADMIN_MESSAGE = (
     "incremental ticket and user exports, which only admins may call, so reconnect it "
     "with a Zendesk admin account."
 )
+
+
+class AccountTimeZoneUnread(Exception):
+    """The account's time zone, which names a task's due day, could not be read this run."""
 
 
 class ZendeskAuthError(Exception):
@@ -420,6 +436,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # The catalog generation this run started over: it restricts only that one (``AttributeKit.restrict_stored``).
         self._ticket_fields_generation: str | None = None
         self._ticket_values_unwritten = False
+        # Built-in fields some ticket this run held a value of that could not be read (``builtin_values``).
+        self._ticket_values_unread: set[str] = set()
+        self._sideloaded_names: dict[str, OrderedDict[str, str]] = {
+            "organizations": OrderedDict(), "brands": OrderedDict(), "ticket_forms": OrderedDict()}
+        self._sideloaded_metric_sets: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        # The account's time zone, which names a task's due day (``_due_date``); read once a run, when a ticket first has
+        # a due date. ``False``: this run's read failed, so such tickets keep their stored due date and are read again.
+        self._account_time_zone: ZoneInfo | bool | None = None
+        # Tickets saved this run with their stored due date because the zone was unread (``dueDatePendingIds``).
+        self._due_dates_unread: set[str] = set()
         # Tickets still set aside (pendingTicketIds) when the last ticket run ended: their values were never read.
         self._ticket_ids_pending = False
         self._stale_help_center_group_ids: list[str] = []
@@ -459,7 +485,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         await notify_init_failed(self, "Zendesk", error)
 
     def connector_declaration(self) -> ConnectorDeclaration | None:
-        return ZENDESK_DECLARATION
+        return zendesk_declaration()
 
     async def _get_fresh_datasource(self) -> ZendeskDataSource:
         """Resolve the data source for every Zendesk API call.
@@ -595,6 +621,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._category_id_to_data.clear()
         self._org_id_to_data.clear()
         self._unanswered_org_ids.clear()
+        for names in self._sideloaded_names.values():
+            names.clear()
+        self._sideloaded_metric_sets.clear()
+        self._account_time_zone = None
+        self._due_dates_unread = set()
 
         self.sync_filters, self.indexing_filters = await load_connector_filters(
             self.config_service,
@@ -971,6 +1002,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._ticket_fields = DefinitionsPass(())
         self._ticket_fields_read = False
         self._ticket_values_unwritten = False
+        self._ticket_values_unread = set()
         if self._ticket_fields_generation is None:
             # The run-start read failed; the lease is still this run's, so the walk can read it before it may restrict.
             await self._read_ticket_fields_generation()
@@ -985,7 +1017,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 await self._restrict_unconfirmed_ticket_fields()
                 return
             found = await self._ticket_field_kit().register(
-                self.config_service, self.data_entities_processor.org_id, read_definitions([fields]),
+                self.config_service, self.data_entities_processor.org_id,
+                read_definitions([fields, list(custom_fields.BUILTIN_DEFINITIONS)]),
                 floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id),
             )
         except ZendeskAuthError:
@@ -1045,12 +1078,28 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return
         record.source_version = updated_at
         if self._ticket_fields_read:
-            record.source_attributes = self._ticket_field_kit().values(ticket_data, self._ticket_fields.fetched)
+            builtin, unread = custom_fields.builtin_values(ticket_data, self._ticket_names())
+            self._ticket_values_unread |= unread
+            record.source_attributes = self._ticket_field_kit().values(
+                {**ticket_data, custom_fields.BUILTIN_VALUES: builtin}, self._ticket_fields.fetched)
         elif entities.writes_claims(self.connector_name):
             record.source_attributes = {}
         else:
             stored = getattr(existing, "source_attributes", None)
             record.source_attributes = stored if isinstance(stored, dict) else None
+
+    def _ticket_names(self) -> custom_fields.TicketNames:
+        return custom_fields.TicketNames(
+            organizations=self._sideloaded_names["organizations"], brands=self._sideloaded_names["brands"],
+            forms=self._sideloaded_names["ticket_forms"], metric_sets=self._sideloaded_metric_sets,
+        )
+
+    @staticmethod
+    def _ticket_includes(base: str) -> str:
+        """``base``, plus what names a ticket's built-in values while values are written."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return base
+        return ",".join(dict.fromkeys([*base.split(","), *VALUE_SIDELOADS.split(",")]))
 
     async def _write_ticket_values(self, records: list[Record]) -> list[str]:
         """Values chunk 1 of tickets just upserted, as claims. Returns the tickets whose write failed: set aside and
@@ -1079,6 +1128,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return
         complete = (every_ticket_read and self._ticket_sync_complete and not self._ticket_values_unwritten
                     and not self._ticket_ids_pending)
+        # A value some ticket held that this run could not read is stored on that ticket as unreadable (unknown), so
+        # it does not keep the key from ``indexed``: held back, a value that is never readable (a channel Zendesk added)
+        # would owe a full read of every ticket on every run.
+        if self._ticket_values_unread:
+            log_event(self.logger, "zendesk.ticket_values.unread", level=logging.WARNING,
+                      connector_id=self.connector_id, fields=",".join(sorted(self._ticket_values_unread)))
         saved = await self._ticket_field_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id, self._ticket_fields.definitions,
             self._ticket_fields.fetched.values(), complete=complete, log=self.logger,
@@ -1202,6 +1257,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # The export cursor moves past a ticket whose comments failed, so it is kept
         # here and re-read by id every sync until it goes through.
         retried_ids = [str(ticket_id) for ticket_id in saved_state.get("pendingTicketIds") or []]
+        # Saved with their stored due date while the account's zone was unread: read again only once it reads, so a
+        # lasting failure costs one settings call a run, not a read of every such ticket.
+        due_carried = {str(ticket_id) for ticket_id in saved_state.get("dueDatePendingIds") or []} - set(retried_ids)
+        due_beyond = bool(saved_state.get("dueDatesBeyondRetry"))
+        due_full_read = False
+        if (due_carried or due_beyond) and await self._account_zone_readable():
+            retried_ids += sorted(due_carried)
+            due_carried = set()
+            # The tickets past the cap are not known by id: the full read that the cleared model asks for reaches them.
+            due_full_read, due_beyond = due_beyond, False
         self._tickets_unsettled = False
         pending_ticket_ids = await self._retry_pending_tickets(retried_ids)
         rewritten_ids = set(retried_ids) - pending_ticket_ids
@@ -1210,7 +1275,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "incremental_tickets",
                 start_time=start_time,
                 cursor=cursor,
-                include="users,groups,organizations",
+                include=self._ticket_includes("users,groups,organizations"),
             )
             if (
                 cursor
@@ -1286,6 +1351,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "lastCursor": next_cursor,
                         "resetId": reset_id,
                         "pendingTicketIds": sorted(pending_ticket_ids),
+                        **self._due_date_state(due_carried, beyond=due_beyond or due_full_read),
                         "grantModel": self._page_checkpoint_model(
                             saved_state, rebuild_over_stored=rebuild_over_stored
                         ),
@@ -1321,7 +1387,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
                 await self.records_sync_point.update_sync_point(
                     SYNC_POINT_KEY,
-                    {**state, "pendingTicketIds": sorted(pending_ticket_ids)},
+                    {**state, "pendingTicketIds": sorted(pending_ticket_ids),
+                     **self._due_date_state(due_carried, beyond=due_beyond or due_full_read)},
                 )
             return synced
 
@@ -1348,7 +1415,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
                 await self.records_sync_point.update_sync_point(
                     SYNC_POINT_KEY,
-                    {**state, "pendingTicketIds": sorted(pending_ticket_ids)},
+                    {**state, "pendingTicketIds": sorted(pending_ticket_ids),
+                     **self._due_date_state(due_carried, beyond=due_beyond or due_full_read)},
                 )
                 return synced
             removed += outside_filters
@@ -1368,10 +1436,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "lastCursor": None,
                 "resetId": reset_id,
                 "pendingTicketIds": sorted(pending_ticket_ids),
+                **self._due_date_state(due_carried, beyond=due_beyond),
                 # A retried ticket that raised, or a quarantined one whose stored copy could not be
-                # deleted, may still hold what the older model stored.
+                # deleted, may still hold what the older model stored. Cleared, the next run reads every ticket.
                 "grantModel": (
-                    saved_state.get("grantModel") if self._tickets_unsettled else self._ticket_model()
+                    None if due_full_read
+                    else saved_state.get("grantModel") if self._tickets_unsettled else self._ticket_model()
                 ),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
@@ -1544,7 +1614,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     datasource.show_ticket,
                     "zendesk/show_ticket",
                     ticket_id=int(ticket_id),
-                    include="users",
+                    include=self._ticket_includes("users"),
                 )
             except Exception as e:
                 log_skipped_part(self.logger, e, "Zendesk: retry of ticket %s failed: %s", ticket_id, e)
@@ -1657,7 +1727,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     datasource.show_multiple_tickets,
                     "zendesk/show_multiple_tickets",
                     ids=",".join(chunk),
-                    include="users,groups,organizations",
+                    include=self._ticket_includes("users,groups,organizations"),
                 )
             except Exception as e:
                 self.logger.warning(f"Zendesk: show_multiple_tickets failed: {e}")
@@ -1933,6 +2003,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             reporter_source_id=str(ticket_data.get("requester_id")) if ticket_data.get("requester_id") else None,
             creator_name=self._name_end_users_see(submitter) if submitted_by_requester else None,
             creator_source_timestamp=created_at,
+            due_date=await self._due_date(ticket_data.get("due_at"), str(ticket_id), existing_record),
             related_external_records=self._parse_ticket_links(ticket_data),
             preview_renderable=False,
         )
@@ -1964,6 +2035,112 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             keeps_org_grant=keeps_org_grant,
         )
         return record, permissions
+
+    async def _due_date(self, value: object, ticket_id: str, existing: Record | None) -> int | None:
+        """A task's due date as the midnight UTC that starts its day in the account's time zone. Zendesk returns
+        ``due_at`` to end users too (Requests API), so every reader of the ticket may see it.
+
+        Written only with the ticket values (``SOURCE_ATTRIBUTES_WRITE``), whose first run re-reads every ticket: written
+        earlier, the tickets no run re-read would read "no due date" beside ones that have it.
+
+        Zendesk takes a date only and stores an instant "based on the time zone of the user who set the due time", so
+        the UTC date of that instant is the day before for anyone east of UTC+12. The account's zone is the one every
+        user profile starts with. While the zone cannot be read the ticket keeps its stored due date, so its content and
+        grants are still saved, and it is read again by id once a run reads the zone. Raises when the instant cannot be
+        read, since a due date left out would read as none."""
+        if not entities.SOURCE_ATTRIBUTES_WRITE:
+            return None
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str):
+            raise ValueError("due_at is not a timestamp")
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            day = parsed.date()
+        else:
+            try:
+                zone = await self._account_zone()
+            except AccountTimeZoneUnread:
+                kept = await self._stored_due_date(ticket_id, existing)
+                self._due_dates_unread.add(ticket_id)
+                return kept
+            day = parsed.astimezone(zone).date()
+        return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp() * 1000)
+
+    async def _stored_due_date(self, ticket_id: str, existing: Record | None) -> int | None:
+        """The due date the stored ticket holds. The external-id lookup gives a base ``Record``, which carries none, so
+        the typed ticket is read. A read that fails raises: the ticket is then set aside, never saved without its date."""
+        if existing is None:
+            return None
+        typed = await self.data_entities_processor.get_typed_record_by_external_id(
+            self.connector_id, ticket_id, raise_on_error=True)
+        if typed is None:
+            return None
+        if not isinstance(typed, TicketRecord):
+            raise TypeError("the stored record of a ticket is not a ticket")
+        return typed.due_date
+
+    async def _account_zone_readable(self) -> bool:
+        try:
+            await self._account_zone()
+        except AccountTimeZoneUnread:
+            return False
+        return True
+
+    def _due_date_state(self, carried: set[str], *, beyond: bool) -> dict[str, Any]:
+        """The sync point's record of tickets saved without their due date: ``carried`` from earlier runs that were
+        not read again, and this run's. Bounded; past the cap ``dueDatesBeyondRetry`` stands for the rest."""
+        pending = sorted(carried | self._due_dates_unread)
+        return {
+            "dueDatePendingIds": pending[:DUE_DATE_RETRY_CAP],
+            "dueDatesBeyondRetry": beyond or len(pending) > DUE_DATE_RETRY_CAP,
+        }
+
+    async def _account_zone(self) -> ZoneInfo:
+        """The account's IANA time zone (``localization.iana_time_zone`` of the account settings), read once a run."""
+        if isinstance(self._account_time_zone, ZoneInfo):
+            return self._account_time_zone
+        if self._account_time_zone is False:
+            raise AccountTimeZoneUnread
+        # Which step failed, and Zendesk's status: a refused read (403, a token without account_settings:read) needs
+        # an admin, a settings answer naming no zone does not. Zendesk's own error text stays out of the log.
+        reason, status = "unanswered", None
+        try:
+            response = await self._call_api_with_retry(self._show_account_settings, "zendesk/account_settings")
+            status = response.status_code
+            if not response.success:
+                reason = "refused"
+                raise AccountTimeZoneUnread("the account settings read was refused")
+            data = response.data if isinstance(response.data, dict) else {}
+            name = ((data.get("settings") or {}).get("localization") or {}).get("iana_time_zone")
+            if not isinstance(name, str) or not name.strip():
+                reason = "no_zone"
+                raise AccountTimeZoneUnread("the account settings name no time zone")
+            reason = "unknown_zone"
+            zone = ZoneInfo(name.strip())
+        except ZendeskAuthError:
+            raise
+        except Exception as e:
+            self._account_time_zone = False
+            error_class.log_failure(self.logger, "zendesk.account_time_zone.unread", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id, reason=reason,
+                                    status_code=status)
+            raise AccountTimeZoneUnread from e
+        self._account_time_zone = zone
+        return zone
+
+    async def _show_account_settings(self) -> ZendeskResponse:
+        """``GET /api/v2/account/settings`` (allowed for agents)."""
+        datasource = await self._get_fresh_datasource()
+        response = await datasource.http.execute(HTTPRequest(url=f"{self.base_url}/account/settings.json", method="GET"))
+        ok = response.status < HTTP_ERROR_STATUS
+        return ZendeskResponse(
+            success=ok,
+            data=response.json() if ok and response.is_json else None,
+            error=None if ok else response.text()[:300],
+            status_code=response.status,
+            headers=response.headers,
+        )
 
     async def _has_stored_org_grant(self, record_id: str, organization_id: Any) -> bool:
         """Whether the stored ticket already carries its organization's org_ grant.
@@ -2335,7 +2512,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         if remaining:
             # Zendesk does not touch a deleted group's tickets, so the export never
             # re-files them; re-read them here or the folder outlives its group.
-            await self._retry_pending_tickets(await self._ticket_ids_in_groups(remaining))
+            ticket_ids = await self._ticket_ids_in_groups(remaining)
+            await self._keep_due_dates_for_reread(ticket_ids)
+            await self._retry_pending_tickets(ticket_ids)
             remaining = await self._delete_empty_record_groups(
                 remaining, with_customer_groups=True
             )
@@ -2345,6 +2524,23 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "groupIds": sorted(current | set(remaining)),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
+        )
+
+    async def _keep_due_dates_for_reread(self, ticket_ids: list[str]) -> None:
+        """While the account's zone is unread, put the tickets the group cleanup is about to re-read on
+        ``dueDatePendingIds`` first. The re-read saves each one under its new group with its stored due date; recorded
+        only after it, a run stopped in between would leave a ticket no later run reads again (its group is gone, and
+        it is unchanged). A ticket without a due date costs one read once the zone reads."""
+        if not (entities.SOURCE_ATTRIBUTES_WRITE and ticket_ids) or await self._account_zone_readable():
+            return
+        state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+        carried = {str(ticket_id) for ticket_id in state.get("dueDatePendingIds") or []}
+        if set(ticket_ids) <= carried:
+            return
+        await self.records_sync_point.update_sync_point(
+            SYNC_POINT_KEY,
+            {**state, **self._due_date_state(carried | set(ticket_ids),
+                                             beyond=bool(state.get("dueDatesBeyondRetry")))},
         )
 
     async def _ticket_ids_in_groups(self, external_group_ids: list[str]) -> list[str]:
@@ -3895,6 +4091,32 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         for group in self._extract_list(payload, "groups"):
             if group.get("id") is not None and not group.get("deleted"):
                 self._group_id_to_data[str(group["id"])] = group
+        self._cache_value_sideloads(payload)
+
+    def _cache_value_sideloads(self, payload: dict[str, Any]) -> None:
+        """The names and metric sets a page sideloads, kept by id. Merged rather than replaced: other calls (a
+        ticket's comments) sideload too, between a ticket page and its tickets."""
+        if not isinstance(payload, dict):
+            return
+        for key, names in self._sideloaded_names.items():
+            for item in self._extract_list({key: payload.get(key)}, key):
+                name = str(item.get("name") or "").strip()
+                if item.get("id") is not None and name:
+                    names[str(item["id"])] = name
+                    names.move_to_end(str(item["id"]))
+            while len(names) > SIDELOADED_NAME_CACHE_SIZE:
+                names.popitem(last=False)
+        metric_sets = self._extract_list({"metric_sets": payload.get("metric_sets")}, "metric_sets")
+        # Asked of one ticket, a sideload may come as one object.
+        single = payload.get("metric_set")
+        if isinstance(single, dict):
+            metric_sets = [*metric_sets, single]
+        for metric_set in metric_sets:
+            if metric_set.get("ticket_id") is not None:
+                self._sideloaded_metric_sets[str(metric_set["ticket_id"])] = metric_set
+                self._sideloaded_metric_sets.move_to_end(str(metric_set["ticket_id"]))
+        while len(self._sideloaded_metric_sets) > SIDELOADED_NAME_CACHE_SIZE:
+            self._sideloaded_metric_sets.popitem(last=False)
 
     async def _get_start_time(
         self, sync_point_key: str = SYNC_POINT_KEY, *, ignore_checkpoint: bool = False

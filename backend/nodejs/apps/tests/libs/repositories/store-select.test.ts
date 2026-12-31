@@ -119,7 +119,7 @@ describe('DOC_STORE switch', () => {
       // the edition's branches are waited for too; a key is a branch, so one both name counts once
       const withEdition = (shipped: string[]) => [...new Set([...shipped, ...Object.keys(EDITION_SCHEMA_REQUIREMENTS)])].sort()
       const keys = () => Object.keys(schemaRequirements()).sort()
-      const shipped = ['content', 'conversation', 'harness', 'identity', 'integrations', 'oauth', 'platform', 'platform_data']
+      const shipped = ['content', 'conversation', 'dashboards', 'harness', 'identity', 'integrations', 'oauth', 'platform', 'platform_data']
       const all = withEdition(shipped)
       expect(keys()).to.deep.equal(all)
       process.env.DOC_STORE_MONGO_REPOS = '*'
@@ -128,6 +128,8 @@ describe('DOC_STORE switch', () => {
       expect(keys()).to.deep.equal(all) // saved searches still need their tables
       process.env.DOC_STORE_MONGO_REPOS = 'document,project,prompt'
       expect(keys()).to.deep.equal(withEdition(shipped.filter((b) => b !== 'content')))
+      process.env.DOC_STORE_MONGO_REPOS = 'dashboard'
+      expect(keys()).to.deep.equal(withEdition(shipped.filter((b) => b !== 'dashboards')))
       process.env.DOC_STORE_MONGO_REPOS = 'oauth-app,oauth-token,identity-lookup,delegation'
       expect(keys()).to.deep.equal(withEdition(shipped.filter((b) => b !== 'oauth')))
       process.env.DOC_STORE_MONGO_REPOS = 'slack-thread'
@@ -138,7 +140,7 @@ describe('DOC_STORE switch', () => {
       expect(keys()).to.include('identity') // an OAuth app takes its slug number from the identity tables
       process.env.DOC_STORE_MONGO_REPOS = 'conversation,semantic-search'
       expect(keys()).to.deep.equal(all) // citation verification rows still need their table
-      process.env.DOC_STORE_MONGO_REPOS = 'conversation,semantic-search,citation-verification,document,project,prompt,notification,mail-log,outbox,connectors-config,oauth-app,oauth-token,identity-lookup,delegation,slack-thread,slack-user-link,identity,credential,user,group,org,org-auth-config,activity,picture,reset-link,org-metrics-job,session-family,used-address'
+      process.env.DOC_STORE_MONGO_REPOS = 'conversation,semantic-search,citation-verification,dashboard,document,project,prompt,notification,mail-log,outbox,connectors-config,oauth-app,oauth-token,identity-lookup,delegation,slack-thread,slack-user-link,identity,credential,user,group,org,org-auth-config,activity,picture,reset-link,org-metrics-job,session-family,used-address'
       expect(keys()).to.deep.equal(withEdition(['platform', 'harness'])) // the harness has no per-store fallback: its branch is needed under postgres
     })
 
@@ -147,7 +149,7 @@ describe('DOC_STORE switch', () => {
       const { EDITION_SCHEMA_REQUIREMENTS } = require('../../../src/edition') as typeof import('../../../src/edition')
       delete process.env.DOC_STORE_MONGO_REPOS
       const shipped = schemaRequirements()
-      const names = ['content', 'conversation', 'harness', 'identity', 'integrations', 'oauth', 'platform', 'platform_data']
+      const names = ['content', 'conversation', 'dashboards', 'harness', 'identity', 'integrations', 'oauth', 'platform', 'platform_data']
       for (const [branch, need] of Object.entries(EDITION_SCHEMA_REQUIREMENTS))
         if (!names.includes(branch)) expect(shipped[branch], branch).to.deep.equal(need)
       // an edition that names a branch of its own, and one that also names a shipped branch with a looser requirement

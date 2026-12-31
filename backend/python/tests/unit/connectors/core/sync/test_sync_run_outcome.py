@@ -301,6 +301,40 @@ async def test_a_connector_that_reports_no_items_leaves_the_stored_ones() -> Non
     assert Keys.ACTION_ITEMS not in _idle_write(gp)
 
 
+async def test_what_a_run_could_not_match_is_stored_as_text_for_the_status_route() -> None:
+    from app.services.permissions.access_status import status
+
+    gp = _graph_provider()
+    found = [{"code": "github_people_not_linked", "items": 2, "people": ["ann", "bob"]}]
+
+    async def reports_people() -> None:
+        connector.last_permission_warnings = found
+
+    connector = _connector(reports_people)
+
+    await run_sync_task(connector, "c1", gp, _LOG)
+
+    written = _idle_write(gp)
+    assert isinstance(written[Keys.PERMISSION_WARNINGS], str)
+    assert status(written)["warnings"] == [{**found[0], "container": None, "fix": None}]
+
+
+async def test_an_empty_report_clears_the_stored_warnings_and_none_leaves_them() -> None:
+    gp = _graph_provider()
+
+    async def everybody_is_linked() -> None:
+        connector.last_permission_warnings = []
+
+    connector = _connector(everybody_is_linked)
+
+    await run_sync_task(connector, "c1", gp, _LOG)
+    assert Keys.PERMISSION_WARNINGS in _idle_write(gp) and _idle_write(gp)[Keys.PERMISSION_WARNINGS] is None
+
+    gp = _graph_provider()
+    await run_sync_task(_connector(_ok), "c1", gp, _LOG)
+    assert Keys.PERMISSION_WARNINGS not in _idle_write(gp)
+
+
 async def test_eta_in_sync_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     """A connector that reads version times gets what is still owed in the summary the run stores; others are unchanged."""
     import json
