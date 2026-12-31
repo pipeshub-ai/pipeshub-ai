@@ -61,7 +61,8 @@ def test_the_flag_is_written_only_when_the_save_read_it() -> None:
     assert record(False).to_arango_record()["inThread"] is False
     assert MessageRecord.from_arango_record({"inThread": True}, {
         "_key": "k", "orgId": "o", "recordName": "m", "recordType": "MESSAGE", "externalRecordId": "1.0",
-        "version": 0, "origin": "CONNECTOR"}).in_thread is True
+        "version": 0, "origin": "CONNECTOR", "connectorId": "c", "createdAtTimestamp": 1,
+        "updatedAtTimestamp": 1}).in_thread is True
 
 
 @CONNECTORS
