@@ -1,4 +1,9 @@
 import { expect } from 'chai';
+import {
+  buildSlackTableBlocksFromMarkdownSegment,
+  parseMarkdownTableCells,
+  splitMarkdownMessageIntoTableAwareSegments,
+} from '../../../src/integrations/slack-bot/src/helpers';
 import { markdownToSlackMrkdwn, markdownToText } from '../../../src/integrations/slack-bot/src/utils/md_to_mrkdwn';
 
 describe('slack-bot/utils/md_to_mrkdwn headings', () => {
@@ -30,4 +35,26 @@ describe('slack-bot/utils/md_to_mrkdwn headings', () => {
       expect((used.user + used.system) / 1e6).to.be.below(3); // CPU seconds; it took over 5
     });
   }
+});
+
+describe('slack-bot tables', () => {
+  const table = '| Ticket | Status |\n|---|---|\n| Pay \\| now | Open |\n| C:\\dir | Done |';
+
+  it('keep a cell that holds a pipe in one piece', () => {
+    expect(markdownToSlackMrkdwn(table)).to.equal(
+      '```\n| Ticket    | Status |\n| --------- | ------ |\n| Pay | now | Open   |\n| C:\\dir    | Done   |\n```',
+    );
+    expect(parseMarkdownTableCells('| Pay \\| now | Open |')).to.deep.equal(['Pay | now', 'Open']);
+    expect(parseMarkdownTableCells('| a | b |')).to.deep.equal(['a', 'b']);
+  });
+
+  it('leave out no row of a long table', () => {
+    const rows = Array.from({ length: 500 }, (_, i) => `| T-${i} | Open |`);
+    const [segment] = splitMarkdownMessageIntoTableAwareSegments(
+      ['| Ticket | Status |', '|---|---|', ...rows].join('\n'),
+    );
+    if (segment?.type !== 'table') throw new Error('not a table');
+    const shown = JSON.stringify(buildSlackTableBlocksFromMarkdownSegment(segment)).match(/T-\d+/g) ?? [];
+    expect(shown).to.deep.equal(rows.map((row) => /T-\d+/.exec(row)?.[0]));
+  });
 });

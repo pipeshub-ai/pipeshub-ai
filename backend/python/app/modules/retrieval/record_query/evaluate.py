@@ -699,6 +699,9 @@ class Tally:
     # Records a state category condition could not judge, by their raw status: a
     # status that maps to no state category, never guessed into one.
     no_state_category: Counter[str] = field(default_factory=Counter)
+    # Every row a figure here speaks of: the matches, those left out for a value they lack and the undecided ones. One
+    # that just doesn't match is in none, and nothing tells of it.
+    told: set[str] = field(default_factory=set)
 
 
 def record_type(row: Row) -> str:
@@ -709,6 +712,8 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
     out = Tally()
     for row in rows:
         verdict = settle(query.where, row)
+        if verdict.value is not False or verdict.absent or verdict.never_carried:
+            out.told.add(str(row["_key"]))
         if verdict.value is True:
             out.matched.append(row)
             out.included.update(verdict.included)

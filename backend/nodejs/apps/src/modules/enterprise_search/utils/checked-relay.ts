@@ -13,7 +13,10 @@ import type { LiveAnswerSnapshot } from '../services/conversation/turn/turn-exte
 import { CHAT_ERROR_MESSAGES } from './chat-error-messages';
 import type { StreamRelay } from './relay-events';
 import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
-import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
+import {
+  parseSourcesRead,
+  readByAsker,
+} from '../../agent-harness/domain/sources-read';
 
 const logger = Logger.getInstance({ service: 'Checked relay' });
 
@@ -235,9 +238,10 @@ export class CheckedRelay {
     this.heard = said.readSoFar;
     const read = parseSourcesRead(said.readSoFar);
     if (read === undefined) return false;
+    const ids = readByAsker(read);
     return read.asAgent === true
-      ? sources.watchAsAgent(read.recordIds)
-      : sources.watch(read.recordIds);
+      ? sources.watchAsAgent(ids)
+      : sources.watch(ids);
   }
 
   /** `said`: what the run told the server alone of what it read, as `frames` were relayed. */
@@ -289,7 +293,7 @@ export class CheckedRelay {
         const read = cited.last ? parseSourcesRead(said.read) : undefined;
         const named = [
           ...cited.citations,
-          ...(read?.recordIds ?? []).map((recordId) => ({
+          ...readByAsker(read).map((recordId) => ({
             metadata: { recordId },
           })),
         ];

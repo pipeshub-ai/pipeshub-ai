@@ -160,6 +160,9 @@ class ConnectorStateKeys:
     # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
+    # What the last sync could not read or match of who may see the content (JSON text). Names people, so only
+    # ``GET /connectors/{id}/permissions/status`` (admins) answers it; ``actionItems`` goes to every member.
+    PERMISSION_WARNINGS = "permissionWarnings"
     ACCESS_LIMIT_KEPT = "accessLimitKept"
     ACCESS_LIMIT_HELD_BY = "accessLimitHeldBy"
     # app.connectors.core.sync.sync_progress: the running sync's live view, the

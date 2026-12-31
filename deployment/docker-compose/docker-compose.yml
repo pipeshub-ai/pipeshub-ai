@@ -545,6 +545,10 @@ services:
       # model's rate limit room for chat). Blank keeps it. MAX_CONCURRENT_INDEXING_LLM_CALLS is its older name.
       - INDEXING_LLM_MAX_CONCURRENCY=${INDEXING_LLM_MAX_CONCURRENCY:-}
       - MAX_CONCURRENT_INDEXING_LLM_CALLS=${MAX_CONCURRENT_INDEXING_LLM_CALLS:-}
+      # Size those calls from each model's own rate limit instead: off (default), observe (only logs) or on, up to
+      # INDEXING_LLM_AUTO_MAX (16) per model key. A cap set above wins.
+      - INDEXING_LLM_AUTO_CONCURRENCY=${INDEXING_LLM_AUTO_CONCURRENCY:-}
+      - INDEXING_LLM_AUTO_MAX=${INDEXING_LLM_AUTO_MAX:-}
       # CPUs and bytes of memory the capacity plan may use, instead of the container's
       # limits. Blank derives them from the container.
       - PIPESHUB_CPU_BUDGET=${PIPESHUB_CPU_BUDGET:-}
