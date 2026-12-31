@@ -7,6 +7,7 @@ import json
 import pytest
 
 from app.connectors.sources.localKB.push.contract import parse_envelope
+from app.modules.coding_sessions import transcript
 from app.modules.coding_sessions.redact import redact_text
 from app.modules.coding_sessions.render import Origin, render, split_turns
 from app.modules.coding_sessions.transcript import Turn, attach_file, read_session
@@ -173,6 +174,45 @@ def test_hostile_text_is_read_in_linear_time(hostile: str) -> None:
     with thread_cpu() as cpu:
         documents(log)
     assert cpu.seconds < 10
+
+
+def test_repeated_results_of_one_call_read_its_page_once(monkeypatch) -> None:
+    read: list[int] = []
+    real = transcript.html_text
+    monkeypatch.setattr(transcript, "html_text", lambda html: read.append(len(html)) or real(html))
+    log = Log().user("Publish").tool("Artifact", {"title": "Report", "content": "<p>Revenue grew</p>"}, "no address")
+    result = json.loads(log.lines[-1])["message"]["content"]
+    log.add("user", result * 500)
+    for _ in range(500):
+        log.add("user", result)
+    (artifact,) = read_session(log.lines).artifacts.values()
+    assert artifact.text == "Revenue grew" and len(read) == 1
+
+
+def test_many_different_names_are_read_in_linear_time() -> None:
+    log, many = Log().user("Go"), range(20_000)
+    log.add("assistant", [{"type": "tool_use", "id": f"f{n}", "name": "Edit", "input": {"file_path": f"/w/{n}.py"}} for n in many])
+    log.add("assistant", [{"type": "tool_use", "id": f"p{n}", "name": "ExitPlanMode", "input": {"plan": f"Plan {n}"}} for n in many])
+    log.lines += [json.dumps({"type": "pr-link", "prUrl": f"https://github.com/acme/shop/pull/{n}"}) for n in many]
+    with thread_cpu() as cpu:
+        session = read_session(log.lines)
+    assert len(session.files) == len(session.artifacts) == len(session.pull_requests) == len(many)
+    assert cpu.seconds < 10
+
+
+def test_a_page_too_long_to_parse_is_cut_between_words() -> None:
+    filler = "<i></i>" * (transcript.MAX_MARKUP // 7 - 2)
+    page = f"<p>Start</p>{filler} {GITHUB} end"
+    assert len(page) > transcript.MAX_MARKUP > page.index(GITHUB)
+    assert transcript.html_text(page) == "Start"
+
+
+def test_a_plan_changed_and_changed_back_is_the_last_one_written() -> None:
+    log = Log().user("Plan it")
+    for plan in ("# First", "# Second", "# First"):
+        log.tool("Write", {"file_path": "/home/u/.claude/plans/p.md", "content": plan})
+    (artifact,) = read_session(log.lines).artifacts.values()
+    assert artifact.text == "# First"
 
 
 @pytest.mark.parametrize("header", [

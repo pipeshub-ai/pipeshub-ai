@@ -5,7 +5,8 @@ the image and structure checks, ``BlockContainerValidator``, the property
 values, and the canonical stored bytes. It is a plain function so tests call it
 directly; ``PushWorker`` runs it in one long-lived spawned process, leased by one
 push at a time, so a parse never stalls the event loop and a runaway body costs
-one process, not the service.
+one process, not the service. The same process reads an uploaded coding session
+into the documents to push (``read_session``), under the same limits.
 
 The worker reads the body from, and writes the stored bytes to, files the parent
 owns (``spool.py``). A death of the worker during the task is answered by the
@@ -31,6 +32,12 @@ from .contract import DISK_FULL, PushRefusal, spool_full
 if TYPE_CHECKING:
     from collections.abc import Callable
     from multiprocessing.connection import Connection
+
+    from app.modules.coding_sessions.render import Document, Place
+
+#: The kinds of task, the first item of what is sent to the process.
+_PUSH = "push"
+_SESSION = "session"
 
 TASK_BUDGET_S = 45.0
 KILL_AFTER_S = 50.0
@@ -181,13 +188,22 @@ def _vm_size() -> int:
     return 0
 
 
+def _run_task(kind: str, body: bytes, args: tuple[Any, ...]) -> Validated | tuple[list[Document], Place]:
+    if kind == _SESSION:
+        from app.modules.coding_sessions.upload import build_documents
+
+        return build_documents(body, *args)
+    out_path, schema_id, schema = args
+    return validate_body(body, schema_id=schema_id, schema=schema, out_path=out_path)
+
+
 def _worker_main(conn: Connection) -> None:
     import importlib
     import resource
 
     # Imported before the address-space limit is set, so the limit measures task memory.
     for module in ("app.modules.transformers.block_container_validator", f"{__package__}.contract",
-                   f"{__package__}.images", f"{__package__}.structure"):
+                   f"{__package__}.images", f"{__package__}.structure", "app.modules.coding_sessions.upload"):
         importlib.import_module(module)
 
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -203,13 +219,13 @@ def _worker_main(conn: Connection) -> None:
             return
         if task is None:
             return
-        in_path, out_path, schema_id, schema = task
+        kind, in_path, *args = task
         body = None
         try:
             with open(in_path, "rb") as f:
                 body = f.read()
-            result = validate_body(body, schema_id=schema_id, schema=schema, out_path=out_path)
-            conn.send(("ok", result))
+            # Not kept in a name: a session's documents would stay in memory until the next task.
+            conn.send(("ok", _run_task(kind, body, tuple(args))))
         except PushRefusal as r:
             conn.send(("refused", _refusal_dict(r)))
         except MemoryError:
@@ -278,6 +294,15 @@ class PushWorker:
         account: Callable[[str, float], None] | None = None,
     ) -> Validated:
         """Run task 1. ``account(event, value)`` hears ``strike``, ``suspect``, ``overrun`` and ``lease`` (seconds held)."""
+        return await self._run((_PUSH, in_path, out_path, schema_id, schema), account)
+
+    async def read_session(
+        self, in_path: str, session_id: str, *, account: Callable[[str, float], None] | None = None,
+    ) -> tuple[list[Document], Place]:
+        """The documents of an uploaded coding session, and where they go. Limits and ``account`` as for ``validate``."""
+        return await self._run((_SESSION, in_path, session_id), account)
+
+    async def _run(self, task: tuple[Any, ...], account: Callable[[str, float], None] | None) -> Any:  # noqa: ANN401
         try:
             await asyncio.wait_for(self._lease.acquire(), self.lease_wait_s)
         except TimeoutError:
@@ -297,7 +322,7 @@ class PushWorker:
                 reused = self._tasks > 1
                 conn, proc = self._conn, self._proc
                 sent, received = True, False
-                await asyncio.to_thread(conn.send, (in_path, out_path, schema_id, schema))
+                await asyncio.to_thread(conn.send, task)
                 baseline = cpu.read(proc.pid)
                 started = time.monotonic()
                 if deadline is None:

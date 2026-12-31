@@ -144,6 +144,20 @@ def _context(lines: _Lines, at: int, step: int, count: int) -> list[str]:
     return out[::-1] if step < 0 else out
 
 
+def search_line(pattern: regex.Pattern[str], text: str, budget: float) -> regex.Match[str] | None:
+    """The first match of ``pattern`` in ``text``; ``TimeoutError`` when finding it takes more than ``budget`` seconds."""
+    try:
+        # Most lines are quick, and releasing the GIL for each makes threads
+        # queue behind each other: try without, for a millisecond.
+        return pattern.search(text, timeout=min(budget, _QUICK_SECS))
+    except TimeoutError:
+        if budget <= _QUICK_SECS:
+            raise
+        # A slow line: from here concurrent=True lets other threads (the
+        # event loop) run during the search.
+        return pattern.search(text, timeout=budget, concurrent=True)
+
+
 def find_matches(
     blocks: list[dict[str, Any]],
     pattern: regex.Pattern[str],
@@ -178,16 +192,7 @@ def find_matches(
             scanned = text[:MAX_SCAN_CHARS]
             complete = False
         try:
-            try:
-                # Most lines are quick, and releasing the GIL for each makes threads
-                # queue behind each other: try without, for a millisecond.
-                found = pattern.search(scanned, timeout=min(budget, _QUICK_SECS))
-            except TimeoutError:
-                if budget <= _QUICK_SECS:
-                    raise
-                # A slow line: from here concurrent=True lets other threads (the
-                # event loop) run during the search.
-                found = pattern.search(scanned, timeout=budget, concurrent=True)
+            found = search_line(pattern, scanned, budget)
             if not found:
                 continue
             # A match touching the cut, or a lookahead, may exist only because the

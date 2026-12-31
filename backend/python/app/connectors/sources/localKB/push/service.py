@@ -73,6 +73,7 @@ if TYPE_CHECKING:
 
     from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
     from app.models.entities import FileRecord as FileRecordT
+    from app.modules.coding_sessions.render import Document, Place
     from app.modules.record_metadata.schemas import MetadataSchemaRegistry
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.storage_documents import StorageDocumentInfo
@@ -271,14 +272,27 @@ class KbPushService:
         if self.ledger is not None:
             self.ledger.check_all((org_id, user_id))
 
+    async def _account_for(self, user: tuple[str, str], body: bytes) -> Callable[[str, float], None] | None:
+        """Refuse a caller or a body the ledger holds something against, else what the worker reports this body's cost to."""
+        if self.ledger is None:
+            return None
+        self.precheck(*user)
+        body_key = "b:" + await asyncio.to_thread(lambda: hashlib.sha256(body).hexdigest())
+        self.ledger.check_pair(user, body_key)
+        return self.ledger.accountant(user, body_key, TEXT)
+
+    async def read_session(self, body: bytes, session_id: str, *, org_id: str, user_id: str) -> tuple[list[Document], Place]:
+        """An uploaded coding session as the documents to push, read in the worker and charged to the caller like a push."""
+        report = await self._account_for((org_id, user_id), body)
+        in_path = await _make_off_loop(self.spool.write, body, undo=self.spool.remove)
+        try:
+            return await self.worker.read_session(in_path, session_id, account=report)
+        finally:
+            await _run_to_the_end(org_context.spawn_in_request(asyncio.to_thread(self.spool.remove, in_path)))
+
     async def push(self, *, kb_id: str, user_id: str, org_id: str, body: bytes, folder_id: str | None) -> PushResult:
         user = (org_id, user_id)
-        report = None
-        if self.ledger is not None:
-            self.precheck(org_id, user_id)
-            body_key = "b:" + await asyncio.to_thread(lambda: hashlib.sha256(body).hexdigest())
-            self.ledger.check_pair(user, body_key)
-            report = self.ledger.accountant(user, body_key, TEXT)
+        report = await self._account_for(user, body)
         # The spool's file work runs in threads: a slow disk must not stall the loop every connector shares.
         in_path = await _make_off_loop(self.spool.write, body, undo=self.spool.remove)
         out_path = self.spool.new_path("out")
