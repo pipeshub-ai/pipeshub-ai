@@ -421,6 +421,59 @@ def test_a_fresh_journal_on_the_same_state_names_every_record_again() -> None:
         assert CitationJournal(_context(state)).delta() == {"records": saved["records"]}
 
 
+class _Text:
+    """Content that says when it is copied."""
+
+    def __init__(self, copies: list[str]) -> None:
+        self._copies = copies
+
+    def __str__(self) -> str:
+        self._copies.append("copied")
+        return "what the document says"
+
+
+def test_a_journal_asked_only_for_its_sources_names_the_same_ones_and_copies_no_content() -> None:
+    from app.harness.labels import citation_sources, own_record_ids
+
+    copies: list[str] = []
+    text = _Text(copies)
+    live = {"id": "live:drive:f1", "sourceKind": "live", "connector": "DRIVE", "externalRecordId": "f1", "connectorId": "c1"}
+    state: dict[str, Any] = {
+        "virtual_record_id_to_result": {
+            "v1": {"id": "rec-1", "summary": text, "block_containers": {"blocks": [{"data": text}], "block_groups": []}},
+            "v2": {"id": "rec-2", "publicationId": "pub-1", "block_containers": {"blocks": [{"data": text}]}},
+            "v3": None,
+        },
+        "tool_records": [{"_key": "rec-3", "connectorName": "ATTACHMENTS", "content": text}, {**live, "content": text}],
+        "final_results": [{"metadata": {"recordId": "rec-4", "recordType": "ARTIFACT", "blockText": text}, "content": text}],
+        "web_records": [{"url": "https://x/1", "sourceKind": "web", "content": text}],
+        "known_record_ids": {"rec-5"},
+    }
+    sources = CitationJournal(_context(state), sources_only=True).delta() or {}
+    assert copies == []
+    whole = CitationJournal(_context(state)).delta() or {}
+    assert copies != []
+    label = citation_sources(sources)
+    assert label == citation_sources(whole) and label.complete is True and len(label.sources) == 6
+    assert own_record_ids(sources) == own_record_ids(whole) == {"rec-1", "rec-2", "rec-3", "rec-4", "rec-5"}
+
+
+@pytest.mark.parametrize("entry", [
+    {"content": "names nothing"},
+    {"id": "rec-\ud800"},
+    {"metadata": {"title": "names nothing"}, "id": "rec-1"},
+    "not a record",
+])
+@pytest.mark.parametrize("field", ["tool_records", "final_results", "virtual_record_id_to_result"])
+def test_a_journal_asked_only_for_its_sources_is_incomplete_where_the_whole_one_is(field: str, entry: object) -> None:
+    from app.harness.labels import citation_sources
+
+    state: dict[str, Any] = {field: {"v1": entry} if field == "virtual_record_id_to_result" else [entry]}
+    for sources_only in (False, True):
+        label = citation_sources(CitationJournal(_context(state), sources_only=sources_only).delta() or {})
+        assert label.complete is False
+
+
 def test_a_ref_restored_for_an_address_already_known_is_not_given_to_another() -> None:
     mapper = CitationRefMapper()
     mapper.restore([("https://e.com/\ufffd", "ref1"), ("https://e.com/\ufffd", "ref2")])

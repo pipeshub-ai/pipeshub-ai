@@ -76,6 +76,8 @@ _BOUNDED_FIELDS = ("webRecords", "toolRecords", "finalResults", "webLinks", "rec
 _ID_FIELDS = ("knownRecordNames", "shortIds", "fetchSelectedRecords", "skillLabels", "knownRecordIds")
 # The fields a call's label and integrity are read from (``labels.citation_sources``, ``provenance.untrusted_in``).
 _SOURCE_FIELDS = frozenset({"toolRecords", "finalResults", "records"})
+# All that a delta's label is read from: those, the bare ids and the labels of earlier-written content.
+_LABELLED_FIELDS = _SOURCE_FIELDS | {"knownRecordIds", "skillLabels"}
 # What a trimmed web record keeps: enough to say a web page was read.
 _WEB_STUB_KEYS = ("url", "sourceKind", "origin")
 # What says who wrote an entry (``provenance.source_label``).
@@ -663,6 +665,27 @@ def _plain_record(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of a r
     return record
 
 
+def _names(entry: dict[str, Any]) -> dict[str, Any]:
+    """The values of ``entry`` that say which source it is (its label keys, ``metadata`` likewise), as they are."""
+    out: dict[str, Any] = {}
+    for key, value in entry.items():
+        if key == "metadata" and isinstance(value, dict):
+            out[key] = _names(cast("dict[str, Any]", value))
+        elif key in _LABEL_KEYS or key == "url":
+            out[key] = value
+    return out
+
+
+def _plain_names(value: object) -> Any:  # noqa: ANN401 - JSON-safe copy of what names a record
+    """``_plain`` of what names a record or block: its content, which can be a whole document, is never read."""
+    return _plain(_names(cast("dict[str, Any]", value))) if isinstance(value, dict) else None
+
+
+def _only_sources(data: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """The fields of a delta that ``labels.citation_sources`` and ``labels.own_record_ids`` read."""
+    return {field: value for field, value in data.items() if field in _LABELLED_FIELDS}
+
+
 def _digest(plain: object) -> str:
     """Tells two copies of a record apart within this process; not the contract's digest, which is ten times slower."""
     return hashlib.sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest()
@@ -696,10 +719,14 @@ class CitationJournal:
         log: HarnessLog | None = None,
         names_reader: bool = False,
         attempt_id: str | None = None,
+        sources_only: bool = False,
     ) -> None:
         """``names_reader``: the claim's journal accepts ``asAgent`` (``AGENT_READS``), whose records these are.
         ``attempt_id``: this is that attempt's own journal, whose first delta says that it marks what no id names
-        (``MARKS_UNNAMED``), where the claim's journal accepts it."""
+        (``MARKS_UNNAMED``), where the claim's journal accepts it.
+        ``sources_only``: its deltas are only asked which sources they name, never saved or restored: they hold no
+        content, which is not copied either (whole documents, on the loop every request shares)."""
+        self._sources_only = sources_only
         self._unsaid = attempt_id
         self._attempt_id = attempt_id
         self._context = context
@@ -747,7 +774,7 @@ class CitationJournal:
     def delta(self, call_id: str | None = None) -> dict[str, JsonValue] | None:
         """What changed since the last delta, held to its bounds (``bound_delta``); ``None`` when nothing did. An
         entry that cannot be recorded is named instead and costs the others nothing (``_recorded``, ``_salvaged``)."""
-        data = self._built(call_id, lambda whole: whole)
+        data = self._built(call_id, _only_sources if self._sources_only else lambda whole: whole)
         if data is not None:
             self._log.debug(
                 "citations.recorded",
@@ -818,6 +845,7 @@ class CitationJournal:
 
     def _gather(self, state: dict[str, Any], data: dict[str, Any]) -> None:
         unnamed = False
+        plain_record, plain_block = (_plain_names, _plain_names) if self._sources_only else (_plain_record, _plain)
         mapper = state.get("citation_ref_mapper")
         if mapper is not None:
             pairs = list(mapper.url_to_ref.items())
@@ -842,10 +870,11 @@ class CitationJournal:
                 # schema has no place for it.
                 if record is None:
                     continue
-                mark = self._marks[str(vrid)] = _mark(record)
+                # The mark reads every field but the blocks; what names a record is less to copy than that.
+                mark = self._marks[str(vrid)] = None if self._sources_only else _mark(record)
                 if mark is not None and mark == marks.get(str(vrid)):
                     continue
-                plain, whole = _recorded(record, _plain_record)
+                plain, whole = _recorded(record, plain_record)
                 digest = _digest(plain)
                 if self._records.get(str(vrid)) != digest:
                     self._records[str(vrid)] = digest
@@ -863,14 +892,14 @@ class CitationJournal:
             if key == "tool_records":  # not only appended to: a record shown again moves to the end
                 if isinstance(items, list):
                     if shown := self._tool_records_shown(items):
-                        added = [_recorded(item, _plain_record) for item in shown]
+                        added = [_recorded(item, plain_record) for item in shown]
                         unnamed = unnamed or not all(whole for _, whole in added)
                         data[field] = [plain for plain, _ in added if plain is not None]
                     self._tool_records = list(items)
                 continue
             seen = getattr(self, attr)
             if isinstance(items, list) and len(items) > seen:
-                added = [_recorded(item, _plain) for item in items[seen:]]
+                added = [_recorded(item, plain_block) for item in items[seen:]]
                 unnamed = unnamed or not all(whole for _, whole in added)
                 data[field] = [plain for plain, _ in added if plain is not None]
                 setattr(self, attr, len(items))

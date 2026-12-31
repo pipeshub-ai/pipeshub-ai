@@ -10,8 +10,11 @@ import pytest
 
 from app.agent_loop_lib.hooks.middleware.context import ToolCallContext
 from app.agents.agent_loop.artifact_provenance import (
+    answer_sources_read,
+    named_sources,
     note_staged_inputs,
     note_unlabelled_workspace,
+    request_provenance,
 )
 from app.agents.agent_loop.context import AgentContext
 from app.agents.agent_loop.sandbox_bridge import (
@@ -153,6 +156,28 @@ async def test_staged_workspace_files_leave_the_output_hidden() -> None:
     note_unlabelled_workspace(context)
     artifact = await _run_code_output(context, registry)
     assert (await access.decide(READER, [artifact]))[artifact] == "unresolved"
+
+
+async def test_the_sources_of_an_answer_and_a_file_are_named_without_copying_what_the_records_say() -> None:
+    """A copy of every document read held up all the requests of the process."""
+    copies: list[str] = []
+
+    class Text:
+        def __str__(self) -> str:
+            copies.append("copied")
+            return "a row"
+
+    record = {"id": "rec-R", "block_containers": {"blocks": [{"data": Text()}], "block_groups": []}}
+    context = _context(
+        virtual_record_id_to_result={"vr-R": record}, tool_records=[record], all_tool_results=[SEARCH, RUN_CODE],
+    )
+    assert answer_sources_read(context.tool_state) == {
+        "recordIds": ["rec-R"], "complete": True, "allNamed": True, "callsCounted": True,
+    }
+    made = request_provenance(context, task_id="t")
+    assert (made.source_record_ids, made.named_record_ids) == (["rec-R"], ["rec-R"])
+    assert named_sources(context) == {"rec-R"}
+    assert copies == []
 
 
 # ---- what the owner must still be able to open ----
