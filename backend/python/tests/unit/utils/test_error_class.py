@@ -197,6 +197,7 @@ class TestTypes:
                 raise RuntimeError("no")
 
         assert EC.classify_error(Odd()) == "internal"
+        assert EC.google_sign_in_class(Odd()) is None      # the end of a sync calls it before the cleanup
 
 
 class TestOAuth:
@@ -229,8 +230,16 @@ class TestOAuth:
         (("no answer", "<html>502</html>"), "internal"),
         ((), "internal"),
     ])
-    def test_google_refresh_error(self, args: tuple[object, ...], cls: str) -> None:
-        assert EC.classify_error(RefreshError(*args)) == cls
+    def test_google_refresh_error_is_the_owners_to_repair_only_in_a_sync(self, args: tuple[object, ...], cls: str) -> None:
+        """A Vertex AI model raises the same error for a refused service account key, which must still alert."""
+        exc = RefreshError(*args)
+        assert EC.classify_error(exc) == "internal"
+        assert (EC.google_sign_in_class(exc) or "internal") == cls
+
+    def test_a_decisive_error_raised_from_a_google_refusal_keeps_its_class(self) -> None:
+        exc = KeyError("name")
+        exc.__cause__ = RefreshError("invalid_grant: expired", {"error": "invalid_grant"})
+        assert EC.google_sign_in_class(exc) is None and EC.classify_error(exc) == "internal"
 
     def test_text_markers_need_an_error_code(self) -> None:
         assert EC.classify_error(ValueError("invalid_grant")) == "internal"
