@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.agents.actions.knowledge_graph.ops import CallError
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
@@ -489,7 +490,8 @@ async def test_a_probe_the_deadline_stops_says_it_did_not_finish_caches_nothing_
     provider.get_record_query_candidates = slow
     expected = (False, ra.NOT_FOUND_IN_SCOPE_MSG.format(key=UNHELD.key))
     with use_monotonic(ticks):
-        assert await _find(world, where=[{"field": UNHELD.key, "missing": True}]) == expected
+        answer = await _find(world, where=[{"field": UNHELD.key, "missing": True}])
+        assert answer == expected and not isinstance(answer[1], CallError), "out of time, not a wrong call"
         read = len(provider.pushed)
         assert await _find(world, where=[{"field": UNHELD.key, "missing": True}]) == expected
     assert len(provider.pushed) == 2 * read  # nothing remembered: the second question probes again

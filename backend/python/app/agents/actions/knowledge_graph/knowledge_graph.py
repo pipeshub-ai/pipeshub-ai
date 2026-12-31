@@ -73,7 +73,7 @@ from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
 from .models import NavigationView, NodeRow
 from .navigator import GraphNavigator, ListingFailedError
-from .ops import INVALID_CALL
+from .ops import INVALID_CALL, CallError
 from .ops.entity_filters import remember_record_groups
 from .ops.entity_records import LOOKUP_FAILED_MSG
 from .ops.id_recovery import unknown_node_hint
@@ -366,6 +366,12 @@ def _no_readable_match(identifier: str) -> str:
         f"No record matching {identifier} can be opened in this conversation. Search for it "
         "with knowledgegraph__search, or find it by name with knowledgegraph__list_files(query=...)."
     )
+
+
+def _not_found(message: str) -> ToolOutput:
+    """An id or key that names nothing this user can open. One answer and one code whether it is missing, hidden or
+    outside the conversation, so neither tells which; the code keeps it from reading as a broken tool."""
+    return ToolOutput(success=False, error=message, error_code="not_found")
 
 
 def _copies_outside_selection(identifier: str, matches: list) -> str:
@@ -723,7 +729,7 @@ class KnowledgeGraph:
                 )
                 result = await resolver.resolve_many([node_id])
                 if not result.matches:
-                    return False, _no_readable_match(node_id)
+                    return _not_found(_no_readable_match(node_id))
                 # The same issue key can exist on more than one connector.
                 # The copy inside this conversation wins; another connector's
                 # copy is named so the miss is not a broken tool.
@@ -750,14 +756,14 @@ class KnowledgeGraph:
                         or turn_people_clauses(state) is not None
                         or turn_dates_of(state) is not None
                     ):
-                        return False, _no_readable_match(node_id)
+                        return _not_found(_no_readable_match(node_id))
                     note_named(state, records=[match.id for match in result.matches])
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 
-        async def no_such_node(message: str) -> tuple[bool, str]:
+        async def no_such_node(message: str) -> ToolOutput:
             hint = await unknown_node_hint(state, graph_provider, user_key, org_id, node_id or "", record_id_shortener)
-            return False, message + hint
+            return _not_found(message + hint)
 
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
         if refusal in (NODE_NOT_FOUND_MESSAGE, SELECTION_OUTSIDE_MESSAGE):
@@ -807,7 +813,7 @@ class KnowledgeGraph:
             # A handle's cursor was read under this turn's dates, and is not printed.
             cursor = cursor if handle else unwindowed_cursor(cursor, listing_window)
         except ValueError as exc:
-            return False, str(exc)
+            return ToolOutput(success=False, error=str(exc), error_code=INVALID_CALL)
         cursor = cursor.strip() if cursor else None
 
         async def nameable_mails(ids: list[str]) -> set[str]:
@@ -1784,13 +1790,17 @@ class KnowledgeGraph:
         sort: str | None = None,
         cursor: str | None = None,
         text: dict[str, Any] | None = None,
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool, str] | ToolOutput:
         """Exact record query — calls ops/record_query.py."""
         from .ops.record_query import execute_find_records
-        return await execute_find_records(
+        ok, answer = await execute_find_records(
             self.state, where=where, aggregate=aggregate, group_by=group_by, describe=describe,
             top=top, limit=limit, sort=sort, cursor=cursor, text=text,
         )
+        if not ok and isinstance(answer, CallError):
+            # The model's own query, which it can write again: not a broken lookup.
+            return ToolOutput(success=False, error=str(answer), error_code=INVALID_CALL)
+        return ok, answer
 
     @tool(
         path="/tools/knowledgegraph/find_records_by_value",

@@ -115,6 +115,7 @@ from app.services.vector_db.sparse_embeddings import (
 from app.services.vector_db.storage_layout import new_collection_config
 from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_client_key
 from app.utils.embedding_model_name import same_embedding_model
+from app.utils.embedding_retry import mark_query_embedding_failure
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import error_text, log_failure
 from app.utils.llm import (
@@ -2613,12 +2614,16 @@ class EntityVectorStore:
             return cached
         generation = self._generation
         embeddings = self._dense_embeddings
-        if isinstance(embeddings, EmbeddingServerEmbeddings):
-            dense_vec = await asyncio.to_thread(embeddings.embed_query, text)
-        else:
-            # The model is built without SDK retries (it is shared with indexing): a remote provider's transient failure is
-            # repeated by the gateway, the one retry layer, instead of escaping from the first 503.
-            dense_vec = await get_embedding_gateway().call(lambda: asyncio.to_thread(embeddings.embed_query, text))
+        try:
+            if isinstance(embeddings, EmbeddingServerEmbeddings):
+                dense_vec = await asyncio.to_thread(embeddings.embed_query, text)
+            else:
+                # The model is built without SDK retries (it is shared with indexing): a remote provider's transient failure is
+                # repeated by the gateway, the one retry layer, instead of escaping from the first 503.
+                dense_vec = await get_embedding_gateway().call(lambda: asyncio.to_thread(embeddings.embed_query, text))
+        except Exception as exc:
+            mark_query_embedding_failure(exc)
+            raise
         [sparse_vec] = await self._embed_sparse([query])
         if generation != self._generation:
             # The store reset while this was in flight: the vector is the old

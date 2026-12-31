@@ -173,7 +173,9 @@ def create_web_search_tool(
         try:
             outcome = await service.search(query, caller)
         except WebError as e:
-            settle(productive=False)
+            # Refused before any provider was asked: it says nothing of how search works, so it is not counted.
+            if not isinstance(e, BudgetExhausted):
+                settle(productive=False)
             attempts = e.attempts if isinstance(e, ChainFailed) else ()
             _record(attempts)
             logger.warning("Web search failed: %s (%s)", e.error_type, e.message)

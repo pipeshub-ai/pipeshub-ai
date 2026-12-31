@@ -885,14 +885,12 @@ class TestPermissionBoundary:
         provider._nodes["rec-story-oauth"]["_accessible"] = False
         with _patch_kh_service():
             tool = KnowledgeGraph(state=state)
-            success, text = await tool.navigate(node_id="rec-story-oauth")
+            denied = await tool.navigate(node_id="rec-story-oauth")
+            missing = await tool.navigate(node_id="rec-no-such-record")
 
-        assert (not success) or (
-            "not found" in text.lower()
-            or "no access" in text.lower()
-            or "no items" in text.lower()
-            or not text.strip()
-        )
+        assert not denied.success
+        assert denied.error_code == "not_found"
+        assert (denied.error_code, denied.error) == (missing.error_code, missing.error)
 
 
 class TestRecordIdRoundTrip:

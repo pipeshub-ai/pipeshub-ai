@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.agent_loop_lib.tools.base import ToolOutput
 from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.agents.actions.knowledge_graph.models import NavigationView, NodeRef, NodeRow
 from app.agents.actions.knowledge_graph.ops import id_recovery
@@ -74,7 +75,12 @@ def _file(node_id: str = FILE, name: str = "Terms.docx") -> NodeRow:
 
 async def _navigate(state: dict[str, Any], node_id: str, view: NavigationView) -> tuple[bool, str]:
     with patch("app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view)):
-        success, text = await KnowledgeGraph(state=state).navigate(node_id=node_id)
+        answer = await KnowledgeGraph(state=state).navigate(node_id=node_id)
+    if isinstance(answer, ToolOutput):
+        assert answer.error_code == "not_found"
+        return answer.success, str(answer.error)
+    success, text = answer
+    assert success, "a refusal is a ToolOutput with its code"
     return success, text
 
 

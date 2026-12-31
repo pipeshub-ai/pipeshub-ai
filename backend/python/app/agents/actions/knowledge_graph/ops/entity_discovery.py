@@ -70,7 +70,11 @@ from app.modules.retrieval.entity_permissions import (
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.title_hits import MIN_TITLE_COSINE, TITLE_SEARCH_TOP_K
 from app.utils.chat_helpers import get_record_id_shortener_if_enabled
-from app.utils.error_class import innermost_type
+from app.utils.embedding_retry import (
+    is_query_embedding_failure,
+    is_quota_exhausted,
+)
+from app.utils.error_class import classify_error, innermost_type
 from app.utils.not_indexed import not_indexed_note
 
 if TYPE_CHECKING:
@@ -403,6 +407,23 @@ def _error(message: str, *, retryable: bool = False) -> str:
     return json.dumps({"status": "error", "message": message, **({"retryable": True} if retryable else {})})
 
 
+def _search_failure(exc: EntityAccessError) -> str:
+    """What to say of a search that could not run. An embedding provider's refusal of the query is named, as a content
+    search names it: "try again" at once meets the same limit. The vector store's own is not the provider's."""
+    from app.modules.retrieval.retrieval_service import (
+        EMBEDDING_OUT_OF_CREDIT_MESSAGE,
+        EMBEDDING_RATE_LIMITED_MESSAGE,
+    )
+
+    cause = exc.__cause__
+    if cause is not None and is_query_embedding_failure(cause):
+        if is_quota_exhausted(cause):
+            return EMBEDDING_OUT_OF_CREDIT_MESSAGE
+        if classify_error(cause) == "rate_limited":
+            return EMBEDDING_RATE_LIMITED_MESSAGE
+    return "Entity search failed — try again."
+
+
 async def execute_search_entities(
     state: "ChatState",
     query: str | None,
@@ -524,7 +545,7 @@ async def execute_search_entities(
             "search_entities failed",
             extra={"error_type": type(exc).__name__, "cause_type": innermost_type(exc)},
         )
-        return False, _error("Entity search failed — try again.", retryable=True)
+        return False, _error(_search_failure(exc), retryable=True)
 
     nameable = nameable_source_ids(state)
     hits, unlisted = _listable_hits(hits, nameable)

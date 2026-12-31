@@ -126,3 +126,20 @@ def test_the_exploration_child_gets_find_records_in_place_of_find_records_by_per
             registry.register_tool(tool)
         claims = plan_domain_agents(registry).claims["internal_exploration_agent"]
         assert listing in claims and gone not in claims
+
+
+@pytest.mark.parametrize("args", [
+    {"where": [{"field": "no_such_field", "in": ["x"]}]},
+    {"where": [{"field": "status", "nonsense": 1}]},
+])
+async def test_a_query_the_model_wrote_wrongly_is_an_invalid_call_not_a_broken_tool(args: dict[str, Any]) -> None:
+    instance, _, _ = _build(record_query=True)
+    instance.state["graph_provider"] = AsyncMock()
+    output = await instance.find_records(**args)
+    assert (output.success, output.error_code) == (False, "invalid_call")
+    assert output.error.startswith("Invalid query: ")
+
+
+async def test_a_lookup_that_could_not_run_is_not_called_an_invalid_call() -> None:
+    instance, _, _ = _build(record_query=True)
+    assert await instance.find_records() == (False, "Graph provider not available.")

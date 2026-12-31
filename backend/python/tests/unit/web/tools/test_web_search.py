@@ -2,7 +2,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 from app.web.chain import ChainFailed
-from app.web.errors import AccessDenied, Blocked, RateLimited
+from app.web.errors import AccessDenied, Blocked, BudgetExhausted, RateLimited
 from app.web.models import Attempt, CallerContext, WebResult
 from app.web.services import SearchOutcome
 from app.web.tools.web_search import (
@@ -124,3 +124,12 @@ async def test_each_tool_counts_its_own_answer() -> None:
     output = json.loads(await create_web_search_tool(fake, CALLER).ainvoke({"query": "fresh"}))
 
     assert output["ok"] is True
+
+
+async def test_a_search_refused_for_the_allowance_says_nothing_of_how_search_works() -> None:
+    fake = service(BudgetExhausted("The web searches for this answer are used up; answer with what you have found"))
+    tool = create_web_search_tool(fake, CALLER)
+    outputs = [json.loads(await tool.ainvoke({"query": f"q{i}"})) for i in range(MAX_UNPRODUCTIVE_SEARCHES + 2)]
+
+    assert {o["error_type"] for o in outputs} == {"budget_exhausted"}
+    assert all("used up" in o["error"] and "found nothing" not in o["error"] for o in outputs)

@@ -334,9 +334,10 @@ class TestNavigateIssueKeyUnderASelection:
         with patch(
             "app.agents.actions.knowledge_graph.knowledge_graph.RecordResolver", return_value=resolver,
         ), patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes", new=get_nodes):
-            success, text = await KnowledgeGraph(state=state).navigate(node_id="PP-404")
+            output = await KnowledgeGraph(state=state).navigate(node_id="PP-404")
 
-        assert not success
+        text = output.error
+        assert (output.success, output.error_code) == (False, "not_found")
         assert "PP-404" in text and "knowledgegraph__search" in text and "lookup_record" not in text
         get_nodes.assert_not_called()
 
@@ -598,10 +599,10 @@ class TestNavigateDeniedNode:
             new=AsyncMock(return_value=mock_resp),
         ):
             tool = KnowledgeGraph(state=state)
-            success, text = await tool.navigate(node_id="denied-node")
+            output = await tool.navigate(node_id="denied-node")
 
         # Denied and missing must produce identical output
-        assert (success, text) == (False, NODE_NOT_FOUND_MESSAGE)
+        assert (output.success, output.error, output.error_code) == (False, NODE_NOT_FOUND_MESSAGE, "not_found")
 
 
 class TestNavigateMissingNode:
@@ -619,9 +620,9 @@ class TestNavigateMissingNode:
             new=AsyncMock(return_value=mock_resp),
         ):
             tool = KnowledgeGraph(state=state)
-            success, text = await tool.navigate(node_id="does-not-exist")
+            output = await tool.navigate(node_id="does-not-exist")
 
-        assert (success, text) == (False, NODE_NOT_FOUND_MESSAGE)
+        assert (output.success, output.error, output.error_code) == (False, NODE_NOT_FOUND_MESSAGE, "not_found")
 
     @pytest.mark.asyncio
     async def test_a_name_passed_as_node_id_is_told_what_node_id_takes(self) -> None:
@@ -630,9 +631,10 @@ class TestNavigateMissingNode:
         state["graph_provider"].get_knowledge_hub_node_access = AsyncMock(return_value=None)
         get_nodes = AsyncMock()
         with patch("app.agents.actions.knowledge_graph.navigator.KnowledgeHubService.get_nodes", new=get_nodes):
-            success, text = await KnowledgeGraph(state=state).navigate(node_id="Launch SaaS")
+            output = await KnowledgeGraph(state=state).navigate(node_id="Launch SaaS")
 
-        assert not success
+        text = output.error
+        assert (output.success, output.error_code) == (False, "not_found")
         assert "not a name" in text and "knowledgegraph__list_files(query=...)" in text
         assert "outside" not in text and "no items at root" not in text
         get_nodes.assert_not_called()
@@ -648,9 +650,9 @@ class TestNavigateMissingNode:
             "app.agents.actions.knowledge_graph.navigator.KnowledgeHubService._belongs_to",
             new=AsyncMock(return_value=True),
         ):
-            success, text = await KnowledgeGraph(state=state).navigate(node_id="demo-node")
+            output = await KnowledgeGraph(state=state).navigate(node_id="demo-node")
 
-        assert (success, text) == (False, NODE_NOT_FOUND_MESSAGE)
+        assert (output.success, output.error) == (False, NODE_NOT_FOUND_MESSAGE)
 
     @pytest.mark.asyncio
     async def test_the_root_listing_is_unchanged_without_a_node_id(self) -> None:

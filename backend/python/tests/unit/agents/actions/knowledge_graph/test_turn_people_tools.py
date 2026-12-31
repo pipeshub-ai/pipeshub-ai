@@ -58,6 +58,7 @@ from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.selection_scope import NamedNode, SelectionScope
 from app.services.graph_db.common.utils import EntityCandidateRows
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import answered
 from tests.unit.modules.retrieval.entity_access_fakes import entity_graph
 
 JIRA = "jira-1"
@@ -516,7 +517,7 @@ class TestNavigateById:
             "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate",
             new=AsyncMock(side_effect=AssertionError("must be refused before the listing")),
         ):
-            assert await KnowledgeGraph(state=state).navigate(node_id=ROB_REC) == (False, NODE_NOT_FOUND_MESSAGE)
+            assert answered(await KnowledgeGraph(state=state).navigate(node_id=ROB_REC)) == (False, NODE_NOT_FOUND_MESSAGE)
 
     async def test_a_copy_found_by_key_outside_the_people_is_said_to_be_outside_and_not_named(self) -> None:
         state = _kg_state(DOMINIC)
@@ -1499,8 +1500,9 @@ class TestUnknownIdsReadTheSameInEveryTool:
             with patch(
                 "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
             ):
-                texts.append(await KnowledgeGraph(state=state).navigate(node_id="guessed-id"))
-        assert texts[0] == texts[1] == (False, NODE_NOT_FOUND_MESSAGE)
+                output = await KnowledgeGraph(state=state).navigate(node_id="guessed-id")
+                texts.append((output.success, output.error_code, output.error))
+        assert texts[0] == texts[1] == (False, "not_found", NODE_NOT_FOUND_MESSAGE)
 
     async def test_navigate_opening_another_orgs_id_reads_as_not_found(self) -> None:
         # Were a listing ever to hand back another org's node, the gate answers what an unknown id gets.
@@ -1513,7 +1515,8 @@ class TestUnknownIdsReadTheSameInEveryTool:
         with patch(
             "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
         ):
-            assert await KnowledgeGraph(state=state).navigate(node_id=F_ORG2) == (False, NODE_NOT_FOUND_MESSAGE)
+            output = await KnowledgeGraph(state=state).navigate(node_id=F_ORG2)
+        assert (output.success, output.error_code, output.error) == (False, "not_found", NODE_NOT_FOUND_MESSAGE)
 
     async def test_list_files_leaves_no_trace_of_an_id_the_org_has_no_node_for(self) -> None:
         def items(*extra: tuple[str, str]) -> Any:  # noqa: ANN401

@@ -311,3 +311,17 @@ def _is_throttle(exc: BaseException) -> bool:
     from app.services.spend_guard.retry_policy import RetryKind
 
     return EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE
+
+
+_QUERY_EMBEDDING_NOTE = "raised while embedding the query"
+
+
+def mark_query_embedding_failure(error: BaseException) -> None:
+    """Note on ``error`` that the embedding call raised it. A search embeds the query and then asks the vector store, and
+    both can answer with a rate limit."""
+    error.add_note(_QUERY_EMBEDDING_NOTE)
+
+
+def is_query_embedding_failure(error: BaseException) -> bool:
+    """Whether the embedding call raised ``error``, not the search after it."""
+    return _QUERY_EMBEDDING_NOTE in getattr(error, "__notes__", ())
