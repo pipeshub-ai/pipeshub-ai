@@ -4,6 +4,7 @@ The crawler runs for real against small fake websites served over HTTP on a
 Unix socket; see web_behaviour_fakes for what is faked and why.
 """
 
+import logging
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +16,8 @@ from web_behaviour_fakes import (
     Page,
     html_page,
 )
+
+from tests.support.log_capture import logged_line
 
 
 def _page_urls(db: FakeRecordsDb) -> set[str]:
@@ -395,5 +398,4 @@ async def test_a_page_whose_links_cannot_be_read_is_stored_and_named_in_the_log(
     await connector.run_sync()
 
     assert _page_urls(db) == {START_URL}
-    [line] = [r for r in caplog.records if r.getMessage().startswith("web.links_unreadable")]
-    assert line.levelname == "WARNING" and line.page_url == START_URL
+    assert logged_line(caplog.records, logging.WARNING, "web.links_unreadable").page_url == START_URL
