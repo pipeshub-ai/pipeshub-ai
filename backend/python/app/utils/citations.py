@@ -991,6 +991,12 @@ def _extract_record_id_from_url(url: str) -> str | None:
     return None
 
 
+def cited_record_ids(text: str, ref_to_url: dict[str, str] | None) -> set[str]:
+    """The records ``text`` links, by a Citation ID of this request or by the address of their page."""
+    urls = (_resolve_ref(m.group(2).strip(), ref_to_url) for m in re.finditer(_MD_LINK_PATTERN, text))
+    return {rid for url in urls if (rid := _extract_record_id_from_url(url))}
+
+
 def _find_record_by_id(
     record_id: str,
     records: list[dict[str, Any]],

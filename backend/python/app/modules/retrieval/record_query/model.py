@@ -892,6 +892,9 @@ class RecordQueryResult(BaseModel):
     # Where ``rows`` starts among the matches, for "records 21-40 of 57".
     offset: int = 0
     next_cursor: str | None = None
+    # The matches in the order the pages show them, for a caller that lists them all (``run_record_query``'s
+    # ``rows_in_order``); empty after a cursor and when the count or the page stopped early. Never rendered.
+    in_order: list[dict[str, Any]] = Field(default_factory=list)
     # The page stopped (deadline, cap, or candidates left unread) before every match after its start was decided:
     # the rows end early, so the answer says so, and continues from ``next_cursor`` when there is one.
     page_stopped: bool = False

@@ -51,6 +51,11 @@ from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.actions.knowledge_graph.views import CITE_NOTE
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
+from app.agents.agent_loop.server_lists import (
+    MAX_ROWS_OF_LIST,
+    offer_list,
+    server_lists_in,
+)
 from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import (
@@ -510,7 +515,8 @@ async def _find_records(
                                             correlation_id=qid, user_id=knowledge_user_id_of(state),
                                             people_and_companies=policy.people_and_companies,
                                             attributes=binding, anchor=anchor,
-                                            deadline_seconds=max(0.0, deadline - clock.monotonic()))
+                                            deadline_seconds=max(0.0, deadline - clock.monotonic()),
+                                            rows_in_order=MAX_ROWS_OF_LIST if _may_offer_list(state, query) else 0)
             caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
                                              people_and_companies=policy.people_and_companies)
             left_out, open_ids = await _open_left_out(state, context, query, result, apps=apps or None, correlation_id=qid,
@@ -596,7 +602,37 @@ async def _find_records(
     return True, render(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
                         scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
                         judged=judged, caller_note=caller_note, left_out=left_out, attribute_lines=attribute_lines,
-                        attributes=binding, anchor=anchor if attr.relative_bounds(query) else None)
+                        attributes=binding, anchor=anchor if attr.relative_bounds(query) else None,
+                        list_offer=_list_offer(state, context, query, result, cite_refs))
+
+
+def _may_offer_list(state: ChatState, query: RecordQuery) -> bool:
+    """Whether the answer may list all matches of ``query``: a first page of rows in a run the server writes lists for."""
+    return server_lists_in(state) is not None and query.limit > 0 and query.cursor is None and query.text is None
+
+
+def _list_offer(
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, cite_refs: Mapping[str, str],
+) -> str:
+    """The line that lets the answer list every match (``server_lists``). Its rows are the ones this query decided for
+    this asker; one that the answer then shows is cited and noted as read, as a row of the page is. None where the rows of
+    the page could not be cited: the server writes no row without its citation, and the model lists what it was shown."""
+    if not result.in_order or not any(r.get("record_id") in cite_refs for r in result.rows):
+        return ""
+
+    async def cite(rows: list[dict[str, Any]]) -> dict[str, str]:
+        refs = await cite_listed_records(
+            state, state["graph_provider"], context.org_id,
+            {r["record_id"]: row_facts(r) for r in rows if r.get("record_id")},
+        )
+        remember_record_ids(state, list(refs), names={r["record_id"]: r.get("title") or "" for r in rows if r.get("record_id") in refs})
+        note_retrieved_by(state, "entity", graph_record_refs([{"_key": rid} for rid in refs]))
+        return refs
+
+    return offer_list(
+        state, rows=result.in_order, record_ids=[str(r["_key"]) for r in result.in_order], total=result.total,
+        view=lambda row: row_view(row, context.app_names, query), cite=cite,
+    )
 
 
 def _told_ids(
@@ -1272,9 +1308,10 @@ def render(
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "", people: Mapping[str, str] | None = None,
     recall: RecallCheck | None = None, possible: list[dict[str, Any]] | None = None,
     judged: JudgeOutcome | None = None, caller_note: str = "", left_out: str = "", attribute_lines: list[str] | None = None,
-    attributes: attr.AttributeBinding | None = None, anchor: TimeAnchor | None = None,
+    attributes: attr.AttributeBinding | None = None, anchor: TimeAnchor | None = None, list_offer: str = "",
 ) -> str:
-    """Totals first, then what was computed, then a page of rows to cite."""
+    """Totals first, then what was computed, then a page of rows to cite. ``list_offer`` stands last: a reply cut to size
+    keeps its end."""
     cite_refs = cite_refs or {}
     named = attributes.label if attributes is not None else (lambda key: key)
     total = f"at least {result.total}" if result.approximate else str(result.total)
@@ -1420,12 +1457,16 @@ def render(
     if result.page_stopped:
         lines.append(PAGE_STOPPED_MSG.format(cursor=result.next_cursor) if result.next_cursor
                      else PAGE_STOPPED_NO_CURSOR_MSG)
+    elif result.next_cursor and list_offer:
+        lines.append(f'More records: to read their fields, call again with the same arguments and cursor="{result.next_cursor}".')
     elif result.next_cursor:
         lines.append(f'More records: call again with the same arguments and cursor="{result.next_cursor}".')
     if recall is not None:
         lines += _recall_lines(recall, possible or [], cite_refs, shortener, judged, attributes)
     elif query.cursor:
         lines.append(RECALL_ON_FIRST_PAGE)
+    if list_offer:
+        lines.append(list_offer)
     return "\n".join(lines)
 
 

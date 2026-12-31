@@ -55,8 +55,8 @@ interface ConvertOptions {
     return row
       .replace(/^\s*\|/, "")
       .replace(/\|\s*$/, "")
-      .split("|")
-      .map((c) => c.trim());
+      .split(/(?<!\\)\|/)
+      .map((c) => c.trim().replaceAll("\\|", "|"));
   }
   
   /** Detect column alignment from the separator row */

@@ -1287,6 +1287,48 @@ Neo4j, ArangoDB and PostgreSQL implement both calls;
 contract suite on all three and compares each with a Python reference over the
 same seeded graph.
 
+## Lists the server writes into an answer
+
+A model that copies a long list row by row loses rows, and most of the time such an answer takes is the copying. In
+stored test answers no list of up to 10 rows lost one, and three of eight lists over 100 did. So for more than 10
+matches the first page ends with an offer (`server_lists.LIST_OFFER_MSG`): a marker the model puts where the list
+belongs, `[[list L1-7f3a | key=Ticket | status=Status]]`, with the columns it wants and their headings in the answer's
+language. `agents/agent_loop/server_lists.py` replaces the marker with a table of all matches.
+
+**Switch.** `PIPESHUB_SERVER_WRITTEN_LISTS=true` on the query service; off by default. Off, every reply and every answer
+is as without it. Answers already written are plain text and do not depend on it.
+
+**Where.** `ServerListTransport` is the outermost layer around the run's model transports, so the rows stand in the
+model's own text before anything reads it: the live text, its numbered copy, the saved answer and its transcript, the
+history of the next question, API clients. There is no special element to know. The rows do not count as the model's
+output and are not cut by its limit.
+
+**What may be shown.** The rows are the ones the query admitted for this asker (`run_record_query(rows_in_order=...)`,
+`RecordQueryResult.in_order`), kept in memory for the run. A marker names a list of the run by a handle with random
+characters, never a record; one that names no list of the run, in a title, an earlier answer or the person's own words,
+is text. Each row is cited and noted as read (`cite_listed_records`, `remember_record_ids`) when it is written, and one
+that cannot be cited is left out, so the rules for a cited record hold for every row. Where the page's own rows have no
+citation nothing is offered.
+
+**A record's text is text.** `plain_cell` escapes what would format a cell and parts what would start a link, HTML, an
+entity, a formula, a citation or a file card with U+200B. Not with a backslash: the page reads `\[` as the start of a
+formula.
+
+**How much.** 500 rows per answer, all its lists together (`MAX_ROWS_IN_ANSWER`): the live view is sent the whole answer
+again with each refresh. `| from=501` goes on, up to the 2,000 rows a run keeps of one list (`MAX_ROWS_OF_LIST`; 6,000 of all
+its lists, `MAX_ROWS_KEPT`): of 2,500 matches rows 2,001 to 2,500 are not kept, and a list from there on writes `0 / 2500`
+and no row. The question has to be narrowed for them. Under a list that is not whole stands `1–500 / 2000`, in figures as the
+server does not know the answer's language; the same line stands where the answer names another number than the list's.
+
+**Not offered** for ten matches or fewer, after a cursor, for a count that stopped early, with `text`, in a Private AI
+mode (it keeps only citations of what the model was shown), with `PIPESHUB_ENABLE_FINAL_ANSWER`, in a durable harness run
+and to API and MCP callers. The offer is for the model alone: `without_list_offer` takes it out of the step's text the
+page shows, of the saved transcript and of a turn kept for its approval.
+
+**The log.** `answer_list.finished`, one line per finished answer that was offered a list, holds counts only: lists
+offered and written, rows written, and how many rows of an offered list the model copied by itself. Rows a model left
+out are not added: in the stored answers most were left out on purpose.
+
 ## Recall check
 
 Graph extraction is imperfect, and a record must never be silently lost.

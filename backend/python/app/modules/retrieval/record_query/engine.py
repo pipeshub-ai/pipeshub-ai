@@ -125,7 +125,12 @@ from app.modules.retrieval.record_query.model import (
     walk_conditions,
     walks_to_parent,
 )
-from app.modules.retrieval.record_query.paging import candidate_key, decode_cursor, page
+from app.modules.retrieval.record_query.paging import (
+    candidate_key,
+    decode_cursor,
+    in_order,
+    page,
+)
 from app.modules.retrieval.record_query.pushdown import Pushdown, PushedWalk, pushdown
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.modules.retrieval.record_query.role_carriers import known_role_carriers
@@ -244,6 +249,7 @@ async def run_record_query(
     group_key_cap: int = policy.MAX_GROUP_KEYS,
     holders_only: bool = False,
     pointers: bool = True,
+    rows_in_order: int = 0,
 ) -> RecordQueryResult:
     """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
     maps, with the resolved value of each bound key. ``anchor`` is the ``now`` relative date bounds are read at (the
@@ -257,6 +263,8 @@ async def run_record_query(
     (``pushdown``): the caller reads values and ``named`` alone, so ``unknown`` counts only among those records.
     ``pointers`` False leaves out the advice of a zero (``_zero_guards``) and its reads: for a caller that takes the result
     as evidence and says none of its notes.
+    ``rows_in_order``: how many of the matches the result hands on beyond its page, as decided for this asker in this
+    query (``RecordQueryResult.in_order``).
 
     ``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
@@ -408,7 +416,7 @@ async def run_record_query(
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
                      not_exact=[*_qualifiers(query, walk), *_roles_still_checked(query, admitted_rows, carriers), *commenters_note,
                                 *_partly_written_roles(context, query, connector_ids)],
-                     stopped=stopped is not None)
+                     stopped=stopped is not None, rows_in_order=rows_in_order)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -1267,7 +1275,7 @@ def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
     binding: attr.AttributeBinding | None = None, group_key_cap: int = policy.MAX_GROUP_KEYS,
     stop: SortKey | None = None, resume: SortKey | None = None, not_exact: Sequence[str] = (),
-    stopped: bool = False,
+    stopped: bool = False, rows_in_order: int = 0,
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
@@ -1313,6 +1321,8 @@ def _result(
         rows=[row_view(r, app_names, query) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
         matched_rows=list(matched) if query.text is not None else [],
+        in_order=in_order(matched, sort=query.sort, value_of=field_value, most=rows_in_order)
+        if rows_in_order and query.cursor is None and stop is None and not approximate and not stopped else [],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
         matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
         told_ids=frozenset(found.told),
