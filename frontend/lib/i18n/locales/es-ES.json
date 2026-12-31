@@ -2499,7 +2499,8 @@
       "unknown": "Herramientas"
     },
     "copyFailed": "No se pudo copiar. Selecciona el texto y cópialo manualmente.",
-    "shareChat": "Compartir chat"
+    "shareChat": "Compartir chat",
+    "cardChoicesUnchecked": "Algunas opciones están ocultas porque ahora no se puede comprobar el acceso"
   },
   "workspaceMenu": {
     "appearance": "Apariencia",

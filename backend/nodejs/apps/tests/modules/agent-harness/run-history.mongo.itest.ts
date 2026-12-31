@@ -570,6 +570,8 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
         expect(reply?.content).to.equal(PICKED);
         expect(input?.cardAnswers).to.deep.equal(ids);
         expect(input?.query).to.equal(PICKED);
+        // The run's own history still names no option of a record.
+        expect(JSON.stringify(input?.previousConversations ?? [])).to.not.include('rec-a2');
       });
 
       it('with no worker that reads ids, the run gets none, and the reply still says the pick and keeps its id', async () => {

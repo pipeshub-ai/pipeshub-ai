@@ -2454,7 +2454,8 @@
       "unknown": "工具"
     },
     "copyFailed": "无法复制。请选中文本后手动复制。",
-    "shareChat": "分享聊天"
+    "shareChat": "分享聊天",
+    "cardChoicesUnchecked": "暂时无法检查访问权限，部分选项已隐藏"
   },
   "workspaceMenu": {
     "appearance": "外观",

@@ -1036,6 +1036,7 @@ function ChatContent() {
           sharedWith: detail.conversation.sharedWith ?? null,
           projectVisibility: detail.conversation.projectVisibility ?? null,
           forkedFrom: detail.conversation.forkedFrom ?? null,
+          recordAccessUnchecked: detail.conversation.recordAccessUnchecked === true,
           scheduleOrigin: scheduleOriginOf(detail.conversation),
           forks: detail.conversation.forks ?? [],
           ...chatExtension.history.detailFields(detail.conversation, slotBefore),

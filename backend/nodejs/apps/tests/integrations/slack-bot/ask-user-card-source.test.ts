@@ -83,9 +83,31 @@ const endOfTurn = () =>
     { userId: USER, orgId: ORG },
     conversation(),
   );
+const webLabels = (conv: any): string[] => {
+  const tool = conv.messages.find((m: any) => m.messageType === 'tool_call')
+    .tools[0];
+  const card =
+    typeof tool.toolResult === 'string'
+      ? JSON.parse(tool.toolResult)
+      : tool.toolResult;
+  return card.questions[0].options.map((o: any) => o.label);
+};
+const slackLabels = (event: any): string[] =>
+  event.toolData.questions[0].options.map((o: any) => o.label);
 
 describe('Slack shows a card of records from the conversation the turn ends with', () => {
   afterEach(() => sinon.restore());
+
+  it('Slack and the web render the same card through the same path', async () => {
+    stubCheck(['rec-a', 'rec-b'], { 'rec-a': NAME_A, 'rec-b': NAME_B });
+    const conv = await endOfTurn();
+    const shown = slackCard(coerceAskUserQuestionEvent(liveFrame)!, conv)!;
+    expect(webLabels(conv)).to.deep.equal([NAME_A, NAME_B]);
+    expect(slackLabels(shown)).to.deep.equal(webLabels(conv));
+    expect(formatAskUserQuestionMrkdwn(shown, DM))
+      .to.contain(NAME_A)
+      .and.to.contain(NAME_B);
+  });
 
   it('a Slack reader without access sees "Option N", never a name', async () => {
     stubCheck(['rec-b'], {});
@@ -96,6 +118,14 @@ describe('Slack shows a card of records from the conversation the turn ends with
     )!;
     expect(text).to.not.match(/Plan for the/);
     expect(text).to.contain('Option 2');
+  });
+
+  it('a reader who can read no option of the card gets no card at all', async () => {
+    stubCheck([], {});
+    const conv = await endOfTurn();
+    expect(slackCard(coerceAskUserQuestionEvent(liveFrame)!, conv)).to.equal(
+      null,
+    );
   });
 
   it('no conversation (the deadline passed) gives "Option N"', () => {

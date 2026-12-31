@@ -12,11 +12,14 @@ import { buildAiChatRequest } from '../../../src/modules/enterprise_search/utils
 import { buildUserQueryMessage, formatPreviousConversations, historyTurns } from '../../../src/modules/enterprise_search/utils/utils'
 import { chatTurnFieldRole, chatTurnInput } from '../../../src/modules/agent-harness/transport/chat-turn-route'
 import {
+  cardOptionRecordIds,
   checkedCardAnswers,
   hiddenCardReply,
   checkedHistoryCardAnswers,
   isCardReply,
+  NO_RECORD_OPTIONS,
   rowsBefore,
+  withReadableCardOptions,
 } from '../../../src/libs/utils/card-options-access'
 import { redactMessagesFor } from '../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { AIServiceCommand } from '../../../src/libs/commands/ai_service/ai.service.command'
@@ -202,6 +205,44 @@ describe('card replies carry option ids', () => {
       { id: 'rec-b', label: 'Q3 report', recordId: 'rec-b' },
     ]
 
+    it('lists the records the options name', () => {
+      expect(cardOptionRecordIds(card(opts))).to.deep.equal(['rec-a', 'rec-b'])
+      expect(cardOptionRecordIds(card(opts, true))).to.deep.equal(['rec-a', 'rec-b'])
+      expect(cardOptionRecordIds({ messageType: 'bot_response', tools: [{ toolName: 'search', toolResult: { questions: [{ options: opts }] } }] })).to.deep.equal([])
+    })
+
+    it('drops an option whose record the reader cannot read, as object or as JSON text', () => {
+      for (const asText of [false, true]) {
+        const view = withReadableCardOptions(card(opts, asText), (id) => id === 'rec-b')
+        const result = (view.tools![0] as any).toolResult
+        const payload = typeof result === 'string' ? JSON.parse(result) : result
+        expect(payload.questions[0].options.map((o: any) => o.id)).to.deep.equal(['rec-b'])
+        expect(payload.questions[1].options).to.have.length(1)
+      }
+    })
+
+    it('drops a question left with no option, and a card left with no question', () => {
+      const one = withReadableCardOptions(card(opts), () => false)
+      expect((one.tools![0] as any).toolResult.questions.map((q: any) => q.uuid)).to.deep.equal(['q-2'])
+      const only = { messageType: 'tool_call', tools: [{ toolName: 'internaltools__ask_user_question', toolResult: { questions: [{ uuid: 'q', options: opts }] } }] }
+      expect(withReadableCardOptions(only, () => false).tools).to.deep.equal([])
+    })
+
+    it('leaves a card whose options name no record exactly as stored', () => {
+      const plain = card([{ id: 'opt_yes', label: 'Yes' }])
+      expect(withReadableCardOptions(plain, () => false)).to.equal(plain)
+      expect(withReadableCardOptions(plain, () => false, undefined, () => true)).to.equal(plain)
+    })
+
+    it('drops an option whose record could not be checked, and keeps a card that check left empty', () => {
+      const view = withReadableCardOptions(card(opts), (id) => id === 'rec-b', undefined, (id) => id === 'rec-a')
+      expect((view.tools![0] as any).toolResult.questions[0].options.map((o: any) => o.id)).to.deep.equal(['rec-b'])
+      const only = { messageType: 'tool_call', tools: [{ toolName: 'internaltools__ask_user_question', toolResult: { questions: [{ uuid: 'q', options: opts }] } }] }
+      const kept = withReadableCardOptions(only, () => false, undefined, () => true)
+      expect(kept.tools).to.have.length(1)
+      expect(JSON.stringify(kept.tools)).to.not.contain('rec-a')
+    })
+
     it('hides a card reply, text and ids, from a reader who does not own it', () => {
       const reply = { messageType: 'user_query', content: TEXT, answers: ANSWERS }
       expect(isCardReply(reply)).to.equal(true)
@@ -244,6 +285,27 @@ describe('card replies carry option ids', () => {
       { messageType: 'user_query', content: TEXT, answers: ANSWERS },
       { messageType: 'bot_response', content: 'Here it is.' },
     ]
+    const optionIdsOf = (messages: any[]) =>
+      ((messages[1].tools ?? [])[0]?.toolResult?.questions?.[0]?.options ?? []).map((o: any) => o.id)
+
+    it("the owner sees the options they can still read, checked in the message read's one access call", async () => {
+      const asked = stubAccess(['rec-b'])
+      const view = (await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, conversation() as any, () => OWNER)) as any[]
+      expect(optionIdsOf(view)).to.deep.equal(['rec-b'])
+      // The reply to a card of records reads as its ids say, never as the text sent: the option by its number.
+      expect(view[2].content).to.equal('User selections:\n1. "Several documents match. Which one should I use?" → Option 2')
+      expect(view[2].answers).to.deep.equal(ANSWERS)
+      expect(asked).to.have.length(1)
+      expect(asked[0]).to.include.members(['rec-a', 'rec-b'])
+    })
+
+    it('an access check that cannot answer shows no option that names a record', async () => {
+      stubAccess(null)
+      const view = (await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, conversation() as any, () => OWNER)) as any[]
+      expect(JSON.stringify(view[1])).to.not.contain('rec-a')
+      expect(JSON.stringify(view[1])).to.not.contain('rec-b')
+    })
+
     it('a reader who does not own the conversation sees neither the card nor the reply', async () => {
       stubAccess(['rec-a', 'rec-b'])
       const view = (await redactMessagesFor(appConfig, { userId: VIEWER, orgId: ORG }, conversation() as any, () => OWNER)) as any[]
@@ -325,6 +387,16 @@ describe('a card turn as it is stored', () => {
     expect(JSON.parse(ask!.result).questions[0].uuid).to.equal('uuid-4')
   })
 
+  it('says only that a card was shown when neither a saved card nor a whole preview is there', () => {
+    const msgs = unstampedRows().filter((m) => m.messageType !== 'tool_call')
+    const part = msgs.find((m) => m.messageType === 'bot_response').parts.find((p: any) => p.type === 'tool_call')
+    part.resultPreview = part.resultPreview.slice(0, 40)
+    const bot = (formatPreviousConversations(msgs as any) as any[]).find((t) => t.role === 'bot_response')
+    // A card cut short cannot be checked for options of records, so neither it nor its summary is sent.
+    expect(bot.tool_results[0].result).to.equal('A question card was shown.')
+    expect(bot.tool_results[0]).to.not.have.property('result_summary')
+  })
+
   it('adds the saved card as a row of its own when the answer kept no card call', () => {
     const msgs = unstampedRows().map((m) => (m.messageType === 'bot_response' ? { ...m, parts: [] } : m))
     const bot = (formatPreviousConversations(msgs as any) as any[]).find((t) => t.role === 'bot_response')
@@ -376,6 +448,32 @@ describe('a card turn as it is stored', () => {
     expect(rows).to.have.length(1)
     expect(rows[0].tool_id).to.equal('call-ask')
     expect(JSON.parse(rows[0].result)).to.deep.equal(longCard())
+  })
+
+  it('leaves an answer saved before cards were stamped on it as it was, read alone', () => {
+    // Only the sibling row has the card and the preview is cut short: the call says only that a card was shown.
+    const rows = askRowsOf(historyTurns(longCardTurn(false)[2]))
+    expect(rows.map((r: any) => r.result)).to.deep.equal(['A question card was shown.'])
+    // Read with its siblings, the saved card is found as before.
+    const all = askRowsOf(formatPreviousConversations(longCardTurn(false) as any) as any[])
+    expect(JSON.parse(all[0].result)).to.deep.equal(longCard())
+  })
+
+  it('a history built without a reader\'s access shows no option that names a record', () => {
+    const records = {
+      name: 'ask_user_question',
+      questions: [{ uuid: 'q-r', question: 'Which plan?', options: [{ id: 'o1', label: 'Plan North', recordId: 'rec-north' }] }],
+    }
+    const msgs = [
+      { messageType: 'user_query', content: 'Find the plan' },
+      { messageType: 'tool_call', content: '', tools: [{ toolName: 'ask_user_question', toolResult: records }] },
+      { messageType: 'bot_response', content: '', tools: [{ toolName: 'ask_user_question', toolResult: records }] },
+    ]
+    const left = formatPreviousConversations(msgs as any)
+    expect(left).to.deep.equal(formatPreviousConversations(msgs as any, NO_RECORD_OPTIONS))
+    expect(JSON.stringify(left)).to.not.match(/rec-north|Plan North/)
+    expect(historyTurns(msgs[2] as any)).to.deep.equal(historyTurns(msgs[2] as any, NO_RECORD_OPTIONS))
+    expect(JSON.stringify(historyTurns(msgs[2] as any))).to.not.match(/rec-north|Plan North/)
   })
 
   it('gives the saved card to the question call that ran, not to a later one that failed', () => {

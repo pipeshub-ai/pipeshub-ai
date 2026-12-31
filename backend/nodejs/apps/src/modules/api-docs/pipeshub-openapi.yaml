@@ -23719,6 +23719,14 @@ components:
             $ref: '#/components/schemas/ConversationFork'
         origin:
           $ref: '#/components/schemas/ConversationScheduleOrigin'
+        recordAccessUnchecked:
+          type: boolean
+          enum: [true]
+          description: |
+            `true` when a question card's choices were hidden because access to the documents they name could not be
+            checked right now (the check failed or timed out). Says nothing of which choices, how many or where. Read the
+            conversation again to retry. Absent otherwise, including when choices were hidden because the reader may not
+            open them.
         messages:
           type: array
           items:
@@ -64427,6 +64435,14 @@ paths:
                           $ref: '#/components/schemas/ConversationFork'
                       origin:
                         $ref: '#/components/schemas/ConversationScheduleOrigin'
+                      recordAccessUnchecked:
+                        type: boolean
+                        enum: [true]
+                        description: |
+                          `true` when a question card's choices were hidden because access to the documents they name could not be
+                          checked right now (the check failed or timed out). Says nothing of which choices, how many or where. Read the
+                          conversation again to retry. Absent otherwise, including when choices were hidden because the reader may not
+                          open them.
                       messages:
                         type: array
                         description: |

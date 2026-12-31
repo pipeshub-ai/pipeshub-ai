@@ -22,6 +22,7 @@ import type { ChatResponseContext } from './chat-response-props';
 import { chatExtension, chatSlots } from '@/config';
 import type { ChatResponseLayout } from '../../chat-extension';
 import { useChatStore } from '../../store';
+import { CardAccessUncheckedLine } from './card-access-unchecked-line';
 import { useCompareStore } from '../../compare/compare-store';
 import { useCompareLifecycle } from '../../compare/use-compare-lifecycle';
 import { CompareColumns } from '../../compare/components/compare-columns';
@@ -223,6 +224,10 @@ export function MessageList({
   const forks = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.forks : undefined
   );
+  const cardAccessUnchecked = useChatStore((s) =>
+    s.activeSlotId ? s.slots[s.activeSlotId]?.recordAccessUnchecked === true : false
+  );
+  const cardAccessSlotId = useChatStore((s) => s.activeSlotId);
   const threadAgentId = useChatStore((s) =>
     s.activeSlotId ? s.slots[s.activeSlotId]?.threadAgentId ?? null : null
   );
@@ -1784,6 +1789,7 @@ export function MessageList({
         {forkedFrom && (
           <ForkOriginHeader origin={forkedFrom} agentId={threadAgentId} projectId={slotProjectId} />
         )}
+        {cardAccessUnchecked && cardAccessSlotId && <CardAccessUncheckedLine slotId={cardAccessSlotId} />}
         <BuiltinResultRows rows={builtinRows} rowKey={builtinRowKey} afterPairs={0} last={messagePairs.length === 0} />
         {messagePairs.map((pair, index) => {
         const isLast = index === messagePairs.length - 1;

@@ -2452,7 +2452,8 @@
       "unknown": "Tools"
     },
     "copyFailed": "Kopieren nicht möglich. Markieren Sie den Text und kopieren Sie ihn manuell.",
-    "shareChat": "Chat teilen"
+    "shareChat": "Chat teilen",
+    "cardChoicesUnchecked": "Einige Auswahlmöglichkeiten sind ausgeblendet, weil der Zugriff gerade nicht geprüft werden kann"
   },
   "workspaceMenu": {
     "appearance": "Darstellung",

@@ -2454,7 +2454,8 @@
       "unknown": "도구"
     },
     "copyFailed": "복사하지 못했습니다. 텍스트를 선택해 직접 복사하세요.",
-    "shareChat": "채팅 공유"
+    "shareChat": "채팅 공유",
+    "cardChoicesUnchecked": "지금은 접근 권한을 확인할 수 없어 일부 선택지가 숨겨져 있습니다"
   },
   "workspaceMenu": {
     "appearance": "화면 모드",

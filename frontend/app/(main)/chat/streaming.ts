@@ -2165,6 +2165,7 @@ export async function streamMessageForSlot(
             durableRun: null,
             routePending: false,
             conversationModelInfo: data.conversation.modelInfo,
+            recordAccessUnchecked: (data.conversation as { recordAccessUnchecked?: unknown }).recordAccessUnchecked === true,
             rawMessages: rows,
             ...(newMsgPagination !== null ? { messagePagination: newMsgPagination } : {}),
             ...(isNewConversation ? { isOwner: true, ...chatExtension.slot.ownerFields(slotBeforeComplete) } : {}),

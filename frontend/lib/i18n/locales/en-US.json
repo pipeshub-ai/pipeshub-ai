@@ -2474,7 +2474,8 @@
       "unknown": "Tools"
     },
     "copyFailed": "Couldn't copy. Select the text and copy it manually.",
-    "shareChat": "Share chat"
+    "shareChat": "Share chat",
+    "cardChoicesUnchecked": "Some choices are hidden because access can't be checked right now"
   },
   "workspaceMenu": {
     "appearance": "Appearance",

@@ -159,6 +159,8 @@ import {
   conversationForViewer,
 } from '../utils/utils';
 import {
+  cardAccessUnchecked,
+  historyCardAccess,
   historyForModel,
   newReadable,
   messageActor,
@@ -1075,6 +1077,8 @@ const redactPageForViewer = async <M extends object>(
   checkFailed = false,
   // The edition's row filter the page was read with: the rows around the page are read with it too.
   filter?: EditionRowFilter,
+  // Set when the check got no answer for a card option's record, so the response can say some could not be checked.
+  seen: { recordAccessUnchecked?: true } = {},
 ): Promise<M[]> => {
   // The reader check sees the page's first and last turns whole, as it sees a whole chat: a card goes with its
   // turn's answer, and an answer with its turn's question, wherever the page's edge falls.
@@ -1157,6 +1161,15 @@ const redactPageForViewer = async <M extends object>(
         ),
     },
   );
+  if (
+    cardAccessUnchecked(settled, {
+      ...(req.context?.requestId !== undefined && {
+        requestId: req.context.requestId,
+      }),
+      conversationId: conversation._id,
+    })
+  )
+    seen.recordAccessUnchecked = true;
   // Provenance on what the page shows, an answer its label decided included.
   return withShownProvenance(
     appConfig,
@@ -1950,6 +1963,7 @@ export const getConversationById =
       // Hidden in stored order, then sorted as the client asked: a turn's tool rows follow their
       // answer, and `sortBy` must not separate them first.
       const initiatorId = session.initiator;
+      const seen: { recordAccessUnchecked?: true } = {};
       const shown = await redactPageForViewer(
         req,
         appConfig,
@@ -1966,6 +1980,7 @@ export const getConversationById =
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
         rowFilter,
+        seen,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
@@ -2005,6 +2020,7 @@ export const getConversationById =
           ...(forkedFrom && { forkedFrom }),
           ...(forks.length > 0 && { forks }),
           ...scheduleOriginField(session.metadata),
+          ...(seen.recordAccessUnchecked && { recordAccessUnchecked: true }),
         },
         filters: filtersMetadata,
         meta: {
@@ -3415,6 +3431,7 @@ async function regenerateAnswersInternal(
             },
       history: regenGiven,
       storedHistory: regenHistory,
+      access: historyCardAccess(accessMemo),
       gate,
     });
     const previousConversations = regenContext.previousConversations;
@@ -7757,6 +7774,7 @@ export const getAgentConversationById =
         );
       // Hidden in stored order, then sorted as the client asked: a turn's tool rows follow their
       // answer, and `sortBy` must not separate them first.
+      const seen: { recordAccessUnchecked?: true } = {};
       const shown = await redactPageForViewer(
         req,
         appConfig,
@@ -7773,6 +7791,7 @@ export const getAgentConversationById =
         checks.citations?.checksRecords() === true,
         viewerRead.checkFailed,
         rowFilter,
+        seen,
       );
       // A row the caller is given none of (the reader check's `absent`) is left out, not even shown as hidden.
       const redacted = withoutAbsent(
@@ -7812,6 +7831,7 @@ export const getAgentConversationById =
           ...(forkedFrom && { forkedFrom }),
           ...(forks.length > 0 && { forks }),
           ...scheduleOriginField(session.metadata),
+          ...(seen.recordAccessUnchecked && { recordAccessUnchecked: true }),
         },
         filters: filtersMetadata,
         meta: {

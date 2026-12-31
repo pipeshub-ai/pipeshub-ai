@@ -58,10 +58,12 @@ import {
 } from './utils';
 import {
   givenWithPicks,
+  historyCardAccess,
   historyForModel,
   newReadable,
   sourcesGivenBy,
   viewerOf,
+  type Readable,
 } from './viewer-redaction';
 import { answersOnlyTurns, readByOthers } from './earlier-turns';
 import {
@@ -226,6 +228,8 @@ export async function plainFollowUpContext(
     String(turn.run.requestedBy ?? conversation.userId),
     String(conversation.orgId),
   );
+  // That check also says which card options naming a record the sender's model may see.
+  const known = newReadable();
   const [{ history, sourcesGiven }, project] = await Promise.all([
     deps.feed
       .historyBefore(conversation._id, userRow.seq, {
@@ -235,7 +239,7 @@ export async function plainFollowUpContext(
       .then(async (rows) => {
         // What the stored history read (FG2): every row before the question, as regenerate reads it.
         label = historyLabel(rows);
-        const given = await historyForSender(deps, turn, rows);
+        const given = await historyForSender(deps, turn, rows, { known });
         return {
           history: given,
           sourcesGiven: await givenWithPicks(
@@ -266,7 +270,7 @@ export async function plainFollowUpContext(
   const unnamedWords = repeatsThread(req);
   if (unnamedWords) label = joinLabels([label ?? null, null]);
   const fromThread = isThreadTurn(req);
-  const turns = fromThread ? [] : formatPreviousConversations(history);
+  const turns = fromThread ? [] : formatPreviousConversations(history, historyCardAccess(known));
   return {
     // In a chat others read, the earlier answers' text only: what their tools returned is never given again.
     previousConversations: readByOthers(conversation)
@@ -298,12 +302,13 @@ export const historyForSender = async <M extends IMessage>(
   opts: {
     replyTargetId?: string;
     identity?: unknown;
+    known?: Readable;
     onRequest?: (messageId: string) => boolean;
   } = {},
 ): Promise<M[]> => {
   const senderId = String(turn.run.requestedBy ?? turn.conversation.userId);
   const orgId = String(turn.conversation.orgId);
-  const known = newReadable();
+  const known = opts.known ?? newReadable();
   const agentKey = (turn.conversation as { agentKey?: unknown }).agentKey;
   // The history filter reads what each answer names (its citations, files and filters) before the seal cuts
   // another person's answer to its text; the two share one access request.

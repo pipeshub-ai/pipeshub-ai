@@ -2472,6 +2472,8 @@ export interface ChatSlot {
 
   /** Set when this chat is a fork; `null` for any other chat or before the detail has loaded. */
   forkedFrom: ForkOrigin | null;
+  /** The last read hid card choices because access to their documents could not be checked (`recordAccessUnchecked`). */
+  recordAccessUnchecked?: boolean;
   /** Set when a schedule's firing started this chat (ADR-SCH-02 D3); `null` otherwise or before the detail loads. */
   scheduleOrigin?: ScheduleOrigin | null;
   forks: ForkChild[];

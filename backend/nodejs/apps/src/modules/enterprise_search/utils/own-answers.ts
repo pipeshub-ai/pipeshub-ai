@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import { NO_RECORD_OPTIONS } from '../../../libs/utils/card-options-access';
 import type { OwnAnswerCheck } from '../../agent-harness/application/own-answers';
 import {
   addressOf,
@@ -296,12 +297,15 @@ export const senderHistoryCheck =
       };
     }
 
-    // The rows given name no sender, so they are kept; every other names its own, and becomes a stub.
+    // The rows given name no sender, so they are kept; every other names its own, and becomes a stub. These turns are
+    // pinned to the run and journaled, read again after any reader check would be stale: no card option that names a
+    // record goes into them.
     const turns = formatPreviousConversations(
       rows.map((row) => ({
         ...(isGiven(row) ? (shown.get(row) ?? leftOut(row)) : row),
         senderId: isGiven(row) ? undefined : authorOf(row),
       })),
+      NO_RECORD_OPTIONS,
     );
     const ownTurns = answersOnlyTurns(
       JSON.parse(JSON.stringify(turns)) as Array<Record<string, unknown>>,

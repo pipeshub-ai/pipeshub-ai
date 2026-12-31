@@ -3,6 +3,7 @@ import { isValidId } from '../../ids';
 import { newObjectId } from '../../pg-util';
 import {
   idsMayAnswerACard,
+  STORED_CARD_OPTIONS,
   storedHistoryCardReply,
 } from '../../../utils/card-options-access';
 import {
@@ -480,6 +481,8 @@ export class PgRunAdmissionStore
     // A refusal throws and aborts the unit: nothing is written.
     await this.enforceQuotas(command, hold, now, k);
     let audience: RunAudience | null = null;
+    // The history as stored, options of records included: read only to check a card reply's ids.
+    let cardTurns: Array<Record<string, unknown>> | undefined;
     // Present once a run was admitted here; it also says what the session's stream holds that this run will fold (SS1).
     const sessionCounter =
       command.sessionId === null
@@ -559,6 +562,20 @@ export class PgRunAdmissionStore
       const { readByOthers } = binding as SessionBinding;
       storedTurns = storedHistoryTurns(history);
       previousConversations = runHistoryTurns(history, sender, readByOthers);
+      // The run's history withholds every option that names a record, so a reply's ids are checked against the cards
+      // as stored, in the turns this person's history holds. Ids the worker does not read, and a regenerate's stored
+      // ones, are read the same way.
+      if (
+        input.cardAnswers !== undefined ||
+        command.withheldCardAnswers !== undefined ||
+        turn.answers !== undefined
+      ) {
+        cardTurns = runHistoryTurns(
+          await this.history.read(ref, tx, accounted, STORED_CARD_OPTIONS),
+          sender,
+          readByOthers,
+        );
+      }
       // A v1 run has no journal to import into (v1 is failed on claim).
       if (command.harnessMajor === 2) {
         // Whether a run was ever admitted here, not whether the stream has events: a share journals onto a session
@@ -572,10 +589,13 @@ export class PgRunAdmissionStore
 
     // A card reply's option ids count only as far as they check against the cards this person's history showed:
     // the run gets those, the user's message keeps them, and ids the client made up reach neither.
+    const sentCardAnswers =
+      input.cardAnswers ??
+      (askedAgain === undefined ? command.withheldCardAnswers : turn.answers);
     ({ input, turn } = withCheckedCardAnswers(
       input,
       turn,
-      previousConversations,
+      cardTurns ?? [],
       idsMayAnswerACard(
         input.query,
         admittedOpenCardReply(
@@ -591,8 +611,9 @@ export class PgRunAdmissionStore
     // After a card of records the reply is stored, and read by the run, as the ids its turn keeps say it, read by the
     // worker or not: never a client's text.
     const replyText = storedHistoryCardReply(
-      previousConversations,
+      cardTurns ?? previousConversations,
       input.query,
+      sentCardAnswers,
       turn.answers,
     );
     if (replyText !== input.query) {

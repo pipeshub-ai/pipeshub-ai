@@ -21,8 +21,8 @@ export const defaultTurnExtension: TurnExtension = {
   respondingAgentKeyOf: () => undefined,
   appendFollowUp: (input) => appendPlainFollowUp(input),
   followUpContext: (req, turn, deps) => plainFollowUpContext(turn, deps, req),
-  regenerationContext: ({ conversation, history }) => {
-    const turns = formatPreviousConversations(history);
+  regenerationContext: ({ conversation, history, access }) => {
+    const turns = formatPreviousConversations(history, access);
     return Promise.resolve({
       // In a chat others read, the earlier answers' text only: what their tools returned is never given again.
       previousConversations: readByOthers(conversation)

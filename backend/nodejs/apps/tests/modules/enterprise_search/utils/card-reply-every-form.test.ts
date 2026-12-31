@@ -189,8 +189,11 @@ const othersViews = async (rows: Row[], reply: Row): Promise<Array<[string, Row]
     out.push([`model history, labels ${labelRule ? 'on' : 'off'}`, byId(history as Row[], reply._id)])
   }
   const owner = (m: Row): string => String(m.authorUserId)
-  const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any)
-  out.push(['per-record view', byId(redacted as Row[], reply._id)])
+  for (const cardsOnly of [true, false]) {
+    // The same short deadline: the labels this view reads come from a store the unit run does not have.
+    const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any, { cardsOnly, timeoutMs: 50 })
+    out.push([`per-record view${cardsOnly ? ', cards only' : ''}`, byId(redacted as Row[], reply._id)])
+  }
   return out
 }
 
@@ -233,7 +236,7 @@ describe('a reply to a card or a block of answer choices, in every stored form',
       const own = byId(view.rows as Row[], reply._id)
       expect(own.content).to.equal(reply.content)
       if (reply.answers !== undefined) expect(own.answers).to.deep.equal(reply.answers)
-      const redacted = await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, rows as any, ((m: Row) => String(m.authorUserId)) as any)
+      const redacted = await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, rows as any, ((m: Row) => String(m.authorUserId)) as any, { cardsOnly: true })
       if (reply.answers !== undefined) expect(byId(redacted as Row[], reply._id).answers).to.deep.equal(reply.answers)
     })
   }

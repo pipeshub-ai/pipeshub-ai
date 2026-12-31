@@ -2521,7 +2521,8 @@
     "sourceRemoved": {
       "notice": "Questa risposta è stata rimossa perché un file che utilizzava è stato eliminato."
     },
-    "shareChat": "Condividi chat"
+    "shareChat": "Condividi chat",
+    "cardChoicesUnchecked": "Alcune scelte sono nascoste perché al momento non è possibile verificare l'accesso"
   },
   "workspaceMenu": {
     "appearance": "Aspetto",

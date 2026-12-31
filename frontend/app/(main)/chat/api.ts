@@ -1114,6 +1114,8 @@ export const ChatApi = {
       projectVisibility?: 'private' | 'project';
       forkedFrom?: ForkOrigin;
       forks?: ForkChild[];
+      /** Card choices were hidden because access to their documents could not be checked; read again to retry. */
+      recordAccessUnchecked?: true;
       access: {
         isOwner: boolean;
         accessLevel: string;
@@ -1142,6 +1144,7 @@ export const ChatApi = {
         modelInfo: ModelInfo;
         forkedFrom?: ForkOrigin;
         forks?: ForkChild[];
+        recordAccessUnchecked?: true;
         /** Optional: older API versions may not include this field. */
         pagination?: ConversationPagination;
         access: {

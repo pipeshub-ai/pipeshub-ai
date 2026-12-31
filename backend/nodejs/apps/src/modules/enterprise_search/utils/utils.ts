@@ -1,8 +1,12 @@
 import {
   callDidNotRun,
+  type CardOptionAccess,
   checkedCardAnswers,
   idsMayAnswerACard,
+  NO_RECORD_OPTIONS,
   openCardReply,
+  readableCardReply,
+  readableHistoryToolResults,
   rowsBefore,
   storedCardForm,
   storedCardReply,
@@ -1747,16 +1751,20 @@ export type HistoryTurn = {
 const historyTurn = (
   msg: IMessage,
   parts: IMessagePart[] | undefined,
+  access: CardOptionAccess,
   askResults: PreviousToolResult[] = [],
 ): HistoryTurn => {
   // Its text went with the deleted file: the AI service says so in its place, never as an empty answer, and is given
   // nothing of how it was made.
   const removed =
     msg.messageType === 'bot_response' && msg.sourceRemoved === true;
-  // Every card a turn carries, from its parts or saved beside it.
+  // Every card a turn carries, from its parts or saved beside it, shows the model only what the reader may read.
   const toolResults =
     msg.messageType === 'bot_response' && !removed
-      ? withSavedCard(toolResultsFromParts(parts), askResults)
+      ? readableHistoryToolResults(
+          withSavedCard(toolResultsFromParts(parts), askResults),
+          access,
+        )
       : [];
   return {
     // A question stored with what its Slack thread said is given as it was typed.
@@ -1846,13 +1854,16 @@ const segmentAnswer = (segment: IMessagePart[]): string => {
  * One message's `previousConversations` entries (none for the types history
  * leaves out). A durable answer that took steering messages is split where it
  * took them, so a later model sees each one after the tool calls before it,
- * as the run's own model did.
+ * as the run's own model did. `access` says which card options that name a
+ * record the reader may see; there is no default, so no history is built
+ * without saying where that answer came from.
  *
  * `asStored`: also a copy of another person's answer, which was given its earlier replies with a whole list of sources.
  * A durable admission checks that list itself, and gives such a chat's history as checked rows once one is lost.
  */
 export const historyTurns = (
   msg: IMessage,
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   // Read alone (a durable import), a message's own saved card is its turn's.
   askResults: PreviousToolResult[] = askToolResults(msg),
   asStored = false,
@@ -1862,7 +1873,7 @@ export const historyTurns = (
   }
   const parts = msg.parts;
   if (msg.messageType !== 'bot_response' || !parts?.some(isTakenInput)) {
-    return [historyTurn(msg, parts, askResults)];
+    return [historyTurn(msg, parts, access, askResults)];
   }
   // A copy of another person's answer that was not judged for this reader (`askedByOther`): its last reply alone.
   if (
@@ -1870,7 +1881,12 @@ export const historyTurns = (
     parts.some((part) => isTakenInput(part) && part.askedBy !== undefined)
   ) {
     return [
-      historyTurn(msg, afterLastInput(parts) as IMessagePart[], askResults),
+      historyTurn(
+        msg,
+        afterLastInput(parts) as IMessagePart[],
+        access,
+        askResults,
+      ),
     ];
   }
   const turns: HistoryTurn[] = [];
@@ -1891,13 +1907,14 @@ export const historyTurns = (
         historyTurn(
           { messageType: 'bot_response', content: answered },
           segment,
+          access,
         ),
       );
     }
     turns.push({ content: part.content ?? '', role: 'user_query' });
     segment = [];
   }
-  turns.push(historyTurn(msg, segment, askResults));
+  turns.push(historyTurn(msg, segment, access, askResults));
   return turns;
 };
 
@@ -1963,10 +1980,11 @@ const sealOf = (
  */
 export const sealedHistoryTurns = (
   msg: IMessage,
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   askResults: PreviousToolResult[] = askToolResults(msg),
   asStored = false,
 ): HistoryTurn[] =>
-  historyTurns(msg, askResults, asStored).map((turn) => ({
+  historyTurns(msg, access, askResults, asStored).map((turn) => ({
     ...turn,
     // The row and the version of its text: the new answer's label names the earlier answers it was given by them.
     ...sealOf(
@@ -1992,22 +2010,27 @@ const checkedHistoryTurns = (
   messages: IMessage[],
   index: number,
   annotations: Record<string, unknown>,
+  access: CardOptionAccess,
+  // The row as this reader is given it (a reply to a card of records read from its ids).
+  msg: IMessage = messages[index] as IMessage,
 ): HistoryTurn[] => {
-  const msg = messages[index] as IMessage;
   if (isWithheld(msg)) {
     const { attachments: _files, referenceData: _refs, ...rest } = msg;
     return [
       {
-        ...historyTurn({ ...rest, content: '' }, undefined),
+        ...historyTurn({ ...rest, content: '' }, undefined, access),
         ...sealOf(msg, false),
         ...annotations,
       },
     ];
   }
-  return sealedHistoryTurns(msg, turnAskToolResults(messages, index)).map(
-    (turn) => ({ ...turn, ...annotations }),
-  );
+  return sealedHistoryTurns(
+    msg,
+    access,
+    turnAskToolResults(messages, index),
+  ).map((turn) => ({ ...turn, ...annotations }));
 };
+
 
 /**
  * Prior turns for the AI service, oldest first. Legacy routes run the owner's
@@ -2019,9 +2042,14 @@ const checkedHistoryTurns = (
  * joined it to the current question. An answer the user stopped carries
  * `status: 'stopped'`, and one removed because a file it used was deleted `status: 'source_removed'` with no content.
  * The AI service renders each as a short marker.
+ *
+ * `access`: the card options the reader may see, from the check `historyForModel`
+ * ran for them (`historyCardAccess`). Left out, no option that names a record is shown: a caller that did not check
+ * the reader can only withhold, never leak.
  */
 export const formatPreviousConversations = (
   messages: IMessage[],
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   annotate?: PreviousTurnAnnotator,
 ): HistoryTurn[] => {
   const turns: HistoryTurn[] = [];
@@ -2029,7 +2057,8 @@ export const formatPreviousConversations = (
   // which can sit between a question and its error.
   let openQuestion: IMessage | undefined;
   for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
+    // A reply to a card of records is read from its ids, for this reader: never from the text a client sent.
+    const msg = readableCardReply(messages, i, access.readable);
     if (!msg || msg.messageType === 'tool_call') {
       continue;
     }
@@ -2053,7 +2082,7 @@ export const formatPreviousConversations = (
     }
     if (msg.messageType === 'user_query') openQuestion = msg;
     if (msg.messageType === 'bot_response') openQuestion = undefined;
-    turns.push(...checkedHistoryTurns(messages, i, annotations));
+    turns.push(...checkedHistoryTurns(messages, i, annotations, access, msg));
   }
   return ownerHistoryTurns(turns) as HistoryTurn[];
 };

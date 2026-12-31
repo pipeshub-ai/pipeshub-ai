@@ -2454,7 +2454,8 @@
       "unknown": "工具"
     },
     "copyFailed": "無法複製。請選取文字後手動複製。",
-    "shareChat": "分享聊天"
+    "shareChat": "分享聊天",
+    "cardChoicesUnchecked": "目前無法檢查存取權限，部分選項已隱藏"
   },
   "workspaceMenu": {
     "appearance": "外觀",
