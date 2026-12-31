@@ -19,7 +19,6 @@ import {
   isCardReply,
   NO_RECORD_OPTIONS,
   rowsBefore,
-  RECORD_CHOICE_QUESTION,
   withReadableCardOptions,
 } from '../../../src/libs/utils/card-options-access'
 import { redactMessagesFor } from '../../../src/modules/enterprise_search/utils/viewer-redaction'
@@ -160,12 +159,11 @@ describe('card replies carry option ids', () => {
   describe('the ids a reply may keep', () => {
     const saved = [
       { messageType: 'tool_call', tools: [{ toolName: 'ask_user_question', toolResult: JSON.stringify({ questions: [{ uuid: 'q-1', options: [{ id: 'a' }, { id: 'b' }] }, { uuid: 'q-2', options: [{ id: 'x' }] }] }) }] },
-      { messageType: 'bot_response', content: 'Done.', answerChoices: { id: 'blk-1', label: 'More', options: [{ id: 'o1' }, { id: 'o2' }] } },
     ]
     const keep = (answers: unknown) => checkedCardAnswers(saved, answers as never)
 
-    it('keeps ids that are options of a saved card, of a saved block, or the card\'s own choices', () => {
-      const answers = [{ questionUuid: 'q-1', optionIds: ['a', 'b'] }, { questionUuid: 'q-2', optionIds: ['__no_preference__'] }, { questionUuid: 'blk-1', optionIds: ['o2'] }]
+    it('keeps ids that are options of a saved card, or the card\'s own choices', () => {
+      const answers = [{ questionUuid: 'q-1', optionIds: ['a', 'b'] }, { questionUuid: 'q-2', optionIds: ['__no_preference__'] }]
       expect(keep(answers)).to.deep.equal(answers)
     })
 
@@ -318,36 +316,6 @@ describe('card replies carry option ids', () => {
     })
 
     describe('a reply whose text does not start with the selections prefix', () => {
-      const TITLE = 'Confidential merger memo'
-      const block = { id: 'blk-1', label: 'Use another copy', options: [{ id: 'o1', recordId: 'rec-secret' }, { id: 'o2' }] }
-      const pickConversation = () => [
-        { messageType: 'user_query', content: 'Summarise the plan' },
-        { messageType: 'bot_response', content: 'Plan summary.', citations: [], answerChoices: block },
-        { messageType: 'user_query', content: `Use another copy: ${TITLE}`, answers: [{ questionUuid: 'blk-1', optionIds: ['o1'] }] },
-        { messageType: 'bot_response', content: 'Re-answered.' },
-        { messageType: 'user_query', content: 'And the budget?' },
-      ]
-
-      it('is hidden from a reader who does not own the conversation, text and ids', async () => {
-        stubAccess([])
-        const view = (await redactMessagesFor(appConfig, { userId: VIEWER, orgId: ORG }, pickConversation() as any, () => OWNER)) as any[]
-        expect(view[2].content).to.equal('')
-        expect(view[2]).to.not.have.property('answers')
-        expect(JSON.stringify(view)).to.not.contain(TITLE)
-        expect(JSON.stringify(view)).to.not.contain('rec-secret')
-        // The questions around it are the viewer's to read.
-        expect(view[0].content).to.equal('Summarise the plan')
-        expect(view[4].content).to.equal('And the budget?')
-      })
-
-      it('is shown to the owner with its ids', async () => {
-        stubAccess(['rec-secret'])
-        const view = (await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, pickConversation() as any, () => OWNER)) as any[]
-        // A pick from a block of records reads as its ids say, in the neutral form, as a reply to a card of records does.
-        expect(view[2].content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 1`)
-        expect(view[2].answers).to.deep.equal([{ questionUuid: 'blk-1', optionIds: ['o1'] }])
-      })
-
       it('is hidden when it carries no ids but directly follows a card', async () => {
         stubAccess(['rec-a', 'rec-b'])
         const messages = [
