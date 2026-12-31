@@ -600,6 +600,8 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   when no `ready` came, 30 seconds without a failure also ends it. The checks and loops see each success, so a check run only
   every 30 seconds or more still adds its failures up to one outage. The crawling worker and the connector schedule sweep write
   only the first WARNING and the one ERROR of a lost connection to their job store; any other error of theirs is ERROR each time.
+  The Redis providers' `Redis connection error` and `Redis cluster connection error` have their own `sys-redis-` root, never
+  the ids of the request that opened the client.
 - **The janitor** (`libs/services/janitor/runner.ts`) tries a failed task again on a later tick. `Janitor tick failed`,
   `Janitor batch failed; it resumes from its cursor` and `Janitor task skipped: the data retention settings could not be read`
   are at `levelFor(error_class)`, with `task`, `error_class`, `error` and, for the settings store, `reason` (`timeout` or

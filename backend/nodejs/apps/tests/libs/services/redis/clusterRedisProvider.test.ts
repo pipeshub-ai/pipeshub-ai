@@ -1,7 +1,10 @@
 import { expect } from 'chai';
+import sinon from 'sinon';
 import tls from 'tls';
 
+import { captureLogRecords, newRequestId } from '../../../helpers/log-capture';
 import { createIoredisCapture } from '../../../helpers/mock-ioredis-capture';
+import { runWithRequestContext } from '../../../../src/libs/context/request-context';
 import { RedisConnectionConfig } from '../../../../src/libs/services/redis/connectionConfig';
 
 const providerPath = require.resolve(
@@ -37,6 +40,44 @@ describe('ClusterRedisProvider', () => {
   afterEach(() => {
     capture.restore();
     delete require.cache[providerPath];
+  });
+
+  describe('the line of a lost connection', () => {
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it('has its own system root, not the ids of the request that opened the client', () => {
+      const records = captureLogRecords();
+      const requestId = newRequestId('redis-cluster-outage');
+      const provider = new ClusterRedisProvider(config());
+      runWithRequestContext(
+        {
+          rootId: requestId,
+          orgId: 'a'.repeat(24),
+          userId: 'b'.repeat(24),
+          logFields: { connector_id: 'c1' },
+        },
+        () => {
+          provider.getClient();
+          capture.lastClusterClient!.emit('error', new Error(`refused ${requestId}`));
+        },
+      );
+
+      const lines = records.filter(
+        (record) => record.metadata?.error?.message === `refused ${requestId}`,
+      );
+      expect(lines.map((line) => [line.level, line.message])).to.deep.equal([
+        ['warning', 'Redis cluster connection error'],
+      ]);
+      expect(lines[0]!.request_id).to.match(/^sys-redis-[0-9a-f]{32}$/);
+      expect(lines[0]).to.not.have.any.keys(
+        'org_id',
+        'user_id',
+        'organization_id_hash',
+        'connector_id',
+      );
+    });
   });
 
   describe('startup nodes', () => {
