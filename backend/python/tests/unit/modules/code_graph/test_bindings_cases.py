@@ -372,6 +372,15 @@ def test_a_lambda_in_a_class_chain_ends_no_registration() -> None:
                                           ("py:example.other", "other", None)}
 
 
+def test_a_module_def_inside_a_class_chain_lambda_stays_the_modules() -> None:
+    src = (b"struct Pet { void bark() {} };\nPYBIND11_MODULE(example, m) {\n"
+           b"  py::class_<Pet>(m, \"Pet\")\n    .def(\"setup\", [m](Pet &) mutable {\n"
+           b"      int unused = 0;\n      m.def(\"other\", &other);\n    })\n"
+           b"    .def(\"bark\", &Pet::bark);\n}\n")
+    assert _facts(src, "src/ext.cpp") == {("py:example.Pet", "Pet", None), ("py:example.Pet.bark", "bark", "Pet"),
+                                          ("py:example.other", "other", None)}
+
+
 @pytest.mark.asyncio
 async def test_a_submodules_stub_is_bound_to_its_registration(graph, index_file) -> None:
     from .test_bindings_pybind import EXT

@@ -277,19 +277,23 @@ def _pybind(parsed: ParsedFile, src: bytes) -> None:
         for sub in _SUB.finditer(code, body_start, body_end):
             if sub.group(2) in prefixes:
                 prefixes[sub.group(1)] = f"{prefixes[sub.group(2)]}.{sub.group(3)}"
-        class_spans: list[tuple[int, int]] = []
+        chained_ends: set[int] = set()     # where each class-chain registration ends, so `_DEF` skips it
         for cls in _CLASS.finditer(code, body_start, body_end):
             if cls.group(2) not in prefixes:
                 continue
             prefix = f"{prefixes[cls.group(2)]}.{cls.group(3)}"
             registrations.append((prefix, cls.group(1), cls.start()))
-            chain = code[cls.end():_statement_end(braces, cls.end())]
-            class_spans.append((cls.start(), cls.end() + len(chain)))
-            registrations.extend((f"{prefix}.{meth.group(1)}", meth.group(2), cls.end() + meth.start())
-                                 for meth in _CHAINED.finditer(chain))
+            end = _statement_end(braces, cls.end())
+            chain, chain_braces = code[cls.end():end], braces[cls.end():end]
+            for meth in _CHAINED.finditer(chain):
+                # The chain's own `.def` is outside its brackets; one in a lambda body (`m.def`) is the module's.
+                before = chain_braces[:meth.start()]
+                if sum(map(before.count, "({[")) - sum(map(before.count, ")}]")) == -1:
+                    registrations.append((f"{prefix}.{meth.group(1)}", meth.group(2), cls.end() + meth.start()))
+                    chained_ends.add(cls.end() + meth.end())
         registrations.extend((f"{prefixes[d.group(1)]}.{d.group(2)}", d.group(3), d.start())
                              for d in _DEF.finditer(code, body_start, body_end)
-                             if d.group(1) in prefixes and not any(a <= d.start() < b for a, b in class_spans))
+                             if d.group(1) in prefixes and d.end() not in chained_ends)
     for key, target, offset in dict.fromkeys(registrations):
         qualifier, _, name = target.rpartition("::")
         byte = at(offset)
