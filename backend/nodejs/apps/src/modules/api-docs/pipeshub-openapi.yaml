@@ -58445,8 +58445,8 @@ paths:
         SharePoint, no sync has read the file or page as readers see it now: no complete sync has read the library under
         its present draft settings and the connector's present setting to include unpublished files, or the stored record
         still names an older version than the draft that is shown. The app-wide limiter answers `429` too, with its own
-        body. When the wait is known, the response carries `Retry-After` (seconds, 300 for the SharePoint cases); retry
-        after that long.
+        body. The two SharePoint cases carry `Retry-After: 300`. A source that asked for fewer requests may have named a
+        wait of its own; it is passed on as `Retry-After` (seconds) where the connector reads it, and otherwise left out.
       operationId: streamRecordBuffer
       x-pipeshub-sdk: true
       security:
