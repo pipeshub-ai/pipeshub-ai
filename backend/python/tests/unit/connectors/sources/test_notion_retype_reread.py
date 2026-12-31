@@ -76,7 +76,7 @@ def _owed(connector: Any, points: _Points) -> list[str] | None:  # noqa: ANN401
     return None if point is None else json.loads(point["dataSources"])
 
 
-async def _registered(answers: list[Any]) -> tuple[Any, Any, _Points]:  # noqa: ANN401
+async def _registered(answers: list[Any]) -> tuple[Any, Any, _Points]:
     connector, config = _connector([_search_answer(world.DATA_SOURCES), *answers])
     connector.pages_sync_point = points = _Points()
     await connector._load_property_definitions()

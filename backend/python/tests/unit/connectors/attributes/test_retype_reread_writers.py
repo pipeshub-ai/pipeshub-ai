@@ -8,11 +8,14 @@ re-read, stored before the save, or is listed below with what forces that read i
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import Connectors
 from app.models.entities import CLAIM_WRITING_CONNECTORS
 from tests.unit.connectors.attributes.test_type_gen_floor_writers import APP, SCOPE_SAVERS, _kit_saves
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 #: Connectors that force the re-read without ``before_retype``, and how.
 EXEMPT: dict[Connectors, str] = {

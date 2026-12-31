@@ -4,8 +4,7 @@ and the next sync lists each project with no lower bound until that listing comp
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -19,6 +18,9 @@ from app.modules.attributes.definition import AttributeType
 from app.services.graph_db import attr_rev
 from tests.unit.connectors.sources.test_jira_cloud_connector import _make_mock_response
 from tests.unit.connectors.sources.test_jira_cloud_custom_attributes import FIELD_LIST, _connector
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 _CT = "com.atlassian.jira.plugin.system.customfieldtypes:"
 ORG, CONNECTOR = "org-cov-1", "conn-jira-cov"
