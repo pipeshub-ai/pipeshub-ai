@@ -3445,7 +3445,7 @@ async def test_a_reader_of_a_recipients_copy_never_reaches_the_senders_bcc(seede
     await _add_to_jira(g, [mail("m-sent", [secret]), mail("m-received", [])], {"m-received"})
     fields = {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
               "recipientDomains": ["partner.example"], "hasAttachments": False, "isDraft": False, "mailboxId": "mbx-1",
-              "threadId": "T9"}
+              "threadId": "T9", "recipientsPartial": False}
     for name in ("m-sent", "m-received"):
         await g.graph.update_node(g.rid(name), C.MAILS.value, dict(fields))
 

@@ -599,7 +599,8 @@ def test_every_store_reads_the_same_mail_part() -> None:
 
     wanted = set(pg._TYPED["mail"][1])
     assert wanted == set(record_index_projection._TYPE_FIELDS["mail"])
-    assert {f.property for f in FIELDS.values() if f.store is Store.MAIL} | {"ccAddresses", "mailboxId", "isDraft"} == wanted
+    read_beside = {"ccAddresses", "mailboxId", "isDraft", record_fields.RECIPIENTS_PARTIAL_PROPERTY}
+    assert {f.property for f in FIELDS.values() if f.store is Store.MAIL} | read_beside == wanted
     for module in (neo4j_provider, arango_http_provider):
         source = Path(module.__file__).read_text(encoding="utf-8")
         for prop in wanted:
