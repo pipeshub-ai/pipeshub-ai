@@ -103,7 +103,7 @@ async def _hold_taxonomy_nodes(tx: Tx, org: str, nodes: set[tuple[str, str]]) ->
     held = await tx.fetch("""/* pipeshub:graph.hold_taxonomy_nodes */ SELECT coll, id FROM graph.nodes WHERE org_id = $1 AND coll = ANY($2::text[]) AND id = ANY($3::text[])
         ORDER BY coll, id FOR KEY SHARE""", org, sorted({c for c, _ in nodes}), sorted({i for _, i in nodes}))
     if gone := nodes - {(r["coll"], r["id"]) for r in held}:
-        raise TaxonomyNodeGoneError(f"{len(gone)} of the {len(nodes)} taxonomy nodes to link are gone")
+        raise TaxonomyNodeGoneError(f"{len(gone)} of the {len(nodes)} taxonomy nodes to link are gone", frozenset(gone))
 
 
 async def _lock_people(tx: Tx, org: str, people: list[str]) -> None:
