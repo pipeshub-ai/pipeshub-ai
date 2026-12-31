@@ -12,6 +12,7 @@ import { StorageVendor } from '../../../src/modules/storage/types/storage.servic
 import { DocumentBusy } from '../../../src/libs/repositories/document/types';
 import { isSettled } from '../../../src/modules/storage/utils/storage-fingerprint';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
+import { BadRequestError } from '../../../src/libs/errors/http.errors';
 
 export interface HiddenState {
   writeSeq: number;
@@ -266,6 +267,20 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       await repo.update(org, row._id, { local: { url: 'u' } });
       await asOrg(org, () => repo.releaseUpload(row._id, 'c'));
       expect(await asOrg(org, () => repo.claimUpload(row._id, StorageVendor.Local, 'd', 60_000))).to.equal(null);
+    });
+
+    it('removeUnstored with a lease removes only what that attempt still holds, and says whether it did', async () => {
+      const org = fx.newId();
+      const held = await repo.create(mk(org, { uploadLeaseToken: 'a', uploadLeaseExpiresAt: Date.now() + 60_000 }));
+      const stored = await repo.create(mk(org, { local: { url: 'u' }, uploadLeaseToken: 'a', uploadLeaseExpiresAt: Date.now() + 60_000 }));
+      const remove = (id: string, lease: string, as: string = org) => asOrg(as, () => repo.removeUnstored(id, StorageVendor.Local, lease));
+      expect(await remove(held._id, 'b')).to.equal(false);
+      expect(await remove(held._id, 'a', fx.newId())).to.equal(false);
+      expect(await remove(stored._id, 'a')).to.equal(false);
+      expect(await repo.get(org, held._id)).to.not.equal(null);
+      expect(await repo.get(org, stored._id)).to.not.equal(null);
+      expect(await remove(held._id, 'a')).to.equal(true);
+      expect(await repo.get(org, held._id)).to.equal(null);
     });
 
     it('a lapsed lease can be taken', async () => {
@@ -754,7 +769,9 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       await call('listByFolders', () => repo.listByFolders(org, [`${org}/PipesHub/folder`]));
       await call('subtree', () => repo.subtree(org, `${org}/PipesHub`));
       await call('listArtifactSets', () => repo.listArtifactSets(org, 'v1'));
-      await call('pageByConnector', () => repo.pageByConnector(org, scope, undefined, 10));
+      await call('pageByConnector', async () => (await repo.pageByConnector(org, scope, undefined, 10)).rows);
+      await call('pageConnectorDocuments', async () => (await repo.pageConnectorDocuments(org, scope, undefined, 10)).rows);
+      await call('pageConnectorDocuments (one folder)', async () => (await repo.pageConnectorDocuments(org, scope, undefined, 10, `${scope.prefixes[0]}/a`)).rows);
       await call('streamTaggedOutsidePrefixes', async () => {
         const out: unknown[] = [];
         for await (const d of repo.streamTaggedOutsidePrefixes(org, scope)) out.push(d);
@@ -1089,30 +1106,88 @@ export function describeDocumentContract(fx: DocumentFixture): void {
     });
     const tag = (id: string) => [{ key: 'connectorId', value: id }];
 
-    it('pages keyset by id ascending over prefix and tagged rows, not siblings', async () => {
+    /** Every page of the walk, `limit` rows at a time, as a caller follows `next`. */
+    const walk = async <T extends { _id: string }>(
+      page: (after: string | undefined) => Promise<{ rows: T[]; next: string | null }>,
+      limit: number,
+    ): Promise<T[]> => {
+      const rows: T[] = [];
+      let after: string | undefined;
+      for (let pages = 0; pages < 100; pages++) {
+        const got = await page(after);
+        expect(got.rows.length, 'more rows than asked for').to.be.at.most(limit);
+        rows.push(...got.rows);
+        if (got.next === null) return rows;
+        after = got.next;
+      }
+      throw new Error('the walk did not end');
+    };
+
+    it("pages every one of a connector's rows once: tagged, filed in its folders, or both; no sibling's", async () => {
       const org = fx.newId();
       const c = 'conn1';
       const sc = scopeOf(org, c);
       const created = [];
       created.push(await repo.create(mk(org, { documentPath: sc.prefixes[0] })));
       created.push(await repo.create(mk(org, { documentPath: `${sc.prefixes[0]}/x/y` })));
+      created.push(await repo.create(mk(org, { documentPath: `${sc.prefixes[0]}/x/y`, customMetadata: tag(c) })));
+      created.push(await repo.create(mk(org, { documentPath: `${sc.prefixes[0]}/x/y`, customMetadata: tag('other') })));
+      created.push(await repo.create(mk(org, { documentPath: sc.prefixes[1], customMetadata: tag(c) })));
       created.push(await repo.create(mk(org, { documentPath: `${sc.prefixes[1]}/z` })));
       created.push(await repo.create(mk(org, { documentPath: `${org}/PipesHub/elsewhere`, customMetadata: tag(c) })));
       await repo.create(mk(org, { documentPath: `${sc.prefixes[0]}2/sibling` }));
+      await repo.create(mk(org, { documentPath: `${sc.prefixes[0]}-2` }));
       await repo.create(mk(org, { documentPath: `${org}/PipesHub/elsewhere`, customMetadata: tag('other') }));
-      await repo.create(mk(fx.newId(), { documentPath: sc.prefixes[0] }));
+      // The connector's id under another key is no connector tag.
+      await repo.create(mk(org, { documentPath: `${org}/PipesHub/elsewhere`, customMetadata: [{ key: 'recordGroupId', value: c }] }));
+      await repo.create(mk(fx.newId(), { documentPath: sc.prefixes[0], customMetadata: tag(c) }));
       const want = created.map((r) => r._id).sort();
 
-      const seen: string[] = [];
-      let after: string | undefined;
-      for (let pages = 0; pages < 10; pages++) {
-        const page = await repo.pageByConnector(org, sc, after, 2);
-        seen.push(...page.map((p) => p._id));
-        if (page.length < 2) break;
-        after = page[page.length - 1]!._id;
+      for (const limit of [1, 2, 3, 100]) {
+        const seen = await walk((after) => repo.pageByConnector(org, sc, after, limit), limit);
+        expect(seen.map((r) => r._id).sort(), `${limit} a page`).to.deep.equal(want);
       }
-      expect(seen).to.deep.equal(want);
-      expect(Object.keys((await repo.pageByConnector(org, sc, undefined, 1))[0]).sort()).to.deep.equal(['_id', 'documentName', 'documentPath']);
+      const [first] = (await repo.pageByConnector(org, sc, undefined, 1)).rows;
+      expect(Object.keys(first!).sort()).to.deep.equal(['_id', 'documentName', 'documentPath']);
+      expect(await repo.pageByConnector(org, scopeOf(org, 'nobody'), undefined, 5)).to.deep.equal({ rows: [], next: null });
+    });
+
+    it('refuses a cursor it cannot read, so a walk never goes on from a place that means something else', async () => {
+      const org = fx.newId();
+      const sc = scopeOf(org, 'conn5');
+      for (const page of [
+        () => repo.pageByConnector(org, sc, 'x', 5),
+        () => repo.pageConnectorDocuments(org, sc, 'x', 5),
+        () => repo.pageConnectorDocuments(org, sc, 'x', 5, `${sc.prefixes[0]}/a`),
+      ]) {
+        const refused = await page().then(() => undefined, (e: unknown) => e);
+        expect(refused).to.be.instanceOf(BadRequestError);
+      }
+    });
+
+    it('goes on after a page whose rows were handed over to another connector or removed', async () => {
+      const org = fx.newId();
+      const c = 'conn4';
+      const sc = scopeOf(org, c);
+      for (let i = 0; i < 9; i++) {
+        await repo.create(mk(org, {
+          documentPath: `${sc.prefixes[0]}/f${i % 2}`,
+          ...(i % 3 === 0 && { customMetadata: tag(c) }),
+        }));
+      }
+      const seen: string[] = [];
+      await walk(async (after) => {
+        const page = await repo.pageByConnector(org, sc, after, 2);
+        for (const r of page.rows) {
+          seen.push(r._id);
+          if (seen.length % 2 === 0) await asOrg(org, () => repo.remove(r._id, org));
+          else await asOrg(org, () => repo.setFields(r._id, { documentPath: `${org}/PipesHub/records/holder/f`, customMetadata: tag('holder') }));
+        }
+        return page;
+      }, 2);
+      expect(new Set(seen).size).to.equal(9);
+      expect(seen).to.have.length(9);
+      expect((await repo.pageByConnector(org, sc, undefined, 10)).rows).to.deep.equal([]);
     });
 
     it('pages a connector folder with tags and creation time, skipping deleted rows and other folders', async () => {
@@ -1125,17 +1200,24 @@ export function describeDocumentContract(fx: DocumentFixture): void {
       const b = await repo.create(mk(org, { documentName: 'k2', documentPath: folder, customMetadata: tag(c) }));
       const gone = await repo.create(mk(org, { documentPath: folder, customMetadata: tag(c) }));
       await repo.update(org, gone._id, { isDeleted: true, deletedByUserId: fx.newId() });
-      await repo.create(mk(org, { documentPath: `${folder}/deeper`, customMetadata: tag(c) }));
+      const deeper = await repo.create(mk(org, { documentPath: `${folder}/deeper`, customMetadata: tag(c) }));
+      const untagged = await repo.create(mk(org, { documentPath: `${sc.prefixes[1]}` }));
+      const goneToo = await repo.create(mk(org, { documentPath: `${sc.prefixes[1]}` }));
+      await repo.update(org, goneToo._id, { isDeleted: true, deletedByUserId: fx.newId() });
       await repo.create(mk(org, { documentPath: folder, customMetadata: tag('other') }));
 
-      const first = await repo.pageConnectorDocuments(org, sc, undefined, 1, folder);
-      const second = await repo.pageConnectorDocuments(org, sc, first[0]!._id, 5, folder);
-      expect([...first, ...second].map((r) => r._id)).to.deep.equal([a._id, b._id].sort());
-      const row = [...first, ...second].find((r) => r._id === a._id)!;
+      const inFolder = await walk((after) => repo.pageConnectorDocuments(org, sc, after, 1, folder), 1);
+      expect(inFolder.map((r) => r._id)).to.deep.equal([a._id, b._id].sort());
+      const row = inFolder.find((r) => r._id === a._id)!;
       expect(row.documentName).to.equal('k1');
       expect(row.createdAt).to.be.a('number');
       expect(row.customMetadata).to.deep.include({ key: 'pushRecordKey', value: 'k1' });
-      expect((await repo.pageConnectorDocuments(org, sc, undefined, 10)).length).to.equal(3);
+      expect(Object.keys(row).sort()).to.deep.equal(['_id', 'createdAt', 'customMetadata', 'documentName', 'documentPath']);
+
+      for (const limit of [1, 2, 10]) {
+        const all = await walk((after) => repo.pageConnectorDocuments(org, sc, after, limit), limit);
+        expect(all.map((r) => r._id).sort(), `${limit} a page`).to.deep.equal([a, b, deeper, untagged].map((r) => r._id).sort());
+      }
     });
 
     it('streams tagged rows filed outside the prefixes, and deleteByConnector removes all of them', async () => {

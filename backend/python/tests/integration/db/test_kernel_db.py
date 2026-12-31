@@ -206,6 +206,8 @@ async def test_copy_into_temp_stages_rows_and_the_org_comes_from_the_setting(mak
 async def test_session_role_left_behind_is_detected_and_the_connection_discarded(env, make) -> None:
     port = env.start_bouncer(reset=False, pool_size=1)
     db = await make(port=port)
+    db._lane.close()  # the reads of the start give their connection back now, not under the spy
+    await asyncio.gather(*db._ending)
     closed_on_release: list[bool] = []
     real = db._release
 
@@ -311,7 +313,7 @@ async def test_serialization_conflict_is_retried_and_both_commit(make) -> None:
     async def txn(tx, name: str) -> None:
         attempts[name] += 1
         if attempts[name] == 1:  # the server reports a conflict on the first attempt
-            await tx.execute("DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$")
+            await tx._run("execute", "DO $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$", internal=True)      # not a statement a unit takes
         await tx.execute("INSERT INTO kx.docs (org_id, id, title) VALUES ('aaaaaaaaaaaaaaaaaaaaaaaa', $1, 'ser')", f"ser-{name}")
 
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
@@ -551,6 +553,8 @@ async def test_prepared_statements_behind_the_pooler(env, monkeypatch, max_prepa
         errors += 1
         db = None
     if db is not None:
+        if not works:
+            db._lane = None  # units that share a transaction stay on one server connection, which hides the failure most of the time
         assert db.cfg.statement_cache_size == (100 if pooler == "none" or prepared else 0)  # on for a direct connection or when the pooler tracks them
 
         async def one(i) -> None:

@@ -24,7 +24,7 @@ describe('storage idempotency', () => {
 
   beforeEach(() => {
     // Keyed creates wait for the unique index; there is no database here.
-    sinon.stub(DocumentModel, 'init').resolves(DocumentModel as any)
+    sinon.stub(DocumentModel.collection, 'createIndex').resolves('built')
   })
 
   afterEach(() => { sinon.restore() })

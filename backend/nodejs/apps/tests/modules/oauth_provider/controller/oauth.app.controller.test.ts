@@ -177,13 +177,18 @@ describe('OAuthAppController', () => {
       expect(body.app.tokenIdentityUserId).to.equal('svc-1')
     })
 
-    it('stays creator-only: no admin override reaches the service', async () => {
-      mockOAuthAppService.setTokenIdentity.resolves({})
-      mockReq.params = { appId: 'app-1' }
-      mockReq.body = { serviceAccountId: 'svc-1' }
-      await controller.setTokenIdentity(mockReq, mockRes, mockNext)
-      expect(mockOAuthAppService.setTokenIdentity.firstCall.args).to.deep.equal(['app-1', 'org-1', 'user-1', 'svc-1'])
-    })
+    for (const isAdmin of [true, false]) {
+      it(`tells the service whether the caller is an org admin now (${isAdmin})`, async () => {
+        ;(userAdminService.isUserOrgAdmin as sinon.SinonStub).resolves(isAdmin)
+        mockOAuthAppService.setTokenIdentity.resolves({})
+        mockReq.params = { appId: 'app-1' }
+        mockReq.body = { serviceAccountId: 'svc-1' }
+        await controller.setTokenIdentity(mockReq, mockRes, mockNext)
+        expect(mockOAuthAppService.setTokenIdentity.firstCall.args).to.deep.equal([
+          'app-1', 'org-1', 'user-1', 'svc-1', isAdmin,
+        ])
+      })
+    }
   })
 
   describe('deleteApp', () => {
@@ -282,7 +287,7 @@ describe('OAuthAppController', () => {
       mockOAuthAppService.regenerateSecret.resolves({ clientId: 'cid', clientSecret: 's' })
       mockReq.params = { appId: 'app-1' }
       await controller.regenerateSecret(mockReq, mockRes, mockNext)
-      expect(mockOAuthAppService.regenerateSecret.firstCall.args).to.deep.equal(['app-1', 'org-1', 'user-1'])
+      expect(mockOAuthAppService.regenerateSecret.firstCall.args).to.deep.equal(['app-1', 'org-1', 'user-1', true])
     })
   })
 

@@ -88,6 +88,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 - [ ] A deleted, trashed or archived item disappears after the next sync, from the source's own signal where it has one, otherwise from the full-sync cleanup.
 - [ ] A deleted container takes everything under it (`on_record_group_deleted`).
 - [ ] An item moved out of the synced area, or excluded by a narrowed filter, disappears.
+- [ ] An item restored at the source comes back after the next sync, even unchanged. Its record is in the trash, where a lookup by its source id still finds it, so a record that is `in_connector_trash` is written as new (`on_new_records`): a metadata or permission update leaves it there. (`RestoredItemContract` in `backend/python/tests/support/trash_store.py`.)
 - [ ] Records are deleted only on a confirmed signal from the source. A timeout, 5xx, 429 or 403 never deletes anything.
 
 ## 9. Connector lifecycle
@@ -98,10 +99,10 @@ Copy this list into the PR description and tick each item, or say why it does no
 
 ## 10. Filters
 
-- [ ] Every declared filter works: sync filters at fetch time, indexing filters mark records `AUTO_INDEX_OFF`.
+- [ ] Every declared filter works: sync filters at fetch time, indexing filters mark records `AUTO_INDEX_OFF` (except a code connector's "Index Generated Code", which decides whether generated files get a record at all: see the toggle item below).
 - [ ] Narrowing a sync filter makes out-of-scope records disappear after the full sync it triggers (saving changed sync filters queues one; its cleanup unlinks what it did not write); widening adds the new ones. If the connector deletes out-of-scope records itself, it uses the `folder_scope` helpers, or `folder_id_scope` for a folder-ID filter.
 - [ ] A folder-ID filter (`FolderIdScoped`) under In locates the chosen folders each run (`FolderIdScope.locate`). A moved record out of scope, and a moved folder kept only because it holds a chosen folder, goes to `remove_records_found_outside` after the moves in scope are written, and the change cursor moves on only once that removal is complete.
-- [ ] Toggling an indexing filter does not re-index unchanged records.
+- [ ] Toggling an indexing filter does not re-index unchanged records. Exception: a code connector's "Index Generated Code" changes which records exist (off: generated files get none, as before it existed), so a toggle re-walks the repositories and the files stored as generated-skipped are re-queued once (`migrations/file_type_requeue/generated.py`).
 - [ ] `get_filter_options` pages through the source and supports `search`.
 
 ## 11. Notifications and reindex

@@ -489,7 +489,8 @@ async def test_a_completed_records_queued_copy_is_still_promoted_when_its_update
     batch = [_message(NEW), _message(UPDATE)]
 
     result = await _filter(graph).settle(batch)
-    handler, _event_processor = _handler(graph)
+    handler, event_processor = _handler(graph)
+    event_processor.processor.sink_orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": "md5-a"})
     handler._reconcile_pending_duplicates = AsyncMock()
     with patch.object(record_module, "notify_record_indexed", AsyncMock()):
         for i, message in enumerate(batch):
@@ -536,7 +537,7 @@ class TestAConnectorTurnedBackOnDuringTheWrite:
 
 
 @pytest.mark.parametrize("is_active", [True, False])
-def test_a_connector_being_deleted_is_its_own_state_and_is_never_settled_at_read_time(is_active: bool) -> None:
+def test_a_connector_being_deleted_is_its_own_state_and_its_events_are_left_to_the_handler(is_active: bool) -> None:
     """Not removed: a delete can be put back, so its events must not be dropped."""
     app = {"_key": "conn-off", "isActive": is_active, "status": "DELETING"}
 
@@ -544,6 +545,21 @@ def test_a_connector_being_deleted_is_its_own_state_and_is_never_settled_at_read
     deleting = _states(**{"conn-off": ConnectorState.DELETING})
     assert read_time_outcome(NEW, _payload(), _record(), deleting) is ReadTimeOutcome.PASS
     assert read_time_outcome(NEW, _payload(), None, deleting) is ReadTimeOutcome.PASS
+
+
+@pytest.mark.parametrize("event_type", [NEW, UPDATE, REINDEX])
+async def test_the_event_of_a_record_parked_for_the_delete_is_acknowledged_and_nothing_is_written(event_type: str) -> None:
+    """Held, a long queue of them came back every minute and kept every other connector on the lane waiting. The delete's
+    own turn-off parked the record, and a delete that is put back queues parked records again."""
+    graph = _deleting_graph(indexingStatus=ProgressStatus.AUTO_INDEX_OFF.value, reason=CONNECTOR_OFF)
+    graph.add_record("r2", "conn-off")  # queued after the turn-off parked the others: held as before
+    graph.add_record("r3", "conn-off", indexingStatus=ProgressStatus.AUTO_INDEX_OFF.value)  # kept out by a filter
+
+    result = await _filter(graph).settle([
+        _message(event_type=event_type, record_id=r, **_CLEARS_EMBEDDINGS_FIRST) for r in ("r1", "r2", "r3")
+    ])
+
+    assert result.settled == frozenset({0}) and _writes(graph) == {}
 
 
 # A type that is not reconciled block by block: its update deletes the embeddings before the connector check.

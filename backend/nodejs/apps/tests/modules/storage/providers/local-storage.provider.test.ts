@@ -31,6 +31,38 @@ function createAdapter(): LocalStorageAdapter {
 describe('LocalStorageAdapter', () => {
   afterEach(() => { sinon.restore() })
 
+  describe('removeUpload', () => {
+    it('succeeds when another removal has taken the folder already', async () => {
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'remove-upload-'))
+      try {
+        sinon.stub(os, 'homedir').returns(home)
+        const adapter = createAdapter()
+        const file = (await (adapter as any).uploadPath('org/a/upload', true)) as string
+        await fs.writeFile(file, 'x')
+        sinon.stub(fs, 'readdir').rejects(Object.assign(new Error('gone'), { code: 'ENOENT' }))
+
+        await adapter.removeUpload('org/a/upload')
+      } finally {
+        sinon.restore()
+        await fs.rm(home, { recursive: true, force: true })
+      }
+    })
+  })
+
+  describe('statUpload', () => {
+    it('closes the file when its size cannot be read', async () => {
+      const close = sinon.stub().resolves()
+      sinon.stub(fs, 'open').resolves({ stat: sinon.stub().rejects(new Error('stat failed')), close } as any)
+      const adapter = createAdapter()
+      sinon.stub(adapter as any, 'uploadPath').resolves('/mount/org/a/upload')
+
+      const outcome = await adapter.statUpload('org/a/upload').catch((error: Error) => error.message)
+
+      expect(outcome).to.equal('stat failed')
+      expect(close.calledOnce).to.equal(true)
+    })
+  })
+
   // -------------------------------------------------------------------------
   // constructor
   // -------------------------------------------------------------------------
@@ -156,11 +188,12 @@ describe('LocalStorageAdapter', () => {
         const up = await adapter.uploadDocumentToStorageService(payload('org/doc/current/a.txt', 'one'))
         expect(up.data).to.include('back%5Cslash')
         expect(await fs.readFile(path.join(odd, 'org/doc/current/a.txt'), 'utf8')).to.equal('one')
-        const read = await adapter.getBufferFromStorageService({ local: { localPath: up.data } } as any)
+        const read = await adapter.getBufferFromStorageService({ orgId: 'org', local: { localPath: up.data } } as any)
         expect(read.data!.toString()).to.equal('one')
 
         await adapter.renameTree('org/doc', 'org/moved')
         const moved = await adapter.getBufferFromStorageService({
+          orgId: 'org',
           local: { localPath: (adapter as any).getFileUrl('org/moved/current/a.txt') },
         } as any)
         expect(moved.data!.toString()).to.equal('one')
@@ -168,22 +201,22 @@ describe('LocalStorageAdapter', () => {
 
       it('a backslash in a key is a folder separator for URL, write, read, copy, rename and delete alike', async () => {
         const adapter = adapterOn(mount)
-        const up = await adapter.uploadDocumentToStorageService(payload('dir/a\\b.txt', 'two'))
-        expect(await fs.readFile(path.join(mount, 'dir', 'a', 'b.txt'), 'utf8')).to.equal('two')
+        const up = await adapter.uploadDocumentToStorageService(payload('org/a\\b.txt', 'two'))
+        expect(await fs.readFile(path.join(mount, 'org', 'a', 'b.txt'), 'utf8')).to.equal('two')
         expect(up.data).to.not.include('%5C')
-        const read = await adapter.getBufferFromStorageService({ local: { localPath: up.data } } as any)
+        const read = await adapter.getBufferFromStorageService({ orgId: 'org', local: { localPath: up.data } } as any)
         expect(read.data!.toString()).to.equal('two')
 
-        await adapter.copyObject('dir/a\\b.txt', 'dir/a\\c.txt')
-        expect(await fs.readFile(path.join(mount, 'dir', 'a', 'c.txt'), 'utf8')).to.equal('two')
-        await adapter.renameObject('dir/a\\c.txt', 'dir/a\\d.txt')
-        expect(await adapter.objectExistsAtPath('dir/a/d.txt')).to.equal(true)
-        expect(await adapter.objectExistsAtPath('dir/a\\c.txt')).to.equal(false)
-        await adapter.renameTree('dir\\a', 'dir\\z')
-        expect(await adapter.objectExistsAtPath('dir/z/b.txt')).to.equal(true)
-        await adapter.deleteObjects(['dir\\z\\b.txt', 'dir/z/d.txt'])
-        expect(await adapter.objectExistsAtPath('dir/z/b.txt')).to.equal(false)
-        expect(await adapter.objectExistsAtPath('dir/z/d.txt')).to.equal(false)
+        await adapter.copyObject('org/a\\b.txt', 'org/a\\c.txt')
+        expect(await fs.readFile(path.join(mount, 'org', 'a', 'c.txt'), 'utf8')).to.equal('two')
+        await adapter.renameObject('org/a\\c.txt', 'org/a\\d.txt')
+        expect(await adapter.objectExistsAtPath('org/a/d.txt')).to.equal(true)
+        expect(await adapter.objectExistsAtPath('org/a\\c.txt')).to.equal(false)
+        await adapter.renameTree('org\\a', 'org\\z')
+        expect(await adapter.objectExistsAtPath('org/z/b.txt')).to.equal(true)
+        await adapter.deleteObjects(['org\\z\\b.txt', 'org/z/d.txt'])
+        expect(await adapter.objectExistsAtPath('org/z/b.txt')).to.equal(false)
+        expect(await adapter.objectExistsAtPath('org/z/d.txt')).to.equal(false)
       })
 
       it('a folder move then a download of a key with a backslash works', async () => {
@@ -191,7 +224,7 @@ describe('LocalStorageAdapter', () => {
         await adapter.uploadDocumentToStorageService(payload('org/doc/a\\b.txt', 'three'))
         await adapter.renameTree('org/doc', 'org/moved')
         const url = (adapter as any).getFileUrl('org/moved/a/b.txt')
-        const read = await adapter.getBufferFromStorageService({ local: { localPath: url } } as any)
+        const read = await adapter.getBufferFromStorageService({ orgId: 'org', local: { localPath: url } } as any)
         expect(read.data!.toString()).to.equal('three')
       })
     })
@@ -205,7 +238,7 @@ describe('LocalStorageAdapter', () => {
       const [file] = await fs.readdir(path.join(mount, 'org/doc/current'))
       expect(Buffer.byteLength(file)).to.be.at.most(255)
       expect(file!.endsWith('.txt')).to.equal(true)
-      const read = await adapter.getBufferFromStorageService({ local: { localPath: result.data } } as any)
+      const read = await adapter.getBufferFromStorageService({ orgId: 'org', local: { localPath: result.data } } as any)
       expect(read.data?.toString()).to.equal('long name')
     })
 
@@ -214,7 +247,7 @@ describe('LocalStorageAdapter', () => {
       const up = await adapter.uploadDocumentToStorageService(payload('org/doc/current/gone.txt', 'x'))
       await fs.rm(path.join(mount, 'org/doc/current/gone.txt'))
 
-      const error = await adapter.getBufferFromStorageService({ local: { localPath: up.data } } as any).catch((e) => e)
+      const error = await adapter.getBufferFromStorageService({ orgId: 'org', local: { localPath: up.data } } as any).catch((e) => e)
       expect(error).to.be.instanceOf(StorageNotFoundError)
       expect(error.statusCode).to.equal(404)
     })
@@ -1304,16 +1337,12 @@ describe('LocalStorageAdapter - branch coverage', () => {
 
     it('should wrap non-StorageError in StorageDownloadError', async () => {
       const adapter = createAdapter()
-      sinon.stub(adapter as any, 'getLocalPathFromUrl').returns('org/file.pdf')
-      sinon.stub(fs, 'readFile').rejects(new Error('file not found'))
+      sinon.stub(adapter as any, 'getLocalPathFromUrl').throws(new Error('not a storage error'))
 
-      try {
-        await adapter.getBufferFromStorageService({
-          local: { localPath: 'file:///some/mount/current/org/file.pdf' },
-        } as any)
-      } catch (error) {
-        expect(error).to.be.instanceOf(StorageDownloadError)
-      }
+      const error = await adapter
+        .getBufferFromStorageService({ local: { localPath: 'file:///some/mount/org/file.pdf' } } as any)
+        .catch((e) => e)
+      expect(error).to.be.instanceOf(StorageDownloadError)
     })
 
     it('should log in development mode on successful read', async () => {

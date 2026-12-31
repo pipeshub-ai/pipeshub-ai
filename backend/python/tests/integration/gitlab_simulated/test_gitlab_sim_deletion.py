@@ -115,6 +115,32 @@ async def test_selecting_a_different_project_removes_the_old_one(world, org) -> 
     assert diff.clean(), diff
 
 
+@pytest.mark.parametrize("refused", ["issues", "merge_requests", "members/all", ""])
+async def test_the_old_project_goes_whatever_the_newly_selected_one_answers(world, org, refused) -> None:
+    """A full sync that could not read a part of the new project unlinks nothing, so it cannot be left to that."""
+    gl, p = world.gl, org["project"]
+    other = gl.add_project(org["group"], "gadgets", members={org["dev"]: 30}, files={"g.py": "g\n"})
+    gl.add_issue(p, "Old project issue", author=org["dev"])
+    await world.sync()
+    assert await world.visible_to(org["rita"].email)
+    p.members.pop(org["rita"].id, None)
+    world.select(other)
+    # The project itself is asked for by its path and by its id, any part of it by its id.
+    def of_other(method: str, where: str, _query: dict[str, str]) -> bool:
+        if refused:
+            return method == "GET" and where.endswith(f"/projects/{other.id}/{refused}")
+        return method == "GET" and where.replace("%2F", "/").endswith((f"/projects/{other.id}", f"/projects/{other.path_with_namespace}"))
+
+    fail(world, of_other, 403, times=999)
+
+    await world.sync(expect_error=bool(refused))
+    await world.sync(expect_error=bool(refused))
+
+    left = [d["recordName"] for d in await world.record_docs() if not d.get("isDeleted") and str(d.get("externalGroupId")).split("-")[0] == str(p.id)]
+    assert not left, f"of the project that is not selected any more: {left}"
+    assert not await world.visible_to(org["rita"].email)
+
+
 async def test_deleted_file_and_emptied_folder_are_removed(world, org) -> None:
     gl, p = world.gl, org["project"]
     await world.sync()
@@ -214,6 +240,31 @@ async def test_exclude_path_added_later_removes_those_files(world, org) -> None:
     for email in world.users:
         reachable |= await world.visible_to(email)
     assert f"/{p.path_with_namespace}/-/blob/HEAD/docs/guide.md" not in (set(docs) & reachable)
+
+
+async def test_what_is_changed_after_the_end_date_of_the_modified_filter_goes(world, org) -> None:
+    """The change may be the one that took the issue from somebody."""
+    gl, p = world.gl, org["project"]
+    upload = gl.add_upload(p, "spec.txt", b"spec")
+    leaves = gl.add_issue(p, "Leaves", author=org["dev"], description=f"[spec]({upload})")
+    changes = gl.add_mr(p, "Changes", author=org["dev"])
+    gl.add_issue(p, "Stays", author=org["dev"])
+    gl.clock.advance(3600)
+    world.set_sync_filter("modified", {"start": None, "end": int(gl.clock.t * 1000)}, operator="is_before", type_="datetime")
+    await world.sync()
+    assert await world.names("TICKET") == ["Leaves", "Stays"] and await world.names("FILE") and await world.names("PULL_REQUEST")
+    gl.clock.advance(3600)
+    leaves.confidential = True
+    for item in (leaves, changes):
+        gl.touch(item)
+
+    await world.sync()
+
+    assert await world.names("TICKET") == ["Stays"]
+    assert not await world.names("PULL_REQUEST")
+    assert "spec.txt" not in await world.names("FILE")
+    diff = await world.diff(check_missing=False)
+    assert diff.clean(), diff
 
 
 async def test_a_failed_issue_listing_removes_nothing(world, org) -> None:

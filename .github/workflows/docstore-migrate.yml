@@ -37,13 +37,31 @@ concurrency:
   group: docstore-migrate-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
-  migrate:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  migrate:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"migrate"')
     # MongoDB 8.0 publishes packages up to Ubuntu 24.04; ubuntu-latest (26.04) has none.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -187,15 +205,15 @@ jobs:
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 51 \
                 --expect-suite 'docstore-migrate: CLI end to end=51' ;;
             reverse)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 37 \
-                --expect-suite 'docstore-migrate: rollback and the reverse copy=37' ;;
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 41 \
+                --expect-suite 'docstore-migrate: rollback and the reverse copy=41' ;;
             switchover)
-              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 59 \
-                --expect-suite 'docstore-migrate: offline and online switch-over=36' \
+              python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" --min-tests 61 \
+                --expect-suite 'docstore-migrate: offline and online switch-over=38' \
                 --expect-suite 'docstore-migrate: follow, drain, reset and schema=23' ;;
             rest)
               python3 scripts/assert_no_skips.py "$T/docstore-migrate-junit.xml" "$T/docstore-fence-junit.xml" "$T/mongo-fence-single-junit.xml" --allow "timing" --min-tests 100 \
-                --expect-suite 'docstore-migrate: identity collections=8' \
+                --expect-suite 'docstore-migrate: identity collections=9' \
                 --expect-suite 'docstore-migrate: organisations=1' \
                 --expect-suite 'docstore-migrate: bulk copy=3' \
                 --expect-suite 'docstore-migrate: conversation collections=6' \
@@ -215,7 +233,7 @@ jobs:
                 --expect-suite 'Mongo store fence deadline=2' \
                 --expect-suite 'store fence against PostgreSQL=15' \
                 --expect-suite 'Mongo store fence against a real MongoDB=18' \
-                --expect-suite 'docstore-migrate: pre-flight checks=16' \
+                --expect-suite 'docstore-migrate: pre-flight checks=19' \
                 --expect-suite 'docstore-migrate: command line gates=6' \
                 --expect-suite 'docstore-migrate: the application loses MongoDB writes at the switch=5' ;;
           esac

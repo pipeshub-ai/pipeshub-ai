@@ -3,7 +3,8 @@
 Uses Redis >= 8.4 with the Redis Query Engine (RediSearch module built-in).
 Hybrid search combines, each leg an ``FT.SEARCH``:
   - Dense KNN leg   (HNSW index on the ``dense_embedding`` field)
-  - Lexical BM25 leg (TEXT index on ``page_content``)
+  - Lexical leg (TEXT index on ``page_content``): BM25; with a filter, term frequency times an IDF counted over the points the
+    filter admits (``readable_idf``)
   - Fused by RRF here (``fusion.rrf``), so equal scores are ranked by id rather than by where Redis holds the points.
 
 Storage layout
@@ -104,6 +105,7 @@ from app.services.vector_db.models import (
     VectorPoint,
     WireCosts,
 )
+from app.services.vector_db.readable_idf import established, idf, is_filtered
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.errors import (
     FilterFieldNotIndexed,
@@ -114,19 +116,25 @@ from app.services.vector_db.redis.utils import (
     bytes_to_vector,
     coerce_payload_hash_value,
     decode_hash_doc,
+    escape_redisearch_text,
+    fields_match,
     filter_expression_to_redis_query,
     ft_search_cut,
+    ft_search_total,
     hash_doc_to_payload,
     parse_aggregate_rows,
     parse_ft_scored_keys,
     parse_ft_search_reply,
     parse_search_rows,
     query_fields,
+    query_words,
     redisearch_any_term_query,
     refuse_unsafe_ids,
     scope_query,
     vector_point_to_hash_fields,
     vector_to_bytes,
+    weighted_terms_query,
+    whole_ft_reply,
     within_values_count,
 )
 from app.services.vector_db.storage_layout import refuse_unsupported
@@ -138,7 +146,7 @@ from app.utils.request_deadline import seconds_left
 from redis.exceptions import ResponseError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine, Mapping
+    from collections.abc import Callable, Coroutine, Mapping, Sequence
 
     import redis.asyncio as aioredis
     from app.services.redis.connection_provider import RedisClient
@@ -162,11 +170,10 @@ _MAX_SEARCH_RESULTS = 10000
 
 # Scans that select points to act on (delete, payload write, scroll) must see
 # every match. RediSearch's default ON_TIMEOUT is RETURN: a query past its
-# timeout (500 ms by default) answers with the rows it had, and a RESP2 reply
-# carries no flag saying so, so a delete or payload write would quietly miss
-# points. ``TIMEOUT 0`` lifts the limit for these page-bounded queries. Newer
-# servers cap a foreground (``search-workers 0``) query at 60 s, so operators who
-# want a hard guarantee can also set ``search-on-timeout FAIL``.
+# timeout (500 ms by default) answers with the rows it had, so a delete or
+# payload write would miss points. ``TIMEOUT 0`` lifts the limit for these
+# page-bounded queries. Newer servers cap a foreground (``search-workers 0``)
+# query at 60 s; a reply cut by that raises (``whole_ft_reply``).
 _NO_TIMEOUT = ("TIMEOUT", "0")
 # A search leg's own TIMEOUT: the server's default (500 ms) is too short for a wide filter, and no limit would let a query nobody waits for
 # hold a search thread. It is cut to what the caller still waits (the search attempt's deadline, see search_retry), less the time the
@@ -201,6 +208,8 @@ async def _all_or_cancel(*coros: Coroutine[Any, Any, _T]) -> list[_T]:
 # dialect 2 answers "Unknown field". Every FT.SEARCH / FT.AGGREGATE names it rather than depend on the server's DEFAULT_DIALECT.
 # Search queries are also checked against the schema (`_require_indexed`), so every path raises the same typed error.
 _DIALECT = ("DIALECT", "2")
+# The counts of one search's words sent side by side.
+_COUNTS_AT_ONCE = 8
 # Points one exact search scans (``exact_search_max_points``). Lower than the other stores: the brute-force leg's cost follows the
 # number of admitted records in its TAG union, and 40k points of short records took ~0.5 s on a laptop-sized node.
 EXACT_SEARCH_MAX_POINTS = 20_000
@@ -257,6 +266,22 @@ _SETTLE_DELAY_SECONDS = 0.05
 
 # Page size for paged deletes and aggregate-cursor reads.
 _DELETE_PAGE_SIZE = 500
+# Points one delete command takes. Redis serves nobody else while it runs, and taking a point out of the vector index is slow.
+_DELETE_STEP = 50
+# KEYS: points. ARGV: how many fields, the fields, then for each point their values as the search read them ('' for none). Deletes each point
+# that still holds them, in one step on the server, and answers how many it left alone: one that another connector has taken over since the
+# search must stay, and a filter cannot be checked here (FT.SEARCH is refused inside a script when search-workers are on).
+_DELETE_UNCHANGED = """
+local n, left = tonumber(ARGV[1]), 0
+for i, key in ipairs(KEYS) do
+  local now, same = redis.call('HMGET', key, unpack(ARGV, 2, n + 1)), true
+  for f = 1, n do
+    if (now[f] or '') ~= ARGV[1 + n * i + f] then same = false end
+  end
+  if same then redis.call('DEL', key) else left = left + 1 end
+end
+return left
+"""
 
 # How long RediSearch keeps an idle aggregate cursor alive between reads.
 _CURSOR_MAX_IDLE_MS = 300000
@@ -320,7 +345,7 @@ class RedisVectorService(IVectorDBService):
         # A redis.asyncio pool binds to the loop that first uses it, and this service is shared
         # by the server loop and every consumer's worker loop. Set by connect().
         self._clients: LoopLocal[RedisClient] | None = None
-        # RESP3 clients for the search legs alone: only a RESP3 reply says that a query ran out of time and answered with part of its matches.
+        # RESP3 clients for the queries: only a RESP3 reply says that the server ran out of time or memory and answered with part of the matches.
         self._search_clients: LoopLocal[RedisClient] | None = None
         # Assigned through `client` (tests); served to every loop as-is.
         self._client_override: RedisClient | None = None
@@ -421,7 +446,7 @@ class RedisVectorService(IVectorDBService):
 
     @property
     def search_client(self) -> RedisClient | None:
-        """The running loop's RESP3 client for the search legs (the override when one is set, which answers RESP2: no warnings)."""
+        """The running loop's RESP3 client for the queries (the override when one is set, which answers RESP2: no warnings)."""
         if self._client_override is not None or self._search_clients is None:
             return self.client
         return self._search_clients.get()
@@ -708,8 +733,11 @@ class RedisVectorService(IVectorDBService):
         self._assert_connected()
         idx = self._index_name(collection_name)
         # Drop index (DD = also delete documents)
-        with contextlib.suppress(Exception):
+        try:
             await self.client.execute_command("FT.DROPINDEX", idx, "DD")  # type: ignore
+        except Exception as e:
+            if not _is_unknown_index_error(e):
+                raise
         with contextlib.suppress(Exception):  # create_collection clears it again before it reuses the name
             await self.client.execute_command("DEL", self._complete_key(idx))  # type: ignore
         self._collection_configs.pop(collection_name, None)
@@ -887,6 +915,10 @@ class RedisVectorService(IVectorDBService):
         peeled off and applied to each page here. That makes some matches
         survive, so the offset-0 shortcut no longer holds and a real cursor is
         needed: it advances past the rows this pass deliberately kept.
+
+        A point that changed since it was read is left alone and read again: it
+        may not match any more. One whose own fields do not match, though the
+        index found it by them, is somebody else's and stays (``fields_match``).
         """
         if filter.is_empty():
             raise ValueError(
@@ -917,12 +949,26 @@ class RedisVectorService(IVectorDBService):
             (key.replace(".", "_"), limit) for key, limit in raw_count_limits
         ]
 
-        total_deleted = 0
+        total_deleted = stuck = 0
+        by_cursor = bool(count_limits)
         while True:
-            if count_limits:
-                total_deleted += await self._delete_filtered(collection_name, idx, query, count_limits)
+            if by_cursor:
+                deleted, left = await self._delete_filtered(collection_name, idx, query, base_filter, count_limits)
+                again = deleted > 0
             else:
-                total_deleted += await self._delete_all_matching(collection_name, idx, query)
+                deleted, left, by_cursor = await self._delete_all_matching(collection_name, idx, query, base_filter)
+                again = by_cursor
+            total_deleted += deleted
+            stuck = stuck + 1 if left and not deleted else 0
+            if stuck == _SETTLE_ATTEMPTS:
+                raise RuntimeError(
+                    f"Delete on '{collection_name}' left {left} point(s) behind after {total_deleted}: they kept changing"
+                )
+            if stuck:
+                await asyncio.sleep(_SETTLE_DELAY_SECONDS * 2 ** (stuck - 1))
+            # The filtered walk passes the points it keeps, so only one that deletes nothing proves that nothing is left.
+            if left or again:
+                continue
             # A scan that started during the walk (the collection re-created over hashes an asynchronous FT.DROPINDEX DD had not
             # removed yet) can hold matches the pages did not see: once it ends, walk again.
             if not await self._require_settled(idx, query):
@@ -932,21 +978,36 @@ class RedisVectorService(IVectorDBService):
             f"Deleted {total_deleted} points from Redis collection '{collection_name}'"
         )
 
+    async def _delete_unchanged(self, fields: list[str], rows: list[tuple]) -> int:
+        """Delete the points of *rows* (key, field values) that still hold the values of *fields* the search read. Returns how many were
+        left alone."""
+        left = 0
+        for start in range(0, len(rows), _DELETE_STEP):
+            step = rows[start:start + _DELETE_STEP]
+            left += int(await self.client.execute_command(  # type: ignore
+                "EVAL", _DELETE_UNCHANGED, len(step), *(key for key, _ in step),
+                len(fields), *fields, *(read.get(field) or b"" for _, read in step for field in fields),
+            ))
+        return left
+
     async def _delete_all_matching(
-        self, collection_name: str, idx: str, query: str
-    ) -> int:
-        """Delete every document matching *query*.
+        self, collection_name: str, idx: str, query: str, wanted: FilterExpression
+    ) -> tuple[int, int, bool]:
+        """Delete every document matching *query*. Returns how many it deleted, how many of the last page it left because
+        they changed after the search read them, and whether to go on by cursor: the page also held points that do not
+        match by their own fields, which every search from the start would show first again.
 
         Re-queries from offset 0 after each page: the deleted page is gone, so
         what was page 2 is now page 1 and neither memory nor the offset grows
         with the size of the matching set.
         """
+        fields = _fields_decided_on(query)
         total_deleted = 0
         while True:
             try:
                 raw = await self._ft_query(
                     "FT.SEARCH", idx, query,
-                    "NOCONTENT",
+                    "RETURN", str(len(fields)), *fields,
                     "LIMIT", "0", str(_DELETE_PAGE_SIZE),
                     *_NO_TIMEOUT,
                 )
@@ -961,24 +1022,23 @@ class RedisVectorService(IVectorDBService):
                     f"{total_deleted} point(s): FT.SEARCH failed: {e}"
                 ) from e
 
-            if not raw or not isinstance(raw, (list, tuple)):
-                break
-            page_keys = [
-                k if isinstance(k, bytes) else str(k).encode()
-                for k in raw[1:]  # skip the total-count at index 0
-            ]
-            if not page_keys:
-                break
-
-            await self.client.delete(*page_keys)  # type: ignore
-            total_deleted += len(page_keys)
+            rows, row_count = parse_search_rows(raw)
+            matching = [(key, read) for key, read in rows if fields_match(read, wanted)]
+            changed = await self._delete_unchanged(fields, matching)
+            total_deleted += len(matching) - changed
+            # A row without fields is a point that was rewritten or deleted while the query ran.
+            left = row_count - len(rows) + changed
+            if len(matching) < len(rows):
+                return total_deleted, left, True
             # No short-page exit: only an empty re-query proves nothing is left.
-        return total_deleted
+            if left == row_count:
+                return total_deleted, left, False
 
     async def _delete_filtered(
-        self, collection_name: str, idx: str, query: str, count_limits: list[tuple]
-    ) -> int:
-        """Delete matches of *query* that also satisfy the array-length limits.
+        self, collection_name: str, idx: str, query: str, wanted: FilterExpression, count_limits: list[tuple]
+    ) -> tuple[int, int]:
+        """Delete matches of *query* that also satisfy *wanted* by their own fields, and the array-length limits. Returns how
+        many it deleted, and how many it left because they changed after the search read them.
 
         Array-length conditions have no RediSearch equivalent, so they are
         applied here and some matches deliberately survive. Survivors rule out
@@ -987,7 +1047,8 @@ class RedisVectorService(IVectorDBService):
         sharing that many chunks would strand every one of them. FT.AGGREGATE
         carries no such bound.
         """
-        load = ["@__key"] + [f"@{key}" for key, _ in count_limits]
+        fields = _fields_decided_on(query, count_limits)
+        load = ["@__key"] + [f"@{field}" for field in fields]
         try:
             raw = await self._ft_query(
                 "FT.AGGREGATE", idx, query,
@@ -996,7 +1057,7 @@ class RedisVectorService(IVectorDBService):
                 "WITHCURSOR", "COUNT", str(_DELETE_PAGE_SIZE),
                 "MAXIDLE", str(_CURSOR_MAX_IDLE_MS),
             )
-        except FilterFieldNotIndexed:
+        except (FilterFieldNotIndexed, PartialResult):
             raise
         except Exception as e:
             logger.warning(
@@ -1005,35 +1066,25 @@ class RedisVectorService(IVectorDBService):
                 f"{_MAX_SEARCH_RESULTS} retained matches"
             )
             return await self._delete_filtered_paged(
-                collection_name, idx, query, count_limits
+                collection_name, idx, query, wanted, count_limits
             )
 
-        total_deleted = 0
+        total_deleted = left = 0
         cursor_id = 0
         try:
             while True:
                 rows, cursor_id, unparsed = parse_aggregate_rows(raw)
-                if unparsed:
-                    # Unreadable rows are neither deleted nor retried; say so
-                    # rather than let the walk look complete.
-                    logger.warning(
-                        f"{unparsed} unreadable row(s) on '{collection_name}' were "
-                        f"skipped during a filtered delete"
-                    )
-                page_keys = [
-                    key if isinstance(key, bytes) else str(key).encode()
-                    for key, fields in rows
-                    if within_values_count(fields, count_limits)
+                matching = [
+                    (key, read) for key, read in rows
+                    if within_values_count(read, count_limits) and fields_match(read, wanted)
                 ]
-                if page_keys:
-                    await self.client.delete(*page_keys)  # type: ignore
-                    total_deleted += len(page_keys)
+                changed = await self._delete_unchanged(fields, matching)
+                total_deleted += len(matching) - changed
+                # A row without fields is a point that was rewritten or deleted while the query ran.
+                left += changed + unparsed
                 if not cursor_id:
                     break
-                raw = await self.client.execute_command(  # type: ignore
-                    "FT.CURSOR", "READ", idx, str(cursor_id),
-                    "COUNT", str(_DELETE_PAGE_SIZE),
-                )
+                raw = await self._read_cursor(idx, cursor_id, _DELETE_PAGE_SIZE)
         except Exception as e:
             if cursor_id:
                 with contextlib.suppress(Exception):
@@ -1044,17 +1095,17 @@ class RedisVectorService(IVectorDBService):
                 f"Filtered delete on '{collection_name}' aborted after "
                 f"{total_deleted} point(s): {e}"
             ) from e
-        return total_deleted
+        return total_deleted, left
 
     async def _delete_filtered_paged(
-        self, collection_name: str, idx: str, query: str, count_limits: list[tuple]
-    ) -> int:
+        self, collection_name: str, idx: str, query: str, wanted: FilterExpression, count_limits: list[tuple]
+    ) -> tuple[int, int]:
         """Offset-paged fallback for a RediSearch without aggregate cursors.
 
         Bounded by MAXSEARCHRESULTS, so it raises rather than return short.
         """
-        return_fields = [key for key, _ in count_limits]
-        total_deleted = 0
+        fields = _fields_decided_on(query, count_limits)
+        total_deleted = left = 0
         offset = 0
 
         while True:
@@ -1071,7 +1122,7 @@ class RedisVectorService(IVectorDBService):
             try:
                 raw = await self._ft_query(
                     "FT.SEARCH", idx, query,
-                    "RETURN", str(len(return_fields)), *return_fields,
+                    "RETURN", str(len(fields)), *fields,
                     "LIMIT", str(offset), str(_DELETE_PAGE_SIZE),
                     *_NO_TIMEOUT,
                 )
@@ -1088,25 +1139,19 @@ class RedisVectorService(IVectorDBService):
             rows, row_count = parse_search_rows(raw)
             if row_count == 0:
                 break
-            page_keys = [
-                key if isinstance(key, bytes) else str(key).encode()
-                for key, fields in rows
-                if within_values_count(fields, count_limits)
+            matching = [
+                (key, read) for key, read in rows
+                if within_values_count(read, count_limits) and fields_match(read, wanted)
             ]
-            unparsed = row_count - len(rows)
-            if unparsed:
-                logger.warning(
-                    f"{unparsed} unparseable row(s) on '{collection_name}' "
-                    f"were skipped during a filtered delete"
-                )
-            if page_keys:
-                await self.client.delete(*page_keys)  # type: ignore
-                total_deleted += len(page_keys)
+            changed = await self._delete_unchanged(fields, matching)
+            deleted = len(matching) - changed
+            total_deleted += deleted
+            left += changed + row_count - len(rows)
 
-            offset += row_count - len(page_keys)  # step over the rows we kept
+            offset += row_count - deleted  # step over the rows we kept
             if row_count < _DELETE_PAGE_SIZE:
                 break
-        return total_deleted
+        return total_deleted, left
 
 
     async def overwrite_payload(
@@ -1277,7 +1322,21 @@ class RedisVectorService(IVectorDBService):
 
         ``with_payload`` maps to an ``FT.SEARCH RETURN`` clause. Dots become
         underscores because Redis hash field names cannot contain them.
+
+        A point whose own fields do not match (``fields_match``) is left out,
+        and so are pages of nothing else: callers take an empty one for the end.
         """
+        while True:
+            page, left_out = await self._scroll_page(collection_name, scroll_filter, limit, offset, with_payload)
+            if page.points or not left_out or page.next_offset is None:
+                return page
+            offset = page.next_offset
+
+    async def _scroll_page(
+        self, collection_name: str, scroll_filter: FilterExpression, limit: int, offset: str | None,
+        with_payload: list[str] | None,
+    ) -> tuple[ScrollResult, int]:
+        """The page of ``scroll`` at *offset*, and how many points it leaves out."""
         self._assert_connected()
         query = filter_expression_to_redis_query(scroll_filter)
         idx = self._index_name(collection_name)
@@ -1296,7 +1355,7 @@ class RedisVectorService(IVectorDBService):
         cached = self._cursor_cache().get((idx, query))
         if int_offset >= _MAX_SEARCH_RESULTS or (cached is not None and cached[0] == int_offset):
             try:
-                return await self._scroll_past_window(collection_name, idx, query, int_offset, limit, with_payload)
+                return await self._scroll_past_window(collection_name, idx, query, int_offset, limit, with_payload, scroll_filter)
             except FilterFieldNotIndexed:
                 raise
             except Exception as e:
@@ -1308,9 +1367,8 @@ class RedisVectorService(IVectorDBService):
         # With ON HASH and no RETURN/NOCONTENT clause, FT.SEARCH returns all
         # hash fields for each matching document.  dense_embedding is skipped
         # by decode_hash_doc since it's a binary blob with no payload value.
-        return_fields = (
-            [key.replace(".", "_") for key in with_payload] if with_payload else []
-        )
+        asked = [key.replace(".", "_") for key in with_payload or ()]
+        return_fields = _with_fields_of(query, asked)
         if return_fields:
             raw = await self._ft_query(
                 "FT.SEARCH", idx, query,
@@ -1327,7 +1385,7 @@ class RedisVectorService(IVectorDBService):
 
         if int_offset == 0 and isinstance(raw, (list, tuple)) and raw and str(raw[0]).isdigit() and int(raw[0]) > _MAX_SEARCH_RESULTS:
             try:
-                return await self._scroll_past_window(collection_name, idx, query, 0, limit, with_payload)
+                return await self._scroll_past_window(collection_name, idx, query, 0, limit, with_payload, scroll_filter)
             except FilterFieldNotIndexed:
                 raise
             except Exception as e:
@@ -1338,6 +1396,7 @@ class RedisVectorService(IVectorDBService):
         points: list[VectorPoint] = []
         total_count = 0
         returned_docs = 0
+        left_out = 0
         if raw and isinstance(raw, (list, tuple)) and len(raw) > 1:
             try:
                 total_count = int(raw[0])
@@ -1356,6 +1415,11 @@ class RedisVectorService(IVectorDBService):
                 try:
                     from app.services.vector_db.redis.utils import _parse_fields_list
                     doc = decode_hash_doc(_parse_fields_list(fields_list))
+                    if not fields_match(doc, scroll_filter):
+                        left_out += 1
+                        continue
+                    if asked:
+                        doc = {name: doc[name] for name in asked if name in doc}
                     point_id = (
                         key.decode() if isinstance(key, bytes) else key
                     ).split(":")[-1]
@@ -1374,11 +1438,12 @@ class RedisVectorService(IVectorDBService):
         more_available = next_page_start < total_count
 
         next_offset: str | None = str(next_page_start) if more_available else None
-        return ScrollResult(points=points, next_offset=next_offset)
+        return ScrollResult(points=points, next_offset=next_offset), left_out
 
     async def _scroll_past_window(
         self, collection_name: str, idx: str, query: str, offset: int, limit: int, with_payload: list[str] | None,
-    ) -> ScrollResult:
+        scroll_filter: FilterExpression,
+    ) -> tuple[ScrollResult, int]:
         """One page at *offset* (past MAXSEARCHRESULTS) through ``FT.AGGREGATE ... WITHCURSOR``: the keys of the page, then their fields.
         A cursor is not bounded by the offset cap (``LIMIT`` is). The order is the index's, the same as the pages before the window, so the
         position is a cursor that survives a call: the cursor the last page left is kept for the page that follows it, and any other
@@ -1386,7 +1451,8 @@ class RedisVectorService(IVectorDBService):
         keys = await self._cursor_keys(idx, query, offset, limit)
         total = await self._ft_query("FT.SEARCH", idx, query, "NOCONTENT", "LIMIT", "0", "0", *_NO_TIMEOUT)
         pipeline = self.client.pipeline(transaction=False)  # type: ignore
-        wanted = [key.replace(".", "_") for key in with_payload] if with_payload else None
+        asked = [key.replace(".", "_") for key in with_payload or ()]
+        wanted = _with_fields_of(query, asked)
         for key in keys:
             if wanted:
                 pipeline.execute_command("HMGET", key, *wanted)
@@ -1394,6 +1460,7 @@ class RedisVectorService(IVectorDBService):
                 pipeline.execute_command("HGETALL", key)
         replies = await pipeline.execute()
         points: list[VectorPoint] = []
+        left_out = 0
         for key, reply in zip(keys, replies):
             if isinstance(reply, Exception):
                 raise reply
@@ -1401,11 +1468,16 @@ class RedisVectorService(IVectorDBService):
                 doc = decode_hash_doc({name: value for name, value in zip(wanted, reply) if value is not None})
             else:
                 doc = decode_hash_doc(reply)
+            if not fields_match(doc, scroll_filter):
+                left_out += 1
+                continue
+            if asked:
+                doc = {name: doc[name] for name in asked if name in doc}
             if doc:
                 points.append(VectorPoint(id=key.split(":")[-1], payload=hash_doc_to_payload(doc)))
         nxt = offset + len(keys)
         more = len(keys) == limit and nxt < int(total[0])
-        return ScrollResult(points=points, next_offset=str(nxt) if more else None)
+        return ScrollResult(points=points, next_offset=str(nxt) if more else None), left_out
 
     def _cursor_cache(self) -> dict[tuple[str, str], tuple[int, int]]:
         return self.__dict__.setdefault("_scroll_cursors", {})
@@ -1419,7 +1491,7 @@ class RedisVectorService(IVectorDBService):
         if cached is not None and cached[0] == offset:
             cursor, position = cached[1], offset
             try:
-                raw = await self.client.execute_command("FT.CURSOR", "READ", idx, cursor, "COUNT", str(limit))  # type: ignore
+                raw = await self._read_cursor(idx, cursor, limit)
             except Exception:  # expired or evicted: read again from the start
                 cursor, position, raw = 0, 0, None
         elif cached is not None:
@@ -1440,9 +1512,8 @@ class RedisVectorService(IVectorDBService):
                     position += 1
                 if len(keys) >= limit or not cursor:
                     break
-                raw = await self.client.execute_command(  # type: ignore
-                    "FT.CURSOR", "READ", idx, cursor,
-                    "COUNT", str(min(_SCROLL_CURSOR_COUNT, offset - position) if position < offset else limit),
+                raw = await self._read_cursor(
+                    idx, cursor, min(_SCROLL_CURSOR_COUNT, offset - position) if position < offset else limit,
                 )
         except BaseException:
             if cursor:
@@ -1620,10 +1691,12 @@ class RedisVectorService(IVectorDBService):
             return []
 
         filter_query = ""
+        held: frozenset[str] = frozenset()
         if req.filter is not None and not req.filter.is_empty():
             filter_query = filter_expression_to_redis_query(req.filter)
         if req.scope_filter is not None:
-            scope = await self._scope_query(idx, req.scope_filter)
+            held = await self._connectors_held(idx, req.scope_filter)
+            scope = await self._scope_query(idx, req.scope_filter, held)
             filter_query = scope if filter_query in ("", "*") else f"({filter_query}) {scope}"      # ANDed with the request's own filter, never in its place
 
         text_query = redisearch_any_term_query(req.text_query or "")
@@ -1631,6 +1704,11 @@ class RedisVectorService(IVectorDBService):
         # Same typed refusal as the FT.SEARCH paths (the server would also error here, but with a message only).
         await self._require_indexed(idx, search_query, filter_query)
         await self._require_complete_for_read(idx, search_query, filter_query)
+
+        scorer: tuple[str, ...] = ()
+        if text_query and is_filtered(req):
+            weights = await self._word_weights(idx, req, filter_query, held)
+            search_query, scorer = weighted_terms_query(weights, filter_query), ("SCORER", "DISMAX")
 
         # What each leg's replies said: a leg the server cut short (its TIMEOUT, or another limit) answered with part of its matches, maybe none.
         cut: dict[str, str] = {}
@@ -1642,7 +1720,7 @@ class RedisVectorService(IVectorDBService):
                 cut[leg] = reason
 
         if req.dense_query is None:
-            found = await read_leg(lambda size: self._text_only_search(idx, search_query, size, heard=partial(_heard, "text")), limit)
+            found = await read_leg(lambda size: self._text_only_search(idx, search_query, size, *scorer, heard=partial(_heard, "text")), limit)
             return self._flag_cut(found, cut, decisive="text")
 
         # The legs are searched apart and fused here, not by FT.HYBRID: inside a leg Redis ranks equal scores by where it holds the points,
@@ -1663,7 +1741,8 @@ class RedisVectorService(IVectorDBService):
             return parse_ft_scored_keys(reply, field)
 
         async def _lexical(size: int) -> list[tuple[str, float]]:
-            return await _keys("lexical", ["FT.SEARCH", idx, search_query, *_DIALECT, "WITHSCORES", "NOCONTENT", "LIMIT", "0", str(size)])
+            return await _keys("lexical", ["FT.SEARCH", idx, search_query, *_DIALECT, *scorer, "WITHSCORES", "NOCONTENT",
+                                           "LIMIT", "0", str(size)])
 
         async def _dense(size: int) -> list[tuple[str, float]]:
             return await _keys("dense", ["FT.SEARCH", idx, knn_query, *_DIALECT, "RETURN", "1", _KNN_DISTANCE, "SORTBY", _KNN_DISTANCE, "ASC",
@@ -1710,6 +1789,27 @@ class RedisVectorService(IVectorDBService):
 
         return self._flag_cut(results, cut, decisive="dense")
 
+    async def _word_weights(self, idx: str, req: HybridSearchRequest, filter_query: str, held: frozenset[str]) -> dict[str, float]:
+        """Each query word's IDF over the points the search may read (:mod:`readable_idf`): one count per word and one of the points."""
+        counted = established(req)
+        if counted.scope_filter is not None:
+            scope = await self._scope_query(idx, counted.scope_filter, held, exclude_all=True)
+            own = "" if req.filter is None or req.filter.is_empty() else filter_expression_to_redis_query(req.filter)
+            filter_query = scope if own in ("", "*") else f"({own}) {scope}"
+        words = query_words(req.text_query or "")
+        gate = asyncio.Semaphore(_COUNTS_AT_ONCE)
+
+        async def _count(query: str) -> int:
+            async with gate:
+                reply = await self._ft_query("FT.SEARCH", idx, query, "NOCONTENT", "LIMIT", "0", "0", bounded=True)
+            if reason := ft_search_cut(reply):
+                degraded_notice.note(reason)
+            return ft_search_total(reply)
+
+        points, *holding = await _all_or_cancel(
+            _count(filter_query), *(_count(f"({filter_query}) ({escape_redisearch_text(word)})") for word in words))
+        return {word: idf(points, count) for word, count in zip(words, holding, strict=True)}
+
     @staticmethod
     def _flag_cut(results: list[SearchResult], cut: dict[str, str], *, decisive: str) -> list[SearchResult]:
         """The provider contract for a search answered from part of its legs' matches: the hits are kept, each carries the reason of the leg
@@ -1737,9 +1837,16 @@ class RedisVectorService(IVectorDBService):
             platform_events.emit("permission.scope_prefilter.dropped", store="redis", count=len(results) - len(kept))
         return kept if req.with_payload else [replace(r, payload={}) for r in kept]
 
-    async def _scope_query(self, idx: str, flt: ScopeFilter) -> str:
+    async def _connectors_held(self, idx: str, flt: ScopeFilter) -> frozenset[str]:
+        """The connectors the index holds; none for a filter that can match nothing, which needs no list."""
+        if sx.admits(flt) == sx.FALSE:
+            return frozenset()
+        held = await self.client.execute_command("FT.TAGVALS", idx, CONNECTOR_IDS_FIELD)  # type: ignore
+        return frozenset(v.decode() if isinstance(v, bytes) else str(v) for v in held)
+
+    async def _scope_query(self, idx: str, flt: ScopeFilter, held: frozenset[str], *, exclude_all: bool = False) -> str:
         """The scope filter as an FT query. "Every connector is current" needs the connectors the index holds that are not (RediSearch can only
-        exclude values): they are read with ``FT.TAGVALS`` just before the search. A connector that first appears in between could be missed; the
+        exclude values): ``held`` is read with ``FT.TAGVALS`` just before the search. A connector that first appears in between could be missed; the
         post-check still applies."""
         sx.check_size(flt, "Redis")
         refuse_unsafe_ids(flt)
@@ -1752,11 +1859,12 @@ class RedisVectorService(IVectorDBService):
         leave_out = [sx.Has(CONNECTOR_IDS_FIELD, tuple(sorted(flt.blocked)))]
         if PATH_IDS_FIELD not in await self._case_sensitive_fields(idx):      # an index from before the scope tags were case-sensitive
             leave_out += [sx.Has(PATH_IDS_FIELD, tuple(sorted(flt.excluded))), sx.Has(PATH_IDS_FIELD, tuple(sorted(flt.pending)))]
-        node = sx.relax(node, leave_out)
+        # ``exclude_all``: for a count, which no exact check follows. It must leave out every excluded point, and may leave out a few more.
+        if not exclude_all:
+            node = sx.relax(node, leave_out)
         outside: dict[str, tuple[str, ...]] = {}
         if node != sx.FALSE:
-            held = await self.client.execute_command("FT.TAGVALS", idx, CONNECTOR_IDS_FIELD)  # type: ignore
-            stale = tuple(sorted({v.decode() if isinstance(v, bytes) else str(v) for v in held} - set(flt.current)))
+            stale = tuple(sorted(held - flt.current))
             if len(stale) > sx.MAX_IDS["Redis"]:
                 raise ScopeFilterTooLarge(f"Redis: the index holds more than {sx.MAX_IDS['Redis']} connectors outside the filter")
             outside[CONNECTOR_IDS_FIELD] = stale
@@ -1782,7 +1890,7 @@ class RedisVectorService(IVectorDBService):
         return cache[idx][1]
 
     async def _text_only_search(
-        self, idx: str, query: str, limit: int, *, heard: Callable[[Any], None] | None = None,
+        self, idx: str, query: str, limit: int, *scorer: str, heard: Callable[[Any], None] | None = None,
     ) -> list[SearchResult]:
         """Text-only FT.SEARCH — used only when no dense query is provided.
 
@@ -1793,7 +1901,7 @@ class RedisVectorService(IVectorDBService):
         """
         raw = await self._ft_query(
             "FT.SEARCH", idx, query or "*",
-            "WITHSCORES", "LIMIT", "0", str(limit),
+            *scorer, "WITHSCORES", "LIMIT", "0", str(limit),
             bounded=True,
         )
         if heard is not None:
@@ -1862,9 +1970,7 @@ class RedisVectorService(IVectorDBService):
                         found[key if isinstance(key, bytes) else key.encode()] = None
                 if not cursor:
                     break
-                reply = await self.client.execute_command(  # type: ignore
-                    "FT.CURSOR", "READ", idx, cursor, "COUNT", "1000",
-                )
+                reply = await self._read_cursor(idx, cursor, 1000)
         except asyncio.CancelledError:
             # Not an Exception: a cancelled scan would leave its cursor open until the server expires it,
             # and cursors are limited per shard. The delete itself is shielded from the cancellation.
@@ -2034,18 +2140,21 @@ class RedisVectorService(IVectorDBService):
         self, command: str, idx: str, query: str, *args: Any, bounded: bool = False,  # noqa: ANN401
     ) -> Any:  # noqa: ANN401
         """``FT.SEARCH`` / ``FT.AGGREGATE`` with the query checked against the schema and the dialect pinned. ``bounded`` runs it as a
-        search leg (:meth:`_bounded_search`)."""
+        search leg (:meth:`_bounded_search`), whose caller flags a reply the server cut. Any other query decides what is stored or left, so a
+        cut reply raises ``PartialResult``: it is sent on the RESP3 client, as only a RESP3 reply says it was cut."""
         await self._require_indexed(idx, query)
         await self._require_complete_for_read(idx, query)
         try:
             if bounded:
                 reply = await self._bounded_search(command, idx, query, *_DIALECT, *args)
             else:
-                reply = await self.client.execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
+                reply = await self.search_client.execute_command(command, idx, query, *_DIALECT, *args)  # type: ignore
         except ResponseError as e:
             await self._refuse_if_unknown_field(idx, e, query)
             raise
         try:
+            if not bounded:
+                reply = whole_ft_reply(reply, idx, ids_only="NOCONTENT" in args)
             await self._confirm_complete_after_read(idx, query)
         except BaseException:
             # The caller never sees the reply, so a cursor it opened would stay until its idle timeout: close it here.
@@ -2055,6 +2164,12 @@ class RedisVectorService(IVectorDBService):
                     await asyncio.shield(self.client.execute_command("FT.CURSOR", "DEL", idx, cursor))  # type: ignore
             raise
         return reply
+
+    async def _read_cursor(self, idx: str, cursor: int, count: int) -> Any:  # noqa: ANN401
+        """The next rows of an open aggregate cursor, held to the same check as the query that opened it."""
+        return whole_ft_reply(
+            await self.search_client.execute_command("FT.CURSOR", "READ", idx, cursor, "COUNT", str(count)), idx,  # type: ignore
+        )
 
     async def _refuse_if_unknown_field(self, idx: str, error: ResponseError, *queries: str) -> None:
         """The server answered "Unknown field": the kept schema is out of date (the index was dropped and rebuilt without the field).
@@ -2087,6 +2202,16 @@ def _build_generic_conditions(filters: dict[str, FilterValue]) -> list[FieldCond
     query syntax happens in utils.field_conditions_to_redis_query.
     """
     return build_generic_conditions(filters)
+
+
+def _fields_decided_on(query: str, count_limits: Sequence[tuple] = ()) -> list[str]:
+    """The hash fields a delete's filter looks at: a point it found is taken only while these hold what the search read."""
+    return sorted(query_fields(query) | {field for field, _ in count_limits})
+
+
+def _with_fields_of(query: str, asked: list[str]) -> list[str]:
+    """The fields a caller asked for and the ones its filter looks at; none when it asked for all."""
+    return [*asked, *(field for field in _fields_decided_on(query) if field not in asked)] if asked else []
 
 
 def _combine_text_and_filter(text_query: str, filter_query: str) -> str:

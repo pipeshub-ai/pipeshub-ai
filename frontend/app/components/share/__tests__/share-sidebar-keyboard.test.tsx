@@ -78,6 +78,20 @@ describe('the share drawer by keyboard and screen reader', () => {
     }
   });
 
+  it.each([
+    ['a computer: a name can be typed at once', false],
+    ['a phone: the field waits for a tap, or the keyboard would cover the panel', true],
+  ])('opened on %s', async (_where, phone) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: phone && query.includes('max-width'), media: query, addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {} }));
+    vi.stubGlobal('innerWidth', phone ? 390 : 1280);
+    renderInTheme(<Page />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open share' }));
+    const field = await screen.findByRole('textbox');
+    await screen.findByRole('checkbox', { name: /Sam Suggested/ });
+    expect(document.activeElement === field).toBe(!phone);
+    vi.unstubAllGlobals();
+  });
+
   it("each member's level button says whose level it is", async () => {
     renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={adapter()} />);
 

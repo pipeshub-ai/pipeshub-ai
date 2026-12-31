@@ -12,8 +12,12 @@ import {
   type Readable,
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { sourcesGivenToOthers, sourcesGivenToRun } from '../../../../src/modules/agent-harness/domain/sources-given'
+import { MAX_READ_GIVEN, sourcesGivenToOthers, sourcesGivenToRun, type SourcesGiven } from '../../../../src/modules/agent-harness/domain/sources-given'
+import { readNothingOf, sourcesReadOfRun } from '../../../../src/modules/agent-harness/domain/sources-read'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * An answer is judged on every read by its own sources and by those of every earlier answer its run was given. What
@@ -58,7 +62,7 @@ const step = (toolName: string) => ({ type: 'tool_call', toolCallId: 't1', toolN
 
 describe('an answer is judged by the sources of the answers it was given', () => {
   beforeEach(() => {
-    setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]) } as never)
+    setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves([]), listLabelledAnswers: answersWithoutLabels } as never)
     // No memory reached a run here; without this the journal another file left in place would be asked.
     configureHeldSources(undefined, async () => false)
   })
@@ -87,6 +91,29 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await verdict(CAROL, settled('rec-1', 'rec-2'), over)).to.equal(undefined)
   })
 
+  it('the answers after one that read a record close and open with it, turn after turn', async () => {
+    const rows = [ask(1), answer(2, { sourcesRead: FROM_1, sourcesGiven: NONE })]
+    for (const seq of [3, 5]) {
+      const sourcesGiven = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+      rows.push(ask(seq), answer(seq + 1, { sourcesRead: NONE, sourcesGiven }))
+    }
+    const answers = async (known: Readable) =>
+      (await view(CAROL, known, ...rows)).filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+    expect(await answers(settled())).to.deep.equal([LOST, LOST, LOST])
+    expect(await answers(settled('rec-1'))).to.deep.equal([undefined, undefined, undefined])
+  })
+
+  it('a record its run only counted is judged as one it read, and the next answer keeps that it was only counted', async () => {
+    const counts = { sourcesRead: { recordIds: ['rec-1', 'rec-2'], complete: true, counted: ['rec-2'] }, sourcesGiven: NONE, citations: [cite('rec-1')] }
+    expect(await verdict(CAROL, settled('rec-1'), counts)).to.deep.equal(LOST)
+    expect(await verdict(CAROL, settled('rec-1', 'rec-2'), counts)).to.equal(undefined)
+    const given = (...rows: Row[]) => sourcesGivenBy(viewerOf(DANA, ORG), rows, rows)
+    expect((await given(ask(1), answer(2, counts))).counted).to.deep.equal(['rec-2'])
+    // Another answer used it, or a question brought it.
+    expect(await given(ask(1), answer(2, counts), ask(3), answer(4, { citations: [cite('rec-2')], sourcesRead: NONE, sourcesGiven: NONE }))).to.not.have.property('counted')
+    expect(await given({ ...ask(1), attachments: [{ recordId: 'rec-2' }] }, answer(2, counts))).to.not.have.property('counted')
+  })
+
   // In a private chat of Dana's, copied from one she shared with Carol: the rows name nobody but by their note.
   const inCopy = (partAuthorId: unknown, over: Record<string, unknown> = {}) => ({
     copied: true, requestedBy: undefined, metadata: { partAuthorId }, citations: [cite('rec-1')],
@@ -108,6 +135,16 @@ describe('an answer is judged by the sources of the answers it was given', () =>
   it("a copy that keeps no list of what its run was given goes by what it read, as the answer it was made from does", async () => {
     expect(await inHerCopy(settled('rec-1', 'rec-2'), inCopy(CAROL, { sourcesGiven: undefined }))).to.equal(undefined)
     expect(await inHerCopy(settled('rec-1'), inCopy(CAROL, { sourcesGiven: undefined }))).to.deep.equal(LOST)
+  })
+
+  it("a copy of an answer whose question keeps what its Slack thread said is not known, whatever it lists", async () => {
+    const asked = { ...ask(1), content: 'Slack thread context:\nBob: 40.\n\nCurrent slack message/query: which?', copied: true, authorUserId: undefined }
+    for (const over of [{}, { sourcesGiven: undefined }]) {
+      const rows = await redactMessagesFor(
+        appConfig, viewerOf(DANA, ORG), [asked, answer(2, inCopy(CAROL, over))], () => DANA, { known: settled('rec-1', 'rec-2'), whole: true },
+      )
+      expect((rows[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNNAMED)
+    }
   })
 
   describe('an answer after a copied one that is not shown', () => {
@@ -201,6 +238,19 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
     expect(await verdict(CAROL, settled('rec-1'), over)).to.deep.equal(UNNAMED)
     expect(await verdict(DANA, settled('rec-1'), over)).to.equal(undefined)
+    const told = async (known: Readable) => (await view(CAROL, known, ask(1), answer(2, over)))[1]!.content
+    expect(await told(settled('rec-1'))).to.equal("Not everyone in this chat can see this answer, because its sources aren't known.")
+    expect(await told(settled())).to.contain("it used a source you don't have access to")
+  })
+
+  it("one's own card beside such an answer of someone else's stays hidden for the same reason, and does not say that only its asker sees it", async () => {
+    const over = { sourcesRead: NONE, sourcesGiven: { ...FROM_1, readCut: true } }
+    const card = { ...answer(2, { content: 'search_mail' }), messageType: 'tool_call' }
+    const seen = async (who: string) => (await view(who, settled('rec-1'), ask(1), card, answer(3, { ...over, requestedBy: CAROL }))) as unknown as Array<{ content: string; answerHidden?: unknown }>
+    const danas = await seen(DANA)
+    expect(danas[2]!.answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1]!.answerHidden).to.deep.equal(UNNAMED)
+    expect(danas[1]!.content).to.equal("This step is hidden because the sources of an answer in the same turn aren't known.")
   })
 
   it('more than could be kept: its asker reads it while the earlier answers of the chat show; nobody else does', async () => {
@@ -559,6 +609,265 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(sourcesGivenToRun(await given(true))).to.deep.include({ recordIds: ['rec-1', 'rec-2'], mayLack: ['rec-1', 'rec-2'] })
   })
 
+  describe('an answer after one whose label names more than its lists', () => {
+    const label = (...recordIds: string[]) => ({ complete: true, sources: recordIds.map((recordId) => ({ kind: 'indexed', recordId })) })
+    /** What a run that made no call keeps as read, `named` being the label of its answer and `given` what it was given. */
+    const listOf = (named: object, given: SourcesGiven) => {
+      const events = [{ type: 'x.pipeshub.answer.finalized', runId: 'r', data: { label: named } }] as never
+      return (sourcesReadOfRun as (...args: unknown[]) => object | undefined)(events, 'r', [], given) ??
+        (readNothingOf as (...args: unknown[]) => object | undefined)(events, 'r', given)
+    }
+    const LISTS = { sourcesRead: { ...NONE, callsCounted: true, memories: false }, sourcesGiven: { ...NONE, memories: false } }
+    const given = (rows: Row[], who = DANA, opts: object = {}) => sourcesGivenBy(viewerOf(who, ORG), rows, rows, { ownerId: DANA, ...opts })
+    const next = async (rows: Row[], seq: number, who = DANA, opts: object = {}): Promise<Row[]> => {
+      const sourcesGiven = await given(rows, who, opts)
+      const before = rows.at(-1)?.label as object
+      return [...rows, { ...ask(seq), authorUserId: who }, answer(seq + 1, { runId: `run-${seq}`, requestedBy: who, sourcesGiven, sourcesRead: listOf(before, sourcesGiven), label: before })]
+    }
+
+    it('says what it was given: read to its asker, used to another person who asks', async () => {
+      for (const over of [LISTS, {}]) {
+        const rows = [ask(1), answer(2, { runId: 'run-1', ...over, label: label('rec-1') })]
+        expect(await given(rows)).to.deep.include({ recordIds: [], read: ['rec-1'], complete: true })
+        expect(await given(rows, CAROL)).to.deep.include({ recordIds: ['rec-1'], complete: true })
+        for (const who of [DANA, CAROL]) {
+          const last = (await next(rows, 3, who)).at(-1)!
+          const over4 = { sourcesRead: last.sourcesRead, sourcesGiven: last.sourcesGiven, requestedBy: who, runId: last.runId }
+          expect(await verdict(BEN, settled(), over4), who).to.deep.equal(LOST)
+          expect(await verdict(BEN, settled('rec-1'), over4), who).to.equal(undefined)
+        }
+      }
+      // One that names nothing, or that is not whole, says no more than today.
+      for (const named of [label(), { complete: false, sources: [] }, undefined])
+        expect(await given([ask(1), answer(2, { ...LISTS, label: named })])).to.deep.include({ recordIds: [], complete: true }).and.not.have.property('read')
+    })
+
+    it('in an agent’s chat what the agent read stays what its asker may lack, turn after turn', async () => {
+      const agent = { agentChat: true, agentKey: 'agent-1' }
+      const byAgent = { sourcesRead: { ...FROM_1, asAgent: true, callsCounted: true, memories: false }, sourcesGiven: LISTS.sourcesGiven, label: label('rec-1') }
+      const rows = await next(await next([ask(1), answer(2, byAgent)], 3, DANA, agent), 5, DANA, agent)
+      const [at4, at6] = [rows[3], rows[5]].map((row) => row?.sourcesGiven as SourcesGiven)
+      expect(sourcesGivenToRun(at4!)).to.deep.include({ mayLack: ['rec-1'] })
+      expect(at6).to.deep.equal(at4)
+      // Named by the label alone, nothing says whom it was read as.
+      expect(await given([ask(1), answer(2, { ...LISTS, label: label('rec-1') })], DANA, agent)).to.deep.include({ read: ['rec-1'], mayLack: ['rec-1'] })
+      // Read as the asker, it is theirs in every later turn.
+      const own = { citations: [cite('rec-1')], sourcesRead: { ...FROM_1, callsCounted: true, memories: false }, sourcesGiven: LISTS.sourcesGiven, label: label('rec-1') }
+      const theirs = await next(await next([ask(1), answer(2, own)], 3), 5)
+      expect(theirs[5]?.sourcesGiven).to.deep.include({ recordIds: ['rec-1'] }).and.not.have.property('mayLack')
+    })
+
+    it('more of them than are kept take nothing from its asker, and nobody else is shown it', async () => {
+      for (const count of [MAX_READ_GIVEN - 100, MAX_READ_GIVEN + 200]) {
+        const read = Array.from({ length: count }, (_, i) => `big-${String(i).padStart(4, '0')}`)
+        const first = { citations: [cite('rec-1')], sourcesRead: { recordIds: ['rec-1', ...read], complete: true, callsCounted: true, memories: false }, sourcesGiven: LISTS.sourcesGiven, label: label('rec-1', ...read) }
+        const rows = await next([ask(1), answer(2, first)], 3)
+        const known = settled('rec-1')
+        for (const id of read) known.asked.add(`i:${id}`)
+        const seen = async (who: string) => ((await view(who, known, ...rows)).at(-1) as { answerHidden?: unknown }).answerHidden
+        expect(await seen(DANA), `${count}: its asker`).to.equal(undefined)
+        expect(await seen(CAROL), `${count}: another reader`).to.not.equal(undefined)
+        for (const id of read) known.ids.add(id)
+        expect(await seen(CAROL), `${count}: a reader of them all`).to.deep.equal(count > MAX_READ_GIVEN ? UNNAMED : undefined)
+      }
+    })
+
+    it('a live item leaves the answers after it to their asker', async () => {
+      const live = { complete: true, sources: [{ kind: 'live', connector: 'JIRA', externalRecordId: 'KEY-1' }] }
+      for (const over of [LISTS, {}]) {
+        const last = (await next([ask(1), answer(2, { ...over, label: live })], 3)).at(-1)!
+        expect(last.sourcesGiven).to.deep.include({ readCut: true, complete: true })
+        const over4 = { sourcesRead: last.sourcesRead, sourcesGiven: last.sourcesGiven }
+        expect(await verdict(CAROL, settled('rec-1'), over4)).to.deep.equal(UNNAMED)
+        expect(await verdict(DANA, settled('rec-1'), over4)).to.equal(undefined)
+      }
+    })
+  })
+
+  describe('an answer whose stored label names more than its lists', () => {
+    const label = (...recordIds: string[]) => ({ complete: true, sources: recordIds.map((recordId) => ({ kind: 'indexed', recordId })) })
+    const LISTS = { sourcesRead: { ...NONE, callsCounted: true, memories: false }, sourcesGiven: { ...NONE, memories: false } }
+    const store = (rows: Row[], over: object = {}) => {
+      const labels = sinon.stub().callsFake((_org: string, _chat: string, last: number) =>
+        Promise.resolve(rows.filter((m) => m.messageType !== 'user_query' && (m.seq as number) <= last).map(({ seq, labelVer, label: of, sourcesRead, sourcesGiven }) => ({ seq, labelVer, label: of, sourcesRead, sourcesGiven }))))
+      setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), listMessages: sinon.stub().resolves(rows.map((dto) => ({ dto }))), listLabelledAnswers: labels, ...over } as never)
+      return labels
+    }
+    /** As a page reads them: its rows come without their labels. */
+    const unlabelled = (rows: Row[]) => rows.map((m) => Object.fromEntries(Object.entries(m).filter(([key]) => key !== 'label')) as Row)
+    const page = async (who: string, known: Readable, rows: Row[]) =>
+      (await view(who, known, ...unlabelled(rows))).filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: unknown }).answerHidden)
+
+    it('follows it, and so does each answer after it, for everyone but their asker', async () => {
+      // As the chat loop stores it, or a run that can't say all it was given.
+      const after = { ...LISTS, runId: 'run-3' }
+      const cut = { ...after, label: { complete: false, sources: [] } }
+      for (const over of [LISTS, {}]) {
+        const rows = [ask(1), answer(2, { ...over, runId: 'run-1', label: label('rec-1') }), ask(3), answer(4, after), ask(5), answer(6, cut)]
+        store(rows)
+        expect(await page(CAROL, settled(), rows)).to.deep.equal([LOST, UNCONFIRMED, UNCONFIRMED])
+        expect(await page(CAROL, settled('rec-1'), rows)).to.deep.equal([undefined, undefined, undefined])
+        expect(await page(DANA, settled(), rows)).to.deep.equal([undefined, undefined, undefined])
+        // Read alone, the last one follows it too.
+        expect(await page(CAROL, settled(), rows.slice(4))).to.deep.equal([UNCONFIRMED])
+        expect(await page(CAROL, settled('rec-1'), rows.slice(4))).to.deep.equal([undefined])
+      }
+    })
+
+    it('a later answer that says all it was given is judged by that alone', async () => {
+      const S = { sourcesRead: { recordIds: ['rec-2'], complete: true, callsCounted: true, memories: false }, sourcesGiven: { ...NONE, memories: false } }
+      const listed = { ...S, sourcesRead: { ...S.sourcesRead, recordIds: ['rec-1'] } }
+      for (const [first, later] of [
+        // The first one's lists name its record: a later one goes by its own, with a label or without.
+        [{ ...listed, label: label('rec-1') }, { ...S, label: label('rec-2') }],
+        [{ ...listed, label: label('rec-1') }, S],
+        // Its label alone does: the later one's own label is whole and leaves it out.
+        [{ ...LISTS, label: label('rec-1') }, { ...S, label: label('rec-2') }],
+      ]) {
+        const rows = [ask(1), answer(2, { ...first, runId: 'run-1' }), ask(3), answer(4, { ...later, runId: 'run-3' })]
+        store(rows)
+        expect(await page(CAROL, settled('rec-2'), rows)).to.deep.equal([LOST, undefined])
+        expect(await page(CAROL, settled(), rows)).to.deep.equal([LOST, LOST])
+      }
+    })
+
+    it('one whose label names nothing stays as it is', async () => {
+      const rows = [ask(1), answer(2, { runId: 'run-1', label: label() })]
+      store(rows)
+      expect(await page(CAROL, settled(), rows)).to.deep.equal([undefined])
+    })
+
+    it('a new label counts at the next read', async () => {
+      const rows = [ask(1), answer(2, { ...LISTS, label: label() })]
+      store(rows)
+      expect(await page(CAROL, settled(), rows)).to.deep.equal([undefined])
+      rows[1]!.label = label('rec-1')
+      expect(await page(CAROL, settled(), rows)).to.deep.equal([LOST])
+      expect(await page(CAROL, settled('rec-1'), rows)).to.deep.equal([undefined])
+    })
+
+    it('a record deleted since is one nobody else opens', async () => {
+      const rows = [ask(1), answer(2, { ...LISTS, label: label('rec-1') })]
+      store(rows, { listRedactedRecordIds: sinon.stub().resolves(['rec-1']) })
+      expect(await page(CAROL, settled(), rows)).to.deep.equal([LOST])
+      expect(await page(DANA, settled(), rows)).to.deep.equal([undefined])
+    })
+
+    it('labels that can not be read leave it unconfirmed, but not for its asker', async () => {
+      const rows = [ask(1), answer(2, { ...LISTS, label: label() })]
+      store(rows, { listLabelledAnswers: sinon.stub().rejects(new Error('down')) })
+      const known = settled('rec-1')
+      expect(await page(CAROL, known, rows)).to.deep.equal([UNCONFIRMED])
+      expect(known.storeUnread).to.equal(true)
+      expect(await page(DANA, settled(), rows)).to.deep.equal([undefined])
+    })
+
+    it('an answer written again since its words were read is unconfirmed, and read with its new label the next time', async () => {
+      const rows = [ask(1), answer(2, { ...LISTS, labelVer: 'v1', label: label('rec-1') })]
+      const labels = store([ask(1), answer(2, { ...LISTS, labelVer: 'v2', label: label() })])
+      const known = settled()
+      expect(await page(CAROL, known, rows)).to.deep.equal([UNCONFIRMED])
+      expect(known.storeUnread).to.equal(true)
+      expect(await page(DANA, settled(), rows)).to.deep.equal([undefined])
+      expect(await page(CAROL, known, [ask(1), answer(2, { ...LISTS, labelVer: 'v2' })])).to.deep.equal([undefined])
+      expect(labels.callCount).to.equal(2)
+    })
+
+    it('one from before versions goes by its label, unless it was written again since its words were read', async () => {
+      for (const [names, seen] of [[label('rec-1'), LOST], [label(), undefined]] as const) {
+        const read = [ask(1), answer(2, LISTS)]
+        // One store says there is none, the other nothing.
+        for (const none of [{}, { labelVer: null }]) {
+          store([ask(1), answer(2, { ...LISTS, ...none, label: names })])
+          expect(await page(CAROL, settled(), read)).to.deep.equal([seen])
+        }
+        // Written again, it has a version: the label is of the new words.
+        store([ask(1), answer(2, { ...LISTS, labelVer: 'v1', label: names })])
+        expect(await page(CAROL, settled('rec-1'), read)).to.deep.equal([UNCONFIRMED])
+        expect(await page(DANA, settled(), read)).to.deep.equal([undefined])
+      }
+    })
+
+    it('one removed since its words were read is unconfirmed, with a version or without', async () => {
+      for (const version of [{}, { labelVer: 'v1' }]) {
+        const read = [ask(1), answer(2, { ...LISTS, ...version })]
+        store([ask(1)])
+        expect(await page(CAROL, settled('rec-1'), read)).to.deep.equal([UNCONFIRMED])
+        expect(await page(DANA, settled(), read)).to.deep.equal([undefined])
+      }
+    })
+
+    it('one whose row does not say its place, and which the store no longer has, is unconfirmed; in the store it goes by its label', async () => {
+      const id = 'e'.repeat(24)
+      const stored = answer(2, { ...LISTS, _id: id, label: label('rec-1') })
+      const frame = [ask(1), answer(2, { ...LISTS, _id: id, seq: undefined, sessionId: undefined })]
+      for (const [places, lost, open] of [
+        [new Map(), UNCONFIRMED, UNCONFIRMED],
+        [new Map([[id, { sessionId: ROOM, seq: 2 }]]), LOST, undefined],
+      ] as const) {
+        const over = { listMessageLabels: sinon.stub().resolves(places) }
+        store([ask(1), stored], over)
+        expect(await page(CAROL, settled(), frame)).to.deep.equal([lost])
+        const known = settled('rec-1')
+        expect(await page(CAROL, known, frame)).to.deep.equal([open])
+        expect(known.storeUnread === true).to.equal(places.size === 0)
+        expect(await page(DANA, settled(), frame)).to.deep.equal([undefined])
+      }
+    })
+
+    it('only what an answer in hand counts is asked: not what the ones before a whole label name', async () => {
+      const S = { sourcesRead: { recordIds: ['rec-2'], complete: true, callsCounted: true, memories: false }, sourcesGiven: { ...NONE, memories: false } }
+      const rows = [ask(1), answer(2, { ...LISTS, label: label('rec-1') }), ask(3), answer(4, { ...S, label: label('rec-2') }), ask(5), answer(6, LISTS)]
+      store(rows)
+      const idsOf = (call: unknown) => (JSON.parse((call as { body: string }).body) as { recordIds: string[] }).recordIds
+      const asked = async (from: number, to: number) => {
+        const post = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: unknown) {
+          return { statusCode: 200, data: { accessible: idsOf(this), accessibleUrls: [], unmatchedUrls: [] } } as never
+        })
+        accessCheckBreakers.reset()
+        const seen = await redactMessagesFor({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's' } as never, viewerOf(CAROL, ORG), unlabelled(rows.slice(from, to)), ownerOf, { known: newReadable(), whole: true })
+        expect(seen.some((m) => (m as { answerHidden?: unknown }).answerHidden !== undefined)).to.equal(false)
+        const ids = post.thisValues.flatMap(idsOf).sort()
+        post.restore()
+        return ids
+      }
+      expect(await asked(2, 4), 'a whole label').to.deep.equal(['rec-2'])
+        // `rec-2` is on its own answer's list: its label adds only `rec-1`'s.
+      expect(await asked(4, 6), 'no whole label: all before it count').to.deep.equal(['rec-1'])
+    })
+
+    it('the labels and the access check share one time', async () => {
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      try {
+        const rows = [ask(1), answer(2, { ...LISTS, labelVer: 'v1', label: label('rec-1') })]
+        const slow = (value: unknown, ms: number) => new Promise((resolve) => setTimeout(() => resolve(value), ms))
+        store(rows, { listLabelledAnswers: () => slow([{ seq: 2, labelVer: 'v1', label: label('rec-1'), ...LISTS }], 4_000) })
+        sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(() => slow({ statusCode: 200, data: { accessible: ['rec-1'] } }, 60_000) as never)
+        accessCheckBreakers.reset()
+        const known = newReadable()
+        const began = Date.now()
+        let took: number | undefined
+        const read = redactMessagesFor({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's' } as never, viewerOf(CAROL, ORG), unlabelled(rows), ownerOf, { known, whole: true, timeoutMs: 5_000 })
+          .then((seen) => { took = Date.now() - began; return seen })
+        await clock.tickAsync(30_000)
+        expect(((await read)[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(UNCONFIRMED)
+        expect(took).to.be.within(4_900, 5_100)
+        expect(known.deadline, 'nothing kept for a later read').to.equal(undefined)
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('are read once for a chat, however long', async () => {
+      const rows = Array.from({ length: 500 }, (_, i) => [ask(2 * i + 1), answer(2 * i + 2, { ...LISTS, label: label('rec-1') })]).flat()
+      const labels = store(rows)
+      const known = settled('rec-1')
+      expect(new Set(await page(CAROL, known, rows))).to.deep.equal(new Set([undefined]))
+      expect(new Set(await page(CAROL, known, rows.slice(0, 100)))).to.deep.equal(new Set([undefined]))
+      expect(labels.callCount).to.equal(1)
+    })
+  })
+
   describe('an answer that used code', () => {
     const CODE = { sourcesRead: { ...FROM_1, allNamed: true }, sourcesGiven: NONE, parts: [step('run_code')] }
     const given = (who: string, ...rows: Row[]) => sourcesGivenBy(viewerOf(who, ORG), rows, rows, { ownerId: DANA })
@@ -740,7 +1049,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
 
     it('a record removed everywhere is no access lost once its answer was emptied: the answers after it keep theirs', async () => {
-      setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves(['rec-1']) } as never)
+      setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: sinon.stub().resolves(['rec-1']) } as never)
       const after = answer(4, { sourcesRead: NONE, sourcesGiven: NONE, parts: steps })
       const [, emptied, , kept] = await told(
         settled(), ask(1), answer(2, { content: '', parts: [], sourceRemoved: true, sourcesRead: FROM_1, sourcesGiven: NONE }), ask(3), after,
@@ -1149,7 +1458,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     })
 
     it('a citation whose row is gone leaves it unknown', async () => {
-      setConversationRepository({ listRedactedRecordIds: sinon.stub().resolves([]), getCitations: sinon.stub().resolves([]), sourcesReadOf: async () => new Map() } as never)
+      setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: sinon.stub().resolves([]), getCitations: sinon.stub().resolves([]), sourcesReadOf: async () => new Map() } as never)
       const kept = await given(old(1, { citations: [{ citationId: 'gone' }] }))
       expect(kept).to.include({ complete: false }).and.not.have.property('olderText')
       expect(await alone(kept)).to.deep.equal(UNNAMED)

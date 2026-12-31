@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
-import { emulateTouchScreen } from '../helpers/touch.helper';
+import { emulateTouchScreen, touchBox } from '../helpers/touch.helper';
 
 const SESSION_ID = 'conv-bgui5';
 const REQUEST = 'run-bgui5-request';
@@ -241,8 +241,7 @@ test.describe('Chat — the Background agents list (BGUI-5)', () => {
       await expect(button).toHaveAccessibleName('Background agents, 1 needs you');
       await expect(page.getByTestId('background-agents-count')).toHaveText('1');
       if (phone) {
-        const box = await button.boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+        expect((await touchBox(button)).height).toBeGreaterThanOrEqual(44);
       }
       await button.click();
 
@@ -255,8 +254,8 @@ test.describe('Chat — the Background agents list (BGUI-5)', () => {
       // Finished folds while anything still goes.
       await expect(panel.getByTestId('background-agents-section-finished').getByTestId('background-agents-row')).toHaveCount(0);
       if (phone) {
-        const row = await panel.getByRole('button', { name: 'Fix the currency formatting', exact: true }).boundingBox();
-        expect(row?.height ?? 0).toBeGreaterThanOrEqual(44);
+        const row = panel.getByRole('button', { name: 'Fix the currency formatting', exact: true });
+        expect((await touchBox(row)).height).toBeGreaterThanOrEqual(44);
       }
       expect(await axeViolations(page, ['[data-testid="background-agents-panel"]', '[data-testid="background-agents-button"]'])).toEqual([]);
       await shoot(page, `01-list-${l.name}`);

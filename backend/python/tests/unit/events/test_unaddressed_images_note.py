@@ -1,12 +1,14 @@
 """A record whose images were left out because their web address is not given says so, on both indexing paths."""
 from __future__ import annotations
 
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.modules.parsers.html_parser.selectolax_html_parser import SelectolaxHtmlParser
 from app.modules.parsers.image_parser.image_parser import ImageParser
+from app.modules.parsers.markdown.image_references import extract_and_replace_images
 from app.modules.parsers.markdown.markdown_it_parser import MarkdownItParser
 from app.modules.parsers.unaddressed_images import (
     lacks_web_address,
@@ -44,6 +46,8 @@ MARKDOWN = [
     ("# Plan\n\n| How |\n|---|\n| ![diagram](images/a.png) |\n", True),
     # A sample does not hide a real image beside it.
     ("# Plan\n\n`![diagram](images/a.png)`\n\n![diagram](images/a.png)", True),
+    # Neither an unclosed tag before it nor a "<" or ">" in a value hides a real image.
+    ('# Plan\n\n<div>\n<img \n<img title="a < b > c" src="images/a.png">\n</div>\n\nText.', True),
 ]
 HTML = [
     ('<html><body><p>Text.</p><img src="images/a.png"></body></html>', True),
@@ -63,6 +67,19 @@ def test_which_references_lack_a_web_address(url: str, missing: bool) -> None:
 def test_an_image_with_an_address_that_could_not_be_fetched_is_not_noted() -> None:
     images = [{"url": "https://host.test/a.png", "new_alt_text": "Image_1"}]
     assert unaddressed_images_note(images, [None]) is None
+
+
+def test_unclosed_image_tags_do_not_make_the_note_slow() -> None:
+    def cost(word: str) -> float:
+        markdown, images = extract_and_replace_images("![diagram](images/a.png)\n\n<div>\n" + word * 12_000)
+        started = time.thread_time()  # this thread's CPU time, which a busy host does not add to
+        assert unaddressed_images_note(images, [None], markdown) == NOTE
+        return time.thread_time() - started
+
+    cost("<imx ")  # the first call also imports the Markdown parser
+    control = min(cost("<imx ") for _ in range(3))
+    # Reading the rest of the text again from each tag would take hundreds of times as long.
+    assert min(cost("<img ") for _ in range(3)) < 20 * control
 
 
 def test_a_later_parse_may_clear_the_note() -> None:

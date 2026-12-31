@@ -1,5 +1,6 @@
 """Unit tests for text_splitting helpers."""
 
+import random
 import time
 from unittest.mock import MagicMock, patch
 
@@ -9,11 +10,13 @@ import pytest
 from app.modules.parsers.text_splitting import (
     MAX_TEXT_BLOCK_CHARS,
     _cut_at_script_terminators,
+    _Segmenter,
     _split_at_sentence_punctuation,
     detect_language,
     split_into_sentences,
     split_long_text,
 )
+from tests.support.cpu_budget import thread_cpu
 
 # Prose a record's language detection routes to English rules: Punjabi and Hindi mixed with English are detected
 # as en, and Amharic, Burmese, Armenian and Khmer are not in the detector's list at all.
@@ -462,3 +465,24 @@ class TestDetectLanguage:
             return_value=mock_detector,
         ):
             assert detect_language("gibberish", default="en") == "en"
+
+
+def test_the_segmenter_gives_the_librarys_sentences() -> None:
+    theirs, ours = pysbd.Segmenter(language="en", clean=False), _Segmenter(language="en", clean=False)
+    pick = random.Random(1)
+    for _ in range(2_000):
+        text = "".join(pick.choices(["!", "!!", "?", ". ", "Hi! ", "Hi. ", "Dr. ", " ", "\n", "a", '"', "(", ")", "<![CDATA["], k=20))
+        assert ours.segment(text * 2) == theirs.segment(text * 2), text
+
+
+def test_a_block_of_equal_sentences_is_searched_in_linear_time() -> None:
+    def cost(count: int) -> float:
+        segmenter = _Segmenter(language="en", clean=False)
+        segmenter.original_text = "Hi! " * count
+        with thread_cpu() as spent:
+            spans = segmenter.sentences_with_char_spans(["Hi!"] * count)
+        assert len(spans) == count
+        return spent.seconds
+
+    # Eight times the sentences cost about eight times the work; searching from the top for each cost sixty-four.
+    assert min(cost(8_000), cost(8_000)) < 24 * min(cost(1_000), cost(1_000))

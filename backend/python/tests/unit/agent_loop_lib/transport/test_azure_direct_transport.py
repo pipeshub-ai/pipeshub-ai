@@ -649,7 +649,8 @@ class TestRawResponsesStream:
         t = _responses_transport(_sse(_STREAM))
         events = [e async for e in t.stream(messages=[UserMessage(content="hi")])]
 
-        assert [e.delta for e in events if isinstance(e, TextDeltaEvent)] == ["Hel", "lo"]
+        # "Hel" and "lo" arrive together, so they come as one delta
+        assert [e.delta for e in events if isinstance(e, TextDeltaEvent)] == ["Hello"]
         tool_deltas = [e for e in events if isinstance(e, ToolCallDeltaEvent)]
         # the opener carries the name, which the agent loop reads off the FIRST
         # delta for an index to recognise final_answer

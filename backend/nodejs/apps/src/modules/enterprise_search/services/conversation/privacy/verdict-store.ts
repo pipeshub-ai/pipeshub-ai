@@ -16,9 +16,10 @@ import type { ICacheService } from '../../../../../libs/services/cache/cacheServ
  * Bumped whenever the reader rule or one of its leaf checks changes, so no verdict an older rule made is served. 13
  * judges by an answer's own steps and list beside its label, by whose a row of a failed run is, and counts a deleted
  * source for its asker as for anyone. 15 counts a call that failed as one no list names. 16 judges a copy of another
- * person's answer by all its list names.
+ * person's answer by all its list names. 17 counts the words of a Slack thread kept with a question as ones no list names.
+ * 28 counts what an earlier answer's label names beside its lists.
  */
-export const READER_REV = 16;
+export const READER_REV = 28;
 
 export type StoredVerdictKind =
   'visible' | 'consented' | 'hidden' | 'unchecked';

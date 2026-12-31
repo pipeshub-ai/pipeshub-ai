@@ -1,6 +1,12 @@
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
-import { sourcesGivenToRun } from '../../agent-harness/domain/sources-given';
+import {
+  sourcesGivenToRun,
+  withUnnamedWords,
+} from '../../agent-harness/domain/sources-given';
+import { joinLabels } from '../../agent-harness/domain/turn-labels';
+import { carriesThreadText } from '../../../libs/utils/thread-text';
 import { outsideUnit } from '../../../libs/db/uow';
 import {
   checkOnView,
@@ -53,10 +59,13 @@ import {
   type EditionSessionFilter,
   type ConversationRepository,
   type QuestionWriter,
+  type RedactionRequestRef,
   type SessionScope,
 } from '../../../libs/repositories/conversation';
 import { earlierFileOwnersOf } from '../../../libs/repositories/conversation/chat-files';
 import { idOf, isValidId, newObjectId } from '../../../libs/repositories/ids';
+import { getUserRepository } from '../../../libs/repositories/user';
+import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
 import {
   getSemanticSearchRepository,
   type SearchQuery,
@@ -68,6 +77,7 @@ import {
 } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import {
+  ForbiddenError,
   BadRequestError,
   ConflictError,
   GatewayTimeoutError,
@@ -133,6 +143,7 @@ import {
   validateAndEscapeSearch,
   withoutSharedWith,
   withoutErrorStacks,
+  withDisplayTitle,
   withoutErasureMarker,
   savePartialConversation,
   aliveDuring,
@@ -149,6 +160,7 @@ import {
   redactMessagesFor,
   withoutProvenance,
   connectionLimitOf,
+  readsWholeSearch,
   redactSearchesFor,
   redactWithTurns,
   givenWithPicks,
@@ -204,7 +216,6 @@ import {
 } from '../services/conversation/conversation-extensions';
 import { attachUpstreamAbort, runGuarded } from '../utils/stream-lifecycle';
 import { ChatStreamRun, type StreamEnd } from '../utils/chat-stream-run';
-import { IAMServiceCommand } from '../../../libs/commands/iam/iam.service.command';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { SharedCitationService } from '../../agent-harness/application/shared-citations';
 import { SharedArtifactService } from '../../agent-harness/application/shared-artifacts';
@@ -339,13 +350,13 @@ import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { ConversationNotFoundError } from '../services/conversation/domain/errors';
 import {
   gateTellingLive,
+  LiveCopies,
   RunWatchdog,
   REGENERATE_SHUTDOWN_FRAME,
   SHUTDOWN_FRAME,
   STOPPED_FRAME,
   stoppedAnswer,
   StreamedTranscript,
-  tellLiveAnswer,
   TIMEOUT_FRAME,
 } from '../utils/turn-stream';
 import { CheckedRelay } from '../utils/checked-relay';
@@ -804,49 +815,61 @@ interface TurnEdges<M> {
 const turnEdgesOf = async <M extends ViewerMessage>(
   conversation: { _id: string; orgId: string },
   messages: M[],
+  // The same rows as stored, which have their places.
+  stored: readonly object[],
   skip: number,
   total: number,
   filter?: EditionRowFilter,
 ): Promise<TurnEdges<M>> => {
-  const read = async (from: number, limit: number): Promise<M[]> =>
+  const placeOf = (row: object | undefined): number =>
+    (row as { seq: number }).seq;
+  // By place, not by count: others write while a page is read, and a counted window moves with their rows.
+  const read = async (range: {
+    afterSeq?: number;
+    maxSeq?: number;
+    sort: 1 | -1;
+  }): Promise<M[]> =>
     (await getMessages(conversation._id, {
       orgId: conversation.orgId,
-      skip: from,
-      limit,
+      ...range,
+      limit: TURN_READ_ROWS,
       ...(filter !== undefined && { filter }),
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
   if (skip > 0 && messages.length > 0 && !startsTurn(messages[0] as M)) {
-    let end = skip;
-    for (let steps = 0; end > 0; steps += 1) {
+    let first = placeOf(stored[0]);
+    for (let steps = 0; ; steps += 1) {
+      const rows = await read({ maxSeq: first - 1, sort: -1 });
+      if (rows.length === 0) break;
       if (steps >= TURN_READ_STEPS) {
         leadUnknown = true;
         break;
       }
-      const from = Math.max(0, end - TURN_READ_ROWS);
-      const rows = await read(from, end - from);
-      lead = [...rows, ...lead];
-      end = from;
+      lead = [...rows.reverse(), ...lead];
+      first = placeOf(rows[0]);
       if (rows.some(startsTurn)) break;
     }
   }
   const trail: M[] = [];
   let trailUnknown = false;
-  for (let from = skip + messages.length, steps = 0; from < total; steps += 1) {
-    if (steps >= TURN_READ_STEPS) {
-      trailUnknown = true;
-      break;
+  if (messages.length > 0 && skip + messages.length < total) {
+    let last = placeOf(stored[stored.length - 1]);
+    for (let steps = 0; ; steps += 1) {
+      const rows = await read({ afterSeq: last, sort: 1 });
+      if (rows.length === 0) break;
+      if (steps >= TURN_READ_STEPS) {
+        trailUnknown = true;
+        break;
+      }
+      const next = rows.findIndex(startsTurn);
+      if (next >= 0) {
+        trail.push(...rows.slice(0, next));
+        break;
+      }
+      trail.push(...rows);
+      last = placeOf(rows[rows.length - 1]);
     }
-    const rows = await read(from, Math.min(TURN_READ_ROWS, total - from));
-    if (rows.length === 0) break;
-    const next = rows.findIndex(startsTurn);
-    if (next >= 0) {
-      trail.push(...rows.slice(0, next));
-      break;
-    }
-    trail.push(...rows);
-    from += rows.length;
   }
   return { lead, trail, leadUnknown, trailUnknown };
 };
@@ -1029,6 +1052,8 @@ const redactPageForViewer = async <M extends object>(
     initiator?: string;
   },
   messages: M[],
+  // The same rows as stored: their places, and the steps a run's use is read off (`messages` are shaped for the viewer).
+  stored: readonly object[],
   skip: number,
   total: number,
   ownerOf: (message: M) => string | undefined,
@@ -1043,6 +1068,7 @@ const redactPageForViewer = async <M extends object>(
   const edges = await turnEdgesOf(
     conversation,
     messages as unknown as ViewerMessage[],
+    stored,
     skip,
     total,
     filter,
@@ -1052,6 +1078,21 @@ const redactPageForViewer = async <M extends object>(
   const page = new Set<object>(messages);
   // One settled read for the check and the provenance pass after it.
   const settled = newReadable();
+  settled.storedSteps = new Map(
+    (stored as readonly ViewerMessage[]).flatMap((m) => {
+      const id = idOfValue(m._id);
+      return id === undefined ? [] : [[id, m.parts] as const];
+    }),
+  );
+  settled.places = new Map(
+    stored.flatMap((row) => {
+      const { _id, seq } = row as { _id?: unknown; seq?: unknown };
+      const id = idOfValue(_id);
+      return id === undefined || typeof seq !== 'number'
+        ? []
+        : [[id, { sessionId: conversation._id, seq }] as const];
+    }),
+  );
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),
@@ -1088,6 +1129,7 @@ const redactPageForViewer = async <M extends object>(
             ) => string | undefined,
             {
               known,
+              sessionId: conversation._id,
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
@@ -1821,6 +1863,7 @@ export const getConversationById =
           orgId,
           skip,
           limit: effectiveLimit,
+          total: totalMessages,
           populateCitations: true,
           filter: rowFilter,
         }),
@@ -1903,6 +1946,7 @@ export const getConversationById =
           initiator: initiatorId,
         },
         conversationResponse.messages,
+        messages,
         skip,
         totalMessages,
         rowOwnerOf(initiatorId),
@@ -1915,6 +1959,7 @@ export const getConversationById =
         conversationExtensions().details.afterReaderCheck(
           conversationResponse.messages,
           shown,
+          { req, response: conversationResponse, stored: messages },
         ),
       );
       conversationResponse.messages = sortMessages(
@@ -3314,6 +3359,13 @@ async function regenerateAnswersInternal(
           existingConversation.agentKey !== '' && {
             usableAgents: [existingConversation.agentKey],
           }),
+        ...turns.regenerationOnRequest?.({
+          req,
+          run: turnRun,
+          conversation: existingConversation,
+          query: turnQuery ?? askedQuestion.content,
+          rows: regenHistory,
+        }),
         // As the follow-up it answers again: the row its question replies to is the sender's pick.
         ...(repliedRowOf(askedQuestion) !== undefined && {
           replyTargetId: repliedRowOf(askedQuestion),
@@ -3370,6 +3422,15 @@ async function regenerateAnswersInternal(
         },
       ),
     };
+    // The question asked again repeats what a thread said, whether or not the answer it replaces says so.
+    if (carriesThreadText(turnQuery ?? askedQuestion.content))
+      turnRun = {
+        ...turnRun,
+        unnamedWords: true,
+        ...(turnRun.sourcesGiven !== undefined && {
+          sourcesGiven: withUnnamedWords(turnRun.sourcesGiven),
+        }),
+      };
     run = turnRun;
 
     // The title of a chat is its first question, so editing that question moves the title too,
@@ -3387,10 +3448,12 @@ async function regenerateAnswersInternal(
         deps,
         question: shownQuestion,
       });
-      // A chat titled before titles skipped a quoted excerpt has the question's first 100 characters.
+      // A chat titled before titles skipped a quoted excerpt has the question's first 100 characters. One shown as
+      // untitled (`shownTitle`) never got its name from its owner.
       if (
         existingConversation.title === titleOf(shownQuestion.content) ||
-        existingConversation.title === shownQuestion.content.slice(0, 100)
+        existingConversation.title === shownQuestion.content.slice(0, 100) ||
+        shownTitle(existingConversation.title) !== existingConversation.title
       ) {
         editedTitle = titleOf(editedQuery);
       }
@@ -3599,7 +3662,10 @@ async function regenerateAnswersInternal(
         replacementAnswers ??
         storedQuery(userQuery),
       previousConversations: previousConversations || [],
-      historyLabel: historyLabel(regenHistory),
+      historyLabel:
+        turnRun.unnamedWords === true
+          ? joinLabels([historyLabel(regenHistory), null])
+          : historyLabel(regenHistory),
       ...(turnRun.sourcesGiven !== undefined && {
         sourcesGiven: sourcesGivenToRun(turnRun.sourcesGiven),
       }),
@@ -3742,16 +3808,21 @@ async function regenerateAnswersInternal(
         viewerOf(userId, orgId, connectionLimitOf(req.user)),
         String(liveConversationId),
       ),
+      () => {
+        if (!finished) copies?.tell();
+      },
     );
-    relayed = checked;
-    if (liveAnswer)
-      gate = gateTellingLive(
-        gate,
+    const copies =
+      liveAnswer &&
+      new LiveCopies(
         liveAnswer,
         contentAccumulator,
         checked,
         liveConversationId,
       );
+    relayed = checked;
+    checked.given(turnRun.sourcesGiven);
+    if (copies) gate = gateTellingLive(gate, copies);
     const watchdog = new RunWatchdog(
       streamExtension.runLimits(turnRun, existingConversation),
       (limit) => {
@@ -3773,7 +3844,10 @@ async function regenerateAnswersInternal(
       }
       return finalizeRun();
     }, gate.lease?.runId);
-    live.stopWatching = () => watchdog.stop();
+    live.stopWatching = () => {
+      watchdog.stop();
+      checked.close();
+    };
     live.ended = untrack;
 
     // Process SSE events, capture complete event, and forward non-complete events
@@ -3807,13 +3881,7 @@ async function regenerateAnswersInternal(
         streamExtension.answer,
         checked,
       );
-      if (liveAnswer) {
-        checked.after(() => {
-          tellLiveAnswer(() => {
-            liveAnswer.text(checked.shown(contentAccumulator.getLiveAnswer()));
-          }, liveConversationId);
-        });
-      }
+      copies?.tell();
     });
 
     const writeAnswered = async (): Promise<void> => {
@@ -5861,6 +5929,41 @@ export const deleteSearchById = async (
   }
 };
 
+/**
+ * Refuses any id `GET /users/:id` would not show this caller: unknown here, removed, or a service account to
+ * someone who is no admin. Read from the store, because asking that route with the caller's own token needs
+ * `user:read`, which a token that may share does not have. Answers the ids as the store writes them, each once.
+ */
+async function assertKnownPeople(
+  userIds: string[],
+  orgId: string,
+  callerId: string,
+  options: { readonly refuseSwitchedOff?: boolean } = {},
+): Promise<string[]> {
+  const malformed = userIds.find((id) => !isValidId(id));
+  if (malformed !== undefined) {
+    throw new BadRequestError(`Invalid user ID format: ${malformed}`);
+  }
+  // Ids are hex and accepted in either case; the store answers them in lower case.
+  const ids = [...new Set(userIds.map((id) => id.toLowerCase()))];
+  const people = await getUserRepository().listLiveByIds(orgId, ids);
+  const hidesServiceAccounts =
+    people.some((person) => person.kind === 'service') &&
+    !(await isUserOrgAdmin(callerId, orgId));
+  const known = new Set(
+    people
+      .filter((person) => person.kind !== 'service' || !hidesServiceAccounts)
+      // Nothing new goes to an account that is switched off; it can still be taken off.
+      .filter((person) => !(options.refuseSwitchedOff && person.isDisabled))
+      .map((person) => idOf(person._id)),
+  );
+  const unknown = userIds.find((id) => !known.has(id.toLowerCase()));
+  if (unknown !== undefined) {
+    throw new BadRequestError(`User not found: ${unknown}`);
+  }
+  return ids;
+}
+
 export const shareSearch =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -5891,42 +5994,33 @@ export const shareSearch =
         String(orgId),
         String(userId),
         searchId as string,
-        { query: narrowing },
+        // With its hits: a deleted record is gone from the list of records, while its hit stays.
+        { populateCitations: true, query: narrowing },
       );
       if (!search) {
         throw new NotFoundError('Search Id not found');
       }
 
+      // Whoever it is shared with reads the whole of it, the text included: a limited token gives no more than it reads.
+      const viewer = viewerOf(userId, orgId, connectionLimitOf(req.user));
+      if (!(await readsWholeSearch(appConfig, viewer, search))) {
+        throw new ForbiddenError(
+          'This token is limited to some knowledge and cannot read all of this search, so it cannot share it',
+        );
+      }
+
       const shareLink = `${appConfig.frontendUrl}/api/v1/search/${search._id}`;
 
-      // Validate all user IDs
-      const validUsers = await Promise.all(
-        userIds.map(async (id: string) => {
-          if (!isValidId(id)) {
-            throw new BadRequestError(`Invalid user ID format: ${id}`);
-          }
-          try {
-            const iamCommand = new IAMServiceCommand({
-              uri: `${appConfig.iamBackend}/api/v1/users/${encodeURIComponent(id)}`,
-              method: HttpMethod.GET,
-              headers: req.headers as Record<string, string>,
-            });
-            const userResponse = await iamCommand.execute();
-            if (userResponse && userResponse.statusCode !== 200) {
-              throw new BadRequestError(`User not found: ${id}`);
-            }
-          } catch (exception) {
-            logger.debug(`User does not exist: ${id}`, {
-              requestId,
-            });
-            throw new BadRequestError(`User not found: ${id}`);
-          }
-          return {
-            userId: id,
-            accessLevel: accessLevel || 'read',
-          };
-        }),
+      const recipientIds = await assertKnownPeople(
+        userIds as string[],
+        String(orgId),
+        String(userId),
+        { refuseSwitchedOff: true },
       );
+      const validUsers = recipientIds.map((id) => ({
+        userId: id,
+        accessLevel: accessLevel || 'read',
+      }));
 
       // Get existing shared users
       const existingSharedWith = search.sharedWith || [];
@@ -5943,7 +6037,7 @@ export const shareSearch =
       const mergedSharedWith = [...existingSharedWith];
 
       for (const newUser of validUsers) {
-        const existingUser = existingUserMap.get(newUser.userId.toString());
+        const existingUser = existingUserMap.get(newUser.userId);
         if (existingUser) {
           // Update access level if user already exists
           existingUser.accessLevel = newUser.accessLevel;
@@ -5980,11 +6074,9 @@ export const shareSearch =
         toJSON?: () => Record<string, unknown>;
       };
       // The stored row is from when the search ran: what its owner may read now decides, as when it is opened.
-      const [sharedView] = await redactSearchesFor(
-        appConfig,
-        viewerOf(userId, orgId, connectionLimitOf(req.user)),
-        [shared.toJSON?.() ?? shared],
-      );
+      const [sharedView] = await redactSearchesFor(appConfig, viewer, [
+        shared.toJSON?.() ?? shared,
+      ]);
       res.status(HTTP_STATUS.OK).json(sharedView);
     } catch (error: any) {
       next(error);
@@ -5992,7 +6084,7 @@ export const shareSearch =
   };
 
 export const unshareSearch =
-  (appConfig: AppConfig) =>
+  (_appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     const requestId = req.context?.requestId;
     const searchId = req.params.searchId;
@@ -6026,29 +6118,10 @@ export const unshareSearch =
         throw new NotFoundError('Search Id not found or unauthorized');
       }
 
-      // Validate all user IDs
-      await Promise.all(
-        userIds.map(async (id: string) => {
-          if (!isValidId(id)) {
-            throw new BadRequestError(`Invalid user ID format: ${id}`);
-          }
-          try {
-            const iamCommand = new IAMServiceCommand({
-              uri: `${appConfig.iamBackend}/api/v1/users/${encodeURIComponent(id)}`,
-              method: HttpMethod.GET,
-              headers: req.headers as Record<string, string>,
-            });
-            const userResponse = await iamCommand.execute();
-            if (userResponse && userResponse.statusCode !== 200) {
-              throw new BadRequestError(`User not found: ${id}`);
-            }
-          } catch (exception) {
-            logger.debug(`User does not exist: ${id}`, {
-              requestId,
-            });
-            throw new BadRequestError(`User not found: ${id}`);
-          }
-        }),
+      const removedIds = await assertKnownPeople(
+        userIds as string[],
+        String(orgId),
+        String(userId),
       );
 
       // Get existing shared users
@@ -6056,7 +6129,7 @@ export const unshareSearch =
 
       // Remove specified users from sharedWith array
       const updatedSharedWith = existingSharedWith.filter(
-        (share) => !userIds.includes(idOf(share.userId)),
+        (share) => !removedIds.includes(idOf(share.userId)),
       );
 
       // With nobody left the search stops being shared and loses its link;
@@ -6074,7 +6147,7 @@ export const unshareSearch =
       notifyAccess(
         SEARCH_UNSHARED,
         orgId,
-        userIds.filter((id: string) =>
+        removedIds.filter((id) =>
           existingSharedWith.some((share) => idOf(share.userId) === id),
         ),
         userId,
@@ -6963,6 +7036,8 @@ export async function redactRecordsEverywhere(
   orgId: string,
   recordIds: string[],
   steps: RecordDeleteSteps,
+  // The request of a redaction run again, already recorded (`reopenRedactions`); absent for a new delete.
+  reopened?: string,
 ): Promise<Record<string, unknown>> {
   const { journal, runHistory, approvals, artifacts } = steps;
   // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
@@ -6970,10 +7045,11 @@ export async function redactRecordsEverywhere(
   // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
   // among the citations about to be marked, which the sweep then no longer lists.
   // One request of this call: `finishRedaction` marks the records finished only while no later request replaced it.
-  const request = randomUUID();
+  const request = reopened ?? randomUUID();
   // Requested before any step reads a store: a delete of another source of the same answer counts this one as gone
   // in its journal pass, and a run admitted meanwhile finds the records requested (`admittedHistoryCheck`).
-  await convRepo().requestRedaction(orgId, recordIds, request);
+  if (reopened === undefined)
+    await convRepo().requestRedaction(orgId, recordIds, request);
   // The journal's refs stay until the steps below have used the runs they name (memories, approvals): a failure leaves
   // them, so a retry finds those runs again.
   const journalChanged: { events: number; forget?: () => Promise<void> } =
@@ -6983,6 +7059,7 @@ export async function redactRecordsEverywhere(
   let searchesChanged = await searches().dropRecords(orgId, recordIds);
   const changed = await convRepo().redactRecordText(orgId, recordIds, {
     request,
+    ...(reopened !== undefined && { stillRequested: true }),
     beforeMarking: async () => {
       // The histories runs of these conversations were admitted with, and the memories their turns proposed: a
       // failure leaves the citations unmarked, so the sweep runs the redaction again. Outside the redaction's own unit
@@ -7040,7 +7117,8 @@ export const admittedHistoryCheck =
       admitted.sessionId,
       admitted.orgId,
       convRepo(),
-      (orgId, recordIds) => redactRecordsEverywhere(orgId, recordIds, steps),
+      (orgId, recordIds, request) =>
+        redactRecordsEverywhere(orgId, recordIds, steps, request),
     );
   };
 
@@ -7101,7 +7179,8 @@ export const finishRecordsInternal = async (
 
 /**
  * The deleted-record sweep: a page of the records whose redaction a request left unfinished, or an older release
- * finished, in the token's org; it runs them again (`redactRecordsEverywhere`).
+ * finished, in the token's org; it runs them again (`redactRecordsEverywhere`). With `finished`, the other requested
+ * records: it takes back those asked for something that still exists.
  */
 export const unfinishedRecordsInternal = async (
   req: AuthenticatedServiceRequest,
@@ -7111,9 +7190,10 @@ export const unfinishedRecordsInternal = async (
   try {
     const orgId = req.tokenPayload?.orgId as string | undefined;
     if (!orgId) throw new BadRequestError('Organization ID is required');
-    const { after, limit } = req.body as {
+    const { after, limit, finished } = req.body as {
       after?: string | null;
       limit?: number;
+      finished?: boolean;
     };
     res
       .status(HTTP_STATUS.OK)
@@ -7122,6 +7202,7 @@ export const unfinishedRecordsInternal = async (
           orgId,
           after ?? null,
           limit ?? UNFINISHED_RECORDS_MAX,
+          { finished: finished === true },
         ),
       );
   } catch (error) {
@@ -7131,8 +7212,9 @@ export const unfinishedRecordsInternal = async (
 
 /**
  * The deleted-record sweep, in an org whose graph holds no record: which of these records a redaction was already asked
- * for (cited or only read), so their text is cleared again and no other record's is. And which of them an unredacted
- * citation still names (`cited`): redacting one of those empties the answers that cite it.
+ * for (cited or only read), so their text is cleared again and no other record's is; `requests` gives each one's last
+ * request. And which of them an unredacted citation still names (`cited`): redacting one of those empties the answers
+ * that cite it.
  */
 export const redactedRecordsInternal = async (
   req: AuthenticatedServiceRequest,
@@ -7143,7 +7225,8 @@ export const redactedRecordsInternal = async (
     const orgId = req.tokenPayload?.orgId as string | undefined;
     if (!orgId) throw new BadRequestError('Organization ID is required');
     const { recordIds } = req.body as { recordIds: string[] };
-    const redacted = await convRepo().listRedactedRecordIds(orgId, recordIds);
+    const requests = await convRepo().listRedactionRequests(orgId, recordIds);
+    const redacted = requests.map((r) => r.recordId);
     const cited: string[] = [];
     let after: string | null = null;
     do {
@@ -7157,7 +7240,27 @@ export const redactedRecordsInternal = async (
       cited.push(...page.recordIds);
       after = page.next;
     } while (after !== null);
-    res.status(HTTP_STATUS.OK).json({ redacted, cited });
+    res.status(HTTP_STATUS.OK).json({ redacted, requests, cited });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: these redactions were asked for something that still exists, so they are taken back in the
+ * token's org, each only while no later request replaced the one the sweep read.
+ */
+export const withdrawRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { requests } = req.body as { requests: RedactionRequestRef[] };
+    const withdrawn = await convRepo().withdrawRedactions(orgId, requests);
+    res.status(HTTP_STATUS.OK).json({ withdrawn });
   } catch (error) {
     next(error);
   }
@@ -7534,6 +7637,7 @@ export const getAgentConversationById =
           orgId,
           skip,
           limit: effectiveLimit,
+          total: totalMessages,
           populateCitations: true,
           filter: rowFilter,
         }),
@@ -7625,6 +7729,7 @@ export const getAgentConversationById =
           initiator: initiatorId,
         },
         conversationResponse.messages,
+        messages,
         skip,
         totalMessages,
         rowOwnerOf(initiatorId),
@@ -7637,6 +7742,7 @@ export const getAgentConversationById =
         conversationExtensions().details.afterReaderCheck(
           conversationResponse.messages,
           shown,
+          { req, response: conversationResponse, stored: messages },
         ),
       );
       conversationResponse.messages = sortMessages(
@@ -7754,9 +7860,13 @@ const deleteAgentConversationOf = async (
       message: 'Conversation deleted successfully',
       conversation:
         conversation &&
-        conversationExtensions().views.viewRunFailures(
-          withoutErasureMarker(withoutErrorStacks(conversation)),
-          userId,
+        withDisplayTitle(
+          conversationExtensions().views.viewRunFailures(
+            withoutErasureMarker(withoutErrorStacks(conversation)),
+            userId,
+          ),
+          conversation,
+          String(userId),
         ),
     });
   } catch (error: any) {

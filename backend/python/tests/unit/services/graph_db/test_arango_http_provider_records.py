@@ -1399,6 +1399,7 @@ class TestUpdateQueuedDuplicatesStatus:
         ]
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == 0
 
@@ -1406,6 +1407,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = []
         result = await connected_provider.update_queued_duplicates_status(
             record_id="nope", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == 0
 
@@ -1414,6 +1416,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = [ref_record]
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == 0
 
@@ -1428,6 +1431,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == 1
 
@@ -1441,6 +1445,7 @@ class TestUpdateQueuedDuplicatesStatus:
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1", promoted_ids=promoted,
+            run_md5="abc",
         )
 
         assert result == 1 and promoted == ["earlier", "r2"]
@@ -1457,6 +1462,7 @@ class TestUpdateQueuedDuplicatesStatus:
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1", entities_owed=True,
+            run_md5="abc",
         )
 
         assert result == 1
@@ -1473,6 +1479,7 @@ class TestUpdateQueuedDuplicatesStatus:
 
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
+            run_md5="abc",
         )
 
         assert result == 1
@@ -1487,6 +1494,7 @@ class TestUpdateQueuedDuplicatesStatus:
 
         await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
+            run_md5="abc",
         )
 
         written = connected_provider._promote_queued_copies.await_args.args[0][0]
@@ -1503,6 +1511,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="EMPTY",
+            run_md5="abc",
         )
         assert result == 1
 
@@ -1516,6 +1525,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.batch_update_nodes = AsyncMock(return_value=False)
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == -1
 
@@ -1523,6 +1533,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.side_effect = Exception("err")
         result = await connected_provider.update_queued_duplicates_status(
             record_id="r1", new_indexing_status="COMPLETED",
+            run_md5="abc",
         )
         assert result == -1
 
@@ -3489,6 +3500,14 @@ class TestExecuteLocalFsRecordDeletion:
 # ===================================================================
 
 class TestDeleteConnectorInstance:
+    @pytest.fixture(autouse=True)
+    def emptied_before(self, connected_provider) -> None:
+        """The steps before the closing transaction have their own tests (test_connector_delete_steps.py)."""
+        connected_provider._empty_connector = AsyncMock()
+        connected_provider._noted_ids = AsyncMock(return_value=[])
+        connected_provider._drop_notes = AsyncMock()
+        connected_provider._node_edge_collections = AsyncMock(return_value=[])
+
     async def test_connector_not_found(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value=None)
         result = await connected_provider.delete_connector_instance("c1", "org1")
@@ -3959,36 +3978,32 @@ class TestDeleteBlocksForRecords:
         assert await connected_provider.delete_blocks_for_records([]) == 0
         connected_provider.http_client.execute_aql.assert_not_called()
 
-    async def test_deletes_edges_before_blocks(self, connected_provider) -> None:
-        connected_provider.http_client.execute_aql = AsyncMock(
-            side_effect=[["b1", "b2"], [1, 1, 1], [1, 1]]
-        )
+    async def test_deletes_edges_before_blocks_in_the_statement_that_chooses_them(self, connected_provider) -> None:
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[{"selected": 2, "removed": 2}])
 
         removed = await connected_provider.delete_blocks_for_records(["r1", "r2"], transaction="txn1")
 
         assert removed == 2
-        select_call, edge_call, node_call = connected_provider.http_client.execute_aql.call_args_list
-        assert select_call.kwargs["bind_vars"]["record_ids"] == ["r1", "r2"]
+        (call,) = connected_provider.http_client.execute_aql.call_args_list
+        query = call.args[0]
+        assert call.kwargs["bind_vars"]["record_ids"] == ["r1", "r2"]
+        assert call.kwargs["txn_id"] == "txn1"
         # Edges first: dropping the block documents first would strand every
-        # CONTAINS/CALLS edge pointing at them.
-        assert "recordLinks" in edge_call.args[0]
-        assert edge_call.kwargs["bind_vars"] == {"block_ids": ["blocks/b1", "blocks/b2"]}
-        assert "REMOVE key IN blocks" in node_call.args[0]
-        assert node_call.kwargs["bind_vars"] == {"keys": ["b1", "b2"]}
-        for call in (select_call, edge_call, node_call):
-            assert call.kwargs["txn_id"] == "txn1"
+        # CONTAINS/CALLS edge pointing at them. The keys are chosen in the same statement, so the condition holds at removal.
+        assert query.index("FILTER block.recordId IN @record_ids") < query.index("REMOVE key IN recordLinks") < query.index(
+            "REMOVE key IN blocks")
 
     async def test_a_large_delete_pages_until_a_short_batch(self, connected_provider, monkeypatch) -> None:
         from app.services.graph_db.arango import arango_http_provider as module
 
         monkeypatch.setattr(module, "BLOCK_DELETE_BATCH_SIZE", 2)
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=[
-            ["b1", "b2"], [], [1, 1],   # a full batch: look for more
-            ["b3"], [], [1],            # a short one: done
+            [{"selected": 2, "removed": 2}],   # a full batch: look for more
+            [{"selected": 1, "removed": 1}],   # a short one: done
         ])
 
         assert await connected_provider.delete_blocks_by_connector_id("c1") == 3
-        assert connected_provider.http_client.execute_aql.await_count == 6
+        assert connected_provider.http_client.execute_aql.await_count == 2
 
 
 # ===================================================================

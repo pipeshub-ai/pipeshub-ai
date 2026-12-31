@@ -43,6 +43,37 @@ def _record_and_org_deletes_do_not_reach_storage(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.fixture(autouse=True)
+def _shared_rate_budget_does_not_reach_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A connector call takes a token from the process's shared rate budget, which lives in Redis. A unit test gets one
+    that always grants, as the real one does while Redis is down, without dialing it. The real one's outage window is
+    process state: whichever later test came after it closed paid the reconnect, and one that bounds a call at 5 s
+    failed when that took 7 s (test_outlook_sync_behaviour.py, the open attachment). A Redis on the host would also
+    pace the tests. Tests of the budget set their own."""
+    from app.services.rate_budget import budget
+
+    class AlwaysGrants(budget.IRateBudget):
+        async def take(
+            self, account: budget.RateAccount, limits: budget.BudgetLimits, priority: budget.RatePriority
+        ) -> float:
+            return 0.0
+
+        async def pause(self, account: budget.RateAccount, seconds: float) -> None:
+            return None
+
+    monkeypatch.setattr(budget._Process, "budget", AlwaysGrants())
+
+
+@pytest.fixture(autouse=True)
+def _type_gen_floor_in_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A claim-writing connector saves its catalog scope with a type generation floor kept in its sync points. A unit
+    test's data store is usually a mock, which cannot hold one: the floor is kept in memory for the test instead."""
+    from app.connectors.core.attributes import type_gen_floor
+    from tests.support.type_gen_floor import in_memory_sync_points
+
+    monkeypatch.setattr(type_gen_floor, "SyncPoint", in_memory_sync_points({}))
+
+
+@pytest.fixture(autouse=True)
 def _no_neo4j_restart_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """A knowledge-hub listing on Neo4j first reads the server's start time (`_kh_server_restarted`); unit tests script
     and count the statements a client is sent, so the read is off unless a test turns it on."""
@@ -58,6 +89,14 @@ def _fresh_connector_name_cache() -> None:
     if chat_helpers is not None:
         chat_helpers._connector_name_cache.clear()
         chat_helpers._connector_name_misses.clear()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_generated_code_switch_cache() -> None:
+    """The indexer's 30 s memory of each connector's "Index Generated Code" switch starts empty in every test."""
+    flags = sys.modules.get("app.connectors.core.registry.code_indexing_flags")
+    if flags is not None:
+        flags._generated_on.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -318,3 +357,23 @@ def _fresh_waiting_backfill_state() -> None:
     if im is not None:
         im._BACKFILL_STATES.clear()
         im._BACKFILL_CLEAN_CYCLES.clear()
+
+
+@pytest.fixture
+def finished_copies_are_of_the_content(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[None]:
+    """For a test whose finished duplicate has no stored copy to read: the premise that its copy names the checksum of its content.
+
+    Only the copies the module names in ``FINISHED_COPIES`` (organisation, id) may be asked about, and a test that asks about none does not
+    need the premise: it fails. ``test_finished_copy_not_shown.py``,
+    ``test_copy_checksum.py`` and ``finished_copy_of_other_content_contract.py`` test the question itself."""
+    from app.events import events
+
+    async def yes(_sink: object, org_id: str | None, virtual_record_id: str, _md5: object) -> bool:
+        asked.append((org_id, virtual_record_id))
+        assert asked[-1] in request.module.FINISHED_COPIES
+        return True
+
+    asked: list[tuple[str | None, str]] = []
+    monkeypatch.setattr(events, "copy_is_of", yes)
+    yield
+    assert asked, "no stored copy was asked about: this test does not need finished_copies_are_of_the_content"

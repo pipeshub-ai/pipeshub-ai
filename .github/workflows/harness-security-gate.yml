@@ -14,6 +14,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   docker-lane:
     name: Docker security lane (real sandboxes; C-13)
@@ -145,9 +150,13 @@ jobs:
         run: python3 scripts/security_gate.py run canary
 
   engine-images:
-    name: Engine images (real lanes and tools-layer scans)
+    name: Engine images (real lanes and tools-layer scans, part ${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]  # scripts/security_gate.py ENGINE_PARTS
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -190,4 +199,4 @@ jobs:
 
       # The stage reads its own report: red when a case skipped for want of an image the build step made.
       - name: Run the engines' real lanes and image scans
-        run: python3 scripts/security_gate.py run engines
+        run: python3 scripts/security_gate.py run engines-${{ matrix.part }}

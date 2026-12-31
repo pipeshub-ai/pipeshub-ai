@@ -20,6 +20,7 @@ import { setConversationRepository } from '../../../../src/libs/repositories/con
 import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { answersWithoutLabels } from '../helpers/unlabelled-store'
 
 /**
  * A service agent's run searches as the agent, and the people who can use the agent read what it found. Its asker's
@@ -106,7 +107,7 @@ const asker = async (rows: ViewerMessage[], known = knownFor(), viewer = ASKER, 
   (await redactMessagesFor(appConfig, viewerOf(viewer, ORG), rows, ownerOf, { known, agentKey: SVC, ...(agentChat && { agentChat }) }))[1]
 
 describe("the per-record view of a service agent's answer, read by its asker", () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [] } as never))
+  beforeEach(() => setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [] } as never))
   afterEach(() => setConversationRepository())
 
   it('shows the answer when only the agent’s own knowledge in its question’s filters is unreadable to them', async () => {
@@ -177,7 +178,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       })
 
       it('leaves the answer out of a model’s history once the asker cannot open that record', async () => {
-        setConversationRepository({ listRedactedRecordIds: async () => [], sourcesReadOf: async () => new Map() } as never)
+        setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [], sourcesReadOf: async () => new Map() } as never)
         const told = async (citations: unknown[], opens: string[]) => {
           const known = knownFor(opens)
           const rows = [plain, read({ citations, sourcesRead: both })]
@@ -655,7 +656,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
   })
 
   it('a record deleted and removed everywhere counts as closed to the agent: the other answers go to the model as their text', async () => {
-    setConversationRepository({ listRedactedRecordIds: async () => [AGENT_READ] } as never)
+    setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [AGENT_READ] } as never)
     const emptied = answer({ content: '', sourceRemoved: true, provenance: undefined, sourcesRead: { recordIds: [AGENT_READ], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } })
     const other = answer({
       _id: 'a4',
@@ -686,7 +687,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
 
 describe("the history sent to a person's model, each answer by its own asker", () => {
   // An answer hidden from this person is asked for its label too: a later one may repeat it.
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [], listMessages: async () => [] } as never))
+  beforeEach(() => setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [], listMessages: async () => [] } as never))
   afterEach(() => setConversationRepository())
   const read = { recordIds: [AGENT_READ], complete: true, asAgent: true }
   const plain = question({ appliedFilters: undefined })
@@ -730,7 +731,7 @@ describe("the history sent to a person's model, each answer by its own asker", (
   })
 
   describe("in an agent's chat, whose rows that name nobody are the owner's", () => {
-    beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [] } as never))
+    beforeEach(() => setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: async () => [] } as never))
     afterEach(() => setConversationRepository())
 
     const unnamed = { authorUserId: undefined, requestedBy: undefined }

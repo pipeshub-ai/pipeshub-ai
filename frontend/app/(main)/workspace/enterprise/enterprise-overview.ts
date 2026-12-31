@@ -45,6 +45,7 @@ export const ENTERPRISE_OVERVIEW_GROUPS: EnterpriseOverviewGroup[] = [
     items: [
       fromFeature('tenants', 'tenants', { highlight: true }),
       fromFeature('scim', 'scim', { highlight: true, inCommunity: true }),
+      fromFeature('webhooks', 'webhooks'),
       { key: 'collaborativeChat', icon: 'forum', inCommunity: true },
       { key: 'quickFilters', icon: 'filter_alt' },
     ],

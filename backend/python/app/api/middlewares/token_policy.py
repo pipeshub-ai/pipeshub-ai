@@ -41,6 +41,7 @@ ACCEPTED_SERVICE_SCOPES: Final[frozenset[str]] = frozenset(
         TokenScopes.DOCUMENT_PARSE.value,  # indexing -> parsing
         TokenScopes.DOCUMENT_CLASSIFY.value,  # indexing -> extraction
         TokenScopes.ENTITY_USER_WRITE.value,  # Node verified-email change -> connectors graph
+        TokenScopes.PUSH_DOOR_CLOSE.value,  # Node account return -> connectors graph
         TokenScopes.PRINCIPAL_ERASE.value,  # Node user and org deletion -> connectors personal instances (C-14), project access; Node project files check, removals only
         TokenScopes.PROJECT_FILES_LEVEL.value,  # Node opening a project -> connectors team levels on its files
         TokenScopes.PROJECT_FILES_GRANT.value,  # Node projects -> connectors: grants on a project's files
@@ -82,6 +83,14 @@ def token_scopes(claims: Mapping[str, Any]) -> frozenset[str]:
 
 def is_service_token(user: Mapping[str, Any] | None) -> bool:
     return user is not None and user.get("token_type") == AuthTokenType.SCOPED.value
+
+
+def token_lacks_scope(user: Mapping[str, Any] | None, scope: ScopeLike) -> bool:
+    """Whether the caller is an OAuth access token or PAT that was not granted ``scope``. Sessions and service
+    tokens are not restricted here."""
+    if user is None or is_service_token(user) or user.get("isOAuth") is not True:
+        return False
+    return scope_value(scope) not in user.get("oauthScopes", [])
 
 
 def has_service_scope(user: Mapping[str, Any] | None, *scopes: ScopeLike) -> bool:

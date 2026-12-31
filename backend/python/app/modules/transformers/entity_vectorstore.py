@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import math
+import re
 import time
 import uuid
 import weakref
@@ -73,6 +74,7 @@ from app.modules.indexing.embed_resume import POINT_PRECISION
 from app.modules.retrieval import degraded_notice
 from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
 from app.services.messaging.precision_flip import PrecisionFlip
+from app.services.messaging.work_hold import embedding_held
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
 from app.services.vector_db.collection_pin import (
     FP32,
@@ -111,11 +113,15 @@ from app.services.vector_db.sparse_embeddings import (
     get_default_sparse_embedder,
 )
 from app.services.vector_db.storage_layout import new_collection_config
-from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
+from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_client_key
 from app.utils.embedding_model_name import same_embedding_model
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.error_class import error_text, log_failure
-from app.utils.llm import build_embeddings, require_embeddings_placement
+from app.utils.llm import (
+    LLMUnavailableError,
+    build_embeddings,
+    require_embeddings_placement,
+)
 from app.utils.query_instruction import instruct_query
 
 if TYPE_CHECKING:
@@ -394,7 +400,7 @@ class EntityVectorStore:
         # made under until every index exists. Recorded before the collection exists, so every create for it, from
         # whichever ensure (the creator's, a bare one that started first, an init retry), carries it.
         self._pending_placement: dict[str, tuple[int, dict[str, Any]]] = {}
-        # ``embedding_config_hash`` of the config the model was built from.
+        # ``embedding_client_key`` of the config the model was built from.
         self._config_hash: str | None = None
         self._config_read_at: float | None = None
         self._query_vector_cache: OrderedDict[str, tuple[list[float], Any]] = OrderedDict()
@@ -489,9 +495,11 @@ class EntityVectorStore:
                     "it re-reads the config on the next call",
                     details={"collection": self.collection_name},
                 ) from None
-            except Exception:
-                self._init_failed_at = time.monotonic()
-                self._init_failed_hash = config_hash
+            except Exception as exc:
+                # A plug-in's hold that sent nothing ends at once: no window for it to outlast.
+                if not (isinstance(exc, LLMUnavailableError) and exc.requests == 0 and await embedding_held()):
+                    self._init_failed_at = time.monotonic()
+                    self._init_failed_hash = config_hash
                 raise
             finally:
                 # A write that started while the attributes were being
@@ -512,7 +520,7 @@ class EntityVectorStore:
         self._ready_collections.clear()
 
     async def _read_embedding_config(self) -> tuple[str, list[dict[str, Any]] | None] | None:
-        """The configured embedding models and their ``embedding_config_hash``,
+        """The configured embedding models and their ``embedding_client_key``,
         or None when the config cannot be read."""
         now = time.monotonic()
         fresh = self._config_read_at is None or now - self._config_read_at >= _CONFIG_RECHECK_SECONDS
@@ -523,7 +531,7 @@ class EntityVectorStore:
         except Exception as exc:
             self.logger.warning("Could not read the embedding model config: %s", error_text(exc))
             return None
-        return embedding_config_hash(embedding_configs), embedding_configs
+        return embedding_client_key(embedding_configs), embedding_configs
 
     async def _load_embedding_configs(self, *, use_cache: bool) -> list[dict[str, Any]] | None:
         """The configured embedding models; raises when they cannot be read.
@@ -1164,7 +1172,7 @@ class EntityVectorStore:
         )
 
     async def embedding_config_version(self) -> str | None:
-        """``embedding_config_hash`` of the configured models, None when the
+        """``embedding_client_key`` of the configured models, None when the
         config cannot be read. A cache read; initialises nothing."""
         read = await self._read_embedding_config()
         return read[0] if read else None
@@ -1245,7 +1253,11 @@ class EntityVectorStore:
     async def _embed_sparse(self, texts: list[str]) -> list[Any]:
         if not self._sparse_embedder:
             return [None] * len(texts)
-        return await self._sparse_embedder.embed_documents(texts)
+        # File names join their words with underscores, which the embedder takes for letters: "Protocol_Harbor_77" would be one word.
+        # That word stays beside its parts: it is all that a point stored before has, and an unchanged point is not written again.
+        return await self._sparse_embedder.embed_documents([
+            " ".join([text.replace("_", " "), *(word for word in re.findall(r"\w+", text) if "_" in word)]) for text in texts
+        ])
 
     # ------------------------------------------------------------------
     # Public API — upsert
@@ -1659,9 +1671,9 @@ class EntityVectorStore:
             )
 
     async def _stored_config_hash(self) -> str:
-        """``embedding_config_hash`` of the config in the key-value store, not
+        """``embedding_client_key`` of the config in the key-value store, not
         this process's cache. Raises when it cannot be read."""
-        return embedding_config_hash(await self._load_embedding_configs(use_cache=False))
+        return embedding_client_key(await self._load_embedding_configs(use_cache=False))
 
     def _report(self, outcome: EntityWriteOutcome, failed_keys: list[str]) -> None:
         for name in ("written", "membership_only", "unchanged", "skipped", "failed"):
@@ -2561,10 +2573,13 @@ class EntityVectorStore:
             return []
         await self._ensure_initialized()
         query_vec, _ = await self._query_vectors(query)
-        query_norm = math.sqrt(sum(x * x for x in query_vec)) or 1.0
+        query_norm = math.sqrt(math.sumprod(query_vec, query_vec)) or 1.0
+        # The bundled server has it (asked by name: the model may be wrapped). ``_embed`` would queue behind every indexing batch
+        # there, and its thread waits on after the caller gave up: a few searches would hold every worker thread of the process.
+        embed_now = getattr(self._dense_embeddings, "aembed_documents_now", None) or self._embed
         return [
-            sum(x * y for x, y in zip(query_vec, vec)) / (query_norm * (math.sqrt(sum(y * y for y in vec)) or 1.0))
-            for vec in await self._embed(texts)
+            math.sumprod(query_vec, vec) / (query_norm * (math.sqrt(math.sumprod(vec, vec)) or 1.0))
+            for vec in await embed_now(texts)
         ]
 
     async def _search_failed(self, collection: str) -> None:
@@ -2604,10 +2619,7 @@ class EntityVectorStore:
             # The model is built without SDK retries (it is shared with indexing): a remote provider's transient failure is
             # repeated by the gateway, the one retry layer, instead of escaping from the first 503.
             dense_vec = await get_embedding_gateway().call(lambda: asyncio.to_thread(embeddings.embed_query, text))
-        sparse_vec = None
-        if self._sparse_embedder:
-            sparse_results = await self._sparse_embedder.embed_documents([query])
-            sparse_vec = sparse_results[0] if sparse_results else None
+        [sparse_vec] = await self._embed_sparse([query])
         if generation != self._generation:
             # The store reset while this was in flight: the vector is the old
             # model's, and cached it would fail every later search for the text.

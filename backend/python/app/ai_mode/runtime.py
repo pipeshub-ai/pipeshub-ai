@@ -8,13 +8,14 @@ only one, and an edition that keeps one per org answers its own default for an e
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import threading
 import weakref
 from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
     from app.ai_mode.resolver import AiModeResolver, ResolvedMode
 
@@ -174,6 +175,25 @@ async def resolve_for_call(config_service: Any, org_id: str | None = None) -> Re
     remember_config_service(config_service)
     _process_loop = weakref.ref(asyncio.get_running_loop())
     return await shared_resolver(config_service).resolve(org)
+
+
+# Set by a judge of the extent seam around its own model call (its own task): such a call never waits for a model slot
+# or takes a slot that holds a conversation's cache, and is refused as busy instead (``local_wire``).
+_judge_call: contextvars.ContextVar[bool] = contextvars.ContextVar("ai_mode_judge_call", default=False)
+
+
+@contextlib.contextmanager
+def judge_call() -> Iterator[None]:
+    """The model calls made inside the block are a judge's: see ``_judge_call``."""
+    token = _judge_call.set(True)
+    try:
+        yield
+    finally:
+        _judge_call.reset(token)
+
+
+def in_judge_call() -> bool:
+    return _judge_call.get()
 
 
 def reset_for_tests() -> None:

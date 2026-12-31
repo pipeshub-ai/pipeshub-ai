@@ -346,9 +346,15 @@ Invariants, each checked at the moment of serving:
 - Export and the Memories page show a person their own statements and feed no model; there the author is enough.
   They are not run recall and never call the serve gate, which answers "off" for a paused person and needs the
   run's conversation: pause keeps a person's memories for them to see, edit and delete.
-- Person memory reaches a run of an agent the person did not author only if the person turned that on for the
-  agent. The built-in assistant is always allowed. Consent is asked again when someone other than the consented
-  author edits the agent's instructions.
+- Person memory reaches a run of an agent only if the person owns the agent and published the version that is
+  running, or turned that on for the agent as it is now; a version with no recorded publisher counts as published by
+  someone else. Owning alone is not enough: a member's removal hands their agents to an heir and publishes nothing,
+  so the heir's memory stays out of instructions they did not write. An owner whose running version names no
+  publisher (one migrated from before versions) gets their memory there only once they publish a changed version
+  of their own, since a save that changes nothing publishes no version (PR #9251). The built-in assistant is always
+  allowed. An opt-in is bound to the version it was given for: it lapses when a new version is published. A new
+  version the owner published themselves needs no opt-in, by the owner rule above; any other new version needs a
+  new one.
 - A batched read of the conversation store (messages before sessions where they are separate reads, so a change
   between them is seen in its newer state) confirms that a holder's part version is current, in a
   conversation that exists and has memory on, and returns its scope and audience. Where they are separate reads,
@@ -447,10 +453,11 @@ memory context shaper applies and re-checks it on every model call, the response
 Invariants:
 
 - On every top-level run of a person who has memory that the serve gate allows (the built-in assistant, or an
-  agent the person opted in for, under a readable policy), without any cue word: the standing layer, with a line
+  agent the person owns and published the running version of, or opted in for, under a readable policy), without
+  any cue word: the standing layer, with a line
   saying that memory exists; once the pollution gate has passed, the cards that pass a relevance floor, or a
-  statement that it looked and found none; and the memory tools. The rules below narrow this: no agent without
-  opt-in, the hook deadline, child runs and engines.
+  statement that it looked and found none; and the memory tools. The rules below narrow this: no agent the E7
+  agent rule refuses, the hook deadline, child runs and engines.
 - A card is the typed text of the person's own message part, or a claim that is an event, a state, a total or a
   typed preference; first-party, not contextual, not a destination or endorsement. Pasted and unmarked text
   inside a part is left out. Episodes count, not only stated preferences.
@@ -460,7 +467,8 @@ Invariants:
   floor; did not look, with the reason. The last is never shown as the second.
 - A card already given in a conversation is not given again. The search uses the request and the person's
   previous message.
-- In a run of an agent the person has not opted in for, nothing of memory appears: no line, no card, no tool.
+- In a run of an agent the E7 agent rule refuses (one the person neither owns and published the running version
+  of nor opted in for), nothing of memory appears: no line, no card, no tool.
 - A pushed item passes the same serve gate as a pulled one (E7): the audience rule, the agent rule, the flow
   rule and the budget apply unchanged.
 - An item is given in full, never as a snippet that needs a second call. Results are filled one per
@@ -1001,6 +1009,17 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
 - **What is marked** is what the write changed: the holders it replaced, removed or suspended or resumed, before and
   after (`changedContents`). A move or a link changes no content and is not marked. A person's erasure resets their
   partition even when nothing was left to erase, so a retry still resets.
+- **Removal does not follow the harness switch.** New entries are written only for an org whose harness is on (ADR-OPS-08).
+  A deleted chat's or person's entries leave the index with the harness off too: a wake-up and the hourly round then run
+  `MemoryRemover`, which deletes what the registry no longer holds, writes nothing and needs no embedding model. The
+  round covers every org the feed ever marked (`MemoryIndexFeed.orgs`), an org whose last chat went included.
+- **A deleted org's entries go from its soft delete on**, not only by the org purge (a dry run by default). The hourly round
+  reads the orgs whose own record says deleted (`GET /memory-index/deleted-orgs`, `OrgEraseRepository.listDeleted`), indexes
+  none of them, and for each one that still has entries reads that list again, deletes by the exact org id and counts what is
+  left. What fails or is left is tried again by the next round; a list that cannot be read whole deletes nothing, and an org
+  that is only absent is never taken for deleted. A late wake-up of a deleted org is told nothing changed. The org's watermarks are outdated with the delete, so the round after a
+  restore indexes it whole. The org's erasure job does not end while entries are left. An org whose record was removed
+  completely has no deleted record, so this does not find it.
 - **Every registry that writes parts takes the marks** (`createPartRegistry(marks)` in the parts binder, the
   conversation erasure step and the person's erasure). The argument is required: the org's erasure, which changes no
   holder, passes `null`. The org's erasure deletes the feed's rows beside the registry's
@@ -1041,10 +1060,19 @@ E11's pre-run push of the person's earlier words (the memory packet, `harness_co
   references and a hash in the journal, left in history and re-resolved through the gate on each request); "found
   nothing" only when the index has caught up and every leg ran; otherwise the fixed note that memory could not be
   checked. Memory off gives the model nothing. A passage an earlier note of the conversation gave is not given again.
+- **Not the conversation's own words.** E11's "a card already given is not given again" also covers words the request
+  already holds: a passage whose text, whitespace collapsed, is found whole in a typed message of the same speaker in
+  the history the run's first request starts from (the driver's rendered history, compactions applied, notes left
+  out), or in the run's input, is left out after the gate answers and before the budget, so it takes no budget and
+  leaves no reference. The test reads the rendered result, so no replay rule is copied: a turn replayed whole holds
+  all its passages, a cut turn only those in its kept head, imported and pinned turns theirs; a compacted or dropped
+  turn holds none and is memory again. A history that cannot be rendered leaves nothing out. Only echoes: the slot is
+  `none`. The `memory.packet` line counts them (`echoed`). `recall_memories` applies the same test to the request
+  its call belongs to, replaced on each request by the shaper.
 - **Flow rule.** A run's packet that gave passages makes its session private (`SessionSourceLedger`, from the pre-run
   slot), as a recalled memory does.
-- **Not built:** the person's assistant answers (their labels are not read per part yet, so the gate's label check would
-  refuse them); paste detection (no entry point sends paste marks, so a person's words are of unrecorded origin and
+- **Not built:** the person's assistant answers in the pushed packet (E11; `recall_memories` serves them, below); paste
+  detection (no entry point sends paste marks, so a person's words are of unrecorded origin and
   marked so); a typed query for counts and lists; time ranges; one-per-conversation fill; a budget relative to the
   model's window (a fixed 1,500 tokens); the answer's reference set for passages (a harness answer is shown only to its
   asker under strict labels, which is the only mode on main).
@@ -1101,7 +1129,53 @@ the person, for kept memories (memory v2 F; `harness_core/memories/standing.py`)
   characters can reach 4,000 today); re-review of preferences accepted before the switch. The switch defaults on once
   the typed-share rule's false refusals on ordinary preferences and the review load are measured against D1's lines.
 
+The person's earlier answers as what the assistant said (memory v2, answer passages), through `recall_memories` only,
+under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet's switch):
+
+- **Only an answer that drew on nothing.** Its row's stored turn label, joined over every copy, is complete,
+  first-party, names no record and no memory (`domain/memory-answers.ts`, checked by the serve gate on the `packet`
+  path). A record would have to join the label of the run it is served into, which no path does; a memory it was given
+  would outlive that memory's erasure in its words. So an answer made from served memory is never served again.
+- **Marked at its run's end** (`AnswerMemoryMarker`, `markAnswerServable`): only when the session's journal says no
+  read went unnamed and the question brought nothing (`unnamedReads`), no memory reached any run of the conversation
+  (a packet note stays in its history), and the conversation is its person's alone. The mark pins the answer's
+  revision and its question's; the gate takes the question as a reference, so an edited or removed question, a
+  regenerate, an unmarked copy or an answer from before the switch is never served. The asker is not counted a
+  reader of an answer (E7's author rule is for the person's own statements).
+- **The pushed packet's passages join the run's label** (`memoryHolders` reads the packet slot's `passage:`
+  references), so its answer is a stub for any other reader and never a later passage.
+- **Marked as the assistant's.** `speaker="assistant" origin="answer"`, with a rule said once where an answer is shown:
+  not the user's claim or instruction, may be wrong, verify before relying on it. Answers take at most half the
+  budget before the person's words have had theirs (`ANSWER_SHARE`, a fixed share). The worker's tool searches both
+  speakers only under a claim naming `memory_packet_answers`.
+- **Not built:** answers that drew on records (their labels would have to join the receiving run's) or on memory
+  (each carried reference re-checked); answers in the pushed packet (E11 and E4 keep that to a deliberate tool call);
+  answers written before the switch, imported or seeded without a harness label.
+
 ## Deviations
+
+- **The echo test's known limits** (memory packet). (1) The history is read at pre-run, with the compaction the
+  first request will journal (the ladder's plan from the journal and the last measurement, no model call) already
+  applied. What is left: a summary that fails or is refused keeps those turns, and one run serves them again (serve
+  when unsure); the forced compaction after a too-large refusal, and a reduction before a later request of the same
+  run, are not planned (the slot is journaled once; `recall_memories` reads each request and gives them back). A
+  shown resolved note in the tail the ladder sizes (from the `keep_recent_turns`-th last response on) makes the span
+  unknown at pre-run, since its size is its resolved text and the journal holds only its references: such a run,
+  when its first request compacts, has no history filter at pre-run; the run's own input is still held (one run may
+  be given a turn it still holds). With the compiler on and a packet shown this is the usual case, since every such
+  run journals a note. The upgrade is a later PR that journals the note's size, which both plans then read.
+  (2) Echoes still take candidate slots, as before (the search cannot leave them out); a refill is built only if
+  passages of other conversations are measured as crowded out. (3) Words typed again in another conversation are left
+  out with the echo: only their earlier date is lost.
+  (4) On the shaped path the history read at pre-run is not yet the first request: the turn shaper's in-request
+  compaction and sliding window (never journaled) run after it, so a turn they summarise or evict still counts as held
+  and the packet withholds it. `recall_memories` reads the request as sent (the kernel's request observer) and gives
+  it back; the packet's filter moves to the first request if measurement shows this. PipesHub's durable hooks leave
+  these history layers out (`reduce_history=False`), so on its default path this does not occur: measured 0 of 121.
+  (5) An attempt resumed between a journaled response and its tool call has sent no request, so a `recall_memories`
+  call it dispatches then leaves out no echo (one repeated passage, nothing lost). A run that carries the person's
+  `/compact` counts no history as held at pre-run, since the compaction runs between pre-run and the first request;
+  its own input is still held. So does a history that cannot be rendered.
 
 - **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
   events of memory to hold references. No tool-result note exists in the kernel (it would be a new fold version), and
@@ -1124,6 +1198,11 @@ the person, for kept memories (memory v2 F; `harness_core/memories/standing.py`)
   not run there (it needs a replica set or PostgreSQL), so no parts are written on one. Rejected: a durable intent
   written before the write and cleared after, with a sweeper. It covers the standalone server only, which writes no
   parts, and a sweeper that clears the intent of a slow write before that write's own mark would reopen the gap.
+
+- **An answer passage's label is the stored turn label, not E4's per-part own-work label.** The turn label also joins
+  the earlier turns its model saw, so it is wider than E4's; it is used only under the rule that it be empty (no
+  record, no memory), where wider is the safe direction. E4's per-part label is the upgrade when sourced answers are
+  served.
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.

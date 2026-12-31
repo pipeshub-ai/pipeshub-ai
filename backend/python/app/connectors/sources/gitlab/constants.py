@@ -43,6 +43,16 @@ GITLAB_COMPARE_DIFF_LIMIT = 1000
 # next-page retry, etc.) takes over.
 _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS = 300.0
 
+# Turning a connector on starts it and then tests the connection, and the API gives up on both together after 60 s.
+# python-gitlab's own ten retries wait 102 s for each, so an address nobody answers at was reported as a timeout. The
+# start keeps more attempts than the test: it also runs when the service restarts, with nobody waiting. Neither waits a
+# rate limit out: the test says so, and every run reads the account again. A token refresh on the way is not cut short:
+# GitLab takes a refresh token once, so its answer has to be saved.
+INIT_USER_RETRIES = 7  # 12.7 s of waits
+INIT_USER_TIMEOUT_S = 25.0
+CONNECTION_TEST_RETRIES = 5  # 3.1 s of waits
+CONNECTION_TEST_TIMEOUT_S = 20.0
+
 # Per-batch wall-clock budget for _paged_list.  _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS
 # wraps the *first* call that constructs the GitlabList iterator; every
 # subsequent next() inside the drain loop fans out into a fresh HTTP request
@@ -115,6 +125,8 @@ _GITLAB_SYNC_RATE_LIMIT_MAX_WAIT_SECONDS = 3660.0
 _GITLAB_RATE_LIMIT_MAX_WAIT_SECONDS = 60.0
 # A refusal that says nothing about when to come back: a minute, doubled each time.
 _GITLAB_RATE_LIMIT_DEFAULT_WAIT_SECONDS = 60.0
+# While a person waits for a filter list: a longer limit is told to them instead.
+_GITLAB_PERSON_RATE_LIMIT_MAX_WAIT_SECONDS = 5.0
 # When an answer says this few calls are left in the window, or a call is refused,
 # new calls of the connector hold until the window resets, for at most
 # _GITLAB_RATE_LIMIT_PACE_MAX_SECONDS, instead of each spending a request to be

@@ -6,7 +6,7 @@ reached (``entity_permissions.admitted_node_ids``).
 
 The walk follows the pushed spec as the providers document it: the roots'
 children and attachments (unless ``root_children`` is off) and one link hop in the
-pushed direction, then both relations into the pushed record types, one level past
+pushed direction, then the pushed containment relations into the pushed record types, one level past
 the depth, at most ``max_nodes`` records. A record under both relations is one edge.
 """
 
@@ -93,8 +93,9 @@ class WorkGraph:
                 out.append(a)
         return out
 
-    def _contained(self) -> list[tuple[str, str]]:
-        return list(dict.fromkeys([*self.children, *self.attachments]))
+    def _contained(self, relations: Any = ("PARENT_CHILD", "ATTACHMENT")) -> list[tuple[str, str]]:  # noqa: ANN401
+        return list(dict.fromkeys([*(self.children if "PARENT_CHILD" in relations else []),
+                                   *(self.attachments if "ATTACHMENT" in relations else [])]))
 
     def _walk(self, spec: dict[str, Any], cap: int) -> tuple[tuple[WalkEdge, ...], bool]:
         types = set(spec["record_types"])
@@ -104,7 +105,8 @@ class WorkGraph:
         for level in range(int(spec["depth"]) + 1):
             step = []
             if level != 0 or spec.get("root_children", True):
-                step += [(p, c) for p, c in self._contained() if p in frontier]
+                step += [(p, c) for p, c in self._contained(spec.get("containment") or ("PARENT_CHILD", "ATTACHMENT"))
+                         if p in frontier]
             if level == 0:
                 step += [(r, m) for r in frontier
                          for m in self._hop(r, list(spec["link_relations"]), spec.get("link_direction", "any"))]

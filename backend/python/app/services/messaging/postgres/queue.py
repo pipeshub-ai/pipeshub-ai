@@ -6,7 +6,8 @@
 * **Claim.** ``FOR UPDATE SKIP LOCKED`` over the open deliveries of a group in message order, so concurrent claimers never block each
   other or take the same row. A claim counts one attempt and hides the row until ``locked_until`` (the pending list's idle time);
   an expired claim is handed out again, which is the XAUTOCLAIM redelivery.
-* **Ack** deletes the delivery; the message goes when its last delivery does. **Nack** makes the row visible again after a backoff.
+* **Ack** deletes the delivery; the message goes when its last delivery does, with the next sweep of the consumer that acked it. **Nack** makes
+  the row visible again after a backoff.
   A delivery past ``max_attempts`` is marked ``dead`` (kept for inspection).
 * **Wake-up** is NOTIFY on ``pipeshub_queue`` with the topic as payload; a consumer with a LISTEN connection sleeps until
   a notification or the next retry/claim expiry (the connection is pinged, and a lost one is re-established and re-read), a consumer
@@ -15,6 +16,8 @@
 
 from __future__ import annotations
 
+import time
+from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -144,6 +147,11 @@ _EXTEND = """/* pipeshub:queue.extend */
 UPDATE platform.queue_deliveries d SET locked_until = now() + make_interval(secs => $5::double precision)
 FROM unnest($2::text[], $3::bigint[], $4::int[]) AS x(topic, message_id, attempts)
 WHERE d.group_id = $1 AND d.topic = x.topic AND d.message_id = x.message_id AND d.attempts = x.attempts AND d.status = 'claimed'"""
+_SWEEP_FINISHED = """/* pipeshub:queue.sweepfinished */
+DELETE FROM platform.queue_messages m WHERE m.id = ANY($1::bigint[])
+  AND NOT EXISTS (SELECT 1 FROM platform.queue_deliveries d WHERE d.message_id = m.id)
+  AND EXISTS (SELECT 1 FROM platform.queue_groups g WHERE g.topic = m.topic)"""      # of a topic with no group the search keeps it a while, for a new group that replays
+# These two find their rows by reading both tables, the backlog included: see ``PgQueue.sweep`` for how often.
 _SWEEP_MESSAGES = """/* pipeshub:queue.sweepmessages */
 DELETE FROM platform.queue_messages WHERE id IN (
   SELECT m.id FROM platform.queue_messages m
@@ -219,6 +227,8 @@ class Delivery:
 class PgQueue:
     def __init__(self, runtime: RuntimeDb | None = None) -> None:
         self.rt = runtime or RuntimeDb()
+        self._finished: deque[int] = deque(maxlen=self.FINISHED_MAX)   # messages acknowledged here since the last sweep
+        self._next_search = 0.0
 
     async def _write(self):  # noqa: ANN202
         return (await self.rt.db()).runtime_uow(write=True)
@@ -338,12 +348,18 @@ class PgQueue:
 
     async def ack(self, group_id: str, d: Delivery) -> bool:
         async with await self._write() as tx:
-            return await self.ack_in(tx, group_id, d)
+            acked = await self.ack_in(tx, group_id, d)
+        if acked:
+            self.finished(d)
+        return acked
 
-    @staticmethod
-    async def ack_in(tx: Any, group_id: str, d: Delivery) -> bool:  # noqa: ANN401 - the unit of work
-        """The ack as one statement of the caller's unit of work (the consumer inbox records the event in the same one)."""
+    async def ack_in(self, tx: Any, group_id: str, d: Delivery) -> bool:  # noqa: ANN401 - the unit of work
+        """The ack as one statement of the caller's unit of work (the consumer inbox records the event in the same one). Once that has committed, the caller tells ``finished``."""
         return (await tx.execute(_ACK, group_id, d.topic, d.message_id, d.attempts)).endswith(" 1")
+
+    def finished(self, d: Delivery) -> None:
+        """An acknowledgement of ``d`` committed: the next sweep removes its message. Told before the commit, a sweep in between would find the delivery, keep the message and forget its id."""
+        self._finished.append(d.message_id)
 
     async def admit(self, group_id: str, d: Delivery, admission_ms: int, admission_mac: str) -> bool:
         """Record that this claim opened its message. Applied only while the claim still stands, so a consumer that lost the row writes nothing."""
@@ -406,6 +422,8 @@ class PgQueue:
 
     SWEEP_BATCH = 5000
     SWEEP_MAX_BATCHES = 40  # per call: bounds one tick; the next tick carries on
+    FINISHED_MAX = 100_000  # acknowledged messages remembered between two sweeps; the search finds one that did not fit
+    SEARCH_EVERY_S = 6 * 3600.0
 
     async def sweep(
         self,
@@ -414,19 +432,39 @@ class PgQueue:
         dead_retention_s: float = 7 * 86400.0,
         ephemeral_stale_s: float = 600.0,
     ) -> None:
-        """Drop stale ephemeral groups, old dead letters (counted from when they died) and finished messages. Each
-        kind loops, one short transaction per batch, while batches come back full, so the sweep keeps up with a burst."""
+        """Drop stale ephemeral groups and, by their ids, the messages this queue acknowledged since its last sweep that no group still waits for.
+
+        Old dead letters (counted from when they died) and finished messages nobody remembers (their consumer crashed, or their group was
+        dropped) take a search that reads the whole backlog, so it runs in the first sweep and then every ``SEARCH_EVERY_S``. Each kind loops, one
+        short transaction per batch, while batches come back full, so the sweep keeps up with a burst."""
         async with await self._write() as tx:
             await tx.execute(_SWEEP_GROUPS, ephemeral_stale_s)
-        await self._sweep_batches(_SWEEP_DEAD, dead_retention_s)
-        await self._sweep_batches(_SWEEP_MESSAGES, orphan_retention_s)
+        while self._finished:
+            ids = [self._finished.popleft() for _ in range(min(len(self._finished), self.SWEEP_BATCH))]
+            try:
+                async with await self._write() as tx:
+                    await tx.execute(_SWEEP_FINISHED, ids)
+            except BaseException:
+                self._finished.extend(ids)      # the next sweep tries them again
+                raise
+        if time.monotonic() < self._next_search:
+            return
+        self._next_search = time.monotonic() + self.SEARCH_EVERY_S
+        done = False
+        try:
+            done = all([await self._sweep_batches(_SWEEP_DEAD, dead_retention_s), await self._sweep_batches(_SWEEP_MESSAGES, orphan_retention_s)])
+        finally:
+            if not done:      # it failed, or there is more than one sweep removes: the next one carries on
+                self._next_search = 0.0
 
-    async def _sweep_batches(self, sql: str, retention: float) -> None:
+    async def _sweep_batches(self, sql: str, retention: float) -> bool:
+        """False when there is more than one call removes."""
         for _ in range(self.SWEEP_MAX_BATCHES):
             async with await self._write() as tx:
                 done = await tx.execute(sql, retention, self.SWEEP_BATCH)
             if int(done.rsplit(" ", 1)[-1]) < self.SWEEP_BATCH:
-                break
+                return True
+        return False
 
     async def sweep_durable(self, stale_s: float, *, dry_run: bool, limit: int = 100) -> list[tuple[str, str]]:
         """Drop durable groups nobody has read for ``stale_s`` seconds, with their deliveries, so the finished-message sweep can

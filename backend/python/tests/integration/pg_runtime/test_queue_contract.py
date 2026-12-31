@@ -297,6 +297,80 @@ async def test_pg_acked_messages_are_swept_and_dead_ones_are_kept(pg) -> None:
         )
 
 
+async def test_pg_a_sweep_removes_what_this_queue_acked_by_id_and_searches_the_backlog_only_now_and_then(pg, monkeypatch) -> None:
+    async def left() -> list[int]:
+        async with (await pg.runtime.db()).runtime_uow() as tx:
+            return [r["id"] for r in await tx.fetch("/* pipeshub:test.left */ SELECT id FROM platform.queue_messages WHERE topic = $1 ORDER BY id", pg.topic)]
+
+    for group in ("g", "h"):
+        await pg.queue.ensure_group(pg.topic, group, from_start=False)
+    await pg.queue.sweep()                             # the first one searches
+    searched: list[str] = []
+    batches = pg.queue._sweep_batches
+
+    async def spy(sql: str, retention: float) -> bool:
+        searched.append(sql.split("*/")[0].split(".")[-1].strip())
+        return await batches(sql, retention)
+
+    monkeypatch.setattr(pg.queue, "_sweep_batches", spy)
+    await send(pg, 4)
+    both, one_group, waiting, forgotten = await pg.queue.claim("g", [pg.topic], "c", 10, 30.0)
+    for d in (both, one_group):
+        assert await pg.queue.ack("g", d)
+    (h_both, *_rest) = await pg.queue.claim("h", [pg.topic], "c", 10, 30.0)
+    assert h_both.message_id == both.message_id and await pg.queue.ack("h", h_both)
+    async with (await pg.runtime.db()).runtime_uow(write=True) as tx:      # acked by a consumer that is gone
+        await tx.execute("/* pipeshub:test.gone */ DELETE FROM platform.queue_deliveries WHERE message_id = $1", forgotten.message_id)
+    await pg.queue.sweep()
+    # the message both groups acked goes; the one the other group still waits for, the unfinished one and the one nobody here acked stay
+    assert await left() == [one_group.message_id, waiting.message_id, forgotten.message_id]
+    assert searched == []
+    monkeypatch.setattr(pg.queue, "_next_search", 0.0)      # its time has come
+    await pg.queue.sweep()
+    assert searched == ["sweepdead", "sweepmessages"] and await left() == [one_group.message_id, waiting.message_id]
+
+
+async def test_pg_a_group_that_replays_gets_what_the_last_group_before_it_had_acked(pg) -> None:
+    await pg.queue.ensure_group(pg.topic, "old", from_start=False)
+    await pg.queue.sweep()
+    await send(pg, 1)
+    (d,) = await pg.queue.claim("old", [pg.topic], "c", 10, 30.0)
+    assert await pg.queue.ack("old", d)
+    async with (await pg.runtime.db()).runtime_uow(write=True) as tx:
+        await tx.execute("/* pipeshub:test.gone */ DELETE FROM platform.queue_groups WHERE topic = $1", pg.topic)
+    await pg.queue.sweep()
+    await pg.queue.ensure_group(pg.topic, "new", from_start=True)
+    assert [x.message_id for x in await pg.queue.claim("new", [pg.topic], "c", 10, 30.0)] == [d.message_id]
+
+
+async def test_pg_what_a_failed_sweep_left_is_the_next_sweeps(pg, monkeypatch) -> None:
+    from app.services.messaging.postgres import queue as module
+
+    async def left() -> int:
+        async with (await pg.runtime.db()).runtime_uow() as tx:
+            return await tx.fetchval("/* pipeshub:test.count */ SELECT count(*) FROM platform.queue_messages WHERE topic = $1", pg.topic)
+    await pg.queue.ensure_group(pg.topic, "g", from_start=False)
+    await pg.queue.sweep()
+    await send(pg, 1)
+    (d,) = await pg.queue.claim("g", [pg.topic], "c", 10, 30.0)
+    assert await pg.queue.ack("g", d)
+    with monkeypatch.context() as m:
+        m.setattr(module, "_SWEEP_FINISHED", "/* pipeshub:test.fails */ SELECT 1 / 0, $1::bigint[]")
+        with pytest.raises(Exception, match="division by zero"):
+            await pg.queue.sweep()
+    assert await left() == 1
+    await pg.queue.sweep()      # by its id: no search is due
+    assert await left() == 0
+    pg.queue._next_search = 0.0
+    with monkeypatch.context() as m:
+        m.setattr(module, "_SWEEP_MESSAGES", "/* pipeshub:test.fails */ SELECT 1 / 0, $1::float8, $2::int")
+        with pytest.raises(Exception, match="division by zero"):
+            await pg.queue.sweep()
+    assert pg.queue._next_search == 0.0      # the search is due again
+    await pg.queue.sweep()
+    assert pg.queue._next_search > 0
+
+
 async def test_pg_a_stale_ephemeral_group_is_dropped_by_the_sweep(pg) -> None:
     await pg.queue.ensure_group(pg.topic, "gone", from_start=False, ephemeral=True)
     await pg.queue.sweep(ephemeral_stale_s=0.0)
@@ -961,8 +1035,12 @@ async def test_pg_a_message_that_only_waited_runs_and_a_copy_written_later_or_a_
 
     ran: list[str] = []
     given_up: list[tuple[str, str]] = []
+    kept: list[str] = []
 
     class Sink:
+        async def keep_refused_delete(self, message) -> None:
+            kept.append(message.payload["recordId"])
+
         async def on_message_abandoned(self, message, *, reason, attempts) -> None:
             given_up.append((message.payload["recordId"], reason))
 
@@ -990,6 +1068,7 @@ async def test_pg_a_message_that_only_waited_runs_and_a_copy_written_later_or_a_
         envelope.configure(None)
     assert ran == ["waited"]
     assert sorted(given_up) == [("copied", "envelope rejected: stale"), ("deleted", "envelope rejected: stale")]
+    assert kept == ["deleted"]
 
 
 async def test_pg_the_statements_per_delivery_are_counted(pg) -> None:

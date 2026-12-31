@@ -108,6 +108,9 @@ backend/nodejs/apps/dist/
 # Playwright's configs import their suites' support code from tests/, which is left out above, and next build
 # type-checks every .ts in frontend/: with them in, the frontend-build stage fails (C644-FU-1).
 frontend/playwright*.config.ts
+# Vitest's files are type-checked too, and need @testing-library/dom, which that stage's legacy-peer-deps leaves out.
+frontend/vitest.config.ts
+frontend/vitest.setup.ts
 
 # Docker
 **/Dockerfile*

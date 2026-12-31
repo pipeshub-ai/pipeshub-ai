@@ -4,8 +4,11 @@ PRs reach a code file through MODIFIES (written where the PR's file list is read
 PR's LINKED_TO (its title and body name them). Both are filtered by what the caller may read: a hidden PR or ticket
 is never listed, and a hidden file reads exactly like one that is not indexed.
 """
+from unittest.mock import AsyncMock, patch
+
 import pytest
 
+from app.agents.actions.code_graph import code_graph
 from app.agents.actions.code_graph.history import history_impl
 from app.config.constants.arangodb import CollectionNames
 
@@ -215,3 +218,35 @@ async def test_tickets_are_read_for_the_returned_page_only() -> None:
     assert [p["title"] for p in out["pull_requests"]] == ["PA-7: speed up target"]
     assert out["pull_requests"][0]["tickets"][0]["title"] == "Target is slow"
     assert asked == [["pr-new"]]
+
+
+async def test_a_ticket_outside_the_turns_limit_is_not_named_and_a_failed_check_names_none() -> None:
+    async def none_of_them(ids: set[str]) -> set[str]:
+        return set()
+
+    async def down(ids: set[str]) -> set[str]:
+        raise RuntimeError("down")
+
+    async def no_limit(ids: set[str]) -> None:
+        return None
+
+    for admit_ids in (none_of_them, down):
+        out = await _history(_graph(), admit_ids=admit_ids)
+        assert [p["tickets"] for p in out["pull_requests"]] == [[], [], []]
+        assert "Target is slow" not in repr(out)
+    assert "Target is slow" in repr(await _history(_graph(), admit_ids=no_limit))
+
+
+async def test_the_history_tool_passes_the_turns_limit() -> None:
+    state = {"graph_provider": _graph(), "org_id": ORG, "user_id": USER}
+    history = AsyncMock(return_value={"pull_requests": []})
+    limit = AsyncMock(return_value={"a"})
+    tool = code_graph.CodeGraph(state)
+    with patch.object(code_graph, "history_impl", history), \
+            patch("app.agents.actions.knowledge_graph.ops.scope.ids_by_turn_filters", limit), \
+            patch.object(tool, "_anchor_path", AsyncMock(return_value=("src/b.py", None, None))), \
+            patch.object(tool, "_run", lambda _name, _connector, call, _failed: call()):
+        await tool.history(connector_id=CONN, file_path="src/b.py")
+        assert await history.await_args.kwargs["admit_ids"]({"b", "a"}) == {"a"}
+    assert limit.await_args.args[0] is state
+    assert limit.await_args.args[2:] == (ORG, ["a", "b"])

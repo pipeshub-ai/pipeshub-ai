@@ -654,6 +654,12 @@ config:
   janitorConversationRecordRedactionDryRun: ""
   # Chat and agent turns one query worker runs at once (QUERY_MAX_TURNS_PER_WORKER; app default 40, 0 for no limit).
   queryMaxTurnsPerWorker: ""
+  # Node API processes in each app pod, 1 to 8 (NODEJS_WORKERS; app default 1). Each can use one CPU and takes a few
+  # hundred MB, so raise the pod's limits with it.
+  nodejsWorkers: ""
+  # Seconds one write into Neo4j may last before it is rolled back whole (NEO4J_TRANSACTION_TIMEOUT; app default 120, 0
+  # for no limit). The first sync of a large shared folder tree can need several minutes in one write.
+  neo4jTransactionTimeout: 900
   # "on" lets a search filter by whole connectors and knowledge bases instead of listing every record
   # (SEARCH_CONTAINER_FILTER). Read the notes in backend/env.template before turning it on.
   searchContainerFilter: ""
@@ -1018,6 +1024,10 @@ agentHarness:
   # (HARNESS_ENGINE_IMAGE_REGISTRY, `{registry}/{image}`); empty uses
   # global.imageRegistry. Once set, the bare image names are not allowed.
   engineImageRegistry: ""
+  # The largest repository an agent may clone, in MB (HARNESS_REPO_MAX_MB, at most
+  # 4096); empty uses the app's default, 1024. A copy sits in the DinD sidecar's
+  # memory while its sandbox lives.
+  repositoryMaxMb: ""
   # Before an external write (a Slack post, an email, any MCP tool) in a
   # conversation that read private content, the agent asks the user (UX1).
   # false: approvals decide by tool class alone.
@@ -1560,6 +1570,7 @@ redis:
   networkPolicy:
     enabled: false
 
+# Planned to be removed in PipesHub 3.0: for a release that already runs ArangoDB, not for a new one.
 arango:
   enabled: false
   image:

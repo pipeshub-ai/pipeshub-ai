@@ -30,6 +30,7 @@ from app.modules.attributes.keys import KEY_SEPARATOR, is_well_formed
 from app.modules.retrieval.record_fields import (
     FIELDS,
     HIERARCHY_WORDS,
+    VALUE_ALIASES,
     FieldKind,
     Store,
     canonical_field,
@@ -89,7 +90,14 @@ def _field_name(name: object, role_form: Callable[[str], str] | None = None) -> 
         raise ValueError(f"{exc}. {role!r} is a person role, not a field: use {role_form(role)}") from exc
 
 
+# Words that name a role but are neither a field nor a role's other name. ``shared`` is refused here, not read: each
+# source means something else by its shared flag, so no field reads it and the refusal points at the role.
+_ROLE_WORDS: dict[str, str] = {"shared": "shared_with"}
+
+
 def _role_named(name: str) -> str | None:
+    if (word := _ROLE_WORDS.get(name.strip().lower())) is not None:
+        return word
     try:
         return canonical_role(name)
     except ValueError:
@@ -177,10 +185,11 @@ class FieldCondition(_Strict):
             if not self.in_ or self.from_ is not None or self.to is not None:
                 raise ValueError(f"{self.field} takes \"in\": [values]")
             if spec.values:
-                declared = {_value_key(v): v for v in spec.values}
+                declared = {**{_value_key(v): v for v in spec.values}, **VALUE_ALIASES.get(self.field, {})}
                 unknown = {v for v in self.in_ if _value_key(v) not in declared}
                 if unknown:
-                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}")
+                    own = f" (for the source's own words use {spec.own_words_in})" if spec.own_words_in else ""
+                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}{own}")
                 # Echoed and evaluated as stored: "Not started" is not_started.
                 self.in_ = [declared[_value_key(v)] for v in self.in_]
             elif self.field == "record_type":
@@ -805,6 +814,8 @@ class Group(BaseModel):
     label: str
     count: int
     value: float | None = None
+    # Records of the group whose value of the aggregate's field is not known: ``value`` leaves them out, so is not exact.
+    value_unknown: int = 0
     # An added aggregate's value for the group (``extensions.AggregateExtension``).
     extension_value: Any = None
 
@@ -832,6 +843,9 @@ class RecordQueryResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     # Matched records that do not carry the aggregate's field, so are not in ``value``.
     value_missing: int = 0
+    # Matched records whose value of the aggregate's field is not known: any may hold one ``value`` leaves out, so
+    # while any is, ``value`` is not exact.
+    value_unknown: int = 0
     groups: list[Group] = Field(default_factory=list)
     # More distinct keys than one query holds: the groups are the top among the keys held.
     groups_capped: bool = False
@@ -862,6 +876,9 @@ class RecordQueryResult(BaseModel):
     never_carried: dict[str, int] = Field(default_factory=dict)
     # Matches counted only because a negated condition met a record with no value for the field, by field.
     included_without_value: dict[str, int] = Field(default_factory=dict)
+    # The record types behind a count, by what was counted: ("total", ""), ("lacking", field), ("included", field) and
+    # ("unassigned", group key) for the one group of matches without the value grouped by.
+    kinds: dict[tuple[str, str], dict[str, int]] = Field(default_factory=dict, exclude=True)
     described: dict[str, list[Group]] = Field(default_factory=dict)
     # Records whose status maps to no state category, by raw status, when the query
     # filters on state category or describes it; a grouping by state category lists them itself.

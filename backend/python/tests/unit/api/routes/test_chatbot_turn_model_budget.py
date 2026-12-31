@@ -49,21 +49,20 @@ class TestTheSelectedModelIsBudgeted:
         config.get_config.assert_not_awaited()
 
     async def test_an_empty_name_is_budgeted_as_the_entry_that_is_built(self) -> None:
-        # get_model_config takes "" as a name that matches nothing: the build takes the first entry, not the default.
+        # get_model_config takes "" as a name that matches nothing: the build takes the default.
         config = AsyncMock()
         config.get_config = AsyncMock(return_value={"llm": [NAMED, DEFAULT]})
-        assert await _selected_model_key(config, None, "") == "big"
+        assert await _selected_model_key(config, None, "") == "small"
 
     async def test_an_unknown_name_is_budgeted_as_the_entry_that_is_built(self) -> None:
-        # get_model_config answers every entry and the build takes the first: here NAMED, not the default.
         config = AsyncMock()
         config.get_config = AsyncMock(return_value={"llm": [NAMED, DEFAULT]})
-        assert await _selected_model_key(config, None, "no-such-model") == "big"
+        assert await _selected_model_key(config, None, "no-such-model") == "small"
 
     async def test_a_stale_key_is_budgeted_as_the_entry_that_is_built(self) -> None:
         config = AsyncMock()
         config.get_config = AsyncMock(return_value={"llm": [NAMED, DEFAULT]})
-        assert await _selected_model_key(config, "removed-key", None) == "big"
+        assert await _selected_model_key(config, "removed-key", None) == "small"
 
 
 class TestTheShapingWindow:

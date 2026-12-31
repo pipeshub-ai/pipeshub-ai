@@ -712,7 +712,7 @@ async def test_comparing_names_reuses_the_query_vector_the_search_computed() -> 
     store = EntityVectorStore.__new__(EntityVectorStore)
 
     store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
-    store._dense_embeddings = MagicMock()
+    store._dense_embeddings = MagicMock(spec=["embed_query", "embed_documents"])
     store._ensure_initialized = AsyncMock()
     store._query_vector_cache = OrderedDict({instruct_query(store._dense_embeddings, "acme"): ([1.0, 0.0], None)})
     store._embed = AsyncMock(return_value=[[1.0, 0.0], [0.0, 1.0]])
@@ -720,3 +720,69 @@ async def test_comparing_names_reuses_the_query_vector_the_search_computed() -> 
     assert await store.dense_similarities("acme", ["Acme", "Globex"]) == [1.0, 0.0]
     store._dense_embeddings.embed_query.assert_not_called()
     store._embed.assert_awaited_once_with(["Acme", "Globex"])
+
+
+@pytest.mark.asyncio
+async def test_the_words_of_a_file_name_are_told_apart_at_its_underscores() -> None:
+    """The word search takes an underscore for a letter: names and queries go to it with spaces, and with the joined word that points
+    stored before have. The dense model sees them as they are."""
+    store, words = _make_store(), []
+    store._sparse_embedder = MagicMock(embed_documents=AsyncMock(side_effect=lambda texts: words.extend(texts) or [None] * len(texts)))
+    record = EntityRecord.for_record("r1", "Protocol_Harbor_77", "org-1", None, None)
+    await store._embed_entities([record])
+    await store._query_vectors("harbor_77")
+    await store._query_vectors("Harbor plan.pdf")
+    assert words == ["Protocol Harbor 77 Protocol_Harbor_77", "harbor 77 harbor_77", "Harbor plan.pdf"]
+    store._dense_embeddings.embed_documents.assert_called_once_with(["Protocol_Harbor_77"])
+
+
+async def test_names_are_compared_ahead_of_indexing_and_a_caller_that_gives_up_leaves_nothing_behind() -> None:
+    """On the bundled server the names go in the lane for search queries. In a worker thread they waited behind every indexing
+    batch after the search had given up, and a few such searches held every worker thread of the process."""
+    import asyncio
+    from collections import OrderedDict
+    from unittest.mock import patch
+
+    import httpx
+
+    from app.config.constants.ai_models import (
+        EMBEDDING_PRIORITY_HEADER,
+        EMBEDDING_PRIORITY_QUERY,
+    )
+    from app.modules.transformers.entity_vectorstore import EntityVectorStore
+    from app.utils.embedding_server_client import EmbeddingServerEmbeddings
+    from app.utils.query_instruction import instruct_query
+
+    server = EmbeddingServerEmbeddings(model="m", max_retries=0, timeout=30.0)
+    lanes: list[str | None] = []
+    busy, asked = False, asyncio.Event()
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        lanes.append(request.headers.get(EMBEDDING_PRIORITY_HEADER))
+        if busy:
+            asked.set()
+            await asyncio.Event().wait()
+        return httpx.Response(200, json={
+            "object": "list", "model": "m", "usage": {"prompt_tokens": 2, "total_tokens": 2},
+            "data": [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate([[1.0, 0.0], [0.0, 1.0]])],
+        })
+
+    server._http_async._transport = httpx.MockTransport(answer)
+    server._http_async._mounts = {}
+    store = EntityVectorStore.__new__(EntityVectorStore)
+    store._dense_embeddings = server
+    store._ensure_initialized = AsyncMock()
+    store._query_vector_cache = OrderedDict({instruct_query(server, "acme"): ([1.0, 0.0], None)})
+
+    assert await store.dense_similarities("acme", ["Acme", "Globex"]) == [1.0, 0.0]
+    assert lanes == [EMBEDDING_PRIORITY_QUERY]
+
+    busy = True
+    before = asyncio.all_tasks()
+    with patch("asyncio.to_thread", side_effect=AssertionError("no worker thread")):
+        search = asyncio.create_task(store.dense_similarities("acme", ["Acme", "Globex"]))
+        await asyncio.wait_for(asked.wait(), 10)
+        search.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await search
+    assert asyncio.all_tasks() == before

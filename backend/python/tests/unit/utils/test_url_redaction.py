@@ -12,6 +12,7 @@ from app.utils.url_redaction import (
     is_sensitive_query_key,
     redact_sensitive_query_params,
     redact_url,
+    redact_url_for_request_log,
     redact_urls_in_text,
 )
 from tests.support.cpu_budget import thread_cpu
@@ -38,6 +39,53 @@ class TestRedactUrl:
 
     def test_unparseable_url(self) -> None:
         assert redact_url("https://[::1/x?token=x") == "<unparseable-url>"
+
+
+H = "https://api.example"
+
+
+class TestRedactUrlForRequestLog:
+    @pytest.mark.parametrize(("url", "shown"), [
+        (f"{H}/users/ana@acme.example/messages?a=b@c.example", f"{H}/users/[REDACTED]/messages"),
+        (f"{H}/users/ana%40acme.example", f"{H}/users/[REDACTED]"),
+        (f"{H}/users/ana%2540acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana%40acme%2Eexample/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana%2540acme%252eexample/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/o'brien@acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana'@acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana%27%40acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana_acme.example%23EXT%23@tenant.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users('ana@acme.example')/x", f"{H}/users('[REDACTED]')/x"),
+        (f"{H}/users(%27ana%40acme.example%27)/x", f"{H}/users(%27[REDACTED]%27)/x"),
+        (f"{H}/f/ana@acme.example,bo@acme.example", f"{H}/f/[REDACTED],[REDACTED]"),
+        (f"{H}/users/bob%2Fana%40acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/bob%2fj%2Fana@acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/bob%252Fana%2540acme.example/x", f"{H}/users/[REDACTED]/x"),
+        (f"{H}/users/ana%40acme.example%2Fmessages%2F7/x", f"{H}/users/[REDACTED]%2Fmessages%2F7/x"),
+        (f"{H}/users/ana%2540acme.example%252Fmessages", f"{H}/users/[REDACTED]%252Fmessages"),
+        (f"{H}/f/ana@acme.example%2Fbob%2Fbo@acme.example%2Fx", f"{H}/f/[REDACTED]%2F[REDACTED]%2Fx"),
+    ])
+    def test_an_address_in_the_path_is_masked(self, url: str, shown: str) -> None:
+        assert redact_url_for_request_log(url) == shown
+
+    @pytest.mark.parametrize("url", [
+        f"{H}/v1/users/42/mailFolders", f"{H}/@alice/post", f"{H}/@alice.smith/post", f"{H}/npm/@scope/pkg@1.2.3",
+        f"{H}/repos/actions/checkout@v4", f"{H}/a%20b%2Fc", "https://[2001:db8::1]:8443/x", f"{H}", f"{H}/@/@@",
+        "https://user:pw/x@host", "https://[::1/x", "", "not a url",
+    ])
+    def test_any_other_url_reads_as_redact_url_shows_it(self, url: str) -> None:
+        assert redact_url_for_request_log(url) == redact_url(url)
+
+    @pytest.mark.parametrize("piece", ["@", "%40", "%25", "'", "a@", "a@b.c", ".", "a@b.c/", "a@'", "%", "%2F", "a%2F", "a@b.c%2F"])
+    def test_a_long_odd_path_takes_linear_time(self, piece: str) -> None:
+        def read(length: int) -> float:
+            url = f"{H}/x@y.z/" + piece * (length // len(piece))
+            with thread_cpu() as used:
+                redact_url_for_request_log(url)
+            return used.seconds
+
+        # Four times the length: about 4 times the work, 16 times if it were quadratic. Slow or traced runs scale both.
+        assert read(200_000) < 8 * read(50_000) + 0.05
 
 
 class TestRedactUrlsInText:

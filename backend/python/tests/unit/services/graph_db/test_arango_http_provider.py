@@ -3683,7 +3683,7 @@ class TestUpdateQueuedDuplicatesStatus:
     @pytest.mark.asyncio
     async def test_no_reference_record(self, connected_provider):
         connected_provider.http_client.execute_aql.return_value = []
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3691,7 +3691,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = [
             {"_key": "r1"}  # no md5Checksum
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3699,7 +3699,7 @@ class TestUpdateQueuedDuplicatesStatus:
         connected_provider.http_client.execute_aql.return_value = [
             {"_key": "r1", "md5Checksum": "abc123", "sizeInBytes": 100}
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
         assert connected_provider.http_client.execute_aql.await_count == 1
 
@@ -3709,7 +3709,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [{"_key": "r1", "orgId": "org-1", "md5Checksum": "abc123", "sizeInBytes": 100, "extractionStatus": "COMPLETED"}],
             [],
         ]
-        await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         call = connected_provider.http_client.execute_aql.await_args_list[1]
         assert "record.orgId == @org_id" in call.args[0]
         assert call.kwargs["bind_vars"]["org_id"] == "org-1"
@@ -3720,7 +3720,7 @@ class TestUpdateQueuedDuplicatesStatus:
             [{"_key": "r1", "orgId": "org-1", "md5Checksum": "abc123", "sizeInBytes": 100}],  # reference
             [],  # no queued duplicates
         ]
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -3736,7 +3736,8 @@ class TestUpdateQueuedDuplicatesStatus:
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ):
             result = await connected_provider.update_queued_duplicates_status(
-                "r1", "COMPLETED", virtual_record_id="vr1"
+                "r1", "COMPLETED", virtual_record_id="vr1",
+                run_md5="abc123",
             )
             assert result == 1
 
@@ -3752,7 +3753,7 @@ class TestUpdateQueuedDuplicatesStatus:
         ) as mock_update, patch.object(
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
-            await connected_provider.update_queued_duplicates_status("r1", "EMPTY")
+            await connected_provider.update_queued_duplicates_status("r1", "EMPTY", run_md5="abc123")
             # Verify extraction status is EMPTY
             assert promote.call_args[0][0][0]["extractionStatus"] == "EMPTY"
             # The primary's reconcile flag is written first, in a batch of its own: a crash between the two writes leaves a marker
@@ -3777,7 +3778,7 @@ class TestUpdateQueuedDuplicatesStatus:
         ) as mock_update, patch.object(
             connected_provider, "_promote_queued_copies", new=AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates)),
         ) as promote:
-            await connected_provider.update_queued_duplicates_status("r1", "FAILED")
+            await connected_provider.update_queued_duplicates_status("r1", "FAILED", run_md5="abc123")
             mock_update.assert_not_awaited()
             payload = promote.call_args[0][0]
             assert all("duplicateReconcilePending" not in row for row in payload)
@@ -3799,6 +3800,7 @@ class TestUpdateQueuedDuplicatesStatus:
                 "r1",
                 "FAILED",
                 reason="Primary duplicate indexing failed: timeout",
+                run_md5="abc123",
             )
             call_args = promote.call_args[0][0]
             assert call_args[0]["reason"] == "Primary duplicate indexing failed: timeout"
@@ -3806,7 +3808,7 @@ class TestUpdateQueuedDuplicatesStatus:
     @pytest.mark.asyncio
     async def test_exception_returns_negative_one(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = Exception("fail")
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == -1
 
 
@@ -4723,6 +4725,14 @@ class TestDeleteSingleRecord:
 
 
 class TestDeleteConnectorInstance:
+    @pytest.fixture(autouse=True)
+    def emptied_before(self, connected_provider) -> None:
+        """The steps before the closing transaction have their own tests (test_connector_delete_steps.py)."""
+        connected_provider._empty_connector = AsyncMock()
+        connected_provider._noted_ids = AsyncMock(return_value=[])
+        connected_provider._drop_notes = AsyncMock()
+        connected_provider._node_edge_collections = AsyncMock(return_value=[])
+
     @pytest.mark.asyncio
     async def test_connector_not_found(self, connected_provider):
         with patch.object(
@@ -5344,6 +5354,8 @@ class TestEnsureIndexes:
         assert code_files == {
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
+            ("orgId", "connectorId", "filePath"),  # a path prefix within its connector
+            ("orgId", "connectorId", "recordGroupId", "filePath"),  # a path prefix within one record group
             ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
             ("fileHash",),  # the GitLab git cache's lookup by blob id alone
         }
@@ -9412,7 +9424,7 @@ class TestUpdateQueuedDuplicatesStatusProvider:
     @pytest.mark.asyncio
     async def test_no_ref_record(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(return_value=[])
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -9420,7 +9432,7 @@ class TestUpdateQueuedDuplicatesStatusProvider:
         connected_provider.http_client.execute_aql = AsyncMock(
             return_value=[{"_key": "r1", "md5Checksum": None, "sizeInBytes": 100}]
         )
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
@@ -9431,13 +9443,13 @@ class TestUpdateQueuedDuplicatesStatusProvider:
                 [],
             ]
         )
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == 0
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
-        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED")
+        result = await connected_provider.update_queued_duplicates_status("r1", "COMPLETED", run_md5="abc123")
         assert result == -1
 
 
@@ -14060,6 +14072,14 @@ class TestDeleteConnectorInstanceFull:
         """Success is "none of the collected keys remain"; a test about a leftover says which."""
         connected_provider.get_existing_keys = AsyncMock(return_value=set())
 
+    @pytest.fixture(autouse=True)
+    def emptied_before(self, connected_provider) -> None:
+        """The steps before the closing transaction have their own tests (test_connector_delete_steps.py)."""
+        connected_provider._empty_connector = AsyncMock()
+        connected_provider._noted_ids = AsyncMock(return_value=[])
+        connected_provider._drop_notes = AsyncMock()
+        connected_provider._node_edge_collections = AsyncMock(return_value=[])
+
     @pytest.mark.asyncio
     async def test_connector_not_found(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value=None)
@@ -17503,17 +17523,16 @@ class TestDeleteKbHubApp:
     @pytest.mark.asyncio
     async def test_the_hub_app_goes_with_its_links_in_one_transaction(self, connected_provider) -> None:
         """Lock, reference check, organization links, user links, app: all in the transaction that commits them, or none of it."""
-        connected_provider.execute_query = AsyncMock(side_effect=[[{"belongs_to_refs": 0, "permission_refs": 0}], [], [], None])
+        connected_provider.execute_query = AsyncMock(side_effect=[[{"belongs_to_refs": 0, "permission_refs": 0}], None])
+        connected_provider.delete_edges_to = AsyncMock(return_value=1)
         connected_provider._lock_orgs_of_apps = AsyncMock()
 
         assert await connected_provider.delete_kb_hub_app("org123") is True
 
-        calls = connected_provider.execute_query.call_args_list
         txn = connected_provider._lock_orgs_of_apps.await_args.args[1]
-        assert txn and {c.kwargs["transaction"] for c in calls} == {txn}
-        for call, collection in zip(calls[1:3], ("orgAppRelation", "userAppRelation"), strict=True):
-            assert f"REMOVE e IN {collection}" in call.args[0]
-            assert call.kwargs["bind_vars"] == {"hub_app_id": "apps/knowledgeBase_org123"}
+        assert txn and {c.kwargs["transaction"] for c in connected_provider.execute_query.call_args_list} == {txn}
+        assert [c.args for c in connected_provider.delete_edges_to.await_args_list] == [
+            ("knowledgeBase_org123", "apps", "orgAppRelation", txn), ("knowledgeBase_org123", "apps", "userAppRelation", txn)]
 
     @pytest.mark.asyncio
     async def test_app_document_deleted(self, connected_provider):
@@ -17521,8 +17540,6 @@ class TestDeleteKbHubApp:
         changes which document locks its records' grants)."""
         connected_provider.execute_query = AsyncMock(side_effect=[
             [{"belongs_to_refs": 0, "permission_refs": 0}],
-            [],
-            [],
             None
         ])
         connected_provider._lock_orgs_of_apps = AsyncMock()
@@ -17530,9 +17547,9 @@ class TestDeleteKbHubApp:
         result = await connected_provider.delete_kb_hub_app("org123")
 
         assert result is True
-        assert connected_provider.execute_query.call_count == 4
+        assert connected_provider.execute_query.call_count == 2
 
-        delete_call = connected_provider.execute_query.call_args_list[3]
+        delete_call = connected_provider.execute_query.call_args_list[1]
         query = delete_call[0][0]
         assert "REMOVE" in query
         assert delete_call[1]["bind_vars"]["hub_app_key"] == "knowledgeBase_org123"
@@ -17554,10 +17571,8 @@ class TestDeleteKbHubApp:
     @pytest.mark.asyncio
     async def test_exception_during_edge_deletion_returns_false(self, connected_provider):
         """Should return False when edge deletion fails."""
-        connected_provider.execute_query = AsyncMock(side_effect=[
-            [{"belongs_to_refs": 0, "permission_refs": 0}],
-            Exception("Edge deletion failed"),
-        ])
+        connected_provider.execute_query = AsyncMock(return_value=[{"belongs_to_refs": 0, "permission_refs": 0}])
+        connected_provider.delete_edges_to = AsyncMock(side_effect=Exception("Edge deletion failed"))
         connected_provider._lock_orgs_of_apps = AsyncMock()
 
         result = await connected_provider.delete_kb_hub_app("org123")

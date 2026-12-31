@@ -2,6 +2,7 @@
 
 from harness_core.artifacts.errors import (
     ArtifactNotWritable,
+    ArtifactOfAnotherTurn,
     ArtifactPublishRefused,
     ArtifactTooLarge,
     ArtifactVersionConflict,
@@ -42,6 +43,7 @@ __all__ = [
     "ArtifactCard",
     "ArtifactLifecycle",
     "ArtifactNotWritable",
+    "ArtifactOfAnotherTurn",
     "ArtifactPublishRefused",
     "ArtifactPublisher",
     "ArtifactStore",

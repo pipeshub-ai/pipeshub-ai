@@ -21,6 +21,7 @@ import { AgentMcpScopes } from '../../src/modules/oauth_provider/config/scopes.c
 import { createMockLogger } from '../helpers/mock-logger';
 import { describeOAuthAppContract } from './contract/oauth-app.contract';
 import { describeOAuthTokenContract } from './contract/oauth-token.contract';
+import { describeTokenIdentityOwnership } from './contract/oauth-token-identity.contract';
 import {
   OrgLedger,
   PG_BINS,
@@ -144,7 +145,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       findInOrg: 0,
       listInOrg: 0,
       listClientIdsActingAsCreator: 0,
+      listClientCredentialsAppsCreatedBy: 0,
       softDeleteActingAsCreator: 0,
+      listIngestClientIds: 0,
+      softDeleteIngestClient: 0,
+      detachIngestClients: 0,
       transferCreatedBy: 0,
       listClientSecrets: 0,
       replaceClientSecret: 0,
@@ -211,6 +216,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             await c.query('UPDATE oauth.apps SET knowledge_limit = $2::jsonb WHERE id = $1', [id, JSON.stringify(limit)]);
           }),
       });
+    });
+
+    describe('OAuthAppService', () => {
+      before(() => setOAuthAppRepository(rawApps));
+      after(() => setOAuthAppRepository());
+      describeTokenIdentityOwnership({ repo: rawApps, newId, inOrg: (org, fn) => inOrg(org, fn) });
     });
 
     describe('OAuthAppRepository on PostgreSQL only', () => {

@@ -1,0 +1,37 @@
+name: Release — test the branch
+
+# The long tests run every night on main only, so a release branch had them when someone remembered to start them. Every
+# merge to a release branch starts them here, on that branch; an older run that is still going is stopped first. Read the
+# results in the Actions tab, filtered by the branch, before tagging (deployment/docker-compose/RELEASE.md).
+
+on:
+  push:
+    branches: ['release/[0-9]*']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-branch-tests-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Start the tests
+    if: github.repository == 'pipeshub-ai/pipeshub-ai' && startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BRANCH: ${{ github.ref_name }}
+    steps:
+      - run: |
+          set -euo pipefail
+          for tests in unit-test pg-runtime db-migrations permission-conformance arm64-smoke harness-security-gate; do
+            gh run list --workflow "$tests.yml" --branch "$BRANCH" --event workflow_dispatch --json databaseId,status \
+              --jq '.[] | select(.status != "completed") | .databaseId' | xargs -r -n1 gh run cancel || true
+            gh workflow run "$tests.yml" --ref "$BRANCH"
+          done

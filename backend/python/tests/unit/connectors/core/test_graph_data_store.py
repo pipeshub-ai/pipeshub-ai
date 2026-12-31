@@ -857,6 +857,20 @@ class TestGraphTransactionStore:
         mock_graph_provider.batch_upsert_app_users.assert_awaited_once_with(users, transaction="txn-123", org_id="org-1")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("app", "written"), [
+        (None, False), ({"_key": "c1", "status": "DELETING"}, False), ({"_key": "c1", "status": None}, True),
+    ])
+    async def test_the_all_team_is_linked_to_a_live_connector_only(self, tx_store, mock_graph_provider, app, written) -> None:
+        """Like the app users: linking the team to a connector already gone writes its app back."""
+        mock_graph_provider.get_document = AsyncMock(return_value=app)
+        mock_graph_provider.ensure_team_app_edge = AsyncMock()
+        await tx_store.ensure_team_app_edge("c1", "org-1")
+        mock_graph_provider.get_document.assert_awaited_once_with(
+            "c1", CollectionNames.APPS.value, transaction="txn-123", raise_on_error=True,
+        )
+        assert mock_graph_provider.ensure_team_app_edge.await_count == int(written)
+
+    @pytest.mark.asyncio
     async def test_get_first_user_with_permission_to_node(self, tx_store, mock_graph_provider) -> None:
         await tx_store.get_first_user_with_permission_to_node("node1", "records")
         mock_graph_provider.get_first_user_with_permission_to_node.assert_awaited_once_with(

@@ -413,3 +413,17 @@ def test_grants_on_the_wire_are_sorted_bounded_and_read_back() -> None:
     # FLOWGRANT: a pin from before grants named their data holds as it did; a ceiling nobody knows grants nothing.
     assert grants_from_wire([{"toolId": "t", "key": "k"}]) == {("t", "k", "private")}
     assert grants_from_wire([{"toolId": "t", "key": "k", "sensitivity": "secret"}]) == frozenset()
+
+
+# A turn answered from a thread: its host pins its history, to no turn at all where the chat has none to give.
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_a_run_whose_history_is_pinned_asks_before_it_sends_though_it_read_nothing(pinned: bool) -> None:
+    world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
+    spec = minimal_run_spec().model_copy(
+        update={"extensions": {"x.pipeshub": {**EXT, **({"history": {"earlierTurns": "pinned"}} if pinned else {})}}},
+    )
+    world.admit(spec=validate_contract(RunSpec, spec.model_dump(mode="json", by_alias=True, exclude_none=True)))
+    result = await world.run(_kernel(world, post("sales"), reply("done")))
+    assert (result.status, _posts(world)) == (("suspended", []) if pinned else ("completed", ["sales"]))

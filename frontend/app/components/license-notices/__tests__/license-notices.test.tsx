@@ -21,6 +21,7 @@ vi.mock('../use-license-notice', async (importOriginal) => ({
   useLicenseNotice: () => served.notice,
 }));
 
+import enUS from '@/lib/i18n/locales/en-US.json';
 import { LicenseBanners } from '../license-banners';
 import { LimitedSourcesNote } from '../limited-sources-note';
 import { ConnectorLicenseBadge } from '../connector-license-badge';
@@ -188,6 +189,7 @@ describe('LicenseBanners', () => {
     });
     show(<LicenseBanners />);
     expect(screen.getByText(/2 company-wide connectors are limited/)).toBeTruthy();
+    expect(screen.getByText(/can open only what they could already open\. If such a connector was added without a key and never synced with one, nobody can open its content/)).toBeTruthy();
     expect(screen.getByText(/Nothing was deleted/)).toBeTruthy();
   });
 
@@ -301,14 +303,14 @@ describe('LicenseBanners', () => {
         notice({ seatLimit: { seats, used: seats, over: 0, refuseFrom: null, refusing: false } });
       served.notice = full(10);
       const { container } = show(<LicenseBanners />);
-      expect(container.textContent).toContain('All 10 seats on your license are in use');
+      expect(container.textContent).toContain('All seats on your license (10) are in use');
       fireEvent.click(screen.getByLabelText('Dismiss'));
       expect(container.textContent).toBe('');
       cleanup();
       expect(show(<LicenseBanners />).container.textContent).toBe('');
       cleanup();
       served.notice = full(12);
-      expect(show(<LicenseBanners />).container.textContent).toContain('All 12 seats');
+      expect(show(<LicenseBanners />).container.textContent).toContain('All seats on your license (12)');
     });
   });
 });
@@ -382,6 +384,25 @@ describe('ConnectorLicenseBadge', () => {
     show(<ConnectorLicenseBadge connectorId="a" />);
     fireEvent.focus(screen.getByText('Will be limited'));
     expect((await screen.findAllByText(new RegExp(`from ${shortDate(stops)}`))).length).toBeGreaterThan(0);
+  });
+
+  it('says who can open a limited connector: its creator what they already could, nobody one added without a key', async () => {
+    as('admin');
+    served.notice = notice({ connectors: { limited: 1, restoring: 0, items } });
+    show(<ConnectorLicenseBadge connectorId="b" />);
+    fireEvent.focus(screen.getByText('Limited'));
+    const said = (await screen.findAllByText(/could already open/))[0].textContent ?? '';
+    expect(said).toContain('The person who created it can open only what they could already open.');
+    expect(said).toContain('If it was added without a key and never synced with one, nobody can open its content.');
+    expect(said).not.toContain('can see its content');
+  });
+
+  it('says that nobody can open one added without a key of the limited connectors alone, not of every connector', () => {
+    const { license } = enUS.workspace;
+    for (const said of [license.permissionSyncOff, license.keyLacksPermissionSync, enUS.licenseNotices.limited_other]) {
+      expect(said).toContain('If such a connector was added without a key and never synced with one, nobody can open its content.');
+    }
+    expect(enUS.licenseNotices.limited_one).toContain('If it was added without a key and never synced with one, nobody can open its content.');
   });
 
   it('shows nothing on an unlisted connector (storage and database ones never are), nor to a member', () => {

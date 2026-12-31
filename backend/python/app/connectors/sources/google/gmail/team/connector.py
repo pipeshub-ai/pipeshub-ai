@@ -127,8 +127,10 @@ from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES, GoogleClie
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import error_text, log_skipped_part
 from app.utils.filename_utils import temp_path_for
+from app.utils.logging_fields import log_fields
+from app.utils.mail_address import split_address_header
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
@@ -671,7 +673,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             (mailbox_email or "").lower()
         )
         if not user_id or not drive_file_id:
-            self.logger.warning("Skipping Drive attachment %s: no Google user id for %s", drive_file_id, mailbox_email)
+            self.logger.warning("Skipping Drive attachment %s: no Google user id for its mailbox", drive_file_id)
             return None
         return drive_attachment_record_id(user_id, drive_file_id)
 
@@ -1178,7 +1180,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             # Read here, not per message: the message path logs a failure and builds nothing, which the mailbox sync
             # would take for a message with no records and move past. Incomplete, the thread is read again next sync.
             self.logger.warning("Could not read the account state of a mailbox; thread %s is read again: %s",
-                                thread_id, e)
+                                thread_id, error_text(e))
             raise RecordsIncomplete([]) from e
         async for mail_update in self._process_gmail_message_generator(
             [message], user_email, thread_id, mailbox_owner=owner,
@@ -1225,19 +1227,23 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             for user in active_users
             if user.email and user.source_user_id
         }
+        async def sync_mailbox(user: AppUser) -> None:
+            with log_fields(source_user_id=user.source_user_id):
+                await self._run_sync_with_yield(user.email, user.source_user_id)
+
         self.progress.set_units("mailbox", 0, len(active_users))
         for i in range(0, len(active_users), self.max_concurrent_batches):
             batch = active_users[i:i + self.max_concurrent_batches]
             self.logger.debug(f"Processing batch {i // self.max_concurrent_batches + 1} with {len(batch)} users")
             results = await asyncio.gather(
-                *(self._run_sync_with_yield(user.email, user.source_user_id) for user in batch), return_exceptions=True
+                *(sync_mailbox(user) for user in batch), return_exceptions=True
             )
             for user, result in zip(batch, results):
                 if isinstance(result, asyncio.CancelledError):
                     raise result
                 if isinstance(result, BaseException):
                     failure = self._sync_health.record(user.email, result, "mailbox")
-                    self.logger.warning(f"❌ Mailbox of {user.email} not synced ({failure.value}): {result}")
+                    self.logger.warning(f"❌ Mailbox of user {user.source_user_id} not synced ({failure.value}): {error_text(result)}")
             self.progress.advance_units("mailbox", len(batch))
             await asyncio.sleep(1)  # Sleep between batches to prevent overwhelming the API
 
@@ -1275,7 +1281,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             return user_gmail_data_source
 
         except Exception as e:
-            self.logger.debug(f"Error creating Gmail client for user {user_email}: {e}")
+            self.logger.debug(f"Error creating Gmail client for a user: {e}")
             raise
 
     async def _get_gmail_client_for_user(self, user_email: Optional[str] = None) -> GoogleGmailDataSource:
@@ -1330,7 +1336,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 if not is_delegation_error(e):
                     raise
                 self.logger.warning(
-                    f"Domain-wide delegation not authorized for {email}; trying next impersonation candidate"
+                    "Domain-wide delegation not authorized for this user; trying next impersonation candidate",
+                    extra={"target_user_id": user.user_id},
                 )
                 continue
 
@@ -1391,13 +1398,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         Returns:
             List of email addresses
         """
-        if not email_string:
-            return []
-
-        # Split by comma and clean up
-        emails = [email.strip() for email in email_string.split(',')]
-        # Filter out empty strings
-        return [email for email in emails if email]
+        # Not a plain comma split: a quoted display name holds commas ("Doe, John" <j@x.com>).
+        return split_address_header(email_string)
 
     def _extract_email_from_header(self, email_header: str) -> str:
         """
@@ -1575,7 +1577,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                                 try:
                                     source_created_at = parse_timestamp(creation_time)
                                 except Exception as e:
-                                    self.logger.warning(f"Failed to parse creation time for user {email}: {e}")
+                                    self.logger.warning(f"Failed to parse creation time for user {user.get('id')}: {e}")
 
                             app_user = AppUser(
                                 app_name=self.connector_name,
@@ -1722,7 +1724,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 except Exception as e:
                     self._sync_health.record(user.email, e, "mailbox group")
                     log_skipped_part(
-                        self.logger, e, f"Error processing record groups for user {user.email}: {e}"
+                        self.logger, e, f"Error processing record groups for user {user.source_user_id}: {e}"
                     )
                     continue
 
@@ -1984,7 +1986,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             await policy.run(lambda: self.gmail_data_source.users_get_profile(userId=admin_email), "mailbox check")
             return True
         except Exception as e:
-            self.logger.error(f"❌ Gmail Workspace connection test failed ({classify(e).value}): {e}")
+            self.logger.error(f"❌ Gmail Workspace connection test failed ({classify(e).value}): {error_text(e)}")
             self._raise_setup_problem(e, auth)
             if is_source_outage(e):
                 raise
@@ -2065,7 +2067,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             )
             drive_service = drive_client.get_client()
             self.logger.debug(
-                f"Using delegated Drive access as {user_email or 'the admin'} for {drive_file_id}"
+                f"Using delegated Drive access as {'the mailbox user' if user_email else 'the admin'} for {drive_file_id}"
             )
 
             drive_data_source = GoogleDriveDataSource(
@@ -2501,7 +2503,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         except HTTPException:
             raise
         except Exception as e:
-            self.logger.error(f"Error streaming record: {str(e)}", exc_info=True)
+            self.logger.error(f"Error streaming record: {error_text(e)}", exc_info=True)
             raise to_stream_error(e, connector=self.display_name) from e
 
     async def run_incremental_sync(self) -> None:
@@ -2540,7 +2542,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {error_text(e)}")
                     continue
 
             # Update DB only for records that changed at source
@@ -2553,7 +2555,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
                 self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except Exception as e:
-            self.logger.error(f"Error during Google Gmail workspace reindex: {e}", exc_info=True)
+            self.logger.error(f"Error during Google Gmail workspace reindex: {error_text(e)}", exc_info=True)
             raise
 
     async def _check_and_fetch_updated_record(
@@ -2601,7 +2603,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             return result
 
         except Exception as e:
-            log_skipped_part(self.logger, e, f"Error checking Google Gmail workspace record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail workspace record {record.id} at source: {error_text(e)}")
             return None
 
     async def _check_and_fetch_updated_mail_record(
@@ -2667,7 +2669,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 # a different impersonation candidate instead of silently treating this
                 # record as unchanged.
                 raise
-            log_skipped_part(self.logger, e, f"Error checking Google Gmail workspace mail record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail workspace mail record {record.id} at source: {error_text(e)}")
             return None
 
     async def _check_and_fetch_updated_file_record(
@@ -2888,7 +2890,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 # a different impersonation candidate instead of silently treating this
                 # record as unchanged.
                 raise
-            log_skipped_part(self.logger, e, f"Error checking Google Gmail workspace file record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail workspace file record {record.id} at source: {error_text(e)}")
             return None
 
     async def get_filter_options(

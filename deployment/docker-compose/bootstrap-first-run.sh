@@ -11,6 +11,8 @@
 #   1. POST /api/v1/org                         (first org; needs the setup token)
 #   2. POST /api/v1/userAccount/initAuth        (x-session-token response header)
 #   3. POST /api/v1/userAccount/authenticate    (password; session JWT)
+#      then, if that token is scoped to email:verified only:
+#      POST /api/v1/auth/token/switch           (the organization's token)
 #   4. POST /api/v1/configurationManager/ai-models/providers   (LLM)
 #   5. POST /api/v1/personal-access-tokens      (secret → --token-file only)
 #   6. PUT  /api/v1/org/onboarding-status       { status: configured }
@@ -424,6 +426,65 @@ chmod 600 "$WORKDIR/access.jwt"
 ACCESS_TOKEN="$(cat "$WORKDIR/access.jwt")"
 [[ -n "$ACCESS_TOKEN" ]] || die "authenticate did not return accessToken"
 rm -f "$WORKDIR/access.jwt"
+
+# --- 3b. organization token, when sign-in proves only the email ---
+# Some servers answer sign-in with a token scoped to `email:verified` alone, which
+# the organization's APIs refuse (401). It is exchanged for the organization's
+# token at /api/v1/auth/token/switch, as the web sign-in does. Read from the
+# token's own scopes (its payload, not verified here); any other token is used
+# as it is.
+email_verified_only() {
+  # Token through the environment, not argv.
+  PIPESHUB_JWT="$ACCESS_TOKEN" python3 - <<'PY'
+import base64, json, os, sys
+parts = os.environ["PIPESHUB_JWT"].split(".")
+try:
+    payload = parts[1] + "=" * (-len(parts[1]) % 4)
+    claims = json.loads(base64.urlsafe_b64decode(payload))
+    scopes = claims.get("scopes") if isinstance(claims, dict) else None
+except Exception:
+    scopes = None
+sys.exit(0 if scopes == ["email:verified"] else 1)
+PY
+}
+if email_verified_only; then
+  # The organization sign-in resolved to; else the one organization this account belongs to.
+  ORG_ID="$(python3 - "$WORKDIR/last.body" <<'PY'
+import json, re, sys
+org = json.load(open(sys.argv[1], encoding="utf-8")).get("orgId")
+if isinstance(org, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", org):
+    sys.stdout.write(org)
+PY
+)"
+  if [[ -z "$ORG_ID" ]]; then
+    ph_request GET "/api/v1/workspaces" "" bearer
+    ORG_ID="$(python3 - "$WORKDIR/last.body" <<'PY'
+import json, re, sys
+try:
+    spaces = json.load(open(sys.argv[1], encoding="utf-8")).get("workspaces")
+except (ValueError, AttributeError):
+    spaces = None  # not a workspace list: no organization, and the script says so below
+spaces = spaces if isinstance(spaces, list) else []
+ids = [w.get("id") for w in spaces if isinstance(w, dict) and w.get("isMember") is True]
+ids = [i for i in ids if isinstance(i, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", i)]
+if len(ids) == 1:
+    sys.stdout.write(ids[0])
+PY
+)"
+  fi
+  [[ -n "$ORG_ID" ]] || die "sign-in returned an email-verified token but no single organization to switch into"
+  printf '{"orgId":%s}' "$(json_escape "$ORG_ID")" >"$WORKDIR/switch.json"
+  ph_request POST "/api/v1/auth/token/switch" "$WORKDIR/switch.json" bearer
+  json_str "$WORKDIR/last.body" "accessToken" >"$WORKDIR/access.jwt" 2>/dev/null \
+    || die "token switch did not return accessToken"
+  chmod 600 "$WORKDIR/access.jwt"
+  ACCESS_TOKEN="$(cat "$WORKDIR/access.jwt")"
+  rm -f "$WORKDIR/access.jwt"
+  [[ "$ACCESS_TOKEN" =~ [^[:space:]] ]] || die "token switch returned an empty accessToken"
+  if email_verified_only; then
+    die "token switch returned another email-verified token"
+  fi
+fi
 
 # --- 4. LLM ---
 LLM_PROVIDER="$LLM_PROVIDER" LLM_MODEL="$LLM_MODEL" LLM_API_KEY="$LLM_API_KEY" LLM_ENDPOINT="$LLM_ENDPOINT" LLM_DEPLOYMENT="$LLM_DEPLOYMENT" python3 - "$WORKDIR/llm.json" <<'PY'

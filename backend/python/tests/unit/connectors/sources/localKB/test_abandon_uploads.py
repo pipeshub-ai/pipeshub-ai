@@ -52,7 +52,7 @@ async def test_abandon_publishes_stored_documents_with_kb_and_reason(service) ->
     (topic, event), _ = service.kafka_service.publish_event.await_args
     assert topic == "record-events"
     assert event["eventType"] == EventTypes.DELETE_STORED_DOCUMENTS.value
-    payload = {k: v for k, v in event["payload"].items() if k != "scheduledAt"}
+    payload = {k: v for k, v in event["payload"].items() if k not in ("scheduledAt", "owedId")}
     assert payload == {
         "orgId": "org1",
         "connectorId": "kb1",

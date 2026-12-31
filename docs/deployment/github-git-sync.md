@@ -36,7 +36,8 @@ stored with content indexing off and the same reason a sync gives, not as a fail
 
 Per repository, the cache keeps the listing (the trees of the head, compacted every few syncs) and the blobs of files whose
 records are still waiting to be indexed; both are evicted as soon as they are not needed, and an idle repository's cache is
-removed after a multiple of the longest gap between two of its syncs. Deleting a connector removes its cache.
+removed after a multiple of the longest gap between two of its syncs. Deleting a connector removes its cache: on
+every host, the connectors service looks for caches of deleted connectors two minutes after it starts and then every hour.
 
 File dates: when more than 100 files of a repository have no created/modified date yet (its first sync), the date backfill
 fetches the repository's commit history without file contents (`history.git`, commits and trees only) and reads the dates from

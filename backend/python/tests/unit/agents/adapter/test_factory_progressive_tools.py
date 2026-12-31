@@ -27,10 +27,13 @@ if TYPE_CHECKING:
 
 
 class _Settings:
-    """A `ConfigurationService` whose Labs settings blob saves no flag: every one reads its release default."""
+    """A `ConfigurationService` whose Labs settings blob saves only ``saved``: every other flag reads its release default."""
+
+    def __init__(self, saved: dict[str, bool] | None = None) -> None:
+        self.saved = saved or {}
 
     async def get_config(self, key: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
-        return {"featureFlags": {}}
+        return {"featureFlags": dict(self.saved)}
 
 
 class _FakeKnowledgeGraphToolset:
@@ -97,13 +100,15 @@ def _skills_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _create(
-    mode: str = "quick", *, with_store: bool = True, history: list | None = None, record_query: bool = False,
+    mode: str = "quick", *, with_store: bool = True, history: list | None = None, record_query: bool | None = False,
 ) -> tuple[Any, Any, Any]:
     context = make_context(
         llm=FakeChatModel(), has_knowledge=True, previous_conversations=history or [],
     )
-    # The Labs settings, unreadable they would leave the knowledge-graph tools off (knowledge_graph_flags).
-    context.tool_state["config_service"] = _Settings()
+    # The Labs settings, unreadable they would leave the knowledge-graph tools off (knowledge_graph_flags). The record
+    # query is switched off unless a test asks for it: with it on, find_records takes the listing tools' place.
+    # ``record_query=None`` leaves it at its release default.
+    context.tool_state["config_service"] = _Settings({"KNOWLEDGE_GRAPH_RECORD_QUERY": False} if record_query is False else None)
     if with_store:
         context.tool_state["entity_vector_store"] = MagicMock()
     if record_query:
@@ -227,6 +232,12 @@ class TestExplorerEntityToolGrant:
 
 @pytest.mark.asyncio
 class TestRecordQueryToolGrant:
+    async def test_by_default_find_records_is_in_the_first_grant(self) -> None:
+        _context, agent, _runtime = await _create(record_query=None)
+
+        assert "knowledgegraph__find_records" in agent.spec.tool_names
+        assert PROGRESSIVE_FIND_RECORDS_TOOL_NAME not in agent.spec.tool_names
+
     async def test_without_the_flag_find_records_is_never_granted(self) -> None:
         history = [{"role": "bot_response", "content": "…", "tool_results": [
             {"tool_name": SEARCH_ENTITIES_TOOL_NAME, "result": "{}"}]}]

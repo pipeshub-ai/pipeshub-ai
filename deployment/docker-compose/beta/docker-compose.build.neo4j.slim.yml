@@ -78,10 +78,23 @@ services:
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:3001}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
+      # The security profile (ADR-OPS-07): true adopts the hardened defaults; unset keeps the behaviour of a release
+      # without them.
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-false}
+      # What an operator may set apart from the profile; blank follows it.
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
+      - CSP_FRAME_ANCESTORS=${CSP_FRAME_ANCESTORS:-}
+      - CSP_REPORT_ONLY=${CSP_REPORT_ONLY:-}
+      - CSP_CONNECT_SRCS=${CSP_CONNECT_SRCS:-}
+      - CSP_SCRIPT_SRCS=${CSP_SCRIPT_SRCS:-}
+      - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       # Security settings - allow override with custom secret
       # What creating the first organisation asks for. Blank: the app generates one and logs it once.
       - PIPESHUB_SETUP_TOKEN=${PIPESHUB_SETUP_TOKEN:-}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}
+      # Only while SECRET_KEY is rotated: the hardened profile refuses a weak one, and replacing it needs the old key.
+      - SECRET_KEY_PREVIOUS=${SECRET_KEY_PREVIOUS:-}
+      - SECRET_KEY_NEXT=${SECRET_KEY_NEXT:-}
 
       # Public endpoints
       - CONNECTOR_PUBLIC_BACKEND=${CONNECTOR_PUBLIC_BACKEND:-}
@@ -180,6 +193,8 @@ services:
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
       - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
+      # API processes behind the same ports. Empty is 1; see env.template before raising it.
+      - NODEJS_WORKERS=${NODEJS_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -494,6 +509,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -549,6 +565,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -596,7 +613,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 240s
 
   # Build-only helper that ensures the pipeshub/sandbox:latest image is
   # available on the host Docker daemon before pipeshub-ai starts.

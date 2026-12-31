@@ -207,6 +207,8 @@ services:
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
       - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
+      # API processes behind the same ports. Empty is 1; see env.template before raising it.
+      - NODEJS_WORKERS=${NODEJS_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -517,6 +519,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -545,6 +548,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -560,10 +564,12 @@ services:
         hard: 65536
     container_name: etcd
     restart: always
+    # Without compaction etcd keeps every old version of a key, deleted secrets too, until its file is full.
     command: >
       etcd
       --name etcd-node
       --data-dir /etcd-data
+      --auto-compaction-retention 1h
       --listen-client-urls http://0.0.0.0:2379
       --advertise-client-urls http://etcd:2379
       --listen-peer-urls http://0.0.0.0:2380
@@ -576,6 +582,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -636,7 +643,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 40s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -863,7 +870,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 240s
 
   # Pull-only helper: ensures the sandbox image exists before pipeshub-ai starts.
   # Release: the release workflow (.github/workflows/release-publish.yml) builds

@@ -15,9 +15,10 @@ from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.protocol.formatter import AGUIFormatter, LegacyFormatter
 from app.agents.agent_loop.respond import AnswerFinalizer
 from app.harness.labels import known_tools
-from app.modules.agents.privacy.ledger import note_named, note_unnamed
+from app.modules.agents.privacy.ledger import note_named, note_unnamed, remember_counted
 from app.modules.agents.privacy.sources_read import (
     MAX_SOURCES_READ,
+    only_counted,
     sources_read,
     sources_read_of_state,
 )
@@ -87,6 +88,18 @@ class TestSourcesRead:
         state: dict = {"known_record_ids": known}
         note_unnamed(state)
         assert sources_read_of_state(state) == {"recordIds": named, "complete": False}
+
+    @pytest.mark.parametrize("held", [
+        {"virtual_record_id_to_result": {"v": {"id": "r1"}, "gone": None}},
+        {"final_results": [{"metadata": {"recordId": "r1"}}]},
+        {"tool_records": [{"_key": "r1"}]},
+        {"known_record_ids": {"r1"}},
+        {"attachments": [{"recordId": "r1"}]},
+    ])
+    def test_a_counted_record_any_call_also_returned_is_not_only_counted(self, held: dict) -> None:
+        state = dict(held)
+        remember_counted(state, ["r1", "r2"])
+        assert only_counted(state) == {"r2"}
 
     def test_says_when_a_service_agent_read_it_as_itself(self) -> None:
         state = {"known_record_ids": {"rec-d"}, "user_id": "asker", "knowledge_user_id": "agent-account"}

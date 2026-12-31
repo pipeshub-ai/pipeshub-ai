@@ -3,14 +3,17 @@ import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type { OwnAnswerCheck } from '../../agent-harness/application/own-answers';
 import {
+  addressOf,
   LiveSources,
   type OwnBroughtCheck,
   type OwnSourceCheck,
+  type OwnSources,
 } from '../../agent-harness/projection/live-sources';
 import type { SenderHistoryCheck } from '../../agent-harness/application/sender-history';
 import { historySender } from '../../agent-harness/domain/session-audience';
 import {
   withSourcesLeft,
+  withUnnamedWords,
   type SourcesGiven,
 } from '../../agent-harness/domain/sources-given';
 import {
@@ -18,12 +21,15 @@ import {
   rowAuthorOf,
 } from '../services/conversation/privacy/visibility';
 import type { IMessage } from '../types/conversation.interfaces';
+import { accessCheckBreakers } from './access-check-breaker';
 import { answersOnlyTurns } from './earlier-turns';
+import { carriesThreadText } from '../../../libs/utils/thread-text';
 import { searchedScopeOf } from './ai-chat-payload';
 import { storedScopeOf } from './stored-scope';
 import { formatPreviousConversations, getMessages } from './utils';
 import {
   ANSWER_LOST,
+  ANSWER_UNCONFIRMED,
   askerOf,
   broughtBy,
   givenWithPicks,
@@ -137,12 +143,20 @@ export const senderHistoryCheck =
         (isBranch || (row.senderId == null && row.copied === true)));
     const through = Math.max(0, ...stored.map((row) => row.seq));
     const rows = beforeTurnOf(stored, leaving);
+    // The question asked again can repeat what a thread said, whose sources nobody names.
+    const named = (given: SourcesGiven): SourcesGiven =>
+      rows.length < stored.length &&
+      carriesThreadText(stored[rows.length]?.content)
+        ? withUnnamedWords(given)
+        : given;
     // A turn asked again keeps the sources its stored question picked.
     const filters =
       rows.length < stored.length ? stored[rows.length]?.appliedFilters : asked;
     if (!stored.some(isAnswer))
       return {
-        given: await picksGiven(filters, { recordIds: [], complete: true }),
+        given: named(
+          await picksGiven(filters, { recordIds: [], complete: true }),
+        ),
         shownRuns: [],
         through,
       };
@@ -266,11 +280,16 @@ export const senderHistoryCheck =
     if (!cut.textOnly) {
       const given = await givenBy(rows);
       return {
-        given: await picksGiven(
-          filters,
-          rows.length === stored.length
-            ? given
-            : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
+        given: named(
+          await picksGiven(
+            filters,
+            rows.length === stored.length
+              ? given
+              : withSourcesLeft(
+                  given,
+                  await givenBy(stored.slice(rows.length)),
+                ),
+          ),
         ),
         ...checked,
         through,
@@ -301,7 +320,7 @@ export const senderHistoryCheck =
           .digest('hex')
           .slice(0, 32),
       },
-      given: await picksGiven(filters, givenBy(rows.filter(isGiven))),
+      given: named(await picksGiven(filters, givenBy(rows.filter(isGiven)))),
       ...checked,
       through,
     };
@@ -365,6 +384,7 @@ export const ownAnswerCheck =
     known.deadline = Date.now() + HISTORY_CHECK_MS;
     const viewer = viewerOf(userId, orgId);
     const shown = new Set<string>();
+    const unconfirmed = new Set<string>();
     for (const sessionId of new Set(rows.map((row) => row.sessionId))) {
       const chat = await repo.findHarnessSession(sessionId, orgId);
       // Not a chat of this org: nothing of it is shown.
@@ -378,40 +398,80 @@ export const ownAnswerCheck =
         { known, ...(agentKey !== undefined && { agentChat: true, agentKey }) },
       );
       for (const row of seen) {
-        if (row.runId !== undefined && !isHidden(row as unknown as Row))
-          shown.add(row.runId);
+        if (row.runId === undefined) continue;
+        const { answerHidden } = row as { answerHidden?: { reason?: string } };
+        if (!isHidden(row as unknown as Row)) shown.add(row.runId);
+        else if (answerHidden?.reason === ANSWER_UNCONFIRMED.reason)
+          unconfirmed.add(row.runId);
       }
     }
-    return { shown, absent };
+    for (const runId of shown) unconfirmed.delete(runId);
+    return { shown, absent, unconfirmed };
   };
 
 /** One check of what a running answer cites gives up after this. */
 const LIVE_CHECK_MS = 5000;
 
-/** Those of `recordIds` a read of the chat would count as open to `viewer`: theirs to open, or published to them. */
+/**
+ * What a read of the chat would say of `sources` for `viewer`: open when theirs to open, or published to them; a page
+ * also when no record is stored at its address. One the
+ * check gave no answer for is said to be neither open nor denied. Asked `again`, it neither waits on the organization's
+ * breaker nor counts for it.
+ */
 const openTo = async (
   appConfig: AppConfig,
   viewer: Viewer,
-  recordIds: readonly string[],
-): Promise<ReadonlySet<string>> => {
-  const { ids, published } = await readableRecordIds(
-    appConfig,
-    viewer,
-    [...recordIds],
-    [],
-    newReadable(),
-    LIVE_CHECK_MS,
+  sources: readonly string[],
+  again?: true,
+): Promise<OwnSources> => {
+  const ask = (
+    asked: readonly string[],
+    display: boolean,
+  ): ReturnType<typeof readableRecordIds> =>
+    readableRecordIds(
+      appConfig,
+      viewer,
+      asked.filter((source) => addressOf(source) === undefined),
+      asked.flatMap((source) => addressOf(source) ?? []),
+      newReadable(),
+      LIVE_CHECK_MS,
+      { display },
+    );
+  // Only a read that counts closes an open breaker, and a running answer may be the one thing the organization reads:
+  // it asks about one record that way, so that a long list is not what keeps the breaker open.
+  if (again && !accessCheckBreakers.for(viewer.orgId).isClosed())
+    await ask(sources.slice(0, 1), false);
+  const { ids, urls, unmatched, published, asked, publishedUnread } = await ask(
+    sources,
+    again === true,
   );
-  return new Set(
-    recordIds.filter((id) => ids.has(id) || published?.has(id) === true),
+  const isOpen = (source: string): boolean => {
+    const url = addressOf(source);
+    return url === undefined
+      ? ids.has(source) || published?.has(source) === true
+      : urls.has(url) || unmatched.has(url);
+  };
+  const isAnswered = (source: string): boolean => {
+    const url = addressOf(source);
+    return url === undefined
+      ? asked.has(`i:${source}`) && publishedUnread?.has(source) !== true
+      : asked.has(`u:${url}`);
+  };
+  const open = new Set(sources.filter(isOpen));
+  const denied = new Set(
+    sources.filter((source) => isAnswered(source) && !open.has(source)),
   );
+  return {
+    open,
+    denied,
+  };
 };
 
-/** `OwnSourceCheck` as a read of the chat answers it. What could not be checked is left out. */
+/** `OwnSourceCheck` as a read of the chat answers it. */
 export const ownSourceCheck =
   (appConfig: () => AppConfig): OwnSourceCheck =>
-  ({ orgId, userId, recordIds }) =>
-    openTo(appConfig(), viewerOf(userId, orgId), recordIds);
+  ({ orgId, userId, recordIds, again }) =>
+    openTo(appConfig(), viewerOf(userId, orgId), recordIds, again);
 
 /** `OwnBroughtCheck` as a read of the chat answers it. */
 export const ownBroughtCheck: OwnBroughtCheck = ({
@@ -427,6 +487,6 @@ export const liveSourcesFor = (
   sessionId: string,
 ): LiveSources =>
   new LiveSources(
-    (recordIds) => openTo(appConfig, viewer, recordIds),
+    (recordIds, again) => openTo(appConfig, viewer, recordIds, again),
     () => broughtBy(viewer, sessionId, LIVE_CHECK_MS),
   );

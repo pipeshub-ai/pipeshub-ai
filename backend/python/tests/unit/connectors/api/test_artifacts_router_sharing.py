@@ -18,6 +18,7 @@ from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.services.artifact_registry import gallery
 from app.services.artifact_registry.access import (
     AccessDeniedError,
+    ArtifactLookupError,
     ArtifactNotFoundError,
 )
 from app.services.artifact_registry.sharing import InvalidShareTargetError
@@ -132,11 +133,12 @@ def test_member_errors_map_to_status_codes(
     assert client.get(SHARE_URL).status_code == status
 
 
+@pytest.mark.parametrize("error", [PermissionVerificationUnavailableError(), ArtifactLookupError("x")])
 @pytest.mark.parametrize(("method", "call"), [("GET", "list_members"), ("POST", "share"), ("DELETE", "unshare")])
 def test_an_access_check_that_could_not_be_made_says_to_try_again(
-    client: TestClient, sharing: AsyncMock, method: str, call: str,
+    client: TestClient, sharing: AsyncMock, method: str, call: str, error: Exception,
 ) -> None:
-    getattr(sharing, call).side_effect = PermissionVerificationUnavailableError()
+    getattr(sharing, call).side_effect = error
     response = client.request(method, SHARE_URL, json=None if method == "GET" else {"userIds": ["u1"]})
     assert (response.status_code, response.headers["Retry-After"]) == (503, "5")
 

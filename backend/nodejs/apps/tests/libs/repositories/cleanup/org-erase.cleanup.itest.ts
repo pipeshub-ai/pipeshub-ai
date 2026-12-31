@@ -38,6 +38,35 @@ describeStores('org erase', (s) => {
     },
   );
 
+  contract(s, 'erasing an organisation that had a custom source leaves no hold, no used address and no push client, and another organisation keeps all', async () => {
+    const [gone, kept] = [await s.newOrg({ deleted: true }), await s.newOrg()];
+    const { users, apps } = s.repos;
+    // MongoDB holds an address once over all organisations, so only on PostgreSQL do the two share their people.
+    const run = uniq();
+    for (const org of [gone, kept]) {
+      const [removed, before, there] = ['removed', 'before', 'there'].map((who) => `${who}-${s.kind === 'pg' ? run : org}@example.com`);
+      await users.create(org, { email: there, fullName: 'There' });
+      await users.markDeleted(org, (await users.create(org, { email: removed, fullName: 'Removed' }))._id);
+      // removed under a release before the hold: no address was noted, and the erase itself must not note one
+      const old = await users.create(org, { email: before, fullName: 'Before' });
+      await users.markDeleted(org, old._id, { undoCreate: true });
+      await s.raw.forgetHold(org, old._id);
+      await apps.create({
+        clientId: `push-${uniq()}`, clientSecretEncrypted: 'enc', name: 'Push', orgId: org, createdBy: s.newId(), redirectUris: [],
+        allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS], allowedScopes: ['connector:ingest'], isConfidential: true,
+      });
+    }
+    const erase = s.repos.orgErase();
+    if (!erase) throw new Error('the store has no org erase');
+    const all = new Set<string>();
+    const [mine, theirs] = [await erase.countOrgDocs(gone, all), await erase.countOrgDocs(kept, all)];
+    const kinds = Object.keys(mine).join(' ');
+    for (const kind of [/used_?address/i, /users/, /oauth\.?apps?/i]) expect(kinds).to.match(kind);
+    await erase.deleteOrgDocs(gone, all);
+    expect(await erase.countOrgDocs(gone, all), 'after one pass').to.deep.equal({});
+    expect(await erase.countOrgDocs(kept, all)).to.deep.equal(theirs);
+  });
+
   contract(s, 'a retained kind the store does not know stops the erase instead of retaining nothing', async () => {
     const gone = await s.newOrg({ deleted: true });
     await fill(s, gone);
@@ -53,6 +82,7 @@ describeStores('org erase', (s) => {
     expect(erase, 'the store has an org erase').to.not.equal(null);
     if (!erase) return;
     const [gone, live] = [await s.newOrg({ deleted: true }), await s.newOrg()];
+    expect(await erase.listDeleted(), 'also with no deletedAt').to.include(gone).and.not.include(live);
     await erase.stampMissingDeletedAt(new Date(), 10_000);
     const soon = new Date(Date.now() + 60_000);
     const ids = async (rows: Promise<Array<{ id: string }>>) => (await rows).map((o) => o.id);
@@ -76,6 +106,7 @@ describeStores('org erase', (s) => {
     await erase.markChecked(gone, 'deleted', { at: t2, ok: true, residual: {} }, ['contactEmail', 'phoneNumber']);
     expect(await erase.getProgress(gone, 'deleted')).to.deep.include({ erasedAt: t2, zeroCheck: { at: t2, ok: true, residual: {} } });
     expect(await ids(erase.listEraseDue(soon, 10_000))).to.not.include(gone);
+    expect(await erase.listDeleted()).to.not.include(gone);
     expect(await ids(erase.listUndeactivated(10_000)), 'the deactivation mark stays').to.not.include(gone);
   });
 

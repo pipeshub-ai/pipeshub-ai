@@ -28,6 +28,7 @@ import type {
 import type {
   ArtifactFence,
   ConnectorDocumentRow,
+  ConnectorPage,
   ConnectorScope,
   DocumentPatch,
   DocumentRepository,
@@ -304,6 +305,19 @@ function setClauses(p: Params, set: Record<string, unknown>): string[] {
   return out;
 }
 
+/** A page read in id order: the last row's id is where the next one starts. */
+const idPage = <T extends { _id: string }>(
+  limit: number,
+  rows: T[],
+): ConnectorPage<T> => ({ rows, next: rows[limit - 1]?._id ?? null });
+
+/** The id an `idPage` ended on. */
+function cursorId(after: string): string {
+  const id = oidOf(after);
+  if (!id) throw new BadRequestError('The listing cursor is not valid');
+  return id;
+}
+
 /** Rows filed at `prefix` or beneath it, as a SQL condition on document_path. */
 function underPrefix(p: Params, prefix: string): string {
   return `(document_path = ${p.add(prefix)} OR (document_path >= ${p.add(`${prefix}/`)} AND document_path < ${p.add(`${prefix}0`)}))`;
@@ -408,6 +422,9 @@ async function insert(
   );
   return rows[0] ? docOf(rows[0]) : null;
 }
+
+/** Rows one transaction of deleteByConnector removes. */
+const DELETE_PAGE = 5000;
 
 export class PgDocumentRepository implements DocumentRepository, Importable {
   /** The migration copy: `documents` as they were stored (see ./pg-import.ts). */
@@ -767,18 +784,24 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     });
   }
 
-  async removeUnstored(id: string, vendor: StorageVendor): Promise<void> {
+  async removeUnstored(
+    id: string,
+    vendor: StorageVendor,
+    holdLease?: string,
+  ): Promise<boolean> {
     const oid = oidOf(id);
     const col = VENDOR_COLUMN[vendor];
-    if (!oid || !col) return;
-    await inUnit(undefined, { write: true }, async (k) => {
-      await k.query(
+    if (!oid || !col) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      const r = await k.query(
         fill(
-          `/* pipeshub:content.document_remove_unstored */ DELETE FROM content.documents WHERE org_id = $1 AND id = $2 AND @{A} IS NULL`,
+          `/* pipeshub:content.document_remove_unstored */ DELETE FROM content.documents
+          WHERE org_id = $1 AND id = $2 AND @{A} IS NULL AND ($3::text IS NULL OR upload_lease_token = $3)`,
           { A: col },
         ),
-        [k.orgId, oid],
+        [k.orgId, oid, holdLease ?? null],
       );
+      return r.rowCount === 1;
     });
   }
 
@@ -1298,13 +1321,15 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     scope: ConnectorScope,
     after: string | undefined,
     limit: number,
-  ): Promise<{ _id: string; documentName?: string; documentPath?: string }[]> {
+  ): Promise<
+    ConnectorPage<{ _id: string; documentName?: string; documentPath?: string }>
+  > {
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
       const p = new Params();
       const org = p.add(k.orgId);
       const { tagged, under } = connectorCondition(p, scope);
-      const afterId = after === undefined ? undefined : (oidOf(after) ?? '');
+      const afterId = after === undefined ? undefined : cursorId(after);
       const { rows } = await k.query<Row>(
         fill(
           `/* pipeshub:content.document_page_by_connector */ SELECT id, document_name, document_path FROM content.documents
@@ -1320,11 +1345,16 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
         ),
         p.values,
       );
-      return rows.map((r) => ({
-        _id: r.id,
-        documentName: r.document_name,
-        ...(r.document_path === null ? {} : { documentPath: r.document_path }),
-      }));
+      return idPage(
+        limit,
+        rows.map((r) => ({
+          _id: r.id,
+          documentName: r.document_name,
+          ...(r.document_path === null
+            ? {}
+            : { documentPath: r.document_path }),
+        })),
+      );
     });
   }
 
@@ -1334,13 +1364,13 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     after: string | undefined,
     limit: number,
     documentPath?: string,
-  ): Promise<ConnectorDocumentRow[]> {
+  ): Promise<ConnectorPage<ConnectorDocumentRow>> {
     return inUnit(undefined, { write: false }, async (k) => {
       assertOrg(k, orgId);
       const p = new Params();
       const org = p.add(k.orgId);
       const { tagged, under } = connectorCondition(p, scope);
-      const afterId = after === undefined ? undefined : (oidOf(after) ?? '');
+      const afterId = after === undefined ? undefined : cursorId(after);
       const { rows } = await k.query<Row>(
         fill(
           `/* pipeshub:content.document_page_connector_documents */ SELECT id, document_name, document_path, created_at, custom_metadata
@@ -1361,14 +1391,19 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
         ),
         p.values,
       );
-      return rows.map((r) => ({
-        _id: r.id,
-        documentName: r.document_name,
-        ...(r.document_path === null ? {} : { documentPath: r.document_path }),
-        createdAt: r.created_at.getTime(),
-        customMetadata:
-          r.custom_metadata as ConnectorDocumentRow['customMetadata'],
-      }));
+      return idPage(
+        limit,
+        rows.map((r) => ({
+          _id: r.id,
+          documentName: r.document_name,
+          ...(r.document_path === null
+            ? {}
+            : { documentPath: r.document_path }),
+          createdAt: r.created_at.getTime(),
+          customMetadata:
+            r.custom_metadata as ConnectorDocumentRow['customMetadata'],
+        })),
+      );
     });
   }
 
@@ -1405,24 +1440,45 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
     }
   }
 
+  /**
+   * In pages, each its own transaction: every row also costs a change-log row, so one statement over a large connector
+   * outlasts the statement limit, on every try. The tag, each prefix and what is beneath it are ranges of an index each.
+   */
   async deleteByConnector(
     orgId: string,
     scope: ConnectorScope,
   ): Promise<number> {
-    return inUnit(undefined, { write: true }, async (k) => {
-      assertOrg(k, orgId);
-      const p = new Params();
-      const org = p.add(k.orgId);
-      const { tagged, under } = connectorCondition(p, scope);
-      const r = await k.query(
-        fill(
-          `/* pipeshub:content.document_delete_by_connector */ DELETE FROM content.documents WHERE org_id = @{A} AND (@{B} OR @{C})`,
-          { A: org, B: tagged, C: under },
-        ),
-        p.values,
-      );
-      return r.rowCount ?? 0;
-    });
+    const parts: ((p: Params) => string)[] = [
+      (p) => `connector_id = ${p.add(scope.connectorId)}`,
+      ...scope.prefixes.flatMap((x) => [
+        (p: Params) => `document_path = ${p.add(x)}`,
+        (p: Params) =>
+          `(document_path >= ${p.add(`${x}/`)} AND document_path < ${p.add(`${x}0`)})`,
+      ]),
+    ];
+    let removed = 0;
+    for (const part of parts) {
+      let page: { seen: number; removed: number };
+      do {
+        page = await inUnit(undefined, { write: true }, async (k) => {
+          assertOrg(k, orgId);
+          const p = new Params();
+          const { rows } = await k.query<{ seen: number; removed: number }>(
+            fill(
+              `/* pipeshub:content.document_delete_by_connector */ WITH page AS MATERIALIZED (
+                SELECT id FROM content.documents WHERE org_id = @{A} AND @{B} LIMIT @{C}),
+              gone AS (DELETE FROM content.documents d USING page WHERE d.org_id = @{A} AND d.id = page.id AND @{B} RETURNING 1)
+              SELECT (SELECT count(*) FROM page)::int AS seen, (SELECT count(*) FROM gone)::int AS removed`,
+              { A: p.add(k.orgId), B: part(p), C: p.add(DELETE_PAGE) },
+            ),
+            p.values,
+          );
+          return rows[0] ?? { seen: 0, removed: 0 };
+        });
+        removed += page.removed;
+      } while (page.seen === DELETE_PAGE); // not `removed`: another run beside this one may take rows of the page first
+    }
+    return removed;
   }
 
   async pageUnderPrefix(

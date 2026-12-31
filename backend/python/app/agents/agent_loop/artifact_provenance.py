@@ -46,6 +46,7 @@ from app.harness.labels import (
     derived_output,
     label_from_wire,
     label_wire,
+    named_in,
     own_record_ids,
     tool_kind,
     unknown_label,
@@ -83,6 +84,7 @@ __all__ = [
     "answer_names_all",
     "answer_sources_read",
     "bind_session_records",
+    "named_sources",
     "names_own_reads",
     "note_artifact_inputs",
     "note_given_inputs",
@@ -293,6 +295,15 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     return union_sources(earlier, _own_sources(state)) if earlier is not None else None
 
 
+def named_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str]:
+    """Those of `request_sources` that are named, whatever else the request showed the model."""
+    state = state_of(holder)
+    given = frozenset(s.record_id for s in named_in(state.get("history_label")) if s.record_id)
+    reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
+    cited = own_record_ids(CitationJournal(_StateView(state)).delta() or {})
+    return given.union(_answers_used(state), cited, *(read for read in reads if read))
+
+
 def names_own_reads(state: Mapping[str, Any]) -> bool:
     """Whether all that this request's calls read is named so far, its sub-agents' among them: they write the same
     citation state and tool list."""
@@ -315,7 +326,7 @@ def _own_sources(state: Mapping[str, Any]) -> frozenset[str] | None:
         if name in SUB_AGENTS and call.get("status") == "error":
             # What it says of a work it did not finish is not known.
             return None
-        if _accounted_here(name):
+        if _accounted_here(name) or _echoes_a_skill_write(call):
             continue
         if name in READ_ARTIFACT:
             # A read that failed showed the model nothing.
@@ -386,6 +397,15 @@ def _from_arguments(name: str) -> bool:
     return bool(sep) and derived_output(f"pipeshub@{toolset}/{tool}")
 
 
+def _echoes_a_skill_write(call: Any) -> bool:  # noqa: ANN401 - an entry of the tool list
+    """Whether a skill write answered with the call's own words alone. A refused one, a patch and every other action
+    tell something of the skill that is there."""
+    if not isinstance(call, dict) or call.get("tool_name") != "skill_manage" or call.get("status") != "success":
+        return False
+    args = call.get("args")
+    return isinstance(args, dict) and args.get("action") in ("create", "edit", "write_file", "remove_file")
+
+
 def _accounted_here(name: str) -> bool:
     """Whether what the tool brings the model is accounted for by `request_sources`, not by its kind."""
     return name in SANDBOX_TOOL_NAMES or name in SUB_AGENTS or name in _NO_NEW_CONTENT
@@ -407,17 +427,19 @@ def _ids_given(state: Mapping[str, Any], field: str) -> list[str]:
 def _earlier_turns(state: Mapping[str, Any]) -> frozenset[str] | None:
     """The records everything the chat's earlier turns read came from: by the session of a durable run, else by what the
     history was sent with (what its answers used, or without that its label). A turn can repeat what an earlier one
-    read, so what is not known there is not known here (`None`)."""
+    read, so what is not known there is not known here (`None`); nor does it matter that no turn was sent, since the
+    question can carry what they said."""
     used = _answers_used(state)
     session = state.get(_SESSION_ALL_KEY)
     if callable(session):
         return union_sources(used, session())
-    if not state.get("previous_conversations"):
-        return used
     given = state.get("sources_given")
     if isinstance(given, dict):
         return used if given.get("complete") is True and isinstance(given.get("recordIds"), list) else None
-    label = label_from_wire(state.get("history_label"))
+    wire = state.get("history_label")
+    if wire is None and not state.get("previous_conversations"):
+        return used
+    label = label_from_wire(wire)
     if label is None or not label.complete or any(s.kind == LIVE_SOURCE_KIND for s in label.sources):
         return None
     return used | {s.record_id for s in label.sources}

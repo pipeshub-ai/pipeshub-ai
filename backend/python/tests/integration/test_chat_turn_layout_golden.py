@@ -137,6 +137,8 @@ def _no_mode_anywhere(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
     monkeypatch.delenv("PIPESHUB_PRIVATE_AI_MODES", raising=False)
     monkeypatch.delenv("SANDBOX_MODE", raising=False)
+    for name in ("PIPESHUB_PRIVATE_EXTENT_JUDGES", "PIPESHUB_PRIVATE_EXTENT_SHADOW", "PIPESHUB_PRIVATE_EXTENT_AB"):
+        monkeypatch.delenv(name, raising=False)
     # The toolset catalogue is filled by whichever connector modules earlier tests imported: an empty one makes the
     # tool list the same whatever ran before (the snapshot was taken with it empty).
     from app.agents.registry.toolset_registry import ToolsetRegistry

@@ -23,7 +23,8 @@ CALLS = RecordRelations.CALLS.value
      [("G", False, None), ("H", True, "obj"), ("B", False, None)]),
     ("php", "<?php function f() { g(1); $o->h(2); A::k(3); }",
      [("g", False, None), ("h", True, "$o"), ("k", True, "A")]),
-    ("ruby", "def f\n  g(1)\n  obj.h(2)\nend\n", [("g", False, None), ("h", True, "obj")]),
+    # An unbound receiver is itself a bare call in Ruby (`obj` is `self.obj`).
+    ("ruby", "def f\n  g(1)\n  obj.h(2)\nend\n", [("g", False, None), ("h", True, "obj"), ("obj", False, None)]),
     ("kotlin", "fun f() { g(1); obj.h(2) }", [("g", False, None), ("h", True, "obj")]),
     ("swift", "func f() { g(1); obj.h(2) }", [("g", False, None), ("h", True, "obj")]),
     ("scala", "object A { def f() = { g(1); obj.h(2) } }",
@@ -94,6 +95,17 @@ def test_coverage_keeps_both_gaps_when_languages_mix() -> None:
     assert gap["cross_file_edges"] is False, "ruby has none"
     assert gap["languages"] == ["ruby"]
     assert gap["name_matched_calls"] == ["ruby"] and gap["no_heritage_edges"] == ["go"]
+
+
+def test_coverage_says_which_name_matched_languages_have_heritage() -> None:
+    note = coverage_for([{"language": "ruby"}, {"language": "kotlin"}])["note"]
+    assert "ruby has INHERITS edges from a class's superclass and IMPLEMENTS edges from `include`/`extend`" in note
+    assert "a bare call reaches the class's own, inherited or mixed-in methods only" in note
+    assert note.count("kotlin has INHERITS edges to a superclass (`: Base()`)") == 1
+    assert "no heritage edges" not in note
+    assert "no IMPORTS or heritage edges" in coverage_for([{"language": "lua"}])["note"]
+    two = coverage_for([{"language": "kotlin"}, {"language": "lua"}, {"language": "ruby"}])["note"]
+    assert "lua has no heritage edges." in two
 
 
 def test_a_language_without_methods_has_no_heritage_to_miss() -> None:

@@ -346,12 +346,15 @@ async def test_an_unstamped_refresh_for_a_record_that_is_gone_keeps_its_own_id(w
     assert run is not None and run.intent_id == "mine" and run.seen is None
 
 
-async def test_nothing_is_written_while_the_flag_is_off(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("REFRESH_INTENT_WRITE")
+async def test_nothing_is_written_while_the_flag_is_off(w: World) -> None:
     unstamped = {"recordId": KEY, "orgId": ORG, "forceReindex": True, "refreshPaidOutputs": True, "_delivery_id": "d-1"}
-    run = await w.handler._settle_refresh_intent(EventTypes.NEW_RECORD.value, unstamped, dict(w.row), KEY, parse_now=False)
-    assert run is not None and run.refresh and w.row.get(ri.ID_FIELD) is None
-    assert not ri.write_enabled()
+    # Undone inside the test: the monkeypatch fixture is undone after ``w`` has restored the environment, and would leave the flag on
+    # for every later test in the process.
+    with pytest.MonkeyPatch.context() as env:
+        env.delenv("REFRESH_INTENT_WRITE")
+        run = await w.handler._settle_refresh_intent(EventTypes.NEW_RECORD.value, unstamped, dict(w.row), KEY, parse_now=False)
+        assert run is not None and run.refresh and w.row.get(ri.ID_FIELD) is None
+        assert not ri.write_enabled()
 
 
 @pytest.mark.parametrize("payload", [

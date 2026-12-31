@@ -18,7 +18,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES
-from app.modules.retrieval.record_query import engine, paging
+from app.modules.retrieval.record_query import engine, paging, policy
 from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.services.graph_db.common.record_query_rows import (
@@ -826,6 +826,64 @@ async def test_a_query_without_a_grouping_speaks_of_no_groups(readable: set[str]
     readable.update(r["_key"] for r in rows)
     result = await run_record_query(FakeProvider(rows), CONTEXT, q(limit=0), scan_cap=22, window=5)
     assert (result.approximate, result.other_groups, result.other_groups_at_least) == (True, 0, False)
+
+
+async def test_a_zero_over_an_id_that_names_no_one_says_so(readable: set[str]) -> None:
+    rows = [_row(1, assignee="ama")]
+    readable.update(r["_key"] for r in rows)
+    result = await run_record_query(FakeProvider(rows, nodes=RAVI_NODES), CONTEXT,
+                                    q(where=[{"person": {"role": "assignee", "ids": ["gone-1"]}}]))
+    assert result.total == 0
+    assert result.notes == [policy.PERSON_NOT_MEMBER_ZERO.format(person_id="gone-1")]
+
+
+async def test_the_note_over_an_outsider_speaks_of_the_query_not_of_every_record(readable: set[str]) -> None:
+    # A readable record names the outsider, but the other condition leaves nothing: the note must not say that no
+    # record names them.
+    rows = [_row(1, assignee="ext-1")]
+    readable.update(r["_key"] for r in rows)
+    nodes = [*RAVI_NODES, {"id": "ext-1", "name": "Outside", "email": "", "orgId": "org", "collection": "people"}]
+    result = await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT, q(where=[
+        {"person": {"role": "assignee", "ids": ["ext-1"]}}, {"field": "priority", "in": ["LOW"]}]))
+    assert result.total == 0
+    assert result.notes == [policy.PERSON_NOT_MEMBER_ZERO.format(person_id="ext-1")]
+    assert "this query matched nothing" in result.notes[0] and "No record you can open names" not in result.notes[0]
+
+
+async def test_an_outsider_id_and_an_id_that_names_no_one_read_the_same(readable: set[str]) -> None:
+    # A person only records name and an id the org never held give the same line, so the answer tells no one which
+    # ids exist.
+    rows = [_row(1, assignee="ama")]
+    readable.update(r["_key"] for r in rows)
+    nodes = [*RAVI_NODES, {"id": "ext-1", "name": "Outside", "email": "", "orgId": "org", "collection": "people"}]
+
+    async def notes_for(person_id: str) -> list[str]:
+        result = await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT,
+                                        q(where=[{"person": {"ids": [person_id]}}]))
+        assert result.total == 0
+        return [n.replace(person_id, "<id>") for n in result.notes]
+
+    assert await notes_for("ext-1") == await notes_for("never-held")
+    assert await notes_for("ext-1")
+
+
+async def test_a_zero_over_a_member_or_me_has_no_person_note(readable: set[str]) -> None:
+    rows = [_row(1, assignee="ama")]
+    readable.update(r["_key"] for r in rows)
+    nodes = [*RAVI_NODES, {"id": "u", "name": "Me", "email": "me@x.io", "orgId": "org"}]
+    for ids in (["ravi"], ["me"]):
+        result = await run_record_query(FakeProvider(rows, nodes=nodes), CONTEXT, q(where=[{"person": {"ids": ids}}]))
+        assert result.total == 0
+        assert not any("search_entities" in n for n in result.notes)
+
+
+async def test_an_answer_that_counts_records_has_no_person_note(readable: set[str]) -> None:
+    rows = [_row(1, assignee="ama"), _row(2, assignee="gone-1")]
+    readable.update(r["_key"] for r in rows)
+    result = await run_record_query(FakeProvider(rows, nodes=RAVI_NODES), CONTEXT, q(where=[{"any_of": [
+        {"person": {"ids": ["gone-1"]}}, {"person": {"ids": ["ama"]}}]}]))
+    assert result.total >= 1
+    assert not any("search_entities" in n for n in result.notes)
 
 
 async def test_only_records_the_user_can_open_are_told_as_without_a_value_or_not_judged(readable: set[str]) -> None:

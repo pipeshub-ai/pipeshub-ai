@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -54,7 +55,8 @@ OPEN = {"field": "state_category", "in": ["open", "in_progress", "not_started"]}
 
 @pytest.fixture(autouse=True)
 def _inside_registered(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(edition_config, "record_query_extensions", ("app.modules.retrieval.record_query.inside:INSIDE",))
+    monkeypatch.setattr(edition_config, "record_query_extensions", (
+        "app.modules.retrieval.record_query.inside:INSIDE", "app.modules.retrieval.record_query.attached:ATTACHED_TO"))
     extensions.registry.cache_clear()
     yield
     extensions.registry.cache_clear()
@@ -73,7 +75,8 @@ def tracker() -> WorkGraph:
     g.add(Node("T3", "Sub-task three", item_type="SUBTASK", state="open"), "S3")
     g.add(Node("H", "Hidden story", item_type="STORY", state="open"), "E", readable=False)
     g.add(Node("HT", "Below the hidden story", item_type="SUBTASK", state="open"), "H")
-    g.add(Node("F", "attachment.pdf", record_type="FILE", state=None), "E")
+    g.add(Node("F", "attachment.pdf", record_type="FILE", state=None))
+    g.attachments.append(("E", "F"))
     g.add(Node("P", "Design page", record_type="CONFLUENCE_PAGE", state=None, connector_id="tracker"))
     g.links.append(("E", "P", "LINKED_TO"))
     return g
@@ -288,14 +291,16 @@ async def test_a_record_the_asker_cannot_open_is_not_logged_as_left_out_for_its_
 
 
 async def test_the_answer_through_find_records_states_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    g = tracker()
+    g, epic = tracker(), "3b0c7a52-5d0e-4f43-9f0b-6f1f3a1c2d4e"  # the tool takes an id of the form a stored one has
+    g.children += [(epic, child) for parent, child in g.children if parent == "E"]
+    g.add(replace(g.nodes["E"], id=epic))
     monkeypatch.setattr(tool, "load_entity_access_context", AsyncMock(return_value=context("tracker")))
     monkeypatch.setattr(tool, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(tool, "start_search", lambda *a, **k: None)
     monkeypatch.setattr(tool, "finish_recall", AsyncMock(return_value=None))
     state = {"graph_provider": g, KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(
         mode=KnowledgeGraphMode.FULL, record_query=True)}
-    ok, text = await tool.execute_find_records(state, where=[{"inside": {"id": "E", "depth": 1}}, OPEN])
+    ok, text = await tool.execute_find_records(state, where=[{"inside": {"id": epic, "depth": 1}}, OPEN])
     assert ok and "Total: 2 matching records you can open (exact)" in text and NO_MATCHES_MSG not in text
 
 
@@ -891,7 +896,7 @@ async def test_a_count_stopped_before_it_admitted_anything_states_no_number() ->
 # ---------------------------------------------------------------- store fragments
 
 
-@pytest.mark.parametrize("dialect", ["cypher", "aql"])
+@pytest.mark.parametrize("dialect", ["cypher", "aql", "sql"])
 def test_the_link_hop_spells_only_a_known_direction(dialect: str) -> None:
     from app.services.graph_db.common import record_query_fragments as fragments
 
@@ -902,35 +907,36 @@ def test_the_link_hop_spells_only_a_known_direction(dialect: str) -> None:
         builder.walk_link_hop("p", "c", "lk", "out) DETACH DELETE (p")
 
 
-@pytest.mark.parametrize("dialect", ["cypher", "aql"])
-def test_the_parent_read_takes_the_proof(dialect: str) -> None:
+@pytest.mark.parametrize(("dialect", "families", "containment", "contents"), [
+    ("cypher", "families", "containment", "content"), ("aql", "families", "containment", "content"), ("sql", "$4", "$5", "$6"),
+])
+def test_the_parent_read_takes_the_proof(dialect: str, families: str, containment: str, contents: str) -> None:
     from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.services.graph_db.common import record_query_fragments as fragments
 
     builder = fragments.hierarchy_fragments_for(fragments.Dialect(dialect))
-    text = builder.parent_ids("rec", "families", "containment", "content",
+    text = builder.parent_ids("rec", families, containment, contents,
                               admitted=AdmittedIds.for_system_job("o", ["r1"]))
     # The relations arrive as the bound parameter, never spelled into the text.
-    assert "containment" in text and str(fragments.PARENTS_PER_ROW) in text
+    assert containment in text and str(fragments.PARENTS_PER_ROW) in text
     assert "PARENT_CHILD" not in text and "ATTACHMENT" not in text
     with pytest.raises(TypeError, match="AdmittedIds"):
-        builder.parent_ids("rec", "families", "containment", "content", admitted=("r1",))  # type: ignore[arg-type]
+        builder.parent_ids("rec", families, containment, contents, admitted=("r1",))  # type: ignore[arg-type]
     proof = AdmittedIds.for_system_job("o", ["r1"])
-    for alias, param, relations, content in (("rec) RETURN rec //", "families", "containment", "content"),
-                                             ("rec", "families) RETURN 1 //", "containment", "content"),
-                                             ("rec", "families", "x OR true", "content"),
-                                             ("rec", "families", "containment", "content OR true")):
+    for alias, param, relations, content in (("rec) RETURN rec //", families, containment, contents),
+                                             ("rec", f"{families}) RETURN 1 //", containment, contents),
+                                             ("rec", families, "x OR true", contents),
+                                             ("rec", families, containment, f"{contents} OR true")):
         with pytest.raises(ValueError, match="plain identifier"):
             builder.parent_ids(alias, param, relations, content, admitted=proof)
 
 
-def test_postgresql_builds_the_family_predicate_but_serves_no_walk_yet() -> None:
+def test_every_dialect_builds_the_family_predicate_the_link_hop_and_the_parent_read() -> None:
     from app.services.graph_db.common import record_query_fragments as fragments
 
-    sql = fragments.fragments_for(fragments.Dialect.SQL)
-    assert "jsonb_array_elements($3::jsonb)" in sql.same_family("c", "p", "$3")
-    with pytest.raises(TypeError):
-        fragments.hierarchy_fragments_for(fragments.Dialect.SQL)
+    for dialect in fragments.Dialect:
+        assert fragments.hierarchy_fragments_for(dialect) is fragments.fragments_for(dialect)
+    assert "jsonb_array_elements($3::jsonb)" in fragments.fragments_for(fragments.Dialect.SQL).same_family("c", "p", "$3")
 
 
 def test_every_work_root_type_either_has_a_fallback_or_needs_a_declaration() -> None:
@@ -1001,3 +1007,72 @@ async def test_latest_months_below_a_record_whose_walk_stopped_come_with_a_stopp
     query.keep_latest_months()
     result = await run_record_query(_stories_by_month(), context("tracker"), query, walk_node_cap=10)
     assert result.total < 46 and (result.approximate, result.other_groups_at_least) == (True, True)
+
+
+# ---------------------------------------------------------------- attachments of a record
+
+
+async def test_attached_to_a_ticket_counts_its_files_and_not_its_sub_items() -> None:
+    q, result = await ask(tracker(), [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result), result.approximate) == (1, {"F"}, False)
+    assert "Attached to Checkout epic: 1 file found." in render(q, result)
+
+
+async def test_attached_to_leaves_out_a_file_the_asker_cannot_open() -> None:
+    g = tracker()
+    g.add(Node("HF", "secret.pdf", record_type="FILE", state=None), readable=False)
+    g.attachments.append(("E", "HF"))
+    q, result = await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result)) == (1, {"F"})
+    assert "secret" not in render(q, result)
+
+
+async def test_attached_to_a_record_the_asker_cannot_open_names_nothing() -> None:
+    g = tracker()
+    g.add(Node("HF2", "below hidden.pdf", record_type="FILE", state=None), "H")
+    q, result = await ask(g, [{"attached_to": {"ids": ["H"]}}])
+    assert (result.total, result.rows, result.notes) == (0, [], [])
+
+
+async def test_attached_to_and_parent_in_on_the_same_ticket_agree_on_its_file() -> None:
+    _, attached = await ask(tracker(), [{"attached_to": {"ids": ["E"]}}])
+    _, by_parent = await ask(tracker(), [{"field": "parent", "in": ["E"]}, {"field": "record_type", "in": ["FILE"]}])
+    # A work root's walk enters work records only, so parent in [E] never lists its file; attached_to does.
+    assert ids(attached) == {"F"} and ids(by_parent) == set()
+
+
+async def test_attached_to_a_record_that_carries_no_attachments_is_refused_with_a_pointer_to_inside() -> None:
+    with pytest.raises(QueryNotRunnable, match="use inside"):
+        await ask(tracker(), [{"attached_to": {"ids": ["F"]}}])
+
+
+async def test_attached_to_leaves_out_a_folder_synced_under_the_record() -> None:
+    # A folder under a page is a FILE record joined as the page's child, not its attachment.
+    g = tracker()
+    g.add(Node("PF", "Folder under the epic", record_type="FILE", state=None), "E")
+    q, result = await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    assert (result.total, ids(result)) == (1, {"F"})
+    assert "Folder under" not in render(q, result)
+
+
+async def test_attached_to_pushes_the_attachment_relation_alone_and_other_walks_both() -> None:
+    seen: list[list[str]] = []
+    g = tracker()
+    real = g.get_record_query_candidates
+
+    async def spy(org_id: str, **kw: Any) -> Any:  # noqa: ANN401
+        if "walk" in kw["pushdown"]:
+            seen.append(list(kw["pushdown"]["walk"]["containment"]))
+        return await real(org_id, **kw)
+
+    g.get_record_query_candidates = spy  # type: ignore[method-assign]
+    await ask(g, [{"attached_to": {"ids": ["E"]}}])
+    attached, seen[:] = list(seen), []
+    await ask(g, [{"inside": {"id": "E", "depth": 1}}])
+    assert set(map(tuple, attached)) == {("ATTACHMENT",)}
+    assert seen and all(set(c) == {"PARENT_CHILD", "ATTACHMENT"} for c in seen)
+
+
+async def test_attached_to_with_inside_is_one_walk_too_many() -> None:
+    with pytest.raises(QueryNotRunnable):
+        await ask(tracker(), [{"attached_to": {"ids": ["E"]}}, {"inside": {"id": "E", "depth": 1}}])

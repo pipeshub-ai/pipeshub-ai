@@ -173,14 +173,28 @@ class GraphFootprint:
         return f"{len(self.handles)} node(s), {self.edges} edge(s)"
 
 
+def processing_states(handles: Iterable[str], virtual_record_id: str) -> tuple[str, ...]:
+    """The nodes among *handles* that keep how far one content's processing came (its key starts with the content's id)."""
+    return tuple(
+        h for h in handles if h.startswith((f"StageState/{virtual_record_id}:", f"stageStates/{virtual_record_id}:"))
+    )
+
+
 async def graph_footprint_of_connector(
-    graph: "GraphProviderProtocol", connector_id: str, *, excluding_records: Iterable[str] = ()
+    graph: "GraphProviderProtocol",
+    connector_id: str,
+    *,
+    excluding_records: Iterable[str] = (),
+    shared_content: Iterable[str] = (),
 ) -> GraphFootprint:
-    """*excluding_records* leaves out records checked on their own, with their type nodes."""
+    """*excluding_records* leaves out records checked on their own, with their type nodes. *shared_content* names content
+    (by virtual record id) that another connector holds too: a delete hands its processing states to that one, so they are
+    left out here (``assert_states_handed_over``)."""
     handles = await graph.connector_node_handles(connector_id)
     assert handles, f"Nothing in the graph belongs to {connector_id}; a delete test must start from something."
     excluded = sorted(set(excluding_records))
     skip = set(await graph.record_node_handles(excluded)) if excluded else set()
+    skip.update(h for vrid in shared_content for h in processing_states(handles, vrid))
     kept = tuple(h for h in handles if h not in skip)
     assert kept, f"Excluding {excluded} leaves nothing of {connector_id} to check."
     return GraphFootprint(kept, await graph.count_edges_touching(kept))
@@ -339,6 +353,18 @@ async def assert_graph_gone(
         f"{left['nodes']} of {len(fp.handles)} node(s) and {left['edges']} edge(s) are "
         f"still in the graph {timeout}s after the delete (before: {fp})."
     )
+
+
+async def assert_states_handed_over(graph: "GraphProviderProtocol", states: Iterable[str], connector_id: str) -> None:
+    """The processing states of shared content name the connector that still holds it, so its copy stays processed."""
+    states = tuple(states)
+    assert states, "The shared content had no processing state before the delete; nothing to check."
+    owners = {}
+    for handle in states:
+        key = handle.split("/", 1)[1]
+        owners[key] = (await graph.get_document(key, "stageStates") or {}).get("connectorId")
+    wrong = {key: owner for key, owner in owners.items() if owner != connector_id}
+    assert not wrong, f"Processing states of the shared content were not handed to {connector_id}: {wrong}"
 
 
 async def assert_embeddings_gone(

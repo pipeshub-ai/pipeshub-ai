@@ -70,7 +70,7 @@ def _register_private_connector(name: str) -> MagicMock:
 
 
 class TestOptIn:
-    def test_only_the_kb_connector_opts_in(self):
+    def test_only_the_named_connectors_opt_in(self):
         assert BaseConnector.shares_org_processor is False
         assert KnowledgeBaseConnector.shares_org_processor is True
         sharing = {
@@ -78,7 +78,8 @@ class TestOptIn:
             for name, connector_cls in ConnectorFactory.list_connectors().items()
             if getattr(connector_cls, "shares_org_processor", False) is True
         }
-        assert sharing == {"kb"}
+        # both keep only org-level state in their processor
+        assert sharing == {"kb", "customsource"}
 
 
 class TestKbConnectorsShareAnOrgProcessor:

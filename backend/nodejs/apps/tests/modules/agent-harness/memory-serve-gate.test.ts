@@ -242,6 +242,21 @@ describe('MemoryServeGate', () => {
       expect(await servedIds(subject(), [forked, derived])).to.deep.equal(['a']);
     });
 
+    it("the run's own request message is never served back to it; an earlier message of its chat still is", async () => {
+      store.message('earlier', 'run-chat');
+      const own = item('own', 'run-msg');
+      const copied = item('copied', 'run-msg', {
+        parts: [{ authorId: ALICE, holders: [{ messageId: 'run-msg', contentRev: 0 }, { messageId: 'm1', contentRev: 0 }] }],
+      });
+      for (const path of ['packet', 'tool'] as const) {
+        const result = await gate().gate(subject({ path }), [own, item('earlier', 'earlier'), copied]);
+        expect(result, path).to.deep.include({
+          served: [item('earlier', 'earlier'), copied],
+          withheld: { own_request: 1 },
+        });
+      }
+    });
+
     it('an item resting on no part is never served', async () => {
       expect(await servedIds(subject(), [item('a', 'm1', { parts: [] })])).to.deep.equal([]);
     });

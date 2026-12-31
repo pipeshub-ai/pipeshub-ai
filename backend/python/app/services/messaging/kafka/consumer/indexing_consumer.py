@@ -56,6 +56,7 @@ from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
+    keep_stale_delete,
     notify_abandoned,
 )
 from app.services.messaging.distributed_concurrency import DistributedLeaseSet
@@ -1138,9 +1139,10 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 if downstream_paused:
                     self.logger.warning(
                         "Downstream backpressure from %s: pausing Kafka "
-                        "partition reads for %.1fs",
+                        "partition reads for %.1fs; consumer group %s",
                         ", ".join(concurrency.read_pausing_services(self, scoped=self._scheduler is not None)),
                         self.downstream_read_pause(),
+                        self.kafka_config.group_id,
                     )
                 elif saturated:
                     # Distinct from the queue-depth case below: here the
@@ -1150,21 +1152,24 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     self.logger.warning(
                         "Backpressure engaged: both index pools saturated "
                         "(no permit free to start another record); pausing "
-                        "Kafka partition reads"
+                        "Kafka partition reads; consumer group %s",
+                        self.kafka_config.group_id,
                     )
                 elif scheduler_full:
                     self.logger.warning(
                         "Backpressure engaged: fair-scheduling buffer full "
-                        "(%d/%d messages); pausing Kafka partition reads",
+                        "(%d/%d messages); pausing Kafka partition reads; consumer group %s",
                         self._scheduler.pending_count  # type: ignore[union-attr]
                         + self.__held_beside_scheduler(),
                         self.fair_scheduler_config.max_buffered_messages,
+                        self.kafka_config.group_id,
                     )
                 else:
                     self.logger.warning(
                         "Backpressure engaged: tasks waiting for indexing "
-                        "admission %s; pausing Kafka partition reads",
+                        "admission %s; pausing Kafka partition reads; consumer group %s",
                         budget.describe(),
+                        self.kafka_config.group_id,
                     )
         else:
             # A partition remains paused while one of its messages is in flight;
@@ -1182,7 +1187,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 self.consumer.resume(*resumable)
             self._admission_paused = False
             if self._backpressure_episode.cleared(time.monotonic()):
-                self.logger.info("Backpressure cleared: %s", budget.describe())
+                self.logger.info(
+                    "Backpressure cleared: %s; consumer group %s", budget.describe(), self.kafka_config.group_id
+                )
 
     def __parallel_dispatch(self) -> bool:
         """Whether several records from one partition may run at once.
@@ -3130,6 +3137,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         message.topic, self.kafka_config.group_id, message_id, message_value,
                         reason="envelope_rejected", attempts=1,
                     )
+                    await keep_stale_delete(self.disposition_sink, message.topic, parsed, e)
                     return None
                 except (ValidationError, TypeError) as e:
                     # Valid JSON that is not a StreamMessage never becomes one: poison, as in the Redis twin.
@@ -3803,6 +3811,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             topic=message.topic,
             # A record always has the broker's timestamp; a stand-in for one may not.
             published_at_ms=getattr(message, "timestamp", None),
+            not_before=parsed_message.payload.get("_retry_not_before"),
         )
         timeline.note(**late_fields(parsed_message))
 

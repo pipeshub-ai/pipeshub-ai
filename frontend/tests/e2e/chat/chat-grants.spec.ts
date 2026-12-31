@@ -15,7 +15,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
-import { emulateTouchScreen } from '../helpers/touch.helper';
+import { emulateTouchScreen, touchBox } from '../helpers/touch.helper';
 
 const SESSION_ID = 'conv-bgui7';
 const ASK = 'Post the Q3 numbers to #sales and check onyx.app for the pricing page';
@@ -153,7 +153,7 @@ test.describe('Chat — Permissions in this chat (BGUI-7)', () => {
 
       const button = page.getByTestId('chat-grants-button');
       await expect(button).toHaveAccessibleName('Permissions in this chat');
-      if (phone) expect((await button.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      if (phone) expect((await touchBox(button)).height).toBeGreaterThanOrEqual(44);
       await button.click();
 
       const panel = page.getByTestId('chat-grants-panel');
@@ -163,7 +163,7 @@ test.describe('Chat — Permissions in this chat (BGUI-7)', () => {
       await expect(rows.nth(0)).toContainText('Allowed on Nov 8');
       await expect(rows.nth(1)).toContainText('onyx.app');
       const remove = panel.getByRole('button', { name: 'Remove Slack: Send message to #sales' });
-      if (phone) expect((await remove.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      if (phone) expect((await touchBox(remove)).height).toBeGreaterThanOrEqual(44);
       expect(await axeViolations(page, ['[data-testid="chat-grants-panel"]', '[data-testid="chat-grants-button"]'])).toEqual([]);
       await shoot(page, `01-list-${l.name}`);
 

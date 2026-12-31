@@ -347,7 +347,8 @@ async def test_a_page_read_in_a_callers_transaction_leaves_its_settings_as_they_
         async def settings(tx) -> list[str]:
             return [await tx.fetchval("SELECT current_setting($1)", n) for n in callers]
         with _bound(org):
-            await p._txn(t).run(lambda tx: tx.fetch("SELECT set_config(n, v, true) FROM unnest($1::text[], $2::text[]) AS s(n, v)", list(callers), list(callers.values())))
+            sets = ", ".join(f"set_config('{n}', '{v}', true)" for n, v in callers.items())
+            await p._txn(t).run(lambda tx: tx.fetch("SELECT " + sets))
             before = await p._txn(t).run(settings)
             rows = await p.get_neighbors_for_nodes_by_relationship_types(["hub"], "blocks", ["CALLS"], "inbound", limit=10, after="", transaction=t)
             rows += await p.get_neighbors_for_nodes_by_relationship_types(["hub"], "blocks", ["CALLS"], "inbound", limit=10, after=rows[-1]["cursor"], transaction=t)

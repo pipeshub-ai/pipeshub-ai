@@ -140,6 +140,9 @@ MAX_ARCHIVE_BYTES = 4 * 1024**3
 # before it is handed to the sweep: a busy shared daemon has taken over a minute (BUGS-A, rx5).
 REMOVE_WAIT_S = 120
 _ARCHIVE_SPOOL_BYTES = 16 * 1024**2
+# Uploads on the broker's disk at once, so together they take at most this many times ``MAX_ARCHIVE_BYTES`` of a disk
+# the host shares; the next one waits, still in memory.
+_DISK_UPLOADS = 4
 _ARCHIVE_CHUNK = 64 * 1024
 _PIDFILE_DIR = TMPFS
 _SIGNAL_RETRIES = 20
@@ -486,6 +489,7 @@ class DockerSandboxBroker:
         )
         self.ledger = AcquireLedger(clock)
         self._sandboxes: dict[str, _Sandbox] = {}
+        self._disk_uploads = asyncio.Semaphore(_DISK_UPLOADS)
         # Released sandboxes whose removal the daemon did not finish: sandbox id -> container id, retried by the sweep.
         self._removals: dict[str, str] = {}
         # What runs in a sandbox the broker removes on its own, by its FAREWELL_LABEL (GAPS-2), and when this process
@@ -2320,8 +2324,7 @@ class DockerSandboxBroker:
             await asyncio.sleep(0.05)
 
     async def put_archive(self, sandbox: _Sandbox, dest: str, stream: AsyncIterator[bytes]) -> None:
-        with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as spooled:
-            await _spool_archive(stream, spooled)
+        async with _spooled_archive(stream, self._disk_uploads) as spooled:
             try:
                 ok = await self._blocking(self._client().api.put_archive, sandbox.container_id, dest, spooled)
             except Exception as exc:
@@ -2338,8 +2341,7 @@ class DockerSandboxBroker:
         index = list(sandbox.spec.mounts).index(mount)
         inside = f"{_SEED_MOUNT}/{index}" + posixpath.normpath(dest)[len(mount.target) :]
         seeder = self._seeder_name(sandbox.sandbox_id)
-        with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as spooled:
-            await _spool_archive(stream, spooled)
+        async with _spooled_archive(stream, self._disk_uploads) as spooled:
             try:
                 ok = await self._blocking(self._client().api.put_archive, seeder, inside, spooled)
             except Exception as exc:
@@ -2706,8 +2708,30 @@ def _kept_member(member: tarfile.TarInfo, rest: str, links: set[str]) -> bool:
     return True
 
 
-async def _spool_archive(stream: AsyncIterator[bytes], file: IO[bytes]) -> None:
-    _ = await spool(stream, file, in_memory_bytes=_ARCHIVE_SPOOL_BYTES, max_bytes=MAX_ARCHIVE_BYTES)
+@contextlib.asynccontextmanager
+async def _spooled_archive(stream: AsyncIterator[bytes], disk: asyncio.Semaphore) -> AsyncIterator[IO[bytes]]:
+    """``stream`` as a rewound temporary file. One larger than the part kept in memory holds a place in ``disk`` from
+    before its first byte on disk until the file is gone; a smaller one is given as plain memory, since an HTTP client
+    that asks a spooled file for its descriptor moves it to disk."""
+    on_disk = False
+
+    async def counted() -> AsyncIterator[bytes]:
+        nonlocal on_disk
+        size = 0
+        async for chunk in stream:
+            size += len(chunk)
+            if size > _ARCHIVE_SPOOL_BYTES and not on_disk:
+                _ = await disk.acquire()
+                on_disk = True
+            yield chunk
+
+    try:
+        with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as file:
+            _ = await spool(counted(), file, in_memory_bytes=_ARCHIVE_SPOOL_BYTES, max_bytes=MAX_ARCHIVE_BYTES)
+            yield file if on_disk else io.BytesIO(file.read())
+    finally:
+        if on_disk:
+            disk.release()
 
 
 def _volumes_of(listed: object) -> list[dict[str, Any]]:

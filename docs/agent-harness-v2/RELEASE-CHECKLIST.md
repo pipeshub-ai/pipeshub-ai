@@ -49,26 +49,32 @@ its check passes on the release commit.
 - [ ] **Release images are signed, and installs refuse unsigned ones** (ADR-SEC-05).
   1. **Before anything else, restrict who may create `v*` tags.** The signature says "this workflow, on a `v*` tag",
      and a pushed tag runs the workflow file of its own commit: without this rule, anyone with write access can tag an
-     edited copy that asks for no reviewer and signs as the release. Settings > Rules > Rulesets > New ruleset >
+     edited copy that asks for no reviewer, signs as the release and takes the Docker Hub token. Settings > Rules > Rulesets > New ruleset >
      New tag ruleset:
      - Name `release tags`; Enforcement status **Active**.
-     - Bypass list: only the people who cut releases (the repository admin role, or the release maintainers' team),
-       bypass mode **Always**. Not "GitHub Actions" and not the write role.
+     - Bypass list: the repository admin role only, bypass mode **Always**. Not "GitHub Actions" and not the write role.
+       Whoever is on it holds the Docker Hub token and can publish without an approval.
      - Target tags: **Include by pattern** `v*` and, as a second pattern, `v*/**/*` (`*` stops at a slash). No
        exclusions.
      - Rules: **Restrict creations**, **Restrict updates**, **Restrict deletions**.
 
-     The release refuses to sign when it reads no active tag ruleset with both patterns, creations and updates. It
+     A run from a tag refuses to build or sign when it reads no active tag ruleset with both patterns, creations and updates. It
      cannot read the bypass list, so check that by hand. Nor can it protect against a tag that drops the check: only
      the ruleset does that.
   2. Create the `release-signing` environment with a maintainer as required reviewer, then set the repository variable
      `RELEASE_SIGNING=keyless` (the preflight refuses `key` here).
-  3. Push the release tag and approve the `sign` jobs. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
+     Create the `dockerhub-publish` environment too, with a maintainer as required reviewer and its deployments limited
+     to the tags `v*` and the branches `main` and `release/*`, and the `release-build` environment, with no reviewer and
+     its deployments limited to the tags `v*` alone. Put `DOCKERHUB_TOKEN` in all three environments. Once no
+     release run is unfinished (a re-run uses the workflow of its own tag, which may still need it), delete the
+     repository's copy; `DOCKERHUB_USERNAME` stays a repository secret. Every run of `release-publish.yml`, a rehearsal
+     included, stops before it builds until this is done.
+  3. Push the release tag and approve the `approve` job: signing and publishing follow once every check has passed. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
      --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
      --certificate-oidc-issuer https://token.actions.githubusercontent.com` succeeds, and `image-digests.txt` is on
      the GitHub release.
   4. After the first signed release: set `IMAGE_VERIFY_DEFAULT="require"` in `deployment/docker-compose/install.sh`.
-  5. Approve the `offline-bundle` jobs too. Check: each architecture's `pipeshub-offline-<version>-<arch>.manifest`,
+  5. The offline bundles, the chart and the GHCR copy follow on their own. Check: each architecture's `pipeshub-offline-<version>-<arch>.manifest`,
      its `.sigstore.json`, its parts and `sigstore-trusted-root.json` are on the GitHub release, and the job's "Check
      the bundle as install.sh will" step passed (ADR-SEC-06 D2).
   6. When Sigstore rotates its trusted root (a `cosign verify-blob` of a fresh signature fails offline): replace

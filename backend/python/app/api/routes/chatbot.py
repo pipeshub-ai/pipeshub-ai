@@ -60,6 +60,7 @@ from app.api.middlewares.identified_caller import (
     require_identified_caller,
     require_live_person,
 )
+from app.api.middlewares.token_policy import token_lacks_scope
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.ai_models import validate_reasoning_effort
@@ -179,6 +180,7 @@ from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
 from app.services.storage_documents import parse_upload_limit
+from app.services.vector_db.org_delete import count_fixed_name_points
 from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
@@ -246,6 +248,8 @@ class ChatQuery(BaseModel):
     historyLabel: dict[str, Any] | None = None
     # The records the answers in it used (`recordIds`) and whether they are all named (`complete`); absent, not known.
     sourcesGiven: dict[str, Any] | None = None
+    # The turn is given none of the chat's earlier turns, though it has some: nor is it told of their files (`told_files`).
+    thisRunFilesOnly: bool = False
     filters: dict[str, Any] | None = None
     retrievalMode: str | None = "HYBRID"
     quickMode: bool | None = False
@@ -545,15 +549,13 @@ async def _selected_model_key(
     config_service: ConfigurationService, model_key: str | None, model_name: str | None,
 ) -> str | None:
     """The key of the model this turn runs, for its budget: the entry `get_llm_for_chat` builds, with the same
-    selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the first entry).
+    selection and fallbacks (a key, else a name, else the default; an unmatched one falls back to the default too).
     None reads as the default model: no selection, or none configured (which the build refuses)."""
     if model_key is None and model_name is None:
         # `get_model_config`'s own test for no selection: an empty name is a name that matches nothing.
         return None
     selected, _ = await get_model_config(config_service, model_key, model_name)
-    if isinstance(selected, list):
-        selected = selected[0] if selected else None
-    key = selected.get("modelKey") if isinstance(selected, dict) else None
+    key = selected.get("modelKey")
     return key if isinstance(key, str) and key else None
 
 
@@ -587,7 +589,8 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
 
     Returns:
         Tuple of (model_config, ai_models_config) where:
-        - model_config: The specific LLM configuration for the selected model
+        - model_config: The specific LLM configuration for the selected model. A key or name that is not set up gets the
+          default model, and with none marked default the first one.
         - ai_models_config: The full AI models configuration object
     """
 
@@ -641,7 +644,7 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
     if not llm_configs:
         raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
 
-    return llm_configs, ai_models
+    return _find_config_by_default(llm_configs) or llm_configs[0], ai_models
 
 def chat_model_name(llm_config: dict[str, Any], model_key: str | None, model_name: str | None) -> str:
     """The model name a chat request runs on: the one asked for when the selected entry is that
@@ -672,10 +675,6 @@ async def get_llm_for_chat(
         llm_config, ai_models_config = await get_model_config(config_service, model_key, model_name)
         if not llm_config:
             raise LLMNotConfiguredError(LLM_MISSING_FOR_CHAT)
-
-        # Handle list of configs - extract first one if we got a list
-        if isinstance(llm_config, list):
-            llm_config = llm_config[0]
 
         model_provider = llm_config.get("provider")
         llm = await build_chat_model(
@@ -2599,6 +2598,23 @@ async def erase_org(
         raise HTTPException(status_code=500, detail=action_failed("erase this organization's chat data")) from e
 
 
+@router.post("/chat/org/memory-entries")
+async def org_memory_entries(
+    retrieval_service: RetrievalService = Depends(get_retrieval_service),
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
+) -> dict[str, int]:
+    """How many entries the memory index still holds for a deleted org. Counted only: the harness worker's hourly round deletes
+    them, and Node's org erasure job does not end before this is 0."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Service token must carry orgId")
+    try:
+        left = await count_fixed_name_points(org_id, retrieval_service.collection_registry, retrieval_service.vector_db_service)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("count this organization's memory entries")) from e
+    return {"left": left}
+
+
 class TraceEraseRequest(BaseModel):
     """A conversation being erased and its runs, whose Opik traces go (cleanup audit, Opik item)."""
 
@@ -3157,6 +3173,7 @@ async def _stream_chat_via_agent_loop(
         "previous_conversations": previous_conversations,
         "historyLabel": query_info.historyLabel,
         "sourcesGiven": query_info.sourcesGiven,
+        "thisRunFilesOnly": query_info.thisRunFilesOnly,
         "filters": effective_filters,
         "allowedFilters": query_info.allowedFilters,
         "connectionLimit": connection_limit(user),
@@ -3182,6 +3199,7 @@ async def _stream_chat_via_agent_loop(
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),
+        "canWriteSkills": not token_lacks_scope(user, OAuthScopes.SKILL_WRITE),
     }
     query_dict.update(extension_fields)
     user_info = {

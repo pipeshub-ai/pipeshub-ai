@@ -10,6 +10,8 @@ import {
   AppendedTurn,
   FirstTurnInput,
 } from '../services/conversation/turn/turn-extension';
+import { withUnnamedWords } from '../../agent-harness/domain/sources-given';
+import { repeatsThread } from '../services/conversation/http/thread-turn';
 import { FollowUpBody } from './follow-up-turn';
 import { openConversation } from './non-streaming-chat';
 import { sentRunId } from '../services/conversation/turn/turn-run';
@@ -101,7 +103,7 @@ export async function createPlainFirstTurn(
     body.reasoningEffort,
   );
   const session = sessionFields(input, authorUserId, orgId);
-  const [{ conversation, userRow }, sourcesGiven] = await Promise.all([
+  const [{ conversation, userRow }, given] = await Promise.all([
     openConversation(session, userMessage),
     // Said, not left out: an answer with none is from before it was kept, or can't say what it was given.
     givenWithPicks(
@@ -117,13 +119,15 @@ export async function createPlainFirstTurn(
       },
     ),
   ]);
+  const unnamedWords = repeatsThread(input.req);
   return {
     conversation,
     userRow,
     run: {
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
-      sourcesGiven,
+      sourcesGiven: unnamedWords ? withUnnamedWords(given) : given,
+      ...(unnamedWords && { unnamedWords: true as const }),
       ...sentRunId(body),
     },
   };

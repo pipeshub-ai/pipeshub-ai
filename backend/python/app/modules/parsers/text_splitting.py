@@ -11,11 +11,16 @@ from __future__ import annotations
 
 import re
 import threading
+from typing import TYPE_CHECKING
 
 import pysbd
 import pysbd.languages
 from lingua import Language as LinguaLanguage
 from lingua import LanguageDetector, LanguageDetectorBuilder
+from pysbd.utils import TextSpan
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 # Rule-based sentence segmentation (pysbd) has a soft practical limit far below
 # spaCy's 1M-char max_length; keep blocks well under what any downstream
@@ -148,6 +153,27 @@ _LANGUAGE_ALIASES = {
 _SEGMENTER_CACHE = threading.local()
 
 
+class _Segmenter(pysbd.Segmenter):
+    """pysbd, finding each sentence in the text again from where its last search for the same words stopped.
+
+    pysbd restarts at the top for every sentence, so a block of thousands of equal ones ("!") took their count squared."""
+
+    def sentences_with_char_spans(self, sentences: list[str]) -> list[TextSpan]:
+        searches: dict[str, Iterator[re.Match[str]]] = {}
+        spans: list[TextSpan] = []
+        prior_end = 0
+        for sentence in sentences:
+            if sentence not in searches:
+                searches[sentence] = re.finditer(rf"{re.escape(sentence)}\s*", self.original_text)
+            # A match passed over ends at or before ``prior_end``, which only grows: no later turn would take it.
+            for match in searches[sentence]:
+                if match.end() > prior_end:
+                    spans.append(TextSpan(match.group(), match.start(), match.end()))
+                    prior_end = match.end()
+                    break
+        return spans
+
+
 def _get_segmenter(language: str) -> "pysbd.Segmenter":
     lang = _LANGUAGE_ALIASES.get(language, language)
     if lang not in _PYSBD_SUPPORTED:
@@ -158,7 +184,7 @@ def _get_segmenter(language: str) -> "pysbd.Segmenter":
     if segmenter is None:
         # clean=False preserves the original text verbatim so embedded
         # sentences match the source block exactly (no whitespace mangling).
-        segmenter = pysbd.Segmenter(language=lang, clean=False)
+        segmenter = _Segmenter(language=lang, clean=False)
         _SEGMENTER_CACHE.cache[lang] = segmenter
     return segmenter
 

@@ -248,7 +248,7 @@ def test_failed_revision_rolls_back_cleanly(db, tmp_path):
         assert c.execute("SELECT note FROM probe.t1 LIMIT 1").fetchone() is None
         versions = {v for (v,) in c.execute("SELECT version_num FROM kernel.alembic_version")}
         # the probe fails mid-run; the branches that ran before it (in an order Alembic does not fix) are complete revisions, never partial
-        assert "probe_0001" in versions and all(v == "probe_0001" or v.startswith(("kernel_", *(f"{b}_" for b in (*MODULES, "graph", "kg", "harness")))) for v in versions)
+        assert "probe_0001" in versions and all(v == "probe_0001" or v.startswith(("kernel_", *(f"{b}_" for b in (*MODULES, "graph", "kg", "harness", "ingest")))) for v in versions)
     assert epochs(cluster, name)["probe"] == (1, 0)
     write_probe(tmp_path)                                                              # the fix is a plain re-run
     r = run_migrate(url, **env)
@@ -350,16 +350,16 @@ def test_ensure_partitioned_index_on_a_nested_tree(autocommit):
     assert len(rows) == 5 and all(v for _, v in rows)                                  # root, p_a, p_b, two leaves
 
 
-def test_ensure_partitioned_index_can_be_partial(autocommit):
+def test_ensure_partitioned_index_can_be_partial_and_keep_columns_beside_its_key(autocommit):
     cluster, name, conn = autocommit
     conn.exec_driver_sql("""
       CREATE TABLE d.q (org_id text NOT NULL, kind text, k text) PARTITION BY LIST (org_id);
       CREATE TABLE d.q_a PARTITION OF d.q FOR VALUES IN ('a');
       CREATE TABLE d.q_b PARTITION OF d.q DEFAULT""")
     conn.exec_driver_sql("INSERT INTO d.q_a VALUES ('a', 'x', 'k1')")                                 # one leaf holds a row (built concurrently), the other is empty
-    ddl.ensure_partitioned_index(conn, "d.q", "q_k", "org_id, k", where="kind = 'x'")
+    ddl.ensure_partitioned_index(conn, "d.q", "q_k", "org_id", where="kind = 'x'", include="k")
     rows = conn.exec_driver_sql("SELECT pg_get_indexdef(indexrelid), indisvalid FROM pg_index WHERE indexrelid::regclass::text LIKE 'd.%%q%%k'").all()
-    assert len(rows) == 3 and all(v and "WHERE (kind = 'x'::text)" in d for d, v in rows)           # root and both leaves
+    assert len(rows) == 3 and all(v and "(org_id) INCLUDE (k) WHERE (kind = 'x'::text)" in d for d, v in rows)      # root and both leaves
 
 
 def test_ensure_months_creates_the_coming_months_and_drops_the_old_ones(autocommit):
@@ -1357,7 +1357,7 @@ def test_the_jobs_role_reads_the_organisation_gauges_only_through_functions_and_
             c.execute("INSERT INTO identity.org_auth_config (org_id, id, auth_steps, created_at, updated_at) VALUES (%s, %s, '[1]', now(), now())", (org, "a" * 24))
         assert c.execute(*policies).fetchone()[0] == len(swept)
         assert [tuple(x) for x in c.execute(*grants)] == families
-        as_jobs(c, (), 13)      # every identity table refused (identity_0008 adds org_slugs), the gauges still answer
+        as_jobs(c, (), 14)      # every identity table refused (identity_0008 adds org_slugs, identity_0014 used_addresses), the gauges still answer
         for fn in gauges:
             who = [r[0] for r in c.execute("SELECT r.rolname FROM pg_roles r WHERE has_function_privilege(r.oid, %s::regprocedure, 'EXECUTE') AND NOT r.rolsuper ORDER BY 1", (f"identity.{fn}()",))]
             assert who == ["pipeshub_jobs", "pipeshub_vetted_identity"], who      # the grant, and the owner
@@ -1787,6 +1787,11 @@ KV_MATRIX = [
     ("connectors", "/services/vectordb/embedding_pin/records", True, False),               # pins are written by indexing and query
     ("connectors", "/services/vectordb/embedding_epochx", True, False), ("connectors", "/services/vectordb/collection_manifest", True, False),
     ("connectors", "/services/vectordb/precision_verdict", True, False),
+    # the memory collection's own manifest entry, which the harness worker records on the connectors login (platform_0033): that key alone
+    *[(r, "/services/vectordb/collection_manifest/memory", True, True) for r in ("connectors", "indexing", "query")],
+    ("kv", "/services/vectordb/collection_manifest/memory", False, False),
+    *[("connectors", f"/services/vectordb/collection_manifest/{other}", True, False)
+      for other in ("records", "entities", "memoryx", "memory/x", "memory_records", "Memory", "")],
     ("indexing", "/services/vectordb/embedding_pin/records", True, True), ("query", "/services/vectordb/embedding_pin/records", True, True),
     ("connectors", "/services/agents/parked-turns/c1", True, False), ("connectors", "/services/smtp", False, False),
     ("connectors", "/services/slackBot", False, False), ("connectors", "/services/auth/google", False, False),
@@ -2101,7 +2106,8 @@ def test_in_enforce_connectors_writes_the_epoch_keys_of_a_cleanup_and_no_pin_or_
         # The refusal itself is the proof: other roles write these keys elsewhere in this database, so their
         # presence afterwards says nothing about this role.
         for key in ("/services/vectordb/embedding_pin/records", "/services/vectordb/embedding_pin/records/o1",
-                    "/services/vectordb/collection_manifest", "/services/vectordb/embedding_epochs/records"):
+                    "/services/vectordb/collection_manifest", "/services/vectordb/collection_manifest/records",
+                    "/services/vectordb/embedding_epochs/records"):
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute(UPSERT, (key,))
             c.rollback()
@@ -2482,6 +2488,35 @@ def test_platform_0032_downgrades_to_the_matrix_of_platform_0031_and_upgrades_ag
                          (generation,)).fetchone() is not None
         assert c.execute("DELETE FROM platform.kv_entries WHERE key = %s RETURNING true",
                          ("/services/memory_index/watermark/o1/memory/person/u1",)).fetchone() is not None
+        c.rollback()
+
+
+def test_platform_0033_downgrades_to_the_matrix_of_platform_0032_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    entry = "/services/vectordb/collection_manifest/memory"
+    kept = {"query": "/services/memory_index/watermark/o1/memory/generation",      # platform_0032's reset
+            "connectors": "/services/vectordb/embedding_epoch/memory/current"}     # platform_0010's epochs
+
+    def keeps_the_earlier_grants():
+        for role, key in kept.items():
+            with _as(cluster, name, role) as c:
+                c.execute(UPSERT, (key,))
+                c.rollback()
+
+    assert run_migrate(url, "downgrade", "platform_0032", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (entry,))
+    keeps_the_earlier_grants()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    keeps_the_earlier_grants()
+    with _as(cluster, name, "connectors") as c:                                 # the entry's first write and its later change
+        assert c.execute(UPSERT, (entry,)).fetchone() is not None
+        assert c.execute("UPDATE platform.kv_entries SET value = 'w2' WHERE key = %s AND value = 'w' RETURNING true", (entry,)).fetchone() is not None
         c.rollback()
 
 

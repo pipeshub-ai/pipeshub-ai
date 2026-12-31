@@ -41,6 +41,7 @@ export function mapAgentModelToAvailable(model: AgentConfiguredModel): Available
     isMultimodal: model.isMultimodal,
     modelType: model.modelType,
     ...(model.defaultReasoningEffort && { defaultReasoningEffort: model.defaultReasoningEffort }),
+    ...(model.customReasoningEffort && { customReasoningEffort: model.customReasoningEffort }),
   };
 }
 

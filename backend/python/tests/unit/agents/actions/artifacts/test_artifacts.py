@@ -917,6 +917,14 @@ class TestRecordDownloadLinksAreRemembered:
         }
 
 class TestListArtifacts:
+    async def test_files_that_cannot_be_read_are_told_as_that(self) -> None:
+        registry = MagicMock()
+        registry.list_for_conversation = AsyncMock(side_effect=RuntimeError("db down"))
+        manager, _ = _make_manager(registry=registry)
+        success, payload = await manager.list_artifacts()
+        assert success is False
+        assert "could not be read" in json.loads(payload)["error"] and "db down" not in payload
+
     async def test_lists_artifacts_with_lineage(self) -> None:
         metadata = _make_metadata(
             derived_from_code_artifact_id="code-1", derived_from_code_version=2,

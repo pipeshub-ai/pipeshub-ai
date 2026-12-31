@@ -42,6 +42,22 @@ docker rm -f my-graph-neo4j my-graph-arango
 
 Wait for both servers to accept connections before the first run (Neo4j takes about 20 seconds).
 
+## PostgreSQL
+
+The PostgreSQL graph store needs a migrated database: `PG_CORE_URL` with `PG_POOLER=none`, as `scripts/prepare_pg_test_db.sh` prints them. Unset, its cases skip. Two kinds of test run on it:
+
+- A shared file here lists `"postgres"` in its fixture's params (or a parametrize call), beside `"neo4j"` and `"arango"`, and connects with `connect_postgres` (`tests/integration/real_graph.py`): a fresh org, every call bound to it, its graph rows removed afterwards. Use this where the test seeds and reads through the provider's methods.
+- A twin in `postgres/`, where the shared test seeds or reads with Cypher or AQL.
+
+`backend-matrix` runs the shared files' Neo4j and ArangoDB cases; `pg-runtime` runs their PostgreSQL cases, in every file `scripts/pg_shared_graph_files.py` finds, so a new `"postgres"` param needs no workflow change. To run them the same way on a throwaway server, with no venv and without touching a running install:
+
+```bash
+scripts/pg_graph_it_local.sh                                              # every shared file's PostgreSQL cases
+scripts/pg_graph_it_local.sh tests/integration/graph_db/postgres/test_x.py -x   # any pytest arguments, from backend/python
+```
+
+It needs the images `./install.sh --build` makes (`pipeshubai/postgres:18-11`, `pipeshubai/pipeshub-migrate:local`, `pipeshubai/pipeshub-ai:local`); `DOCKER="sudo docker"` where your user cannot reach Docker.
+
 ## Gate mode
 
 `PCC_GATE=1` is for CI gates: a missing variable or an unreachable server fails the test, so a gate cannot pass by skipping everything.

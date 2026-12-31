@@ -42,6 +42,7 @@ from app.core import envelope, org_context
 from app.core.db import DbConfig, KernelDB
 from app.core.org_context import OrgContext, bind
 from app.models.entities import FileRecord, RecordType
+from app.services.graph_db.postgres.kg import bootstrap
 from app.services.graph_db.postgres.kg.worker import KgWorker
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.services.messaging.config import MessageBrokerType, RedisStreamsConfig
@@ -387,9 +388,11 @@ class KgLoad(Component):
     async def settle(self, seconds: float) -> None:
         self.passes_at_stop = self.worker.passes if self.worker else 0
 
-        async def drained() -> bool:
-            return await self._log_rows() == 0 and self.worker is not None and self.worker.passes > self.passes_at_stop + 1
-        await until(drained, seconds)
+        async def settled() -> bool:
+            # An empty log is not the end: a connector that was away while one of its records was projected is off the readers, with that record under no connector, until its next turn copies it.
+            return (await self._log_rows() == 0 and self.worker is not None and self.worker.passes > self.passes_at_stop + 1
+                    and not await bootstrap.candidates(self.db, self.org))
+        await until(settled, seconds)
 
     async def check(self) -> list[str]:
         from tests.integration.graph_db.postgres.kg_fresh import (

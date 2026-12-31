@@ -11,7 +11,7 @@ Every provider query that filters on deletion builds its clause from here, so
 from collections.abc import Mapping
 from enum import Enum
 
-from app.config.constants.arangodb import ProgressStatus
+from app.config.constants.arangodb import Connectors, DeleteSource, ProgressStatus
 
 
 class RecordVisibility(str, Enum):
@@ -46,6 +46,15 @@ def sql_live_record(alias: str) -> str:
 HAS_INDEXED_COPY = "hasIndexedCopy"
 
 
+#: The revision (``externalRevisionId``) the indexed copy was made from.
+INDEXED_REVISION = "indexedRevisionId"
+#: Where a run leaves a record it could not index, until somebody sends it again. EMPTY clears the flag itself.
+ENDED_WITHOUT_AN_INDEX = frozenset({
+    ProgressStatus.FAILED.value, ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value, ProgressStatus.PASSWORD_PROTECTED.value,
+    ProgressStatus.ENABLE_MULTIMODAL_MODELS.value, ProgressStatus.AUTO_INDEX_OFF.value,
+})
+
+
 def indexed_copy_fields(indexing_status: object) -> dict[str, bool]:
     """The ``hasIndexedCopy`` write that goes with an ``indexingStatus`` write."""
     status = getattr(indexing_status, "value", indexing_status)
@@ -56,16 +65,40 @@ def indexed_copy_fields(indexing_status: object) -> dict[str, bool]:
     return {}
 
 
+def holds_replaced_text(record: Mapping[str, object]) -> bool:
+    """Whether the indexed copy of ``record`` is of a text the client has replaced since. Custom source only: there the
+    revision is the content's checksum."""
+    revision, indexed = record.get("externalRevisionId"), record.get(INDEXED_REVISION)
+    return record.get("connectorName") == Connectors.CUSTOM_SOURCE.value and bool(indexed) and bool(revision) and indexed != revision
+
+
+def revision_fields_of_copy(copy: Mapping[str, object], new_status: object) -> dict[str, object]:
+    """What a waiting ``copy`` stores of its content when its twin ends: the revision it is now indexed at, or that the
+    replaced text it was indexed with is out of search. Nothing for a connector other than a custom source."""
+    if copy.get("connectorName") != Connectors.CUSTOM_SOURCE.value:
+        return {}
+    if new_status == ProgressStatus.COMPLETED.value:
+        return {INDEXED_REVISION: copy.get("externalRevisionId")}
+    return {HAS_INDEXED_COPY: False} if new_status in ENDED_WITHOUT_AN_INDEX and holds_replaced_text(copy) else {}
+
+
+def taken_index_fields(indexing_status: object, virtual_record_id: str | None) -> dict[str, str | None]:
+    """The virtual record a file takes over with another file's status: only with COMPLETED, together with an index that exists.
+    A failure has none to share, and an EMPTY file may still have the stored copy of its earlier text: the file keeps its own id."""
+    status = getattr(indexing_status, "value", indexing_status)
+    return {"virtualRecordId": virtual_record_id} if status == ProgressStatus.COMPLETED.value else {}
+
+
 def reference_still_stands(
-    reference: Mapping[str, object], new_status: object, virtual_record_id: str | None, run_md5: str | None = None,
+    reference: Mapping[str, object], new_status: object, virtual_record_id: str | None, run_md5: str | None,
 ) -> bool:
     """Whether the copies waiting on ``reference`` may take ``new_status`` and ``virtual_record_id`` from it.
 
     A caller read both before the store read the reference's checksum, which says who waits. A record sent for indexing
     again in between has the checksum of its new content while ``virtual_record_id`` still holds the old one. A field
-    the reference does not hold says nothing against it. ``run_md5``, when given, is the checksum of the content the
-    status is about: a run of older content says nothing about the content the reference holds now."""
-    if run_md5 is not None and reference.get("md5Checksum") != run_md5:
+    the reference does not hold says nothing against it. ``run_md5`` is the checksum of the content the status is about:
+    a run of older content, or of content nobody can name (None), says nothing about the content the reference holds now."""
+    if run_md5 is None or reference.get("md5Checksum") != run_md5:
         return False
     status = getattr(new_status, "value", new_status)
     if status not in (ProgressStatus.COMPLETED.value, ProgressStatus.EMPTY.value):
@@ -85,8 +118,13 @@ def is_readable_record(record: Mapping[str, object]) -> bool:
     """Whether a read by id can serve the record's stored content: searchable, or
     parsed on demand for its current revision. Search itself keeps the gate above."""
     # A record without a revision stores under None, so None matches None (as parse_now_marker does).
-    return is_searchable_record(record) or (
-        record.get("parseNowStatus") == "STORED" and record.get("parseNowRev") == record.get("contentRev")
+    if is_searchable_record(record):
+        return True
+    if record.get("parseNowStatus") != "STORED" or record.get("parseNowRev") != record.get("contentRev"):
+        return False
+    # A push names its text in ``externalRevisionId`` (its sha256) and leaves both of the fields above of the one before.
+    return record.get("connectorName") != Connectors.CUSTOM_SOURCE.value or (
+        bool(record.get("parseNowRev")) and str(record.get("externalRevisionId") or "").startswith(str(record["parseNowRev"]))
     )
 
 
@@ -183,6 +221,16 @@ def is_live_record(record: object) -> bool:
     if isinstance(record, Mapping):
         return record.get("isDeleted") is not True
     return getattr(record, "is_deleted", False) is not True
+
+
+def in_connector_trash(record: object | None) -> bool:
+    """Whether a stored document or ``Record`` is in the trash because its connector put it there: the source had
+    deleted it, or a filter left it out. A sync that sees the item again writes it as new, which restores it: a metadata
+    or permission update leaves it in the trash. One a user deleted stays there until the purge."""
+    if record is None or is_live_record(record):
+        return False
+    source = record.get("deleteSource") if isinstance(record, Mapping) else getattr(record, "delete_source", None)
+    return source == DeleteSource.CONNECTOR
 
 
 def matches_visibility(record: object, visibility: RecordVisibility) -> bool:

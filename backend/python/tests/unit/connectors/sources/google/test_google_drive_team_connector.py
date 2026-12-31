@@ -109,6 +109,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
@@ -160,6 +161,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         mock_sync_point = AsyncMock()
         mock_sync_point.read_sync_point = AsyncMock(return_value=None)
         mock_sync_point.update_sync_point = AsyncMock()
+        mock_sync_point.rewrite_sync_point = AsyncMock(return_value={})
         MockSyncPoint.return_value = mock_sync_point
 
         from app.connectors.sources.google.drive.team.connector import (
@@ -180,6 +182,7 @@ def _make_connector(existing_record=None, user_with_permission=None, user_by_id=
         dep.on_record_content_update = AsyncMock()
         dep.on_updated_record_permissions = AsyncMock()
         dep.add_permission_to_record = AsyncMock()
+        dep.replace_record_grants = AsyncMock()
         dep.get_roles_on_record = AsyncMock(return_value=({}, {}))
         dep.inheritance_when_unreadable = AsyncMock(return_value=False)
         dep.get_all_active_users = AsyncMock(return_value=[])
@@ -3675,6 +3678,14 @@ class TestResolveExplicitUser:
         assert result.email == "u@x.com"
         assert result.is_active is True
 
+    @pytest.mark.asyncio
+    async def test_success_logs_the_user_id_at_debug_and_never_the_email(self, caplog) -> None:
+        conn = _make_connector(user_by_id={"_key": "u1", "email": "reader@example.com", "isActive": True})
+        with caplog.at_level(logging.DEBUG, logger=conn.logger.name):
+            await resolve_explicit_user(conn.logger, conn.data_entities_processor, "uid-1")
+        assert_not_logged(caplog.records, "reader@example.com")
+        logged_line(caplog.records, logging.DEBUG, "uid-1")
+
 
 # ===========================================================================
 # Tests: get_impersonation_candidates
@@ -3820,6 +3831,23 @@ class TestGetDriveServiceWithFallback:
         assert email == "b@x.com"
         assert result == "ok"
         assert len(attempted) == 2
+
+    @pytest.mark.asyncio
+    async def test_refused_candidate_is_logged_by_id_not_email(self, caplog) -> None:
+        conn = _make_connector()
+
+        async def call(service) -> str:
+            if service == "refused":
+                raise Exception("unauthorized_client")
+            return "ok"
+
+        with patch.object(conn, "_get_drive_service_for_user", new_callable=AsyncMock,
+                          side_effect=["refused", "sa-service"]), \
+                caplog.at_level(logging.DEBUG, logger=conn.logger.name):
+            await conn._get_drive_service_with_fallback([User(email="reader@example.com", user_id="uid-1")], call)
+
+        assert_not_logged(caplog.records, "reader@example.com")
+        logged_line(caplog.records, logging.WARNING, "uid-1")
 
     @pytest.mark.asyncio
     async def test_non_delegation_error_raised_immediately(self):

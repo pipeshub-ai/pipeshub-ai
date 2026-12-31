@@ -1,3 +1,4 @@
+import { shownTitle } from '../../../libs/utils/quoted-selection';
 import { performance } from 'perf_hooks';
 import { mapWithConcurrency } from '../../../libs/utils/concurrency.util';
 import {
@@ -352,7 +353,9 @@ export class SessionForkService<Tx> {
               sessionType: source.sessionType,
               agentKey: source.agentKey,
               // The copy sits next to its source in Recents, where one title twice reads as one chat listed twice.
-              title: source.title ? `${source.title} (copy)` : source.title,
+              title: source.title
+                ? `${shownTitle(source.title)} (copy)`
+                : source.title,
               modelInfo: source.modelInfo,
               durable: source.durable,
             },

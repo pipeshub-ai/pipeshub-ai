@@ -46,6 +46,7 @@ __all__ = [
     "list_summary",
     "entity_summary",
     "as_text",
+    "result_text",
     "parse_json_maybe",
     "bullet_list",
     "domain_of",
@@ -76,6 +77,17 @@ def as_text(content: Any) -> str | None:
     if isinstance(content, str):
         return content
     return str(content)
+
+
+def result_text(content: object) -> str | None:
+    """The text of a tool result, whether a string or text and image parts."""
+    if isinstance(content, list):
+        texts = [
+            text for part in content
+            if isinstance(text := getattr(part, "text", None), str)
+        ]
+        return "\n".join(texts) if texts else None
+    return as_text(content)
 
 
 def parse_json_maybe(content: Any) -> dict[str, Any] | list[Any] | None:

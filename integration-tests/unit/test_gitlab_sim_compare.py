@@ -10,10 +10,12 @@ from __future__ import annotations
 import copy
 
 import pytest
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 
 from connectors.gitlab.sim_world import KNOWN_GAPS, Scope, compare, norm, wanted_records
 
 PRIVATE, PUBLIC = 10, 11
+MERGE_REQUEST = merge_request_key(103)      # what PipesHub stores the oracle's merge request 103 under
 USERS = [{"id": i, "username": n, "email": f"{n}@example.com", "state": s}
          for i, (n, s) in enumerate([("admin", "active"), ("dev", "active"), ("rita", "active"), ("gus", "active"),
                                      ("blocked", "blocked"), ("olga", "active")], start=1)]
@@ -83,7 +85,7 @@ def test_a_faithful_sync_has_no_difference() -> None:
 
 def test_what_the_sync_wants_leaves_out_the_dotfile_the_internal_upload_and_the_other_project() -> None:
     wanted = set(wanted_records(ORACLE, SCOPE))
-    assert wanted == {"101", "102", "103", "/acme/widgets/-/blob/HEAD/src/app.py", "/acme/widgets/-/tree/HEAD/src",
+    assert wanted == {"101", "102", MERGE_REQUEST, "/acme/widgets/-/blob/HEAD/src/app.py", "/acme/widgets/-/tree/HEAD/src",
                       "/api/v4/projects/10/uploads/abc/shot.png"}
 
 
@@ -112,7 +114,7 @@ def test_a_stranger_who_reads_is_a_leak() -> None:
 
 def test_planted_missing_grant_is_caught() -> None:
     seen = faithful()
-    seen["rita@example.com"].discard("r:103")                                    # a reporter loses the merge request
+    seen["rita@example.com"].remove(f"r:{MERGE_REQUEST}")                        # a reporter loses the merge request
     problems = compare(ORACLE, SCOPE, live(), seen)
     assert types(problems) == {"DENIED:merge_request"} and problems[0]["user"] == "rita@example.com"
 
@@ -125,6 +127,13 @@ def test_missing_record_is_caught() -> None:
 def test_stale_record_is_caught() -> None:
     records = live() + [{"id": "r:gone", "externalRecordId": "999", "externalGroupId": "10-work-items", "recordName": "Gone"}]
     assert types(compare(ORACLE, SCOPE, records, faithful())) == {"STALE"}
+
+
+def test_a_merge_request_stored_under_its_bare_id_is_caught() -> None:
+    """GitLab may give an issue and a merge request the same id, so a merge request has a key of its own."""
+    records = [{**r, "externalRecordId": "103"} if r["externalRecordId"] == MERGE_REQUEST else r for r in live()]
+    problems = compare(ORACLE, SCOPE, records, faithful())
+    assert {(p["type"], p["record"]) for p in problems} == {("MISSING", MERGE_REQUEST), ("STALE", "103")}
 
 
 def test_a_record_of_another_project_is_stale() -> None:
@@ -160,7 +169,7 @@ def test_project_visibility_not_granted_is_the_known_gap_and_nothing_else() -> N
 
 def test_a_member_who_loses_a_private_project_is_not_the_known_gap() -> None:
     seen = faithful()
-    seen["gus@example.com"].discard("r:101")
+    seen["gus@example.com"].remove("r:101")
     assert types(compare(ORACLE, SCOPE, live(), seen)).isdisjoint(KNOWN_GAPS)
 
 
@@ -191,5 +200,5 @@ def test_what_the_sync_account_cannot_read_is_not_wanted() -> None:
 @pytest.mark.parametrize("who", ["admin", "dev", "rita", "gus"])
 def test_every_member_who_may_read_the_work_items_is_expected_to(who: str) -> None:
     seen = faithful()
-    seen[f"{who}@example.com"].discard("r:101")
+    seen[f"{who}@example.com"].remove("r:101")
     assert types(compare(ORACLE, SCOPE, live(), seen)) == {"DENIED:issue"}

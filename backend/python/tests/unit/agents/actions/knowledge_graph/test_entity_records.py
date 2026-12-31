@@ -2,6 +2,7 @@
 record-group scoping for ``search(entity_ids)``)."""
 import asyncio
 from dataclasses import replace
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -18,6 +19,7 @@ from app.agents.actions.knowledge_graph.ops.entity_records import (
     execute_find_records_by_entity,
     resolve_entity_virtual_ids,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval.entity_permissions import (
     SEARCH_SCOPE_MAX_ENTITIES,
     EntityAccessContext,
@@ -31,6 +33,7 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from harness_core.deadline import call_deadline
 from tests.support.cursor_config import cursor_config, printed_cursor
+from tests.support.hit_choice import choosing
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 CONTEXT = EntityAccessContext(
@@ -637,6 +640,58 @@ class TestAliasFamilyTotal:
         )
         assert text.startswith(NO_ACCESSIBLE_RECORDS_MSG)
         assert "they are on 4 readable record(s), each counted once" in text
+
+
+class TestAnAliasInTheAnswersList:
+    """``sourcesRead`` lists the records the other name of an entity comes from, or says that it can't."""
+
+    ALIAS: ClassVar[dict[str, Any]] = {"id": "short-1", "kind": "organization", "name": "Pinecrest", "recordIds": ["y0"]}
+
+    async def _ask(self, patched, monkeypatch, family: list[dict], *, records=None, **call) -> tuple[str, dict]:
+        monkeypatch.setattr(entity_records, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True))
+        monkeypatch.setattr(entity_records, "alias_family", AsyncMock(return_value=family))
+        patched[1].return_value = EntityRecordPage(records=[_row("x0")] if records is None else records, next_offset=None)
+        state = _state(**{ENTITY_INDEX_CACHE_KEY: {"full-1": {"type": "named_entity", "name": "Pinecrest Hospitality"}}})
+        _, text = await execute_find_records_by_entity(state, "full-1", **call)
+        return text, sources_read_of_state(state)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("count", "call"), [
+        (_counted(1, prefix="y"), {}),
+        # The name is shown whatever its count says.
+        (EntityAccessError("down"), {}),
+        (_counted(0), {"record_types": ["file"]}),
+    ], ids=["counted", "count failed", "none of the type asked for"])
+    async def test_it_lists_the_records_that_spell_the_alias(self, patched, monkeypatch, count, call) -> None:
+        patched[2].side_effect = [count]
+        text, read = await self._ask(patched, monkeypatch, [self.ALIAS], **call)
+        assert "Pinecrest (organization)" in text and "record_id=y0" not in text
+        assert read == {"recordIds": ["x0", "y0"], "complete": True}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("records", [None, []], ids=["a page", "no records"])
+    async def test_it_lists_them_where_the_reply_gives_no_numbers(self, patched, monkeypatch, records) -> None:
+        choosing(monkeypatch)()
+        text, read = await self._ask(patched, monkeypatch, [self.ALIAS, {**self.ALIAS, "id": "short-2", "recordIds": []}], records=records)
+        assert "Pinecrest (organization)" in text and "readable record(s)" not in text
+        assert read == {"recordIds": ["y0"] if records == [] else ["x0", "y0"], "complete": False}
+        patched[2].assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_alias_without_its_records_leaves_the_list_incomplete(self, patched, monkeypatch) -> None:
+        _, read = await self._ask(patched, monkeypatch, [self.ALIAS, {**self.ALIAS, "id": "short-2", "recordIds": []}])
+        assert read == {"recordIds": ["x0", "y0"], "complete": False}
+
+    @pytest.mark.asyncio
+    async def test_a_listing_with_no_records_that_names_an_alias_lists_the_aliass_records(self, patched, monkeypatch) -> None:
+        text, read = await self._ask(patched, monkeypatch, [self.ALIAS], records=[])
+        assert "Pinecrest (organization)" in text
+        assert read == {"recordIds": ["y0"], "complete": True}
+
+    @pytest.mark.asyncio
+    async def test_no_alias_adds_nothing(self, patched, monkeypatch) -> None:
+        _, read = await self._ask(patched, monkeypatch, [])
+        assert read == {"recordIds": ["x0"], "complete": True}
 
 
 def test_candidate_rows_carry_the_hide_url_flag() -> None:

@@ -23,9 +23,12 @@ import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import * as etcd3 from 'etcd3';
+import { GRPCDeadlineExceededError } from 'etcd3';
 import express from 'express';
 import http from 'http';
-import { AddressInfo } from 'net';
+import net, { AddressInfo } from 'net';
+import { once } from 'events';
 import { Container } from 'inversify';
 import { Application } from '../src/app';
 import {
@@ -58,6 +61,11 @@ import * as messageBrokerModule from '../src/libs/services/message-broker.factor
 import * as kvMigrationModule from '../src/libs/keyValueStore/migration/kvStoreMigration.service';
 import * as oauthProviderModule from '../src/libs/services/oauth-token-service.provider';
 import * as rateLimitModule from '../src/libs/middlewares/rate-limit.middleware';
+import * as apiProcessesModule from '../src/libs/services/api-processes';
+import {
+  entityUserWriteJwtGenerator,
+  fetchConfigJwtGenerator,
+} from '../src/libs/utils/createJwt';
 import { RedisConnectionProviderFactory } from '../src/libs/services/redis/connectionProviderFactory';
 import * as redisConnectionProviderFactoryModule from '../src/libs/services/redis/connectionProviderFactory';
 import { TokenManagerContainer } from '../src/modules/tokens_manager/container/token-manager.container';
@@ -127,6 +135,7 @@ import * as agentConfigRoutes from '../src/modules/agent-harness/transport/agent
 import * as memoryRoutes from '../src/modules/agent-harness/transport/memory-routes';
 import * as inboxRoutes from '../src/modules/agent-harness/transport/inbox-routes';
 import * as delegationRoutes from '../src/modules/oauth_provider/routes/delegation.routes';
+import * as codingSessionsRoutes from '../src/modules/coding_sessions/routes/coding_sessions.routes';
 import * as localReposRoutes from '../src/modules/local_repos/routes/local_repos.routes';
 import { MailConsumer } from '../src/modules/mail/services/mail.consumer';
 import { BrokerTopic } from '../src/libs/types/messaging.types';
@@ -312,6 +321,7 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   sandbox.stub(memoryRoutes, 'createMemoryRouter').returns(dummyRouter);
   sandbox.stub(inboxRoutes, 'createInboxRouter').returns(dummyRouter);
   sandbox.stub(delegationRoutes, 'createDelegationRouter').returns(dummyRouter);
+  sandbox.stub(codingSessionsRoutes, 'createCodingSessionsRouter').returns(dummyRouter);
   sandbox.stub(localReposRoutes, 'createLocalReposRouter').returns(dummyRouter);
 }
 
@@ -458,6 +468,9 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
  */
 const fakeEtcd = (keys: Record<string, string>, leased: ReadonlySet<string> = new Set()) => ({
   getAll: () => ({
+    options() {
+      return this;
+    },
     keys: async () => Object.keys(keys),
     exec: async () => {
       throw new Error('8 RESOURCE_EXHAUSTED: Received message larger than max');
@@ -994,6 +1007,24 @@ describe('Application', () => {
       const guardAt = layerNames.indexOf('operatorKeyGuardMiddleware');
       expect(limiterAt).to.be.greaterThan(-1);
       expect(guardAt).to.be.greaterThan(limiterAt);
+    });
+
+    it('has a settings reload repeated in the other API processes only for a token its route accepts', async () => {
+      const reload = sandbox.spy(apiProcessesModule, 'reloadInOtherProcesses');
+      await new Application().initialize();
+      const [verify] = reload.firstCall.args;
+      const answer = (token: string) =>
+        verify(token).then(() => 'repeated', () => 'left to the route');
+
+      const { jwtSecret, scopedJwtSecret } = mockAppConfig;
+      expect(await answer(fetchConfigJwtGenerator('user', 'org', scopedJwtSecret))).to.equal('repeated');
+      for (const [what, token] of [
+        ['none', ''],
+        ['another secret', fetchConfigJwtGenerator('user', 'org', jwtSecret)],
+        ['another scope', entityUserWriteJwtGenerator('user', 'org', scopedJwtSecret)],
+      ]) {
+        expect(await answer(token!), what).to.equal('left to the route');
+      }
     });
 
     it('writes an access-log line for API requests in any letter case, and none for pages', async () => {
@@ -1591,6 +1622,26 @@ describe('Application', () => {
       expect(isShuttingDown()).to.equal(true);
     });
 
+    it('a pass over the holds that is still running keeps its own next one out, not the other part, and one that failed does not', async () => {
+      let end: (error?: Error) => void = () => undefined;
+      const minute = sandbox.stub((app as any).holdRepair, 'changes').resolves(0);
+      const start = sandbox.stub((app as any).holdRepair, 'accounts').callsFake(() => new Promise<void>((resolve, reject) => {
+        end = (error) => (error ? reject(error) : resolve());
+      }));
+      (app as any).repairHolds();
+      await (app as any).holdRepairPasses.changes;
+      (app as any).repairHolds();
+      expect([start.callCount, minute.callCount], 'the walk is still running, the changes were looked at again').to.deep.equal([1, 2]);
+      const pass = (app as any).holdRepairPasses.accounts as Promise<void>;
+      end(new Error('no database'));
+      await pass;
+      (app as any).repairHolds();
+      expect(start.callCount).to.equal(2);
+      const last = (app as any).holdRepairPasses.accounts as Promise<void>;
+      end(new Error('no database'));
+      await last;
+    });
+
     it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {
       (app as any).notificationContainer = new Container();
       process.env.SHUTDOWN_DRAIN_MS = '240000';
@@ -2162,6 +2213,162 @@ describe('Application', () => {
       }
     });
 
+    // an etcd that hangs is not one the operator has stopped: settings only it holds would be left behind for good
+    describe('an etcd that takes connections and never answers', () => {
+      const hangs = () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+        (proto.isEtcdAvailable as sinon.SinonStub).rejects(new kvMigrationModule.EtcdLost('no answer'));
+      };
+
+      it('stops a start on a Redis that has settings, and records nothing', async () => {
+        hangs();
+        const message = await refused();
+        expect(message).to.contain('cannot be asked').and.contain('no answer').and.contain('ETCD_URL').and.contain('kv-etcd').and.contain('localhost:2379');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('stops it where an earlier copy went outside the namespace', async () => {
+        process.env.REDIS_KEY_NAMESPACE = 'one';
+        etcd(true, false, true);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype;
+        (proto.isEtcdAvailable as sinon.SinonStub).rejects(new kvMigrationModule.EtcdLost('no answer'));
+        sandbox.stub(proto, 'copiedOutsideNamespace').resolves(true);
+        sandbox.stub(proto, 'isCopyUnfinished').resolves(false);
+        expect(await refused()).to.contain('cannot be asked');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('says the same where the copy finds it silent after the first answer, and names the address', async () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: [], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer') });
+        const message = await refused();
+        expect(message).to.contain('cannot be asked').and.contain('localhost:2379').and.contain('Restart etcd').and.not.contain('migration failed');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      const wentSilent = (more: object = {}) => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: ['/b'], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer'), ...more });
+        return proto;
+      };
+
+      it('starts where another start finished the copy while this one waited for etcd', async () => {
+        wentSilent({ success: true });
+        flagRead().onFirstCall().resolves(false).resolves(true);
+        expect(await refused()).to.equal('');
+      });
+
+      // a Redis that failed over may have lost the mark and kept the settings: only the flag says that the copy is done
+      it('does not start on a part of the copy whose mark is gone by the next look', async () => {
+        const proto = wentSilent();
+        sandbox.stub(proto, 'isCopyUnfinished').onFirstCall().resolves(true).resolves(false);
+        expect(await refused()).to.contain('will not start');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('names ETCD_PORT where it only begins with a number, and asks nothing', async () => {
+        flagRead();
+        process.env.ETCD_PORT = '2379abc';
+        const message = await refused();
+        expect(message).to.contain('ETCD_PORT is not a port number');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('names the keys that differ where the copy found them before etcd went silent', async () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: ['/b'], skippedKeys: [], conflicts: ['/a'], error: 'Redis already holds other values', silent: new kvMigrationModule.EtcdLost('no answer') });
+        expect(await refused()).to.equal('Redis already holds other values');
+        expect(fs.existsSync(file())).to.equal(false);
+      });
+
+      it('gives the code, not the restart advice, where the record names etcd and the copy finds it silent', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: [], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer') });
+        expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=').and.not.contain('cannot be asked');
+        expect(recorded()).to.contain('key-value=etcd');
+      });
+
+      it('gives the code that leaves etcd where the record names etcd', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        hangs();
+        expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=').and.contain('etcd could not be asked: no answer');
+        expect(recorded()).to.contain('key-value=etcd');
+      });
+
+      it('says that a copy is unfinished where one is', async () => {
+        hangs();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        expect(await refused()).to.contain('started and not finished').and.contain('etcd could not be asked: no answer');
+      });
+
+      it('says why etcd could not be asked over the mark of a copy, without the password', async () => {
+        flagRead();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        Object.assign(process.env, { ETCD_HOST: 'http://user:s3cret@localhost', ETCD_PORT: '2379abc' });
+        const message = await refused();
+        expect(message).to.contain('started and not finished').and.contain('ETCD_PORT is not a port number');
+        expect(message).to.not.contain('s3cret');
+      });
+
+      // something listens there, so the client's own error is the reason, and it repeats every option the client was given
+      it('names the client error as the reason, without the password', async () => {
+        flagRead();
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(true);
+        const listening = net.createServer().listen(0, '127.0.0.1');
+        await once(listening, 'listening');
+        const { port } = listening.address() as AddressInfo;
+        const client = sandbox.stub(etcd3, 'Etcd3').callsFake(
+          (options: unknown) =>
+            ({
+              maintenance: { status: () => Promise.reject(new Error(`no channel for ${JSON.stringify(options)}`)) },
+              close: () => undefined,
+            }) as any,
+        );
+        Object.assign(process.env, { ETCD_HOST: 'http://user:s3cret@127.0.0.1', ETCD_PORT: String(port) });
+        try {
+          const message = await refused();
+          expect(client.called).to.equal(true);
+          expect(message).to.contain('started and not finished').and.contain('no channel for').and.contain(`localhost:${String(port)}`);
+          expect(message).to.not.contain('s3cret');
+        } finally {
+          listening.close();
+        }
+      });
+
+      it('says so too where the copy finds etcd silent while writing', async () => {
+        etcd(true, false);
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'migrate').resolves({ success: false, migratedKeys: [], failedKeys: ['/a'], skippedKeys: [], silent: new kvMigrationModule.EtcdLost('no answer') });
+        sandbox.stub(proto, 'isCopyUnfinished').resolves(true);
+        expect(await refused()).to.contain('started and not finished');
+      });
+
+      it('says that the settings are still in etcd where Redis has none', async () => {
+        entry = null;
+        hangs();
+        expect(await refused()).to.contain('still in etcd').and.contain('etcd could not be asked: no answer');
+      });
+
+      // etcd was silent before the copy began, so only the flag, read at the end, shows that another start made it
+      it('starts where another start set the flag while this one found etcd silent', async () => {
+        hangs();
+        flagRead().onFirstCall().resolves(false).resolves(true);
+        expect(await refused()).to.equal('');
+      });
+
+      it('is not asked once the copy is done', async () => {
+        hangs();
+        flagRead().resolves(true);
+        expect(await refused()).to.equal('');
+      });
+    });
+
     it('leaves a conflict to the one message the start stops with', async () => {
       sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isEtcdAvailable').resolves(true);
       flagRead();
@@ -2318,6 +2525,8 @@ describe('Application', () => {
         // how many more values etcd gives before it goes away
         let reads: number;
         let up: boolean;
+        // whether it goes away by not answering, as opposed to failing the call
+        let silentWhenGone: boolean;
 
         beforeEach(() => {
           if (namespace) process.env.REDIS_KEY_NAMESPACE = namespace;
@@ -2327,6 +2536,7 @@ describe('Application', () => {
           etcdKeys = { '/a': '1', '/b': '2' };
           reads = Infinity;
           up = true;
+          silentWhenGone = false;
           const redis = () => ({
             get: async (k: string) => data.get(k) ?? null,
             set: async (k: string, v: string, ...options: unknown[]) => {
@@ -2361,6 +2571,7 @@ describe('Application', () => {
               get: (k: string) => ({
                 exec: async () => {
                   if (reads-- <= 0) up = false;
+                  if (!up && silentWhenGone) throw new GRPCDeadlineExceededError('4 DEADLINE_EXCEEDED');
                   if (!up) throw new Error('etcd went away');
                   return etcdNow.get(k).exec();
                 },
@@ -2382,6 +2593,75 @@ describe('Application', () => {
           expect(data.has(`${prefix}/b`)).to.be.false;
           reads = Infinity;
         };
+
+        describe('where the record says the settings are in etcd', () => {
+          beforeEach(() => fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n'));
+
+          it('says that a part is in Redis, and that the code gives up the rest', async () => {
+            await partCopy();
+            up = false;
+            const message = await start();
+            expect(message)
+              .to.contain('was started and not finished')
+              .and.contain('may hold only a part')
+              .and.contain('give up what was not copied')
+              .and.contain('PIPESHUB_STORES_CHANGE=move-')
+              .and.not.contain('Redis was not used');
+            expect(data.get(flag)).to.equal('copying');
+
+            process.env.PIPESHUB_STORES_CHANGE = /PIPESHUB_STORES_CHANGE=(move-[\w-]+)/.exec(message)![1];
+            expect(await start()).to.equal('');
+            expect(data.get(flag)).to.equal('true');
+          });
+
+          it('says the same where etcd goes silent while the settings are being written', async () => {
+            reads = 3;
+            silentWhenGone = true;
+            expect(await start())
+              .to.contain('was started and not finished')
+              .and.contain('etcd could not be asked: etcd stopped answering at /b')
+              .and.not.contain('Redis was not used');
+            expect(data.get(`${prefix}/a`)).to.equal('1');
+          });
+
+          // the mark is gone before the first look: nothing then shows that a part is there, so the text must allow for it
+          it('does not say that Redis is untouched where the mark of the copy was lost', async () => {
+            await partCopy();
+            up = false;
+            sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished').resolves(false);
+            expect(await start())
+              .to.contain('it was not copied to Redis')
+              .and.contain('may hold a part')
+              .and.not.contain('Redis was not used');
+          });
+
+          // the flag says that a copy ended, not that Redis holds what etcd holds, which this record asks for
+          it('does not start on the flag another start sets after this one saw an unfinished copy', async () => {
+            await partCopy();
+            up = false;
+            const unfinished = sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished');
+            unfinished.onFirstCall().callsFake(async () => {
+              data.set(flag, 'true');
+              return true;
+            });
+            unfinished.resolves(false);
+            expect(await start()).to.contain('was started and not finished');
+          });
+
+          // a Redis that failed over may lose the mark and keep a part of the settings
+          it('does not start on the part where the mark is gone by the next look', async () => {
+            await partCopy();
+            up = false;
+            const unfinished = sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isCopyUnfinished');
+            unfinished.onFirstCall().resolves(true).resolves(false);
+            expect(await start()).to.contain('will not start');
+          });
+
+          it('says that it was not copied where no part was', async () => {
+            up = false;
+            expect(await start()).to.contain('it was not copied to Redis');
+          });
+        });
 
         it('does not start while etcd stays away, and finishes the copy when it is back', async () => {
           await partCopy();
@@ -2829,6 +3109,17 @@ describe('Application', () => {
         expect(await refused())
           .to.contain('etcd could not be reached, so the two were not compared')
           .and.not.contain('does not hold exactly');
+      });
+
+      it('says why etcd could not be compared where it does not answer', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data = new Map([...Object.entries(same), [`ns:${old}`, 'true']]);
+        stores(true);
+        const available = kvMigrationModule.KVStoreMigrationService.prototype.isEtcdAvailable as sinon.SinonStub;
+        available.rejects(new kvMigrationModule.EtcdLost('no answer in time'));
+        expect(await refused())
+          .to.contain('so the two were not compared')
+          .and.contain('etcd could not be asked: no answer in time');
       });
 
       it('says to stop what still runs on etcd, and how to carry newer etcd settings over', async () => {

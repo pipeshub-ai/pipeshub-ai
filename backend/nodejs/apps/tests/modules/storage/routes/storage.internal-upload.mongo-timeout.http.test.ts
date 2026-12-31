@@ -150,7 +150,7 @@ describe('Storage internal upload over HTTP: a MongoDB timeout on a writer-token
 
     // An in-memory collection behind DocumentModel: create, find by id or by idempotency key, claim, release.
     documents.clear()
-    sinon.stub(DocumentModel, 'init').resolves(DocumentModel as never)
+    sinon.stub(DocumentModel.collection, 'createIndex').resolves('built')
     sinon.stub(DocumentModel, 'create').callsFake((async (info: Record<string, unknown>) => {
       const doc = new DocumentModel(info)
       sinon.stub(doc, 'save').callsFake(async () => doc)

@@ -20,12 +20,13 @@ READS = frozenset("""
     read_deletion_log get_records_changed_since get_connector_record_keys read_resolved_values
     count_version_time_pending get_version_time_pending_page page_records_for_version_time
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
-    kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
+    kh_exact_totals kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
     kh_refresh_plans
     count_org_nodes
     sample_record_ids_in_group
+    can_open_push_doors takes_custom_sources
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     count_connector_records_by_status count_records_indexed_since
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
@@ -85,12 +86,13 @@ READS = frozenset("""
     get_extraction_waiting_page owed_copies_due owed_copies_for_revision stage_states_followers_due
     deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
     get_record_group_organization get_record_organizations get_record_people get_records_people_summary
-    get_person_nodes get_record_query_candidates get_recent_record_keys get_record_query_rows get_role_carriers get_connector_declarations serves
+    get_person_nodes get_record_query_candidates get_recent_record_keys get_record_query_rows get_role_carriers get_commenter_backfill_stamps get_connector_declarations serves
     list_sync_points list_trashed_records list_user_knowledge_bases max_edge_generation opens_explicit_transaction page_record_ids_by_type query_named_entities
     resolve_named_entity_redirects search_nodes_by_field_terms stage_state_org_for_virtual_record validate_folder_exists_in_kb validate_folder_for_upload
     validate_folder_in_kb
     get_records_by_external_ids get_records_by_connector_external_ids get_user_team_roles
     get_records_needing_projection get_records_updated_since record_change_index_online
+    change_log_head
 """.split())
 
 HARMLESS = frozenset("""
@@ -101,14 +103,14 @@ HARMLESS = frozenset("""
     stamp_external_org_parents
     stamp_external_org_parents delete_unlinked_taxonomy_nodes relink_classified_departments
     delete_agent delete_agent_template update_agent update_agent_template
-    add_named_entity_aliases add_taxonomy_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids
+    add_named_entity_aliases add_taxonomy_aliases add_user_to_all_team apply_verified_user_email close_push_doors backfill_app_org_ids
     backfill_block_name_folded backfill_code_path_scope backfill_indexed_copy_flags backfill_role_carriers set_connector_declaration batch_create_entity_relations batch_create_user_app_edges
     batch_update_connector_status batch_update_team_member_roles batch_upsert_app_roles batch_upsert_app_users batch_upsert_orgs
     batch_upsert_people batch_upsert_user_groups begin_transaction bulk_get_entity_ids_by_email claim_push_record
-    clear_named_entity_persist_retry clear_orphan_named_entity_marks clone_agent_template commit_transaction
+    user_email_unit clear_named_entity_persist_retry clear_orphan_named_entity_marks clone_agent_template commit_transaction
     write_attempt_start update_node_if_unchanged compare_and_set_indexing_status transition_unsupported connect copy_document_relationships copy_named_entity_mentions create_kb_permissions
     create_named_entities_if_absent create_node_if_absent create_organization_if_absent create_taxonomy_node_if_absent delete_all_team_permissions
-    delete_blocks_for_records delete_dangling_named_entity_mentions delete_dangling_named_entity_values
+    delete_blocks_for_records delete_orphan_blocks delete_dangling_named_entity_mentions delete_dangling_named_entity_values
     delete_orphan_named_entities delete_record_entity_relations replace_record_entity_relations replace_records_entity_relations delete_sync_points_by_connector_id delete_team_member_edges disconnect
     ensure_all_team_with_users ensure_app_membership ensure_nodes ensure_pipeline_schema ensure_record_change_index ensure_schema
     ensure_taxonomy_hierarchy_edge ensure_team_app_edge increment_node_field kb_exists kh_scope_enabled
@@ -116,7 +118,7 @@ HARMLESS = frozenset("""
     kh_scope_sync_ended mark_orphan_named_entities migrate_agent_hub_knowledge migrate_person_to_user move_taxonomy_edges
     name_knowledge_hub_parents normalize_folder_mime_types organization_exists page_entity_index_source
     page_records_for_vector_membership_backfill permission_hierarchy_view permission_stamp_graph explain_graph store_time
-    lock_external_app_memberships lock_grant_apps reap_stale_external_app_relations restore_external_memberships stash_external_memberships external_memberships_kept record_purge_failure records_accept_indexed_copy reindex_record_group_records
+    lock_external_app_memberships lock_grant_apps lock_nodes lock_records reap_stale_external_app_relations restore_external_memberships stash_external_memberships external_memberships_kept record_purge_failure records_accept_indexed_copy reindex_record_group_records
     reap_stale_external_app_relations record_purge_failure reset_stuck_purges backfill_trash_timestamps records_accept_indexed_copy reindex_record_group_records
     reindex_single_record remove_authenticated_as remove_listed_authenticator_links set_directory_link remove_dangling_team_edges remove_kb_permission limit_project_files_access set_project_files_team_level remove_sync_point
     replace_named_entity_values reset_indexing_status_for_connector retag_push_record rollback_transaction
@@ -131,6 +133,7 @@ HARMLESS = frozenset("""
 
 STRUCTURAL = frozenset("""
     delete_orphan_nodes delete_org_data_page delete_nodes_if delete_edges_of_nodes delete_dangling_edges
+    delete_access_edges_of_missing_records
     backfill_hierarchy batch_create_edges batch_delete_edges batch_upsert_node_relations batch_upsert_record_groups
     batch_upsert_record_permissions batch_upsert_records create_edges_if_absent create_inherit_permissions_relation_record_group
     create_record_group_relation create_record_groups_relation create_record_relation delete_all_edges_for_node

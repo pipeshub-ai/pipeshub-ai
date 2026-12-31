@@ -30,6 +30,7 @@ import sinon from 'sinon';
 import { Logger } from '../../../../src/libs/services/logger.service';
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { xssSanitizationMiddleware } from '../../../../src/libs/middlewares/xss-sanitization.middleware';
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
 import {
   AGENT_HARNESS_AUTHORITY,
@@ -198,6 +199,12 @@ async function seedPeople(t: Tenant): Promise<void> {
   );
 }
 
+const listen = (app: express.Express): Promise<Server> =>
+  new Promise((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+  });
+const urlOf = (server: Server): string => `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+
 export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<CrossTenantRig> {
   const restoreSecretKey = ensureRigSecretKey();
   const restore = sinon.createSandbox();
@@ -228,6 +235,14 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     publicationCalls.push(authorization);
     return Promise.resolve({ ok: false as const, status: 404, code: 'not_found', message: 'Not found' });
   };
+  // The query service's record check: it opens whatever it is asked about, so a refusal is always the route's own.
+  const query = express();
+  query.post('/api/v1/chat/records/access', express.json(), (req: Request, res: Response) => {
+    const { recordIds = [], webUrls = [] } = req.body as { recordIds?: string[]; webUrls?: string[] };
+    res.json({ accessible: recordIds, unmatchedUrls: webUrls });
+  });
+  const queryServer = await listen(query);
+  registerUpstreams({ query: [urlOf(queryServer)] });
   const container = new Container();
   container.bind('Logger').toConstantValue(logger);
   const refuseScoped = () => (_req: Request, res: Response): void => {
@@ -237,7 +252,7 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
   // The pin (on by default, C4.04) reads team membership; the rig's users are in no team.
   container.bind(CONTROL_PLANE_MEMBERSHIP).toConstantValue(new InMemoryMembership());
   container.bind('AppConfig').toConstantValue({
-    aiBackend: 'http://127.0.0.1:9',
+    aiBackend: urlOf(queryServer),
     jwtSecret: 'qa26-jwt',
     scopedJwtSecret: 'qa26-scoped',
     storageBackend: 'http://127.0.0.1:9',
@@ -331,10 +346,8 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
   app.use(xssSanitizationMiddleware);
   for (const surface of HARNESS_SURFACES) app.use(surface.prefix, surface.build(container));
   app.use(ErrorMiddleware.handleError());
-  const server = await new Promise<Server>((resolve) => {
-    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
-  });
-  const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  const server = await listen(app);
+  const base = urlOf(server);
 
   const call: CrossTenantRig['call'] = async (method, path, authorization, body, headers = {}) => {
     const response = await fetch(`${base}${path}`, {
@@ -370,8 +383,11 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     },
     mountedSurfaces: () => container,
     close: async () => {
-      server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
+      for (const listening of [server, queryServer]) {
+        listening.closeAllConnections();
+        await new Promise((resolve) => listening.close(resolve));
+      }
+      registerUpstreams({});
       restore.restore();
       restoreSecretKey();
     },
@@ -426,6 +442,38 @@ async function commit(
     ...(transition !== undefined ? { transition } : {}),
   });
   expectStatus(reply, [200], `commit ${commandId}`);
+}
+
+/** The end of a run whose answer cites a web page. */
+const citingAnswer = (t: Tenant) =>
+  worker('x.pipeshub.answer.finalized', {
+    outcome: 'answered',
+    answer: `Answer about ${t.privateText}`,
+    partTexts: [`Answer about ${t.privateText}`],
+    citations: [
+      {
+        content: `Page about ${t.privateText}`,
+        chunkIndex: 1,
+        citationType: 'web|url',
+        metadata: {
+          recordId: `https://qa26.test/${t.name.toLowerCase()}`,
+          recordName: 'A page',
+          origin: 'WEB_SEARCH',
+          sourceKind: 'web',
+          mimeType: 'text/html',
+          webUrl: `https://qa26.test/${t.name.toLowerCase()}`,
+        },
+      },
+    ],
+    confidence: null,
+    label: { complete: true, sources: [] },
+  });
+
+/** The answer of a finished chat that cites a page, and its citation. */
+async function citedIn(sessionId: string): Promise<{ answerId: string; citationId: string }> {
+  const answer = await ChatSessionMessage.findOne({ sessionId, 'citations.0': { $exists: true } }).lean();
+  if (answer === null) throw new Error(`no answer with a citation in ${sessionId}`);
+  return { answerId: String(answer._id), citationId: String(answer.citations![0]!.citationId) };
 }
 
 async function firstMessageId(sessionId: string): Promise<string> {
@@ -547,17 +595,26 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
       worker('turn.started', { turn: 1 }),
       finished,
       worker('x.pipeshub.message.presented', { text: `Answer about ${t.privateText}` }),
-      worker('x.pipeshub.answer.finalized', {
-        outcome: 'answered',
-        answer: `Answer about ${t.privateText}`,
-        partTexts: [`Answer about ${t.privateText}`],
-        citations: [],
-        confidence: null,
-        label: { complete: true, sources: [] },
-      }),
+      citingAnswer(t),
     ],
     { status: 'completed', outcome: 'answer' },
   );
+  // The agent run above waits on its approval; this one is answered, with a citation.
+  const answered = await rig.call('POST', `/api/v1/agents/${t.agentKey}/runs`, owner, {
+    query: `Answered: ${t.privateText}`,
+    idempotencyKey: `qa26-agent-answered-${tag}`,
+  });
+  expectStatus(answered, [202], 'answered agent admission');
+  const answeredRun = await claim(rig, t, String(json(answered).admission.run.runId));
+  await commit(
+    rig,
+    answeredRun,
+    `qa26-${tag}:answered`,
+    [worker('turn.started', { turn: 1 }), worker('x.pipeshub.message.presented', { text: `Answer about ${t.privateText}` }), citingAnswer(t)],
+    { status: 'completed', outcome: 'answer' },
+  );
+  const agentAnswerSessionId = String(json(answered).admission.sessionId);
+
   const offered = await rig.call('POST', `${AGENT_HARNESS_INTERNAL_PREFIX}/runs/${chatRunId}/followups`, chatRun.attemptToken, {
     attemptId: chatRun.attemptId,
     fence: chatRun.fence,
@@ -627,6 +684,9 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
   });
   if (contentKey === undefined) throw new Error(`no memory part of ${t.name}'s owner`);
 
+  const chatCited = await citedIn(chatSessionId);
+  const agentCited = await citedIn(agentAnswerSessionId);
+
   const ids: TenantIds = {
     orgId: t.orgId,
     ownerId: t.owner,
@@ -637,6 +697,11 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     chatSessionId,
     chatRunId,
     chatMessageId: await firstMessageId(chatSessionId),
+    chatAnswerId: chatCited.answerId,
+    chatCitationId: chatCited.citationId,
+    agentAnswerSessionId,
+    agentAnswerId: agentCited.answerId,
+    agentCitationId: agentCited.citationId,
     interactionId,
     commandId,
     toolCallId,

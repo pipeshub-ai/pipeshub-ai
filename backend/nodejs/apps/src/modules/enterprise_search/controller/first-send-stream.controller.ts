@@ -1,3 +1,4 @@
+import { unnamedWordsGiven } from '../services/conversation/turn/turn-run';
 import { NextFunction, Response } from 'express';
 import { ProjectService } from '../../projects/services/project.service';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
@@ -263,6 +264,7 @@ export const firstSendStream = (
           conversationId,
           // A new conversation has no stored history; history is never taken from the client (CE-19).
           previousConversations: [],
+          ...unnamedWordsGiven(run),
           isNewConversation: true,
           extraPayload: turns.aiPayloadFields(conversation),
           project: link.project,

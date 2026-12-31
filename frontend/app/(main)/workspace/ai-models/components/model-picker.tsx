@@ -4,7 +4,8 @@ import React, { useMemo } from 'react';
 import { Box, Button, Flex, RadioGroup, Switch, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { PickedModelExtraFields } from '@/config';
-import type { DiscoveredModel, PickedModel } from '../types';
+import type { AIModelProviderField, DiscoveredModel, PickedModel } from '../types';
+import { CUSTOM_EFFORT_FIELD, EffortField, effortValueFrom } from './effort-field';
 import { NO_CREDENTIAL_AUTOFILL_PROPS } from '@/app/components/ui/secret-text-field';
 
 export type PerModelFlag = 'isReasoning' | 'isMultimodal';
@@ -19,6 +20,7 @@ export interface PickedDefaults {
   isReasoning: boolean;
   isMultimodal: boolean;
   contextLength: number | null;
+  configuration?: PickedModel['configuration'];
 }
 
 /**
@@ -37,6 +39,7 @@ export function pickedFromDiscovered(model: DiscoveredModel, defaults: PickedDef
     contextLength: model.contextLength
       ? Math.min(model.contextLength, MAX_DEFAULT_CONTEXT_LENGTH)
       : defaults.contextLength,
+    ...(defaults.configuration ? { configuration: defaults.configuration } : {}),
   };
 }
 
@@ -46,6 +49,7 @@ export function customPicked(id: string, defaults: PickedDefaults): PickedModel 
     isMultimodal: defaults.isMultimodal,
     isReasoning: defaults.isReasoning,
     contextLength: defaults.contextLength,
+    ...(defaults.configuration ? { configuration: defaults.configuration } : {}),
   };
 }
 
@@ -59,6 +63,8 @@ interface PickedModelsListProps {
   onDefaultChange: (modelId: string) => void;
   flagFields: PerModelFlagField[];
   contextLengthLabel?: string;
+  /** The provider's default effort, for rows with Reasoning on. */
+  effortField?: AIModelProviderField;
   /** Names of the provider's form fields. */
   fieldNames?: readonly string[];
   disabled?: boolean;
@@ -74,6 +80,7 @@ export function PickedModelsList({
   onDefaultChange,
   flagFields,
   contextLengthLabel,
+  effortField,
   fieldNames = [],
   disabled = false,
 }: PickedModelsListProps) {
@@ -107,6 +114,7 @@ export function PickedModelsList({
               discovered={discoveredById.get(item.id)}
               flagFields={flagFields}
               contextLengthLabel={contextLengthLabel}
+              effortField={effortField}
               fieldNames={fieldNames}
               showDefault={showDefault}
               disabled={disabled}
@@ -125,6 +133,7 @@ function PickedModelRow({
   discovered,
   flagFields,
   contextLengthLabel,
+  effortField,
   fieldNames,
   showDefault,
   disabled,
@@ -135,6 +144,7 @@ function PickedModelRow({
   discovered?: DiscoveredModel;
   flagFields: PerModelFlagField[];
   contextLengthLabel?: string;
+  effortField?: AIModelProviderField;
   fieldNames: readonly string[];
   showDefault: boolean;
   disabled: boolean;
@@ -241,6 +251,17 @@ function PickedModelRow({
               </Text>
             ))}
           </Flex>
+        ) : null}
+        {effortField && item.isReasoning ? (
+          <EffortField
+            size="1"
+            field={effortField}
+            allowCustom={fieldNames.includes(CUSTOM_EFFORT_FIELD)}
+            value={effortValueFrom(item.configuration)}
+            onChange={(effort) => onChange({ configuration: { ...item.configuration, ...effort } })}
+            model={item.id}
+            disabled={disabled}
+          />
         ) : null}
       </Flex>
     </Box>

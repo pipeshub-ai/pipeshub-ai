@@ -211,6 +211,8 @@ const WRITE_RX = /\/api\/v1\/conversations\/([^/?]+)(?:\/(pin|unpin|title|archiv
  * Pings, pongs, connects and acks are not updates.
  */
 const PUSH_RX = /^4[25]/;
+/** The server accepting the live-update connection (Socket.IO connect). */
+const CONNECTED_RX = /^40/;
 /** A list read this soon after a push may be the app answering it (at once, after a burst, or after a load). */
 const PUSH_READ_MS = 1500;
 
@@ -225,9 +227,10 @@ export class FakeChatLists {
   /** Added to every list answer, as a slow network would. */
   delayMs = 0;
   readonly requests: Array<{ t: number; kind: 'owned' | 'shared' | 'more' | 'write'; done: boolean }> = [];
-  /** When the page started loading a document, and when the server pushed a live update. */
+  /** When the page started loading a document, when the server pushed a live update, and when it accepted a live connection. */
   private readonly loads: number[] = [];
   private readonly pushes: number[] = [];
+  private readonly connects: number[] = [];
 
   constructor({ owned, pinned, shared }: { owned: number; pinned: number; shared: number }) {
     const now = Date.now();
@@ -260,7 +263,9 @@ export class FakeChatLists {
     page.on('websocket', (ws) => {
       if (!ws.url().includes('/socket.io/')) return;
       ws.on('framereceived', ({ payload }) => {
-        if (typeof payload === 'string' && PUSH_RX.test(payload)) this.pushes.push(Date.now());
+        if (typeof payload !== 'string') return;
+        if (PUSH_RX.test(payload)) this.pushes.push(Date.now());
+        if (CONNECTED_RX.test(payload)) this.connects.push(Date.now());
       });
     });
   }
@@ -268,7 +273,9 @@ export class FakeChatLists {
   /**
    * Requests of one kind since `t0`. A list read that may answer a push is left out: each push that came once the
    * document on screen had asked for both lists (until then the app leaves it to that load) excuses the first read of
-   * each list that starts within PUSH_READ_MS after it on that document, and no more. Every other read counts.
+   * each list that starts within PUSH_READ_MS after it on that document, and no more. The live-update socket coming up
+   * excuses one repeat read of each list on its document too: the app reads them again for a change it could not hear
+   * before (section-change-events.ts). Every other read counts.
    */
   count(kind: 'owned' | 'shared' | 'more' | 'write', t0: number): number {
     const all = this.requests.filter((r) => r.kind === kind);
@@ -279,6 +286,14 @@ export class FakeChatLists {
       if (!asked('owned') || !asked('shared')) continue;
       const read = all.find((r) => !excused.has(r) && r.t >= p && r.t - p <= PUSH_READ_MS && !this.loads.some((l) => l > p && l <= r.t));
       if (read) excused.add(read);
+    }
+    if (kind === 'owned' || kind === 'shared') {
+      for (const [i, load] of this.loads.entries()) {
+        const here = (t: number) => t >= load && t < (this.loads[i + 1] ?? Infinity);
+        const connected = this.connects.find(here);
+        const [, repeat] = all.filter((r) => here(r.t) && !excused.has(r));
+        if (connected !== undefined && repeat && repeat.t >= connected) excused.add(repeat);
+      }
     }
     const left = all.filter((r) => r.t >= t0 && excused.has(r)).length;
     if (left) console.log(`rail probe: left out ${left} ${kind} list read(s) that followed a live update`);

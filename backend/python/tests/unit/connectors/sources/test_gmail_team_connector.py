@@ -41,6 +41,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import assert_not_logged_mock
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import stub_source_accounts
 
 
@@ -816,6 +817,7 @@ class TestGetGmailServiceWithFallback:
         assert email == "b@x.com"
         assert result == "ok"
         assert attempted == ["a@x.com", "b@x.com"]
+        assert_not_logged_mock(connector.logger, *attempted)
 
     @pytest.mark.asyncio
     async def test_non_delegation_error_raised_immediately(self, connector):

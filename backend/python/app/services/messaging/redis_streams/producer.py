@@ -9,7 +9,10 @@ from pydantic import JsonValue
 from app.core.envelope import sign_message
 from app.services.messaging import broker_events
 from app.services.messaging.config import RedisStreamsConfig
-from app.services.messaging.interface.producer import IMessagingProducer
+from app.services.messaging.interface.producer import (
+    SEND_UNCONFIRMED,
+    IMessagingProducer,
+)
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
 from app.utils.error_class import error_text
@@ -184,6 +187,7 @@ class RedisStreamsProducer(IMessagingProducer):
         messages: list[tuple[str | None, dict[str, JsonValue]]],
     ) -> list[bool]:
         started = time.perf_counter()
+        executing = False
         try:
             if self.redis is None:
                 await self.initialize()
@@ -200,11 +204,13 @@ class RedisStreamsProducer(IMessagingProducer):
                 )
             # Per-message results, not one all-or-nothing raise: callers use
             # them to record exactly which records were accepted.
+            executing = True
             outcomes = await pipeline.execute(raise_on_error=False)
         except Exception as e:
             # The batch outcome is genuinely unknown here: the connection can
             # drop after Redis has already applied some of the XADDs. Report
-            # all of them as unsent anyway, because the two errors are not
+            # all of them as unsent anyway (as SEND_UNCONFIRMED, for a caller
+            # that must tell the two apart), because the two errors are not
             # symmetric. A record reported unsent that did land is republished
             # by stale-record recovery and de-duplicated downstream by the
             # `record:<id>` lease and the COMPLETED short-circuit -- the
@@ -220,7 +226,7 @@ class RedisStreamsProducer(IMessagingProducer):
             )
             for _key, message in messages:
                 broker_events.published("redis", topic, message, ok=False, started=started)
-            return [False] * len(messages)
+            return [SEND_UNCONFIRMED if executing else False] * len(messages)
 
         results = [not isinstance(outcome, Exception) for outcome in outcomes]
         for (_key, message), ok in zip(messages, results, strict=True):

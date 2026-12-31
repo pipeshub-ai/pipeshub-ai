@@ -190,6 +190,8 @@ SELECT kernel.apply_rls('kt.docs', 'org', p_jobs => true);
 CREATE TABLE kt.counter (k text PRIMARY KEY, n int NOT NULL DEFAULT 0, note text);
 SELECT kernel.apply_rls('kt.counter', 'internal');
 INSERT INTO kt.counter (k) VALUES ('a'), ('b');
+CREATE FUNCTION kt.raise(code text) RETURNS int LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'x' USING ERRCODE = code; END $f$;
+CREATE FUNCTION kt.commits() RETURNS int LANGUAGE plpgsql AS $f$ BEGIN COMMIT; RETURN 1; END $f$;
 GRANT SELECT, INSERT, UPDATE, DELETE ON kt.docs, kt.counter TO pipeshub_node, pipeshub_jobs;
 GRANT USAGE ON SCHEMA kt TO pipeshub_app, pipeshub_jobs;
 RESET ROLE;

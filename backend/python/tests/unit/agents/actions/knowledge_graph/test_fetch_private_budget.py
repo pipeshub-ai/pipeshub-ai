@@ -19,7 +19,10 @@ from app.agents.chat_modes.evidence import ShownPassage
 from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
 from app.ai_mode.budget import STARTING_BUDGETS
 from app.ai_mode.tokens import estimate_tokens
+from app.modules.agents.privacy.ledger import bind_ledger
 from app.utils.chat_helpers import build_block_web_url
+from app.utils.fetch_full_record import NOT_INDEXED_YET
+from tests.support.hit_choice import Notes
 from tests.support.knowledge_fetch import fetch as _fetch
 from tests.support.knowledge_fetch import fetch_context as _context
 from tests.support.knowledge_fetch import hits as _hits
@@ -143,6 +146,33 @@ class TestWithinTheTurnsBudget:
         text = str(output.data)
         assert estimate_tokens(text) <= CPU.fetch_tokens
         assert "200 of the records asked for are not available" in text and _shown(text, "s")
+
+    @pytest.mark.parametrize(("count", "described"), [(1, True), (200, False)])
+    async def test_a_record_being_indexed_is_named_only_when_the_note_describes_it(self, count: int, described: bool) -> None:
+        from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
+
+        context = _private_context()
+        pending = {
+            f"rec-p{i}": {
+                "status": "QUEUED", "name": f"Plan {i}",
+                "context": f"Record ID: rec-p{i}\nName: Plan {i}\nLocation: Handbook (Record Group ID: g-{i})",
+            }
+            for i in range(count)
+        }
+        structured = MagicMock()
+        structured.coroutine = AsyncMock(return_value={
+            "ok": True, "records": [_text_record("s", 3, 40)], "not_available_ids": list(pending),
+            "unavailable_reasons": dict.fromkeys(pending, NOT_INDEXED_YET), "not_indexed_records": pending,
+        })
+        notes = Notes()
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=structured), bind_ledger(notes):
+            output, _ = await execute_fetch_record(
+                context=context, virtual_records={}, citation_ref_mapper=None,
+                record_ids=["rec-s", *pending], reason="read it",
+            )
+        assert ("Name: Plan 0" in str(output.data)) is described
+        assert ("rec-p0" in context.tool_state["known_record_ids"]) is described
+        assert ("rec-p0" in notes.records, "g-0" in notes.records | notes.nodes) == (described, described)
 
     async def test_a_whole_read_the_token_cut_shortened_reports_only_the_blocks_kept(self) -> None:
         from app.agents.agent_loop import private_turn

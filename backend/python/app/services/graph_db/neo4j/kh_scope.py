@@ -155,6 +155,9 @@ async def _q(client: Neo4jClient, cypher: str, params: dict | None = None) -> li
 
 LISTS = "kh_lists"
 
+# App types never stamped: collections, and custom sources, whose access changes with no sync to mark them first.
+NEVER_STAMPED = ["KB", "CUSTOM SOURCE"]
+
 
 def by_id(v: str, labels: str, key: str) -> str:
     """``MATCH (v:labels {id: key})`` alone in a subquery, so its only seek is the labels' unique id index. The statement tests ``v``'s
@@ -237,11 +240,11 @@ async def mark_stale(client: Neo4jClient, connector_id: str) -> int | None:
     """A sync is about to write: list this connector with the full query until it is re-stamped. KBs keep no
     meta: they are always listed by the full query. Returns the generation this sync owns."""
     rows = await _q(client, """
-        MATCH (a:App {id: $c}) WHERE coalesce(a.type, '') <> 'KB'
+        MATCH (a:App {id: $c}) WHERE NOT toUpper(coalesce(a.type, '')) IN $never
         MERGE (m:KhScopeMeta {connectorId: $c})
         SET m.fresh = false, m.syncing = true, m.generation = coalesce(m.generation, 0) + 1
         RETURN m.generation AS generation
-    """, {"c": connector_id})
+    """, {"c": connector_id, "never": NEVER_STAMPED})
     return rows[0]["generation"] if rows else None
 
 
@@ -268,7 +271,7 @@ async def sync_ended(client: Neo4jClient, connector_id: str, generation: int | N
 
 async def forget(client: Neo4jClient, connector_id: str) -> None:
     """The connector is gone: its meta and scope tree with it."""
-    await _q(client, "CALL () { MATCH (k:KhScope {connectorId: $c}) DETACH DELETE k } IN TRANSACTIONS OF 5000 ROWS",
+    await _q(client, "MATCH (k:KhScope {connectorId: $c}) CALL (k) { DETACH DELETE k } IN TRANSACTIONS OF 5000 ROWS",
              {"c": connector_id})
     await _q(client, "MATCH (m:KhScopeMeta {connectorId: $c}) DETACH DELETE m", {"c": connector_id})
 
@@ -314,11 +317,11 @@ async def stale_connectors(client: Neo4jClient, org_id: str) -> list[str]:
     """The org's Apps (not KBs) without a fresh stamp of this version. An App with no orgId (not backfilled yet) is
     taken by whichever org comes first: stamping is idempotent."""
     rows = await _q(client, """
-        MATCH (a:App) WHERE coalesce(a.type, '') <> 'KB' AND coalesce(a.orgId, $org) = $org
+        MATCH (a:App) WHERE NOT toUpper(coalesce(a.type, '')) IN $never AND coalesce(a.orgId, $org) = $org
         OPTIONAL MATCH (m:KhScopeMeta {connectorId: a.id})
         WITH a, m WHERE m IS NULL OR NOT coalesce(m.fresh, false) OR coalesce(m.version, 0) <> $v
         RETURN a.id AS id
-    """, {"v": STAMP_VERSION, "org": org_id})
+    """, {"v": STAMP_VERSION, "org": org_id, "never": NEVER_STAMPED})
     return [r["id"] for r in rows]
 
 
@@ -431,8 +434,8 @@ async def _stamp(client: Neo4jClient, connector_id: str, logger: logging.Logger)
         await forget(client, connector_id)
         return {"connector": connector_id, "stamped": False, "reason": "no such App"}
     app = apps[0]
-    if app["type"] == "KB":
-        return {"connector": connector_id, "stamped": False, "eligible": False, "reason": "a KB"}
+    if str(app["type"]).upper() in NEVER_STAMPED:
+        return {"connector": connector_id, "stamped": False, "eligible": False, "reason": "listed by the full query"}
     await _ensure_meta_constraint(client)
     # A meta without a generation (left by an older build) would never compare equal below: give it one.
     meta = await _q(client, """
@@ -521,7 +524,7 @@ async def _stamp(client: Neo4jClient, connector_id: str, logger: logging.Logger)
             return {**aborted, "written": written}
     if not await _still_current(client, connector_id, generation):
         return {**aborted, "written": written}
-    await _q(client, "CALL () { MATCH (k:KhScope {connectorId: $c}) DETACH DELETE k } IN TRANSACTIONS OF 5000 ROWS",
+    await _q(client, "MATCH (k:KhScope {connectorId: $c}) CALL (k) { DETACH DELETE k } IN TRANSACTIONS OF 5000 ROWS",
              {"c": connector_id})
     scope_rows = [{"gate": sid, "parent": parent, "nRecord": counts[sid][0], "nFolder": counts[sid][1],
                    "nGroup": counts[sid][2]} for sid, parent in scope_parent.items()]

@@ -11,6 +11,7 @@ import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStor
 import { KB_UPLOAD_LIMITS } from '../../../../src/modules/knowledge_base/constants/kb.constants';
 import * as configurationUtil from '../../../../src/modules/configuration_manager/utils/util';
 import { FileProcessorService } from '../../../../src/libs/middlewares/file_processor/fp.service';
+import * as readLimits from '../../../../src/modules/agent-harness/transport/read-limits';
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error';
 import { configPaths } from '../../../../src/modules/configuration_manager/paths/paths';
 
@@ -322,6 +323,19 @@ describe('Knowledge Base Routes', () => {
       expect(next.calledOnceWithExactly()).to.be.true;
     });
 
+    it('lets a comparison with both < and > through in each name, not a tag beside one', () => {
+      const validateMultipart = findRouteStack('/record/:recordId', 'put')[3];
+      const check = (body: Record<string, string>) => {
+        const next = sinon.stub();
+        validateMultipart({ body }, {} as any, next);
+        return next.firstCall.args[0];
+      };
+      for (const field of ['recordName', 'folderName', 'kbName']) {
+        expect(check({ [field]: 'x <5 & y> 3' }), field).to.equal(undefined);
+        expect(check({ [field]: 'x <5 & y> <b>' }), field).to.be.instanceOf(Error);
+      }
+    });
+
     it('should forward validation errors for unsafe multipart form fields', () => {
       const handlers = findRouteStack('/:kbId/upload', 'post');
       const validateMultipart = handlers[4];
@@ -343,6 +357,22 @@ describe('Knowledge Base Routes', () => {
   });
 
   describe('dynamic upload middleware', () => {
+    // C24: an upload past the ordinary 5-minute request bound ended with an empty 408.
+    // The step that reads the files: the upload route has a storage check before it.
+    for (const [path, method, reads] of [['/:kbId/upload', 'post', 3], ['/record/:recordId', 'put', 2]] as const) {
+      it(`gives ${method.toUpperCase()} ${path} the long request bound, after authentication`, async () => {
+        const allow = sinon.stub(readLimits, 'allowLongRequest');
+        sinon.stub(FileProcessorService.prototype, 'upload').throws(new Error('stop here'));
+        const handlers = findRouteStack(path, method);
+        expect(handlers[0]).to.equal(mockAuthMiddleware.authenticate);
+        const req = { headers: {} };
+
+        await handlers[reads](req, mockRes(), sinon.stub());
+
+        expect(allow.calledOnceWithExactly(req as any)).to.be.true;
+      });
+    }
+
     it('should process files after successful upload setup', async () => {
       sinon.stub(configurationUtil, 'getPlatformSettingsFromStore').resolves({
         fileUploadMaxSizeBytes: 2048,

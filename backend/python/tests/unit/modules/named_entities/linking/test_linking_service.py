@@ -98,6 +98,8 @@ async def test_a_learned_alias_is_taken_beside_the_exact_match_without_a_check()
     (result,) = linking.results
     assert result.status is LinkStatus.MATCHED and result.accepted == [exact, alias]
     assert verifier.calls == []
+    # Either record's spelling may be the one shown.
+    assert {str(row["_key"]) for c in (exact, alias) for row in c.records} == linking.spelled_from
 
 
 @pytest.mark.asyncio

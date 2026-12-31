@@ -340,6 +340,20 @@ async def test_ci1_a_childs_citations_are_renumbered_into_the_parents_answer() -
     assert b.events == ()  # nothing new: the parent already held that source
 
 
+async def test_ci1_records_a_child_only_counted_stay_so_in_the_parent() -> None:
+    from app.harness.labels import counted_entry
+    from app.modules.agents.privacy.sources_read import sources_read_of_state
+
+    runtime = await _runtime()
+    delegation: DeepDelegation = runtime.delegation
+    state = delegation._citations._context.tool_state  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+    sources = {"knownRecordIds": ["rec-a", "rec-b"], "skillLabels": [counted_entry(["rec-b"])]}
+    child = {"output": "One record.", "success": True, CITATIONS_KEY: sources}
+    _ = await delegation.outcome(_call("programmatic_spawn_a_00000000"), child)
+    assert state["known_record_ids"] == {"rec-a"}
+    assert sources_read_of_state(state) == {"recordIds": ["rec-a", "rec-b"], "complete": True, "counted": ["rec-b"]}
+
+
 async def test_ci1_a_childs_own_number_does_not_stay_as_a_figure_beside_the_parents_ref() -> None:
     from app.utils.chat_helpers import CitationRefMapper
 

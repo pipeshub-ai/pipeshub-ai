@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Final
 
+from harness_core.artifacts.errors import ArtifactNotFinished
 from harness_core.gateway.types import McpResult
 from harness_core.workspace.safe_names import NOT_PATH, UnsafeName, check_name_path
 
@@ -83,6 +84,15 @@ def unchanged(path: str) -> McpResult:
 
 
 def refused(path: str, reason_code: str) -> McpResult:
+    if reason_code == ArtifactNotFinished.reason_code:
+        return McpResult(
+            f"{path} is stored, but could not be finished: only its owner is shown it until a changed version of it is "
+            "saved.",
+            is_error=False,
+            disposition="executed",
+            retryable=False,
+            reason_code=reason_code,
+        )
     return McpResult(
         f"{path} was not published ({reason_code.replace('_', ' ')}).",
         is_error=True,

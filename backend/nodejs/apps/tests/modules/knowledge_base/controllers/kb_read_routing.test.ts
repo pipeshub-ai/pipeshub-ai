@@ -42,4 +42,23 @@ describe('readKnowledgeHub over real sockets', () => {
 
     expect(hits).to.deep.equal([`kh_read ${path}`, `connector ${path}`])
   })
+
+  it('ends a read whose client left, and sends it nowhere else', async () => {
+    const appConfig = { connectorBackend: base(connector), khReadBackend: base(readService) }
+    registerUpstreams({ connector: [appConfig.connectorBackend], kh_read: [appConfig.khReadBackend] })
+    const client = new AbortController()
+    readService.removeAllListeners('request')
+    const closed = new Promise((r) => {
+      readService.on('request', (_req, res) => {
+        res.on('close', r) // a slow read: it never answers
+        client.abort()
+      })
+    })
+
+    const failure = await readKnowledgeHub(appConfig, '/api/v1/knowledge-hub/nodes', {}, client.signal).catch((e) => e)
+
+    await closed
+    expect(failure.name).to.equal('AbortError')
+    expect(hits).to.deep.equal([])
+  })
 })

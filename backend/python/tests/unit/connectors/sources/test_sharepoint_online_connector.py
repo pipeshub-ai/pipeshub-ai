@@ -76,14 +76,20 @@ def _make_mock_deps():
 
     dsp = MagicMock()
     cs = MagicMock()
-    cs.get_config = AsyncMock()
+    cs.get_config = AsyncMock(return_value={})
 
     return logger, dep, dsp, cs
+
+
+# Draft settings of a library with neither minor versions nor approval: readers see every current version.
+NO_DRAFTS = {"EnableMinorVersions": False, "EnableModeration": False, "DraftVersionVisibility": 0}
 
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
     c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-cov", "team", "test-user-id"))
+    c._library_draft_settings = AsyncMock(return_value=NO_DRAFTS)  # libraries without drafts (draft_visibility)
+    c._note_draft_settings = AsyncMock()  # and no stored draft settings to compare
     return c
 
 
@@ -174,6 +180,7 @@ def _make_existing_record(
     rec.record_status = record_status
     rec.external_record_group_id = external_record_group_id
     rec.quick_xor_hash = quick_xor_hash
+    rec.is_placeholder = False
     return rec
 
 
@@ -2714,11 +2721,13 @@ class TestRunSync:
 
         with patch(f"{MODULE}.load_connector_filters", new_callable=AsyncMock) as mock_filters:
             mock_filters.return_value = (FilterCollection(), FilterCollection())
-            with pytest.raises(SharePointSyncIncomplete, match="neither its name nor its web address"):
-                await c.run_sync()
+            await c.run_sync()
+        coverage = c.full_sync_coverage()
+        assert (coverage.complete, coverage.read_failed) == (True, True), "nothing else waits for it, and the run is no success"
         c.data_entities_processor.on_new_record_groups.assert_not_called()
         c.notify.assert_awaited_once()
-        assert site.id in c.notify.await_args.kwargs["message"]
+        message = c.notify.await_args.kwargs["message"]
+        assert site.id in message and "neither its name nor its web address" in message
 
     @pytest.mark.asyncio
     async def test_critical_error_raises(self):
@@ -2773,7 +2782,7 @@ class TestGetPageContent:
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {
-            "d": {"CanvasContent1": "<div>Hello World</div>"}
+            "d": {"CanvasContent1": "<div>Hello World</div>", "OData__UIVersionString": "1.0", "OData__ModerationStatus": 0}
         }
 
         with patch("httpx.AsyncClient") as mock_client_cls:
@@ -2834,7 +2843,7 @@ class TestGetPageContent:
 
         mock_resp = MagicMock()
         mock_resp.status_code = 200
-        mock_resp.json.return_value = {"d": {"CanvasContent1": ""}}
+        mock_resp.json.return_value = {"d": {"CanvasContent1": "", "OData__UIVersionString": "1.0", "OData__ModerationStatus": 0}}
 
         with patch("httpx.AsyncClient") as mock_client_cls:
             mock_client = AsyncMock()

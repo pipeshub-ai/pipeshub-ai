@@ -15,6 +15,7 @@ import { describePromptApi } from '../modules/prompt_library/prompt-api.suite';
 import { PgSlackThreadRepository } from '../../src/libs/repositories/slack-thread/pg';
 import type { DocumentRepository } from '../../src/libs/repositories/document';
 import { describeDocumentContract } from './contract/document.contract';
+import { describeIngestUploadContract } from './contract/ingest-upload.contract';
 import {
   describeRestContract,
   type RestFixture,
@@ -124,6 +125,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     });
 
     describe('DocumentRepository contract', () => {
+      describeIngestUploadContract(scopedDocuments(new PgDocumentRepository(), ledger), newId);
       describeDocumentContract({
         repo: scopedDocuments(new PgDocumentRepository(), ledger),
         newId,

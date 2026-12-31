@@ -54,22 +54,24 @@ def _build(tmp_path: Path, target: str, label: str) -> tuple[int, str, list[str]
     return done.returncode, done.stderr, argv, context
 
 
+@pytest.mark.parametrize("digest", [CODEX["binaryDigest"], CODEX["platforms"]["arm64"]["binaryDigest"]], ids=["x86_64", "arm64"])
 @pytest.mark.parametrize("target", ["opencode", "codex"])
-def test_rt2_builds_the_target_from_the_pinned_bases(tmp_path: Path, target: str) -> None:
-    code, err, argv, context = _build(tmp_path, target, CODEX["binaryDigest"])
+def test_rt2_builds_the_target_from_the_pinned_bases(tmp_path: Path, target: str, digest: str) -> None:
+    code, err, argv, context = _build(tmp_path, target, digest)
     assert code == 0, err
     assert argv[:3] == ["build", "--target", target]
     assert f"TOOLS_IMAGE={OPENCODE['variants']['tools']}" in argv
     assert f"CODEX_IMAGE={CODEX['image']}" in argv
-    assert f"CODEX_SHA256={CODEX['binaryDigest'].removeprefix('sha256:')}" in argv
+    assert f"CODEX_SHA256={digest.removeprefix('sha256:')}" in argv
     assert argv[-2:] == ["-t", f"pxh-sk1-{target}:test"] or argv[-3:-1] == ["-t", f"pxh-sk1-{target}:test"]
     assert {"Dockerfile", "skills.lock", "requirements.lock", "runtime_note.py", "node-package-lock.json", "licenses"} <= set(
         context
     )
 
 
-def test_rt2_a_codex_image_with_another_binary_stops_before_docker_build(tmp_path: Path) -> None:
-    code, err, argv, _ = _build(tmp_path, "codex", "sha256:" + "0" * 64)
+@pytest.mark.parametrize("label", ["sha256:" + "0" * 64, "", "<no value>"])
+def test_rt2_a_codex_image_with_another_binary_stops_before_docker_build(tmp_path: Path, label: str) -> None:
+    code, err, argv, _ = _build(tmp_path, "codex", label)
     assert code != 0
     assert "the allowlist pins" in err
     assert argv == []

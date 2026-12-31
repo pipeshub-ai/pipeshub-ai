@@ -74,6 +74,7 @@ import {
   agentReadsCheck,
   needsChatAgent,
   hasUnnamedResults,
+  isEmptied,
   labelMayLack,
   historyForModel,
   isCopyOfAgents,
@@ -91,8 +92,17 @@ import {
 } from '../../../utils/viewer-redaction';
 import type { AppConfig } from '../../../../tokens_manager/config/config';
 import { knowledgeLimitOf } from '../../../../../libs/context/request-context';
+import {
+  idOf,
+  rowAuthorOf,
+  SHARED_ANSWER,
+} from '../../../../../libs/repositories/conversation/chat-files';
 import { listsAllGiven } from '../../../../agent-harness/domain/sources-given';
 import { splitQuotedSelection } from '../../../utils/quoted-selection';
+import {
+  asTyped,
+  opensWithThreadText,
+} from '../../../../../libs/utils/thread-text';
 import {
   allItRead,
   filesBehindEarlier,
@@ -112,7 +122,7 @@ import {
 
 const logger = Logger.getInstance({ service: 'Reader Check' });
 
-export { READER_REV };
+export { idOf, READER_REV, rowAuthorOf };
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
@@ -284,6 +294,11 @@ export interface ReaderRow {
   answersCard?: unknown;
   /** The agents the row is kept to the users of (`agentUsersOnlyOf`). */
   agentUsersOnly?: unknown;
+  /**
+   * An answer to a question asked in a thread (`own`), or one given after such a question in the chat (`after`);
+   * `unread`: the read that says so failed. No store holds it: `VisibilityDeps.labels` sets it on what it read.
+   */
+  threadText?: 'own' | 'after' | 'unread';
   /** What the earlier answers its run was given used (`sources-given.ts`). */
   sourcesGiven?: unknown;
 }
@@ -349,6 +364,7 @@ export interface VisibilityDeps {
   /**
    * The answers and errors of these chats that one of `runIds` wrote, at their current version or an archived one, with
    * their label fields; removed rows included. A row of another run may come back; it is not taken.
+   * A build that sets `threadText` in `labels` sets it on these rows too: they are not read through `labels` again.
    */
   runs(
     orgId: string,
@@ -742,20 +758,8 @@ type Plain = Record<string, unknown>;
 const isPlain = (value: unknown): value is Plain =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/** An id as a string: an ObjectId, a string, or undefined. */
-export const idOf = (value: unknown): string | undefined => {
-  if (value === null || value === undefined) return undefined;
-  if (typeof value === 'string') return value === '' ? undefined : value;
-  if (typeof value === 'object' && 'toString' in value) {
-    const text = (value as { toString(): string }).toString();
-    return text === '' || text === '[object Object]' ? undefined : text;
-  }
-  return undefined;
-};
-
 const LABELLED = new Set(['bot_response', 'error']);
 const HUMAN = new Set(['user_query', 'note', 'system', 'feedback']);
-const SHARED_ANSWER = 'shared_answer';
 
 const isLabelledType = (row: ReaderRow): boolean =>
   typeof row.messageType === 'string' && LABELLED.has(row.messageType);
@@ -954,23 +958,6 @@ const legacyFileOfKey = (key: string): LegacyFile | undefined => {
   } catch {
     return undefined;
   }
-};
-
-/**
- * Who a row is: the person who wrote a question or note, or who asked for an answer, card or error. A row that names
- * neither is its sender's (a collaborator's turn as the harness stores it), else the chat owner's.
- */
-export const rowAuthorOf = (
-  row: ReaderRow,
-  ownerId: string | undefined,
-): string | undefined => {
-  const by =
-    row.messageType === 'user_query' ||
-    row.messageType === 'note' ||
-    row.messageType === SHARED_ANSWER
-      ? (idOf(row.authorUserId) ?? idOf(row.requestedBy))
-      : idOf(row.requestedBy);
-  return by ?? idOf(row.senderId) ?? ownerId;
 };
 
 /**
@@ -1698,6 +1685,7 @@ class Judge {
                 provenance: stored.provenance,
                 labelHistory: stored.labelHistory,
                 sourcesRead: stored.sourcesRead,
+                threadText: stored.threadText,
                 consent: stored.consent,
                 consentTo: stored.consentTo,
                 ...(stored.requestedBy !== undefined && {
@@ -1718,7 +1706,12 @@ class Judge {
                     sessionId: stored.sessionId,
                   }),
               }
-            : { ...given, provenance: undefined, labelHistory: undefined },
+            : {
+                ...given,
+                provenance: undefined,
+                labelHistory: undefined,
+                threadText: 'unread',
+              },
         );
       }
     }
@@ -2077,6 +2070,10 @@ class Judge {
         this.askerOf(row) === this.reader.userId
       )
         continue;
+      if (row.threadText !== undefined) {
+        this.legacyText.set(id, 'parent');
+        continue;
+      }
       wanted.set(id, row);
     }
     if (wanted.size === 0) return;
@@ -2541,6 +2538,17 @@ class Judge {
         : 'parent';
     }
     const { label, state, short } = versionAt(row, ver, own);
+    // An answer given from a thread, or after one, stays with who asked, whatever its label says and whoever's model
+    // reads it. A share of it is asked about apart (`covered`).
+    if (!isAsker && own && row.threadText !== undefined) {
+      if (row.threadText !== 'unread') return 'label_incomplete';
+      // Its label was not read either: said where the label is not what decides.
+      if (
+        state === 'legacy' ||
+        (this.opts.perRecordOthers === true && this.opts.forModel !== true)
+      )
+        return 'unchecked';
+    }
     // With group chats off, another person's answer reads as before group chats: by the per-record view (the records
     // it cited and read), never by what its label says it used or built on. What a turn's model is given keeps the label.
     if (
@@ -4065,6 +4073,7 @@ const rowDigest = (row: ReaderRow, asker: string | undefined): string =>
     row.consent ?? null,
     row.consentTo ?? null,
     asker ?? null,
+    ...(row.threadText === undefined ? [] : [row.threadText]),
     // Its steps are in the hash above.
     row.sourcesRead ?? null,
   ]);
@@ -4096,6 +4105,7 @@ const withStoredLabel = (
         ...(stored.agentUsersOnly !== undefined && {
           agentUsersOnly: stored.agentUsersOnly,
         }),
+        threadText: stored.threadText,
         ...(isCopy(stored) && { sharedFrom: stored.sharedFrom }),
         // The stored text's own, like its label; both named, so none stored is known to be none.
         sourcesRead: stored.sourcesRead,
@@ -4107,6 +4117,7 @@ const withStoredLabel = (
         labelHistory: undefined,
         consent: undefined,
         consentTo: undefined,
+        threadText: 'unread',
       };
 
 /**
@@ -4125,7 +4136,7 @@ const storedLabelsOf = async (
       ...new Set(rows.map((r) => idOf(r._id) as string)),
     ]);
   } catch {
-    stored = new Map();
+    return rows.map((row) => withStoredLabel(row, undefined));
   }
   return rows.map((row) =>
     withStoredLabel(row, stored.get(idOf(row._id) as string)),
@@ -4972,6 +4983,23 @@ async function judgeRows(
     if (toStore.length > 0)
       await deps.store.putMany(toStore).catch(() => undefined);
   }
+  // A row holds what its caller read, and was judged by the version stored now. An answer written anew in between, while
+  // a page waited for its checks, would show its old words on the new one's sources: it counts as not checked, with its
+  // cards, until the caller reads the new version. Its asker may read both.
+  passed.forEach((row, i) => {
+    const id = idOf(row._id) as string;
+    const kept = given[i] ?? row;
+    const verdict = out.get(id)?.verdict;
+    if (
+      (verdict === 'visible' || verdict === 'consented') &&
+      versionOf(row) !== versionOf(kept) &&
+      // A row that names no version is from before them, or its caller left it out: then its words tell, if it has any.
+      ((typeof row.labelVer === 'string' && row.labelVer !== '') ||
+        (row.content !== undefined && row.content !== kept.content)) &&
+      !(askersOwn(row) && askersOwn(kept))
+    )
+      out.set(id, verdictOf('unchecked', judge.validUntil, now));
+  });
   // Questions, notes and copies; cards by their run's answer, and a card's answer by its card.
   const turns = turnsOf(rows);
   const answerOfTurn = new Map<number, RowVerdict>();
@@ -6516,7 +6544,7 @@ const failedRowFor = (row: ReaderRow & Plain): Record<string, unknown> => ({
 
 const HIDDEN_LOST =
   "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it.";
-const HIDDEN_UNCHECKED =
+export const HIDDEN_UNCHECKED =
   "We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.";
 
 /**
@@ -6529,7 +6557,7 @@ const NOT_THEIRS = {
   // What it was made from is not all known, and never will be: trying again changes nothing.
   // `ANSWER_UNNAMED`'s reason, spelled out: its file may still be loading when this map is made.
   sources_not_known:
-    "You can't see this answer. It used content you don't have access to.",
+    "Not everyone in this chat can see this answer, because its sources aren't known.",
   // Read with the asker's own sign-in, tools or skills, or by a service agent on them: whose access, never what.
   personal:
     "You can't see this answer. It was made with the access of the person who asked.",
@@ -7160,7 +7188,7 @@ export async function readerView<M extends object>(
     deps: opts.deps,
   });
   return {
-    rows: shown.map((view) => withoutAskerIds(view, viewer.userId)),
+    rows: shown.map((view) => asTyped(withoutAskerIds(view, viewer.userId))),
     verdicts,
   };
 }
@@ -7706,14 +7734,20 @@ interface HiddenEarlier {
   bySource: boolean;
   /** One of them for a memory that nothing names: a later answer has to say itself that none came with the text of it. */
   byMemory?: boolean;
+  /** Nothing was hidden so far but what a deleted source emptied (`isEmptied`): another emptied answer reads as it is. */
+  emptied?: true;
 }
 
-/** A message that holds words no later answer's list names the source of: it quotes an answer, or answers a card. */
+/**
+ * A message that holds words no later answer's list names the source of: it quotes an answer, answers a card, or was
+ * stored with what its Slack thread says.
+ */
 const quotesAnswer = (message: ReaderRow): boolean =>
   answersACard(message) ||
   (message.replyTo ?? null) !== null ||
   (typeof message.content === 'string' &&
-    message.content.trimStart().startsWith(QUOTE_HEADER));
+    (message.content.trimStart().startsWith(QUOTE_HEADER) ||
+      opensWithThreadText(message.content)));
 
 /** An answer whose run took in such a message: its row keeps what was added while it was written as parts of itself. */
 const tookInQuote = (row: ReaderRow): boolean =>
@@ -7784,12 +7818,37 @@ const leavesUnlisted = (
   );
 };
 
-/** `before`, once `row` was looked at too. */
+/**
+ * How a row that is no answer counts for those after it: a question kept with what another person's thread says as an
+ * answer hidden from the reader does, since whatever came after was given those words, also where nothing answered it.
+ */
+const hiddenThread = (
+  known: Readable,
+  row: ReaderRow,
+): HiddenAnswer | undefined =>
+  known.othersThreads?.has(idOf(row._id) ?? '') === true
+    ? { verdict: 'hidden', reason: 'unnamed', ownPicks: false, byMemory: false }
+    : undefined;
+
+/**
+ * `before`, once `row` was looked at too. An answer a deleted source emptied (`isEmptied`) shows nothing and still counts
+ * as one hidden: what follows it may repeat it. A later answer that lists all it was given names that source: emptying
+ * the answer leaves the record's id in every later list, where a deleted record is excused for the emptied answer alone,
+ * and a run given text whose source was not named has no whole list (`readCut`).
+ */
 const hiddenUpTo = (
   before: HiddenEarlier | undefined,
   row: ReaderRow,
   hidden: HiddenAnswer | undefined,
 ): HiddenEarlier | undefined => {
+  const isOnlyEmptied =
+    hidden === undefined && (before === undefined || before.emptied === true);
+  if (isOnlyEmptied && isEmptied(row))
+    return {
+      verdict: 'hidden',
+      bySource: before?.bySource !== false,
+      emptied: true,
+    };
   if (before === undefined && hidden === undefined) return undefined;
   return {
     verdict:
@@ -7798,8 +7857,28 @@ const hiddenUpTo = (
         : 'unchecked',
     bySource: before?.bySource !== false && !leavesUnlisted(row, hidden),
     byMemory: before?.byMemory === true || hidden?.byMemory === true,
+    ...(isOnlyEmptied && { emptied: true as const }),
   };
 };
+
+/**
+ * Whether another person's answer after `before` may repeat what is hidden there: always, but where only sources hide it
+ * and the answer lists all it was given. `isLimited`: the reader's token is limited to some sources, which also closes an
+ * answer that names none.
+ */
+const mayRepeatHidden = (
+  before: HiddenEarlier | undefined,
+  row: ReaderRow,
+  isLimited: boolean,
+): boolean =>
+  !(
+    before?.bySource === true &&
+    (before.byMemory !== true || saysNoneUnnamed(row)) &&
+    !isLimited &&
+    !tookInQuote(row) &&
+    !reachedByMemory(row) &&
+    listsAllGiven(row.sourcesGiven)
+  );
 
 /** Whether something this read asked the access service got no answer, so what it left unknown may be known later. */
 const checkFailedIn = (known: Readable): boolean =>
@@ -7888,7 +7967,10 @@ async function hiddenBefore(
   const judged = cut
     ? earlier.slice(earlier.length - EARLIER_ROWS_MAX)
     : earlier;
-  if (!judged.some(isLabelledType)) return cut ? unknown : undefined;
+  const asksWithThread = (row: ReaderRow): boolean =>
+    row.messageType === 'user_query' && quotesAnswer(row);
+  if (!judged.some((row) => isLabelledType(row) || asksWithThread(row)))
+    return cut ? unknown : undefined;
   let viewed: ReaderRow[];
   try {
     viewed = await ctx.deps.perRecordView(viewer, judged, ctx.ownerId, {
@@ -7910,7 +7992,7 @@ async function hiddenBefore(
     if (!row) return;
     const ownPicks = ownPicksOf(row);
     if (!isLabelledType(row)) {
-      out = hiddenUpTo(out, row, undefined);
+      out = hiddenUpTo(out, row, hiddenThread(ctx.known, row));
       return;
     }
     // Another person's answer given results nothing names the sources of is hidden from the reader as `withoutLabels` hides it.
@@ -7971,7 +8053,7 @@ function withoutLabels<M extends object>(
     if (!row) return view;
     const ownPicks = ownPicksOf(row);
     if (!isLabelledType(row)) {
-      before = hiddenUpTo(before, row, undefined);
+      before = hiddenUpTo(before, row, hiddenThread(ctx.known, row));
       return view;
     }
     const another = answerOfAnother(row, viewer, ctx.ownerId);
@@ -7996,15 +8078,11 @@ function withoutLabels<M extends object>(
         hidden = 'hidden';
         reason = 'unnamed';
       } else if (
-        (before?.verdict === 'hidden' || viewed === undefined) &&
-        !(
-          before?.bySource === true &&
-          (before.byMemory !== true || saysNoneUnnamed(row)) &&
-          !isLimited &&
-          !tookInQuote(row) &&
-          !reachedByMemory(row) &&
-          listsAllGiven(row.sourcesGiven)
-        )
+        // One that could not be confirmed stays so after an emptied one: what follows it then goes by that.
+        ((before?.verdict === 'hidden' && before.emptied !== true) ||
+          viewed === undefined) &&
+        !(before?.emptied === true && isEmptied(row)) &&
+        mayRepeatHidden(before, row, isLimited)
       ) {
         hidden = before?.verdict;
         reason = 'parent';
@@ -8432,10 +8510,7 @@ const withCheckedReply = <M>(
     isPlain(reply) &&
     !QUOTES_AN_ANSWER.has(String(reply.kind)) &&
     typeof reply.excerpt === 'string' &&
-    reply.excerpt
-      .replace(/\s+/gu, ' ')
-      .trimStart()
-      .startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim())
+    opensWithOthersWords(reply.excerpt)
   )
     return withheld();
   // A row that is not the reader's at all: none of its words, nor the agent behind it, nor its id or author, which
@@ -8490,6 +8565,15 @@ const withCheckedReply = <M>(
 
 const QUOTE_HEADER = 'Quoted excerpt:\n"""\n';
 
+/** Whether a line cut from a question still opens with an excerpt it quotes, or with what its Slack thread says. */
+const opensWithOthersWords = (line: string): boolean => {
+  const words = line.replace(/\s+/gu, ' ').trimStart();
+  return (
+    words.startsWith(QUOTE_HEADER.replace(/\s+/gu, ' ').trim()) ||
+    opensWithThreadText(words)
+  );
+};
+
 /**
  * A question that opens with a quoted excerpt of an answer names no answer, so no reader check can say who may
  * read the excerpt: only its author keeps it. Everyone else reads the question alone.
@@ -8501,8 +8585,9 @@ export function withoutQuote<T extends object>(row: T): T {
     typeof r.content !== 'string'
   )
     return row;
-  if (!r.content.startsWith(QUOTE_HEADER)) return row;
-  const view: Plain = { ...r, content: withoutQuotedExcerpt(r.content) };
+  const { quoted, question } = splitQuotedSelection(r.content);
+  if (!quoted) return row;
+  const view: Plain = { ...r, content: question };
   return view as T;
 }
 
@@ -8537,6 +8622,13 @@ export interface IncludableOptions extends VisibleRowsOptions {
    * answer is judged by what is stored of it (`oldRowsEveryMemberSaw`). Left out, every row goes as the filter left it.
    */
   unfiltered?: readonly object[];
+  /**
+   * Which earlier answers and shared copies, by message id, the run may ask for. Where others read the chat, such a one
+   * goes whole only when the question replies to it, or when it restricts nobody and every member of the chat is shown
+   * it. Any other the sender may be given goes withheld, with its words in a mark beside it (`ON_REQUEST`): the new
+   * answer is built on it only if its run asks for them. The rest go as they always did, as all do by default.
+   */
+  onRequest?: (messageId: string) => boolean;
 }
 
 /** Whether a stored answer's label says a service agent's run wrote it: its `direct.agents` names one as `service`. */
@@ -8700,6 +8792,58 @@ export const WITHHELD = '_withheld';
  */
 export const VIA_SHARE = '_viaShare';
 
+/**
+ * The mark on a withheld history row whose words its run may ask for (`IncludableOptions.onRequest`): what the row would
+ * have carried had it been given, with its seal. The row holds nothing of it anywhere else, so a reader that does not
+ * know the mark gives the model nothing.
+ */
+export const ON_REQUEST = '_onRequest';
+
+/** What `ON_REQUEST` holds. */
+export interface OnRequest {
+  content: string;
+  /** The question a shared copy carries, which was shared with it. */
+  question?: string;
+  _ref: string;
+  _ver: string;
+  _pub: boolean;
+  [VIA_SHARE]?: true;
+}
+
+/** The newest answers whose words go on request, at most, and the letters they hold together. */
+const ON_REQUEST_ANSWERS = 30;
+const ON_REQUEST_LETTERS = 200_000;
+
+/** The words a withheld row's run may ask for; undefined for any other row. */
+export const onRequestOf = (row: object): OnRequest | undefined => {
+  const r = row as Plain;
+  return r[WITHHELD] === true && isPlain(r[ON_REQUEST])
+    ? (r[ON_REQUEST] as unknown as OnRequest)
+    : undefined;
+};
+
+/** What `given`, a row as the model would be given it, says and is sealed with; undefined when it gives no words. */
+const wordsOf = (given: object): OnRequest | undefined => {
+  const r = given as Plain;
+  if (
+    isWithheld(r) ||
+    typeof r._ref !== 'string' ||
+    typeof r._ver !== 'string' ||
+    typeof r.content !== 'string' ||
+    r.content.trim() === ''
+  )
+    return undefined;
+  return {
+    content: r.content,
+    ...(typeof r.sharedQuestion === 'string' &&
+      r.sharedQuestion !== '' && { question: r.sharedQuestion }),
+    _ref: r._ref,
+    _ver: r._ver,
+    _pub: r._pub === true,
+    ...(r[VIA_SHARE] === true && { [VIA_SHARE]: true as const }),
+  };
+};
+
 /** `row`, once sealed, marked as read only through someone else's share (`VIA_SHARE`). */
 const viaShare = <R extends object>(row: R): R => {
   const r = row as Plain;
@@ -8766,6 +8910,7 @@ export const sealedRef = <R extends object>(row: R, pub = false): R => {
  * question replies to it. Another person's answer goes
  * as text only when the sender can see it and either replied to it, or it was shared with them, or it restricts
  * nobody. Every other answer, card or error goes empty, so the model never reads it as an unanswered question.
+ * With `opts.onRequest`, where others read the chat, most answers go empty too, their words in a mark beside them.
  */
 export async function includableRows<R extends object>(
   sender: Reader,
@@ -8871,11 +9016,22 @@ export async function includableRows<R extends object>(
   });
   // No label rule: the history the sender's own filter built, marked, with another person's answers given as the
   // reader's own view gives them (`withoutLabels`): never one whose run was given results nothing names the sources of,
-  // and none after an answer the sender may not read, which went to every later run as history.
+  // and none after an answer the sender may not read, which went to every later run as history. After one a deleted
+  // source emptied, or a question kept with what another person's thread says, only one that lists all it was given.
   if (judged.perRecord) {
     let before = false;
+    let emptied: HiddenEarlier | undefined;
+    const isLimited = knowledgeLimitOf(reader.userId) !== undefined;
     const given = kept.map((m) => {
       const row = m as unknown as ReaderRow & Plain;
+      // What the filter left of a row says less of what its run was given.
+      const stored = (storedOf?.get(m) ?? row) as ReaderRow;
+      const earlier = emptied;
+      emptied = hiddenUpTo(
+        earlier,
+        stored,
+        opts.known && hiddenThread(opts.known, stored),
+      );
       const type = row.messageType;
       if (type === 'system' || type === 'feedback') return m;
       if (type === 'user_query' || type === 'note') {
@@ -8892,7 +9048,14 @@ export async function includableRows<R extends object>(
       if (!isLabelledType(row)) return sealed(m);
       const withheld = isWithheld(row);
       const others = answerOfAnother(row, reader, ownerId);
-      const cut = !withheld && others && (before || hasUnnamedResults(row));
+      const isAfterEmptied =
+        earlier !== undefined &&
+        !(earlier.emptied === true && isEmptied(stored)) &&
+        mayRepeatHidden(earlier, stored, isLimited);
+      const cut =
+        !withheld &&
+        others &&
+        (before || isAfterEmptied || hasUnnamedResults(row));
       if (withheld || cut) before = true;
       if (cut) return blank(m);
       // As text, never with what its tools were asked and returned: the page shows no more of it.
@@ -8943,6 +9106,28 @@ export async function includableRows<R extends object>(
     opts,
     idOf(session?.agentKey),
   );
+  const onRequest = new Set<object>();
+  if (opts.onRequest !== undefined && othersReadIt) {
+    // Whether every member is shown an answer is judged for the newest of them too, whose view may start after it.
+    const open = kept.map((m) => m as unknown as ReaderRow).filter(pubOf);
+    const all = await visibleRows(everyMemberOf(reader.orgId), session, open, {
+      deps: opts.deps,
+      ownerId: opts.ownerId,
+    });
+    for (const m of kept) {
+      const row = m as unknown as ReaderRow;
+      const id = idOf(row._id);
+      if (
+        id !== undefined &&
+        (row.messageType === 'bot_response' ||
+          row.messageType === SHARED_ANSWER) &&
+        id !== opts.replyTargetId &&
+        all.get(id)?.verdict !== 'visible' &&
+        opts.onRequest(id)
+      )
+        onRequest.add(m);
+    }
+  }
   // Where others read the chat, an answer one of them can't see goes to the model only when the question replies to it,
   // so a later answer isn't kept from them for what it was never asked about. Its card goes with it. One that restricts
   // nobody is seen by all; the others are asked about as stored, with their labels and shares.
@@ -8955,6 +9140,7 @@ export async function includableRows<R extends object>(
         (row) => {
           const id = idOf(row._id);
           if (
+            onRequest.has(row) ||
             id === undefined ||
             id === opts.replyTargetId ||
             !isLabelledType(row) ||
@@ -8972,6 +9158,11 @@ export async function includableRows<R extends object>(
           row,
       )
     : { ids: new Set<string>(), runs: new Set<string>() };
+  // An answer that goes on request takes its run's cards with it.
+  for (const m of onRequest) {
+    const run = runOf(m);
+    if (run !== undefined) leftOut.runs.add(run);
+  }
   // The sender's own answer their label no longer lets them read goes to their model only when the question replies to
   // it, as one someone else can't see does, and only while what hides it is what it was built on (`askerOnly`); one
   // hidden for a source they lost goes in no case (`askerLost`). Its card goes with it. An answer whose call waits on
@@ -9021,14 +9212,14 @@ export async function includableRows<R extends object>(
       } else if (row.messageType === 'tool_call' && runOf(row) === undefined) {
         if (withheld) runlessCards.add(m);
         else cards.push(m);
-      } else if (isLabelledType(row) && askerOnly(row)) {
+      } else if (isLabelledType(row) && (askerOnly(row) || onRequest.has(m))) {
         withheld = true;
         for (const card of cards) runlessCards.add(card);
         cards = [];
       }
     }
   }
-  const given = kept.map((passed) => {
+  const given = (passed: R): R => {
     // The row as stored, where the history filter emptied it only for sources a service agent's run read as itself.
     const m = unemptied.get(passed) ?? passed;
     const row = passed as unknown as ReaderRow & Plain;
@@ -9122,12 +9313,34 @@ export async function includableRows<R extends object>(
         ? blank(m)
         : sealed(othersText(m));
     }
-    // Another person's answer that restricts nobody, or the one the sender replied to.
-    return replied || pubOf(row)
+    // Another person's answer that restricts nobody, or the one the sender replied to, or may ask for.
+    return replied || onRequest.has(passed) || pubOf(row)
       ? withReplies(sealed(othersText(m)))
       : blank(m);
-  });
-  return finish(given, kept);
+  };
+  if (onRequest.size === 0) return finish(kept.map(given), kept);
+  const own = { answers: ON_REQUEST_ANSWERS, letters: ON_REQUEST_LETTERS };
+  // What reached the sender through a share has room of its own, however much is newer: what the run sends on is compared
+  // with it, as an answer the run is given may repeat it.
+  const shared = { answers: Infinity, letters: ON_REQUEST_LETTERS };
+  // Newest first: a question is mostly about what was just said.
+  const told = [...kept]
+    .reverse()
+    .map((passed) => {
+      const row = given(passed);
+      if (!onRequest.has(passed)) return row;
+      const words = wordsOf(row);
+      const withheld = blank(passed);
+      if (words === undefined) return withheld;
+      const left = words[VIA_SHARE] === true ? shared : own;
+      left.answers -= 1;
+      left.letters -= words.content.length + (words.question?.length ?? 0);
+      return left.answers < 0 || left.letters < 0
+        ? withheld
+        : { ...withheld, [ON_REQUEST]: words };
+    })
+    .reverse();
+  return finish(told, kept);
 }
 
 /**

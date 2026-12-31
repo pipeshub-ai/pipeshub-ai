@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -11,7 +12,7 @@ import pytest
 
 from app.harness.assembly.assembler import packet_steps, run_notes, run_packet
 from app.harness.labels import SessionSourceLedger
-from app.harness.memories import MEMORY_PACKET
+from app.harness.memories import MEMORY_PACKET, MEMORY_PACKET_ANSWERS
 from app.harness.memory_packet import IndexPacketSearch, NodePacketHost, SearchRanker
 from app.modules.memory_index.index import MemoryHit, SaidRange
 from app.modules.memory_index.passages import passages
@@ -130,7 +131,7 @@ async def test_np4_the_index_search_is_the_person_s_own_partition_and_says_when_
     packet = IndexPacketSearch(factory, org_id="org-1", actor_id="alice", logger=LOG._logger)  # type: ignore[attr-defined]
     found = await packet.search("venue", 7, 20)
     assert found.outcome == "results" and found.complete and found.candidates == (PacketCandidate(KEY, 0, 5),)
-    # Only the person's own words: assistant answers (not served yet) never take the search's places.
+    # The person's own words by default: an answer the gate would refuse never takes the search's places.
     assert search.asked == [("org-1", "person:alice", "venue", 7, 20, ("user",))]
     search.answer = SearchAnswer(SearchOutcome.RESULTS, ("index_lagging",), _found((0, 5)))
     assert not (await packet.search("venue", 7, 20)).complete
@@ -319,3 +320,65 @@ async def test_np9_the_step_asks_the_search_for_its_candidates_and_fits_its_budg
 
     await MemoryPacketStep(Host(), Search(), run_id="run-1", log=LOG, candidates=50).run("plans")
     assert limits == [50]
+
+
+def test_np10_only_recall_memories_searches_answers_and_only_under_a_node_that_serves_them() -> None:
+    """Memory v2, answer passages: the pushed packet stays the person's words (ADR-MEM-06 E11); the tool's search takes
+    answers too only where Node names ``memory_packet_answers``, so a refused answer never takes a candidate's place."""
+    plain = run_packet(_run(), _claim(), _search)
+    assert plain is not None and plain.search._speakers == ("user",)
+    assert plain.tool_search is plain.search
+    both = run_packet(_run(), _claim(features=(MEMORY_PACKET, MEMORY_PACKET_ANSWERS)), _search)
+    assert both is not None and both.search._speakers == ("user",)
+    assert both.tool_search is not None and both.tool_search._speakers == ("user", "assistant")
+    assert run_packet(_run(), _claim(features=(MEMORY_PACKET_ANSWERS,)), _search) is None, "no packet, no answers"
+
+
+async def test_np11_a_permitted_answer_reaches_the_model_through_recall_memories_marked_as_the_assistant_s() -> None:
+    """Worker path end to end: the tool's index search over both speakers, Node's gate answer (an answer it allowed),
+    the recall tool, and the kernel: the next model call reads the answer as the assistant's, under the rule for it."""
+    from harness_core.kernel.durable import ToolExecution
+    from harness_core.memories.packet import ANSWER_RULE
+    from harness_core.memories.passage_recall import PassageRecall
+    from harness_core.memories.recall_tool import RecallMemoriesTool
+    from harness_core.testing import Reply, ToolCallSpec
+    from harness_core.testing.run_spec import minimal_run_spec
+    from tests.unit.harness_core.context.kernel_support import answered
+    from tests.unit.harness_core.durable.support import World, scripted
+
+    said = "I suggested the lakeside venue for the offsite."
+    search = _Search(SearchAnswer(SearchOutcome.RESULTS, (), _found((0, len(said)))))
+
+    async def factory() -> Any:  # noqa: ANN401
+        return search
+
+    route = Route({"outcome": "checked", "seq": 3, "parts": []},
+                  {"outcome": "checked", "seq": 3, "parts": [_part(said, speaker="assistant")]})
+    recall = PassageRecall(
+        NodePacketHost(route, via="tool"),  # type: ignore[arg-type]
+        IndexPacketSearch(factory, org_id="org-1", actor_id="alice", logger=LOG._logger,  # type: ignore[attr-defined]
+                          speakers=("user", "assistant")),
+        log=LOG,
+    )
+    labels: list[dict[str, Any]] = []
+    tool = RecallMemoriesTool(None, labels, passages=recall, given=set())
+
+    async def recall_memories(args: Any, _ctx: Any) -> ToolExecution:  # noqa: ANN401
+        out = await tool.execute(**dict(args))
+        return ToolExecution(status="ok" if out.success else "error", content={"result": out.data})
+
+    world = World()
+    world.tools.add("recall_memories", recall_memories, tags=[("category", "read")])
+    world.admit("run-1", text="what did you suggest for the offsite?", spec=minimal_run_spec(max_turns=5))
+    _, port = scripted(
+        Reply(tool_calls=[ToolCallSpec(id="call-1", name="recall_memories", args={"query": "offsite venue"})]),
+        answered(100),
+    )
+    assert (await world.run(world.kernel(port), "run-1")).status == "completed"
+    assert search.asked[0][-1] == ("user", "assistant")
+    assert route.bodies[-1] == {"contentKeys": [KEY], "via": "tool"}
+    (result,) = [json.loads(m.content)["result"] for m in port.calls[-1].messages if m.role == "tool"]
+    assert '<passage said="2026-01-01" speaker="assistant" origin="answer">' + said + "</passage>" in result
+    assert ANSWER_RULE in result
+    # The answer's reference joins the run's label: an answer made of it is never served again.
+    assert [entry["skill"] for entry in labels] == [f"memory:passage:{KEY}:0-{len(said)}"]

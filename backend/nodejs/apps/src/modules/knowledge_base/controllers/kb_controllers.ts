@@ -80,7 +80,7 @@ interface RecordDetailData {
 }
 import {
   validateNoFormatSpecifiers,
-  validateNoXSS,
+  validateNoXSSInName,
 } from '../../../utils/xss-sanitization';
 import { FileBufferInfo, RejectedFileInfo } from '../../../libs/middlewares/file_processor/fp.interface';
 import {
@@ -201,14 +201,16 @@ export function knowledgeHubSearchQuery(raw: unknown): string | undefined {
  * A Knowledge Hub GET: to the read service when one is configured, else to the connector service.
  * A refused connection to the read service (not started yet, restarting) is sent once to the connector
  * service, which serves the same routes. A 5xx or a timeout is not: that would double the load when
- * it is highest.
+ * it is highest. `signal` ends the read when its client leaves: an exact total nobody waits for any
+ * more would keep the next one waiting for its turn.
  */
 export async function readKnowledgeHub(
   appConfig: Pick<AppConfig, 'connectorBackend' | 'khReadBackend'>,
   path: string,
   headers: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<ConnectorServiceResponse<unknown>> {
-  const options = { timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS };
+  const options = { timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS, signal };
   if (appConfig.khReadBackend !== undefined) {
     try {
       // One attempt: a refused one goes to the connector service below rather than waiting out backoffs.
@@ -246,6 +248,7 @@ export const getKnowledgeHubNodes =
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    let clientGone: AbortSignal | undefined;
     try {
       const { userId, orgId } = req.user || {};
       if (!userId || !orgId) {
@@ -311,10 +314,12 @@ export const getKnowledgeHubNodes =
 
       path += `?${queryParams.toString()}`;
 
+      clientGone = abortOnClientClose(res);
       const response = await readKnowledgeHub(
         appConfig,
         path,
         req.headers as Record<string, string>, // Forwards auth headers
+        clientGone,
       );
       // handleConnectorResponse maps without the call options, so a refused
       // credential Node minted is mapped here first.
@@ -336,6 +341,8 @@ export const getKnowledgeHubNodes =
         'Failed to get nodes',
       );
     } catch (error: any) {
+      // The client left (another filter, a closed tab): there is nobody to answer.
+      if (clientGone?.aborted) return;
       const handleError = handleBackendError(error, 'get knowledge hub nodes');
       next(handleError);
     }
@@ -465,13 +472,14 @@ export const setDemoDataWorkspace =
               isOk(after) &&
               (after.data as { offForEveryone?: boolean } | undefined)
                 ?.offForEveryone === false;
-            if (stillOn) await setSampleAccountsSignIn(orgId, userId, true);
+            if (stillOn)
+              await setSampleAccountsSignIn(orgId, userId, true, {}, appConfig);
           }
           throw saveError;
         }
         if (!isOk(response) && wasEnabled) {
           // The demo stays on, so its accounts go back to how they were.
-          await setSampleAccountsSignIn(orgId, userId, true);
+          await setSampleAccountsSignIn(orgId, userId, true, {}, appConfig);
         }
       } else {
         // On: save first; a failure after it leaves the accounts stopped, the safe side.
@@ -482,7 +490,7 @@ export const setDemoDataWorkspace =
           { enabled },
         );
         if (isOk(response)) {
-          await setSampleAccountsSignIn(orgId, userId, true);
+          await setSampleAccountsSignIn(orgId, userId, true, {}, appConfig);
         }
       }
       handleConnectorResponse(
@@ -512,7 +520,7 @@ export const createKnowledgeBase =
 
       // Validate kbName for XSS and format specifiers
       if (kbName) {
-        validateNoXSS(kbName, 'Knowledge base name');
+        validateNoXSSInName(kbName, 'Knowledge base name');
         validateNoFormatSpecifiers(kbName, 'Knowledge base name');
       }
 
@@ -620,7 +628,7 @@ export const listKnowledgeBases =
       // Additional validation for search parameter (defense in depth)
       if (search) {
         try {
-          validateNoXSS(search, 'search parameter');
+          validateNoXSSInName(search, 'search parameter');
           validateNoFormatSpecifiers(search, 'search parameter');
 
           if (search.length > 1000) {
@@ -746,7 +754,7 @@ export const updateKnowledgeBase =
 
       // Validate kbName for XSS and format specifiers
       if (kbName) {
-        validateNoXSS(kbName, 'Knowledge base name');
+        validateNoXSSInName(kbName, 'Knowledge base name');
         validateNoFormatSpecifiers(kbName, 'Knowledge base name');
       }
 
@@ -856,7 +864,7 @@ export const createFolder =
       }
 
       if (folderName) {
-        validateNoXSS(folderName, 'Folder name');
+        validateNoXSSInName(folderName, 'Folder name');
         validateNoFormatSpecifiers(folderName, 'Folder name');
       }
 
@@ -909,7 +917,7 @@ export const updateFolder =
 
       // Validate folderName for XSS and format specifiers
       if (folderName) {
-        validateNoXSS(folderName, 'Folder name');
+        validateNoXSSInName(folderName, 'Folder name');
         validateNoFormatSpecifiers(folderName, 'Folder name');
       }
 
@@ -1438,7 +1446,7 @@ export const updateRecord =
       // Validate recordName for XSS and format specifiers
       // This validation happens after we've determined the final recordName value
       if (recordName) {
-        validateNoXSS(recordName, 'Record name');
+        validateNoXSSInName(recordName, 'Record name');
         validateNoFormatSpecifiers(recordName, 'Record name');
       }
 
@@ -1469,7 +1477,7 @@ export const updateRecord =
           if (lastDotIndex > 0) {
             const fileNameWithoutExt = originalname.substring(0, lastDotIndex);
             // Validate the filename (without extension) for XSS
-            validateNoXSS(fileNameWithoutExt, 'Record name');
+            validateNoXSSInName(fileNameWithoutExt, 'Record name');
             validateNoFormatSpecifiers(fileNameWithoutExt, 'Record name');
             updatedData.recordName = fileNameWithoutExt;
           }

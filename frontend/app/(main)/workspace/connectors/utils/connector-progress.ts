@@ -61,6 +61,8 @@ export interface IndexingProgress {
   perMinute: number;
   etaSeconds: number | null;
   waitingInLine: boolean;
+  /** Indexing is paused for this connector: nothing moves until that ends. Absent from an older backend. */
+  onHold?: boolean;
 }
 
 export interface ReasonGroup {
@@ -82,6 +84,15 @@ export interface ConnectorProgress {
   /** Some records are searchable; false only for a connector with no history and no content. */
   hasSearchableContent?: boolean;
   indexing: IndexingProgress;
+  /** Custom sources only: records counted by connector id. */
+  recordCounts?: {
+    total: number;
+    indexed: number;
+    /** Waiting, paused or being indexed. */
+    indexing: number;
+    failed: number;
+    indexingStatus: Record<string, number>;
+  };
   stats?: {
     stats: { total: number; indexingStatus: Record<string, number> };
     byReason?: ReasonGroup[];
@@ -140,6 +151,12 @@ function minutesSince(timestamp: number, now: number): number {
   return Math.max(1, Math.round((now - timestamp) / 60000));
 }
 
+/** What a run left out, told apart: a file that is not published at the source was left out by no filter. */
+export function leftOutCounts(run: SyncRun): { byFilters: number; unpublished: number } {
+  const unpublished = run.filteredByReason?.unpublished ?? 0;
+  return { byFilters: run.counts.filtered - unpublished, unpublished };
+}
+
 /** What the run is doing, in one line. */
 function describeRun(t: TFunction, run: SyncRun, source: string, now: number): ProgressLine {
   if (run.throttledUntil) {
@@ -164,7 +181,11 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
       moving: true,
     };
   }
-  if (run.unit && run.unit.total) {
+  // One site says nothing until it is finished, and what the filters leave out is work too: both looked stuck for hours.
+  const { byFilters, unpublished } = leftOutCounts(run);
+  const leftOut = (byFilters > 0 ? ` · ${t(`${K}.run.leftOut`, { n: byFilters })}` : '')
+    + (unpublished > 0 ? ` · ${t(`${K}.run.unpublished`, { n: unpublished })}` : '');
+  if (run.unit && run.unit.total && (run.unit.total > 1 || run.unit.done > 0)) {
     return {
       tone: 'busy',
       text: t(`${K}.run.units`, {
@@ -174,7 +195,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
         done: run.unit.done,
         total: run.unit.total,
         found: counts.found,
-      }),
+      }) + leftOut,
       percent: clampPercent(run.unit.done, run.unit.total),
       moving: true,
     };
@@ -192,7 +213,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
     run.phase === 'people' ? 'people'
       : run.phase === 'containers' ? 'containers'
         : run.phase === 'finishing' ? 'finishing'
-          : counts.found > 0 ? 'content'
+          : counts.found > 0 || leftOut ? 'content'
             : 'starting';
   return {
     tone: 'busy',
@@ -201,7 +222,7 @@ function describeRun(t: TFunction, run: SyncRun, source: string, now: number): P
       found: counts.found,
       changed: counts.new + counts.changed,
       containers: counts.containers,
-    }),
+    }) + leftOut,
     percent: null,
     moving: true,
   };
@@ -251,6 +272,9 @@ export function describeConnectorProgress(
     };
   }
   if (backlog > 0) {
+    if (indexing.onHold) {
+      return { tone: 'off', text: t(`${K}.indexing.onHold`, { n: backlog }), percent: null, moving: false };
+    }
     if (indexing.waitingInLine) {
       return { tone: 'busy', text: t(`${K}.indexing.inLine`, { n: backlog }), percent: null, moving: false };
     }
@@ -274,17 +298,21 @@ export function describeConnectorProgress(
   }
   // A run that left part of the source unread is not "up to date", however recently it ended.
   const partial = lastRun?.outcome === 'partial';
+  // Nor is a connector whose first sync is not searchable yet, such as a repository nobody has pushed to.
+  const settingUp = !!lastRun && !partial && view.awaitingFirstSync;
   const base = !lastRun
     // Content synced before run history was kept is not "not synced yet".
     ? t(`${K}.noSyncRecorded`)
     : partial
       ? t(`${K}.partial`)
-      : lastRun.finishedAt
-        ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
-        : t(`${K}.upToDate`);
+      : settingUp
+        ? t(`${K}.settingUp`)
+        : lastRun.finishedAt
+          ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
+          : t(`${K}.upToDate`);
   const withFailures = indexing.failed > 0 ? t(`${K}.withFailures`, { base, n: indexing.failed }) : base;
   return {
-    tone: partial || indexing.failed > 0 ? 'warn' : 'ok',
+    tone: partial || indexing.failed > 0 ? 'warn' : settingUp ? 'busy' : 'ok',
     text: withFailures,
     percent: null,
     moving: false,

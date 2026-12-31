@@ -36,6 +36,7 @@ import { inMemoryBackend } from './support/in-memory-backend';
 import { testCipher } from './support/data-protection';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
+import { answersWithoutLabels } from '../enterprise_search/helpers/unlabelled-store';
 
 const PRIVATE = 'rec-private-plan';
 const recorded = (runId: string, data: Record<string, unknown>) =>
@@ -70,6 +71,27 @@ describe('sourcesRead: what a durable run read', () => {
         });
         expect(sourcesReadOfRun([recorded('r', { toolRecords: [chat] })], 'r')).to.deep.equal({ recordIds: [], complete: false });
       }
+    });
+
+    it('lists the records a call only counted, until a call or a child reads one of them', () => {
+      const count = (...ids: string[]) => ({
+        knownRecordIds: ids,
+        skillLabels: [{ skill: 'harness/counted', label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false } }],
+      });
+      const events = [recorded('r', { ...count('a', 'b'), knownRecordIds: ['a', 'b', 'c'] })];
+      const read = { recordIds: ['a', 'b', 'c'], complete: true, counted: ['a', 'b'] };
+      expect(sourcesReadOfRun(events, 'r')).to.deep.equal(read);
+      expect(parseSourcesRead(read)).to.deep.equal(read);
+      // A server that does not know the entry takes it for any other label: its records are read.
+      const unknown = JSON.parse(JSON.stringify(events).replace('harness/counted', 'harness/not-known-here'));
+      expect(sourcesReadOfRun(unknown, 'r')).to.deep.equal({ recordIds: ['a', 'b', 'c'], complete: true });
+      const later = [...events, recorded('r', { records: { v: { id: 'a' } } })];
+      expect(sourcesReadOfRun(later, 'r')).to.deep.equal({ ...read, counted: ['b'] });
+      expect(sourcesReadOfRun([...later].reverse(), 'r')).to.deep.equal({ ...read, counted: ['b'] });
+      const child = { recordIds: ['b', 'd'], complete: true, counted: ['d'] };
+      expect(sourcesReadOfRun(later, 'r', [child])).to.deep.equal({ recordIds: ['a', 'b', 'c', 'd'], complete: true, counted: ['d'] });
+      for (const counted of ['a', ['a', 1], [''], null]) expect(parseSourcesRead({ ...read, counted })).to.not.have.property('counted');
+      expect(parseSourcesRead({ ...read, complete: false })).to.not.have.property('counted');
     });
 
     it('an item naming no record, a child nobody could read or too many ids leave it incomplete', () => {
@@ -181,6 +203,16 @@ describe('sourcesRead: what a durable run read', () => {
         const read = sourcesReadOfRun([asAgent], 'r', [child]);
         expect(read).to.deep.equal({ recordIds: ['a', 'm'], complete: true, asAgent: true, told: ['m'] });
         expect([...(readAsAgent(parseSourcesRead(read)) ?? [])]).to.deep.equal(['a']);
+        // Nor when the agent only counted a record.
+        const counted = recorded('r', { knownRecordIds: ['a'], skillLabels: [{ skill: 'harness/counted', label: { complete: true, sources: [{ kind: 'indexed', recordId: 'a' }], unnamedReads: false } }], asAgent: true });
+        const ofAgent = { recordIds: ['a', 'm'], complete: true, asAgent: true, told: ['m'], counted: ['a'] };
+        expect(sourcesReadOfRun([counted], 'r', [child])).to.deep.equal(ofAgent);
+        expect(sourcesReadOfRun([given(label('m'))], 'r', [sourcesReadOfRun([counted], 'r')])).to.deep.equal(ofAgent);
+        // Counted as the person, a record is no agent's.
+        for (const [first, second] of [[true, false], [false, true]]) {
+          const parts = [first, second].map((agent, i) => ({ recordIds: [`c${i}`], complete: true, counted: [`c${i}`], ...(agent && { asAgent: true }) }));
+          expect(sourcesReadOfRun([], 'r', parts)).to.deep.equal({ recordIds: ['c0', 'c1'], complete: true, counted: ['c0', 'c1'] });
+        }
         // One the run read as the agent too is the agent's.
         expect(sourcesReadOfRun([given(label('a')), asAgent], 'r', [child])).to.deep.equal(read);
         // A sub-agent that read as the person still counts for them.
@@ -387,7 +419,7 @@ describe('sourcesRead: what a durable run read', () => {
           ? { status: 'completed', outcome: 'answer' }
           : { status: 'failed', errorType };
       const journals = new JournalService(backend.payloads, testCipher());
-      const queued = (failed ?? []).filter((event) => event.type === 'input.queued');
+      const queued = (failed ?? []).filter((event) => event.type === 'input.queued' || event.type === 'x.pipeshub.history.labelled');
       if (queued.length > 0)
         await backend.journal.append(
           await journals.prepare({ orgId: run.orgId, sessionId: run.sessionId, streamId: journalStreamId(run), runId: RUN_ID, writer: 'node', events: queued }),
@@ -429,6 +461,16 @@ describe('sourcesRead: what a durable run read', () => {
       expect(transcript.kind).to.equal('answer');
       if (transcript.kind !== 'answer') return;
       expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true, memories: false });
+    });
+
+    it('an answer keeps which records its run only counted', async () => {
+      const label = { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-counted' }], unnamedReads: false };
+      const data = { callId: 'call-count', knownRecordIds: [PRIVATE, 'rec-counted'], skillLabels: [{ skill: 'harness/counted', label }] };
+      const transcript = await ending([workerEvent('x.pipeshub.citations.recorded', data, { critical: false })]);
+      if (transcript.kind !== 'answer') throw new Error('expected an answer');
+      expect(transcript.completion.sourcesRead).to.deep.equal({
+        recordIds: ['rec-counted', PRIVATE], complete: true, callsCounted: true, memories: false, counted: ['rec-counted'],
+      });
     });
 
     it('an answer beside a call that names nothing, or that failed, does not say it named all it read', async () => {
@@ -574,6 +616,27 @@ describe('sourcesRead: what a durable run read', () => {
         expect(transcript.parts?.some((part) => part['keptAnswer'] === true)).to.equal(false);
       });
 
+      it('keeps it beside a live item, its own or one of a turn the chat took over', async () => {
+        const label = { complete: true, sources: [{ kind: 'live', connector: 'JIRA', externalRecordId: 'KEY-1' }] };
+        const taken: JournalEventInput = {
+          type: 'x.pipeshub.history.labelled',
+          schemaVersion: 1,
+          critical: false,
+          visibility: 'owner',
+          data: { transcriptDigest: `sha256:${'a'.repeat(64)}`, label },
+        };
+        const written = steered.find((event) => event.type === 'x.pipeshub.answer.finalized');
+        if (written === undefined) throw new Error('the journal holds no written answer');
+        const steps = [...upTo('input.consumed'), { ...asInput(written), data: { ...written.data, outcome: 'error', label } }];
+        for (const events of [steps, [taken, ...steps]]) {
+          const transcript = await ending([read], undefined, true, events);
+          if (transcript.kind !== 'answer') throw new Error('expected an answer');
+          const { parts, sourcesRead } = transcript.completion;
+          expect((parts as Array<Record<string, unknown>>).filter((part) => part['keptAnswer'] === true)).to.have.length(1);
+          expect(sourcesRead).to.deep.include({ recordIds: [PRIVATE], complete: true });
+        }
+      });
+
       it('at its deadline too keeps an earlier answer only when what it read is known in full', async () => {
         const kept = async (event: JournalEventInput): Promise<unknown[]> => {
           const transcript = await ending([event], undefined, true, upTo('input.consumed'), 'deadline_exceeded');
@@ -667,7 +730,7 @@ describe('sourcesRead: what a durable run read', () => {
 
     /** Which answers `opens` lets the reader see, once every turn of the chat is written. */
     const shown = async (turns: readonly Turn[], opens: readonly string[], asAgent: boolean): Promise<boolean[]> => {
-      setConversationRepository({ listRedactedRecordIds: () => Promise.resolve([]) } as never);
+      setConversationRepository({ listLabelledAnswers: answersWithoutLabels, listRedactedRecordIds: () => Promise.resolve([]) } as never);
       const clock = contractClock();
       const backend = inMemoryBackend(clock);
       const h = createContractHarness(backend, clock);

@@ -29,6 +29,8 @@ from app.core.db import (
     UowUsageError,
     notify,
 )
+from app.services.graph_db.postgres.kg import hierarchy, net
+from app.utils.store_deadline import store_deadline
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -174,6 +176,201 @@ async def test_savepoint_recovers_from_a_statement_error(env, make) -> None:
             with pytest.raises(ValueError):
                 async with tx.savepoint("bad name"):
                     pass
+
+
+async def _limit_ms(tx) -> int:
+    """The limit the server holds the unit's next statement to."""
+    return await tx.fetchval("SELECT (extract(epoch FROM current_setting($1)::interval) * 1000)::int", "statement_timeout")
+
+
+async def _undone(tx, how: str, name: str = "s1", body: str = "SELECT 1") -> None:
+    """A block that is rolled back: by its error, or because its caller discards it (a read unit owes that rollback to its next statement)."""
+    if how == "error":
+        with pytest.raises(asyncpg.DivisionByZeroError):
+            async with tx.savepoint(name):
+                await tx.execute(body)
+                await tx.execute("SELECT 1/0")
+    else:
+        async with tx.savepoint(name, discard=True):
+            await tx.execute(body)
+
+
+_OWN_LIMIT = "SELECT set_config('statement_timeout', '150ms', true)"
+_undone_blocks = pytest.mark.parametrize(("how", "write"), [("error", False), ("error", True), ("discard", False), ("discard", True)])
+
+
+@_undone_blocks
+async def test_a_slow_statement_after_an_undone_block_ends_at_the_units_own_limit(env, make, how, write) -> None:
+    """Inside a deadline further away than the unit's limit: the server ends the statement, and its connection serves the next unit."""
+    db = await make("indexing", pool_max=1)
+    with as_org(ORGS[0]), store_deadline(time.monotonic() + 60):
+        with pytest.raises(DbTimeout):
+            async with db.uow(write=write, timeout_ms=800, pool_wait_ms=30_000) as tx:
+                own = await _limit_ms(tx)
+                pid = await tx.fetchval("SELECT pg_backend_pid()")
+                await _undone(tx, how, body=_OWN_LIMIT)
+                assert await _limit_ms(tx) == tx.statement_limit_ms == own <= 800
+                await tx.execute("SELECT pg_sleep(3)")
+        async with db.uow() as tx:
+            assert await tx.fetchval("SELECT pg_backend_pid()") == pid
+
+
+@_undone_blocks
+async def test_nested_undone_blocks_give_the_units_limit_back(env, make, how, write) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]), store_deadline(time.monotonic() + 60):
+        async with db.uow(write=write, timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            own = await _limit_ms(tx)
+            async with tx.savepoint("s_outer", discard=True):
+                await tx.execute("SELECT set_config('statement_timeout', '900ms', true)")
+                await _undone(tx, how, "s_inner", _OWN_LIMIT)
+                assert await _limit_ms(tx) == 900      # the outer block's own, which the inner one's rollback puts back
+            assert await _limit_ms(tx) == tx.statement_limit_ms == own <= 5_000
+
+
+@_undone_blocks
+async def test_a_deadline_nearer_than_the_units_limit_still_holds_after_an_undone_block(env, make, how, write) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=write, timeout_ms=20_000) as tx:
+            with store_deadline(time.monotonic() + 1.5):
+                before = await _limit_ms(tx)
+                assert before == tx.statement_limit_ms <= 1_500
+                await _undone(tx, how, body="SELECT pg_sleep(0.3)")
+                after = await _limit_ms(tx)
+                assert after == tx.statement_limit_ms <= before - 300
+                with pytest.raises(DbTimeout):
+                    async with tx.savepoint("s2"):
+                        await tx.execute("SELECT pg_sleep(5)")
+
+
+@pytest.mark.parametrize("write", [False, True])
+async def test_a_limit_a_deadline_set_in_a_released_block_stays_in_force(env, make, write) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=write, timeout_ms=20_000) as tx:
+            with store_deadline(time.monotonic() + 2):
+                async with tx.savepoint("s1"):
+                    inside = await _limit_ms(tx)
+                assert inside == tx.statement_limit_ms <= 2_000
+            assert await _limit_ms(tx) == tx.statement_limit_ms == inside      # outside the deadline nothing sets it again
+
+
+async def test_a_refused_prelude_does_not_keep_an_undone_blocks_settings(env, make) -> None:
+    """The discarded block's rollback is owed to the next statement, and a savepoint refused before anything is sent must not lose it."""
+    db = await make("indexing")
+    sorts = "SELECT current_setting('enable_sort')"
+    with as_org(ORGS[0]), store_deadline(time.monotonic() + 60):
+        async with db.uow(timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            own, sort = await _limit_ms(tx), await tx.fetchval(sorts)
+            async with tx.savepoint("s1", discard=True):
+                await tx.execute("SELECT set_config('statement_timeout', '20s', true), set_config('enable_sort', 'off', true)")
+            with pytest.raises(UowUsageError):
+                async with tx.savepoint("s2", prelude="COMMIT", discard=True):
+                    pass
+            assert await _limit_ms(tx) == tx.statement_limit_ms == own <= 5_000
+            assert await tx.fetchval(sorts) == sort == "on"
+
+
+async def test_a_deadline_never_raises_a_shorter_limit_a_block_set(env, make) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(timeout_ms=20_000) as tx, tx.savepoint("s1", discard=True):
+            await tx.execute(_OWN_LIMIT)
+            with store_deadline(time.monotonic() + 5):      # nearer than the unit's limit, further than the block's
+                assert await _limit_ms(tx) == 150
+
+
+_RAISES = [
+    pytest.param(net.SAMPLE_LIMITS, (), id="sample"), pytest.param(hierarchy.SAMPLE_WALK, (), id="hierarchy-sample"),
+    pytest.param(net.CHUNK_PROFILE, (net.VERIFY_TIMEOUT,), id="verify"), pytest.param("SET LOCAL statement_timeout = '20s'", (), id="set-local"),
+    pytest.param("SELECT set_config('statement_timeout', '0', true)", (), id="no-limit"),
+]
+
+
+@pytest.mark.parametrize(("sql", "args"), _RAISES)
+@pytest.mark.parametrize("undone", [None, "error", "discard"])
+@pytest.mark.parametrize("write", [False, True])
+async def test_a_deadline_holds_a_unit_that_raised_its_own_limit(env, make, write, undone, sql, args) -> None:
+    """Raised before the deadline, with or without an undone block after it, and raised again inside: every next statement gets the time left."""
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=write, timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            await tx.execute(sql, *args)
+            raised = await _limit_ms(tx)
+            assert raised == 0 or raised > 7_000
+            if undone:
+                await _undone(tx, undone, body=_OWN_LIMIT)
+                assert await _limit_ms(tx) == raised
+            with store_deadline(time.monotonic() + 7):      # further away than the limit the unit began with, nearer than the raised one
+                assert 0 < await _limit_ms(tx) <= 7_000
+                await tx.execute(sql, *args)
+                assert 0 < await _limit_ms(tx) <= 7_000
+
+
+@pytest.mark.parametrize(("sql", "args"), [
+    ("SELECT set_config('statement_timeout', '9s', true)", ()),
+    ("SELECT set_config('statement_timeout', '1s', true), set_config('statement_timeout', '9s', true)", ()),
+    ("SELECT set_config('STATEMENT_TIMEOUT', '9s', true)", ()),
+    ("SET LOCAL statement_timeout = 9000", ()),
+    ("SET LOCAL statement_timeout TO '9s'", ()),
+    ("SET LOCAL statement_timeout TO DEFAULT", ()),
+    ("SELECT set_config('statement_timeout', '9s', true) WHERE false", ()),
+    ("/* statement_timeout */ SELECT 1", ()),
+    ("SELECT set_config('enable_sort', $1, true)", ("off",)),
+    ("SELECT 1", ()),
+])
+async def test_a_unit_never_takes_its_limit_for_shorter_than_the_servers(env, make, sql, args) -> None:
+    """Every form that changes the limit, and some that only look like one."""
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=True, timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            async def known_and_real() -> tuple[int | None, int]:
+                real = await tx._con.fetchval("SELECT setting::int FROM pg_settings WHERE name = 'statement_timeout'")
+                return tx.statement_limit_ms, real or 10**9      # 0 is no limit
+
+            own = await known_and_real()
+            assert own[0] == own[1]
+            await tx.execute(sql, *args)
+            known, real = await known_and_real()
+            assert known is None or known >= real
+            if "enable_sort" in sql:
+                assert known == own[0]      # another setting, or none: nothing forgotten, no extra round trip
+            await _undone(tx, "error", body="SET LOCAL statement_timeout = 9000")
+            assert await known_and_real() == (known, real)
+
+
+@pytest.mark.parametrize("write", [False, True])
+@pytest.mark.parametrize("name", ["statement_timeout", "Statement_Timeout"])
+async def test_a_deadline_holds_a_unit_started_with_a_limit_among_its_settings(env, make, write, name) -> None:
+    """A read unit sends them with its BEGIN, a write unit one by one after it."""
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(write=write, timeout_ms=5_000, pool_wait_ms=30_000, settings={name: "20s"}) as tx:
+            assert await _limit_ms(tx) == 20_000 and tx.statement_limit_ms is None
+            with store_deadline(time.monotonic() + 7):
+                assert 0 < await _limit_ms(tx) <= 7_000
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT set_config('statement_timeout', '150ms', true) WHERE false",
+    "SELECT CASE WHEN 1 = 2 THEN set_config('statement_timeout', '150ms', true) END",
+    "/* set_config('statement_timeout', '150ms', true) */ SELECT 1",
+])
+@pytest.mark.parametrize("prelude", [False, True])
+async def test_a_deadline_holds_a_unit_whose_shorter_limit_was_never_set(env, make, prelude, sql) -> None:
+    db = await make("indexing")
+    with as_org(ORGS[0]):
+        async with db.uow(timeout_ms=5_000, pool_wait_ms=30_000) as tx:
+            own = await _limit_ms(tx)
+            async with tx.savepoint("s1", prelude=sql if prelude else None, discard=True):
+                if not prelude:
+                    await tx.execute(sql)
+                assert await _limit_ms(tx) == own
+                with store_deadline(time.monotonic() + 1):
+                    assert 0 < await _limit_ms(tx) <= 1_000
+            with store_deadline(time.monotonic() + 1):
+                assert 0 < await _limit_ms(tx) <= 1_000
 
 
 async def test_statements_cannot_rebind_the_unit_or_use_raw_savepoints_in_the_lint(env, make) -> None:
@@ -605,7 +802,7 @@ async def test_retry_table_with_real_sqlstates(env, make, sqlstate, expect_tries
     async def fn(tx) -> None:
         nonlocal tries
         tries += 1
-        await tx.execute(f"DO $$ BEGIN RAISE EXCEPTION 'x' USING ERRCODE='{sqlstate}'; END $$")
+        await tx._run("execute", f"DO $$ BEGIN RAISE EXCEPTION 'x' USING ERRCODE='{sqlstate}'; END $$", internal=True)      # not a statement a unit takes
 
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
         with pytest.raises(Exception) as e:

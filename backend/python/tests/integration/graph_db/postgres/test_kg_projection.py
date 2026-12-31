@@ -20,9 +20,9 @@ from .test_kg_read import _ask, _decide, flip
 
 pytestmark = pytest.mark.integration
 
-async def run(p, org: str, focus: set) -> Stats:
+async def run(p, org: str, focus: set, grant_only: frozenset = frozenset()) -> Stats:
     async def go(tx) -> Stats:
-        return await project(tx, org, focus)
+        return await project(tx, org, focus, grant_only=grant_only)
     with ctx(org):
         return await p._q(go, None, write=True)
 

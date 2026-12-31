@@ -25,8 +25,8 @@ import { figureReader } from './process-markdown-content';
  *    it (which used to make the cell's text grow one token at a time and
  *    re-trigger `table-layout: auto` column-width resolution on every SSE
  *    chunk — the main source of table flicker), the partial row is dropped
- *    until a chunk arrives that completes it. The row then appears once,
- *    fully formed.
+ *    until a chunk arrives that completes it: until it has all the cells of
+ *    the table (`wholeRowLength`). The row then appears once, fully formed.
  *
  * 4. **Citations not numbered yet** — the model cites as `[label](ref3)`; the
  *    server swaps that for a numbered chip. A raw citation is left out rather
@@ -62,12 +62,42 @@ export function advanceFenceState(state: FenceState, line: string): FenceState {
     }
     return state;
   }
+  if (trimmed[0] !== state.fenceChar) return state;
   // A valid closing fence: same char, ≥ fenceLen repetitions, optional trailing whitespace
   const closeRe = new RegExp(`^\\${state.fenceChar}{${state.fenceLen},}\\s*$`);
   if (closeRe.test(trimmed)) {
     return { ...state, inFence: false };
   }
   return state;
+}
+
+/** Where each `|` of a table row stands; one written `\|` belongs to its cell. */
+function pipesOf(row: string): number[] {
+  const at: number[] = [];
+  for (let i = 0; i < row.length; i += 1) {
+    if (row[i] === '\\') i += 1;
+    else if (row[i] === '|') at.push(i);
+  }
+  return at;
+}
+
+const isRow = (line: string | undefined): boolean => line?.trimStart().startsWith('|') === true;
+
+/**
+ * How much of the last of `lines`, a table row still being written, may be drawn: up to the `|` that closes as many cells
+ * as its table's first row has, 0 until then. Every cell ends with a `|`, so a `|` at the end does not make a row whole;
+ * drawn on that alone, it was taken away again at its next word. A cell past the table's last is never drawn: left out,
+ * the row stays as it is while one is written. A first row has nothing to count against: it is whole at a `|`.
+ */
+export function wholeRowLength(lines: readonly string[]): number {
+  const last = lines.length - 1;
+  let first = last;
+  while (isRow(lines[first - 1])) first -= 1;
+  const pipes = pipesOf(lines[last]);
+  if (first === last) return pipes[pipes.length - 1] === lines[last].trimEnd().length - 1 ? lines[last].length : 0;
+  const head = pipesOf(lines[first]);
+  const cells = head.length - (lines[first].slice(head[head.length - 1] + 1).trim() ? 0 : 1);
+  return pipes.length > cells ? pipes[cells] + 1 : 0;
 }
 
 export function repairStreamingMarkdown(content: string): string {
@@ -93,18 +123,16 @@ export function repairStreamingMarkdown(content: string): string {
   }
 
   // ── 3. Drop the last line if it is a partial table row ───────────────────
-  // A GFM table row must start AND end with `|`. During streaming the very
-  // last chunk is often a cell value still being typed, e.g.:
+  // During streaming the very last chunk is often a cell value still being
+  // typed, or a cell that has more after it, e.g.:
   //   | Organization Name | PipesHub
-  // Dropping it (instead of force-closing with a trailing `|`) means the
+  // Dropping the row (instead of force-closing with a trailing `|`) means the
   // table only re-renders once per completed row instead of once per chunk.
-  const lastLine = lines[lines.length - 1];
-  if (lastLine !== undefined) {
-    const trimmedLast = lastLine.trimStart();
-    if (trimmedLast.startsWith('|') && !lastLine.trimEnd().endsWith('|')) {
-      lines.pop();
-      return lines.join('\n');
-    }
+  if (isRow(lines[lines.length - 1])) {
+    const whole = wholeRowLength(lines);
+    const row = lines.pop()!;
+    if (whole > 0) lines.push(row.slice(0, whole));
+    return lines.join('\n');
   }
 
   return result;
@@ -155,7 +183,8 @@ function scanLinks(text: string): LinkSpan[] {
     lineStart += line.length + 1;
     const wasInFence = fence.inFence;
     fence = advanceFenceState(fence, line);
-    if (wasInFence || fence.inFence) continue;
+    // This runs for each piece of an answer that arrives, over all of it: only a line with a bracket is gone through.
+    if (wasInFence || fence.inFence || !line.includes('[')) continue;
     // Only the last line is still being written: elsewhere a bracket that never closes is just a bracket.
     const isLast = li === lines.length - 1;
     let inCode = false;

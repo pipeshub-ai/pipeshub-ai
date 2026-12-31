@@ -461,8 +461,9 @@ test.describe('Chat — response tabs', () => {
 
   test('from 1024 px the answer has no tabs; "Context" opens the column on Sources', async ({ page }) => {
     await expect(page.locator('.response-tabs-scroll')).toHaveCount(0);
-    // The mocked answer carries no citations, so its toolbar has no Sources button.
-    await expect(page.getByTestId('answer-sources')).toHaveCount(0);
+    // The mocked answer carries no citations, so its toolbar's Sources button shows a document mark in place of the sources.
+    await expect(page.getByTestId('answer-sources')).toHaveCount(1);
+    await expect(page.getByTestId('answer-sources').getByTestId('answer-sources-none')).toBeVisible();
     await page.getByRole('button', { name: 'Context', exact: true }).click();
     const column = page.getByRole('complementary', { name: 'About this answer' });
     for (const name of ['Sources', 'Citations', 'Context', 'Outputs']) {

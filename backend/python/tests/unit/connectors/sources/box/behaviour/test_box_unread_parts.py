@@ -5,7 +5,9 @@ platform asks it only after its own full syncs."""
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 from box_behaviour_fakes import (
@@ -18,11 +20,14 @@ from box_behaviour_fakes import (
     ccg_config,
     ready_connector,
 )
-from box_walk_worlds import runner_graph
+from box_expiry_worlds import failing
+from box_walk_worlds import platform_full_sync, runner_graph, stored_outcome
 
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.sources.box.governor import SERVER_BACKOFF
 
 if TYPE_CHECKING:
     from app.connectors.sources.box.connector import BoxConnector
@@ -47,6 +52,7 @@ async def run(connector: BoxConnector, db: FakeBoxRecordsDb, caplog: pytest.LogC
     key = ConnectorStateKeys.LAST_SYNC_OUTCOME
     (outcome,) = [c.args[2][key] for c in graph.update_node.await_args_list if key in c.args[2]]
     assert (SUCCESS_LINE in caplog.messages) is (outcome == "succeeded")
+    assert outcome != "partial" or connector.last_sync_summary["skipped"], "the card does not say what is missing"
     return outcome
 
 
@@ -130,6 +136,26 @@ async def test_an_account_whose_own_files_could_not_be_read_makes_the_run_partia
 
     box_api.faults.clear()
     assert await run(connector, db, caplog) == "succeeded"
+    assert "file-c" in db.records
+
+
+async def test_an_account_read_at_the_second_try_of_the_same_run_leaves_it_a_success(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, caplog: pytest.LogCaptureFixture, world: World,
+) -> None:
+    """Something was shared with her meanwhile, so the run reads her files once more after the changes: nothing is left out."""
+    connector, _ = world
+    box_api.add_user(CAROL, MAIL[CAROL], "Carol")
+    box_api.add_file("file-c", "carol.txt", CAROL)
+    assert await run(connector, db, caplog) == "succeeded"
+    db.active_emails.add(MAIL[CAROL])
+    box_api.collaborate("file-1", CAROL)
+    box_api.add_event("COLLABORATION_ACCEPT", {
+        "file_id": "file-1", "file_name": "new.pdf", "user_id": CAROL, "user_name": "Carol", "owned_by": {"type": "user", "id": ALICE},
+    }, additional_details={"role": "Viewer"})
+    box_api.fail("GET", f"/2.0/folders/{ROOT_ID}/items", 503, times=len(SERVER_BACKOFF) + 1, as_user=CAROL)
+
+    assert await run(connector, db, caplog) == "succeeded"
+    assert not box_api.faults or not box_api.faults[0].remaining, "Box answered at once"
     assert "file-c" in db.records
 
 
@@ -261,3 +287,26 @@ async def test_share_history_left_for_the_next_run_leaves_this_one_partial(
 
     assert await run(connector, db, caplog) == "partial"
     assert await run(connector, db, caplog) == "succeeded"
+
+
+@pytest.mark.parametrize("end_date_kept", [True, False])
+async def test_an_access_limit_is_lifted_only_by_a_full_sync_that_kept_all_it_needs(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, world: World, monkeypatch: pytest.MonkeyPatch,
+    end_date_kept: bool,
+) -> None:
+    """The limit set while there was no licence. The store refuses a share's end date, so the share would outlive it: Box was
+    read whole, and yet the limit stays."""
+    connector, config = world
+    box_api.collaborate("file-1", BOB, expires_at=datetime.now(timezone.utc) + timedelta(days=2))
+    if not end_date_kept:
+        failing(config, "update_config", lambda key: "/box/expiries/" in key, RuntimeError("store unavailable"))
+    gate = AsyncMock(**{"apply_licence_gate.return_value": True})
+    monkeypatch.setattr(sync_runner, "_access_gate", lambda _connector: gate)
+    # The platform's own look at what was kept unread, where it has one, finds nothing: the connector alone decides.
+    monkeypatch.setattr(sync_runner, "access_kept_unread", AsyncMock(return_value={}), raising=False)
+
+    graph = await platform_full_sync(connector, checkpoints, db)
+
+    assert connector.full_sync_coverage().complete
+    assert stored_outcome(graph) == ("succeeded" if end_date_kept else "partial")
+    assert gate.lift_access_limit.await_count == end_date_kept

@@ -13,7 +13,7 @@ const { useToastStore } = await import('@/lib/store/toast-store');
 const { notifyAnswerFinishedInBackground } = await import('../background-finish');
 const { writeTemporaryChatSession } = await import('../temporary-chat-session');
 const { deleteTemporaryChat } = await import('../delete-temporary-chat');
-const { heldSendsOf, keepHeldSends } = await import('../queued-send');
+const { heldSendsOf, keepHeldSends, queueForReturn, queuedItem } = await import('../queued-send');
 const { ChatApi } = await import('../../api');
 const { chatExtension } = await import('@/config');
 
@@ -239,13 +239,16 @@ describe('an answer that is not announced', () => {
     expect(unread()).toEqual([]);
   });
 
-  it('drops the questions a closed temporary chat still held, also from the tab storage', () => {
+  // `null`: only its run knows the chat's id so far.
+  it.each(['conv-1', null])('drops the questions a closed temporary chat still held, also from the tab storage (id: %s)', (convId) => {
     const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
     const held = [{ query: 'later', clientMessageId: 'c-1', queuedAt: 1 }];
-    const slotId = seed('conv-1', { isTemporaryChat: true, queue: held });
+    const slotId = seed(convId, { isTemporaryChat: true, queue: held, durableRun: { sessionId: 'conv-1', runId: 'run-1' } });
     keepHeldSends('conv-1', held);
     expect(heldSendsOf('conv-1')).toHaveLength(1);
+    const waitThere = queueForReturn(slotId, queuedItem({ query: 'waits for a task' }));
     deleteTemporaryChat(slotId);
+    waitThere();
     expect(heldSendsOf('conv-1')).toHaveLength(0);
     purge.mockRestore();
   });

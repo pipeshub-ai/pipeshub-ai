@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
+from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.services.graph_db.arango.arango_http_provider import EDGE_COLLECTIONS
 from app.services.graph_db.common import orphan_nodes as orphan_rule
 from app.services.graph_db.common.full_sync_unlink import (
@@ -43,7 +44,7 @@ from app.services.graph_db.conditions import (
 from tests.cleanup_contract import world as W
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from tests.cleanup_contract.world import Ctx, World
@@ -344,7 +345,7 @@ async def full_sync_stays_in_org(ctx: Ctx, w: World) -> None:
 async def connector_delete_edges(ctx: Ctx, w: World) -> None:
     """A connector delete leaves no edge on a node it removed: ArangoDB runs its edge pass outside the unit that
     deletes the nodes, so there a collection that fails once is tried again, and a grant a straggling sync writes after
-    the pass goes too."""
+    the pass goes too, or finds its record gone and is refused."""
     a = w.orgs["A"]
     g = ctx.graph(a)
     app = w.k("A", "app")
@@ -356,10 +357,13 @@ async def connector_delete_edges(ctx: Ctx, w: World) -> None:
         calls: list[int] = []
 
         async def grant(graph_for: Callable[[str], IGraphDBProvider]) -> None:
-            assert await graph_for(a).batch_create_edges(
-                [{"from_id": w.k("A", "active"), "from_collection": W.USERS, "to_id": late, "to_collection": W.RECORDS,
-                  "type": "USER", "role": "READER", "createdAtTimestamp": W.RECENT, "updatedAtTimestamp": W.RECENT}],
-                W.PERMISSION)
+            try:
+                assert await graph_for(a).batch_create_edges(
+                    [{"from_id": w.k("A", "active"), "from_collection": W.USERS, "to_id": late, "to_collection": W.RECORDS,
+                      "type": "USER", "role": "READER", "createdAtTimestamp": W.RECENT, "updatedAtTimestamp": W.RECENT}],
+                    W.PERMISSION)
+            except GraphWriteError:  # the sync's own failure, not the delete's
+                assert not await exists(graph_for(a), W.RECORDS, late), "a grant into a record that is there was refused"
 
         async def flaky_pass(self: Any, txn: str | None, connector_id: str, edge_collections: list[str]) -> tuple[int, list[str]]:  # noqa: ANN401
             calls.append(1)
@@ -682,6 +686,312 @@ async def late_write_records(ctx: Ctx, w: World) -> None:
         assert not await exists(g, W.FILES, k(name)), f"the type node of {name} is still there"
         same(await touching(g, W.RECORDS, k(name)), [])
     assert await exists(g, W.APPS, k("app")) and await exists(g, W.USERS, k("active"))
+
+
+LATE_KINDS = (W.RECORD_GROUPS, W.GROUPS, W.ROLES, W.SOURCE_ACCOUNTS)
+
+
+def _late_nodes(w: World) -> None:
+    """What a sync writes beside its records, for a connector whose app is gone and for the org's own connector."""
+    oid, person = w.orgs["A"], (W.USERS, w.k("A", "active"))
+    times = {"createdAtTimestamp": W.OLD, "updatedAtTimestamp": W.OLD}
+    w.node("A", W.TEAMS, f"all_{oid}", name="All", orgId=oid, createdBy=person[1], **times)
+    for connector, count in ((w.k("A", "late-app"), 3), (w.k("A", "app"), 1)):
+        common = {"orgId": oid, "connectorId": connector, **times}
+        for i in range(count):
+            k = lambda kind, i=i, c=connector: f"{c}-{kind}-{i}"  # noqa: E731
+            space = w.node("A", W.RECORD_GROUPS, k("space"), groupName="space", groupType="SLACK_CHANNEL",
+                           connectorName=W.CONNECTOR_NAME, **common)
+            readers = w.node("A", W.GROUPS, k("readers"), name="readers", **common)
+            role = w.node("A", W.ROLES, k("role"), name="role", externalRoleId=k("role"),
+                          connectorName=W.CONNECTOR_NAME, **common)
+            account = w.node("A", W.SOURCE_ACCOUNTS, k("account"), sourceUserId=k("account"), state="listed",
+                             email="someone@example.com", fullName="Some One", **common)
+            W.grant(w, "A", person, (W.GROUPS, readers))
+            W.grant(w, "A", person, (W.ROLES, role))
+            W.grant(w, "A", (W.SOURCE_ACCOUNTS, account), (W.RECORD_GROUPS, space))
+            W.grant(w, "A", (W.GROUPS, readers), (W.RECORD_GROUPS, space), kind="GROUP")
+
+
+async def late_write_nodes(ctx: Ctx, w: World) -> None:
+    """The late-write sweep removes, page by page and with their edges, the record groups, user groups, roles, sync
+    points and source accounts a sync wrote for a connector already gone, its memberships and its sign-in link. A sync
+    cannot write the app back either. The org's own connector keeps all of these."""
+    import logging
+    from types import SimpleNamespace
+
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.connectors.services import late_write_sweep
+
+    a = w.orgs["A"]
+    g = ctx.graph(a)
+    gone, live, person = w.k("A", "late-app"), w.k("A", "app"), w.k("A", "active")
+    async def sync_points(connector: str) -> int:
+        return len(await g.get_nodes_by_filters(W.SYNC_POINTS, {"connectorId": connector}, return_fields=["syncPointKey"], raise_on_error=True))
+
+    for connector in (gone, live):
+        for i in range(3):                             # as a sync writes them; a full sync carries the last one over
+            await g.upsert_sync_point(f"{connector}/cursor-{i}", {"orgId": a, "connectorId": connector, "syncDataPointType": "records",
+                                                                  **({"keepOnFullSync": True} if i == 2 else {})}, W.SYNC_POINTS)
+        await g.ensure_app_membership(person, W.USERS, connector, is_external=False, source_user_id="s1")
+        await g.upsert_authenticated_as(person, f"{connector}-account-0", connector, a, target_collection=W.SOURCE_ACCOUNTS)
+    log = logging.getLogger("cleanup-contract-late")
+    async with GraphDataStore(log, g).transaction() as tx:
+        for connector in (gone, live):
+            await tx.ensure_team_app_edge(connector, a)
+    assert not await exists(g, W.APPS, gone), "the sync wrote the app of a deleted connector back"
+    sweeper = late_write_sweep.LateWriteSweeper(logger=log, graph_provider=g, config_service=SimpleNamespace(),
+                                                lock=SimpleNamespace(), processor_for=None)
+    with patch.object(late_write_sweep, "_DELETE_BATCH", ctx.scale.page), ctx.timed("sweep"):
+        removed, left = await sweeper._sweep_pass({"recordGroupIds": []}, a, gone)
+    assert removed >= 3 * len(LATE_KINDS) + 3 and left == 0, (removed, left)
+    same((await sync_points(gone), await sync_points(live)), (0, 3))
+    for coll in LATE_KINDS:
+        rows = await g.get_nodes_by_filters(coll, {"connectorId": gone}, return_fields=["_key"], raise_on_error=True)
+        same(rows, [])
+        assert len(w.keys("A", coll)) == 4 and await exists(g, coll, next(k for k in w.keys("A", coll) if k.startswith(live)))
+    kept = [e for e in await touching(g, W.USERS, person) if gone in e or live in e]
+    assert not [e for e in kept if gone in e], kept
+    same({e.split(":")[0] for e in kept}, {W.PERMISSION, W.USER_APP, W.AUTHENTICATED_AS})
+    same(await touching(g, W.APPS, gone), [])
+    assert await has_edge(g, W.USER_APP, (W.TEAMS, f"all_{a}"), (W.APPS, live))
+    with ctx.timed("again"):
+        same(await sweeper._sweep_pass({"recordGroupIds": []}, a, gone), (0, 0))
+    await g.delete_nodes_and_edges([f"all_{a}"], W.TEAMS)      # its key does not start with the world's prefix
+    await g.delete_sync_points_by_connector_id(live)
+    await g.remove_sync_point(f"{live}/cursor-2", W.SYNC_POINTS)
+
+
+# ---- people and accounts of a CRM connector ---------------------------------------------------------------------------
+
+def _crm(w: World) -> None:
+    """Accounts, contacts and leads as the CRM connectors write them. Org A's Salesforce connector is gone, its demo
+    connector is not; org B has a Salesforce connector, turned off, and an account of one that is gone."""
+    times = {"createdAtTimestamp": W.OLD, "updatedAtTimestamp": W.OLD}
+
+    def account(org: str, name: str, *, group: str | None = None, owner: bool = True) -> str:
+        key = w.node(org, W.ORGS, w.k(org, name), name=name, accountType="enterprise", isActive=True, isExternal=True,
+                     phone="+1 555 0100", website="https://client.example", industry="Retail", **times,
+                     **({"parentOrgId": w.orgs[org]} if owner else {}))
+        for link in (W.PROSPECT, W.CUSTOMER):
+            w.edge(org, link, (W.ORGS, w.orgs[org]), (W.ORGS, key), externalId=name, **times)
+        if group:
+            w.edge(org, W.DEAL_OF, (W.RECORD_GROUPS, group), (W.ORGS, key), **times)
+        return key
+
+    def person(org: str, name: str, link: str | None, *, of: str | None = None, owner: bool = True) -> str:
+        key = w.node(org, W.PEOPLE, w.k(org, name), email=f"{w.k(org, name)}@client.example", fullName=name,
+                     phone="+1 555 0101", **times, **({"orgId": w.orgs[org]} if owner else {}))
+        if link:
+            w.edge(org, link, (W.ORGS, w.orgs[org]), (W.PEOPLE, key), externalId=name, **times)
+        if of:
+            w.edge(org, W.MEMBER_OF, (W.PEOPLE, key), (W.ORGS, of), title="CTO", **times)
+        return key
+
+    for org, connector_type in (("A", "Demo"), ("B", "Salesforce")):
+        crm = w.node(org, W.APPS, w.k(org, "crm"), name="crm", type=connector_type, appGroup=connector_type, scope="team",
+                     isActive=False, orgId=w.orgs[org], createdBy=w.k(org, "active"), **times)
+        w.edge(org, W.ORG_APP, (W.ORGS, w.orgs[org]), (W.APPS, crm), createdAtTimestamp=W.OLD)
+        group = w.node(org, W.RECORD_GROUPS, w.k(org, "crm-group"), groupName="live", groupType="SALESFORCE_ORG",
+                       connectorName="SALESFORCE", connectorId=crm, orgId=w.orgs[org], **times)
+        person(org, "contact-live", W.CONTACT, of=account(org, "account-live", group=group))
+        account(org, "account-gone")
+        W.record(w, org, "crm-doc")
+    gone = w.k("A", "account-gone")
+    for i in range(3):                                                            # more than one page
+        person("A", f"contact-gone-{i}", W.CONTACT, of=gone)
+        account("A", f"account-gone-{i}")
+    person("A", "lead-gone", W.LEAD, owner=False)                                  # written before nodes named their org
+    account("A", "account-gone-old", owner=False)
+    named = account("A", "account-named")                                          # a document names the company
+    w.edge("A", W.ENTITY_RELATIONS, (W.RECORDS, w.k("A", "crm-doc")), (W.ORGS, named), edgeType="MENTIONS", **times)
+    granted = person("A", "contact-granted", W.CONTACT, of=gone)                   # another connector's collaborator
+    W.grant(w, "A", (W.PEOPLE, granted), (W.RECORDS, w.k("A", "crm-doc")))
+    person("A", "collaborator", None)                                              # never a contact
+    w.node("A", W.ORGS, w.k("A", "company"), name="company", accountType="enterprise", isActive=True, isExternal=True,
+           parentOrgId=w.orgs["A"], **times)                                       # never an account
+
+
+async def crm_orphans(ctx: Ctx, w: World) -> None:
+    """The CRM sweep takes the accounts no connector syncs, and the contacts and leads of an org without a Salesforce
+    connector. One still used stays without its CRM links and the fields only a CRM writes."""
+    from app.services.janitor.tasks import crm_orphans as crm
+
+    if not ctx.partitioned:        # a contact of both orgs, from before a person named its org
+        times = {"createdAtTimestamp": W.OLD, "updatedAtTimestamp": W.OLD}
+        shared = w.node("A", W.PEOPLE, w.k("A", "shared"), email=f"{w.k('A', 'shared')}@client.example", phone="+1 555 0102", **times)
+        assert await ctx.graph(w.orgs["A"]).batch_upsert_nodes([w.doc("A", W.PEOPLE, shared)], W.PEOPLE)
+        for org in ("A", "B"):
+            assert await ctx.graph(w.orgs[org]).batch_create_edges([{
+                "from_id": w.orgs[org], "from_collection": W.ORGS, "to_id": shared, "to_collection": W.PEOPLE, **times}], W.CONTACT)
+
+    async def run(org: str, *, dry_run: bool = False) -> tuple[int, int]:
+        deleted = kept = 0
+        for kind in crm.KINDS:
+            after: str | None = None
+            while True:
+                page = await crm.sweep_page(ctx.graph(w.orgs[org]), w.orgs[org], kind, after, limit=ctx.scale.page, dry_run=dry_run)
+                deleted, kept, after = deleted + page.deleted, kept + page.kept, page.next_key
+                if after is None:
+                    break
+        return deleted, kept
+
+    async def left(org: str, coll: str) -> set[str]:
+        return {k.split("-", 1)[1] for k in w.keys(org, coll) if k != w.orgs[org] and await exists(ctx.graph(w.orgs[org]), coll, k)}
+
+    a, b = ctx.graph(w.orgs["A"]), ctx.graph(w.orgs["B"])
+    before = {(org, coll): await left(org, coll) for org in w.orgs for coll in (W.PEOPLE, W.ORGS)}
+    expected = (9, 2 if ctx.partitioned else 3)
+    same(await run("A", dry_run=True), expected)
+    same({(org, coll): await left(org, coll) for org in w.orgs for coll in (W.PEOPLE, W.ORGS)}, before)
+    with ctx.timed("sweep"):
+        same(await run("A"), expected)
+
+    same(await left("A", W.PEOPLE), {"contact-granted", "collaborator"} | (set() if ctx.partitioned else {"shared"}))
+    same(await left("A", W.ORGS), {"account-live", "account-named", "company", "account-gone-old"})
+    assert await exists(a, W.ORGS, w.orgs["A"]), "the org's own node is never an account"
+    granted, named, live = w.k("A", "contact-granted"), w.k("A", "account-named"), w.k("A", "account-live")
+    same([e.split(":")[0] for e in await touching(a, W.PEOPLE, granted)], [W.PERMISSION])
+    same([e.split(":")[0] for e in await touching(a, W.ORGS, named)], [W.ENTITY_RELATIONS])
+    person, account = await a.get_document(granted, W.PEOPLE, raise_on_error=True), await a.get_document(named, W.ORGS, raise_on_error=True)
+    same((person.get("phone"), person["email"]), (None, w.doc("A", W.PEOPLE, granted)["email"]))
+    same([account.get(f) for f in ("phone", "website", "industry", "name")], [None, None, None, "account-named"])
+    same({e.split(":")[0] for e in await touching(a, W.ORGS, live)}, {W.PROSPECT, W.CUSTOMER, W.DEAL_OF})
+    same((await a.get_document(live, W.ORGS, raise_on_error=True))["phone"], "+1 555 0100")
+    same((await a.get_document(w.k("A", "collaborator"), W.PEOPLE, raise_on_error=True))["phone"], "+1 555 0101")
+    same(await run("A"), (0, 0))
+
+    same(await run("B"), (0, 0))                                     # a Salesforce connector is left: its contacts may hang on any account
+    same(await left("B", W.ORGS), {"account-live", "account-gone"})
+    same(await left("B", W.PEOPLE), {"contact-live"})
+    if not ctx.partitioned:
+        assert await has_edge(b, W.CONTACT, (W.ORGS, w.orgs["B"]), (W.PEOPLE, w.k("A", "shared")))
+        same((await a.get_document(w.k("A", "shared"), W.PEOPLE, raise_on_error=True))["phone"], "+1 555 0102")
+    await b.delete_nodes_and_edges([w.k("B", "crm-group")], W.RECORD_GROUPS)
+    await b.delete_nodes_and_edges([w.k("B", "crm")], W.APPS)
+    same((await run("B"))[0], 3 if ctx.partitioned else 4)
+    same(await left("B", W.ORGS) | await left("B", W.PEOPLE), set())
+    await a.delete_nodes_and_edges([w.k("A", "crm-group")], W.RECORD_GROUPS)
+    await a.delete_nodes_and_edges([w.k("A", "crm")], W.APPS)          # the last one that could still write an old account's owner
+    same(await run("A"), (2, 0))
+    same(await left("A", W.ORGS), {"account-named", "company"})
+
+
+def _crm_doc(w: World) -> None:
+    W.record(w, "A", "crm-doc")
+
+
+async def crm_comes_back(ctx: Ctx, w: World) -> None:
+    """A Salesforce connector is removed and the same Salesforce connected again, with the CRM sweep while none is connected
+    or before the new one wrote anything (then it takes nothing). The new one's sync takes a contact of the same date for
+    unchanged, and still ends with everything the first one had: also for a contact and a lead who may read another
+    connector's file, and for a company that a document names."""
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.connectors.sources.salesforce.connector import (
+        SalesforceAccount,
+        SalesforceConnector,
+    )
+    from app.services.janitor.tasks import crm_orphans as crm
+
+    org, doc = w.orgs["A"], w.k("A", "crm-doc")
+    g, log = ctx.graph(org), logging.getLogger("cleanup-contract-crm")
+    times = {"createdAtTimestamp": W.OLD, "updatedAtTimestamp": W.OLD}
+    dates = {"CreatedDate": "2026-01-01T00:00:00.000+0000", "LastModifiedDate": "2026-01-01T00:00:00.000+0000"}
+    company, other = f"Acme {w.k('A', 'co')}", f"Beta {w.k('A', 'co')}"
+    emails = {name: f"{w.k('A', name)}@client.example".lower() for name in ("reader", "colleague", "elsewhere", "lead")}
+
+    async def connect(app: str) -> None:
+        assert await g.batch_upsert_nodes([{
+            "id": app, "orgId": org, "name": app, "type": "Salesforce", "appGroup": "Salesforce", "scope": "team", "isActive": True,
+            "createdBy": w.k("A", "active"), **times}], W.APPS)
+        assert await g.batch_create_edges([{
+            "from_id": org, "from_collection": W.ORGS, "to_id": app, "to_collection": W.APPS, "createdAtTimestamp": W.OLD}], W.ORG_APP)
+
+    async def sync(app: str) -> None:
+        async def on_new_record_groups(rows: list) -> None:
+            await g.batch_upsert_nodes([{
+                "id": group.id, "orgId": org, "groupName": group.name, "externalGroupId": group.external_group_id,
+                "groupType": "SALESFORCE_ORG", "connectorName": "SALESFORCE", "connectorId": app, **times} for group, _ in rows], W.RECORD_GROUPS)
+
+        async def pages(rows: list) -> AsyncIterator[list]:
+            yield rows
+
+        salesforce = SalesforceConnector.__new__(SalesforceConnector)
+        salesforce.logger, salesforce.connector_name, salesforce.connector_id = log, "SALESFORCE", app
+        salesforce.data_entities_processor = SimpleNamespace(org_id=org, on_new_record_groups=on_new_record_groups)
+        salesforce.data_store_provider, salesforce._owe_children = GraphDataStore(log, g), AsyncMock()
+        await salesforce._sync_accounts(pages([
+            SalesforceAccount(Id=name, Name=name, Phone="+1 555 0100", **dates) for name in (company, other)]))
+        await salesforce._sync_contacts(pages([
+            {"Id": name, "Email": email, "FirstName": name, "LastName": "Doe", "Phone": "+1 555 0101", "Title": "CTO",
+             "Account": {"Name": other if name == "elsewhere" else company}, **dates}
+            for name, email in emails.items() if name != "lead"]))
+        await salesforce._sync_leads(pages([
+            {"Id": "lead", "Email": emails["lead"], "FirstName": "lead", "LastName": "Doe", "Phone": "+1 555 0102", "Company": other, **dates}]))
+
+    async def state() -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        for person in await g.get_nodes_by_field_in(W.PEOPLE, "email", list(emails.values()), raise_on_error=True):
+            node = f"{W.PEOPLE}/{person.get('_key') or person.get('id')}"
+            employers = [
+                await g.get_document(_other(e, "to").split("/")[-1], W.ORGS, raise_on_error=True)
+                for e in await g.get_edges_from_node(node, W.MEMBER_OF, raise_on_error=True)
+            ]
+            links = [len(await g.get_edges_to_node(node, link, raise_on_error=True)) for link in (W.CONTACT, W.LEAD)]
+            found[person["email"]] = (person.get("phone"), *links, sorted((e["name"], e.get("phone")) for e in employers))
+        return found
+
+    async def named() -> tuple[int, str | None]:
+        """How many nodes the company has, and the phone of the one the document names."""
+        nodes = [n for n in await g.get_nodes_by_field_in(W.ORGS, "name", [company], raise_on_error=True) if n.get("isExternal")]
+        kept = [n for n in nodes if await has_edge(g, W.ENTITY_RELATIONS, (W.RECORDS, doc), (W.ORGS, n.get("_key") or n.get("id")))]
+        return len(nodes), kept[0].get("phone") if kept else None
+
+    async def sweep() -> None:
+        for kind in crm.KINDS:
+            assert (await crm.sweep_page(g, org, kind, None)).next_key is None
+
+    app = w.k("A", "salesforce-0")
+    try:
+        await connect(app)
+        await sync(app)
+        readers = await g.get_nodes_by_field_in(W.PEOPLE, "email", [emails["reader"], emails["lead"]], raise_on_error=True)
+        account, = await g.get_nodes_by_field_in(W.ORGS, "name", [company], raise_on_error=True)
+        assert await g.batch_create_edges([{
+            "from_id": person.get("_key") or person.get("id"), "from_collection": W.PEOPLE, "to_id": doc, "to_collection": W.RECORDS,
+            "type": "USER", "role": "READER", **times} for person in readers], W.PERMISSION)
+        assert await g.batch_create_edges([{
+            "from_id": doc, "from_collection": W.RECORDS, "to_id": account.get("_key") or account.get("id"), "to_collection": W.ORGS,
+            "edgeType": "MENTIONS", **times}], W.ENTITY_RELATIONS)
+        before = await state()
+        same(sorted(before), sorted(emails.values()))
+        same(before[emails["reader"]], ("+1 555 0101", 1, 0, [(company, "+1 555 0100")]))
+        same(before[emails["lead"]], ("+1 555 0102", 0, 1, []))
+
+        for i, moment in enumerate(("none connected", "connected, nothing written yet"), start=1):
+            result = await g.delete_connector_instance(app, org)
+            assert result.get("success"), result
+            if moment == "none connected":
+                await sweep()
+                # The job did its work: only who and what is still used is left, without the CRM's part.
+                same(await state(), {emails["reader"]: (None, 0, 0, []), emails["lead"]: (None, 0, 0, [])})
+                same(await named(), (1, None))
+            await connect(app := w.k("A", f"salesforce-{i}"))
+            if moment != "none connected":
+                await sweep()
+                same((await state(), await named()), (before, (1, "+1 555 0100")))
+            await sync(app)
+            same(await state(), before)
+            same(await named(), (1, "+1 555 0100"))
+    finally:                                                          # the sync gives its nodes keys of their own
+        await g.delete_connector_instance(app, org)
+        for coll, field_name, values in ((W.PEOPLE, "email", list(emails.values())), (W.ORGS, "name", [company, other])):
+            rows = await g.get_nodes_by_field_in(coll, field_name, values, raise_on_error=True)
+            await g.delete_nodes_and_edges([n.get("_key") or n.get("id") for n in rows], coll)
 
 
 # ---- teams -----------------------------------------------------------------------------------------------------------
@@ -1019,6 +1329,9 @@ SCENARIOS: tuple[Scenario, ...] = (
     *((Scenario("agent_purge", ("agents",), agent_purge),) if importlib.util.find_spec("app.agents.agent_purge") else ()),
     Scenario("knowledge_cleanup", ("agents",), knowledge_cleanup),
     Scenario("late_write_records", ("late_writes",), late_write_records),
+    Scenario("late_write_nodes", (), late_write_nodes, extra=_late_nodes),
+    Scenario("crm_orphans", (), crm_orphans, extra=_crm),
+    Scenario("crm_comes_back", (), crm_comes_back, extra=_crm_doc),
     Scenario("taxonomy_write_record_deleted", ("orphans",), taxonomy_write_record_deleted, extra=_classified),
     Scenario("taxonomy_write_with_a_racing_delete", ("orphans",), taxonomy_write_with_a_racing_delete, extra=_classified),
     Scenario("dangling_edges", ("orphans",), dangling_edges),

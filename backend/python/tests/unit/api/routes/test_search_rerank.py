@@ -52,6 +52,13 @@ def _answer(*hits: dict[str, Any], **extra: Any) -> dict[str, Any]:  # noqa: ANN
 FOUND = _answer(*(_hit(f"r{n}", 0.9 - n / 10) for n in range(4)))
 
 
+@pytest.fixture(autouse=True)
+def _the_rerank_is_never_late(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The service here answers at once. The rerank's clock stands still, so a runner that stalls for the 1.8 s a rerank
+    may take does not turn its answer into a late one."""
+    monkeypatch.setattr("app.modules.retrieval.context.evidence._now", lambda: 0.0)
+
+
 @pytest.fixture
 def wire(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The body of every request put on the wire to the rerank service. It answers the passages in reverse order,

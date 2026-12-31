@@ -150,6 +150,10 @@ type RunEvent = Pick<JournalEvent, 'type' | 'runId' | 'data'>;
 
 const SPEC_PINNED_EVENT = 'run.spec_pinned';
 const MEMORY_RECALLED_EVENT = 'x.pipeshub.memory.recalled';
+const STATE_SAVED_EVENT = 'loop.state_saved';
+/** The worker's packet slot and its passage references (`harness_core/memories/packet.py`). */
+const PACKET_SLOT = 'pre_run.memory_packet';
+export const PASSAGE_REF_PREFIX = 'passage:';
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -176,8 +180,8 @@ const foundMemory = (entry: unknown): unknown => {
 
 /**
  * The kept memories whose text could have reached the run's model, from its own journal (ADR-MEM-06 E4): those its
- * pinned spec names, those its worker says it rendered (`x.pipeshub.memory.recalled`), and those its recall tool handed
- * over (`foundMemory`). Pinned ones count even when the worker left some out: a holder too many
+ * pinned spec names, those its worker says it rendered (`x.pipeshub.memory.recalled`), those its recall tool handed
+ * over (`foundMemory`), and the passages its pre-run packet gave (their `passage:` references). Pinned ones count even when the worker left some out: a holder too many
  * only hides an answer from readers, one too few would show it.
  */
 export function memoryHolders(
@@ -201,6 +205,15 @@ export function memoryHolders(
       case MEMORY_RECALLED_EVENT:
         for (const id of ids(data?.['entries'], 'memoryId')) found.add(id);
         break;
+      case STATE_SAVED_EVENT: {
+        // The pre-run packet's passages (memory v2 B1): an answer made of one restates it, so erasing it must reach here.
+        const note = record(
+          record(record(data?.['slots'])?.[PACKET_SLOT])?.['note'],
+        );
+        for (const ref of ids(note?.['refs']))
+          if (ref.startsWith(PASSAGE_REF_PREFIX)) found.add(ref);
+        break;
+      }
       case CITATIONS_EVENT: {
         const labels = data?.['skillLabels'];
         if (Array.isArray(labels))
@@ -213,6 +226,36 @@ export function memoryHolders(
     }
   }
   return [...found].sort();
+}
+
+/**
+ * The labels of the memories whose text the run's journal says reached its model: those its worker rendered
+ * (`x.pipeshub.memory.recalled`) and those its recall tool handed over (`foundMemory`). Each passed for the run's
+ * person when it was given. A skill's entry is left out: an admin approved its words for everyone
+ * who may load it, whoever could open what the run that wrote it had read.
+ */
+export function memoryLabels(
+  events: readonly RunEvent[],
+  runId: string,
+): TurnLabel[] {
+  const labels: TurnLabel[] = [];
+  for (const event of events) {
+    if (event.runId !== runId) continue;
+    const entries =
+      event.type === MEMORY_RECALLED_EVENT
+        ? event.data?.['entries']
+        : event.type === CITATIONS_EVENT
+          ? event.data?.['skillLabels']
+          : undefined;
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries as unknown[]) {
+      if (event.type === CITATIONS_EVENT && foundMemory(entry) === undefined)
+        continue;
+      const label = parseTurnLabel(record(entry)?.['label']);
+      if (label !== null) labels.push(label);
+    }
+  }
+  return labels;
 }
 
 /** The own-work label the worker pinned on the run's answer; null when it pinned none. */
@@ -402,26 +445,33 @@ export function mayLackReads(
 const MARKS_UNNAMED = 'harness/marks_unnamed';
 
 /**
- * By the type of the event, whether it took something in. A map, not an object: a type such as `constructor` or
- * `__proto__` names nothing here rather than what every object inherits.
+ * By the type of the event, whether it took something in. A `switch`, not a lookup by name: a type such as
+ * `constructor` or `__proto__` names nothing here rather than what every object inherits, and no call goes to a target
+ * the event chose.
  */
-const TOOK_IN: ReadonlyMap<string, (data: Record<string, unknown>) => boolean> =
-  new Map<string, (data: Record<string, unknown>) => boolean>([
+const tookIn = (type: string, data: Record<string, unknown>): boolean => {
+  switch (type) {
     // The steps before the first model call.
-    [
-      'loop.state_saved',
-      ({ slots }) =>
+    case 'loop.state_saved': {
+      const { slots } = data;
+      return (
         holds(slots) &&
-        Object.keys(slots).some((key) => key.startsWith('pre_run.')),
-    ],
+        Object.keys(slots).some((key) => key.startsWith('pre_run.'))
+      );
+    }
     // An engine's own answer takes nothing in that its calls and its files did not.
-    ['model.response', ({ provider }) => provider !== 'engine'],
-    [
-      'turn.started',
-      ({ inputs }) => Array.isArray(inputs) && inputs.length > 0,
-    ],
-    ['tool.outcome', ({ status }) => status !== 'cancelled'],
-  ]);
+    case 'model.response':
+      return data['provider'] !== 'engine';
+    case 'turn.started': {
+      const { inputs } = data;
+      return Array.isArray(inputs) && inputs.length > 0;
+    }
+    case 'tool.outcome':
+      return data['status'] !== 'cancelled';
+    default:
+      return false;
+  }
+};
 
 /** Whether the spec the server pinned a run to ran on the loop: one that names no executor is older than engines. */
 const ranOnLoop = (data: JournalEvent['data']): boolean => {
@@ -472,7 +522,7 @@ export class AttemptMarks {
         this.onLoop.add(runId);
       if (writer !== 'worker') continue;
       const attempt = JSON.stringify([runId, attemptId]);
-      if (TOOK_IN.get(type)?.(data ?? {}) === true) this.took.add(attempt);
+      if (tookIn(type, data ?? {})) this.took.add(attempt);
       const labels = type === CITATIONS_EVENT ? data?.['skillLabels'] : null;
       if (
         Array.isArray(labels) &&

@@ -31,11 +31,13 @@ import json
 import time
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import (
     FilterOption,
     FilterOptionsResponse,
     SyncFilterKey,
 )
+from app.utils.api_call import ApiCallError
 
 from .constants import (
     _FILTER_OPTIONS_MAX_PER_PAGE as _MAX_PER_PAGE,
@@ -51,10 +53,20 @@ from .constants import (
 
 if TYPE_CHECKING:
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+    from app.sources.client.github.github import GitHubResponse
 
 # Cursor for the two-phase search stream: ``px`` = prefix (scoped) rows already
 # emitted, ``pp`` = next public page (1-based), ``off`` = raw offset within it.
 _CURSOR_KEYS = ("px", "pp", "off")
+
+
+def failed_call(res: GitHubResponse) -> ApiCallError:
+    """A failed GitHub answer, for the route to turn into a status and plain words: its text can hold the server's address."""
+    # GitHub answers a used-up rate limit with 403 too, which the route would word as a missing permission.
+    status = HttpStatusCode.TOO_MANY_REQUESTS.value if res.is_rate_limited is True else res.status_code
+    return ApiCallError(
+        res.error or "GitHub refused the filter options", status_code=status, retry_after_seconds=res.retry_after_seconds,
+    )
 
 
 def _clamp_per_page(limit: int) -> int:
@@ -126,7 +138,7 @@ class FiltersHelper:
         res = await c.runtime.ds_call(c.data_source.list_user_orgs)
         if not res.success:
             self.logger.warning("list_user_orgs failed for filter options: %s", res.error)
-            return FilterOptionsResponse(success=False, options=[], page=page, limit=limit, has_more=False, message=res.error)
+            raise failed_call(res)
 
         orgs = list(res.data or [])
         if search:
@@ -167,8 +179,8 @@ class FiltersHelper:
             if p and str(p).strip()
         ]
 
-    async def _scope_orgs(self) -> tuple[list[str], bool]:
-        """Orgs the repo picker may offer, as ``(orgs, resolved_ok)``.
+    async def _scope_orgs(self) -> list[str]:
+        """Orgs the repo picker may offer; raises when GitHub does not list them.
 
         The in-flight selection wins over saved sync filters: orgs and repos
         are chosen in one sitting, so the org rows just ticked in the UI have
@@ -182,15 +194,13 @@ class FiltersHelper:
         c = self.c
         include = self._request_context(c, "_request_filter_context_group_paths")
         if include:
-            return include, True
+            return include
 
         cached = self._org_scope_cache
         if cached is not None and time.monotonic() - cached[0] < _ORG_SCOPE_CACHE_TTL_SECONDS:
             orgs = list(cached[1])
         else:
-            orgs, ok = await c.users._resolve_target_orgs()
-            if not ok:
-                return [], False
+            orgs, _ = await c.users._resolve_target_orgs(raise_failed=True)
             self._org_scope_cache = (time.monotonic(), list(orgs))
 
         exclude = {
@@ -199,7 +209,7 @@ class FiltersHelper:
         }
         if exclude:
             orgs = [org for org in orgs if org.casefold() not in exclude]
-        return orgs, True
+        return orgs
 
     async def _repo_filter_options(
         self, page: int, limit: int, search: str | None, cursor: str | None,
@@ -208,12 +218,7 @@ class FiltersHelper:
         per_page = _clamp_per_page(limit)
         page_n = max(1, int(page))
 
-        scope_orgs, ok = await self._scope_orgs()
-        if not ok:
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=limit, has_more=False,
-                message="Could not list GitHub organizations for this token.",
-            )
+        scope_orgs = await self._scope_orgs()
 
         cursor_out: str | None = None
         if search:
@@ -223,9 +228,7 @@ class FiltersHelper:
         else:
             repos, has_more, error = await self._list_scoped_repos(scope_orgs, per_page, page_n)
         if error is not None:
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=limit, has_more=False, message=error,
-            )
+            raise failed_call(error)
 
         opts = [
             FilterOption(id=full_name, label=full_name)
@@ -243,7 +246,7 @@ class FiltersHelper:
 
     async def _search_scoped_repos(
         self, scope_orgs: list[str], search: str, per_page: int, page_n: int, cursor: str | None,
-    ) -> tuple[list, bool, str | None, str | None]:
+    ) -> tuple[list, bool, str | None, GitHubResponse | None]:
         """Search the in-scope orgs first, then the rest of public GitHub.
 
         Returns ``(rows, has_more, next_cursor, error)``.
@@ -281,7 +284,7 @@ class FiltersHelper:
 
         prefix: list = []
         prefix_names: set[str] = set()
-        scoped_error: str | None = None
+        scoped_failed = False
         if scoped_query:
             res = await c.runtime.search_call(
                 c.data_source.search_repositories, scoped_query, per_page=_MAX_PER_PAGE, page=1,
@@ -293,7 +296,7 @@ class FiltersHelper:
                     if (fn := str(getattr(r, "full_name", "") or "").casefold())
                 }
             else:
-                scoped_error = res.error
+                scoped_failed = True
                 self.logger.warning(
                     "Scoped repo search failed (search=%r): %s — falling back to public-only.",
                     search, res.error,
@@ -315,7 +318,7 @@ class FiltersHelper:
             state["px"] += 1
 
         public_exhausted = False
-        public_error: str | None = None
+        public_error: GitHubResponse | None = None
         max_public_page = SEARCH_RESULTS_HARD_CAP // _MAX_PER_PAGE
         fetches = 0
         while (
@@ -330,7 +333,7 @@ class FiltersHelper:
             )
             fetches += 1
             if not res.success:
-                public_error = res.error
+                public_error = res
                 self.logger.warning(
                     "Public repo search failed for filter options (search=%r): %s", search, res.error,
                 )
@@ -351,8 +354,9 @@ class FiltersHelper:
                     state["pp"] += 1
                     state["off"] = 0
 
-        if scoped_error and public_error and not out:
-            return [], False, None, public_error or scoped_error
+        # An empty list is only trustworthy if a search answered; without an org or login only the public one runs.
+        if public_error and not out and (scoped_failed or not scoped_query):
+            return [], False, None, public_error
 
         prefix_remaining = state["px"] < len(prefix)
         public_remaining = (
@@ -369,7 +373,7 @@ class FiltersHelper:
 
     async def _list_scoped_repos(
         self, scope_orgs: list[str], per_page: int, page_n: int,
-    ) -> tuple[list, bool, str | None]:
+    ) -> tuple[list, bool, GitHubResponse | None]:
         """Repos across the in-scope orgs (browse mode, no search text).
 
         The token owner's own repos are offered only when there is no org
@@ -402,7 +406,7 @@ class FiltersHelper:
         target_count = page_n * per_page + 1
         by_full_name: dict[str, object] = {}
         any_success = False
-        last_error: str | None = None
+        last_error: GitHubResponse | None = None
 
         for org in scope_orgs:
             org_count = 0
@@ -413,7 +417,7 @@ class FiltersHelper:
                 )
                 if not res.success:
                     self.logger.warning("list_org_repos failed for filter options (org=%s): %s", org, res.error)
-                    last_error = res.error
+                    last_error = res
                     break
                 any_success = True
                 items = list(res.data or [])
@@ -435,7 +439,7 @@ class FiltersHelper:
 
         if not any_success:
             # An empty list is only trustworthy if something actually listed.
-            return [], False, last_error or "Could not list GitHub repositories."
+            return [], False, last_error
 
         ordered = [by_full_name[k] for k in sorted(by_full_name, key=str.casefold)]
         start = (page_n - 1) * per_page
@@ -444,7 +448,7 @@ class FiltersHelper:
 
     async def _single_source_page(
         self, method: object, args: tuple, per_page: int, page_n: int, label: str,
-    ) -> tuple[list, bool, str | None]:
+    ) -> tuple[list, bool, GitHubResponse | None]:
         """One page from a single listing endpoint, paged by GitHub.
 
         Requests exactly ``per_page`` rows: fetching ``per_page + 1`` would
@@ -458,7 +462,7 @@ class FiltersHelper:
         )
         if not res.success:
             self.logger.warning("%s failed for filter options: %s", label, res.error)
-            return [], False, res.error
+            return [], False, res
         raw = list(res.data or [])
         return raw[:per_page], len(raw) >= per_page, None
 
@@ -490,9 +494,7 @@ class FiltersHelper:
         )
         if not res.success:
             self.logger.warning("list_branches failed for filter options (%s): %s", repos[0], res.error)
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=per_page, has_more=False, message=res.error,
-            )
+            raise failed_call(res)
         data = res.data or {}
         default_branch = data.get("default_branch")
         names = [n for n in data.get("names") or [] if n != default_branch]

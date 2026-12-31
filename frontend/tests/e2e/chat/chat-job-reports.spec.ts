@@ -18,7 +18,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect } from '../fixtures/base.fixture';
-import { emulateTouchScreen } from '../helpers/touch.helper';
+import { emulateTouchScreen, touchBox } from '../helpers/touch.helper';
 
 const SESSION_ID = 'conv-bgui6';
 const REQUEST = 'run-bgui6-request';
@@ -344,12 +344,13 @@ test.describe('Chat — finished jobs report back in finish order (BGUI-6)', () 
       await expect(own).not.toContainText('legacy billing template');
       await expect(own.getByRole('button', { name: '2 working files' })).toBeVisible();
       if (phone) {
-        const box = await own.getByRole('button', { name: 'Check the EU invoices', exact: true }).boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
-        const row = await reports.nth(0).getByRole('button', { name: 'Download q3-invoices.csv' }).boundingBox();
-        expect(row?.height ?? 0).toBeGreaterThanOrEqual(44);
-        const working = await own.getByRole('button', { name: '2 working files' }).boundingBox();
-        expect(working?.height ?? 0).toBeGreaterThanOrEqual(44);
+        for (const control of [
+          own.getByRole('button', { name: 'Check the EU invoices', exact: true }),
+          reports.nth(0).getByRole('button', { name: 'Download q3-invoices.csv' }),
+          own.getByRole('button', { name: '2 working files' }),
+        ]) {
+          expect((await touchBox(control)).height).toBeGreaterThanOrEqual(44);
+        }
       }
       expect(await axeViolations(page, ['[data-testid="job-reports"]'])).toEqual([]);
       await shoot(page, `01-several-${l.name}`, '[data-testid="turn-jobs"]');

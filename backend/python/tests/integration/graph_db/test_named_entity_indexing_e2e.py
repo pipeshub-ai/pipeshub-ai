@@ -1,4 +1,4 @@
-"""Indexing to query on a real Neo4j and a real ArangoDB, with a scripted model.
+"""Indexing to query on a real Neo4j, a real ArangoDB and a real PostgreSQL, with a scripted model.
 
 A record's blocks go through the production extraction stage (deterministic
 recognizers plus the agent loop) and persist stage, then the agent tool reads
@@ -9,6 +9,8 @@ answer are fakes; the real permission query is covered by
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_named_entity_indexing_e2e.py -m integration
+
+PostgreSQL: ``scripts/pg_graph_it_local.sh`` (``tests/integration/real_graph.py`` says what it needs).
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -32,18 +35,35 @@ from app.modules.named_entities.graph_writer import NamedEntityGraphWriter
 from app.modules.named_entities.strategies.agent.transport import SlottedTransport
 from app.modules.named_entities.sweep import NamedEntitySweeper
 from app.modules.retrieval.entity_permissions import EntityAccessContext
-from tests.integration.graph_db.test_named_entity_graph_contract import (  # noqa: F401
+from tests.integration.graph_db.test_named_entity_graph_contract import (
     _ms,
     _records,
-    graph,
+    named_entity_graph,
 )
+from tests.integration.real_graph import connect_postgres
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
     ScriptedTransport,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
+async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[IGraphDBProvider, str, str]]:
+    if request.param == "postgres":
+        async with connect_postgres(stage.logger) as (provider, _db, org_id):
+            yield provider, org_id, request.param
+        return
+    async with named_entity_graph(request.param, monkeypatch) as world:
+        yield world
+
 
 HOUR_MS = 3_600_000
 _TEXT = "Acme Robotics signed a $25,000 order on March 3, 2026. Card 4111 1111 1111 1111 was declined."
@@ -111,7 +131,7 @@ async def _index(provider, record) -> None:
     )
 
 
-async def test_indexed_values_are_queryable_and_only_for_readable_in_scope_records(graph) -> None:  # noqa: F811
+async def test_indexed_values_are_queryable_and_only_for_readable_in_scope_records(graph) -> None:
     provider, org_id, _ = graph
     readable, private = await _records(provider, org_id, 2)
     (other_app,) = await _records(provider, org_id, 1, connector_id=f"{org_id}-other")
@@ -156,7 +176,7 @@ async def test_indexed_values_are_queryable_and_only_for_readable_in_scope_recor
         assert (ok, body) == (True, values.NO_MATCH_MSG)
 
 
-async def test_a_deleted_records_entities_leave_the_graph_and_the_agent_tool_after_the_sweep(graph) -> None:  # noqa: F811
+async def test_a_deleted_records_entities_leave_the_graph_and_the_agent_tool_after_the_sweep(graph) -> None:
     provider, org_id, _ = graph
     (record,) = await _records(provider, org_id, 1)
     await _index(provider, _record(record, org_id))
@@ -179,7 +199,7 @@ async def test_a_deleted_records_entities_leave_the_graph_and_the_agent_tool_aft
     assert (await provider.query_named_entities(org_id, NamedEntityQuery(kinds=["organization"])))["entities"] == []
 
 
-async def test_a_promoted_duplicate_exposes_the_same_entities(graph) -> None:  # noqa: F811
+async def test_a_promoted_duplicate_exposes_the_same_entities(graph) -> None:
     provider, org_id, _ = graph
     primary, duplicate = await _records(provider, org_id, 2)
     shared = f"v-{primary}"

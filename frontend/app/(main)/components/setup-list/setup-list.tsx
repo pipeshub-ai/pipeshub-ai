@@ -361,10 +361,12 @@ function SetupSpotlight({
     };
   }, [target, onLater]);
 
-  // Once, when it first shows: a later scroll or resize must not pull the focus back.
+  // Once, when it first shows: a later scroll or resize must not pull the focus back. Never from where the person already
+  // is: a panel their link opened, or a message they are typing.
   const shown = rect !== null;
   useEffect(() => {
-    if (shown) startRef.current?.focus();
+    const active = document.activeElement;
+    if (shown && (!active || active === document.body)) startRef.current?.focus();
   }, [shown]);
 
   if (!rect) return null;

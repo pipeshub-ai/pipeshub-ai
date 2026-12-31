@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Final, NamedTuple
 
+from harness_core.context.thread_text import typed_question
+
 HEADER: Final = 'Quoted excerpt:\n"""\n'
 FOOTER: Final = '\n"""\n\n'
 # What Node's ``trim`` takes. Python's own ``rstrip`` leaves U+FEFF and takes a few characters that ``trim`` leaves.
@@ -26,7 +28,11 @@ class QuotedQuestion(NamedTuple):
 
 def split_quoted_selection(text: str) -> QuotedQuestion:
     """The question's own words follow the last closing mark: an excerpt can hold the mark itself, so the first one is
-    not where it ends. One that never closes, or ends with the mark (a stored question is trimmed), has none."""
+    not where it ends. One that never closes, or ends with the mark (a stored question is trimmed), has none.
+    What a Slack thread says before a question of the bot's (``typed_question``) is left out alike."""
+    typed = typed_question(text)
+    if typed != text:
+        return QuotedQuestion(text[: len(text) - len(typed)], split_quoted_selection(typed).question)
     if not text.startswith(HEADER):
         return QuotedQuestion(None, text)
     body = text[len(HEADER) :]

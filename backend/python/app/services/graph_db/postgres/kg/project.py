@@ -14,7 +14,9 @@ from app import platform_events
 from app.services.graph_db.postgres.kg import grant_marks
 from app.services.graph_db.postgres.kg.dependents import (
     children_of,
+    graph_children,
     held_apps,
+    held_flags,
     held_keys,
     moved_parents,
     parents_of,
@@ -52,9 +54,12 @@ from app.services.graph_db.postgres.kg.writers import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Set
+
     from app.core.db import Tx
 
 logger = logging.getLogger(__name__)
+CODED = [CODE_COLL[c] for c in range(1, max(CODE_COLL) + 1)]         # the graph collection of each coll code ($n[coll])
 TRASH_HELD = ("/* pipeshub:kg.trash_held */ SELECT sk, deleted_ms, delete_batch, pc_top, indexing_status, connector_name, doc_created_ms, doc_updated_ms, file_size, file_kind, kb_odd "
               "FROM kg.records WHERE org_id = $1 AND sk = ANY($2::bigint[])")
 # What kg's rows say of whether a node is granted before the unit writes them, and whether the row is under a verified copy (the stamper reads the flag from kg there).
@@ -81,9 +86,11 @@ class Stats:
     shallow: set[Key] = field(default_factory=set)            # nodes whose grants alone changed and stayed granted (or not): restamped alone, not what is below them
 
 
-async def expand(tx: Tx, org: str, focus: set[Key], reached: set[Key] | None = None) -> set[Key]:
+async def expand(tx: Tx, org: str, focus: set[Key], reached: set[Key] | None = None, appeared: Set[Key] = frozenset()) -> set[Key]:
     """Add what a change to a node's existence changes in its neighbours (a deleted folder re-parents nothing but its children's rows name it), and the users that link to
-    a changed source account (their badge groups are derived through it). ``reached``: given, it collects every node this adds, those already in ``focus`` too."""
+    a changed source account (their badge groups are derived through it). ``reached``: given, it collects every node this adds, those already in ``focus`` too.
+    ``appeared``: the principals and connectors that may have come or gone. Any other principal is here for its memberships and any other connector for its own row: neither
+    changes anything on the nodes it is granted on or links to, so their edges are not read."""
     keys = {k for k in focus if k[0] in COLL_CODE}
     if not keys:
         return focus
@@ -91,23 +98,24 @@ async def expand(tx: Tx, org: str, focus: set[Key], reached: set[Key] | None = N
     sks = await load_sks(tx, org, keys)
     held = await held_keys(tx, org, {k for k in keys if k[0] in RECORD_COLLS})
     # A node whose existence changed for the rows that depend on it. A key is no proof that the dependents saw the node (any projection that meets a node gives it one, and a node
-    # that was gone and comes back keeps it), so a record counts as present for them once kg holds its row, and a principal, which the change capture logs only when it is inserted
-    # or deleted, is always a change.
-    flipped = {k for k in keys if k[0] not in RECORD_COLLS or ((k in nodes) != (k in held) and (k in nodes or k in held or k in sks))}
+    # that was gone and comes back keeps it), so a record counts as present for them once kg holds its row; a principal has no row to tell, so the change log says it (``appeared``).
+    flipped = {k for k in keys if (k in appeared if k[0] not in RECORD_COLLS else (k in nodes) != (k in held))}
     out: set[Key] = set()
     gone_apps = sorted(sks[k] for k in flipped if k[0] == "apps" and k not in nodes)
-    if gone_apps:          # the records of a connector that is gone lose their app: re-derive every one of them
-        out |= {(CODE_COLL[r["coll"]], r["id"]) for r in await tx.fetch("/* pipeshub:kg.expand_app */ SELECT coll, id FROM kg.records WHERE org_id = $1 AND app_sk = ANY($2::bigint[])", org, gone_apps)}
-    app_ids = sorted(k[1] for k in keys if k[0] == "apps")
+    if gone_apps:          # the records of a connector that is gone lose their app: every one that is still there is derived again (the deletion of another waits in the log)
+        out |= {(CODE_COLL[r["coll"]], r["id"]) for r in await tx.fetch("""/* pipeshub:kg.expand_app */ SELECT r.coll, r.id FROM kg.records r WHERE r.org_id = $1
+            AND r.app_sk = ANY($2::bigint[]) AND EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = r.org_id AND n.coll = ($3::text[])[r.coll] AND n.id = r.id)""", org, gone_apps, CODED)}
+    app_ids = sorted(k[1] for k in keys if k[0] == "apps" and (k in appeared or k in flipped))
     if app_ids:
         # the users whose source accounts are linked in the connector: the link is a gate on the connector's organisation and existence, and it is named by the edge's
         # document, not by an edge to the app
         out |= {("users", r["from_id"]) for r in await tx.fetch("""/* pipeshub:kg.expand_linked_users */ SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1
             AND e.coll = 'authenticatedAs' AND e.from_coll = 'users' AND e.doc->>'connectorId' = ANY($2::text[])""", org, app_ids)}
-    appeared = sorted(k[1] for k in keys if k[0] == "apps" and k in nodes and k not in held)
-    if appeared:      # the records that name a connector that is (back) there lose their NULL app: no edge links them, their document does
-        out |= {(r["coll"], r["id"]) for r in await tx.fetch("""/* pipeshub:kg.expand_appeared */ SELECT n.coll, n.id FROM graph.nodes n WHERE n.org_id = $1
-            AND n.coll = ANY($2::text[]) AND n.doc->>'connectorId' = ANY($3::text[])""", org, ["records", "recordGroups"], appeared)}
+    new_apps = sorted(k[1] for k in keys if k[0] == "apps" and k in nodes and k not in held)
+    if new_apps:      # the records kg holds under no connector and that name one that is (back) there: no edge links them, their document does
+        out |= {(r["coll"], r["id"]) for r in await tx.fetch("""/* pipeshub:kg.expand_appeared */ SELECT n.coll, n.id FROM kg.records r
+            JOIN graph.nodes n ON n.org_id = r.org_id AND n.coll = ($2::text[])[r.coll] AND n.id = r.id
+            WHERE r.org_id = $1 AND r.app_sk IS NULL AND n.doc->>'connectorId' = ANY($3::text[])""", org, CODED, new_apps)}
     here = {k for k in keys if k[0] in RECORD_COLLS and k[0] != "apps" and k in nodes}
     if here:          # a record or group that moved to another connector: its children's primary parent and group, and the connector flag, depend on it
         before = await held_apps(tx, org, here)
@@ -115,11 +123,20 @@ async def expand(tx: Tx, org: str, focus: set[Key], reached: set[Key] | None = N
         if moved:
             out |= await children_of(tx, org, moved)
     rows = []
-    if flipped:
-        rows += await tx.fetch("""/* pipeshub:kg.expand */ SELECT e.coll, e.from_coll, e.from_id, e.to_coll, e.to_id,
+    if records := {k for k in flipped if k[0] in RECORD_COLLS}:
+        out |= (await graph_children(tx, org, records))[0]                      # the rows of its children name it as their parent, those of its members as their group
+    if principals := sorted({k[1] for k in flipped if k[0] not in RECORD_COLLS}):
+        # Its own projection writes its grants and its links to connectors: of the nodes it is granted on in a verified copy only those whose ``granted`` its coming or going can
+        # turn are derived again (a stamp reads nothing else of a grant). Then its members, whose closure names it (an account's users are read below).
+        on: dict[Key, set[bool]] = {}
+        for r in await tx.fetch("""/* pipeshub:kg.expand_granted */ SELECT e.from_coll, e.from_id, e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission'
+                AND e.from_id = ANY($2::text[]) AND e.to_coll = ANY($3::text[])""", org, principals, list(RECORD_COLLS)):
+            if (p := (r["from_coll"], r["from_id"])) in flipped:
+                on.setdefault((r["to_coll"], r["to_id"]), set()).add(p in nodes)
+        out |= {k for k, granted in (await held_flags(tx, org, set(on))).items() if granted is None or (not granted) in on[k]}      # not granted and one came, or granted and one went
+        rows += await tx.fetch("""/* pipeshub:kg.expand_members */ SELECT e.coll, e.from_coll, e.from_id, e.to_coll, e.to_id,
               jsonb_strip_nulls(jsonb_build_object('type', e.doc->'type', 'role', e.doc->'role', 'relationshipType', e.doc->'relationshipType', 'connectorId', e.doc->'connectorId')) AS doc
-            FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND (e.from_id = ANY($3::text[]) OR e.to_id = ANY($3::text[]))""",
-                               org, ["permission", "belongsTo", "nodeRelations", "userAppRelation", "authenticatedAs"], sorted({k[1] for k in flipped}))
+            FROM graph.edges e WHERE e.org_id = $1 AND e.coll = ANY('{permission,belongsTo}'::text[]) AND e.to_id = ANY($2::text[])""", org, principals)
     accounts = sorted({k[1] for k in keys if k[0] in ("users", "groups", "roles", "teams")})                     # a source account is a user node: the users that link to it
     if accounts:
         rows += await tx.fetch("""/* pipeshub:kg.expand_accounts */ SELECT e.coll, e.from_coll, e.from_id, e.to_coll, e.to_id,
@@ -132,18 +149,21 @@ async def expand(tx: Tx, org: str, focus: set[Key], reached: set[Key] | None = N
                 out.add(end)
         if r["coll"] == "authenticatedAs" and t in keys:                         # a source account changed: its users
             out.add(f)
+    # A record kg holds no row of has nothing to bring up to date: its own change waits in the log. Left out here, a folder, a group or a connector that appears ahead of its
+    # hundred thousand records (a drain behind a large sync) does not take them all into one unit.
+    out = {k for k in out if k[0] not in RECORD_COLLS} | await held_keys(tx, org, {k for k in out if k[0] in RECORD_COLLS})
     if reached is not None:
         reached |= out
     return focus | out
 
 
-async def _expanded(tx: Tx, org: str, seeds: set[Key], known: set[Key] | None = None, reached: set[Key] | None = None) -> set[Key]:
+async def _expanded(tx: Tx, org: str, seeds: set[Key], known: set[Key] | None = None, reached: set[Key] | None = None, appeared: Set[Key] = frozenset()) -> set[Key]:
     """``seeds`` and everything their neighbours' rows depend on, to a fixpoint: a node this brings in is itself looked at (:func:`expand`), so every node of the result has had its
     dependents found, which is what lets a log row that names only such nodes be acknowledged by the projection."""
     out = set(seeds)
     frontier = set(seeds)
     while frontier:
-        grown = await expand(tx, org, frontier, reached) - out - (known or set())
+        grown = await expand(tx, org, frontier, reached, appeared) - out - (known or set())
         out |= grown
         frontier = grown
     return out
@@ -185,8 +205,8 @@ async def current(tx: Tx, org: str, d: Derived) -> tuple[set, dict, dict]:
 
 async def project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | None = None, expand_neighbours: bool = True, stamps: bool = True,
                   grant_only: frozenset[Key] = frozenset()) -> Stats:
-    """Make kg agree with the graph for ``focus``. ``grant_only``: nodes of the focus that the change log names only for a change of a grant on them (rows marked
-    ``grant_only``, kg_0021). ``lock_for``: connector ids to lock besides those of the focus ('' = org-wide). The lock comes first and everything kg is
+    """Make kg agree with the graph for ``focus``. ``grant_only``: nodes of the focus that the change log names only for a change that leaves the node where it was (rows marked
+    ``grant_only``): of a grant on a record or record group (kg_0021), of a membership of a principal, of a user's link to a connector or of the connector's own fields (kg_0041). ``lock_for``: connector ids to lock besides those of the focus ('' = org-wide). The lock comes first and everything kg is
     compared with is read after it. What a change reaches in its neighbours (:func:`expand`, ``parents_of``) is only known once it is read under the lock: when it reaches a
     connector the unit holds no lock for (a hierarchy parent or child of another connector, or a node that spans the organisation), the unit rolls back to its savepoint, which
     releases its locks, and starts again with the larger set taken in one ascending pass, so no unit waits for a lock below one it holds. After ``MAX_ROUNDS`` it raises ``RuntimeError`` with nothing written: a caller must treat that as "retry later" (leave the work
@@ -222,20 +242,22 @@ async def _project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | No
     st.wide = org_wide
     leaf_only: set[Key] = set()
     logged_apps = {k for k in focus if k[0] == "apps"}
+    appeared = frozenset(focus - grant_only)                           # of the principals and connectors, those that may have come or gone
     reached: set[Key] = set()                                          # what the expansion added, for a reason other than being logged
     if expand_neighbours:
-        focus = await _expanded(tx, org, focus, reached=reached)
+        focus = await _expanded(tx, org, focus, reached=reached, appeared=appeared)
         while True:
             leaf_only = await parents_of(tx, org, focus) - focus      # a parent that gained or lost its last child: its leaf flag and its grants' flag change
             frontier = set(leaf_only)
             while frontier:                                            # and the parents that one of these, re-derived, adds or drops (its old row names the ones it drops)
                 frontier = await moved_parents(tx, org, frontier) - focus - leaf_only
                 leaf_only |= frontier
-            there = set(await load_nodes(tx, org, leaf_only))
-            fresh = there - await held_keys(tx, org, there)
+            there, held = set(await load_nodes(tx, org, leaf_only)), await held_keys(tx, org, leaf_only)
+            leaf_only &= there | held                                  # a parent that is neither a node nor a row has no flag to turn, and as a node that is gone it would ask for the whole org
+            fresh = there - held
             if not fresh:
                 break
-            focus |= await _expanded(tx, org, fresh, focus, reached)    # this unit writes the row of a node kg has none for: it is a node that appears, and its dependents are looked at
+            focus |= await _expanded(tx, org, fresh, focus, reached, appeared)    # this unit writes the row of a node kg has none for: it is a node that appears, and its dependents are looked at
     focus = {k for k in focus if len(k[1]) <= MAX_ID}              # what the expansion brought in: a node whose id the writers cannot take is not part of kg
     leaf_only = {k for k in leaf_only if len(k[1]) <= MAX_ID}
     every = focus | leaf_only
@@ -246,7 +268,8 @@ async def _project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | No
         missing = existing - have.keys()
         return {**have, **(await w.nodes_upsert(missing) if missing else {})}
 
-    snap = await snapshot(tx, org, every, allocate, known_children=expand_neighbours)
+    members = frozenset(k for k in every if k[0] not in RECORD_COLLS and k not in appeared)      # principals whose memberships changed, or those of an account of theirs
+    snap = await snapshot(tx, org, every, allocate, known_children=expand_neighbours, members=members)
     d = await derive_off_loop(every, snap)
     # A value the writer refuses would fail the whole unit, and with it every other row of the batch, every time it is retried. The row is written without it (the column empty) and
     # everything else of the node is projected as usual, so no row is left as it was (under a connector the node has left, or with a parent, a group or stamps it no longer has);
@@ -275,6 +298,7 @@ async def _project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | No
     flips: set[Key] = set()
     if stamps:
         flips, st.shallow = await _grant_flags(tx, org, leaf_only, {k for k in grant_only & focus if k[0] != "apps"} - reached, snap.sk, d)
+        st.shallow |= members | (logged_apps - appeared)                # a row that says one of them came or went is not satisfied by this unit
 
     # the nodes whose rows the marks of grants read change here (``grant_marks``): read before the rows are written
     marked = await grant_marks.changed(tx, org, sorted(d.records), d.records)
@@ -336,12 +360,13 @@ async def _project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | No
         await w.closure_set(new_c)
     st.closure = len(drop_c) + len(new_c)
     if stamps:      # after the structural rows: a stamp reads the rows of its parents and groups from kg. ``stamps=False`` is the backfill, which restamps a connector whole once it has copied it.
-        # An app among the seeds is restamped whole. One that only the expansion brought in (a principal linked to it or granted on it is in the focus, as for any membership)
-        # changed no stamp: no stamp reads who links to an app, and what records' stamps do read of their app (its facts) is compared whenever one of them is stamped.
+        # An app among the seeds is restamped whole. One that only the expansion brought in (a principal linked to it or granted on it is in the focus, as for any membership),
+        # or that was only written in place, changed no stamp: no stamp reads who links to an app, and what records' stamps do read of their app (its facts) is compared
+        # whenever one of them is stamped, and here for an app of ``also``.
         # A node whose grants alone changed and whose flag stays is restamped alone: no stamp below it reads anything else of a grant on it. A node whose flag kg flips is
         # restamped with everything below it, even when only its leaf flag brought it here: the records below were compiled with kg's flag (stampgraph).
         seeds = ({k for k in focus if k[0] in RECORD_COLLS and (k[0] != "apps" or k in logged_apps)} - st.shallow) | (leaf_only & flips)
-        st.stamps = await stamp(tx, org, seeds, also=(leaf_only - flips) | st.shallow, locked=locked, org_wide=org_wide)
+        st.stamps = await stamp(tx, org, seeds, also=(leaf_only - flips) | {k for k in st.shallow if k[0] in RECORD_COLLS}, locked=locked, org_wide=org_wide)
     return st
 
 

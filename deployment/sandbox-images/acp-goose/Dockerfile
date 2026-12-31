@@ -1,5 +1,5 @@
 # Engine sandbox image for Goose's ACP mode (`goose acp`, ACP-driver, C2.41): the unmodified Goose release binary
-# (goose-x86_64-unknown-linux-musl.tar.gz, a static Rust binary), pinned by digest, run by the sandbox broker (P5.1)
+# (goose-<arch>-unknown-linux-musl.tar.gz, a static Rust binary), pinned by digest, run by the sandbox broker (P5.1)
 # as uid 1000 with a read-only root, no capabilities and no network but the egress proxy. Build with build.sh
 # (engine-build.sh), which downloads and verifies the release asset against
 # backend/python/harness_engines/allowlist.json and passes the binary's digest in.
@@ -53,8 +53,7 @@ RUN --mount=type=bind,source=tools/node,target=/build \
 FROM ${PYTHON_ALPINE} AS wheels
 RUN --mount=type=bind,source=tools,target=/build \
     apk add --no-cache binutils \
-    && python3 -m pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check \
-        --require-hashes --only-binary=:all: --no-deps --no-compile --target /site -r /build/requirements.lock \
+    && sh /build/install_wheels.sh /site \
     && find /site -depth -type d -name tests -path "/site/*/*" -exec rm -rf {} + \
     && find /site \( -name '*.so' -o -name '*.so.*' \) -type f -exec strip --strip-unneeded {} + \
     && rm -f /site/reportlab/fonts/DarkGarden* /site/reportlab/fonts/*.pfb /site/reportlab/fonts/*.afm \

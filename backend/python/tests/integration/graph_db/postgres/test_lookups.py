@@ -34,6 +34,7 @@ from app.models.entities import (
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.postgres.lookups import LINKING_PROFILE, LookupsMixin
 from tests.support import plan_gate
+from tests.support.log_capture import assert_text_free
 
 from .pg_support import OrgBound, StandInProvider, new_org
 from .test_code_hop_paging import _admin
@@ -390,6 +391,31 @@ async def test_taxonomy_edges_are_copied_to_another_record_and_people_are_upsert
     await g.graph.delete_nodes([person.id], CollectionNames.PEOPLE.value)
 
 
+async def test_a_failed_group_listing_raises_when_asked_and_reads_empty_by_default(
+    g: G, pg_db, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``raise_on_error=True`` (the code graph's access sample) re-raises a failed statement and logs nothing; the default
+    logs one text-free line and answers ``[]``."""
+    import asyncpg
+
+    group = await g.group("broken")
+    await g.rec("in-broken", group=group)
+
+    missing = "SELECT id FROM graph.no_such_table_here"  # the server's error names it
+
+    async def failing_statement(*_a: object, **_k: object) -> list:
+        return await pg_db.run(lambda tx: tx.fetch(missing))
+    monkeypatch.setattr(g.graph._p, "_records_page", failing_statement)
+    caplog.set_level(logging.DEBUG, logger="lookups")
+
+    with pytest.raises(asyncpg.UndefinedTableError):
+        await g.graph.get_records_by_record_group(group.id, g.conn, g.org, 0, limit=5, raise_on_error=True)
+    assert [r for r in caplog.records if r.getMessage() == "graph.provider.failed"] == []
+    assert await g.graph.get_records_by_record_group(group.id, g.conn, g.org, 0, limit=5) == []
+    assert [r.getMessage() for r in caplog.records if r.getMessage() == "graph.provider.failed"] == ["graph.provider.failed"]
+    assert_text_free([r for r in caplog.records if r.name == "lookups"], "no_such_table_here")
+
+
 async def test_a_listing_for_a_user_keeps_only_what_the_access_check_allows(g: G, monkeypatch: pytest.MonkeyPatch) -> None:
     if g.backend == "neo4j":
         pytest.skip("the access check is replaced on the PostgreSQL provider only")
@@ -461,6 +487,7 @@ NO_ORG_CALLS = {
     "page_records_for_version_time": ("c", None, 1), "get_version_time_pending_page": ("c", 1), "count_version_time_pending": ("c",),
     "_ref_link_rows": (["d"],),
     "sample_record_ids_in_group": ("g", "c", "o", "CODE_FILE", 5),
+    "get_records_by_external_ids": ("o", ["e"], ["GITHUB"]),
 }
 NO_ORG_KW = {"find_file_by_name_in_parent": {"kb_id": "kb", "file_name": "f", "mime_type": "m"}, "link_record_to_group": {"inherit": True},
              "remove_nodes_by_field": {"field_value": 1}}

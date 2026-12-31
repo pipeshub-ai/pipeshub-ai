@@ -79,7 +79,7 @@ class TestCrossIssueReferences:
     async def test_unreadable_issues_are_not_named(self) -> None:
         check = AsyncMock(return_value={"3", "5"})
         merged = await _enrich(check)
-        check.assert_awaited_once_with("conn-jira-1", {"1", "2", "3", "4", "5"})
+        check.assert_awaited_once_with("conn-jira-1", {"1", "2", "3", "4", "5"}, {"2", "3"})
         assert "SEC-1" not in merged and "Foo Corp" not in merged  # hidden parent
         assert "SEC-2" not in merged  # hidden linked issue
         assert "SEC-4" not in merged  # hidden subtask
@@ -118,7 +118,7 @@ class TestCrossIssueReferences:
         ]}}
         check = AsyncMock(return_value={"7"})
         merged = await _enrich(check, issue=issue)
-        check.assert_awaited_once_with("conn-jira-1", {"6", "7"})
+        check.assert_awaited_once_with("conn-jira-1", {"6", "7"}, {"6", "7"})
         assert "SEC-6" not in merged and "PUB-7" in merged
 
     @pytest.mark.asyncio
@@ -165,7 +165,7 @@ class TestCrossIssueReferences:
         check = AsyncMock(return_value={"501"})
         merged, batch = await self._epic({"501": {"id": "501", "key": "PROJ-1"}}, check)
         assert "* Epic Link: PROJ-1" in merged
-        check.assert_awaited_once_with("conn-jira-1", {"501"})
+        check.assert_awaited_once_with("conn-jira-1", {"501"}, set())
         key_calls = [c for c in batch.await_args_list if c.kwargs.get("by_key")]
         assert len(key_calls) == 1 and key_calls[0].kwargs["issue_ids"] == ["PROJ-1"]
 
@@ -208,7 +208,7 @@ class TestCrossIssueReferences:
         lookup = {"501": {"id": "501", "key": "SEC-1"}, "502": {"id": "502", "key": "PUB-2"}}
         merged, batch = await self._epic(lookup, check, "SEC-1", parent_link={"key": "PUB-2"})
         assert "SEC-1" not in merged and "* Parent Link: PUB-2" in merged
-        check.assert_awaited_once_with("conn-jira-1", {"501", "502"})
+        check.assert_awaited_once_with("conn-jira-1", {"501", "502"}, set())
         assert len([c for c in batch.await_args_list if c.kwargs.get("by_key")]) == 1
 
     @pytest.mark.asyncio
@@ -241,7 +241,7 @@ class TestBaseContextParentId:
     async def test_readable_parent_id_stays(self) -> None:
         check = AsyncMock(return_value={"777"})
         assert "External Parent ID: 777" in await self._run(check)
-        check.assert_awaited_once_with("conn-jira-1", {"777"})
+        check.assert_awaited_once_with("conn-jira-1", {"777"}, set())
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", ["unreadable", "raises", "absent", "no_issue"])

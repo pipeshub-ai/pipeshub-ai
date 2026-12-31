@@ -75,6 +75,7 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   hadPurchasedKey: false,
   upgradeGrace: null,
   seatLimit: null,
+  people: null,
   installId: null,
   ...over,
 });
@@ -164,7 +165,7 @@ describe('License page: the 14-day trial', () => {
     ['email_used', /This email address has already had a trial/],
     ['install_used', /This installation has already had a trial/],
     ['install_licensed', /already has a license key/],
-    ['unreachable', /couldn't be reached from this server/],
+    ['unreachable', /couldn't be reached\. Try again in a few minutes/],
     ['no_address', /Set FRONTEND_PUBLIC_URL/],
   ])('words a %s refusal of the email plainly', async (reason, words) => {
     api.startTrial.mockRejectedValue(refusal(reason));
@@ -428,6 +429,16 @@ describe('License page: buying', () => {
     expect((screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('says that the server has no web address when the form opens, and sends no code', async () => {
+    api.plans.mockRejectedValue(refusal('no_address'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Set FRONTEND_PUBLIC_URL/);
+    type('Number of users', '10');
+    type('Email for the receipt and the key', 'buyer@example.com');
+    expect((screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('frees the payment button when Back brings the page out of the browser cache', async () => {
     const assign = vi.fn();
     api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
@@ -459,6 +470,8 @@ describe('License page: buying', () => {
       seats: 10,
       currentPeriodEnd: iso(-1),
       cancelAtPeriodEnd: false,
+      renewalSeats: null,
+      unpaidSeats: null,
       licenseExpiresAt: iso(-1),
     });
     const cases: [LicenseStatusView, SubscriptionView | null, boolean][] = [
@@ -481,7 +494,7 @@ describe('License page: buying', () => {
     }
   });
 
-  it('says who to write to for a key not billed by card, and offers Buy only in its grace', async () => {
+  it('says who to write to for a key not billed through Stripe, and offers Buy only in its grace', async () => {
     for (const [status, named] of [
       ['active', false],
       ['active', true],
@@ -492,7 +505,7 @@ describe('License page: buying', () => {
       else api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
       api.getStatus.mockResolvedValue(view({ status, license: license({ type: 'pro' }) }));
       renderPage();
-      expect(await screen.findByText(/isn't billed by card.*sales@pipeshub\.com/)).toBeTruthy();
+      expect(await screen.findByText(/isn't billed through Stripe.*sales@pipeshub\.com/)).toBeTruthy();
       expect(screen.queryByText(/try again later/)).toBeNull();
       if (status === 'grace') expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
       else expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
@@ -559,6 +572,50 @@ describe('License page: buying', () => {
     type('6-digit code', '123');
     window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
     expect((screen.getByLabelText('6-digit code') as HTMLInputElement).value).toBe('123');
+  });
+
+  it('says how many users are needed at least before it asks for an email', async () => {
+    api.getStatus.mockResolvedValue(view({ people: 10 }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    // The form starts at that number, with its price.
+    expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
+    type('Email for the receipt and the key', 'ada@example.com');
+    type('Number of users', '9');
+    expect(screen.getByText(/Minimum number of users: 10\. That many people already hold a seat/)).toBeTruthy();
+    const send = screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    type('Number of users', '10');
+    expect(screen.queryByText(/Minimum number of users/)).toBeNull();
+    expect(send.disabled).toBe(false);
+    // Enter does what the button does.
+    api.startEmailCheck.mockResolvedValue({ requestId: 'r1', expiresAt: iso(0.01) });
+    fireEvent.submit(send.closest('form') as HTMLFormElement);
+    expect(await screen.findByText(/6-digit code to ada@example\.com/)).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByPlaceholderText('000000'));
+  });
+
+  it.each([
+    ['starts at the number of users once it is known', null, '10'],
+    ['keeps a number the admin typed before that', '12', '12'],
+  ])('%s', async (_name, typed, shown) => {
+    // Not counted when the page opened, counted by the time the trial key is in.
+    const { status, ...trial } = installed('trial');
+    api.startTrial.mockResolvedValue({ requestId: 'req_1', expiresAt: iso(0) });
+    api.verifyTrial.mockResolvedValue({ ...trial, status: { ...status, people: 10 } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    const seats = () => (screen.getByLabelText('Number of users') as HTMLInputElement).value;
+    expect(seats()).toBe('');
+    if (typed) type('Number of users', typed);
+    click('Start 14-day trial');
+    type('Work email', 'admin@example.com');
+    // The first of the two on the page: the trial's, above the buy form's.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Send code' })[0]);
+    fireEvent.change(await screen.findByLabelText('6-digit code'), { target: { value: '123456' } });
+    click('Verify and install');
+    await screen.findByText('Active');
+    expect(seats()).toBe(shown);
   });
 
   it('words a refused purchase plainly', async () => {
@@ -663,6 +720,7 @@ describe('License page: the subscription', () => {
     currentPeriodEnd: '2027-11-28T10:00:00.000Z',
     cancelAtPeriodEnd: false,
     renewalSeats: null,
+    unpaidSeats: null,
     licenseExpiresAt: iso(30),
     ...over,
   });
@@ -672,7 +730,7 @@ describe('License page: the subscription', () => {
     api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
     renderPage();
     expect(await screen.findByText('Renews on November 28, 2027')).toBeTruthy();
-    expect(screen.getByText('25 users, billed Yearly')).toBeTruthy();
+    expect(screen.getByText('Users: 25, billed Yearly')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
     cleanup();
     api.subscription.mockResolvedValue({ subscription: sub({ cancelAtPeriodEnd: true }), revoked: false, keyUpdated: false });
@@ -689,7 +747,7 @@ describe('License page: the subscription', () => {
     type('Number of users', '30');
     // More seats are charged at once: nothing happens until that is confirmed.
     click('Change seats');
-    const dialog = await screen.findByRole('alertdialog', { name: 'Change to 30 users?' });
+    const dialog = await screen.findByRole('alertdialog', { name: 'Change the number of users to 30?' });
     expect(dialog.textContent).toMatch(/Users you pay for today: 25\..*charged to your saved payment method now/);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
@@ -702,7 +760,14 @@ describe('License page: the subscription', () => {
   });
 
   it('keeps the link of a newer charge when a check for the earlier one answers late', async () => {
-    const reads = (seats: number, keyUpdated = false) => ({ subscription: sub({ seats }), revoked: false, keyUpdated });
+    const reads = (seats: number, keyUpdated = false, unpaid = 0) => ({
+      subscription: sub({
+        seats,
+        unpaidSeats: unpaid ? { seats: unpaid, paymentUrl: `https://invoice.stripe.test/i/${unpaid}` } : null,
+      }),
+      revoked: false,
+      keyUpdated,
+    });
     const askFor = async (seats: string, url: string) => {
       api.changeSeats.mockResolvedValueOnce({ paymentUrl: url });
       type('Number of users', seats);
@@ -725,7 +790,7 @@ describe('License page: the subscription', () => {
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new Event('focus'));
     await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(4));
-    await screen.findByText('30 users, billed Yearly');
+    await screen.findByText('Users: 30, billed Yearly');
     expect(screen.queryByRole('link', { name: 'Finish payment' })).toBeNull();
 
     await askFor('35', 'https://invoice.stripe.test/i/35');
@@ -738,10 +803,10 @@ describe('License page: the subscription', () => {
     api.subscription.mockResolvedValueOnce(reads(35));
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new Event('focus'));
-    await screen.findByText('35 users, billed Yearly');
+    await screen.findByText('Users: 35, billed Yearly');
     const loads = api.getStatus.mock.calls.length;
     await act(async () => answerLate(reads(30, true)));
-    expect(screen.getByText('35 users, billed Yearly')).toBeTruthy();
+    expect(screen.getByText('Users: 35, billed Yearly')).toBeTruthy();
     expect(api.getStatus.mock.calls.length).toBe(loads + 1);
 
     // Nor does the only check that runs take the link of a charge confirmed while it was on its way: the admin left
@@ -750,14 +815,17 @@ describe('License page: the subscription', () => {
     api.changeSeats.mockResolvedValueOnce({ paymentUrl: 'https://invoice.stripe.test/i/45' });
     type('Number of users', '45');
     click('Change seats');
-    await screen.findByRole('alertdialog', { name: 'Change to 45 users?' });
+    await screen.findByRole('alertdialog', { name: 'Change the number of users to 45?' });
     api.subscription.mockReturnValueOnce(new Promise((resolve) => (answerLate = resolve)));
     window.dispatchEvent(new Event('focus'));
     click('Change and pay');
     const link = () => screen.getByRole('link', { name: 'Finish payment' }).getAttribute('href');
     await waitFor(() => expect(link()).toBe('https://invoice.stripe.test/i/45'));
     await act(async () => answerLate(reads(40)));
-    await screen.findByText('40 users, billed Yearly');
+    expect(link()).toBe('https://invoice.stripe.test/i/45');
+    api.subscription.mockResolvedValueOnce(reads(40, false, 45));
+    window.dispatchEvent(new Event('focus'));
+    await screen.findByText('Users: 40, billed Yearly');
     expect(link()).toBe('https://invoice.stripe.test/i/45');
 
     // Of two checks on their way, the earlier one to answer does not free the buttons: the later one is still reading.
@@ -767,9 +835,9 @@ describe('License page: the subscription', () => {
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new Event('focus'));
     const again = () => screen.getByRole('button', { name: 'Check again' }) as HTMLButtonElement;
-    await act(async () => answerLate(reads(40)));
+    await act(async () => answerLate(reads(40, false, 45)));
     expect(again().disabled).toBe(true);
-    await act(async () => answerNext(reads(40)));
+    await act(async () => answerNext(reads(40, false, 45)));
     expect(again().disabled).toBe(false);
 
     // Nor does a check that starts and ends during a seat change let it be confirmed a second time.
@@ -780,7 +848,7 @@ describe('License page: the subscription', () => {
     click('Change seats');
     click('Change and pay');
     const charging = (await screen.findByRole('button', { name: /Charging…/ })) as HTMLButtonElement;
-    api.subscription.mockResolvedValueOnce(reads(40));
+    api.subscription.mockResolvedValueOnce(reads(40, false, 45));
     await act(async () => void window.dispatchEvent(new Event('focus')));
     expect(charging.disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Change and pay' })).toBeNull();
@@ -805,6 +873,8 @@ describe('License page: the subscription', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
 
     // Not paid yet: the notice stays.
+    const unpaidSeats = { seats: 30, paymentUrl: 'https://invoice.stripe.test/i/1' };
+    api.subscription.mockResolvedValue({ subscription: sub({ unpaidSeats }), revoked: false, keyUpdated: false });
     click('Check again');
     await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('alert')).toBeTruthy();
@@ -820,7 +890,7 @@ describe('License page: the subscription', () => {
     expect(screen.getByRole('link', { name: 'Finish payment' })).toBeTruthy();
 
     // Nor does a day's fresh key for the seats paid so far, which opens the panel anew.
-    api.subscription.mockResolvedValueOnce({ subscription: sub(), revoked: false, keyUpdated: true });
+    api.subscription.mockResolvedValueOnce({ subscription: sub({ unpaidSeats }), revoked: false, keyUpdated: true });
     api.getStatus.mockResolvedValue(
       view({ status: 'active', license: license({ type: 'pro', seats: 25, licenseId: 'lic_fresh' }) }),
     );
@@ -841,7 +911,7 @@ describe('License page: the subscription', () => {
     );
     await free();
     window.dispatchEvent(new Event('focus'));
-    expect(await screen.findByText('30 users, billed Yearly')).toBeTruthy();
+    expect(await screen.findByText('Users: 30, billed Yearly')).toBeTruthy();
     expect(await screen.findByText('12 of 30 in use')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
@@ -857,7 +927,7 @@ describe('License page: the subscription', () => {
     const goesDown = 'The number of users goes down to 10 on November 28, 2027. Until then you keep the seats you paid for.';
     expect(await screen.findByText(goesDown)).toBeTruthy();
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: goesDown }));
-    expect(screen.getByText('25 users, billed Yearly')).toBeTruthy();
+    expect(screen.getByText('Users: 25, billed Yearly')).toBeTruthy();
 
     api.changeSeats.mockResolvedValue({ subscription: sub(), ...installed('pro') });
     type('Number of users', '25');
@@ -918,7 +988,7 @@ describe('License page: the subscription', () => {
     click('Change seats');
     expect((await screen.findByRole('alert')).textContent).toMatch(/has changed since you opened this page/);
     expect(api.changeSeats).toHaveBeenLastCalledWith(10, 25);
-    expect(await screen.findByText('5 users, billed Yearly')).toBeTruthy();
+    expect(await screen.findByText('Users: 5, billed Yearly')).toBeTruthy();
     // What looked like fewer users is more, so it is a charge to confirm.
     click('Change seats');
     expect((await screen.findByRole('alertdialog')).textContent).toMatch(/Users you pay for today: 5\./);
@@ -941,7 +1011,7 @@ describe('License page: the subscription', () => {
     // The newer key opens the panel anew, which reads the subscription a third time.
     await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(3));
     expect(revalidate).toHaveBeenCalledWith(SWR_NS.licenseStatus);
-    expect(await screen.findByText('5 users, billed Yearly')).toBeTruthy();
+    expect(await screen.findByText('Users: 5, billed Yearly')).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toMatch(/has changed since you opened this page/);
     expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
   });
@@ -957,7 +1027,7 @@ describe('License page: the subscription', () => {
     click('Change seats');
     await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
     click('Change seats');
-    expect(await screen.findByText('5 users, billed Yearly')).toBeTruthy();
+    expect(await screen.findByText('Users: 5, billed Yearly')).toBeTruthy();
     expect(screen.getAllByRole('alert')).toHaveLength(1);
     expect(screen.getByRole('alert').textContent).toMatch(/has changed since you opened this page/);
   });
@@ -984,7 +1054,7 @@ describe('License page: the subscription', () => {
     renderPage();
     expect(await screen.findByText(/This subscription has ended.*The key here works until/)).toBeTruthy();
     const nothingToChange = () => {
-      expect(screen.queryByText(/Renews on|users, billed/)).toBeNull();
+      expect(screen.queryByText(/Renews on|Users: \d+, billed/)).toBeNull();
       expect(screen.queryByRole('button', { name: 'Change seats' })).toBeNull();
       // Its invoices are still there to see.
       expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeTruthy();
@@ -999,11 +1069,107 @@ describe('License page: the subscription', () => {
     expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
   });
 
-  it('does not promise a renewal while the last one is unpaid', async () => {
+  it('still offers the page of an unpaid charge to an admin who comes back later', async () => {
+    const unpaidSeats = { seats: 30, paymentUrl: 'https://invoice.stripe.test/i/1' };
+    api.subscription.mockResolvedValue({ subscription: sub({ unpaidSeats }), revoked: false, keyUpdated: false });
+    renderPage();
+    expect((await screen.findByRole('link', { name: 'Finish payment' })).getAttribute('href')).toBe(unpaidSeats.paymentUrl);
+    expect(screen.getByText(/payment for 30 users isn't finished/)).toBeTruthy();
+  });
+
+  it('keeps the page of an unpaid charge when an older billing service does not mention it', async () => {
+    const older = (seats: number) => ({ subscription: sub({ seats, unpaidSeats: undefined }), revoked: false, keyUpdated: false });
+    api.subscription.mockResolvedValue(older(25));
+    api.changeSeats.mockResolvedValue({ paymentUrl: 'https://invoice.stripe.test/i/1' });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '30');
+    click('Change seats');
+    click('Change and pay');
+    await screen.findByRole('link', { name: 'Finish payment' });
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.getByRole('link', { name: 'Finish payment' })).toBeTruthy();
+
+    // Nor when a day's fresh key opens the panel anew.
+    api.subscription.mockResolvedValueOnce({ ...older(25), keyUpdated: true });
+    api.getStatus.mockResolvedValue(
+      view({ status: 'active', license: license({ type: 'pro', seats: 25, licenseId: 'lic_fresh' }) }),
+    );
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(4));
+    await screen.findByText(/Renews on/);
+    expect(screen.getByRole('link', { name: 'Finish payment' })).toBeTruthy();
+
+    api.subscription.mockResolvedValue(older(30));
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(screen.queryByRole('link', { name: 'Finish payment' })).toBeNull());
+  });
+
+  it('drops the page of an unpaid charge once a later seat change goes through, with an older billing service too', async () => {
+    const { unpaidSeats: _unsaid, ...older } = sub();
+    api.subscription.mockResolvedValue({ subscription: older, revoked: false, keyUpdated: false });
+    api.changeSeats.mockResolvedValueOnce({ paymentUrl: 'https://invoice.stripe.test/i/1' });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    type('Number of users', '30');
+    click('Change seats');
+    click('Change and pay');
+    await screen.findByRole('link', { name: 'Finish payment' });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    // Fewer seats from the renewal on: the key stays the same.
+    const status = await api.getStatus();
+    api.changeSeats.mockResolvedValueOnce({ ...installed('pro'), status, subscription: { ...older, renewalSeats: 10 } });
+    type('Number of users', '10');
+    click('Change seats');
+    expect(await screen.findByText(/goes down to 10/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Finish payment' })).toBeNull();
+  });
+
+  it('calls a key in its last week ending only when no renewal follows it', async () => {
+    const endDate = iso(3);
+    const show = async (over: Partial<SubscriptionView> | null, status = 'expiring') => {
+      cleanup();
+      const subscription = sub({ licenseExpiresAt: endDate, ...over });
+      if (over) api.subscription.mockResolvedValue({ subscription, revoked: false, keyUpdated: false });
+      else api.subscription.mockRejectedValue(refusal('unreachable'));
+      api.getStatus.mockResolvedValue(view({ status: status as 'expiring', license: license({ type: 'pro', endDate }) }));
+      renderPage();
+      await screen.findByText(over ? /Users: \d+, billed Yearly/ : /Couldn't read the subscription/);
+    };
+    await show({});
+    expect(screen.getByText('Active')).toBeTruthy();
+    expect(screen.queryByText('Grace period ends')).toBeNull();
+    expect(screen.queryByText(/Need more time/)).toBeNull();
+    // The last: another key is in force, and the subscription renews its own.
+    for (const over of [{ cancelAtPeriodEnd: true }, { status: 'past_due' }, null, { licenseExpiresAt: iso(30) }]) {
+      await show(over);
+      expect(await screen.findByText('Ending soon')).toBeTruthy();
+      expect(screen.getByText('Grace period ends')).toBeTruthy();
+    }
+    // In its grace the renewal has not come, whatever the subscription says.
+    await show({}, 'grace');
+    expect(screen.getByText('In grace period')).toBeTruthy();
+  });
+
+  it('reads the subscription again when Back brings the page out of the browser cache', async () => {
+    api.subscription.mockResolvedValue({ subscription: sub(), revoked: false, keyUpdated: false });
+    renderPage();
+    await screen.findByText(/Renews on/);
+    api.subscription.mockResolvedValue({ subscription: sub({ cancelAtPeriodEnd: true }), revoked: false, keyUpdated: false });
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    expect(await screen.findByText(/Cancelled, ends on/)).toBeTruthy();
+  });
+
+  it('does not promise a renewal, nor change seats, while the last one is unpaid', async () => {
     api.subscription.mockResolvedValue({ subscription: sub({ status: 'past_due' }), revoked: false, keyUpdated: false });
     renderPage();
-    expect(await screen.findByText(/The last payment failed/)).toBeTruthy();
+    expect(await screen.findByText(/last payment didn't go through.*Manage subscription to pay the open invoice/)).toBeTruthy();
     expect(screen.queryByText(/Renews on/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change seats' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Manage subscription' })).toBeTruthy();
   });
 
   it('words a seat count below the people holding seats', async () => {

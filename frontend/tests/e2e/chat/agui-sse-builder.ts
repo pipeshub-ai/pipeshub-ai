@@ -139,6 +139,12 @@ export function buildAguiErrorSseBody(conversationId: string, message: string): 
 }
 
 /**
+ * `text` written so the chat shows it while it is still streaming. Text that does not read as an answer yet (short, with no
+ * heading, list, table or code) is held back until the run says what it is, as it may be the model's note before a step.
+ */
+export const answerText = (text: string): string => `## Answer\n\n${text}`;
+
+/**
  * `conversation_created` + one in-flight text delta, with no RUN_FINISHED — for
  * stop/cancel tests. Serve it with `serveOpenSseStream`: a response that ends
  * after these frames is a dropped connection, which the chat reports as

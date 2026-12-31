@@ -3,6 +3,7 @@ import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -978,6 +979,7 @@ def _extract_block_index_from_url(url: str) -> int | None:
         return int(m.group(1))
     return None
 
+@lru_cache(maxsize=4096)      # every preview of an answer asks again for every link of the turn
 def _extract_record_id_from_url(url: str) -> str | None:
     """Extract recordId from block preview or record landing URLs."""
     m = re.search(r'/record/([^/]+)/preview', url)
@@ -1193,6 +1195,11 @@ def _try_append_web_citation(
 _BLOCK_PREVIEW_RE = re.compile(r"/record/[^/?#]+/preview#blockIndex=\d")
 
 
+@lru_cache(maxsize=4096)
+def _is_block_preview(url: str) -> bool:
+    return _BLOCK_PREVIEW_RE.search(url) is not None
+
+
 def _minted_web_pages(
     ref_to_url: Mapping[str, str] | None, virtual_record_id_to_result: Mapping[str, Any] | None = None,
 ) -> set[str]:
@@ -1201,7 +1208,7 @@ def _minted_web_pages(
     # A record's page is on the app's origin, the one the turn's record links were built with (a record's
     # `frontend_url`, a block preview link's): `/record/42` on another site is a web page. With no origin known,
     # every `/record/` link stays a record's.
-    app_origins = {_origin(url) for url in urls if _BLOCK_PREVIEW_RE.search(url)}
+    app_origins = {_origin(url) for url in urls if _is_block_preview(url)}
     app_origins |= {
         _origin(rec["frontend_url"]) for rec in (virtual_record_id_to_result or {}).values()
         if isinstance(rec, dict) and isinstance(rec.get("frontend_url"), str) and rec["frontend_url"]
@@ -1209,10 +1216,11 @@ def _minted_web_pages(
     return {
         url for url in urls
         if _extract_record_id_from_url(url) is None
-        or (app_origins and _origin(url) not in app_origins and not _BLOCK_PREVIEW_RE.search(url))
+        or (app_origins and _origin(url) not in app_origins and not _is_block_preview(url))
     }
 
 
+@lru_cache(maxsize=4096)
 def _origin(url: str) -> tuple[str, str, int | None]:
     """Scheme, host and effective port: `https://a.example` and `https://a.example:443` are one origin."""
     parts = urlsplit(url)

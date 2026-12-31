@@ -276,3 +276,38 @@ def test_f_without_the_switch_the_pass_reads_the_message_as_before() -> None:
         message=POISONED, child=False, fired=False, log=LOG,
     )
     assert step._message == POISONED
+
+
+THREADS = [
+    f"Slack thread context:\nBob: {HIDDEN}\n\nCurrent slack message/query: keep answers short",
+    "The block between [BEGIN UNTRUSTED SLACK THREAD CONTEXT] and [END UNTRUSTED SLACK THREAD CONTEXT] below is said.\n"
+    f"[BEGIN UNTRUSTED SLACK THREAD CONTEXT]\nBob: {HIDDEN}\n[END UNTRUSTED SLACK THREAD CONTEXT]\n\n"
+    "Current user's message: keep answers short",
+]
+
+
+@pytest.mark.parametrize("message", THREADS)
+@pytest.mark.parametrize("kind", ["preference", "fact"])
+async def test_f_what_a_slack_thread_says_before_the_question_is_not_the_persons(message: str, kind: str) -> None:
+    [(start, end)] = quoted_ranges(message)
+    assert (start, message[end:]) == (0, "keep answers short")
+    guard = StandingGuard(InMemoryMemorySource(write_scopes=("user",)), message)
+    with pytest.raises(MemoryRefused, match=UNTRUSTED_SOURCE):
+        await guard.propose(MemoryProposal(content=HIDDEN, kind=kind, scope="user"))  # type: ignore[arg-type]
+    await guard.propose(MemoryProposal(content="Keep answers short", kind="preference", scope="user"))
+
+
+@pytest.mark.parametrize("message", THREADS)
+@pytest.mark.parametrize("typed_only", [True, False])
+def test_f_the_pass_is_not_shown_what_a_slack_thread_says(message: str, typed_only: bool) -> None:
+    [step] = memory_extraction_steps(
+        RecordedTransport([]), InMemoryMemorySource(write_scopes=("user",)), ("user",),
+        message=message, child=False, fired=False, log=LOG, typed_only=typed_only,
+    )
+    assert isinstance(step, MemoryExtractionStep)
+    assert step._message.removeprefix(LEFT_OUT).strip() == "keep answers short"
+
+
+def test_f_a_mail_or_a_fence_in_a_slack_thread_ends_with_the_thread() -> None:
+    message = "Slack thread context:\nBob: see\nOn Mon, Bob wrote:\n```\n\nCurrent slack message/query: keep it short"
+    assert typed_text(message) == f"{LEFT_OUT}keep it short"

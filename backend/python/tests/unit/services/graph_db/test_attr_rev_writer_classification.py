@@ -42,6 +42,7 @@ _WRITES_A_PROPERTY = re.compile(
 
 #: Neo4j functions the scan flags whose statements write no property of a Record, or one no reader of the feed sees.
 NO_RECORD_PROPERTY: dict[str, str] = {
+    "_carry_role_carriers_forward": "an App's role carriers; its Record match only reads, in the probe",
     "_kh_stamp_unstamped_children_order": "children order stamps on NODE_RELATION relationships",
     "_copy_relationships_of_type_fenced": "`SET record.id = record.id` takes the record's write lock and changes nothing",
     "batch_upsert_node_relations": "relationship properties",
@@ -61,6 +62,7 @@ NO_RECORD_PROPERTY: dict[str, str] = {
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "create_sync_point_if_absent": "SyncPoint nodes",
+    "_delete_stage_states_by_connector_id": "StageState nodes; the Record is only read",
     "delete_node_if_match": "a lock set and removed in the statement that deletes the node",
     "ensure_app_membership": "membership relationships",
     "heal_taxonomy_alias_nodes": "taxonomy alias nodes",

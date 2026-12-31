@@ -196,6 +196,57 @@ describe('the shared session clock', () => {
     }
   })
 
+  // The store read its time at once and the answer took `answerMs` to arrive: the clock is known to within that long.
+  const answering = (answerMs: number): sinon.SinonFakeTimers => {
+    clock = sinon.useFakeTimers({ now: real, toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+    setSessionClockSource(() => {
+      const now = Date.now()
+      return new Promise((resolve) => { setTimeout(() => resolve(now), answerMs) })
+    })
+    return clock
+  }
+
+  for (const answerMs of [0, 5, 80, 99]) {
+    it(`a sign-in right after a sign-out begins after it, with the clock known to within ${answerMs} ms`, async () => {
+      const fake = answering(answerMs)
+      const read = syncSessionClock()
+      await fake.tickAsync(answerMs)
+      await read
+      const signedOut = sessionEndNow()
+      const signingIn = signInStart()
+      await fake.tickAsync(200)
+      const start = await signingIn
+      expect(start, 'the sign-out does not end the session that follows it').to.be.greaterThan(signedOut)
+      expect(start, "not after the store's time").to.be.at.most(Date.now())
+    })
+  }
+
+  it("a sign-in's wait stays short when this instance's own clock is set back during it", async () => {
+    const fake = answering(80)
+    const read = syncSessionClock()
+    await fake.tickAsync(80)
+    await read
+    const before = sessionNow()
+    let start: number | undefined
+    void signInStart().then((at) => { start = at })
+    await fake.tickAsync(1)
+    fake.setSystemTime(Date.now() - 60_000)
+    await fake.tickAsync(300)
+    expect(start, 'answered within its limit').to.not.equal(undefined)
+    expect(start, 'not a minute back').to.be.at.least(before)
+  })
+
+  it('a sign-in does not wait out a clock that is known only roughly', async () => {
+    const fake = answering(400)
+    const read = syncSessionClock()
+    await fake.tickAsync(2_000)
+    await read
+    const asked = Date.now()
+    const start = await signInStart()
+    expect(Date.now(), 'no time passed').to.equal(asked)
+    expect(start).to.be.at.most(asked)
+  })
+
   it('keeps the closer of two readings', async () => {
     const { store } = stage(0, [{ before: 2, after: 2 }, { before: 1000, after: 1000 }])
     await syncSessionClock()

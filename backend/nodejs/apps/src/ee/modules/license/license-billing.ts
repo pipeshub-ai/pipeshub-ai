@@ -712,6 +712,17 @@ const subscriptionAnswer = z.object({
   cancelAtPeriodEnd: z.boolean(),
   /** The lower count that starts at the next renewal; null while no decrease waits. */
   renewalSeats: z.number().int().nullable().default(null),
+  /** More seats whose charge is not paid, with Stripe's page for it; null when none waits, left out when billing does not say. */
+  unpaidSeats: z
+    .object({
+      seats: z.number().int(),
+      paymentUrl: z
+        .string()
+        .refine((url) => isSafeLink(url) && url.startsWith('https:')),
+    })
+    .nullable()
+    .optional()
+    .catch(undefined),
   licenseExpiresAt: z.string(),
   license: z.unknown(),
 });
@@ -786,6 +797,8 @@ export type PlansAnswer = z.infer<typeof plansAnswer>;
 
 /** The plans' prices per seat and the launch offer while it runs, shown on the buy form. Display only: Stripe charges. */
 export async function plans(): Promise<PlansAnswer> {
+  // A purchase needs it, so the buy form says so when it opens, not after the emailed code.
+  installUrl();
   const answer = plansAnswer.safeParse(await call('GET', '/v1/plans'));
   if (!answer.success) throw unusable();
   return answer.data;

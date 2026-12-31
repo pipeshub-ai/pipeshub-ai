@@ -17,14 +17,21 @@ of 3 and to pages of 1 (``_enumeration_bounds``).
   twice, and its server time grows linearly with the parent (a list scan in its place is caught); a paged parent whose children mostly
   fail the rule or have one edge only costs one statement, and at most one read per returned child more than the paged read it replaced.
 
+* A paged parent is read as its child ids and then its children by id (``_CYPHER_WALK_CHILD_IDS``, ``_CYPHER_WALK_BY_ID``). The tests
+  above run with that read switched off (``_walk_ids_read``: the paged read they were written for is the fallback, and the oracle of
+  the tests at the end); those at the end switch it on and hold it to the paged read's answer, its interleavings, its partitions, its
+  fallback, and a negative control per test of the children statement.
+
 Runs in backend-matrix on the Neo4j graph job (the module name). Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD. Supported: Neo4j 5.26
 community, slotted runtime, as CI pins it.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import random
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -34,7 +41,9 @@ import pytest
 from app.services.graph_db.common.inheritance_walk import WalkBounds
 from app.services.graph_db.interface.graph_db_provider import ACCESS_WALK_MAX_DEPTH
 from app.services.graph_db.neo4j import neo4j_provider as np
+from app.utils import logging_fields
 from tests.integration.graph_db.test_connector_search_access import ORG, neo4j_provider  # noqa: F401 - fixture
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -50,6 +59,11 @@ PLANS = [pytest.param(j, b, id=f"join{'-default' if j is None else j}-{'default'
 
 ADMITS = {"PARENT_CHILD", "ATTACHMENT"}
 PASSES = {None, "OPEN", "STRICT"}
+
+
+def snapshot(parameters: dict[str, Any] | None) -> dict[str, Any]:
+    """The parameters of a statement as it was sent: the ids of a chunk are emptied in place once the statement is done."""
+    return {k: list(v) if isinstance(v, list) else v for k, v in (parameters or {}).items()}
 
 
 @dataclass
@@ -210,18 +224,20 @@ async def clean(provider: Any, w: World) -> None:  # noqa: ANN401
 class Plan:
     """Sets the walk's threshold and bounds on the provider for the length of a ``with``."""
 
-    def __init__(self, provider: Any, join_min: int | None, bounds: WalkBounds | None) -> None:  # noqa: ANN401
-        self.provider, self.join_min, self.bounds = provider, join_min, bounds
+    def __init__(self, provider: Any, join_min: int | None, bounds: WalkBounds | None, *, ids: bool = False) -> None:  # noqa: ANN401
+        self.provider, self.join_min, self.bounds, self.ids = provider, join_min, bounds, ids
 
     def __enter__(self) -> None:
         if self.join_min is not None:
             self.provider._walk_join_min = self.join_min
         if self.bounds is not None:
             self.provider._enumeration_bounds = self.bounds
+        self.provider._walk_ids_read = self.ids
 
     def __exit__(self, *exc: object) -> None:
         vars(self.provider).pop("_walk_join_min", None)
         vars(self.provider).pop("_enumeration_bounds", None)
+        self.provider._walk_ids_read = False
 
 
 async def findings(provider: Any, w: World, label: str) -> list[str]:  # noqa: ANN401
@@ -246,6 +262,15 @@ def _pinned_reads(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
     """The shared fixture builds the provider without its constructor; the pinned read's hinted statements need the sets it keeps."""
     vars(neo4j_provider).setdefault("_index_online", set())
     vars(neo4j_provider).setdefault("_hint_indexes_missing", set())
+
+
+@pytest.fixture(autouse=True)
+def _paged_by_cursor(neo4j_provider: Any) -> Any:  # noqa: ANN401, F811
+    """The tests of the paged read run with the ids read off, as written (``Plan(..., ids=True)`` turns it on): the paged read is the
+    fallback of the ids read and the oracle its tests compare with."""
+    neo4j_provider._walk_ids_read = False
+    yield
+    vars(neo4j_provider).pop("_walk_ids_read", None)
 
 
 @pytest.fixture(scope="module")
@@ -598,7 +623,7 @@ class Sent:
 
     def __enter__(self) -> Sent:
         async def spy(query: str, parameters: dict[str, Any] | None = None, *a: Any, **k: Any) -> Any:  # noqa: ANN401
-            self.statements.append((query, dict(parameters or {})))
+            self.statements.append((query, snapshot(parameters)))
             return await self.run(query, parameters, *a, **k)
 
         self.provider.client.execute_query = spy
@@ -736,3 +761,489 @@ async def test_negative_control_a_list_scan_in_place_of_the_set_grows_with_the_s
     _, big_ms = await _set_plan_profile(neo4j_provider, 10000)
     print(f"list scan control: server {small_ms} / {big_ms} ms at 5,000 / 10,000")
     assert big_ms >= 3 * max(small_ms, 1), f"server time {small_ms} ms at 5,000 children, {big_ms} ms at 10,000: the control is not caught"
+
+
+# ---- a paged parent read as its child ids, then its children by id ----------------------------------------------------------------
+
+PAGED = WalkBounds(frontier_chunk=1000, child_page=20)  # a parent of 60 children is paged
+IDS_AS = re.compile(r"\bAS ids\b")  # a statement of the ids read, whatever it is made of
+MEMORY = "Neo.TransientError.General.MemoryPoolOutOfMemoryError: the transaction is over its memory limit"
+FAILED = "graph.walk.ids_unavailable"
+LIVE = [(None, TINY), (0, TINY), (None, TWO), (0, ONE)]  # every plan of the set threshold and every small page size
+
+
+def phase1(statements: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    return [s for s in statements if IDS_AS.search(s[0])]
+
+
+def phase2(statements: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    return [s for s in statements if np._CYPHER_WALK_BY_ID in s[0]]
+
+
+def refused() -> Exception:
+    return Exception(MEMORY)
+
+
+class Hook:
+    """Runs ``before(query, parameters)`` ahead of every statement the provider sends and ``after(query, parameters, rows)`` once it
+    answered, to refuse, break or change the world at a chosen point of the walk."""
+
+    def __init__(self, provider: Any, before: Any = None, after: Any = None) -> None:  # noqa: ANN401
+        self.provider, self.run, self.before, self.after = provider, provider.client.execute_query, before, after
+        self.statements: list[tuple[str, dict[str, Any]]] = []
+
+    def __enter__(self) -> Hook:
+        async def spy(query: str, parameters: dict[str, Any] | None = None, *a: Any, **k: Any) -> Any:  # noqa: ANN401
+            self.statements.append((query, snapshot(parameters)))
+            if self.before is not None:
+                await self.before(query, parameters or {})
+            rows = await self.run(query, parameters, *a, **k)
+            if self.after is not None:
+                await self.after(query, parameters or {}, rows)
+            return rows
+
+        self.provider.client.execute_query = spy
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.provider.client.execute_query = self.run
+
+
+async def walk_with(provider: Any, w: World, join_min: int | None, bounds: WalkBounds | None, *, ids: bool, **kw: Any) -> tuple[Any, Sent]:  # noqa: ANN401
+    with Plan(provider, join_min, bounds, ids=ids), Sent(provider) as sent:
+        got = await provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, kw.get("metadata_filters"), kw.get("time_range"),
+                                                            raise_on_error=True, with_dates=kw.get("with_dates", False), limit=kw.get("limit"))
+    if kw.get("with_dates") and not kw.get("limit"):
+        got = sorted((r.virtual_id, r.record_id, r.created, r.updated, r.origin) for r in got)
+    return got, sent
+
+
+def crowd_world(rng: random.Random) -> World:
+    """Hubs with a random number of each kind of child the walk keeps or refuses (both sides smaller in turn), each with dates and a
+    department, some with children of their own, under a tree three deep."""
+    w = World()
+    w.seed = w.group("seed")
+    kinds = [("ok", ("inh", "PARENT_CHILD"), {}), ("strict", ("inh", "ATTACHMENT"), {"accessRule": "STRICT"}),
+             ("restricted", ("inh", "PARENT_CHILD"), {"accessRule": "RESTRICTED"}), ("deleted", ("inh", "PARENT_CHILD"), {"isDeleted": True}),
+             ("inhonly", ("inh",), {}), ("hieronly", ("PARENT_CHILD",), {}), ("hieronly-ok", ("ATTACHMENT",), {"accessRule": "STRICT"}),
+             ("sibling", ("inh", "SIBLING"), {}), ("twice", ("inh", "inh", "PARENT_CHILD", "ATTACHMENT"), {}),
+             ("queued", ("inh", "PARENT_CHILD"), {"indexingStatus": "QUEUED"})]
+    level, n = [w.seed], 0
+    for depth in range(3):
+        below = []
+        for parent in level:
+            for name, edges, props in kinds:
+                for _ in range(rng.choice([0, 1, 2, 5, 9] if depth else [3, 9, 14])):
+                    n += 1
+                    k = w.record(f"{name}-{n}", **props)
+                    w.nodes[k] |= {"virtualRecordId": str(uuid.uuid4()), "sourceCreatedAtTimestamp": 1_700_000_000_000 + n,
+                                   "sourceLastModifiedTimestamp": 1_700_000_000_500 + n, "sourceTimestampOrigin": "source", "n": n}
+                    w.link(k, parent, *edges)
+                    if rng.random() < 0.3 and depth < 2 and name in ("ok", "strict", "queued", "twice"):
+                        below.append(k)
+        level = below[:6]
+    return w
+
+
+async def alike(provider: Any, w: World, label: str, kws: list[dict[str, Any]], plans: list[tuple[int | None, WalkBounds | None]]) -> list[str]:  # noqa: ANN401
+    """Where the ids read answers differently from the paged read (the oracle), over ``plans`` and ``kws``, and from the hop rule's walk."""
+    out = []
+    for j, b in plans:
+        for kw in kws:
+            want, _ = await walk_with(provider, w, j, b, ids=False, **kw)
+            got, sent = await walk_with(provider, w, j, b, ids=True, **kw)
+            if got != want and not (kw.get("limit") and len(got) == len(want)):
+                out.append(f"{label} plan {j},{b} {sorted(kw)}: {len(got)} rows against the paged read's {len(want)}")
+            if not kw and b is not None and not phase1(sent.statements):
+                out.append(f"{label} plan {j},{b}: no paged parent took the ids read")
+            if not kw and got != w.expected():
+                out.append(f"{label} plan {j},{b}: extra {sorted(set(got) - set(w.expected()))} missing {sorted(set(w.expected()) - set(got))}")
+    return out
+
+
+@pytest.mark.parametrize(("join_min", "bounds"), PLANS)
+async def test_the_ids_read_walks_exactly_the_children_the_check_can_climb_back_from_on_every_plan(
+    neo4j_provider: Any, plans: World, join_min: int | None, bounds: WalkBounds | None  # noqa: ANN401, F811
+) -> None:
+    """the plan matrix of the paged read, with the ids read on (the unbounded plans never page, so never read ids)."""
+    with Plan(neo4j_provider, join_min, bounds, ids=True), Sent(neo4j_provider) as sent:
+        found = await findings(neo4j_provider, plans, "ids")
+    assert not found, "\n".join(found)
+    assert bool(phase1(sent.statements)) is (bounds is not None), "a paged parent is read by its ids, an unpaged one is not"
+
+
+@pytest.mark.parametrize("draw", range(3))
+async def test_the_ids_read_returns_the_records_of_the_paged_read_on_generated_worlds(neo4j_provider: Any, draw: int) -> None:  # noqa: ANN401, F811
+    """random worlds of both sides, refused children, one-edge children, doubled edges and inner nodes; plain, dated, time range,
+    metadata filter, and a limited dated read (by count), on every plan of the walk."""
+    print(f"ids read world: WALK_PLAN_SEED={SEED} draw {draw}")
+    w = crowd_world(random.Random(SEED * 17 + draw))
+    await load(neo4j_provider, w)
+    q = neo4j_provider.client.execute_query
+    await q("CREATE (d:Departments {departmentName: 'walk-dept', itRun: $r})", parameters={"r": w.run})
+    await q("MATCH (d:Departments {itRun: $r}) MATCH (r:Record {itRun: $r}) WHERE r.n % 3 = 0 CREATE (r)-[:BELONGS_TO_DEPARTMENT]->(d)",
+            parameters={"r": w.run})
+    kws: list[dict[str, Any]] = [{}, {"with_dates": True}, {"metadata_filters": {"departments": ["walk-dept"]}},
+                                 {"time_range": {"source_created_after_ms": 1_700_000_000_040, "source_created_before_ms": 1_700_000_000_300}},
+                                 {"with_dates": True, "limit": 7, "metadata_filters": {"departments": ["walk-dept"]}}]
+    try:
+        assert len(w.expected()) > 30
+        found = await alike(neo4j_provider, w, f"seed {SEED} draw {draw}", kws, LIVE[:3])
+        found += await alike(neo4j_provider, w, f"seed {SEED} draw {draw}", kws[:2], LIVE[3:])
+        assert not found, "\n".join(found[:30])
+    finally:
+        await clean(neo4j_provider, w)
+
+
+def stable_world() -> tuple[World, list[str]]:
+    """One paged parent (pages of 3) of 12 children with both edges and 20 children of the hierarchy only, so its smaller side is the
+    inheritance side (the hierarchy side is covered by the generated worlds and the plan world)."""
+    w = World()
+    w.seed = w.group("seed")
+    kids = [w.record(f"s{i}") for i in range(12)]
+    for k in kids:
+        w.link(k, w.seed, "inh", "PARENT_CHILD")
+    for i in range(20):
+        w.link(w.record(f"h{i}"), w.seed, "PARENT_CHILD")
+    return w, kids
+
+
+@pytest.mark.parametrize("change", ["added", "deleted", "stripped-hierarchy", "stripped-inheritance"])
+async def test_a_child_changed_between_the_two_reads_is_missed_when_added_and_dropped_when_gone_or_stripped(
+    neo4j_provider: Any, change: str  # noqa: ANN401, F811
+) -> None:
+    """After the ids are read a writer adds a child (the walk does not see it: the window is the whole parent),
+    deletes one, or removes one of the two edges of another (each dropped by the children read, which tests both)."""
+    w, kids = stable_world()
+    eids = await load(neo4j_provider, w)
+    late = World(run=w.run)
+    late.link(late.record("late"), w.seed, "inh", "PARENT_CHILD")
+    q = neo4j_provider.client.execute_query
+    gone = kids[0]
+
+    async def writer(query: str, parameters: dict[str, Any], rows: Any) -> None:  # noqa: ANN401
+        if not IDS_AS.search(query):
+            return
+        if change == "added":
+            fresh = [{k2: v for k2, v in n.items() if k2 != "label"} | {"itRun": w.run} for n in late.nodes.values()]
+            got = await q("UNWIND $rows AS row CREATE (n:Record) SET n = row RETURN row.id AS id, elementId(n) AS eid", parameters={"rows": fresh})
+            await load_edges(neo4j_provider, late, eids | {g["id"]: g["eid"] for g in got})
+        elif change == "deleted":
+            await q("MATCH (n {id: $k}) DETACH DELETE n", parameters={"k": gone})
+        elif change == "stripped-hierarchy":
+            await q("MATCH ({id: $s})-[e:NODE_RELATION]->({id: $k}) DELETE e", parameters={"s": w.seed, "k": gone})
+        else:
+            await q("MATCH ({id: $k})-[e:INHERIT_PERMISSIONS]->({id: $s}) DELETE e", parameters={"k": gone, "s": w.seed})
+
+    try:
+        with Plan(neo4j_provider, None, TINY, ids=True), Hook(neo4j_provider, after=writer) as hook:
+            got = await neo4j_provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True)
+        assert len(phase1(hook.statements)) == 1 and phase2(hook.statements)
+        want = {f"{k}-vr": k for k in kids if change == "added" or k != gone}
+        assert got == want, f"extra {sorted(set(got) - set(want))} missing {sorted(set(want) - set(got))}"
+    finally:
+        await clean(neo4j_provider, w)
+
+
+# ---- the partitions of the ids read and the chunks of the children read ---------------------------------------------------------------
+
+
+async def test_a_parent_whose_ids_would_not_fit_is_read_in_partitions_with_the_same_answer(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
+    """with the id estimate raised so the 60 ids of the parent exceed the transaction cap three times over, the ids are read in
+    three partitions (``id(r) % $k = $j``, each once) and the walk returns what it returns whole."""
+    w = flat_world(60)
+    await load(neo4j_provider, w)
+    try:
+        cap = await neo4j_provider._transaction_cap()
+        assert cap > 0
+        whole, sent = await walk_with(neo4j_provider, w, None, PAGED, ids=True)
+        assert len(phase1(sent.statements)) == 1 and "% $k" not in phase1(sent.statements)[0][0]
+        neo4j_provider._ENUMERATION_ID_BYTES = cap * 5 // 120  # 60 ids of that many bytes: two and a half caps
+        try:
+            split, sent = await walk_with(neo4j_provider, w, None, PAGED, ids=True)
+        finally:
+            vars(neo4j_provider).pop("_ENUMERATION_ID_BYTES", None)
+        parts = phase1(sent.statements)
+        assert [(p["k"], p["j"]) for _, p in parts] == [(3, 0), (3, 1), (3, 2)] and all("% $k" in q for q, _ in parts)
+        assert split == whole == w.expected() and len(split) == 60
+    finally:
+        await clean(neo4j_provider, w)
+
+
+async def test_a_partition_the_store_refuses_doubles_the_partitions_and_the_answer_is_the_same(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
+    w = flat_world(60)
+    await load(neo4j_provider, w)
+    once: list[int] = []
+
+    async def refuse_the_first(query: str, parameters: dict[str, Any]) -> None:
+        if IDS_AS.search(query) and not once:
+            once.append(1)
+            raise refused()
+
+    try:
+        with Plan(neo4j_provider, None, PAGED, ids=True), Hook(neo4j_provider, before=refuse_the_first) as hook:
+            got = await neo4j_provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True)
+        assert [p.get("k") for _, p in phase1(hook.statements)] == [1, 2, 2]
+        assert got == w.expected()
+    finally:
+        await clean(neo4j_provider, w)
+
+
+async def test_a_chunk_of_children_the_store_refuses_is_halved_and_the_answer_is_the_same(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
+    """chunks of 20 ids, the store refuses more than 7 at once: halved to 10, then 5; every child is read once."""
+    w = flat_world(60)
+    await load(neo4j_provider, w)
+
+    async def refuse_over_seven(query: str, parameters: dict[str, Any]) -> None:
+        if np._CYPHER_WALK_BY_ID in query and len(parameters["nids"]) > 7:
+            raise refused()
+
+    try:
+        with Plan(neo4j_provider, None, PAGED, ids=True), Hook(neo4j_provider, before=refuse_over_seven) as hook:
+            got = await neo4j_provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True)
+        sizes = [len(p["nids"]) for _, p in phase2(hook.statements)]
+        assert sizes[:3] == [20, 10, 5] and max(sizes[3:]) == 5 and sum(s for s in sizes if s <= 7) == 60, sizes
+        assert got == w.expected()
+    finally:
+        await clean(neo4j_provider, w)
+
+
+async def test_a_single_parent_the_store_refuses_unpaged_is_read_by_its_ids(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
+    """a parent read whole and refused for memory goes to the ids read (the page the walk takes without it)."""
+    w = flat_world(20)
+    await load(neo4j_provider, w)
+
+    async def refuse_the_whole_read(query: str, parameters: dict[str, Any]) -> None:
+        if np._CYPHER_WALK_CHILDREN in query:
+            raise refused()
+
+    try:
+        with Plan(neo4j_provider, None, WalkBounds(frontier_chunk=1000, child_page=100), ids=True), \
+                Hook(neo4j_provider, before=refuse_the_whole_read) as hook:
+            got = await neo4j_provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True)
+        assert got == w.expected() and len(got) == 20
+        assert len(phase1(hook.statements)) == 1 and len(phase2(hook.statements)) == 1
+        assert not [s for s in hook.statements if np._CYPHER_WALK_CHILD_PAGE in s[0]]
+    finally:
+        await clean(neo4j_provider, w)
+
+
+# ---- the fallback -------------------------------------------------------------------------------------------------------------------
+
+
+def unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server with no ``id()``: the ids statements name a function it does not have, which it answers with a syntax error."""
+    for name in ("_CYPHER_WALK_CHILD_IDS", "_CYPHER_WALK_CHILD_IDS_PART"):
+        text = getattr(np, name)
+        assert text.count("collect(id(r))") == 1
+        monkeypatch.setattr(np, name, text.replace("collect(id(r))", "collect(kh_no_such_function(r))"))
+    logging_fields._log_once_last.pop(FAILED, None)
+
+
+async def test_a_server_that_does_not_know_id_reads_the_pages_instead_once_and_remembers_it(
+    neo4j_provider: Any, plans: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture  # noqa: ANN401, F811
+) -> None:
+    """the syntax error of the first ids read is the whole answer to "is it there": the pages are read, the same set comes back, one
+    log line says so, the next paged parent goes straight to pages, and the expected error is not logged as a failed query."""
+    unavailable(monkeypatch)
+    with caplog.at_level(logging.DEBUG), Plan(neo4j_provider, None, TINY, ids=True), Sent(neo4j_provider) as sent:
+        got = await neo4j_provider._get_virtual_ids_for_connector(plans.user_id, ORG, plans.app, None, raise_on_error=True)
+        remembered = neo4j_provider._walk_ids_read
+    assert got == plans.expected()
+    assert len(phase1(sent.statements)) == 1, "the parents after the first did not try the ids read again"
+    assert not phase2(sent.statements) and len(sent.children(paged=True)) > 4
+    assert remembered is False
+    logged_line(caplog.records, logging.WARNING, FAILED)  # exactly one, at WARNING
+    assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR") and "db.query.failed" in r.getMessage()]
+
+
+async def test_a_parent_whose_ids_the_store_always_refuses_is_read_in_pages(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
+    """The ids statement is refused at every number of partitions up to the parent's degree: nothing was delivered, so the pages read the
+    whole parent (and the ids read stays on for the next one)."""
+    w = flat_world(60)
+    await load(neo4j_provider, w)
+
+    async def refuse_the_ids(query: str, parameters: dict[str, Any]) -> None:
+        if IDS_AS.search(query):
+            raise refused()
+
+    try:
+        with Plan(neo4j_provider, None, PAGED, ids=True), Hook(neo4j_provider, before=refuse_the_ids) as hook:
+            got = await neo4j_provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True)
+            on = neo4j_provider._walk_ids_read
+        assert got == w.expected() and len(got) == 60
+        assert not phase2(hook.statements) and [s for s in hook.statements if np._CYPHER_WALK_CHILD_PAGE in s[0]]
+        assert on is True
+    finally:
+        await clean(neo4j_provider, w)
+
+
+@pytest.mark.parametrize(("failure", "where"), [
+    *[(f, "ids") for f in ("timeout", "type-error", "unavailable")],
+    *[(f, "later-chunk") for f in ("timeout", "type-error", "unavailable", "syntax-error")],
+])
+async def test_any_other_failure_of_the_ids_read_raises_and_returns_nothing(neo4j_provider: Any, failure: str, where: str) -> None:  # noqa: ANN401, F811
+    """Only a syntax error of the ids statement means "no id()"; an outage, a timeout, a type error (or a syntax error of a children
+    chunk) is the walk's failure: it raises, and a caller that does not ask to raise gets nothing, never part of the set."""
+    from neo4j.exceptions import (  # the driver builds its errors from the server's code the same way
+        Neo4jError,
+        ServiceUnavailable,
+    )
+
+    w = flat_world(60)
+    await load(neo4j_provider, w)
+    error = {"timeout": TimeoutError("deadline"), "unavailable": ServiceUnavailable("gone"),
+             "type-error": Neo4jError._hydrate_neo4j(code="Neo.ClientError.Statement.TypeError", message="Don't know how to treat that as a predicate"),
+             "syntax-error": Neo4jError._hydrate_neo4j(code="Neo.ClientError.Statement.SyntaxError", message="Unknown function")}[failure]
+    chunks: list[int] = []
+
+    async def break_it(query: str, parameters: dict[str, Any]) -> None:
+        if where == "ids" and IDS_AS.search(query):
+            raise error
+        if where != "ids" and np._CYPHER_WALK_BY_ID in query:
+            chunks.append(1)
+            if len(chunks) == 2:
+                raise error
+
+    try:
+        for raise_on_error in (True, False):
+            with Plan(neo4j_provider, None, PAGED, ids=True), Hook(neo4j_provider, before=break_it) as hook:
+                chunks.clear()
+                call = neo4j_provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=raise_on_error)
+                if raise_on_error:
+                    with pytest.raises(type(error)):
+                        await call
+                else:
+                    assert await call == {}
+                assert not [s for s in hook.statements if np._CYPHER_WALK_CHILD_PAGE in s[0]], "a failure is not a reason to page"
+                assert neo4j_provider._walk_ids_read is True
+    finally:
+        await clean(neo4j_provider, w)
+
+
+# ---- a stray id ----------------------------------------------------------------------------------------------------------------------
+
+
+def stray_world() -> tuple[World, dict[str, str]]:
+    """A paged parent whose smaller side is the inheritance side, and four nodes the ids read can be handed by a reused id, each with an
+    ``isDeleted`` the rule cannot read (a string): one with no edge, one only a hierarchy child, one a hierarchy child of the wrong type
+    and one child of another parent."""
+    w, _ = stable_world()
+    for i in range(10):  # more hierarchy edges than inheritance edges
+        w.link(w.record(f"more{i}"), w.seed, "PARENT_CHILD")
+    other = w.group("other")
+    strays = {
+        "unrelated": w.record("stray-unrelated", isDeleted="yes"),
+        "hierarchy-only": w.record("stray-hier", isDeleted="yes"),
+        "wrong-type": w.record("stray-type", isDeleted="yes"),
+        "other-parent": w.record("stray-other", isDeleted="yes"),
+    }
+    w.link(strays["hierarchy-only"], w.seed, "PARENT_CHILD")
+    w.link(strays["wrong-type"], w.seed, "SIBLING")
+    w.link(strays["other-parent"], other, "inh", "PARENT_CHILD")
+    return w, strays
+
+
+async def with_strays(provider: Any, w: World, strays: dict[str, str]) -> Any:  # noqa: ANN401
+    """Runs the ids walk with the node ids of ``strays`` appended to what the ids statement answered."""
+    rows = await provider.client.execute_query("MATCH (n) WHERE n.id IN $keys RETURN id(n) AS i", parameters={"keys": list(strays.values())}, plain=True)
+    extra = [r["i"] for r in rows]
+    assert len(extra) == 4
+
+    async def append(query: str, parameters: dict[str, Any], answer: Any) -> None:  # noqa: ANN401
+        if IDS_AS.search(query):
+            answer[0]["ids"].extend(extra)
+
+    with Plan(provider, None, TINY, ids=True), Hook(provider, after=append) as hook:
+        got = await provider._get_virtual_ids_for_connector(w.user_id, ORG, w.app, None, raise_on_error=True)
+    assert phase2(hook.statements)
+    return got
+
+
+async def test_a_stray_id_handed_to_the_children_read_changes_nothing_and_fails_nothing(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
+    """Ids the parent has no business with (a reused id lands on any node) are dropped before the rule reads their ``isDeleted``."""
+    w, strays = stray_world()
+    await load(neo4j_provider, w)
+    try:
+        got = await with_strays(neo4j_provider, w, strays)
+        assert got == w.expected() and len(got) == 12
+    finally:
+        await clean(neo4j_provider, w)
+
+
+@pytest.mark.parametrize("form", ["edge-then-rule", "rule-then-edge"])
+async def test_negative_control_the_rule_tested_on_a_node_that_is_not_a_child_fails_the_walk(
+    neo4j_provider: Any, monkeypatch: pytest.MonkeyPatch, form: str  # noqa: ANN401, F811
+) -> None:
+    """The children statement without its guard (a plain AND of the edge test and the rule) is a TypeError on the stray ids: the
+    guard is what keeps the walk from failing on a reused id."""
+    guard = f"CASE WHEN EXISTS {{ (r)-[:INHERIT_PERMISSIONS]->(p) }} THEN {RULE} ELSE false END"
+    assert np._CYPHER_WALK_BY_ID.count(guard) == 1
+    edge = "EXISTS { (r)-[:INHERIT_PERMISSIONS]->(p) }"
+    plain = f"{edge} AND {RULE}" if form == "edge-then-rule" else f"{RULE} AND {edge}"
+    monkeypatch.setattr(np, "_CYPHER_WALK_BY_ID", np._CYPHER_WALK_BY_ID.replace(guard, plain))
+    w, strays = stray_world()
+    await load(neo4j_provider, w)
+    try:
+        with pytest.raises(Exception, match=r"(?i)TypeError|predicate"):
+            await with_strays(neo4j_provider, w, strays)
+    finally:
+        await clean(neo4j_provider, w)
+
+
+# ---- a negative control per test of the children statement -----------------------------------------------------------------------------
+
+GUARD = f"CASE WHEN EXISTS {{ (r)-[:INHERIT_PERMISSIONS]->(p) }} THEN {RULE} ELSE false END"
+BY_ID_CONTROLS = [
+    ("rule", f"THEN {RULE} ELSE", "THEN true ELSE"),
+    ("inheritance-edge", GUARD, RULE),
+    ("hierarchy-edge", f" AND EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {H} }}", ""),
+    ("hierarchy-type", f"->(r) WHERE {H} }}", "->(r) WHERE true }"),
+]
+
+
+@pytest.mark.parametrize(("name", "text", "replacement"), [pytest.param(*c, id=c[0]) for c in BY_ID_CONTROLS])
+async def test_negative_control_the_children_by_id_without_one_of_its_tests_fails_the_plan_world(
+    neo4j_provider: Any, plans: World, monkeypatch: pytest.MonkeyPatch, name: str, text: str, replacement: str  # noqa: ANN401, F811
+) -> None:
+    """each test of the children read by id (the rule, the inheritance edge, the hierarchy edge, the hierarchy type) removed in
+    turn: the plan world, whose parents have children refused by each, answers wrongly."""
+    original = np._CYPHER_WALK_BY_ID
+    assert original.count(text) == 1, f"{name}: the control's text is not in the statement exactly once"
+    with Plan(neo4j_provider, None, TINY, ids=True):
+        assert not await findings(neo4j_provider, plans, "unchanged")
+        monkeypatch.setattr(np, "_CYPHER_WALK_BY_ID", original.replace(text, replacement))
+        found = await findings(neo4j_provider, plans, name)
+    assert found, f"{name}: the statement without that test still walks the plan world right; the world cannot tell"
+
+
+# ---- logging ----------------------------------------------------------------------------------------------------------------------------
+
+
+async def test_a_paged_walk_logs_no_warning_under_the_applications_log_levels(neo4j_provider: Any, caplog: pytest.LogCaptureFixture) -> None:  # noqa: ANN401, F811
+    """``id()`` is deprecated and the server says so in a notification, which the driver logs as a warning; the application raises
+    that logger to ERROR for a Neo4j deployment, so a paged walk is silent. Without the application's levels the same walk is not (the
+    control: the server does send it)."""
+    from app.utils.logger import _apply_levels
+
+    w = flat_world(60)
+    await load(neo4j_provider, w)
+    notices = logging.getLogger("neo4j.notifications")
+    # _apply_levels sets the root, app, service, opensearch and notification loggers: put every level back
+    levels = {lg: lg.level for lg in [logging.getLogger(), *(v for v in logging.root.manager.loggerDict.values() if isinstance(v, logging.Logger))]}
+    try:
+        notices.setLevel(logging.NOTSET)
+        with caplog.at_level(logging.WARNING):
+            await walk_with(neo4j_provider, w, None, PAGED, ids=True)
+        assert [r for r in caplog.records if r.name == "neo4j.notifications" and "01N02" in r.getMessage()], \
+            "the server sent no notice that id() is deprecated: this test checks nothing"
+        caplog.clear()
+        _apply_levels(logging.INFO, {}, "neo4j")
+        with caplog.at_level(logging.WARNING):
+            got, _ = await walk_with(neo4j_provider, w, None, PAGED, ids=True)
+        assert got == w.expected()
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING], [r.getMessage()[:200] for r in caplog.records]
+    finally:
+        for lg, level in levels.items():
+            lg.setLevel(level)
+        await clean(neo4j_provider, w)

@@ -3,8 +3,7 @@
 - A round of the service loop, run in a fresh context as its detached task is, projects every record of the org and writes
   its resolved values back: each org's work runs bound to that org, which PostgreSQL needs to read or write any row.
 - The core fields the projector reads (the record node and its type node, by key), for a record of every type with a type
-  node and for a file, which has none: the values its type node holds on every store, and the record query's on the
-  stores that serve the record query rows.
+  node and for a file, which has none: the values its type node holds, and the record query's.
 
 Environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD, ARANGO_IT_URL/ARANGO_IT_PASSWORD, PG_CORE_URL (scripts/prepare_pg_test_db.sh).
 """
@@ -36,7 +35,7 @@ from app.modules.record_index.projection import core_row, type_row_of
 from app.modules.record_index.projector import RecordIndexProjector, project_all_orgs
 from app.modules.record_index.projector_state import InMemoryProjectorState
 from app.modules.retrieval.entity_permissions import AdmittedIds
-from app.modules.retrieval.record_query.evaluate import field_value
+from app.modules.retrieval.record_query.evaluate import field_value, reads_pull_request
 from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.services.vector_db.record_index import WriterCapabilities
 from tests.integration.graph_db.test_claim_writes_real_backends import store_with_claims
@@ -115,9 +114,8 @@ def _base(org: str, key: str) -> dict[str, Any]:
             "source_created_at": 1_766_000_000_000, "source_updated_at": 1_766_100_000_000}
 
 
-#: One record of every type with a type node, and a file, which has none: (builder, the core fields only its type node
-#: gives). The expected values are checked on every store, so a type the projector stops mapping, or a field it stops
-#: reading, fails on PostgreSQL too, where there are no record query rows to compare with.
+#: One record of every type with a type node: (builder, the core fields only its type node gives). The expected values are checked beside the record query's, so a type the projector stops mapping, or a field it
+#: stops reading, fails even when the record query does the same.
 _TYPED: dict[str, tuple[Any, dict[str, Any]]] = {
     "ticket": (lambda b: TicketRecord(**b, record_type=RecordType.TICKET, priority="HIGH", status="DONE", labels=["a"],
                                       components=["api"], fix_versions=["1.2"], due_date=1_767_000_000_000,
@@ -140,7 +138,9 @@ _TYPED: dict[str, tuple[Any, dict[str, Any]]] = {
     "deal": (lambda b: DealRecord(**b, record_type=RecordType.DEAL, amount=1000.0, close_date="2026-12-01",
                                   is_won=True, is_closed=True),
              {"amount": 1000, "close_date": 1_796_083_200_000, "deal_outcome": "WON"}),
-    "file": (lambda b: FileRecord(**b, record_type=RecordType.FILE, is_file=True), {}),
+    "file": (lambda b: FileRecord(**b, record_type=RecordType.FILE, is_file=True, extension="pdf", size_in_bytes=2048,
+                                  mime_type="application/pdf"),
+             {"extension": "pdf", "size_bytes": 2048, "mime_type": "application/pdf"}),
 }
 
 
@@ -152,14 +152,15 @@ async def test_the_core_fields_the_projector_reads_are_those_of_the_record_query
     await provider.batch_upsert_records([build(_base(org, key))])
     node = (await provider.get_nodes_by_field_in("records", "_key", [key], raise_on_error=True))[0]
     of_type = type_row_of(node.get("recordType"))
-    assert (of_type is None) == (kind == "file"), node.get("recordType")
+    assert of_type is not None, node.get("recordType")
     type_nodes = await provider.get_nodes_by_field_in(of_type[0], "_key", [key], raise_on_error=True) if of_type else []
     ours = core_row(node, type_nodes[0] if type_nodes else None)
     for name, value in expected.items():
         assert field_value(ours, name) == value, name
-    if provider.serves("get_record_query_rows"):
-        theirs = (await provider.get_record_query_rows(
-            org, admitted=AdmittedIds.for_system_job(org, [key]), pushdown=Pushdown(),
-        ))[0]
-        for f in CORE_FIELDS:
-            assert field_value(ours, f.name) == field_value(theirs, f.name), f.name
+    theirs = (await provider.get_record_query_rows(
+        org, admitted=AdmittedIds.for_system_job(org, [key]), pushdown=Pushdown(),
+    ))[0]
+    for f in CORE_FIELDS:
+        if reads_pull_request(theirs, f.name):
+            continue  # answered from the graph only, never from the index (docs/record-query.md, "Pull requests")
+        assert field_value(ours, f.name) == field_value(theirs, f.name), f.name

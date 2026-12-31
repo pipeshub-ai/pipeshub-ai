@@ -79,6 +79,10 @@ class EntitiesIO(StageIO, Protocol):
         """Bound records still on ``job.rev``; empty when every one moved on."""
         ...
 
+    async def names_lost(self, job: StageJob) -> bool:
+        """Whether a record on ``job.rev`` lost its named entities since (``derived_data.names_lost``)."""
+        ...
+
     async def enabled(self) -> bool:
         """Whether named-entity extraction is turned on."""
         ...
@@ -134,6 +138,12 @@ class EntitiesStage:
             input_digest=job.text_digest,
             config_digest=hashlib.sha256(config.encode("utf-8")).hexdigest()[:32],
         )
+
+    async def output_lost(self, job: StageJob, io: EntitiesIO, output: str | None) -> bool:
+        """Whether the graph no longer holds the names this output says were written, so that the stage has to run again. A
+        text with no names in it stays finished."""
+        written = read_mention_snapshot(output)
+        return written is not None and any(written.values()) and await io.names_lost(job)
 
     async def run(self, job: StageJob, io: EntitiesIO) -> StageResult:
         record_ids = await io.current_record_ids(job)

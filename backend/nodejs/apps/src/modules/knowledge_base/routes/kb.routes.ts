@@ -87,13 +87,14 @@ import { KB_UPLOAD_LIMITS, kbUploadAllowlist } from '../constants/kb.constants';
 import { getPlatformSettingsFromStore } from '../../configuration_manager/utils/util';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { RequestHandler, Response, NextFunction } from 'express';
-import { validateNoXSS, validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
+import { validateNoXSSInName, validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   bindPathLogFields,
   guardPathParams,
 } from '../../../libs/middlewares/safe-path-params.middleware';
+import { allowLongRequest } from '../../agent-harness/transport/read-limits';
 
 export function createKnowledgeBaseRouter(
   container: Container,
@@ -137,19 +138,19 @@ export function createKnowledgeBaseRouter(
     try {
       // Validate recordName if present in body
       if (req.body.recordName && typeof req.body.recordName === 'string') {
-        validateNoXSS(req.body.recordName, 'Record name');
+        validateNoXSSInName(req.body.recordName, 'Record name');
         validateNoFormatSpecifiers(req.body.recordName, 'Record name');
       }
 
       // Validate folderName if present in body
       if (req.body.folderName && typeof req.body.folderName === 'string') {
-        validateNoXSS(req.body.folderName, 'Folder name');
+        validateNoXSSInName(req.body.folderName, 'Folder name');
         validateNoFormatSpecifiers(req.body.folderName, 'Folder name');
       }
 
       // Validate kbName if present in body
       if (req.body.kbName && typeof req.body.kbName === 'string') {
-        validateNoXSS(req.body.kbName, 'Knowledge base name');
+        validateNoXSSInName(req.body.kbName, 'Knowledge base name');
         validateNoFormatSpecifiers(req.body.kbName, 'Knowledge base name');
       }
 
@@ -175,6 +176,8 @@ export function createKnowledgeBaseRouter(
       res: Response,
       next: NextFunction,
     ) => {
+      // Signed in by now: an upload on a slow link may take longer than an ordinary request (C24).
+      allowLongRequest(req);
       try {
         const maxFileSize = await resolveMaxUploadSize();
         const service = new FileProcessorService({

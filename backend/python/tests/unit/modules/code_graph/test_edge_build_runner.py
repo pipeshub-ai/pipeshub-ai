@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph import edge_build_trigger
 from app.modules.code_graph.bounded_build import ScratchDiskUnavailable
 from app.modules.code_graph.build_budget import WaitingOnMemory
@@ -472,3 +473,104 @@ async def test_the_selection_is_kept_under_the_runs_own_lease_token() -> None:
 
     await _run(runner, build)
     assert seen["selection"] == ["rec-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_whose_connector_is_gone_is_not_built_and_leaves_no_state() -> None:
+    """A state written after the delete was asked for a full rebuild every week, for good."""
+    runner, graph = _runner(OWED)
+    graph.connectors["conn"] = None
+    build = AsyncMock()
+    assert await _run(runner, build) is False
+    build.assert_not_awaited()
+    assert graph.points == {}
+
+
+@pytest.mark.asyncio
+async def test_a_repo_whose_connector_is_being_deleted_is_not_built_and_stays_owed() -> None:
+    """The delete removes its state; one that is put back is still owed the build."""
+    runner, graph = _runner(OWED)
+    graph.connectors["conn"] = "DELETING"
+    build = AsyncMock()
+    assert await _run(runner, build) is False
+    build.assert_not_awaited()
+    assert _point(graph)["edgeBuildPending"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_build_names_the_commit_read_before_its_drain_check() -> None:
+    """A sync that stamps C while the drain check runs: C's files may not be in this build, so it says B."""
+    runner, graph = _runner(OWED)
+    graph.record_groups = {"g": {"_key": "g", "lastSyncedCommit": "B"}}
+
+    async def drain(*_a, **_k) -> bool:
+        graph.record_groups["g"]["lastSyncedCommit"] = "C"
+        return False
+
+    graph.has_nodes_by_filters = drain
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
+    assert _point(graph)["graphCommit"] == "B"
+
+
+@pytest.mark.asyncio
+async def test_a_build_with_files_missing_facts_keeps_the_earlier_commit() -> None:
+    runner, graph = _runner({**OWED, "graphCommit": "A"})
+    graph.record_groups = {"g": {"_key": "g", "lastSyncedCommit": "B"}}
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(facts_missing=2)))
+    assert _point(graph)["graphCommit"] == "A"
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_record_group_fails_the_build_rather_than_stamping() -> None:
+    runner, graph = _runner({**OWED, "graphCommit": "A"})
+    live = graph.get_document
+
+    async def get_document(key, collection, *a, **k) -> dict | None:
+        if collection == CollectionNames.RECORD_GROUPS.value:
+            raise ConnectionError("graph down")
+        return await live(key, collection, *a, **k)
+
+    graph.get_document = get_document
+    with pytest.raises(ConnectionError):
+        await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
+    point = _point(graph)
+    assert point["graphCommit"] == "A" and point.get("edgeBuildStatus") != "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_build_that_finds_nothing_new_still_names_the_synced_commit() -> None:
+    """A sync of B that changed no code file the graph reads: the graph is current at B."""
+    runner, graph = _runner({**OWED, "graphCommit": "A"}, touched=())
+    graph.record_groups = {"g": {"_key": "g", "lastSyncedCommit": "B"}}
+    build = AsyncMock()
+    await _run(runner, build)
+    build.assert_not_awaited()
+    assert _point(graph)["graphCommit"] == "B"
+
+
+@pytest.mark.asyncio
+async def test_a_group_read_that_fails_like_a_provider_fails_the_build() -> None:
+    """The providers answer None on an outage unless asked to raise; None must not read as 'no commit, build ready'."""
+    runner, graph = _runner({**OWED, "graphCommit": "A"})
+    live = graph.get_document
+
+    async def get_document(key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+        if collection != CollectionNames.RECORD_GROUPS.value:
+            return await live(key, collection, transaction, raise_on_error=raise_on_error)
+        if raise_on_error:
+            raise ConnectionError("graph down")
+        return None
+
+    graph.get_document = get_document
+    with pytest.raises(ConnectionError):
+        await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
+    assert _point(graph).get("edgeBuildStatus") != "ready"
+
+
+@pytest.mark.asyncio
+async def test_a_group_without_a_synced_commit_keeps_the_earlier_one() -> None:
+    """No lastSyncedCommit says nothing about the commit; it must not erase A."""
+    runner, graph = _runner({**OWED, "graphCommit": "A"})
+    graph.record_groups = {"g": {"_key": "g"}}
+    await _run(runner, AsyncMock(return_value=EdgeBuildResult(edges_written=1)))
+    assert _point(graph)["graphCommit"] == "A"

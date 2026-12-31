@@ -29,6 +29,7 @@ page enterprise/agent-activity -- upstream workspace page: a locked placeholder
 page enterprise/audit-logs -- upstream workspace page: a locked placeholder
 page enterprise/scim -- upstream workspace page: a locked placeholder
 page enterprise/usage -- upstream workspace page: a locked placeholder
+page enterprise/webhooks -- upstream workspace page: a locked placeholder
 page general -- upstream workspace page: general settings
 page groups -- upstream workspace page: groups
 page groups/permissions -- upstream workspace page: group permissions

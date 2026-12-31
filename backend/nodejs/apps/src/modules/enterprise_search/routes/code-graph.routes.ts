@@ -69,6 +69,7 @@ const codeToolSchemas = {
       mode: z.enum(['identifier', 'text', 'regex']).optional(),
       path: z.string().max(1000).optional(),
       limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().min(0).optional(),
     }),
   }),
   '/semantic-search': z.object({

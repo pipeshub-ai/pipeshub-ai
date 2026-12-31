@@ -65,7 +65,7 @@ DURATIONS = HERE / "pg_runtime_shard_durations.json"
 SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
-SHARDS = 14
+SHARDS = 18
 # The budget is derived, not chosen: a shard's job has JOB_LIMIT_MINUTES; SETUP_MINUTES go to set-up and the two collections (measured:
 # 4-5 min of set-up, a collection each for the shard and the assert_no_skips list), and the same cases took up to RUNNER_SPREAD times as long
 # on one runner as on another (python (17, 4): 17.9 and 31.1 min for 365 cases). So the tests may be predicted at
@@ -74,10 +74,15 @@ JOB_LIMIT_MINUTES = 45
 SETUP_MINUTES = 7
 RUNNER_SPREAD = 1.8
 BUDGET_SECONDS = (JOB_LIMIT_MINUTES - SETUP_MINUTES) * 60 / RUNNER_SPREAD
-# Time a shard spends outside the folder's cases that the plan cannot see: shard 2 also runs tests/integration/db and pg_runtime
-# (about 12 min on python (17, 2): 26.5 min job, 10.4 min of folder cases, 4 min set-up). Shard 4 also runs the source-account and licence
-# gate suites (about a minute) and the deletion log, claim write and projection feed suites (about two): its extra step may take up to five minutes.
-SHARD_EXTRA_SECONDS = {2: 12 * 60, 4: 5 * 60}
+# Time a shard spends outside the folder's cases that the plan cannot see, as measured on PostgreSQL 17 and 18. Shard 2 also runs pg_runtime and the
+# indexing service's window store (14 and 1 min, at most 16 together), shard 3 pg_runtime again with key-value access in shadow (14 min, at most
+# 15), shard 5 tests/integration/db (4 min, at most 5). Shard 4 also runs the source-account and licence gate suites (about a minute, at most
+# three) and the custom source suites (12 min for 490 cases one after another, on a busy host): 13 together, two less than while the claim
+# suites ran there too. Shard 7 runs the PostgreSQL cases of the shared graph suites beside the folder (scripts/pg_shared_graph_files.py; 13.5 min on a
+# local run of PostgreSQL 18 in Docker, two thirds of it in the linear access and graph view paging files; at most 16). Shard 8 runs those of the
+# record query suites (2 to 3 min on GitHub's runners, PostgreSQL 17 and 18; at most 4). A shard whose other
+# suites alone reach the others' load gets no case of the folder, and pytest fails a run without a case: split its suites over the shards then.
+SHARD_EXTRA_SECONDS = {2: 16 * 60, 3: 15 * 60, 4: 13 * 60, 5: 5 * 60, 7: 16 * 60, 8: 4 * 60}
 HEAVY_SECONDS = 45.0
 SPLIT_FILE_SECONDS = 240.0
 # A case with no measured time (a new test) is estimated at this percentile of the measured times of its directory's cases, never at a
@@ -98,9 +103,9 @@ UNMEASURED_WORST_SECONDS = 20.0
 BASE_SHARD = 1
 # The files that assert on a plan (they run EXPLAIN or read plan_gate) are placed only in shards 1..PLAN_SHARDS (the pinned files in shard 1, the rest packed over
 # 2..PLAN_SHARDS), so a pull request can run PostgreSQL 17, the version whose plans differ, on those shards alone and skip it on the others (pg-runtime.yml
-# `exclude`, #7518). Every other unit may go to any shard but 1. 57 min of such cases (the generated worlds of the pinned files included) fit in shards 2-6 with
-# shard 2's 12 min of other suites; fewer shards would go over the budget.
-PLAN_SHARDS = 6
+# `exclude`, #7518). Every other unit may go to any shard but 1. 64 min of such cases (the generated worlds of the pinned files included) fit in shards 2-8 beside
+# their other suites (SHARD_EXTRA_SECONDS); fewer shards would go over the budget.
+PLAN_SHARDS = 8
 PLAN_MARKERS = ("EXPLAIN", "plan_gate")
 STATS_FILES = tuple(
     f"{SUITE}/{name}.py" for name in ("test_kh_listing_flat", "test_kh_all_records_grants", "test_kh_browse", "test_kg_read")
@@ -305,6 +310,13 @@ def _collect(args: list[str]) -> tuple[list[str], str]:
     return collect(args, cwd=PYTHON)
 
 
+def left_out(folder: list[str]) -> list[str]:
+    """The folder's cases without the integration marker: `SELECT` leaves them out, so no shard would run them."""
+    every, problem = _collect([SUITE, "-m", "not stress"])
+    chosen = set(folder)
+    return [problem] if problem else [f"no integration marker, so no shard runs it: {i}" for i in every if i not in chosen]
+
+
 def collected_problems() -> list[str]:
     """Collect the folder and each shard as the workflow runs them; every case must run in exactly one shard, within the budget."""
     from assert_no_skips import shard_problems
@@ -313,7 +325,7 @@ def collected_problems() -> list[str]:
     folder, problem = _collect([SUITE, *SELECT])
     if problem:
         return [problem]
-    found = problems(folder, load())
+    found = problems(folder, load()) + left_out(folder)
 
     def one(k: int) -> tuple[list[str], str]:
         return _collect([SUITE, *SELECT, "-p", "pg_runtime_shards", "--pg-shard", str(k)])
@@ -433,7 +445,7 @@ def report(runs: dict[str, dict[str, float]], reference: dict[str, float]) -> tu
         found += [f"{name}: {i} has no committed time and took {t:.0f} s (over {HEAVY_SECONDS:.0f} s): refresh {DURATIONS.name}" for i, t in sorted(measured.items()) if i not in reference and t > HEAVY_SECONDS]
         speed = runner_speed(measured, reference)
         raw = sum(measured.values())
-        # the other suites of shard 2 are a committed allowance, not a measurement of this runner: they are added after the speed is applied
+        # the other suites of a shard are a committed allowance, not a measurement of this runner: they are added after the speed is applied
         normalised = raw / speed + SHARD_EXTRA_SECONDS.get(int(name.rpartition("-")[2]), 0)
         table.append(f"{name:12} {raw / 60:6.1f} min of folder cases measured, runner {speed:.2f}x, {normalised / 60:6.1f} min at the committed speed")
         if raw + SHARD_EXTRA_SECONDS.get(int(name.rpartition("-")[2]), 0) + SETUP_MINUTES * 60 > MAX_RAW_JOB_SECONDS:

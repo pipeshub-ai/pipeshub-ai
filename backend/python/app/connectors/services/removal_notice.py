@@ -27,9 +27,10 @@ async def removal_audience(
     instance: dict[str, Any],
     connector_id: str,
     *,
-    actor_id: str,
+    actor_id: str | None,
 ) -> list[str]:
-    """Who to tell, read before the delete starts. Never raises, and reads nothing while the notice is off."""
+    """Who to tell, read before the delete starts. ``actor_id``: who asked for it, None when nobody knows. Never raises,
+    and reads nothing while the notice is off."""
     if not event_is_live(_KIND.value, shadow=False) or instance.get("type") == Connectors.KNOWLEDGE_BASE.value:
         return []
     users = [instance.get("createdBy")]

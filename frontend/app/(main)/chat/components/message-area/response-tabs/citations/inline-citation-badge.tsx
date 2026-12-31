@@ -4,6 +4,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { CitationSourceIcon } from './citation-source-icon';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
+import { useIsDemoSource } from '@/app/(main)/workspace/connectors/demo-data/use-demo-data';
 import { CITATION_CHIP_TEXT, CITATION_NUMBER_CHIP, useCitationPopoverTrigger } from './citation-number-circle';
 import { CitationUnavailableBadge } from './citation-unavailable';
 import type { CitationData, CitationCallbacks } from './types';
@@ -95,6 +96,9 @@ function ResolvedCitationPill({
   const { t } = useTranslation();
   const { ref, isOpen, onClick } = useCitationPopoverTrigger({ chunkIndex, occurrenceKey, citation, callbacks });
   const { full, shown } = citationLabel(citation.recordName);
+  const isDemo = useIsDemoSource(citation.connectorId);
+  // The words as drawn, in order: speech input finds the pill by what a person reads on it (WCAG 2.5.3 Label in Name).
+  const drawn = [shown, isDemo ? t('demoData.badge.label') : '', String(chunkIndex)].filter(Boolean).join(' ');
   return (
     <button
       ref={ref}
@@ -104,14 +108,16 @@ function ResolvedCitationPill({
       onClick={onClick}
       aria-haspopup="dialog"
       aria-expanded={isOpen}
-      aria-label={t('chat.citationPill.number', { number: chunkIndex, name: full })}
+      aria-label={t('chat.citationPill.number', { number: chunkIndex, name: drawn })}
+      title={shown === full ? undefined : full}
       style={{ ...CITATION_PILL_FRAME, cursor: 'pointer', font: 'inherit' }}
     >
       <span aria-hidden style={{ display: 'inline-flex', flexShrink: 0 }}>
         <CitationSourceIcon citation={citation} size={14} />
       </span>
-      <span style={CITATION_CHIP_TEXT}>{shown}</span>
-      <DemoSourceBadge connectorId={citation.connectorId} />
+      {/* The spaces draw nothing in the row; they keep its words apart when it is read or copied. */}
+      <span style={CITATION_CHIP_TEXT}>{shown}</span>{' '}
+      <DemoSourceBadge connectorId={citation.connectorId} />{' '}
       <span style={CITATION_NUMBER_CHIP}>{chunkIndex}</span>
     </button>
   );

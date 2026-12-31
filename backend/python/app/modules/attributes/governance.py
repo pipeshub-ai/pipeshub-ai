@@ -48,12 +48,17 @@ class Verdict:
     subject: Subject = Subject.RECORD
     #: REJECT only: the content revision the refused value was read from; empty refuses it from any content.
     content_rev: str = ""
+    #: The key's ``AttributeDefinition.type_gen`` the verdict was made against: after a change of type, a verdict made
+    #: under the old one is not applied (``resolver.resolve``).
+    type_gen: int = 0
 
 
 def check_verdict(verdict: Verdict, definition: AttributeDefinition) -> None:
     """Raises ``InvalidVerdict`` for a verdict the key cannot take."""
     if verdict.key != definition.key:
         raise InvalidVerdict("the verdict names another key")
+    if verdict.type_gen != definition.type_gen:
+        raise InvalidVerdict("the verdict was made against another type of the key")
     if ClaimMethod.EXTRACTED not in definition.claim_methods:
         raise InvalidVerdict("only an extracted value takes a verdict")
     if verdict.action is VerdictAction.CORRECT and ClaimMethod.CORRECTION not in definition.claim_methods:

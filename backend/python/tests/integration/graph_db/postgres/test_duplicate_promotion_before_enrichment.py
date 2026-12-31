@@ -118,7 +118,7 @@ async def test_the_promotion_writes_status_and_markers_in_one_statement(w: World
     await w.record("done", indexingStatus="COMPLETED", md5Checksum=MD5, extractionStatus="COMPLETED")
     await audit.execute("TRUNCATE public.dup_audit_log")
 
-    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, entities_owed=True) == 2
+    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, entities_owed=True, run_md5=MD5) == 2
 
     for key in ("c1", "c2"):
         copy = await w.get(key)
@@ -138,7 +138,7 @@ async def test_the_promotion_writes_status_and_markers_in_one_statement(w: World
 async def test_a_copy_of_a_deferred_twin_or_without_named_entities_owes_only_what_applies(w: World) -> None:
     await w.record("twin", indexingStatus="COMPLETED", extractionStatus="NOT_STARTED", extractionDeferred=True, md5Checksum=MD5, virtualRecordId=VRID)
     await w.record("c1", indexingStatus="QUEUED", md5Checksum=MD5)
-    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID) == 1
+    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, run_md5=MD5) == 1
     copy = await w.get("c1")
     assert copy["extractionStatus"] == "NOT_STARTED" and "classifyOwed" not in copy and "entitiesOwed" not in copy
 
@@ -149,7 +149,7 @@ async def test_the_promotion_passes_the_strict_records_schema(w: World, monkeypa
     await w.record("twin", indexingStatus="COMPLETED", extractionStatus="IN_PROGRESS", md5Checksum=MD5, virtualRecordId=VRID, **required)
     await w.record("c1", indexingStatus="QUEUED", md5Checksum=MD5, **required)
     try:
-        assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, entities_owed=True) == 1
+        assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, entities_owed=True, run_md5=MD5) == 1
     except SchemaValidationError as exc:      # a field missing from the strict schema
         pytest.fail(f"the promotion SET is refused by the records schema: {exc}")
     assert (await w.get("c1"))["classifyOwed"] is True
@@ -163,14 +163,14 @@ async def test_a_failed_bookkeeping_write_answers_minus_one_and_promotes_nothing
         raise RuntimeError("the store refused the write")
 
     monkeypatch.setattr(w.p, "batch_update_nodes", refuse)
-    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID) == -1
+    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, run_md5=MD5) == -1
     assert (await w.get("c1"))["indexingStatus"] == "QUEUED"
 
     async def not_ok(*_a: object, **_k: object) -> bool:
         return False
 
     monkeypatch.setattr(w.p, "batch_update_nodes", not_ok)
-    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID) == -1
+    assert await w.p.update_queued_duplicates_status("twin", "COMPLETED", VRID, run_md5=MD5) == -1
     assert (await w.get("c1"))["indexingStatus"] == "QUEUED"
 
 
@@ -482,7 +482,7 @@ NO_ORG_CALLS = [
     ("remove_orphan_owed_markers", ("k", REV), {}),
     ("stage_state_followers_cas", ("k",), {"expected_attempt": 1, "expected_after_key": None, "after_key": None, "clear_due": True}),
     ("stage_states_followers_due", (1, 1), {}),
-    ("update_queued_duplicates_status", ("k", "COMPLETED", "v"), {}),
+    ("update_queued_duplicates_status", ("k", "COMPLETED", "v"), {"run_md5": MD5}),
 ]
 
 
@@ -730,6 +730,7 @@ async def test_the_real_twin_repoint_keeps_an_owing_copys_markers_and_revision(w
     orchestrator = MagicMock()
     orchestrator.graph_provider = w.p
     orchestrator.vector_store.collection_registry.resolve_write_collection.return_value = "records"
+    orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": MD5})
     ctx = MagicMock()
     ctx.record.id = "committer"
     await SwapCommitter(orchestrator)._repoint_twins(ctx, keep_old_copy.SwapRun(record_id="committer", org_id=w.org, old_vrid="vr-old", new_vrid="vr-new"))

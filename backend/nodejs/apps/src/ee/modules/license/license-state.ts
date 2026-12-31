@@ -86,13 +86,23 @@ const byIssueDesc = (a: VerifiedLicense, b: VerifiedLicense): number =>
  * earlier one (more or fewer seats, a downgrade) while both run, a renewal
  * takes over on its start date even from a license in grace that was issued
  * after it, and a short-lived license gives way to one that is still running
- * when it ends.
+ * when it ends. A trial or development key counts no more once a key bought
+ * after it has started: an unpaid renewal then shows as one, instead of the
+ * install falling back to its old free key.
  */
 export function evaluateLicenses(
-  licenses: readonly VerifiedLicense[],
+  installed: readonly VerifiedLicense[],
   now: Date,
 ): LicenseEvaluation {
   const at = now.getTime();
+  const boughtAt = Math.max(
+    ...installed
+      .filter((l) => l.payload.type === 'pro' && l.startDate.getTime() <= at)
+      .map((l) => l.issuedAt.getTime()),
+  );
+  const licenses = installed.filter(
+    (l) => l.payload.type === 'pro' || l.issuedAt.getTime() > boughtAt,
+  );
   const running = (l: VerifiedLicense): number =>
     at < l.endDate.getTime() ? 1 : 0;
   const inWindow = licenses

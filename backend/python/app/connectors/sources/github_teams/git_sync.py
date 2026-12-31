@@ -31,13 +31,11 @@ import logging
 import math
 import os
 import re
-import tempfile
 import time
 import uuid
 from collections import Counter, deque
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 from urllib.parse import urlsplit
 
@@ -108,6 +106,7 @@ from app.connectors.core.base.content_cache.source_choice import (
 from app.connectors.core.base.content_cache.tombstone import (
     Tombstones,
     default_cache_root,
+    default_scratch_root,
 )
 from app.connectors.core.base.content_cache.types import (
     Budget,
@@ -151,6 +150,7 @@ if TYPE_CHECKING:
         Mapping,
         Sequence,
     )
+    from pathlib import Path
 
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
     from app.connectors.sources.github_teams.git_source import DiffEntry
@@ -161,7 +161,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MODE_ENV: Final = "GITHUB_FULL_SYNC_CONTENT_SOURCE"
-SCRATCH_ENV: Final = "PIPESHUB_CONNECTOR_SCRATCH_DIR"
 MAX_BYTES_ENV: Final = "PIPESHUB_CONNECTOR_CACHE_MAX_BYTES"
 WATCH_TICK_S: Final = 1.0
 PENDING: Final = frozenset({"NOT_STARTED", "QUEUED", "IN_PROGRESS", "PAUSED"})
@@ -378,9 +377,7 @@ class GitSync:
         if self.mode not in {"auto", "git", "api"}:
             self.mode = "auto"
         self.cache_root = cache_root or default_cache_root()
-        # Without a configured scratch directory the indexes go in a private (0700) child of the temp directory: the temp directory
-        # itself is shared (mode 1777), and ``RepoIndex`` refuses a directory other users can reach.
-        self.scratch = scratch_root or Path(env.get(SCRATCH_ENV) or (Path(tempfile.gettempdir()) / f"pipeshub-git-scratch-{os.getuid()}"))
+        self.scratch = scratch_root or default_scratch_root(env)
         self.git_bin = git_bin or "git"
         self.ca_file = ca_file
         self._remote_for = remote_for
@@ -1133,6 +1130,8 @@ class GitSync:
                     if not await self._persist_folders(repo, kept, code_on=code_on):
                         return False
             self.rates.observe("listing_s", time.monotonic() - started)
+            # Judged on the stored nested rules; learned after the listing, by blob sha (a changed file is read again).
+            await r._learn_nested(repo, head_sha, counts.nested_gitattributes)
             stored_folders = await self._page_stored(repo, index)
             index.mark_complete()
             self._last_paths[key] = counts.kept + counts.folders

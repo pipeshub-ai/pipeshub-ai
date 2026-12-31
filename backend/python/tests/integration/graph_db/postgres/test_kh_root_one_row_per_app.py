@@ -16,7 +16,7 @@ from tests.integration.graph_permissions.test_kh_root_one_row_per_app import (
     Case,
 )
 
-from .pg_support import new_org
+from .pg_support import new_org, statements
 from .test_access import World
 
 if TYPE_CHECKING:
@@ -74,6 +74,24 @@ async def test_the_root_lists_the_app_once_with_the_single_path_role(world: Worl
     assert [r["id"] for r in root["rows"]] == [app]
     assert root["rows"][0]["userRole"] == case.expected
     assert root["total"] == 1
+
+
+async def test_the_root_reads_the_roles_on_all_its_apps_at_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page of twelve connectors takes as many statements as one of two: read per app, an administrator's root took one round trip and more for each of 82."""
+    user, apps = "many-u", [f"many-app-{i:02d}" for i in range(12)]
+    await world.nodes("users", {"_key": user, "userId": "many-m", "email": "many@example.com"})
+    await world.nodes("teams", {"_key": "many-t"})
+    await world.edge("permission", ("users", user), ("teams", "many-t"), type="USER", role="READER")
+    for i, app in enumerate(apps):
+        await world.nodes("apps", {"_key": app, "name": app, "type": "ONEDRIVE", "scope": "team"})
+        await world.edge("userAppRelation", ("users", user) if i % 2 else ("teams", "many-t"), ("apps", app))
+    took = []
+    for n in (2, 12):
+        with statements(monkeypatch) as seen:
+            rows = (await world.p.get_knowledge_hub_root_nodes_v2(user, world.org, apps[:n], 50))["partitions"][0]["rows"]
+        assert [r["id"] for r in rows] == apps[:n] and all(r["userRole"] for r in rows)
+        took.append(dict(seen))
+    assert took[0] == took[1]
 
 
 async def test_paging_counts_each_app_once_and_loses_none(world: World) -> None:

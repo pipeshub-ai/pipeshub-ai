@@ -40,6 +40,9 @@ on:
       - 'backend/python/tests/integration/vector_db/test_org_delete_contract.py'
       - 'backend/python/tests/integration/vector_db/test_connector_purge_slices.py'
       - 'backend/python/tests/integration/vector_db/test_memory_index_real_stores.py'
+      # The login the harness worker is started with, read from the start script itself
+      - 'backend/python/tests/integration/vector_db/test_memory_index_pgvector_login.py'
+      - 'deployment/process_monitor.sh'
       - 'backend/python/tests/integration/vector_db/test_embed_probe_real_stores.py'
       - 'backend/python/app/services/vector_db/embed_probe.py'
       - 'backend/python/tests/support/memory_index_contract.py'
@@ -81,19 +84,38 @@ concurrency:
   group: pgvector-provider-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
+env:
+  # A stalled fetch of the repository fails after a minute, so that actions/checkout tries again (unit-test.yml says why).
+  GIT_HTTP_LOW_SPEED_LIMIT: '100000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
-  provider:
+  rerun-gate:
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/rerun-gate.yml
+
+  provider:
+    needs: rerun-gate
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      !contains(needs.rerun-gate.outputs.passed, '"provider"')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         pg: ['17', '18']
+        exclude: ${{ fromJSON(needs.rerun-gate.outputs.legs || '{}')['provider'] || fromJSON('[]') }}
     env:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       KERNEL_TEST_PORT_BASE: '62500'
@@ -144,6 +166,7 @@ jobs:
             tests/integration/vector_db/test_pgvector_pointed_blocks.py
             tests/integration/vector_db/test_pgvector_reads.py
             tests/integration/vector_db/test_pgvector_search.py
+            tests/integration/vector_db/test_pgvector_counted_points.py
             tests/integration/vector_db/test_pgvector_scope_filter.py
             tests/integration/vector_db/test_pgvector_pending_corpus.py
             tests/integration/vector_db/test_pgvector_scope_rewrite.py
@@ -154,6 +177,7 @@ jobs:
             tests/integration/vector_db/test_connector_purge_slices.py::TestPgVector
             tests/integration/record_index/test_pgvector_record_index_v2.py
             tests/integration/vector_db/test_memory_index_real_stores.py::TestPgVector
+            tests/integration/vector_db/test_memory_index_pgvector_login.py
             tests/integration/vector_db/test_embed_probe_real_stores.py::TestPgVector
             tests/integration/vector_db/test_pgvector_memory_columns.py
             -m integration -p no:cacheprovider

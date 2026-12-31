@@ -985,15 +985,16 @@ async def test_a_node_whose_flag_a_childs_projection_flips_first_has_everything_
 
 
 async def test_a_change_of_a_node_waiting_behind_a_grant_change_on_it_is_not_taken_with_the_grant(pg_db) -> None:
-    """u2's grant on F, then F narrowed, both committed before a drain of one row: the page projects the grant (F stays granted, F alone is restamped), and the narrowing behind it
-    names F too. It is not acknowledged with the page, since what is below F was not restamped: the next page takes it and hides the twelve records below F."""
+    """u2's grant on F, a change of another node, then F narrowed, all committed before a drain of one node: the page projects the grant (F stays granted, F alone is restamped), and
+    the narrowing behind it names F too. It is not acknowledged with the page, since what is below F was not restamped: a later page takes it and hides the twelve records below F."""
     p, org = prov(pg_db), new_org()
     await served_fat(p, pg_db, org)
     await add_edge(p, org, U2, ("records", "F"), "permission", type="USER", role="READER")
+    await update_node(p, org, "apps", "app1", name="Renamed")
     await narrow(p, org)
     with ctx(org):
         assert await drainer.drain(pg_db, org, limit=1) == 1
-    assert await drainer.lag(pg_db, org) == 1
+    assert await drainer.lag(pg_db, org) == 2
     await drain_org(pg_db, org)
     assert await marks(p, org) == 12 and await no_stale_visible(p, pg_db, org) == {f"r{i:02d}" for i in range(12)}
     await restamp.run_jobs(pg_db, org, "w1", batch=5)

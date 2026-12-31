@@ -390,6 +390,17 @@ async def test_order_graph_last(tmp_path, vectors) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("released", "state"), [(None, "busy"), (False, "failed")], ids=["still running", "failed"])
+async def test_a_pass_waits_for_files_storage_still_deletes_and_has_not_failed(tmp_path, released, state) -> None:
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=[{"_key": "kb", "type": KB}])
+    deps, order = _deps(graph, tmp_path)
+    deps.release_storage = AsyncMock(return_value=released)
+    result = await purge_org(deps, "o1", dry_run=False)
+    assert result["state"] == state and result.get("reason") == ("storage" if released is None else None)
+    assert order == ["kb_mark", "kb_delete"] and "graph_page" not in graph.calls
+
+
+@pytest.mark.asyncio
 async def test_the_edition_hook_runs_only_once_done(tmp_path) -> None:
     graph = Graph(org={"_key": "o1", "isActive": False}, in_flight=True)
     deps, _ = _deps(graph, tmp_path)
@@ -466,13 +477,14 @@ async def test_local_repo_org_dir_removed_off_the_event_loop(tmp_path, monkeypat
 async def test_intents_of_org_cleared_others_kept(tmp_path) -> None:
     keys = {
         "/services/storageRelease/pending/o1/c1/r": {"orgId": "o1", "connectorId": "c1"},
+        "/services/storageRelease/unconfirmed/o1/c1/noted": {"orgId": "o1", "connectorId": "c1"},
         "/services/entityCleanup/pending/o1/c2/r": {"orgId": "o1", "connectorId": "c2"},
         "/services/lateWriteSweep/pending/o2/c3/r": {"orgId": "o2", "connectorId": "c3"},
     }
     config = Config(keys)
     deps, _ = _deps(Graph(org={"_key": "o1", "isActive": False}), tmp_path, config)
     result = await purge_org(deps, "o1", dry_run=False)
-    assert result["intentsCleared"] == 1
+    assert result["intentsCleared"] == 2
     # The entity cleanup stays for the indexing service; another org's intent stays.
     assert sorted(config.keys) == ["/services/entityCleanup/pending/o1/c2/r", "/services/lateWriteSweep/pending/o2/c3/r"]
 
@@ -668,6 +680,8 @@ _ORG_KEYS_REMOVED_ELSEWHERE = {
     "/services/janitor/orgPurge/results/": "Node's org erase, once the org is erased",
     "/services/janitor/orgPurge/requested/": "Node's org erase, once the org is erased",
     "/services/janitor/userPurge/results/": "Node's user purge, which reads it",
+    "/services/storageRelease/handover/": "they expire after 10 minutes",
+    "/services/storageRelease/unconfirmed/": "purge_org (_clear_intents)",
     # Read here only: Node writes the session ends and its org erase removes them.
     "/services/platform/sessionEnded/": "Node's org erase",
     # Read here only: Node writes the bindings and erases them.
@@ -896,3 +910,15 @@ async def test_projector_state_a_late_pass_saves_after_the_directory_walk_is_gon
     deps, _ = _deps(graph, tmp_path, config)
     assert (await purge_org(deps, "o1", dry_run=False))["state"] == "done"
     assert late not in config.keys
+@pytest.mark.asyncio
+async def test_the_graph_stays_while_files_of_a_custom_source_are_left(tmp_path, vectors, monkeypatch) -> None:
+    remove = AsyncMock(return_value=False)
+    monkeypatch.setattr(org_purge.source_removals, "remove_org_sources", remove)
+    graph = Graph(org={"_key": "o1", "isActive": False}, apps=[{"_key": "kb", "type": KB}], pages=[5, 0])
+    deps, _ = _deps(graph, tmp_path)
+
+    result = await purge_org(deps, "o1", dry_run=False)
+
+    assert (result["state"], result["reason"]) == ("busy", "sourceFiles")
+    assert "graph_page" not in graph.calls and vectors["deleted"] == 0
+    assert remove.await_args.args[2:] == ("o1", [])

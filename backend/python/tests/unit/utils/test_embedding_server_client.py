@@ -2,6 +2,7 @@
 
 import logging
 import ssl
+import warnings
 from collections.abc import Callable, Iterator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -9,12 +10,14 @@ import httpx
 import openai
 import pytest
 
+from app.capacity.classes import CostClass
 from app.config.constants.ai_models import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_EMBEDDING_SERVER_URL,
     EMBEDDING_SERVER_MAX_RETRIES,
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
 )
+from app.modules.parse_engine import pools
 from app.services.messaging.backpressure import BackpressureCoordinator
 from app.utils import embedding_server_client
 from app.utils.embedding_retry import (
@@ -474,7 +477,7 @@ class TestEmbeddingServerEmbeddings:
             "check_embedding_ctx_length": False,
             "max_retries": 0,
             "timeout": httpx.Timeout(EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_S),
-            "extra_body": None,
+            "model_kwargs": {},
         }
         clients = {"http_client": ANY, "http_async_client": ANY}
         assert documents_call.kwargs == {**expected, **clients}
@@ -505,7 +508,7 @@ class TestEmbeddingServerEmbeddings:
             "check_embedding_ctx_length": False,
             "max_retries": 0,
             "timeout": httpx.Timeout(120.0, connect=CONNECT_TIMEOUT_S),
-            "extra_body": {"trust_remote_code": True},
+            "model_kwargs": {"extra_body": {"trust_remote_code": True}},
         }
         clients = {"http_client": ANY, "http_async_client": ANY}
         assert documents_call.kwargs == {**expected, **clients}
@@ -660,6 +663,11 @@ class _FakeEmbeddingServer:
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.requests.append(("POST", self.path, body))
+                if self.path == "/v1/embeddings":
+                    data = [{"object": "embedding", "index": i, "embedding": [0.5]} for i in range(len(body["input"]))]
+                    usage = {"prompt_tokens": 1, "total_tokens": 1}
+                    self._send(200, {"object": "list", "model": body["model"], "data": data, "usage": usage})
+                    return
                 self._send(200, {"model": body["model"], "counts": [(counts or {}).get(t, 1) for t in body["input"]]})
 
             def log_message(self, *args: object) -> None:
@@ -826,6 +834,31 @@ class TestPrecisionAfterReconnect:
         with patch("app.utils.embedding_retry.asyncio.sleep", new=AsyncMock()):
             await client.aembed_documents(["a"])
         assert client._precision_stale is True
+
+
+class TestTrustRemoteCodeOnTheRequest:
+    """Against the real OpenAIEmbeddings: the setting reaches the server and building the clients warns of nothing."""
+
+    @pytest.mark.parametrize("trust_remote_code", [False, True])
+    def test_sent_only_when_on_and_without_a_library_warning(
+        self, embedding_server: Callable[..., _FakeEmbeddingServer], *, trust_remote_code: bool,
+    ) -> None:
+        server = embedding_server([])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            client = EmbeddingServerEmbeddings(model="m", max_retries=1, trust_remote_code=trust_remote_code)
+            assert client.embed_documents(["a"]) == [[0.5]]
+            assert client.embed_query("q") == [0.5]
+            pools.set_class(CostClass.LARGE)
+            try:
+                assert client.embed_documents(["b"]) == [[0.5]]
+            finally:
+                pools.set_class(None)
+
+        assert [str(w.message) for w in caught if "extra_body" in str(w.message)] == []
+        assert [path for _, path, _ in server.requests] == ["/v1/embeddings"] * 3
+        expected = True if trust_remote_code else None
+        assert [body.get("trust_remote_code") for _, _, body in server.requests] == [expected] * 3
 
 
 class TestCountTokens:

@@ -85,7 +85,7 @@ def bridge_cas(service: Any, *, raise_on_failure: bool = False) -> Any:  # noqa:
             return False
         return True
 
-    async def create_config_if_absent(key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:  # noqa: ANN401
+    async def create_config_if_absent(key: str, value: Any, *, ttl_seconds: int | None = None, **_: Any) -> bool:  # noqa: ANN401
         if ttl_seconds is not None:
             return True  # a lease or a lock: free, as a bare mock answered before
         # The create itself (not the existence check) is what these doubles watch; the real check is tested on the stores.

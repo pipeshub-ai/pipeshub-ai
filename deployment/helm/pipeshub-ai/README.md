@@ -736,7 +736,15 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
 done
 ```
 
-Use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
+On EKS, for a release that `deploy.sh` or `install.sh` installed, use
+`FLAGS=(--reset-then-reuse-values --set qdrant.storageGuard.checkRunningImage=true)` (Helm 3.14 or later). The second flag
+turns the check below on again after a step back that turned it off, which would otherwise stay stored. The scripts also set values that are in no file, and `values-eks.yaml` alone would undo
+`values-eks-single-az.yaml`, which keeps the load balancer internal. The two `qdrant.image` values then stay stored:
+clear them after the last step with `--set qdrant.image.tag=null --set qdrant.image.digest=null` on the next upgrade.
+If you kept the app stopped with `replicaCount=0`, that stays stored as well: set `replicaCount` to your usual number in
+that upgrade, and check that the app pods start.
+
+Otherwise use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
 so settings this chart added are missing (Helm 3.14+ has `--reset-then-reuse-values`, which keeps them). After the
 last step, later upgrades need no `qdrant.image` flags. The app is upgraded at the first step and runs against each
 release in between; it reads the server's version and uses only what that release supports.
@@ -804,6 +812,8 @@ Two checks keep a release from skipping a step:
   StatefulSet now names the newer image and the check refuses the step back as a downgrade: pass
   `--set qdrant.storageGuard.checkRunningImage=false` for that one upgrade. The init container still checks the
   volume itself.
+  With `--reset-then-reuse-values` the `false` stays stored: add `--set qdrant.storageGuard.checkRunningImage=true` to the
+  next upgrade.
 
   Recovery mode (`QDRANT__STORAGE__RECOVERY_MODE` in `qdrant.env`, or `QDRANT_ALLOW_RECOVERY_MODE: "true"`, with
   which the image's entrypoint enters it on its own after an out-of-memory kill during start-up) reports the pod
@@ -1450,7 +1460,10 @@ Compose they do, since sandboxes and indexing share the host).
 If the proxy cannot serve the sidecar's counters (a custom `sandbox.dind.image`
 without `/bin/sh`, or a node whose cgroup view is not the sidecar's), the app
 falls back to the summed stats of its own sandbox containers, and failing that
-to the fixed cap. `sandbox.dind.liveLimit.enabled=false` removes the loop and
+to the fixed cap. Expect the fallback on clusters that run containerd: it gives
+a privileged container, as `dind` is, the node's cgroup view. `dockerd` itself
+and the page cache are then not counted, and `memoryOvercommit` has no effect.
+`sandbox.dind.liveLimit.enabled=false` removes the loop and
 restores the plain `dind` container.
 
 | Value | Default | Meaning |
@@ -1691,7 +1704,7 @@ not waited for. An image without the ready route answers it 404 and never turns 
 
 ## Search reranker and other app settings
 
-These values are empty by default, which leaves the variable unset. An `extraEnv` entry of the same name wins over the value.
+These values are empty by default, which leaves the variable unset, except where the table names a default. An `extraEnv` entry of the same name wins over the value.
 
 | Value | Variable |
 | --- | --- |
@@ -1701,6 +1714,8 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | `config.janitorOrgPurgeDryRun` | `JANITOR_ORG_PURGE_DRY_RUN` (`false` erases the data of deleted organizations; `true` only logs. Empty follows the setting stored in the app, so clearing the value does not by itself stop an erase) |
 | `config.janitorConversationRecordRedactionDryRun` | `JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN` (`false` empties chat answers that cite a file deleted by an earlier version; `true` makes the whole clean-up of deleted files' text report only. Empty follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no stored switch they are only counted) |
 | `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
+| `config.nodejsWorkers` | `NODEJS_WORKERS` |
+| `config.neo4jTransactionTimeout` | `NEO4J_TRANSACTION_TIMEOUT` (seconds one write into Neo4j may last; 900 by default, as with Compose, `0` for no limit) |
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
 | `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |

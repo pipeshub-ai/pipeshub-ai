@@ -32,6 +32,8 @@ const RETRY_BAD_MS = 1_000;
 const DRIFT = 0.001;
 /** How long a sign-in waits for its start to be past the account's latest session ending. */
 const START_WAIT_MS = 2_000;
+/** A sign-in waits until it is surely after what ended before it, when that takes at most this: longer than a good reading leaves open. */
+const SIGN_IN_WAIT_MS = 150;
 
 export type ServerClock = () => Promise<number>;
 
@@ -215,5 +217,23 @@ export async function sessionStartAfter(
 /**
  * When the session of a sign-in begins: taken before its first credential is checked, from the clock alone, so it is the
  * same for every address. Whatever ends the account's sessions from here on ends this one too (`generateAuthToken`).
+ *
+ * What ended before this call must not: an ending is stamped with the latest the time can be and a start with the earliest,
+ * so somebody who signs out and at once in again would be told that the new session has expired. The start waits until it is
+ * after every ending this instance can have stamped so far, usually a few milliseconds.
  */
-export const signInStart = (): Promise<number> => sessionStartAfter(undefined);
+export async function signInStart(): Promise<number> {
+  let start = await sessionStartAfter(undefined);
+  const endedBy = sessionEndNow();
+  if (endedBy - start > SIGN_IN_WAIT_MS) return start;
+  const giveUpAt = performance.now() + 2 * SIGN_IN_WAIT_MS;
+  for (;;) {
+    const waitLeft = giveUpAt - performance.now();
+    if (start > endedBy || waitLeft <= 0) break;
+    const left = Math.min(endedBy - start + 1, waitLeft);
+    await new Promise((resolve) => setTimeout(resolve, left));
+    // Never back: the time was not before an earlier start, even when this instance's own clock is set back meanwhile.
+    start = Math.max(start, sessionNow());
+  }
+  return start;
+}

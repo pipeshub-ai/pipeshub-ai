@@ -112,7 +112,8 @@ class TestMergedActivities:
         assert sorted(paths) == ["/Handbook", "/Handbook/leave.txt"]
         connector.activity_sync_point.update_sync_point.assert_awaited_once_with(
             "activity_cursor",
-            {"cursor": "110", "held_attempts": 0, "pending_deletes": [], "pending_delete_paths": []}
+            {"cursor": "110", "held_attempts": 0, "pending_deletes": [], "pending_delete_paths": [],
+             "pending_subtrees": [], "pending_subtree_ids": []}
         )
 
     @pytest.mark.asyncio

@@ -2834,6 +2834,11 @@ th code {
   }
   /* Segment items are wider than 44px, so growing them never reaches a neighbour; checkboxes
      sit alone at the start of a row. Radix draws the checkbox box with ::before, not ::after. */
+  /* An icon alone is narrower: there the item itself takes the width, or its tap area would cover half of the next
+     item's and reach past the edge of the page. */
+  .rt-SegmentedControlRoot[data-icon-only] .rt-SegmentedControlItem {
+    min-width: 44px;
+  }
   .rt-SegmentedControlItem,
   .rt-BaseCheckboxRoot {
     position: relative;
@@ -3187,6 +3192,9 @@ th code {
 .conversation-fade-in {
   opacity: 0;
   animation: conversationIn var(--motion-page) var(--motion-ease) forwards;
+  /* The rise leaves a transform behind, and a browser that holds the reader's place by such a block lets it slip
+     when older rows go in above. */
+  overflow-anchor: none;
 }
 .conversation-fade-in.no-rise {
   animation-name: conversationFadeOnly;
@@ -3555,20 +3563,6 @@ th code {
   .question-step-enter {
     animation: none;
   }
-}
-
-/* A streamed answer's newest characters come in out of a blur (use-stream-fade.ts): each stage holds about 100ms. */
-::highlight(stream-fresh-1) {
-  color: transparent;
-  text-shadow: 0 0 6px var(--gray-a8);
-}
-::highlight(stream-fresh-2) {
-  color: var(--gray-a11);
-  text-shadow: 0 0 3px var(--gray-a8);
-}
-::highlight(stream-fresh-3) {
-  color: var(--gray-a11);
-  text-shadow: 0 0 1px var(--gray-a6);
 }
 
 /* ========================

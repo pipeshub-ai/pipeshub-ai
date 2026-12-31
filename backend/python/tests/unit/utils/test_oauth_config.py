@@ -1231,6 +1231,7 @@ class TestReusesSecretForEveryHostField:
         assert reuses_secret_for_new_destination({**self.SAVED, "clientSecret": ""}, self.SAVED) is False
 
     def test_every_rule_setting_is_a_host_field(self) -> None:
+        import app.connectors.sources.zendesk.oauth_urls  # noqa: F401  # registers its rule
         from app.utils.oauth_config import _OAUTH_URL_RULES, is_destination_field
 
         assert _OAUTH_URL_RULES

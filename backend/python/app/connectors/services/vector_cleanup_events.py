@@ -259,14 +259,6 @@ def log_cleanup_publish_failure(
     payload = event.get("payload", {}) or {}
     ids = payload.get("virtualRecordIds")
     event_type = event.get("eventType")
-    if event_type == EventTypes.DELETE_STORED_DOCUMENTS.value:
-        documents = payload.get("documentIds") or []
-        logger.error(
-            f"❌ Failed to publish {event_type} for {subject}: {error}. "
-            f"{len(documents)} uploaded file(s) stay in storage"
-        )
-        logger.debug("Unpublished storage document ids for %s: %s", subject, documents)
-        return
     if event_type == EventTypes.DELETE_CONNECTOR_ENTITIES.value:
         where, detail = "entity cleanup", "entity points of this connector"
     elif ids:

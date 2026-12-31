@@ -383,7 +383,7 @@ _GITHUB_BAD_ROWS = {
     "empty-operator-over-values": ("sync", {"repo_ids": {"operator": "", "type": "multiselect", "value": ["acme/app"]}}),
     "indexing-no-type": ("indexing", {"code_files": {"operator": "is", "value": True}}),
 }
-_STRICT_TYPES = ["Github", "GitHub Teams", "Box", "SharePoint Online", "Notion"]
+_STRICT_TYPES = ["Github", "GitHub Teams", "Box", "SharePoint Online", "Notion", "Box Personal"]
 
 
 def _cfg(section: str, values: dict) -> dict:
@@ -504,43 +504,71 @@ async def test_both_save_routes_pass_the_instance_type_to_the_row_check(route_na
     config_service.set_config.assert_not_awaited()
 
 
-def test_every_connector_whose_run_reads_its_filters_strictly_is_held_to_the_row_check_on_save() -> None:
-    """The set is the registered names of the sources that call ``load_connector_filters(..., strict=True)``: a name that is not registered (``GitHub`` for
-    ``Github``) or a connector left out lets a row be saved that stops every later run."""
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_name", ["update_connector_instance_filters_sync_config", "update_connector_instance_config"])
+@pytest.mark.parametrize(("connector_type", "section", "row"), [
+    ("Notion", "indexing", {"pages": {"operator": "", "type": "boolean", "value": False}}),      # without operator and type the save fills them in
+    ("Box Personal", "sync", {"folder_ids": {"operator": "in", "value": ["1"]}}),
+])
+async def test_both_save_routes_refuse_a_row_the_run_of_a_later_strict_reader_would_refuse(
+    route_name: str, connector_type: str, section: str, row: dict,
+) -> None:
+    from app.connectors.api import router
+
+    inst = _instance(auth_type="NONE")
+    inst["type"] = connector_type
+    config_service, _, request = _put(_config("a/"), {"filters": {section: {"values": row}}})
+    with patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1), \
+         patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock, return_value=inst), \
+         patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x), \
+         pytest.raises(HTTPException) as refused:
+        route = getattr(router, route_name)
+        if route_name == "update_connector_instance_config":
+            await route("conn1", request, graph_provider=AsyncMock())
+        else:
+            await route("conn1", request)
+    assert refused.value.status_code == 400 and next(iter(row)) in str(refused.value.detail)
+    config_service.set_config.assert_not_awaited()
+
+
+def _strict_readers() -> dict[str, dict]:
+    """``{registered name: metadata}`` of the connectors whose source calls ``load_connector_filters(..., strict=True)``. The names come from the registered
+    classes, not the text: a decorator given a constant (``ConnectorBuilder(CONNECTOR_NAME)``) names no connector in the source."""
+    import importlib
     import re
     from pathlib import Path
 
+    root = Path(__file__).resolve().parents[4]
+    readers: dict[str, dict] = {}
+    for path in (root / "app" / "connectors" / "sources").rglob("*.py"):
+        if not re.search(r"load_connector_filters\([^)]*strict=True", path.read_text(encoding="utf-8"), re.DOTALL):
+            continue
+        name = ".".join(path.relative_to(root).with_suffix("").parts)
+        found = {
+            value._connector_metadata["name"]: value._connector_metadata
+            for value in vars(importlib.import_module(name)).values()
+            if isinstance(value, type) and value.__module__ == name and getattr(value, "_connector_metadata", None)
+        }
+        assert found, f"{name} reads its filters strictly but registers no connector: name its connector here"
+        readers.update(found)
+    return readers
+
+
+def test_every_connector_whose_run_reads_its_filters_strictly_is_held_to_the_row_check_on_save() -> None:
+    """A name that is not registered (``GitHub`` for ``Github``) or a connector left out lets a row be saved that stops every later run."""
     from app.connectors.api.router import _STRICT_FILTER_CONNECTORS
 
-    sources = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources"
-    strict_readers: set[str] = set()
-    for path in sources.rglob("*.py"):
-        text = path.read_text(encoding="utf-8")
-        if re.search(r"load_connector_filters\([^)]*strict=True", text, re.DOTALL):
-            strict_readers.update(re.findall(r'(?m)^\s*@?ConnectorBuilder\("([^"]+)"\)', text))
+    strict_readers = set(_strict_readers())
     assert strict_readers, "no source reads its filters strictly: the scan found nothing"
     assert strict_readers == set(_STRICT_FILTER_CONNECTORS)
 
 
 def _declared_filter_fields() -> dict[str, dict[str, list[dict]]]:
     """``{connector name: {section: its declared filter fields}}`` for each connector that reads its filters strictly, from the registered metadata."""
-    import importlib
-
-    from app.connectors.api.router import _STRICT_FILTER_CONNECTORS
-
-    declared: dict[str, dict[str, list[dict]]] = {}
-    for module in (
-        "app.connectors.sources.github.connector", "app.connectors.sources.github_teams.connector",
-        "app.connectors.sources.box.connector", "app.connectors.sources.microsoft.sharepoint_online.connector",
-        "app.connectors.sources.notion.connector",
-    ):
-        mod = importlib.import_module(module)
-        for value in vars(mod).values():
-            meta = getattr(value, "_connector_metadata", None) if isinstance(value, type) else None
-            if meta and meta.get("name") in _STRICT_FILTER_CONNECTORS:
-                filters = meta["config"]["filters"]
-                declared[meta["name"]] = {sec: filters.get(sec, {}).get("schema", {}).get("fields", []) for sec in ("sync", "indexing")}
-    return declared
+    return {
+        name: {sec: meta["config"]["filters"].get(sec, {}).get("schema", {}).get("fields", []) for sec in ("sync", "indexing")}
+        for name, meta in _strict_readers().items()
+    }
 
 
 def _dashboard_rows(field: dict) -> list[dict]:

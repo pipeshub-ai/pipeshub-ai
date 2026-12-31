@@ -31,3 +31,6 @@ that need the index scan more of the collection until it exists.
 | Collection | Keys | Why |
 | --- | --- | --- |
 | `citations` | `{ "metadata.orgId": 1, _id: 1 }` | The citation backfill (`citationBackfill` janitor task) reads each organisation's citations in id order. Without it, each page of that read scans the citations of every organisation |
+| `documents` | `{ orgId: 1, "customMetadata.key": 1, "customMetadata.value": 1, _id: 1 }` | Deleting a connector or knowledge base finds its stored documents by their connector tag. Without it, each pass of that clean-up reads every stored document of the organisation: it still ends, but takes much longer |
+| `searches` | `{ recordKeys: 1, orgId: 1 }` | Deleting a record removes it from the saved searches that list it. Without it, each clean-up request reads every saved search of the organisation |
+| `redactedRecords` | `{ orgId: 1, version: 1, doneAt: 1 }` | The check before each agent run. Without it, that check reads one row for every record ever deleted in the organisation |

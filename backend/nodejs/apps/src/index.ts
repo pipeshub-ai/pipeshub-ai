@@ -7,6 +7,10 @@ import { enforceTlsFloor } from './libs/config/store-tls';
 import { checkStartup } from './edition';
 import { Logger } from './libs/services/logger.service';
 import {
+  answerOtherProcesses,
+  isFirstApiProcess,
+} from './libs/services/api-processes';
+import {
   processShutdown,
   SHUTDOWN_DEADLINE_MS,
 } from './libs/services/process-shutdown';
@@ -36,6 +40,7 @@ axiosRetry(axios, RETRY_POLICY);
 validateEnvFlags();
 validateAgentHarnessEnvironment();
 import { Application } from './app';
+import { startFirstPass } from './modules/user_management/services/older-changes.service';
 
 const app = new Application();
 const logger = Logger.getInstance();
@@ -67,10 +72,17 @@ process.on('SIGINT', () => shutdown.signal('SIGINT'));
 (async () => {
   try {
     await enforceStoreAuth(process.env, logger);
+    const started = await answerOtherProcesses((req, res) => {
+      app.handle(req, res);
+    });
     await app.preInitMigration();
     await app.initialize();
+    await app.forgetMarksAfterRestore();
+    // Until the first pass that runMigration starts has ended.
+    startFirstPass();
     await app.start();
-    await app.runMigration();
+    started();
+    if (isFirstApiProcess()) await app.runMigration();
   } catch (error) {
     // The refusal is the operator's instructions: log it as text, not as an error object's fields.
     if (

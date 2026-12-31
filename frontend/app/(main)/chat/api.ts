@@ -124,6 +124,8 @@ export interface StreamMessageCallbacks {
   /** A durable run holds a tool call for the user's approval (AG-UI protocol only). */
   onApprovalRequested?: (data: SSEApprovalRequestedEvent) => void;
   onApprovalResolved?: (data: SSEApprovalResolvedEvent) => void;
+  /** All shown of the running answer is taken back: what it asks of the person goes too (AG-UI only). */
+  onAsksWithdrawn?: () => void;
   /** WP-100: one more approval counted on an ask that needs several and still waits (counts only, AG-UI only). */
   onApprovalCounted?: (data: { interactionId: string; approvals: CountedApprovals }) => void;
   /** WP-100 (C10.05): the run's spend as the ledger moved (`run_cost`, AG-UI only). */

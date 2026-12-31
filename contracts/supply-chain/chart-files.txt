@@ -27,6 +27,7 @@ templates/externalsecret.yaml
 templates/gke-policies.yaml
 templates/harness-metrics-agent.yaml
 templates/httproute.yaml
+templates/ingress-scheme-guard.yaml
 templates/ingress.yaml
 templates/kafka-statefulset.yaml
 templates/mongodb-statefulset.yaml

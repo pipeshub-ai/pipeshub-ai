@@ -26,6 +26,7 @@ from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.modules.memory_index.items import PartitionKey
 from app.services.vector_db import sparse_embeddings
 from harness_core.driver import RunDriver
+from harness_core.kernel.core.messages import ToolMessage
 from harness_core.logs import HarnessLog
 from harness_core.memories.packet import NONE_NOTE, MemoryPacketStep
 from harness_core.memories.recall_tool import (
@@ -64,6 +65,8 @@ class NodeGate:
         self.calls: list[dict[str, Any]] = []
         self.status = 200
         self.outcome = "checked"
+        # Whose words each part is; a part not named here is the person's.
+        self.speakers: dict[str, str] = {}
 
     def log(self, name: str) -> HarnessLog:
         return HarnessLog.named(name)
@@ -81,8 +84,8 @@ class NodeGate:
                 "contentKey": k,
                 "text": self.parts[k],
                 "saidAt": SAID_AT_MS,
-                "speaker": "user",
-                "origin": "typed",
+                "speaker": self.speakers.get(k, "user"),
+                "origin": "typed" if self.speakers.get(k, "user") == "user" else "unknown",
             }
             for k in keys
             if k in self.allowed
@@ -145,7 +148,7 @@ class Stack:
     accepts: frozenset[str] | None = None
 
     async def ask(
-        self, monkeypatch: pytest.MonkeyPatch, *replies: Reply
+        self, monkeypatch: pytest.MonkeyPatch, *replies: Reply, input_text: str = QUERY
     ) -> tuple[ScriptedModelPort, Any]:
         port = ScriptedModelPort(
             ScriptedModel(ModelScript(id="b1i", turns=[Turn(reply=r) for r in replies]))
@@ -197,7 +200,7 @@ class Stack:
             org_id=w.ORG,
             session_id="ses-1",
             spec=w.pinned_spec(tool_ids=[]),
-            input_text=QUERY,
+            input_text=input_text,
         )
         _ = await driver.run_claimed(await w.claim_next(journal))
         await claimer.aclose()
@@ -326,6 +329,51 @@ async def test_b1i_an_inline_chat_run_gets_its_packet_through_node_s_gate_and_re
         or k in {"upsert_points", "create_collection", "delete_points", "delete_collection"}
     ]
     assert any(e.type == "run.completed" for e in journal.events("ses-1"))
+
+
+async def test_b1i_recall_memories_leaves_out_a_passage_the_request_holds(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Control: the same query on a run whose request does not hold the passage serves it, in a successful search.
+    port, _ = await stack.ask(monkeypatch, _recall("badge number 4471"), Reply(text="Noted."))
+    (served,) = [m for m in port.calls[1].messages if isinstance(m, ToolMessage)]
+    assert not served.is_error and RECALLED in str(served.content)
+    # The assembler hands the kernel's request observer to recall: the run's input holds the passage word for word,
+    # so the search succeeds and serves only what the request does not hold.
+    port, _ = await stack.ask(
+        monkeypatch, _recall("badge number 4471"), Reply(text="Noted."), input_text=RECALLED
+    )
+    (result,) = [m for m in port.calls[1].messages if isinstance(m, ToolMessage)]
+    text = str(result.content)
+    assert not result.is_error
+    assert RECALLED not in text, "the request holds it: not memory"
+    assert SEEDED in text, "the search still ran and served what the request does not hold"
+
+
+async def test_b1i_recall_memories_on_an_inline_chat_run_serves_an_answer_node_allows_as_the_assistant_s(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Memory v2, answer passages, on the inline path: under a Node that names ``memory_packet_answers`` (a claim
+    that accepts every feature does), the tool's search takes the person's answers too and the answer Node's gate
+    allows reaches the model marked as the assistant's, under the rule for it; the pushed packet never nominates it."""
+    from harness_core.memories.packet import ANSWER_RULE
+
+    answer = "I suggested a green badge lanyard for the visitors"
+    stack.world.authority.put(
+        w.ORG, stack.world.item(PERSON, 3, canonical_line=answer, speaker="assistant", spans=())
+    )
+    await stack.world.run(stack.world.projector().catch_up(w.ORG, PERSON))
+    await stack.world.run(stack.service.make_searchable(stack.world.index.collection))
+    stack.gate.parts["item-3"] = answer
+    stack.gate.allowed.add("item-3")
+    stack.gate.speakers["item-3"] = "assistant"
+    stack.gate.head = stack.world.authority.head(w.ORG, PERSON)
+    port, _ = await stack.ask(monkeypatch, _recall("green badge lanyard"), Reply(text="A green lanyard."))
+    assert any(c.get("via") == "tool" and "item-3" in c["contentKeys"] for c in stack.gate.calls)
+    assert not any(c.get("via") != "tool" and "item-3" in c["contentKeys"] for c in stack.gate.calls)
+    sent = _sent(port, 1)
+    assert answer in sent and 'speaker=\\"assistant\\" origin=\\"answer\\"' in sent
+    assert ANSWER_RULE.split(": it may be wrong")[0].split('"assistant"')[1] in sent
 
 
 async def test_b1i_a_part_the_gate_does_not_allow_never_reaches_the_model(

@@ -131,13 +131,15 @@ async def test_only_the_named_principals_edges_into_the_record_are_deleted(event
     proc = _processor(tx, events)
     _licensed(proc)
 
-    await proc.remove_record_permissions(_record(), ["users/u-bob", "groups/g-5", "organizations/org-1", "users/"])
+    await proc.remove_record_permissions(
+        _record(), ["users/u-bob", "groups/g-5", "sourceAccounts/a-7", "organizations/org-1", "users/"])
 
     tx.batch_delete_edges.assert_awaited_once()
     edges = tx.batch_delete_edges.await_args.args[0]
     assert edges == [
         {"from_id": "u-bob", "from_collection": "users", "to_id": "rec-1", "to_collection": "records"},
         {"from_id": "g-5", "from_collection": "groups", "to_id": "rec-1", "to_collection": "records"},
+        {"from_id": "a-7", "from_collection": "sourceAccounts", "to_id": "rec-1", "to_collection": "records"},
     ], "the organization's edge, and a name with no key, are never deleted"
     assert tx.batch_delete_edges.await_args.kwargs == {"collection": "permission"}
     _dropped_after_commit(events)

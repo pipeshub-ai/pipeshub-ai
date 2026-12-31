@@ -21,6 +21,7 @@ from harness_core.context.notes import (
 )
 from harness_core.logs import HarnessLog
 from harness_core.memories.packet import (
+    ANSWER_SHARE,
     NONE_NOTE,
     PACKET_HEADER,
     PACKET_HEADER_REF,
@@ -201,6 +202,36 @@ async def test_pk7_the_budget_keeps_whole_passages_the_person_s_own_words_first(
     assert all(p.text.endswith("about the plan") for p in packet.shown)
     roomy = choose([ANSWER, VENUE], 10_000)
     assert [p.speaker for p in roomy.shown] == ["assistant", "user"], "shown in time order once chosen"
+
+
+async def test_pk7b_answers_take_at_most_half_the_budget_before_the_person_s_words_then_fill_what_is_left() -> None:
+    """Memory v2, answer passages: ranked above the person's words, answers still leave them half the budget; with
+    room to spare, a second pass gives it to answers; with no answer, the person's words by rank as before."""
+    answers = [_passage(20 + n, f"the assistant answered point {n} of the plan in detail", speaker="assistant", day=n)
+               for n in range(6)]
+    mine = [_passage(30 + n, f"my own words number {n} about the plan", day=n) for n in range(6)]
+    cost = {p: dense_tokens(render_passage(p)) + 1 for p in (*answers, *mine)}
+    budget = dense_tokens(PACKET_HEADER) + 4 * max(cost.values())
+    packet = choose([*answers, *mine], budget)
+    spent = sum(cost[p] for p in packet.shown if p.speaker == "assistant")
+    assert spent <= budget * ANSWER_SHARE and any(p.speaker == "user" for p in packet.shown)
+    assert packet.tokens <= budget
+    roomy = choose([*answers[:2], mine[0]], 10_000)
+    assert len(roomy.shown) == 3, "the second pass fills what the person's words left"
+    tight = dense_tokens(PACKET_HEADER) + cost[mine[0]] + cost[answers[0]] + 2
+    filled = choose([answers[0], mine[0], answers[1]], tight)
+    assert {p.speaker for p in filled.shown} == {"user", "assistant"}
+    words_only = choose(mine, budget)
+    assert [p.candidate for p in words_only.shown] == sorted(
+        (p.candidate for p in mine[: len(words_only.shown)]), key=lambda c: c.content_key)
+
+
+async def test_pk7c_an_answer_renders_as_the_assistant_s_never_as_text_of_unrecorded_origin() -> None:
+    answer = _passage(40, "I suggested the lakeside venue", speaker="assistant")
+    assert render_passage(answer) == (
+        '<passage said="2026-01-01" speaker="assistant" origin="answer">I suggested the lakeside venue</passage>'
+    )
+    assert 'origin="not recorded"' in render_passage(_passage(41, "my words"))
 
 
 async def test_pk8_the_same_inputs_give_the_same_slot_byte_for_byte() -> None:

@@ -18,7 +18,7 @@ from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg.writers import KgWriter
 
-from .pg_support import new_org
+from .pg_support import exact_totals, new_org
 from .test_kg_derivation import ctx, edge, prov
 from .test_kg_projection import run, update_node
 from .test_kg_projection_races import OPS, everything2, world2
@@ -178,8 +178,8 @@ async def test_the_counters_of_one_organisation_are_never_read_or_folded_by_anot
 
 
 async def test_the_write_marks_move_the_epoch_with_every_write_keep_it_through_the_fold_and_change_no_count(pg_db) -> None:
-    """kg_0034: the rows under app_sk 0 and facet 0 are write marks, not counts. Every write to kg.records or kg.links moves the org's epoch (their sum), the fold keeps
-    it, and no count, seed or check of any connector reads them: each connector's counters are still its rows, by the listing's read and by the check."""
+    """kg_0034: the rows under app_sk 0 and facet 0 are write marks, not counts. Every write to kg.records or kg.links moves the org's epoch (their sum), a change that writes
+    neither (of a user's groups) leaves it, the fold keeps it, and no count, seed or check of any connector reads them: each connector's counters are still its rows, by the listing's read and by the check."""
     p, org = prov(pg_db), new_org()
     await world2(p, org)
     await run(p, org, await everything2(p, org))
@@ -197,17 +197,21 @@ async def test_the_write_marks_move_the_epoch_with_every_write_keep_it_through_t
     assert epoch > 0 and 0 not in apps and unseeded == []
     assert listed == recount and any(listed.values())
     rng = random.Random(3)
+    written = 0
     for _ in range(4):
-        await run(p, org, await rng.choice(OPS)(p, org))
+        st = await run(p, org, await rng.choice(OPS)(p, org))
+        writes = bool(st.records or st.records_deleted or st.links)
+        written += writes
         with ctx(org):
             moved, apps, listed, recount, unseeded = await p._q(look, None)
-        assert moved > epoch and listed == recount and unseeded == []
+        assert (moved > epoch if writes else moved == epoch) and listed == recount and unseeded == []
         await fold_all(pg_db, org)
         with ctx(org):
             folded, apps, listed, recount, unseeded = await p._q(look, None)
             marks = await p._q(lambda tx: tx.fetch("SELECT folded, n FROM kg.counts WHERE org_id = $1 AND app_sk = 0", org), None)
         assert folded == moved and listed == recount and [tuple(m) for m in marks] == [(True, moved)]
         epoch = moved
+    assert written
     for app in ("app1", "app2"):
         assert await counts.check(pg_db, org, app) == []
 
@@ -238,6 +242,7 @@ async def _page(p, org: str, user: str, **kw) -> dict:
 
 
 async def test_a_listing_counts_past_its_cap_from_the_counters_and_only_what_the_viewer_may_read(pg_db, monkeypatch) -> None:
+    exact_totals(monkeypatch, on=False)                          # what is not counted by the counters stops at the cap
     p, org = prov(pg_db), new_org()
     await _group_world(p, pg_db, org, 12)
     monkeypatch.setattr(kh_listing, "COUNT_CAP", 4)
@@ -291,11 +296,14 @@ async def _scenario_page(p, org: str, name: str) -> dict:
     return await _page(p, org, "u1", **kw)
 
 
+@pytest.mark.parametrize("cap", [True, False], ids=["capped", "exact"])
 @pytest.mark.parametrize("scenario", list(SCENARIOS))
-async def test_a_total_does_not_say_whether_a_group_the_viewer_cannot_read_hides_something(pg_db, monkeypatch, scenario: str) -> None:
+async def test_a_total_does_not_say_whether_a_group_the_viewer_cannot_read_hides_something(pg_db, monkeypatch, scenario: str, cap: bool) -> None:
     """Two connectors alike for ``u1`` (12 records and the group it reads, more than the cap): in one an unreadable group that hides its children is empty, in the other it holds a
     record ``u1`` cannot read and one it could, which the group hides. The total, its counts and whether it is capped are the same in both, for each filtered or scoped request (the unfiltered total is a follow-up). A flatten
-    below a start is counted by its own rows, never from the connector's counters (the group's 12 records, past the cap: a lower bound of 4, never the connector's 13)."""
+    below a start is counted by its own rows, never from the connector's counters (the group's 12 records, never the connector's 13): all of them by a page whose windows met them
+    all, else a lower bound past the cap."""
+    exact_totals(monkeypatch, on=not cap)
     monkeypatch.setattr(kh_listing, "COUNT_CAP", 4)
     monkeypatch.delenv("PG_KG_COUNTERS", raising=False)
     answers = []
@@ -308,7 +316,7 @@ async def test_a_total_does_not_say_whether_a_group_the_viewer_cannot_read_hides
         answers.append((page["total"], page["counts"], bool(page.get("totalCapped"))))
     assert answers[0] == answers[1], answers
     if scenario.startswith("start"):
-        assert answers[0][0] <= 12 and answers[0][2] is True, answers
+        assert answers[0][0] <= 12 and answers[0][2] is (answers[0][0] < 12), answers
 
 
 async def _own_records(p, org: str, n: int) -> list[str]:
@@ -334,6 +342,7 @@ async def test_a_capped_listing_keeps_the_exact_class_count_and_its_counts_add_u
     own = await _own_records(p, org, 6)
     await flip(pg_db, org)
     await counts.run(pg_db, org)
+    exact_totals(monkeypatch, on=False)
     monkeypatch.setattr(kh_listing, "COUNT_CAP", 4)
     monkeypatch.setenv("PG_KG_COUNTERS", "1")
     page = await _page(p, org, "u1", granted_ids=["g1", *own])

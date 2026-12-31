@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.services.graph_db.arango import connector_delete as arango_steps
+from app.services.graph_db.neo4j import connector_delete as neo4j_steps
 from tests.integration.graph_db import link_order_support as cases
 
 if TYPE_CHECKING:
@@ -127,6 +129,14 @@ async def test_each_phase_two_reading_before_the_other_save_commits_still_joins(
 
 async def test_a_trashed_target_hands_over_to_the_next_and_a_restore_takes_it_back(make_store) -> None:
     await cases.case_soft_delete_hands_over_and_restore_rejoins(await make_store())
+
+
+@pytest.mark.parametrize("links", [None, 2], ids=["whole", "links-in-slices"])
+async def test_a_deleted_connectors_target_hands_over_to_the_next(make_store, monkeypatch, links) -> None:
+    if links:      # a record with more links than one transaction takes loses them first, but not the ones to its keys
+        monkeypatch.setattr(neo4j_steps, "LINKS_PER_DELETE", links)
+        monkeypatch.setattr(arango_steps, "EDGES_PER_DELETE", links)
+    await cases.case_a_connector_delete_hands_over_to_the_next_target(await make_store())
 
 
 async def test_saves_whose_phase_two_never_ran_are_repaired_by_the_lanes(make_store) -> None:

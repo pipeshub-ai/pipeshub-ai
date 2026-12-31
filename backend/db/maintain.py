@@ -114,7 +114,7 @@ def _placement_pass(url: str) -> tuple[list[str], list[str], list[str]]:
 
 
 def _analyze_pass(url: str) -> list[str]:
-    """Delete the analyze requests the statistics already cover, then ANALYZE as the owner the kg tables still due. The migrate lock is taken only when a table is
+    """Delete the analyze requests the statistics already cover, then ANALYZE as the owner the tables still due (``kg_stats``). The migrate lock is taken only when a table is
     due, so an idle worker, or one waiting out the interval between two ANALYZEs of a table, never holds up a deployment. Returns the tables analyzed."""
     with psycopg.connect(_jobs_url(), autocommit=True) as jobs:
         kg_stats.close_covered(jobs)

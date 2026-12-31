@@ -317,7 +317,7 @@ describe('answer label: what a reader may rely on', () => {
 
 describe('answer label: never in a response', () => {
   it('drops every label field and keeps the rest of the row', () => {
-    const row = { _id: 'm1', content: 'x', labelVer: 'v1', provenance: { v: 5 }, labelHistory: [{ ver: 'v0' }], consentTo: [], shareRequests: [], audience: {} }
+    const row = { _id: 'm1', content: 'x', labelVer: 'v1', provenance: { v: 5 }, labelHistory: [{ ver: 'v0' }], consentTo: [], shareRequests: [], audience: {}, carriedThread: true }
     expect(withoutLabelFields(row)).to.deep.equal({ _id: 'm1', content: 'x', labelVer: 'v1' })
   })
 

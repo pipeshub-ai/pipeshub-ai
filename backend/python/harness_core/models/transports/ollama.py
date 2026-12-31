@@ -33,6 +33,7 @@ from harness_core.kernel.core.streaming import (
 from harness_core.kernel.core.tool_schema import ToolChoice, ToolSchema
 from harness_core.models.transports.base import LLMTransport
 from harness_core.models.transports.failures import transport_error
+from harness_core.models.transports.reply_end import check_reply_end
 from harness_core.models.transports.tool_results import (
     relocated_images,
     tool_result_text,
@@ -347,6 +348,10 @@ class OllamaTransport(LLMTransport):
             final_raw_message["tool_calls"] = stream_tool_calls
         message = self._parse_message(final_raw_message)
         stop = self._finished(done, message)
+        check_reply_end(
+            "Ollama API error (stream)", message, model=resolved_model, address=self._base_url, ended=bool(done),
+            tool_choice=tool_choice,
+        )
         yield StreamCompleteEvent(
             response=ModelResponse(message=message, usage=usage, model=resolved_model, stop_reason=stop)
         )

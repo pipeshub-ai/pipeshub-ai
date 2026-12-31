@@ -15,7 +15,9 @@ if TYPE_CHECKING:
 # text and not an image (``image_references.extract_and_replace_images``).
 _NOT_A_MISSING_ADDRESS = ("http://", "https://", "data:", "[unknown reference:")
 
-_HTML_IMAGE_LABEL = re.compile(r'<img\b[^>]*\balt="(Image_\d+)"', re.IGNORECASE)
+# The run stops at "<" as well as ">", so tags that are never closed do not each read the rest of the text (quadratic, in
+# one call that holds the GIL). No labelled tag is missed: ``extract_and_replace_images`` writes "<" in a value as "&lt;".
+_HTML_IMAGE_LABEL = re.compile(r'<img\b[^<>]*\balt="(Image_\d+)"', re.IGNORECASE)
 
 
 def lacks_web_address(url: str) -> bool:

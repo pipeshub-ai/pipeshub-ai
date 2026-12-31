@@ -89,10 +89,11 @@ export class StreamIdleError extends StreamError {
 
 /**
  * The connection ended before the answer did. Nothing says the answer failed: the server goes on with a run whose
- * reader is gone. `started` is false when not even the response came, so the request may never have arrived.
+ * reader is gone. `started` is false when not even the response came, so the request may never have arrived; `unsent`
+ * when the browser had no connection as it went, so it certainly didn't.
  */
 export class StreamDroppedError extends StreamError {
-  constructor(message: string, readonly started: boolean) {
+  constructor(message: string, readonly started: boolean, readonly unsent = false) {
     super(message);
   }
 }
@@ -188,7 +189,8 @@ export function streamFailure(
   error: unknown,
   responseStarted: boolean,
   messages: StreamErrorMessages = STREAM_ERROR_MESSAGES,
+  offline = false,
 ): StreamError {
   if (error instanceof StreamError) return error;
-  return new StreamDroppedError(responseStarted ? messages.interrupted : messages.offline, responseStarted);
+  return new StreamDroppedError(responseStarted ? messages.interrupted : messages.offline, responseStarted, offline && !responseStarted);
 }

@@ -1324,7 +1324,7 @@
     "frontend/tests/e2e/perf/volume-lists.perf.spec.ts",
     "backend/nodejs/apps/tests/modules/agent-harness/adr-ui-03-admin-list-names.test.ts"
    ],
-   "evidence": "VOL-5 Schedules (300), VOL-6 Approval policy (100), VOL-7 AI access (100), ADR-UI-03 (R30-LAT)",
+   "evidence": "VOL-5 Schedules (300), VOL-6 Approval policy (100), ADR-UI-03 (R30-LAT)",
    "lanes": [
     "e2e",
     "unit"

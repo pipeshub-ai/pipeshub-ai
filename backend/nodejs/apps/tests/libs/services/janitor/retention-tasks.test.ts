@@ -80,6 +80,11 @@ describe('janitor retention tasks', () => {
       ]]);
     });
 
+    it('keeps an account change of an older release that no pass has looked at', async () => {
+      const rows = [{ ...row('r1', 'u1', 'ACCOUNT DELETED'), unsettled: true }, row('r2', 'u1', 'ACCOUNT DELETED')];
+      expect(await trimmableActivities(activity as unknown as ActivityRepository, O1, rows)).to.deep.equal(['r2']);
+    });
+
     it('walks every organisation, removed ones too, then the rows that name none; a full page keeps its organisation', async () => {
       activity.pageOlderThan.callsFake(async (org: string | null, q: { after?: string; limit: number }) =>
         org === O1 && q.after === undefined ? Array.from({ length: q.limit }, (_, i) => row(`r${String(i).padStart(4, '0')}`, undefined)) : []);

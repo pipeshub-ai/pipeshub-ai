@@ -39,6 +39,34 @@ async def assert_a_null_clears_a_sync_point_field(provider: IGraphDBProvider, ke
     assert got.get("keep") == "k", f"a field the compare-and-set did not name was lost: {got}"
 
 
+# One of each kind of note that the SharePoint and Box connectors keep in a sync point.
+_NOTES: dict[str, dict[str, object]] = {
+    "a library's changes": {"nextLink": None, "deltaLink": "https://graph.example/d1", "filters": "8f2c", "readWith": ["5:everyone", "model:3"]},
+    "a library that is owed a listing": {"readWith": [], "owed": [2, 1_800_000_000_000, 1], "owedDrafts": "4d1e"},
+    "one whose draft settings are unread": {"readWith": None, "owed": [5, 1_800_000_000_000, 0], "owedDrafts": None},
+    "one that is owed nothing more": {"readWith": None, "owed": None, "owedDrafts": None},
+    "rights not yet followed": {"keepOnFullSync": True, "writes": 3, "owed": ["i1", "i2"], "held": ["library:12", "site:7"], "leftOut": [],
+                                "assignments": '{"i1": "9b0c"}'},
+    "ids and digests": {"keepOnFullSync": True, "ids": ["b!1", "b!2"], "emails": [], "digest": "4d1e", "missing": ["Sites.Read.All"]},
+    "a walk that is owed": {"version": 2, "reasons": ["scope"], "generation": "", "anchor_cursor": "c1", "anchor_taken_at": 0, "arrivals": True},
+}
+
+
+async def assert_every_kind_of_note_is_stored(provider: IGraphDBProvider, key: str) -> None:
+    """Each reads back as it was written, by an upsert and by the compare-and-set. PostgreSQL and ArangoDB store any JSON; Neo4j
+    refuses a map and a list of two kinds, and a note it refuses ends the sync that writes it, each time. Call inside the org's
+    context; ``key/0``... must not exist yet."""
+    for n, (kind, note) in enumerate(_NOTES.items()):
+        for write in ("upsert", "compare-and-set"):
+            if write == "upsert":
+                await provider.upsert_sync_point(f"{key}/{n}", {"n": 1, "owed": [1, 2, 3], **note}, SYNC_POINTS)
+            else:
+                assert await provider.update_sync_point_if(f"{key}/{n}", {"n": 1}, {"n": 2, **note}, SYNC_POINTS), kind
+            got = await provider.get_sync_point(f"{key}/{n}", SYNC_POINTS)
+            assert got is not None and {field: got.get(field) for field in note} == note, (kind, write, got)
+        await provider.remove_sync_point(f"{key}/{n}", SYNC_POINTS)
+
+
 async def assert_a_full_sync_prep_keeps_a_lasting_sync_point(provider: IGraphDBProvider, org: str, connector_id: str) -> None:
     """A full sync's preparation (``delete_sync_points_by_connector_id``) deletes the connector's sync points, except one
     stored with ``keepOnFullSync: true``; another connector's are untouched. Call inside the org's context; the keys

@@ -49,7 +49,7 @@ describe('openapi: AIModelRateLimit', () => {
 
   it('is named in the list of keys a read returns', () => {
     const text = readFileSync(SPEC, 'utf8')
-    expect(text).to.include('`dimensions`, `defaultReasoningEffort`, `rateLimit`')
+    expect(text).to.include('`dimensions`, `defaultReasoningEffort`, `customReasoningEffort`, `rateLimit`')
     expect(text).to.not.match(/`dimensions`, `defaultReasoningEffort`, and/)
   })
 })

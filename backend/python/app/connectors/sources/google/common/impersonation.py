@@ -77,7 +77,7 @@ async def resolve_explicit_user(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail=f"Unable to resolve user {user_id} for impersonation",
         )
-    logger.info(f"Retrieved user email {user.email} for user_id {user_id}")
+    logger.debug("Resolved the user to impersonate", extra={"target_user_id": user_id})
     return user
 
 

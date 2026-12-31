@@ -4,25 +4,35 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
+import fcntl
 import hashlib
+import logging
 import os
 import shutil
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 import yaml
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app.api.routes import local_repos
-from app.connectors.sources.local_repo import store
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.sync_dispatcher import SubmitResult
+from app.connectors.sources.local_repo import budget, cleanup, store
 from app.core.org_context import OrgContext, set_request_context
+from app.modules.code_graph.version import EDGE_RULES_VERSION
 from app.services.graph_db.conditions import NOT_TRUE, Cond
+from tests.support.eventually import until
+from tests.support.log_capture import failure_line
 
 KEY = "repo-key-0001"
 
@@ -156,6 +166,18 @@ def test_a_commit_while_a_sync_ran_before_it_is_not_reported_synced_and_restarts
     monkeypatch.setattr(local_repos, "REKICK_AFTER_MS", -1)
     assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "syncing"
     assert len(world.submitted) == n + 1  # the poll started the run the coalesced commit was waiting for
+
+
+def test_a_push_while_the_first_empty_sync_runs_is_synced_after_it_without_a_poll(world, monkeypatch):
+    """The dispatcher takes no second request for a running connector, and a repository has no saved schedule: the push is kept on
+    the connector's row, which the running sync's end reads and starts again."""
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    put_files(world, **{"a.py": "a = 1\n"})
+    running = SimpleNamespace(submit=AsyncMock(return_value=SubmitResult.DECLINED_RUNNING), is_running=AsyncMock(return_value=True))
+    monkeypatch.setattr(local_repos, "get_dispatcher", lambda: running)
+    world.graph.update_node = AsyncMock()
+    assert world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()["state"] == "syncing"
+    world.graph.update_node.assert_awaited_once_with("c1", CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_RESYNC: True})
 
 
 def test_a_commit_whose_sync_never_starts_is_reported_stuck_not_syncing_forever(world, monkeypatch):
@@ -411,13 +433,15 @@ async def test_the_graph_status_reads_this_connectors_repository_from_the_code_r
     other = CodeRepo(name="other", connector_id="c9", connector_name="Local Repository", group_id="g9")
     _set_graph(monkeypatch, [other])
     assert await real(None, "org1", "u1", "c1") == ("no_code", None)  # nothing of this connector holds a readable code file
-    ready = BuildState(last_build=123, pending=False, requested_at=None)
+    ready = BuildState(last_build=123, pending=False, requested_at=None, build_version=EDGE_RULES_VERSION)
     _set_graph(monkeypatch, [other, mine], ready)
     assert await real(None, "org1", "u1", "c1") == ("ready", 123)
     _set_graph(monkeypatch, [mine], BuildState(last_build=123, pending=True, requested_at=124))
     assert (await real(None, "org1", "u1", "c1"))[0] == "stale"
     # A later build that found nothing new kept the watermark at 123; the status counts the code as seen up to its start.
-    _set_graph(monkeypatch, [mine], BuildState(last_build=123, pending=False, requested_at=None, last_check=456))
+    _set_graph(monkeypatch, [mine], BuildState(
+        last_build=123, pending=False, requested_at=None, last_check=456, build_version=EDGE_RULES_VERSION
+    ))
     assert await real(None, "org1", "u1", "c1") == ("ready", 456)
 
 
@@ -567,7 +591,6 @@ async def test_two_concurrent_registrations_cannot_both_take_the_last_repository
 
     monkeypatch.setattr(store.Repo, "save_meta", slow_save)
     local_repos._user_register_locks.clear()
-    local_repos._register_locks.clear()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=world.app), base_url="http://t") as client:
         results = await asyncio.gather(
             client.put("/api/v1/local-repos/repo-key-aaaa", json={"name": "a"}),
@@ -598,6 +621,43 @@ def test_a_connector_that_is_really_gone_is_registered_again(world):
     world.registry.instances.clear()  # deleted: the registry and the graph both say none
     again = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
     assert again.status_code == 201 and again.json()["created"] is True
+
+
+async def test_a_delete_during_a_registration_leaves_the_repository_that_registration_makes(world, monkeypatch):
+    """The DELETE arrives while the PUT is making its connector (the marker names none yet). It waits for the registration, or finds it done:
+    it never removes the folder under it, which made the PUT answer 404 and delete its own connector."""
+    import httpx
+
+    creating, finish, held = asyncio.Event(), asyncio.Event(), threading.Event()
+    real_create, real_flock = local_repos.create_connector_instance, fcntl.flock
+
+    async def slow_create(request, graph):
+        creating.set()
+        await finish.wait()
+        return await real_create(request, graph)
+
+    def flock(fd, operation):
+        try:
+            return real_flock(fd, operation)
+        except BlockingIOError:
+            held.set()  # the DELETE is waiting for a lock the PUT holds
+            raise
+
+    monkeypatch.setattr(local_repos, "create_connector_instance", slow_create)
+    monkeypatch.setattr(fcntl, "flock", flock)
+    url = f"/api/v1/local-repos/{KEY}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=world.app), base_url="http://t") as client:
+        put = asyncio.create_task(client.put(url, json={"name": "shop"}))
+        assert await until(creating.is_set)
+        delete = asyncio.create_task(client.delete(url))
+        assert await until(lambda: delete.done() or held.is_set())
+        finish.set()
+        put, delete = await asyncio.gather(put, delete)
+    assert put.status_code == 201, put.text
+    assert delete.status_code == 202, delete.text
+    local_repos.delete_connector_instance.assert_not_awaited()
+    repo = store.Repo("org1", "u1", KEY)
+    assert repo.exists() and repo.meta()["connectorId"] == put.json()["connectorId"]
 
 
 def test_two_keys_that_share_a_prefix_get_two_connectors_even_under_one_folder_name(world):
@@ -823,10 +883,10 @@ def test_the_commit_route_asks_to_be_told_when_a_long_build_publishes_and_then_s
         before = len(world.submitted)
         repo = store.Repo("org1", "u1", KEY)
         once = local_repos._Kick()
-        local_repos._kick_when_published("org1", repo, loop, once)()  # what the build's thread runs once it has published
+        local_repos._kick_when_published("org1", world.graph, repo, loop, once)()  # what the build's thread runs once it has published
         assert len(world.submitted) == before + 1 and world.submitted[-1].connector_id == repo.meta()["connectorId"]
         assert repo.meta()["kickedAt"] > 0
-        local_repos._kick_when_published("org1", repo, loop, once)()  # the same request: not asked twice
+        local_repos._kick_when_published("org1", world.graph, repo, loop, once)()  # the same request: not asked twice
         assert len(world.submitted) == before + 1
     finally:
         loop.call_soon_threadsafe(loop.stop)
@@ -1189,6 +1249,17 @@ def test_a_delete_of_a_leftover_whose_removal_fails_again_says_its_files_could_n
     assert r.status_code == 500 and "could not be removed" in r.json()["detail"], r.text
 
 
+def _before_the_removal(monkeypatch, hook) -> None:
+    """Run ``hook`` when the DELETE calls for the removal: after its own looks, before the removal takes any lock."""
+    real = store.remove_under_registration_lock
+
+    async def removal(repo, fn, *args, **kwargs):
+        await asyncio.to_thread(hook)
+        return await real(repo, fn, *args, **kwargs)
+
+    monkeypatch.setattr(store, "remove_under_registration_lock", removal)
+
+
 @pytest.mark.parametrize("second_sees", ["no-marker-at-its-look", "marker-gone-at-its-read"])
 def test_a_second_delete_leaves_a_repository_registered_again_while_it_waited(world, monkeypatch, second_sees):
     """Two DELETEs of a key: the second meets the first one's removal (no marker), and waits for the repository lock. If the key is registered,
@@ -1196,7 +1267,7 @@ def test_a_second_delete_leaves_a_repository_registered_again_while_it_waited(wo
     _pushed(world, KEY)
     repo = store.Repo("org1", "u1", KEY)
     url = f"/api/v1/local-repos/{KEY}"
-    real_destroy, real_unclaimed, real_meta = store.Repo.destroy, store.Repo.remove_unclaimed, store.Repo.meta
+    real_destroy, real_meta = store.Repo.destroy, store.Repo.meta
     new = []
 
     def the_first_delete_ends_and_the_key_is_registered_again():
@@ -1211,11 +1282,7 @@ def test_a_second_delete_leaves_a_repository_registered_again_while_it_waited(wo
         world.c.post(f"{url}/commit")
         new[0] = store.Repo("org1", "u1", KEY).meta()["connectorId"]
 
-    def before_it_gets_the_lock(self):
-        the_first_delete_ends_and_the_key_is_registered_again()
-        return real_unclaimed(self)
-
-    monkeypatch.setattr(store.Repo, "remove_unclaimed", before_it_gets_the_lock)
+    _before_the_removal(monkeypatch, the_first_delete_ends_and_the_key_is_registered_again)
     if second_sees == "no-marker-at-its-look":
         (repo.dir / "repo.json").unlink()
     else:
@@ -1309,15 +1376,82 @@ def test_a_delete_that_can_name_no_connector_leaves_a_repository_registered_befo
 def _signal_at_the_repository_lock(monkeypatch, directory):
     """An event set when a thread other than the test's own starts to take the repository lock of ``directory``: from then on that thread does
     nothing until the lock is free, however long it took to get there."""
-    at_lock, real_enter = threading.Event(), store._RepoLock.__enter__
+    at_lock = threading.Event()
 
-    def entering(self):
-        if self.key == str(directory) and threading.current_thread() is not threading.main_thread():
-            at_lock.set()
-        return real_enter(self)
+    def signalling(real):
+        def entering(self):
+            if self.key == str(directory) and threading.current_thread() is not threading.main_thread():
+                at_lock.set()
+            return real(self)
 
-    monkeypatch.setattr(store._RepoLock, "__enter__", entering)
+        return entering
+
+    for name in ("__enter__", "enter_if_free"):
+        monkeypatch.setattr(store._RepoLock, name, signalling(getattr(store._RepoLock, name)))
     return at_lock
+
+
+def test_a_repository_registered_again_before_the_old_connectors_files_are_removed_starts_empty(world):
+    """Its connector was deleted and the clean-up of the files is still owed: the new connector must not sync what was pushed to the old one."""
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    old = repo.meta()["connectorId"]
+    world.registry.instances.pop(old)
+    r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    assert r.status_code == 201 and r.json()["state"] == "empty" and r.json()["files"] == 0, r.text
+    assert repo.meta()["connectorId"] == r.json()["connectorId"] != old and repo.file_count() == 0
+    assert repo.destroy(old) is False and repo.exists()  # the old connector's clean-up, when it comes, leaves the new one
+
+
+def test_a_registration_waits_for_the_old_repositorys_lock_only_within_its_own_wait(world, monkeypatch):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    old = repo.meta()["connectorId"]
+    world.registry.instances.pop(old)
+    monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 20)
+    real, began = store.Repo.lock_if_free, []
+
+    def lock_if_free(self):
+        began.append(True)
+        return real(self)
+
+    monkeypatch.setattr(store.Repo, "lock_if_free", lock_if_free)
+    monkeypatch.setattr(store.Repo, "file_count", lambda self: 1)  # read before the removal; it is the removal's wait that is tested
+    fd = os.open(repo.dir / ".repo.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        started = time.monotonic()
+        r = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+        took = time.monotonic() - started
+    finally:
+        os.close(fd)
+    assert r.status_code == 503 and r.json()["detail"]["reasonCode"] == "repository_busy", r.text
+    # wall-clock-ok: its own wait is 0.3 s and the lock's is 20 s; 10 s is half of that
+    assert took < 10 and len(began) > 1 and repo.meta()["connectorId"] == old
+
+
+@pytest.mark.parametrize("left", ["a gone connector's repository", "a leftover"])
+def test_a_registration_corrects_the_volumes_count_when_the_removal_found_the_stores_lock_busy(world, monkeypatch, left):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    base = repo.dir.parents[2]
+    name = str(repo.dir.relative_to(base))
+    world.registry.instances.pop(repo.meta()["connectorId"])
+    if left == "a leftover":
+        (repo.dir / "repo.json").unlink()
+    store.budget.write_summary(base, {name: 4096})
+    real, refused = store._store_lock, []
+
+    def lock(root, wait=None):
+        if wait == 0:
+            refused.append(True)
+            raise store.StoreError("repository_busy")
+        return real(root, wait)
+
+    monkeypatch.setattr(store, "_store_lock", lock)
+    assert world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}).status_code == 201
+    assert refused and store.budget.read_summary(base, store._physical_of).get(name, 0) == 0
 
 
 def test_a_delete_that_can_name_no_connector_looks_for_one_only_once_it_holds_the_repository_lock(world, monkeypatch):
@@ -1346,7 +1480,7 @@ def test_a_delete_whose_locked_read_of_a_new_marker_fails_leaves_the_repository_
     (an I/O, permission or descriptor error). Whether a connector claims it cannot be told, so nothing is removed and the DELETE is a 500."""
     _pushed(world, KEY)
     repo = store.Repo("org1", "u1", KEY)
-    real_unclaimed, real_read, real_meta = store.Repo.remove_unclaimed, Path.read_text, store.Repo.meta
+    real_read, real_meta = Path.read_text, store.Repo.meta
     (repo.dir / "repo.json").unlink()
     failing, new = [], []
 
@@ -1356,13 +1490,14 @@ def test_a_delete_whose_locked_read_of_a_new_marker_fails_leaves_the_repository_
             raise OSError(error, os.strerror(error))
         return real_read(self, *args, **kwargs)
 
-    def registered_again_first(self):
+    def registered_again_first():
+        if new:
+            return
         new.append(_registered_again(world, monkeypatch, real_meta))
         failing.append(True)
-        return real_unclaimed(self)
 
     monkeypatch.setattr(Path, "read_text", read_text)
-    monkeypatch.setattr(store.Repo, "remove_unclaimed", registered_again_first)
+    _before_the_removal(monkeypatch, registered_again_first)
     r = world.c.delete(f"/api/v1/local-repos/{KEY}")
     assert r.status_code == 500 and "could not be removed" in r.json()["detail"], r.text
     assert not failing  # the failure was met
@@ -1886,10 +2021,10 @@ def test_a_published_kick_after_the_repository_was_replaced_kicks_and_stamps_not
     try:
         before = len(world.submitted)
         # What the build's thread runs once the original repository has published, after the replacement registered.
-        local_repos._kick_when_published("org1", repo, loop, local_repos._Kick(), incarnation)()
+        local_repos._kick_when_published("org1", world.graph, repo, loop, local_repos._Kick(), incarnation)()
         assert all(spec.connector_id != "c2" for spec in world.submitted[before:])
         assert "kickedAt" not in replacement.meta()
-        loop.run_until_complete(local_repos._kick_org("org1", repo, "c1", incarnation))
+        loop.run_until_complete(local_repos._kick_org("org1", world.graph, repo, "c1", incarnation))
         assert "kickedAt" not in replacement.meta()
     finally:
         loop.close()
@@ -2068,10 +2203,37 @@ def test_a_kick_whose_stamp_fails_logs_it_once_without_raising(world, monkeypatc
 
     monkeypatch.setattr(store.Repo, "update_meta", unstampable)
     with caplog.at_level("WARNING", logger=local_repos.logger.name):
-        asyncio.run(local_repos._kick_org("org1", repo, "c1"))
+        asyncio.run(local_repos._kick_org("org1", world.graph, repo, "c1"))
     assert [s.connector_id for s in world.submitted[before:]] == ["c1"]
     lines = [r for r in caplog.records if r.getMessage() == "local_repo.kick_stamp_failed"]
     assert len(lines) == 1 and lines[0].connector_id == "c1"
+
+
+def test_a_push_during_a_sync_is_accepted_when_the_follow_up_cannot_be_noted(world, monkeypatch, caplog):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.update_meta(kickedAt=0)
+
+    async def no_graph(*_a: object) -> None:
+        raise ConnectionRefusedError("the store is down")
+
+    monkeypatch.setattr(local_repos, "submit_or_owe", no_graph)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 202, r.text
+    assert not repo.meta()["kickedAt"]  # so the next status poll starts it
+    caplog.clear()
+    with caplog.at_level("WARNING", logger=local_repos.logger.name):
+        asyncio.run(local_repos._kick_org("org1", world.graph, repo, "c1"))
+    failure_line(caplog.records, "local_repo.kick_failed", "unavailable", logging.WARNING, "the store is down")
+
+
+def test_a_kick_that_was_not_queued_is_not_stamped(world, monkeypatch):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.update_meta(kickedAt=0)
+    monkeypatch.setattr(local_repos, "submit_or_owe", AsyncMock(return_value=SubmitResult.FAILED))
+    asyncio.run(local_repos._kick_org("org1", world.graph, repo, "c1"))
+    assert not repo.meta()["kickedAt"]
 
 
 def test_a_repository_whose_registration_is_gone_is_not_the_one_its_database_names(world):
@@ -2106,7 +2268,7 @@ def test_a_kick_after_the_repository_was_deleted_does_not_make_it_again(world):
     _pushed(world, KEY)
     repo = store_mod.Repo("org1", "u1", KEY)
     repo.destroy()
-    asyncio.run(world.graph_module._kick_org("org1", repo, "c1"))
+    asyncio.run(world.graph_module._kick_org("org1", world.graph, repo, "c1"))
     assert not repo.dir.exists()
 
 
@@ -2300,3 +2462,463 @@ class TestReadyWithFailedFiles:
         assert "partial" not in schema["state"]["enum"]
         assert "partial" not in schema["note"]["description"]
         assert "`partial`" not in spec["paths"]["/local-repos/{repoKey}"]["get"]["description"]
+
+
+@contextlib.contextmanager
+def _flock_held(path: Path):
+    """``path`` locked as another server process would hold it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _busy_lock(monkeypatch, which: str):
+    """The user's registration lock, or ``KEY``'s own repository lock, held elsewhere, with a wait short enough to run out."""
+    repo = store.Repo("org1", "u1", KEY)
+    if which == "registration":
+        monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 0.2)
+        return _flock_held(repo.dir.parent.parent / ".u1.register.lock")
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.2)
+    return _flock_held(repo.dir / ".repo.lock")
+
+
+def _assert_busy(r) -> None:
+    assert r.status_code == 503 and r.headers["retry-after"] == "5", (r.status_code, r.text)
+    assert r.json() == {"detail": local_repos.BUSY} and local_repos.BUSY["reasonCode"] == "repository_busy", r.text
+
+
+def test_a_put_that_cannot_take_the_registration_lock_in_time_is_a_503_that_makes_nothing(world, monkeypatch):
+    with _busy_lock(monkeypatch, "registration"):
+        _assert_busy(world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}))
+    assert world.created == [] and not store.Repo("org1", "u1", KEY).dir.exists()
+    assert world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}).status_code == 201
+
+
+@pytest.mark.parametrize("busy", ["registration", "repository"])
+def test_a_delete_that_can_name_no_connector_and_finds_a_lock_held_is_a_503_that_changes_nothing(world, monkeypatch, busy):
+    store.Repo("org1", "u1", KEY).save_meta(name="shop", connectorId=None)
+    with _busy_lock(monkeypatch, busy):
+        _assert_busy(world.c.delete(f"/api/v1/local-repos/{KEY}"))
+    assert store.Repo("org1", "u1", KEY).exists()
+
+
+@pytest.mark.parametrize("busy", ["registration", "repository"])
+def test_a_delete_whose_connector_is_already_being_deleted_answers_202_when_a_lock_is_held(world, monkeypatch, busy):
+    """A retry would be refused as already deleting, and the connector's deletion event removes the files: the DELETE is accepted, not to be retried."""
+    _pushed(world, KEY)
+    with _busy_lock(monkeypatch, busy):
+        r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 202 and r.json() == {"repoKey": KEY, "state": "deleting"}, r.text
+    local_repos.delete_connector_instance.assert_awaited_once()
+    assert store.Repo("org1", "u1", KEY).exists()  # left for the event
+
+
+@pytest.mark.parametrize("busy", ["registration", "repository"])
+def test_a_delete_whose_connector_is_gone_and_finds_a_lock_held_is_a_503_to_retry(world, monkeypatch, busy):
+    _pushed(world, KEY)
+    world.registry.instances.clear()  # no deletion event will come for it
+    with _busy_lock(monkeypatch, busy):
+        _assert_busy(world.c.delete(f"/api/v1/local-repos/{KEY}"))
+    assert store.Repo("org1", "u1", KEY).exists()
+    local_repos.delete_connector_instance.assert_not_awaited()
+    assert world.c.delete(f"/api/v1/local-repos/{KEY}").status_code == 202
+    assert not store.Repo("org1", "u1", KEY).dir.exists()
+
+
+def test_a_limited_token_is_answered_without_waiting_for_the_registration_lock(world, monkeypatch):
+    from tests.unit.api.routes.test_connection_limit_reads import _coverage_of
+
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.save_meta(connectorId=None)  # a registration under way, which no limit names
+    with patch("app.api.connection_limit.connection_coverage", _coverage_of), _busy_lock(monkeypatch, "registration"):
+        c = _limited(world)
+        url = f"/api/v1/local-repos/{KEY}"
+        assert (c.delete(url).status_code, c.put(url, json={"name": "x"}).status_code) == (404, 403)
+
+
+async def _queued_puts(world, keys):
+    import httpx
+
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=world.app), base_url="http://t")
+    return client, [asyncio.create_task(client.put(f"/api/v1/local-repos/{k}", json={"name": "n"})) for k in keys]
+
+
+async def test_a_put_queued_behind_another_in_this_process_gives_up_after_one_wait(world, monkeypatch):
+    monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 0.2)
+    queue = local_repos._user_register_locks[("org1", "u1")] = asyncio.Lock()
+    async with queue:  # a registration ahead of it that does not finish
+        client, (put,) = await _queued_puts(world, [KEY])
+        async with client:
+            _assert_busy(await asyncio.wait_for(put, 20))
+    assert world.created == [] and not queue.locked()
+
+
+async def test_the_wait_behind_another_registration_counts_towards_the_wait_for_the_lock(world, monkeypatch):
+    """One wait covers the turn in this process and the lock across processes; two full waits would outlast the gateway."""
+    monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 30)
+    real, waits, arrived = store.registration_lock, [], asyncio.Event()
+    real_repo = local_repos._repo
+
+    def lock(user_dir, wait):
+        waits.append(wait)
+        return real(user_dir, wait)
+
+    def repo(request, key):
+        arrived.set()
+        return real_repo(request, key)
+
+    monkeypatch.setattr(store, "registration_lock", lock)
+    monkeypatch.setattr(local_repos, "_repo", repo)
+    queue = local_repos._user_register_locks[("org1", "u1")] = asyncio.Lock()
+    await queue.acquire()
+    client, (put,) = await _queued_puts(world, [KEY])
+    async with client:
+        assert await until(arrived.is_set)
+        assert await until(lambda: bool(queue._waiters))
+        queue.release()
+        assert (await put).status_code == 201
+    assert len(waits) == 1 and 0 < waits[0] < 30
+
+
+async def test_one_processs_registrations_take_turns_before_they_reach_the_file_lock(world, monkeypatch):
+    """In order, and one poller: the others wait on this process's queue, not on the file."""
+    real, entered = store.registration_lock, []
+    creating, finish = asyncio.Event(), asyncio.Event()
+    real_create = local_repos.create_connector_instance
+
+    def lock(user_dir, wait):
+        entered.append(user_dir)
+        return real(user_dir, wait)
+
+    async def slow_create(request, graph):
+        creating.set()
+        await finish.wait()
+        return await real_create(request, graph)
+
+    monkeypatch.setattr(store, "registration_lock", lock)
+    monkeypatch.setattr(local_repos, "create_connector_instance", slow_create)
+    local_repos._user_register_locks.clear()
+    client, tasks = await _queued_puts(world, ["repo-key-aaaa", "repo-key-bbbb", "repo-key-cccc"])
+    async with client:
+        assert await until(creating.is_set)
+        queue = local_repos._user_register_locks[("org1", "u1")]
+        assert await until(lambda: len(entered) > 1 or len(queue._waiters or ()) == 2)
+        assert len(entered) == 1
+        finish.set()
+        assert [r.status_code for r in await asyncio.gather(*tasks)] == [201, 201, 201]
+
+
+@pytest.mark.parametrize("write", ["save_meta", "update_meta", "clear_leftover", "rename"])
+async def test_a_cancelled_put_keeps_the_registration_lock_until_its_write_has_finished(world, monkeypatch, write):
+    repo = store.Repo("org1", "u1", KEY)
+    if write == "clear_leftover":
+        repo.dir.mkdir(parents=True)
+        (repo.dir / "left").write_text("x")
+    if write == "rename":
+        assert world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "old"}).status_code == 201
+    method = "update_meta" if write == "rename" else write
+    writing, finish, written = threading.Event(), threading.Event(), []
+    real = getattr(store.Repo, method)
+
+    def slow(self, *args, **kwargs):
+        writing.set()
+        assert finish.wait(20)
+        out = real(self, *args, **kwargs)
+        written.append(True)
+        return out
+
+    monkeypatch.setattr(store.Repo, method, slow)
+    client, (put,) = await _queued_puts(world, [KEY])
+    async with client:
+        assert await until(writing.is_set)
+        put.cancel()
+        with pytest.raises(store.StoreError):
+            async with store.registration_lock(repo.dir.parent, 0.1):
+                pass
+        finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await put
+        async with store.registration_lock(repo.dir.parent, 10):
+            assert written == [True]
+
+
+def _deleting_removes_the_connector(world) -> None:
+    async def delete(connector_id, request, graph):
+        del world.registry.instances[connector_id]
+
+    local_repos.delete_connector_instance.side_effect = delete
+
+
+def test_a_put_that_cannot_record_the_connector_it_made_deletes_it_and_can_be_retried(world, monkeypatch):
+    monkeypatch.setattr(store, "LOCK_WAIT_SECONDS", 0.2)
+    _deleting_removes_the_connector(world)
+    repo = store.Repo("org1", "u1", KEY)
+    real_create, held = local_repos.create_connector_instance, []
+
+    async def create_then_the_repository_is_held(request, graph):
+        out = await real_create(request, graph)
+        held.append(_flock_held(repo.dir / ".repo.lock"))
+        held[-1].__enter__()
+        return out
+
+    monkeypatch.setattr(local_repos, "create_connector_instance", create_then_the_repository_is_held)
+    try:
+        _assert_busy(world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}))
+    finally:
+        held.pop().__exit__(None, None, None)
+    assert world.registry.instances == {}
+    monkeypatch.setattr(local_repos, "create_connector_instance", real_create)
+    retried = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    assert retried.status_code == 201 and list(world.registry.instances) == [retried.json()["connectorId"]]
+
+
+@pytest.mark.parametrize("delete_fails", [False, True])
+def test_a_put_whose_write_of_the_connector_fails_answers_that_failure_and_leaves_no_connector(world, monkeypatch, delete_fails):
+    _deleting_removes_the_connector(world)
+    if delete_fails:
+        local_repos.delete_connector_instance.side_effect = RuntimeError("graph down")
+
+    def full(self, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(store.Repo, "update_meta", full)
+    with pytest.raises(OSError, match="No space left"):
+        world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    local_repos.delete_connector_instance.assert_awaited_once()
+    assert list(world.registry.instances) == (["c1"] if delete_fails else [])
+
+
+async def test_a_late_removal_does_not_forget_a_repository_registered_since(world, monkeypatch):
+    """A redelivered deletion event finds no folder; the key is registered and filled before it gets to forget the repository."""
+    repo = store.Repo("org1", "u1", KEY)
+    base = repo.dir.parents[2]
+    looked, go = threading.Event(), threading.Event()
+    real_forget = store.Repo.forget_removed
+
+    def slow_forget(self):
+        looked.set()
+        assert go.wait(20)
+        real_forget(self)
+
+    monkeypatch.setattr(store.Repo, "forget_removed", slow_forget)
+    config = SimpleNamespace(get_config=AsyncMock(return_value={"sync": {store.REPO_KEY: KEY}}))
+    late = asyncio.create_task(cleanup.remove_mirror(config, logging.getLogger("t"), "org1", "u1", "c-old"))
+    assert await until(looked.is_set)
+    await asyncio.to_thread(_pushed, world, KEY)
+    name = str(repo.dir.relative_to(base))
+    before = budget.read_summary(base, store._physical_of)[name]
+    with store._builds_guard:
+        store._orphans[str(repo.dir)] = []
+    go.set()
+    assert await late is True
+    assert budget.read_summary(base, store._physical_of).get(name) == before
+    assert store._orphans.pop(str(repo.dir), None) == []
+
+
+async def test_a_delete_that_waits_across_an_org_purge_leaves_no_folder_behind(world, monkeypatch):
+    import httpx
+
+    store.Repo("org1", "u1", KEY).save_meta(name="x", connectorId=None)
+    org = store.Repo("org1", "u1", KEY).dir.parent.parent
+    waiting, real_flock = threading.Event(), fcntl.flock
+
+    def flock(fd, operation):
+        try:
+            return real_flock(fd, operation)
+        except BlockingIOError:
+            waiting.set()
+            raise
+
+    with _busy_lock(monkeypatch, "registration"):
+        monkeypatch.setattr(store, "REGISTRATION_LOCK_WAIT_SECONDS", 10)
+        monkeypatch.setattr(fcntl, "flock", flock)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=world.app), base_url="http://t") as client:
+            delete = asyncio.create_task(client.delete(f"/api/v1/local-repos/{KEY}"))
+            assert await until(waiting.is_set)
+            store.remove_org_dir("org1")
+            r = await delete
+    assert r.status_code == 202, r.text
+    assert not org.exists()
+
+
+def _refuses_a_second_delete(world):
+    """As the connectors router does for a connector that is already being deleted."""
+    async def delete(connector_id, request, graph):
+        raise HTTPException(status_code=409, detail="Connector deletion is already in progress")
+
+    local_repos.delete_connector_instance.side_effect = delete
+
+
+def test_a_delete_of_a_repository_whose_connector_is_being_deleted_answers_as_the_first_did(world):
+    _pushed(world, KEY)
+    connector_id = world.c.put(f"/api/v1/local-repos/{KEY}", json={}).json()["connectorId"]
+    world.registry.instances[connector_id]["status"] = "DELETING"
+    _refuses_a_second_delete(world)
+    r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 202 and r.json() == {"repoKey": KEY, "state": "deleting"}, r.text
+    local_repos.delete_connector_instance.assert_not_awaited()
+    assert store.Repo("org1", "u1", KEY).exists()  # the deletion's event removes them
+
+
+@pytest.mark.parametrize(("status", "answer"), [("DELETING", 202), (None, 409)])
+def test_a_delete_refused_with_409_is_accepted_only_when_the_connector_is_now_being_deleted(world, status, answer):
+    """Two DELETEs can both read the connector before either marks it; any other 409 (the connector is in use) stays."""
+    _pushed(world, KEY)
+    connector_id = world.c.put(f"/api/v1/local-repos/{KEY}", json={}).json()["connectorId"]
+
+    async def delete(cid, request, graph):
+        world.registry.instances[cid]["status"] = status
+        raise HTTPException(status_code=409, detail="refused")
+
+    local_repos.delete_connector_instance.side_effect = delete
+    r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == answer, r.text
+    assert store.Repo("org1", "u1", KEY).exists() and connector_id in world.registry.instances
+
+
+@pytest.mark.parametrize("busy", [None, "registration"])
+def test_a_delete_refused_with_409_for_a_connector_that_is_gone_by_then_removes_the_files(world, monkeypatch, busy):
+    _pushed(world, KEY)
+
+    async def delete(cid, request, graph):
+        del world.registry.instances[cid]
+        raise HTTPException(status_code=409, detail="Connector deletion is already in progress")
+
+    local_repos.delete_connector_instance.side_effect = delete
+    with _busy_lock(monkeypatch, busy) if busy else contextlib.nullcontext():
+        r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    if busy:  # no event is left to come for it: retry
+        _assert_busy(r)
+    else:
+        assert r.status_code == 202, r.text
+    assert store.Repo("org1", "u1", KEY).exists() is bool(busy)
+
+
+async def test_a_delete_of_a_repository_that_has_its_connector_goes_ahead_while_a_put_of_it_runs(world, monkeypatch):
+    """The connector's deletion is not held back by the registration lock; the removal of the files is."""
+    import httpx
+
+    _pushed(world, KEY)
+    next(iter(world.registry.instances.values()))["isActive"] = False  # this PUT turns it on, holding the lock
+    turning_on, finish, deleting = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow_toggle(connector_id, request, graph):
+        turning_on.set()
+        await finish.wait()
+
+    async def delete(cid, request, graph):
+        deleting.set()
+
+    monkeypatch.setattr(local_repos, "toggle_connector_instance", slow_toggle)
+    local_repos.delete_connector_instance.side_effect = delete
+    url = f"/api/v1/local-repos/{KEY}"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=world.app), base_url="http://t") as client:
+        put = asyncio.create_task(client.put(url, json={"name": "shop"}))
+        assert await until(turning_on.is_set)
+        removal = asyncio.create_task(client.delete(url))
+        assert await until(deleting.is_set)
+        assert store.Repo("org1", "u1", KEY).exists() and not removal.done()
+        finish.set()
+        assert (await put).status_code in (200, 404)  # 404 when the files went before it read the status it answers with
+        assert (await removal).status_code == 202
+    assert not store.Repo("org1", "u1", KEY).dir.exists()
+
+
+class _ConnectorNodes:
+    """The graph writes a connector's delete request makes, over the registry's instances."""
+
+    def __init__(self, registry) -> None:
+        self.registry = registry
+
+    async def update_nodes_if(self, collection, updates, conditions):
+        for cid, fields in updates.items():
+            self.registry.instances[cid].update(fields)
+        return list(updates)
+
+    async def update_node_fields_if_match(self, cid, collection, fields, match):
+        if all(self.registry.instances[cid].get(k) == v for k, v in match.items()):
+            self.registry.instances[cid].update(fields)
+
+    async def get_document(self, cid, collection, **kwargs):
+        return self.registry.instances.get(cid)
+
+
+@pytest.mark.parametrize("second_reads", ["the mark", "the status from before the mark"])
+async def test_a_second_delete_removes_no_file_of_a_deletion_that_then_fails(world, monkeypatch, second_reads):
+    """A connector is marked DELETING before its deletion is recorded, and unmarked when it cannot be: until then nothing has
+    decided that it goes. The mark and its removal are the connectors service's own (``request_connector_delete``)."""
+    import httpx
+
+    from app.connectors.services import connector_delete_request
+
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    ((connector_id, instance),) = world.registry.instances.items()
+    instance["type"] = "Local Repository"
+    nodes, recording, fail = _ConnectorNodes(world.registry), asyncio.Event(), asyncio.Event()
+
+    async def record(*args, **kwargs):
+        recording.set()
+        await fail.wait()
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(connector_delete_request, "record_pending_storage_release", record)
+
+    async def delete(cid, request, graph):
+        if not await connector_delete_request.request_connector_delete(
+            nodes, AsyncMock(), "org1", cid, dict(world.registry.instances[cid]), config_service=None, actor="u1", logger=logging.getLogger("t"),
+        ):
+            raise HTTPException(status_code=409, detail="Connector deletion is already in progress")
+
+    local_repos.delete_connector_instance.side_effect = delete
+    if second_reads != "the mark":
+        real_get, stale = world.registry.get_connector_instance, dict(instance)
+        reads = []
+
+        async def get(connector_id, **kwargs):
+            reads.append(connector_id)
+            return dict(stale) if len(reads) == 2 else await real_get(connector_id, **kwargs)  # the second DELETE's first read came before the mark
+
+        world.registry.get_connector_instance = get
+    url = f"/api/v1/local-repos/{KEY}"
+    transport = httpx.ASGITransport(app=world.app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        first = asyncio.create_task(client.delete(url))
+        assert await until(lambda: recording.is_set() or first.done())
+        assert not first.done(), f"the first DELETE ended before it recorded the deletion: {first.result().status_code}"
+        second = await client.delete(url)
+        assert second.status_code == 202 and second.json() == {"repoKey": KEY, "state": "deleting"}, second.text
+        fail.set()
+        assert (await first).status_code == 500
+    assert instance["status"] is None and connector_id in world.registry.instances  # the connector was kept
+    assert repo.exists() and repo.file_count() == 1  # so are its files
+
+
+@pytest.mark.parametrize("meanwhile", ["DELETING", "gone"])
+@pytest.mark.parametrize("status", [403, 404, 500])
+def test_a_failure_of_the_connectors_delete_other_than_409_is_passed_on(world, status, meanwhile):
+    """Only a 409 can mean that another request is deleting it; any other failure is the answer, whatever became of the connector."""
+    _pushed(world, KEY)
+
+    async def delete(cid, request, graph):
+        if meanwhile == "gone":
+            del world.registry.instances[cid]
+        else:
+            world.registry.instances[cid]["status"] = meanwhile
+        raise HTTPException(status_code=status, detail="failed")
+
+    local_repos.delete_connector_instance.side_effect = delete
+    r = world.c.delete(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == status and r.json() == {"detail": "failed"}, r.text
+    assert store.Repo("org1", "u1", KEY).exists()
+
+
+def test_the_openapi_delete_of_a_repository_declares_the_busy_503() -> None:
+    refused = _load_spec()["paths"]["/local-repos/{repoKey}"]["delete"]["responses"]["503"]
+    assert "repository_busy" in refused["description"] and "Retry-After" in refused["headers"]
+    assert refused["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/LocalRepoRefusal"}

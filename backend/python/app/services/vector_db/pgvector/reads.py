@@ -10,6 +10,8 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
+import msgspec
+
 from app.services.permissions.scope_fields import (
     ACL_SCOPE_FIELD,
     PATH_IDS_FIELD,
@@ -33,6 +35,7 @@ _ALIVE = "NOT EXISTS (SELECT 1 FROM retrieval.point_tombstones t WHERE t.org_id 
 # paths that come from columns, so a scan asking for nothing else reads no payload
 _COLUMN_PATHS = {**PROMOTED, "connectorIds": None, "recordGroupIds": None, "rootRecordGroupIds": None, **dict.fromkeys(SCOPE_KEYS)}
 _SCOPE_COLUMNS = "g.path_ids, g.acl_scope, g.scope_stamp, g.scope_version, g.scope_generation"
+_PAYLOAD = msgspec.json.Decoder(dict)      # several times json's speed: a chat's searches read a few hundred payloads
 
 
 def encode_offset(org: str, point_sk: int) -> str:
@@ -81,7 +84,7 @@ def to_point(row: asyncpg.Record, with_payload: list[str] | None, org: str) -> V
     """The payload as the other backends return it: stored payload, ``page_content`` and the membership arrays as siblings."""
     if row["payload"] is not None:
         # points written before the scope fields moved to the group may still carry them in the payload: the group's own values (or none) win
-        stored = {k: v for k, v in json.loads(row["payload"]).items() if k not in SCOPE_KEYS}
+        stored = {k: v for k, v in _PAYLOAD.decode(row["payload"]).items() if k not in SCOPE_KEYS}
     else:      # only column paths were asked for: rebuild them from the columns
         stored = {"metadata": {"orgId": org}}
         for path, col in _COLUMN_KEYS.items():

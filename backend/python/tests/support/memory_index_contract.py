@@ -21,7 +21,11 @@ from app.core.org_context import OrgContext, for_org, spawn_detached
 from app.modules.memory_index.index import MemoryIndex, Outcome, SaidRange
 from app.modules.memory_index.items import MemoryItem, PartitionKey
 from app.modules.memory_index.passages import PASSAGE_CHARS, passages
-from app.modules.memory_index.projector import MemoryProjector, PassResult
+from app.modules.memory_index.projector import (
+    MemoryProjector,
+    MemoryRemover,
+    PassResult,
+)
 from app.modules.memory_index.search import MemorySearch, SearchOutcome
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
 from app.modules.memory_index.watermarks import ProjectionWatermarks
@@ -29,12 +33,13 @@ from app.services.messaging.config import StreamMessage
 from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
-from app.services.vector_db.collections import CollectionType
+from app.services.vector_db.collections import FIXED_NAME_TYPES, CollectionType
 from app.services.vector_db.models import (
     CollectionConfig,
     HybridSearchRequest,
     SparseVector,
 )
+from app.services.vector_db.org_delete import count_fixed_name_points, delete_filtered
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from tests.support.embedding_config import config_service as kv_config_service
 from tests.support.log_capture import failure_line
@@ -44,6 +49,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
     from app.services.vector_db.interface.vector_db import IVectorDBService
+    from app.services.vector_db.strategy import CollectionStrategy
 
 DIM = 8
 MODEL = "stub:hash"
@@ -137,7 +143,8 @@ def wake_up(org_id: str, partition: PartitionKey) -> StreamMessage:
 
 
 class World:
-    def __init__(self, service: IVectorDBService, backend: str, prefix: str | None = None, config: object | None = None) -> None:
+    def __init__(self, service: IVectorDBService, backend: str, prefix: str | None = None, config: object | None = None,
+                 strategy: CollectionStrategy | None = None) -> None:
         # Tests of one class may share a collection (``prefix`` and the KV ``config`` holding its manifest and epochs): each
         # has an org of its own, and every call pins the org.
         self.service, self.backend = service, backend
@@ -146,7 +153,7 @@ class World:
         self.config = config or kv_config_service()
         self.registry = CollectionRegistry(
             vector_db_service=service,
-            strategy=_Prefixed(self.prefix),
+            strategy=strategy or _Prefixed(self.prefix),
             collection_config_factory=lambda size: CollectionConfig(
                 embedding_size=size, enable_sparse=service.get_capabilities().supports_sparse_vectors,
             ),
@@ -242,6 +249,21 @@ class MemoryIndexContract:
 
         world.embedder.before_embed = erase_now
         await world.run(world.projector(cls).catch_up(world.org, PERSON))
+
+    async def test_a_removal_pass_deletes_what_is_gone_and_writes_nothing(self, world: World) -> None:
+        for n in (1, 2):
+            world.authority.put(world.org, world.item(PERSON, n))
+        world.authority.put(world.org, world.item(OTHER, 3))
+        for p in (PERSON, OTHER):
+            await world.run(world.projector().catch_up(world.org, p))
+        world.authority.erase(world.org, PERSON, "item-1")
+        world.authority.put(world.org, world.item(PERSON, 4))
+        remover = MemoryRemover(world.index, world.authority, logger)
+        assert await world.run(remover.catch_up(world.org, PERSON)) == PassResult(complete=True, deleted=1)
+        assert await world.held(PERSON) == {"item-2": "v1"}
+        world.authority.erase_owner(world.org, PERSON)
+        await remover.tick([world.org])
+        assert await world.held(PERSON) == {} and await world.held(OTHER) == {"item-3": "v1"}
 
     async def test_t5_redelivered_and_reordered_wake_ups_converge(self, world: World) -> None:
         handler = MemoryWakeUpHandler(world.projector(), logger)
@@ -590,6 +612,42 @@ class MemoryIndexContract:
             assert (await world.index.coverage(world.org, PERSON, world.authority.head(world.org, PERSON))).outcome is Outcome.COMPLETE
         assert await world.held(PERSON) == world.live(PERSON)
 
+    async def test_r7_a_pass_an_org_reset_overtook_during_its_embed_writes_nothing(self, world: World) -> None:
+        """The reset deleted the org's points so that its space can take the new model: a point of the outgoing model written
+        after it would hold the space. The pass reads the org's generation again after the embed and stops."""
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        world.authority.put(world.org, world.item(PERSON, 1))
+
+        async def reset_meanwhile() -> None:
+            with for_org(world.org, job="test"):
+                await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+
+        world.embedder.before_embed = reset_meanwhile
+        result = await world.run(world.projector().catch_up(world.org, PERSON))
+        assert result.complete is False
+        assert await world.held(PERSON) == {}            # nothing the overtaken pass embedded was written
+        with for_org(world.org, job="test"):
+            await world.projector().reconcile_due(world.org)
+        assert await world.held(PERSON) == world.live(PERSON) == {"item-1": "v1"}    # the next round refills the org
+
+    async def test_r7_negative_control_without_the_check_the_overtaken_pass_writes(self, world: World) -> None:
+        from app.modules.memory_index.model_change import reset_for_model_change
+
+        world.authority.put(world.org, world.item(PERSON, 1))
+
+        async def reset_meanwhile() -> None:
+            with for_org(world.org, job="test"):
+                await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
+
+        async def never(org_id: str, generation: int) -> bool:
+            return False
+
+        world.index.reset_since = never  # type: ignore[method-assign]
+        world.embedder.before_embed = reset_meanwhile
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        assert await world.held(PERSON) == {"item-1": "v1"}    # the outgoing generation's point landed after the reset
+
     async def test_r3_incremental_catch_ups_never_postpone_the_full_pass(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))
         await world.run(world.projector().catch_up(world.org, PERSON))
@@ -703,11 +761,12 @@ class MemoryIndexContract:
         real_delete = index.delete_partition
         generations: list[int] = []
 
-        async def delete_partition(org_id, partition):  # noqa: ANN202
+        async def delete_partition(org_id, partition, *, model_change=False):  # noqa: ANN202
+            assert model_change  # the reset deletes through the store's model-change delete
             if partition == OTHER:
                 raise RuntimeError("this partition's watermark cannot be deleted")
             generations.append(await index.generation(org_id))  # what a pass starting now reads
-            await real_delete(org_id, partition)
+            await real_delete(org_id, partition, model_change=model_change)
 
         index.delete_partition = delete_partition  # type: ignore[method-assign]
         with for_org(world.org, job="test"), pytest.raises(RuntimeError):
@@ -1141,6 +1200,28 @@ class MemoryIndexContract:
         assert await world.held(PERSON) == {}
         world.org = mine
         assert await world.held(PERSON) == {"item-1": "v1"}
+
+    async def test_a_deleted_orgs_points_are_all_deleted_and_counted_and_no_other_orgs(self, world: World) -> None:
+        mine, gone = world.org, uuid.uuid4().hex[:24]
+        for org in (mine, gone):
+            world.org = org
+            for partition in (PERSON, OTHER):
+                world.authority.put(org, world.item(partition, 1))
+                await world.run(world.projector().catch_up(org, partition))
+
+        async def left(org: str) -> int:
+            with for_org(org, job="test"):
+                return await count_fixed_name_points(org, world.registry, world.service)
+
+        before = await left(mine)
+        assert before == await left(gone) > 0  # counted at once, also on a store whose writes are searchable only later
+        with for_org(gone, job="test"):
+            await delete_filtered(logger, gone, world.registry, world.service, types=FIXED_NAME_TYPES)
+        assert (await left(gone), await left(mine)) == (0, before)
+        world.org = gone
+        assert await world.held(PERSON) == await world.held(OTHER) == {}
+        world.org = mine
+        assert await world.held(PERSON) == await world.held(OTHER) == {"item-1": "v1"}
 
     async def test_the_collection_is_managed_as_memory(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))

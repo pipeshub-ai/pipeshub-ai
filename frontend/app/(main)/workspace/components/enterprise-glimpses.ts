@@ -65,6 +65,18 @@ export const ENTERPRISE_GLIMPSES = {
       ],
     },
   },
+  webhooks: {
+    toolbar: { search: 'Search webhooks', button: 'Add webhook', icon: 'add' },
+    table: {
+      columns: ['Endpoint', 'Events', 'Last delivery', 'State'],
+      widths: ['1.6fr', '1.4fr', '1fr', '0.7fr'],
+      rows: [
+        ['https://hooks.acme.io/pipeshub', { tags: ['record.indexed', '+2'] }, { muted: 'Nov 18, 02:32 PM' }, { pill: 'Active', color: 'jade' }],
+        ['https://ops.acme.io/alerts', { tags: ['connector.sync_failed'] }, { muted: 'Nov 18, 11:05 AM' }, { pill: 'Active', color: 'jade' }],
+        ['https://crm.acme.io/webhooks', { tags: ['user.created', 'user.removed'] }, { muted: 'Nov 17, 05:48 PM' }, { pill: 'Failing', color: 'red' }],
+      ],
+    },
+  },
   // Shaped like the Enterprise Edition audit logs screen: Events tab, filter bar, then one row
   // per event with its action key, the actor's email and an outcome badge.
   auditLogs: {

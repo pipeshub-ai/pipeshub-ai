@@ -60,6 +60,7 @@ A cell is covered when a scenario carries the tag `cell:<group>/<kind>`. Gaps ar
 | `zoom` | item-acl | override | - | `app/connectors/sources/zoom/connector.py::ZoomConnector._build_record_group` | grep, to confirm |
 | `drupal_wiki` | item-acl | override | - | `app/connectors/sources/drupal_wiki/connector.py::DrupalWikiConnector._sync_spaces` | grep, to confirm |
 | `bookstack` | item-acl | override | - | `app/connectors/sources/bookstack/connector.py::BookStackConnector._page_record` | grep, to confirm |
+| `custom_source` | custom-source | container | the whole app while its access is limited; otherwise nowhere (a top folder does not inherit the source: graph check) | `app/connectors/sources/custom_source/graph_writes.py::_set_rule` | writer read |
 | `demo` | item-acl | override | - | `app/connectors/sources/demo/connector.py::DemoConnector` | grep, to confirm |
 
 ## Connector x change kind
@@ -121,6 +122,7 @@ A cell is covered when a scenario carries the tag `cell:<group>/<kind>`. Gaps ar
 | `zoom` | - | - | - | - | - | - | - | - | - | - | - |
 | `drupal_wiki` | - | - | - | - | - | - | - | - | - | - | - |
 | `bookstack` | - | - | - | - | - | - | - | - | - | - | - |
+| `custom_source` | 3 | 1 | 1 | 1 | 1 | 1 | - | - | - | - | - |
 | `demo` | - | - | - | - | - | - | - | - | - | - | - |
 
 ## Cells by group
@@ -228,5 +230,19 @@ A cell is covered when a scenario carries the tag `cell:<group>/<kind>`. Gaps ar
 | item-acl | owner | static | **gap** |
 | item-acl | shared | static | **gap** |
 | item-acl | not-shared | static | **gap** |
+| custom-source | combine-any | static | CUS-S-01 |
+| custom-source | combine-all | static | CUS-S-02 |
+| custom-source | inherit-none | static | CUS-S-01 |
+| custom-source | sub-folder | static | CUS-S-02 |
+| custom-source | held-person | static | CUS-S-03 |
+| custom-source | closed-source | static | CUS-S-04 |
+| custom-source | unique-grant-change | change | CUS-C-01 |
+| custom-source | restriction-change | change | CUS-C-02 |
+| custom-source | break-restore-inheritance | change | CUS-C-03 |
+| custom-source | share-removed | change | CUS-C-04 |
+| custom-source | member-grant | change | CUS-C-05 |
+| custom-source | member-change | change | CUS-C-06 |
+| custom-source | move | change | CUS-C-07 |
+| custom-source | delete | change | CUS-C-08 |
 
-35 gaps of 101 cells.
+35 gaps of 115 cells.

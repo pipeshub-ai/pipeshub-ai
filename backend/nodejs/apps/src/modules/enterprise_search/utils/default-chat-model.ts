@@ -72,7 +72,7 @@ const namesAModel = (body: Record<string, unknown>): boolean =>
 
 /**
  * What a chat that names a model not set up here is answered with: the named entry's own first model when only the
- * name is unknown, else the first entry (not the default), as `get_model_config` and `chat_model_name` in `chatbot.py` choose. Null when the
+ * name is unknown, else the default model, as `get_model_config` and `chat_model_name` in `chatbot.py` choose. Null when the
  * named model exists, or runs on a model account of its own.
  */
 const standInForUnknownModel = (
@@ -89,7 +89,7 @@ const standInForUnknownModel = (
     (entry) => name === undefined || namesOf(entry).includes(name as string),
   );
   if (known) return null;
-  return pickDefaultChatModel((keyed.length > 0 ? keyed : entries).slice(0, 1));
+  return pickDefaultChatModel(keyed.length > 0 ? keyed.slice(0, 1) : entries);
 };
 
 type KvGet = Pick<KeyValueStoreService, 'get'>;
@@ -119,6 +119,64 @@ const readAiModels = (
       : (reader ?? readStored)(keyValueStoreService, callerOrgId(req)),
     FAIL_FAST_CACHE_TIMEOUT_MS,
   ) as Promise<{ readonly llm?: unknown } | null>;
+};
+
+/** The stand-in as the build with its own models reader confirms it; null, which keeps the name as sent, when it can't. */
+const confirmedStandIn = async (
+  keyValueStoreService: KvGet,
+  req: Request,
+  standIn: DefaultChatModel,
+  llms: readonly unknown[],
+): Promise<DefaultChatModel | null> => {
+  const { routes } = conversationExtensions();
+  if (!routes.standInModel) return null;
+  try {
+    return await withTimeout(
+      routes.standInModel(keyValueStoreService, req, standIn, llms),
+      FAIL_FAST_CACHE_TIMEOUT_MS,
+    );
+  } catch (error: unknown) {
+    logger.warn('Could not check which model answers; the name stays as sent', {
+      error_class: classifyError(error),
+    });
+    return null;
+  }
+};
+
+/** What answers a request whose named model is not set up here; null when nothing needs correcting. */
+const standInFor = async (
+  keyValueStoreService: KvGet,
+  req: Request,
+  llms: unknown,
+  ownReader: boolean,
+): Promise<DefaultChatModel | null> => {
+  const model = standInForUnknownModel(
+    req.body as Record<string, unknown>,
+    llms,
+  );
+  return model !== null && ownReader
+    ? confirmedStandIn(keyValueStoreService, req, model, llms as unknown[])
+    : model;
+};
+
+/** Writes the model that answers into the request, in place of the one it named. */
+const nameModel = (
+  body: Record<string, unknown>,
+  model: DefaultChatModel,
+): void => {
+  if (namesAModel(body)) {
+    delete body.modelProvider;
+    delete body.modelFriendlyName;
+  }
+  // Field by field: the model comes from the org's settings, and only these four names are written.
+  body.modelKey = model.modelKey;
+  body.modelName = model.modelName;
+  if (model.modelProvider !== undefined) {
+    body.modelProvider = model.modelProvider;
+  }
+  if (model.modelFriendlyName !== undefined) {
+    body.modelFriendlyName = model.modelFriendlyName;
+  }
 };
 
 /** The embedding models set up for the caller, as the gates see them. */
@@ -203,23 +261,20 @@ export const fillDefaultChatModel = (container: Container) => {
       return;
     }
     // A request that names its model keeps it; it still needs one to be set up. One that is not set up is answered
-    // by a stand-in, so that is what gets recorded. A build with its own models reader may know names this list lacks.
-    const named = namesAModel(body);
+    // by a stand-in, so that is what gets recorded. A build with its own models reader may know names this list lacks,
+    // so it has the last word.
     const ownReader =
       boundReader !== undefined ||
       conversationExtensions().routes.aiModelsReader() !== undefined;
-    const model = !named
-      ? pickDefaultChatModel(aiModels?.llm)
-      : ownReader
-        ? null
-        : standInForUnknownModel(body, aiModels?.llm);
-    if (model !== null) {
-      if (named) {
-        delete body.modelProvider;
-        delete body.modelFriendlyName;
-      }
-      Object.assign(body, model);
-    }
+    const model = namesAModel(body)
+      ? await standInFor(
+          keyValueStoreService as KvGet,
+          req,
+          aiModels?.llm,
+          ownReader,
+        )
+      : pickDefaultChatModel(aiModels?.llm);
+    if (model !== null) nameModel(body, model);
     next();
   };
 };
@@ -243,6 +298,44 @@ export const requireChatModel =
       return;
     }
     next(hasNoLlm(aiModels) ? await setupRequired(req, ['llm']) : undefined);
+  };
+
+type Handler<Req extends Request> = (
+  req: Req,
+  res: Response,
+  next: NextFunction,
+) => Promise<void>;
+
+/**
+ * An agent chat's handler that first corrects a named model that is not set up to the one that answers: the org's
+ * default, never the agent's own (`get_llm_for_chat` in `agent.py`). It takes the handler's place, so a turn the agent
+ * harness took, which refuses such a model itself, never gets here.
+ */
+export const recordAnsweringModel =
+  (keyValueStoreService?: KvGet) =>
+  <Req extends Request>(handler: Handler<Req>): Handler<Req> =>
+  async (req, res, next) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    if (
+      keyValueStoreService !== undefined &&
+      body !== undefined &&
+      namesAModel(body)
+    ) {
+      try {
+        const model = await standInFor(
+          keyValueStoreService,
+          req,
+          (await readAiModels(keyValueStoreService, req))?.llm,
+          conversationExtensions().routes.aiModelsReader() !== undefined,
+        );
+        if (model !== null) nameModel(body, model);
+      } catch (error: unknown) {
+        logger.warn('Could not read the chat models; the name stays as sent', {
+          error_class: classifyError(error),
+        });
+      }
+    }
+    await handler(req, res, next);
   };
 
 /** `requireChatModel` for the harness run routes, built from the app container. */
@@ -280,6 +373,26 @@ export const requireChatModelForFiles = (
   };
 };
 
+/** Whether no embedding model is set up for the caller. False when that can't be read: the request goes on. */
+const embeddingIsMissing = async (
+  keyValueStoreService: KvGet | undefined,
+  req: Request,
+): Promise<boolean> => {
+  if (keyValueStoreService === undefined) return false;
+  try {
+    const embeddings = await withTimeout(
+      embeddingReader(keyValueStoreService, req),
+      FAIL_FAST_CACHE_TIMEOUT_MS,
+    );
+    return !Array.isArray(embeddings) || embeddings.length === 0;
+  } catch (error: unknown) {
+    logger.warn('Could not read the embedding setup; the request goes on', {
+      error_class: classifyError(error),
+    });
+    return false;
+  }
+};
+
 /**
  * What adding files needs: a storage and an embedding model that somebody chose.
  * Lets through what can't be read.
@@ -287,21 +400,10 @@ export const requireChatModelForFiles = (
 export const requireFileSetup =
   (keyValueStoreService?: KvGet): RequestHandler =>
   async (req, res, next) => {
-    let embeddingMissing = false;
-    if (keyValueStoreService !== undefined) {
-      try {
-        const embeddings = await withTimeout(
-          embeddingReader(keyValueStoreService, req),
-          FAIL_FAST_CACHE_TIMEOUT_MS,
-        );
-        embeddingMissing =
-          !Array.isArray(embeddings) || embeddings.length === 0;
-      } catch (error: unknown) {
-        logger.warn('Could not read the embedding setup; the request goes on', {
-          error_class: classifyError(error),
-        });
-      }
-    }
+    const embeddingMissing = await embeddingIsMissing(
+      keyValueStoreService,
+      req,
+    );
     let storageRefusal: unknown;
     await requireConfirmedStorage(keyValueStoreService)(req, res, (error) => {
       storageRefusal = error;
@@ -316,4 +418,18 @@ export const requireFileSetup =
         storageRefusal ? ['embedding', 'storage'] : ['embedding'],
       ),
     );
+  };
+
+/**
+ * What inviting a person needs: an embedding model that somebody chose. A member cannot set one up, so
+ * an invited member would only meet a card they cannot act on. Lets through what can't be read.
+ */
+export const requireEmbeddingModel =
+  (keyValueStoreService?: KvGet): RequestHandler =>
+  async (req, _res, next) => {
+    if (await embeddingIsMissing(keyValueStoreService, req)) {
+      next(await setupRequired(req, ['embedding']));
+      return;
+    }
+    next();
   };

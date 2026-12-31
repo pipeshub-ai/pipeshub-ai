@@ -23,6 +23,7 @@ from app.connectors.api import router as routes
 from app.connectors.sources.azure_files.connector import AzureFilesConnector
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.github_teams.filters import FiltersHelper as GitHubFilters
+from app.connectors.sources.github_teams.users import UsersSync
 from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.gitlab.filters import FiltersHelper as GitLabFilters
 from app.connectors.sources.google_cloud_storage.connector import GCSConnector
@@ -34,6 +35,7 @@ from app.connectors.sources.microsoft.outlook_individual.connector import (
 from app.connectors.sources.postgres.connector import PostgreSQLConnector
 from app.connectors.sources.slack.individual.connector import SlackIndividualConnector
 from app.connectors.sources.slack.team.connector import SlackConnector
+from app.sources.client.github.github import GitHubResponse
 from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.sources.external.azure.azure_files import AzureFilesDataSource
 from app.sources.external.gcs.gcs import GCSDataSource
@@ -76,7 +78,7 @@ def _bare(cls: type, **attrs: Any) -> Any:  # noqa: ANN401
 
 
 def _github(fail: AsyncMock) -> GitHubTeamsConnector:
-    connector = _bare(GitHubTeamsConnector, data_source=MagicMock(), runtime=MagicMock(
+    connector = _bare(GitHubTeamsConnector, connector_id="github-1", data_source=MagicMock(), runtime=MagicMock(
         refresh_token_if_needed=AsyncMock(), ds_call=fail))
     connector.filters = GitHubFilters(connector)
     return connector
@@ -177,6 +179,33 @@ async def test_a_gitlab_error_envelope_is_an_error_status_without_its_text(
     code, detail, _ = await _options_for(connector, filter_key, search=search, group_path=group_path)
     assert code == answer, (code, detail)
     assert words in str(detail) and "gitlab.internal" not in str(detail)
+
+
+@pytest.mark.parametrize(("status", "error", "answer", "words"), [
+    (None, "", 500, GENERIC_500), (401, "", 409, "Reconnect it"), (503, "", 502, "Could not reach"),
+    (429, "", 429, "Too many requests"), (403, "API rate limit exceeded", 429, "Too many requests"),
+])
+@pytest.mark.parametrize(("filter_key", "search", "context", "orgs_listed"), [
+    ("org_ids", None, None, False), ("repo_ids", None, "acme", True), ("repo_ids", None, None, True),
+    ("repo_ids", None, None, False), ("repo_ids", "widg", None, False), ("repo_ids", "widg", "acme", True),
+    ("repo_ids", "widg", None, True), ("branch", None, "acme/app", True),
+])
+async def test_a_github_error_envelope_is_an_error_status_without_its_text(
+    filter_key: str, search: str | None, context: str | None, orgs_listed: bool,
+    status: int | None, error: str, answer: int, words: str,
+) -> None:
+    """The GitHub data source returns its failure instead of raising it, with the server's address in the text."""
+    failed = GitHubResponse(
+        success=False, error=f"HTTPSConnectionPool(host='github.internal.example', port=443): {error}", status_code=status)
+    connector = _github(AsyncMock(return_value=failed))
+    connector.runtime.search_call = connector.runtime.ds_call
+    connector.sync_filters = None
+    connector.users = UsersSync(connector)
+    if orgs_listed:
+        connector.users._resolve_target_orgs = AsyncMock(return_value=([], True))
+    code, detail, _ = await _options_for(connector, filter_key, search=search, group_path=context)
+    assert code == answer, (code, detail)
+    assert words in str(detail) and "github.internal" not in str(detail)
 
 
 @pytest.mark.parametrize(("filter_key", "search"), [("group_ids", None), ("group_ids", "widg"), ("project_ids", "widg")])

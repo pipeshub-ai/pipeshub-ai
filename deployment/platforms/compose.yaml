@@ -144,9 +144,11 @@ services:
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--norc", "--eval", "db.adminCommand('ping')"]
       interval: 15s
-      timeout: 10s
+      # mongosh starts a Node.js runtime per check, which on a loaded host can take over 10s. It gives up on a server
+      # that does not answer after a few seconds, so five tries are still needed to bear a short stall.
+      timeout: 30s
       retries: 5
-      start_period: 60s
+      start_period: 240s
     logging: *logging
 
   pipeshub-redis:
@@ -168,6 +170,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 240s
     logging: *logging
 
   pipeshub-qdrant:
@@ -371,7 +374,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 30s
+      start_period: 240s
     logging: *logging
 
   pipeshub-neo4j:
@@ -407,7 +410,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 60s
+      start_period: 240s
     logging: *logging
 
 volumes:

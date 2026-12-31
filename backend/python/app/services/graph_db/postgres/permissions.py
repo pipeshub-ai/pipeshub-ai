@@ -76,13 +76,16 @@ _GRANTS_SQL = """/* pipeshub:graph.access_grants_all */ WITH acct AS (SELECT * F
 SELECT n.cid, h.to_id AS id FROM (SELECT DISTINCT to_coll, to_id, cids FROM hit) h CROSS JOIN LATERAL (SELECT n.doc->>'connectorId' AS cid FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = h.to_coll
     AND n.id = h.to_id AND NOT coalesce((n.doc->>'isDeleted')::boolean, false) OFFSET 0) n
 WHERE n.cid IS NOT NULL AND (h.cids IS NULL OR n.cid = ANY(h.cids))"""
+# The same for one connector ($8, its source accounts alone in $5-$7): the accounts linked in other connectors, and all their groups hold there, are not read.
+_APP_GRANTS_SQL = _GRANTS_SQL.replace("graph.access_grants_all", "graph.access_grants_app").replace("WHERE n.cid IS NOT NULL", "WHERE n.cid = $8")
 
 
 # The connector gate in one statement of single-table seeks by key. ``ap`` reads each grantee's edges to apps by edges_app_by_grantee (graph_0033: the edges to
-# apps by edge kind, holder, its collection, then ekey), one seek per grantee id, principal collection and kind, then each app by its key. Its predicate holds
+# apps by edge kind, holder, its collection, then ekey), one seek per grantee id and kind (a user can be in thousands of groups, so not one per principal collection
+# too: another collection's edge under the same id is dropped after it), then each app by its key. Its predicate holds
 # ``from_id >= ''``, true of every row, which this statement states: a read that leaves the holder open cannot plan on the index (a read of an app's edges by
 # to_id took graph_0032's and walked every edge to apps of its kind in the org). The seek asks for
-# ekey's order, which the primary key (same leading columns) cannot give, and the statement runs under kg.reader.seeks (no sorts), so the planner takes this
+# the index's own order, which no other index of the holder gives, and the statement runs under kg.reader.seeks (no sorts), so the planner takes this
 # index whatever the statistics say, stale ones included; the other arms' seeks by key can turn into reads by org and kind on stale statistics. The primary key puts to_coll after to_id, so a grantee's range there also holds its grants on records (an organization's: every record shared
 # with the whole org); read from each app instead, the arm walked every grant edge into every app (about 10k buffers at 3k users).
 # Its plan is generic, so it is made without knowing how large the org is. Two forms keep each check of a node a seek by its key: OFFSET 0 in an EXISTS (as a join,
@@ -92,8 +95,8 @@ WHERE n.cid IS NOT NULL AND (h.cids IS NULL OR n.cid = ANY(h.cids))"""
 # ``link``: the source accounts (a User or a SourceAccount, not withdrawn) the user authenticated as that are nodes of the graph, with their connector;
 # ``gated``: the apps of this org the grantees hold a connector permission or a user-app link on (a collection's permission only with a role it recognises, $4: a
 #   retired role reads as READER, a team's grant without a role takes the member's role in the team; a user-app row whose key is in $6,
-#   ``_gate_closed_edge_keys``, opens nothing), and the source accounts' own connectors;
-# ``linked_group``: per source account of a gated connector, the groups, roles and teams it holds a USER permission on (``n`` the account's link row).
+#   ``_gate_closed_edge_keys``, opens nothing), and the source accounts' own connectors.
+# What the source accounts are members of is not read here: a check reads it for the connectors it decides (``access.LINKED_GROUPS``).
 _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SELECT e.coll, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e WHERE e.org_id = $1
         AND e.coll IN ('permission', 'belongsTo') AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll IN ('groups', 'roles', 'teams', 'organizations')
         AND __USER_OF_ORG__),
@@ -106,11 +109,11 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
         AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = ANY($5::text[]) AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = e.to_coll
         AND u.id = e.to_id AND coalesce(u.doc->>'state', '') <> 'withdrawn' OFFSET 0)
         AND __USER_OF_ORG__),
-    ap AS MATERIALIZED (SELECT e.to_id FROM (SELECT DISTINCT id FROM gr) g CROSS JOIN unnest($3::text[]) fc(c) CROSS JOIN (VALUES ('permission'), ('userAppRelation')) k(coll)
+    ap AS MATERIALIZED (SELECT e.to_id FROM (SELECT DISTINCT id FROM gr) g CROSS JOIN (VALUES ('permission'), ('userAppRelation')) k(coll)
         CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.ekey, e.doc FROM graph.edges e
-          WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.from_coll = fc.c AND e.to_coll = 'apps' AND e.from_id >= '' ORDER BY e.ekey, e.to_id OFFSET 0) e
+          WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.to_coll = 'apps' AND e.from_id >= '' ORDER BY e.from_coll, e.ekey, e.to_id OFFSET 0) e
         CROSS JOIN LATERAL (SELECT a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = e.to_id OFFSET 0) a
-        WHERE (e.coll <> 'userAppRelation' OR e.ekey <> ALL($6::text[])) AND (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
+        WHERE e.from_coll = ANY($3::text[]) AND (e.coll <> 'userAppRelation' OR e.ekey <> ALL($6::text[])) AND (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
             SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2
               AND ut.to_coll = 'teams' AND ut.to_id = e.from_id AND ut.doc->>'type' = 'USER' LIMIT 1) END) = ANY($4::text[]))
         UNION SELECT nullif(cid, '') FROM lk WHERE nullif(cid, '') IS NOT NULL),
@@ -118,15 +121,12 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
         AND ((__LINKS_COUNT__ AND (a.doc->>'orgId' = $1 OR (a.doc->>'accessLimit' IS NOT NULL AND __APP_OF_ORG__)) AND a.id = ANY(ARRAY(SELECT to_id FROM ap)))
           OR (__ORG_LIMIT_ADMITS__ AND __APP_OF_ORG__ AND __USER_OF_ORG__))
         AND __APP_SERVED__)
-SELECT 'grantee' AS kind, c AS coll, id, NULL::text AS cid, NULL::text AS via, 0::bigint AS n FROM gr
-UNION ALL SELECT 'gated', 'apps', id, NULL, NULL, 0 FROM ga
-UNION ALL SELECT 'link', to_coll, to_id, cid, NULL, n FROM lk
-UNION ALL SELECT 'linked_group', b.to_coll, b.to_id, lk.cid, lk.to_id, lk.n FROM lk CROSS JOIN LATERAL (SELECT b.to_coll, b.to_id FROM graph.edges b WHERE b.org_id = $1
-        AND b.coll = 'permission' AND b.from_coll = lk.to_coll AND b.from_id = lk.to_id AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER' OFFSET 0) b
-    WHERE lk.cid IN (SELECT id FROM ga) AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id OFFSET 0)
+SELECT 'grantee' AS kind, c AS coll, id, NULL::text AS cid, 0::bigint AS n FROM gr
+UNION ALL SELECT 'gated', 'apps', id, NULL, 0 FROM ga
+UNION ALL SELECT 'link', to_coll, to_id, cid, n FROM lk
 ORDER BY kind, n, id""".replace("__APP_SERVED__", sql_app_served("a")).replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).replace(
     "__USER_OF_ORG__", "EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = (SELECT 'users'::text) AND u.id = $2 AND u.doc->>'orgId' = $1)").replace(
-    "__LINKS_COUNT__", access_sql.links_count("a", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = (SELECT 'users'::text) AND u.id = $2)")).replace(
+    "__LINKS_COUNT__", access_sql.links_count("a", "$1", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = (SELECT 'users'::text) AND u.id = $2)", "$2")).replace(
     "__ORG_LIMIT_ADMITS__", access_sql.org_limit_admits("a", "$1", "$2"))
 # Every arm needs the user's own row of this org (__USER_OF_ORG__: its orgId names the org), as ``kh_user_ok`` on ArangoDB and ``cypher_user_in_org``
 # on Neo4j: without it the user is no grantee, holds no link and gates nothing, so ``_gate_rows`` answers None. The edges and links above to an app
@@ -283,33 +283,30 @@ class PermissionsMixin(PgBase):
         gate = await self._gate_rows(tx, org, user_key)
         return None if gate is None else gate[:3]
 
-    async def _gate_rows(self, tx: Tx, org: str, user_key: str) -> tuple[list[str], list[str], list[Any], dict[str, list[tuple[str, str]]]] | None:
+    async def _gate_rows(self, tx: Tx, org: str, user_key: str) -> tuple[list[str], list[str], list[Any], dict[str, access_sql.LinkedHolders]] | None:
         """:data:`_GATE_SQL` read and shaped: the grantees (the user, then its groups, roles, teams and organizations, each sorted), the gated apps, the live source
-        accounts (in edge order) and, per gated connector, the (collection, id) of those accounts and of their groups, roles and teams (``linked``, as
-        :meth:`_check_gate` hands the check): a node sharing another's id holds nothing."""
+        accounts (in edge order) and, per gated connector, the (collection, id) of those accounts (``linked``, as :meth:`_check_gate` hands the check, which reads
+        their groups, roles and teams where it needs them): a node sharing another's id holds nothing."""
         async with seeks(tx, generic_plan=True):     # read once or more per tool call of a chat: planned each time, it cost 30x its run
             rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS),
                                   list(self._gate_closed_edge_keys()))
         by: dict[str, dict[str, list[str]]] = {}
         links: list[dict[str, Any]] = []
-        badges: dict[int, list[tuple[str, str]]] = {}
         gated: list[str] = []
         for r in rows:
             if r["kind"] == "grantee":
                 by.setdefault(r["coll"], {}).setdefault("ids", []).append(r["id"])
             elif r["kind"] == "gated":
                 gated.append(r["id"])
-            elif r["kind"] == "link":
-                links.append({"to_coll": r["coll"], "to_id": r["id"], "cid": r["cid"], "n": r["n"]})
             else:
-                badges.setdefault(r["n"], []).append((r["coll"], r["id"]))
+                links.append({"to_coll": r["coll"], "to_id": r["id"], "cid": r["cid"], "n": r["n"]})
         grantees = [*sorted(by.get("users", {}).get("ids", [])), *(i for coll in ("groups", "roles", "teams", "organizations") for i in sorted(by.get(coll, {}).get("ids", [])))]
         if user_key not in grantees:
             return None
-        linked: dict[str, list[tuple[str, str]]] = {}
+        linked: dict[str, access_sql.LinkedHolders] = {}
         for lk in links:
             if lk["cid"] and lk["cid"] in gated:
-                linked.setdefault(lk["cid"], []).extend([(lk["to_coll"], lk["to_id"]), *badges.get(lk["n"], [])])
+                linked.setdefault(lk["cid"], access_sql.LinkedHolders()).add((lk["to_coll"], lk["to_id"]))
         return grantees, gated, links, linked
 
     async def get_knowledge_hub_access_v3(self, user_key: str, org_id: str, *, transaction: str | None = None,
@@ -337,12 +334,19 @@ class PermissionsMixin(PgBase):
 
     async def _check_gate(self, tx: Tx, org: str, user_key: str) -> dict[str, Any]:
         """The access a check reads when the caller holds none: the gate of ``get_knowledge_hub_access_v3`` without its grants (``linked`` instead), so the check reads the grants
-        of the nodes it decides (``access.Grants``), not every grant the user holds. Read in the check's own snapshot (``_kh_v3_accessible_rows``), in one statement."""
+        of the nodes it decides (``access.Grants``), not every grant the user holds, nor every group of every source account. Read in the check's own snapshot
+        (``_kh_v3_accessible_rows``), in one statement."""
         gate = await self._gate_rows(tx, org, user_key)
         if gate is None:
             return dict(_NO_ACCESS)
         grantees, gated, _, linked = gate
         return {"grantee_ids": grantees, "gated_app_ids": gated, "linked": linked}
+
+    async def _app_grants(self, tx: Tx, org: str, access: dict[str, Any], app_id: str) -> list[str]:
+        """``app_id``'s bucket of ``get_knowledge_hub_access_v3``, for a gate :meth:`_check_gate` read in this unit."""
+        accounts = [(coll, i) for coll, i in access["linked"].get(app_id, ()) if coll in access_sql.SOURCE_ACCOUNT_COLLS]      # their groups, if a check read them, the read finds itself
+        return [r["id"] for r in await tx.fetch(_APP_GRANTS_SQL, org, access["grantee_ids"], access_sql.PRINCIPALS, list(ORG_SHARE_PERMISSION_TYPES),
+                                                [i for _, i in accounts], [app_id] * len(accounts), [coll for coll, _ in accounts], app_id)]
 
     async def _kh_v3_accessible_rows(self, user_key: str, org_id: str, node_ids: list[str], virtual_record_ids: list[str], *,
                                      access: dict[str, Any] | None, transaction: str | None,
@@ -741,7 +745,9 @@ class PermissionsMixin(PgBase):
         """The highest role the user holds on a record or record group: their own grant, a group's, a role's, a team's (never above WRITER) or the
         organization's, on the node or on what it inherits from (20 hops) or the collection it belongs to (on the node alone when its rule needs a grant
         of its own, read in the same statement); a source account the user authenticated as counts inside that connector with its own and its groups'
-        grants, not an organisation's (the access check's rule). ``(role, source)``, a retired role read as READER; None when no grant gives one."""
+        grants, not an organisation's (the access check's rule). ``(role, source)``, a retired role read as READER; None when no grant gives one.
+        An organisation's grant is looked up for its target and a team's from the user's own memberships (LATERAL ... OFFSET 0), whatever the statistics say: joined, the planner
+        read every record an organisation shares with all its members, and every member of every team, once per target."""
         rows = await tx.fetch("""/* pipeshub:graph.node_roles */ WITH RECURSIVE anc(coll, id, depth, own_only) AS (
               SELECT n.coll, n.id, 0, coalesce(n.doc->>'accessRule', 'OPEN') IN ('RESTRICTED', 'PARENT_AND_GRANT') FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3
               UNION
@@ -751,9 +757,9 @@ class PermissionsMixin(PgBase):
             targets AS (
               SELECT a.coll, a.id, CASE WHEN a.coll = 'apps' THEN a.id ELSE x.doc->>'connectorId' END AS cid FROM (
                 SELECT coll, id FROM anc WHERE depth = 0 OR coll IN ('recordGroups', 'apps')
-                UNION SELECT b.to_coll, b.to_id FROM graph.edges b JOIN graph.nodes k ON k.org_id = $1 AND k.coll = 'apps' AND k.id = b.to_id AND k.doc->>'type' = 'KB'
-                  JOIN anc s0 ON s0.depth = 0 AND NOT s0.own_only
-                  WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = $2 AND b.from_id = $3) a
+                UNION SELECT b.to_coll, b.to_id FROM anc s0 CROSS JOIN LATERAL (SELECT b.to_coll, b.to_id FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = $2
+                    AND b.from_id = $3 OFFSET 0) b
+                  JOIN graph.nodes k ON k.org_id = $1 AND k.coll = 'apps' AND k.id = b.to_id AND k.doc->>'type' = 'KB' WHERE s0.depth = 0 AND NOT s0.own_only) a
               LEFT JOIN graph.nodes x ON x.org_id = $1 AND x.coll = a.coll AND x.id = a.id),
             -- the user (cid null), and each linked account with its link's connector
             principals AS (
@@ -773,18 +779,18 @@ class PermissionsMixin(PgBase):
               WHERE EXISTS (SELECT 1 FROM principals pr JOIN graph.edges m ON m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = pr.coll AND m.from_id = pr.id
                 AND m.to_coll = p.from_coll AND m.to_id = p.from_id AND m.doc->>'type' = 'USER' WHERE pr.cid IS NULL OR pr.cid = t.cid)
             UNION ALL
-            SELECT 'team', t.coll, t.id, p.doc->>'role', __MEMBER_ROLE__, NULL FROM targets t
-              JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'teams' AND p.to_coll = t.coll AND p.to_id = t.id AND p.doc->>'type' = 'TEAM'
-              JOIN graph.nodes g ON g.org_id = $1 AND g.coll = 'teams' AND g.id = p.from_id
-              JOIN principals pr ON pr.cid IS NULL OR pr.cid = t.cid
-              JOIN graph.edges m ON m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = pr.coll AND m.from_id = pr.id AND m.to_coll = 'teams' AND m.to_id = p.from_id
-                AND m.doc->>'type' = 'USER'
+            SELECT 'team', t.coll, t.id, p.role, __MEMBER_ROLE__, NULL FROM principals pr
+              CROSS JOIN LATERAL (SELECT m.to_id, m.doc FROM graph.edges m WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = pr.coll AND m.from_id = pr.id
+                AND m.to_coll = 'teams' AND m.doc->>'type' = 'USER' OFFSET 0) m
+              JOIN targets t ON pr.cid IS NULL OR pr.cid = t.cid
+              CROSS JOIN LATERAL (SELECT p.doc->>'role' AS role FROM graph.edges p JOIN graph.nodes g ON g.org_id = $1 AND g.coll = 'teams' AND g.id = p.from_id
+                WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'teams' AND p.from_id = m.to_id AND p.to_coll = t.coll AND p.to_id = t.id AND p.doc->>'type' = 'TEAM' OFFSET 0) p
             UNION ALL
-            SELECT 'org', t.coll, t.id, p.doc->>'role', NULL, NULL FROM targets t JOIN principals pr ON pr.cid IS NULL
+            SELECT 'org', t.coll, t.id, p.role, NULL, NULL FROM targets t JOIN principals pr ON pr.cid IS NULL
               JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'users' AND b.from_id = pr.id AND b.to_coll = 'organizations' AND b.doc->>'entityType' = 'ORGANIZATION'
               JOIN graph.nodes o ON o.org_id = $1 AND o.coll = 'organizations' AND o.id = b.to_id
-              JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'organizations' AND p.from_id = o.id AND p.to_coll = t.coll AND p.to_id = t.id
-                AND p.doc->>'type' = 'ORG' AND coalesce(p.doc->>'role', '') <> ''""".replace("__MEMBER_ROLE__", _MEMBER_ROLE), org, coll, node_id, user_key)
+              CROSS JOIN LATERAL (SELECT p.doc->>'role' AS role FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'organizations' AND p.from_id = o.id
+                AND p.to_coll = t.coll AND p.to_id = t.id AND p.doc->>'type' = 'ORG' AND coalesce(p.doc->>'role', '') <> '' OFFSET 0) p""".replace("__MEMBER_ROLE__", _MEMBER_ROLE), org, coll, node_id, user_key)
         return _best_role(rows, coll, node_id, ranks)
 
     async def _roles_on(self, tx: Tx, org: str, user_key: str, coll: str, node_ids: list[str], ranks: dict[str, int] = _CTX_RANK) -> dict[str, tuple[str, str] | None]:
@@ -802,9 +808,9 @@ class PermissionsMixin(PgBase):
             targets(origin, coll, id, cid) AS (
               SELECT a.origin, a.coll, a.id, CASE WHEN a.coll = 'apps' THEN a.id ELSE x.doc->>'connectorId' END FROM (
                 SELECT origin, coll, id FROM anc WHERE depth = 0 OR coll IN ('recordGroups', 'apps')
-                UNION SELECT b.from_id, b.to_coll, b.to_id FROM graph.edges b JOIN graph.nodes k ON k.org_id = $1 AND k.coll = 'apps' AND k.id = b.to_id AND k.doc->>'type' = 'KB'
-                  JOIN anc s0 ON s0.origin = b.from_id AND s0.depth = 0 AND NOT s0.own_only
-                  WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = $2 AND b.from_id = ANY($3::text[])) a
+                UNION SELECT s0.origin, b.to_coll, b.to_id FROM anc s0 CROSS JOIN LATERAL (SELECT b.to_coll, b.to_id FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'belongsTo'
+                    AND b.from_coll = $2 AND b.from_id = s0.origin OFFSET 0) b
+                  JOIN graph.nodes k ON k.org_id = $1 AND k.coll = 'apps' AND k.id = b.to_id AND k.doc->>'type' = 'KB' WHERE s0.depth = 0 AND NOT s0.own_only) a
               LEFT JOIN graph.nodes x ON x.org_id = $1 AND x.coll = a.coll AND x.id = a.id),
             principals(origin, coll, id, cid) AS (
               SELECT o.origin, u.coll, u.id, NULL::text FROM o JOIN graph.nodes u ON u.org_id = $1 AND u.coll = 'users' AND u.id = $4
@@ -824,45 +830,53 @@ class PermissionsMixin(PgBase):
               WHERE EXISTS (SELECT 1 FROM principals pr JOIN graph.edges m ON m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = pr.coll AND m.from_id = pr.id
                 AND m.to_coll = p.from_coll AND m.to_id = p.from_id AND m.doc->>'type' = 'USER' WHERE pr.origin = t.origin AND (pr.cid IS NULL OR pr.cid = t.cid))
             UNION ALL
-            SELECT t.origin, 'team', t.coll, t.id, p.doc->>'role', __MEMBER_ROLE__, NULL FROM targets t
-              JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'teams' AND p.to_coll = t.coll AND p.to_id = t.id AND p.doc->>'type' = 'TEAM'
-              JOIN graph.nodes g ON g.org_id = $1 AND g.coll = 'teams' AND g.id = p.from_id
-              JOIN principals pr ON pr.origin = t.origin AND (pr.cid IS NULL OR pr.cid = t.cid)
-              JOIN graph.edges m ON m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = pr.coll AND m.from_id = pr.id AND m.to_coll = 'teams' AND m.to_id = p.from_id
-                AND m.doc->>'type' = 'USER'
+            SELECT t.origin, 'team', t.coll, t.id, p.role, __MEMBER_ROLE__, NULL FROM principals pr
+              CROSS JOIN LATERAL (SELECT m.to_id, m.doc FROM graph.edges m WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = pr.coll AND m.from_id = pr.id
+                AND m.to_coll = 'teams' AND m.doc->>'type' = 'USER' OFFSET 0) m
+              JOIN targets t ON t.origin = pr.origin AND (pr.cid IS NULL OR pr.cid = t.cid)
+              CROSS JOIN LATERAL (SELECT p.doc->>'role' AS role FROM graph.edges p JOIN graph.nodes g ON g.org_id = $1 AND g.coll = 'teams' AND g.id = p.from_id
+                WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'teams' AND p.from_id = m.to_id AND p.to_coll = t.coll AND p.to_id = t.id AND p.doc->>'type' = 'TEAM' OFFSET 0) p
             UNION ALL
-            SELECT t.origin, 'org', t.coll, t.id, p.doc->>'role', NULL, NULL FROM targets t JOIN principals pr ON pr.origin = t.origin AND pr.cid IS NULL
+            SELECT t.origin, 'org', t.coll, t.id, p.role, NULL, NULL FROM targets t JOIN principals pr ON pr.origin = t.origin AND pr.cid IS NULL
               JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'users' AND b.from_id = pr.id AND b.to_coll = 'organizations' AND b.doc->>'entityType' = 'ORGANIZATION'
               JOIN graph.nodes o2 ON o2.org_id = $1 AND o2.coll = 'organizations' AND o2.id = b.to_id
-              JOIN graph.edges p ON p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'organizations' AND p.from_id = o2.id AND p.to_coll = t.coll AND p.to_id = t.id
-                AND p.doc->>'type' = 'ORG' AND coalesce(p.doc->>'role', '') <> ''""".replace("__MEMBER_ROLE__", _MEMBER_ROLE), org, coll, ids, user_key)
+              CROSS JOIN LATERAL (SELECT p.doc->>'role' AS role FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'organizations' AND p.from_id = o2.id
+                AND p.to_coll = t.coll AND p.to_id = t.id AND p.doc->>'type' = 'ORG' AND coalesce(p.doc->>'role', '') <> '' OFFSET 0) p""".replace("__MEMBER_ROLE__", _MEMBER_ROLE), org, coll, ids, user_key)
         by_origin: dict[str, list] = {i: [] for i in ids}
         for r in rows:
             by_origin[r["origin"]].append(r)
         return {i: _best_role(by_origin[i], coll, i, ranks) for i in ids}
 
-    async def _app_role(self, tx: Tx, org: str, user_key: str, app_id: str) -> str | None:
-        """The user's role on an app (a connector or a collection); None when nothing relates them."""
+    async def _app_roles(self, tx: Tx, org: str, user_key: str, app_ids: list[str]) -> dict[str, str | None]:
+        """The user's role on each of these apps (a connector or a collection), read for all of them at once; None when nothing relates them. The user's and their teams' edges to apps
+        are read from their side, one range each: an app's own holds every user linked to it."""
         user = await tx.fetchrow("/* pipeshub:graph.ctx_user */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND id = $2", org, user_key)
-        app = await tx.fetchrow("/* pipeshub:graph.ctx_app */ SELECT doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = $2", org, app_id)
-        if not user or not app:
-            return None
-        u, a = _doc(user["doc"]), _doc(app["doc"])
-        rows = await tx.fetch("""/* pipeshub:graph.ctx_app_edges */ SELECT 'own' AS kind, NULL::text AS role, NULL::text AS member_role FROM graph.edges e
-              WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'apps' AND e.to_id = $3
-            UNION ALL SELECT 'own', NULL, NULL FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'authenticatedAs' AND e.from_coll = 'users' AND e.from_id = $2
-              AND e.to_coll IN ('users', 'sourceAccounts') AND e.doc->>'connectorId' = $3
-              AND NOT EXISTS (SELECT 1 FROM graph.nodes s WHERE s.org_id = e.org_id AND s.coll = e.to_coll AND s.id = e.to_id AND s.doc->>'state' = 'withdrawn')
-            UNION ALL SELECT 'team_rel', NULL, NULL FROM graph.edges m JOIN graph.nodes t ON t.org_id = m.org_id AND t.coll = 'teams' AND t.id = m.to_id
-              JOIN graph.edges e ON e.org_id = m.org_id AND e.coll = 'userAppRelation' AND e.from_coll = 'teams' AND e.from_id = t.id AND e.to_coll = 'apps' AND e.to_id = $3
-              WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = 'users' AND m.from_id = $2 AND m.to_coll = 'teams' AND m.doc->>'type' = 'USER'
-            UNION ALL SELECT 'direct', p.doc->>'role', NULL FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = 'users' AND p.from_id = $2
-              AND p.to_coll = 'apps' AND p.to_id = $3 AND p.doc->>'type' = 'USER'
-            UNION ALL SELECT 'team_grant', g.doc->>'role', m.doc->>'role' FROM graph.edges m JOIN graph.nodes t ON t.org_id = m.org_id AND t.coll = 'teams' AND t.id = m.to_id
-              JOIN graph.edges g ON g.org_id = m.org_id AND g.coll = 'permission' AND g.from_coll = 'teams' AND g.from_id = t.id AND g.to_coll = 'apps' AND g.to_id = $3
-                AND g.doc->>'type' = 'TEAM'
-              WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = 'users' AND m.from_id = $2 AND m.to_coll = 'teams' AND m.doc->>'type' = 'USER'""",
-                              org, user_key, app_id)
+        apps = {r["id"]: _doc(r["doc"]) for r in await tx.fetch("/* pipeshub:graph.ctx_app */ SELECT id, doc FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' AND id = ANY($2::text[])",
+                                                                org, app_ids)} if user else {}
+        if not apps:
+            return dict.fromkeys(app_ids)
+        by: dict[str, list[Any]] = {a: [] for a in app_ids}
+        for r in await tx.fetch("""/* pipeshub:graph.ctx_app_edges */ WITH h AS MATERIALIZED (SELECT 'users' AS coll, $2::text AS id, NULL::text AS role
+              UNION ALL SELECT m.to_coll, m.to_id, m.doc->>'role' FROM graph.edges m JOIN graph.nodes t ON t.org_id = m.org_id AND t.coll = 'teams' AND t.id = m.to_id
+              WHERE m.org_id = $1 AND m.coll = 'permission' AND m.from_coll = 'users' AND m.from_id = $2 AND m.to_coll = 'teams' AND m.doc->>'type' = 'USER')
+            SELECT e.to_id AS app, CASE h.coll WHEN 'users' THEN 'own' ELSE 'team_rel' END AS kind, NULL::text AS role, NULL::text AS member_role FROM h CROSS JOIN LATERAL (
+              SELECT e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = h.coll AND e.from_id = h.id AND e.from_id >= '' AND e.to_coll = 'apps' OFFSET 0) e
+              WHERE e.to_id = ANY($3::text[])
+            UNION ALL SELECT p.to_id, CASE h.coll WHEN 'users' THEN 'direct' ELSE 'team_grant' END, p.role, h.role FROM h CROSS JOIN LATERAL (
+              SELECT p.to_id, p.doc->>'role' AS role, p.doc->>'type' AS t FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'permission' AND p.from_coll = h.coll AND p.from_id = h.id
+                AND p.from_id >= '' AND p.to_coll = 'apps' OFFSET 0) p
+              WHERE p.to_id = ANY($3::text[]) AND p.t = CASE h.coll WHEN 'users' THEN 'USER' ELSE 'TEAM' END
+            UNION ALL SELECT e.doc->>'connectorId', 'own', NULL, NULL FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'authenticatedAs' AND e.from_coll = 'users' AND e.from_id = $2
+              AND e.to_coll IN ('users', 'sourceAccounts') AND e.doc->>'connectorId' = ANY($3::text[])
+              AND NOT EXISTS (SELECT 1 FROM graph.nodes s WHERE s.org_id = e.org_id AND s.coll = e.to_coll AND s.id = e.to_id AND s.doc->>'state' = 'withdrawn')""",
+                                org, user_key, app_ids):
+            by[r["app"]].append(r)
+        u = _doc(user["doc"])
+        return {i: self._app_role(u, apps[i], rows) if i in apps else None for i, rows in by.items()}
+
+    @staticmethod
+    def _app_role(u: dict[str, Any], a: dict[str, Any], rows: list[Any]) -> str | None:
+        """The role user ``u`` has on app ``a`` by the edges ``rows`` that relate them (:meth:`_app_roles`)."""
         kinds = {r["kind"] for r in rows}
         direct = [r["role"] for r in rows if r["kind"] == "direct"]
         team_roles = set()
@@ -915,7 +929,7 @@ class PermissionsMixin(PgBase):
                     return _ctx_perms("ADMIN" if admin else "MEMBER", admin=admin)
                 coll = {"record": "records", "recordGroup": "recordGroups", "app": "apps"}[graph_type]
                 if graph_type == "app":
-                    return _ctx_perms(await self._app_role(tx, org, user_key, parent_id) or "READER")
+                    return _ctx_perms((await self._app_roles(tx, org, user_key, [parent_id]))[parent_id] or "READER")
                 got = await self._role_on(tx, org, user_key, coll, parent_id)
                 return _ctx_perms(got[0] if got else "READER")
             return await self._q(go, transaction)

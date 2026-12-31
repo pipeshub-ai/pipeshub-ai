@@ -26,7 +26,10 @@ from app.connectors.core.registry.filters import (
 from app.connectors.sources.github_teams.filters import FiltersHelper
 from app.connectors.sources.github_teams.repos import ReposSync
 from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
+from app.modules.parsers.code_parser.path_policy import PathPolicy as _PathPolicy
+from app.modules.parsers.code_parser.path_policy import rules_key as _rules_key
 from app.sources.external.github.github_async import GitHubAsyncDataSource
+from app.utils.api_call import ApiCallError
 from tests.support.log_capture import warnings_of
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
@@ -34,6 +37,8 @@ from tests.unit.connectors.sources.test_github_teams.conftest import (
     make_repo,
     ok_response,
 )
+
+_RULES = _rules_key(_PathPolicy())  # a checkpoint written under this build's built-in rules (one walk owed otherwise)
 
 pytestmark = pytest.mark.anyio
 
@@ -108,7 +113,7 @@ class TestSyncRouting:
         checkpoint = c.record_sync_point.update_sync_point.await_args.args[1]
         # The key predates branch selection; it now holds the synced branch.
         assert checkpoint == {
-            "last_commit_sha": "head-sha", "default_branch": "release/2.x", "full_name": "acme/widgets",
+            "builtin_rules": _RULES, "last_commit_sha": "head-sha", "default_branch": "release/2.x", "full_name": "acme/widgets",
             "exclude_meaning": EXCLUDE_MEANING_VERSION,
         }
 
@@ -117,7 +122,7 @@ class TestSyncRouting:
         c.sync_filters = _branch_filters(["release/2.x"])
         c.runtime.ds_call = AsyncMock(return_value=_branch("head-sha"))
         c.record_sync_point.read_sync_point = AsyncMock(
-            return_value={"last_commit_sha": "old-sha", "default_branch": "main"},
+            return_value={"builtin_rules": _RULES, "last_commit_sha": "old-sha", "default_branch": "main"},
         )
         c.record_sync_point.update_sync_point = AsyncMock()
         sync = _sync(c)
@@ -136,7 +141,7 @@ class TestSyncRouting:
         c.sync_filters = _branch_filters(["release/2.x"])
         c.runtime.ds_call = AsyncMock(return_value=_branch("head-sha"))
         c.record_sync_point.read_sync_point = AsyncMock(
-            return_value={"last_commit_sha": "old-sha", "default_branch": "main"},
+            return_value={"builtin_rules": _RULES, "last_commit_sha": "old-sha", "default_branch": "main"},
         )
         c.record_sync_point.update_sync_point = AsyncMock()
         sync = _sync(c)
@@ -152,7 +157,7 @@ class TestSyncRouting:
         c.sync_filters = _branch_filters(["release/2.x"])
         c.runtime.ds_call = AsyncMock(return_value=_branch("head-sha"))
         c.record_sync_point.read_sync_point = AsyncMock(
-            return_value={"last_commit_sha": "head-sha", "default_branch": "main"},
+            return_value={"builtin_rules": _RULES, "last_commit_sha": "head-sha", "default_branch": "main"},
         )
         c.record_sync_point.update_sync_point = AsyncMock()
         sync = _sync(c)
@@ -168,7 +173,7 @@ class TestSyncRouting:
         c.sync_filters = _branch_filters(["release/2.x"])
         c.runtime.ds_call = AsyncMock(return_value=_branch("head-sha"))
         c.record_sync_point.read_sync_point = AsyncMock(
-            return_value={"last_commit_sha": "old-sha", "default_branch": "release/2.x"},
+            return_value={"builtin_rules": _RULES, "last_commit_sha": "old-sha", "default_branch": "release/2.x"},
         )
         c.record_sync_point.update_sync_point = AsyncMock()
         sync = _sync(c)
@@ -372,7 +377,6 @@ class TestBranchPicker:
         c._request_filter_context_group_paths = ["acme/widgets"]
         c.runtime.ds_call = AsyncMock(return_value=failed_response("Bad credentials", status_code=401))
 
-        resp = await FiltersHelper(c).get_filter_options(SyncFilterKey.BRANCH.value)
-
-        assert resp.success is False
-        assert resp.message == "Bad credentials"
+        with pytest.raises(ApiCallError) as raised:
+            await FiltersHelper(c).get_filter_options(SyncFilterKey.BRANCH.value)
+        assert raised.value.status_code == 401

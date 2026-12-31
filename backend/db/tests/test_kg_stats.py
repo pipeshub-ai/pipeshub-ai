@@ -181,10 +181,41 @@ def test_an_idle_job_never_takes_the_migrate_lock_and_a_due_one_waits_for_it(rdb
     assert maintain.main(["analyze"]) == 0 and requests(cluster, name) == []
 
 
+def test_the_graph_leaves_that_hold_an_organisation_that_asked_are_analyzed_too_and_no_other(rdb, monkeypatch):
+    """The access check of every page reads the graph's own tables, and an organisation new to a leaf is unknown to its statistics: its request is for its leaves as well, and stays
+    open until they have been analyzed."""
+    cluster, name = rdb
+    env(monkeypatch, cluster, name)
+    with cluster.admin(name) as c:
+        orgs = [ORG_A, ORG_B, *(f"{i:024x}" for i in range(6))]
+        for org in orgs:
+            c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES (%s, 'records', 'r1', '{}')", (org,))
+            c.execute("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc) VALUES (%s, 'belongsTo', 'records', 'r1', 'recordGroups', 'g1', '{}')", (org,))
+        held = {org: {c.execute(f"SELECT tableoid::regclass::text FROM {t} WHERE org_id = %s", (org,)).fetchone()[0] for t in ("graph.nodes", "graph.edges")} for org in orgs}
+
+    def analyzed() -> set[str]:
+        with cluster.admin(name) as c:
+            return {r[0] for r in c.execute("SELECT relid::regclass::text FROM pg_stat_all_tables WHERE schemaname = 'graph' AND last_analyze IS NOT NULL")} - set(kg_stats.TABLES)
+    other = next(org for org in orgs if not held[org] & held[ORG_A])
+    before = analyzed()
+    ask(cluster, name, ORG_A)
+    with cluster.admin(name) as c:                                                            # every kg table, but not the leaves: the request is not covered
+        for t in kg_stats.TABLES:
+            c.execute(f"ANALYZE {t}")
+    with jobs_conn(cluster, name) as jobs:
+        assert kg_stats.close_covered(jobs) == 0 and set(kg_stats.due(jobs)) == held[ORG_A]
+    assert maintain.main(["analyze"]) == 0
+    assert analyzed() - before == held[ORG_A] - before and requests(cluster, name) == []
+    ask(cluster, name, other)
+    assert maintain.main(["analyze"]) == 0 and analyzed() >= held[other] | held[ORG_A] and requests(cluster, name) == []
+
+
 def test_the_job_analyzes_only_the_browse_tables_and_a_bad_interval_is_a_configuration_error(rdb, monkeypatch):
     cluster, name = rdb
     with pytest.raises(ValueError):
         kg_stats.analyze(None, ["kg.records; DROP TABLE kg.records"])
+    with pytest.raises(ValueError):
+        kg_stats.analyze(None, ["graph.nodes_h01; DROP TABLE graph.nodes_h01"])
     env(monkeypatch, cluster, name, every="ten")
     assert maintain.main(["analyze"]) == 2
     assert maintain.main(["placement"]) == 2
@@ -199,4 +230,4 @@ def test_every_kg_table_the_copy_fills_is_analyzed(rdb):
     cluster, name = rdb
     with cluster.admin(name) as c:
         tables = {r[0] for r in c.execute("SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE schemaname = 'kg'")}
-    assert tables - QUEUES == set(kg_stats.TABLES) and QUEUES <= tables
+    assert tables - QUEUES == set(kg_stats.TABLES) - {"graph.record_status"} and QUEUES <= tables

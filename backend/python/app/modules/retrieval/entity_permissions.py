@@ -31,7 +31,12 @@ from app.modules.indexing.entity_facets import (
     item_types_of,
 )
 from app.modules.record_index.packs import KindRule, pack_registry
-from app.modules.retrieval.person_identity import expand_person_nodes, people_of
+from app.modules.retrieval.person_identity import (
+    expand_person_nodes,
+    is_address,
+    non_members,
+    people_of,
+)
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
     candidate_filters,
@@ -123,6 +128,10 @@ MAX_SCAN_PER_CALL = 1000
 # and the server stops shortly after instead of finishing abandoned work.
 SERVER_TIMEOUT_GRACE_SECONDS = 0.5
 PREVIEW_RECORD_COUNT = 3
+# Of one entity found, the newest readable records a caller may choose the few it shows from (``with_more_records``), and
+# how long reading them may take.
+WIDER_RECORD_COUNT = 20
+WIDER_SECONDS = 2.0
 SEARCH_SCOPE_MAX_ENTITIES = 5
 SEARCH_SCOPE_MAX_RECORDS = 500
 SEARCH_SCOPE_MAX_SCAN = 2000
@@ -214,6 +223,9 @@ class EntityHit:
     was found as, its graph row deciding; empty unless kinds were asked for."""
     custom_kind_app_id: str = ""
     """The app a kind hit's node belongs to, from the same row."""
+    named_by: tuple[str, ...] = ()
+    """The records that spell ``name`` so, for a type named by its records: whoever can open one can read it there. They
+    need not be among ``records``."""
 
     @property
     def ids(self) -> tuple[str, ...]:
@@ -229,7 +241,8 @@ class EntitySearchHits(list[EntityHit]):
 
     ``incomplete``: a match the user can reach may be missing, for one of two
     reasons, each its own flag. ``timed_out``: the deadline passed before some
-    vector matches were checked at all. ``preparing``: an app's kind facets are
+    vector matches were checked at all, or before it was known whether a
+    person named by an address may be listed. ``preparing``: an app's kind facets are
     still being prepared, so its points were searched unfiltered, and the top
     ones checked filled the request: an entity of the kind may rank below them.
     Every hit listed passed the access check either way; an unchecked match is
@@ -279,6 +292,9 @@ class _Probe:
     exhausted: bool = False
     capped: bool = False
     walked: int = 0
+    # The name whose records `named_by` holds; empty for the one the records decide on.
+    found_as: str = ""
+    named_by: tuple[str, ...] = ()
 
 
 async def get_entity_access_context(
@@ -1156,6 +1172,9 @@ async def search_entities_for_user(
             kept_probes = [
                 p for p in kept_probes if p.entity_type in plain or (p.entity_type, p.entity_id) in found_kinds
             ]
+        kept_probes, members_timed_out = await _without_addresses_as_names(
+            graph_provider, context.org_id, kept_probes, max(deadline, time.monotonic() + NAME_LOOKUP_MIN_SECONDS),
+        )
         shown_names, naming_timed_out = await _names_from_permitted_records(
             graph_provider, context, kept_probes, deadline,
         )
@@ -1175,6 +1194,7 @@ async def search_entities_for_user(
                 kind=str(probe.hit.get("kind") or ""),
                 custom_kind=found_kinds.get((probe.entity_type, probe.entity_id), ("", ""))[0],
                 custom_kind_app_id=found_kinds.get((probe.entity_type, probe.entity_id), ("", ""))[1],
+                named_by=probe.named_by,
                 **_record_indexing(probe),
             )
             for probe in kept_probes
@@ -1202,10 +1222,11 @@ async def search_entities_for_user(
             ",".join(asked_kinds) or "-", len(plan.pending_apps) if plan is not None else 0, preparing,
             int((time.monotonic() - started) * 1000),
         )
-        if not kept and (unchecked or (naming_timed_out and kept_probes)):
+        if not kept and (unchecked or members_timed_out or (naming_timed_out and kept_probes)):
             raise EntitySearchTimedOut("Entity search timed out before it could check the matches the user may reach")
         return EntitySearchHits(
-            kept[:top_k], incomplete=bool(unchecked) or naming_timed_out, preparing=preparing, cut=kept[top_k:],
+            kept[:top_k], incomplete=bool(unchecked) or members_timed_out or naming_timed_out, preparing=preparing,
+            cut=kept[top_k:],
         )
     finally:
         # Whichever way the search ends, a grants read only it still needs does not outlive it.
@@ -1339,6 +1360,26 @@ def _stored_name(probe: _Probe) -> str:
     return str(probe.hit.get("name") or probe.hit.get("canonicalName") or probe.entity_id)
 
 
+async def _without_addresses_as_names(
+    graph_provider: "IGraphDBProvider", org_id: str, probes: list[_Probe], deadline: float,
+) -> tuple[list[_Probe], bool]:
+    """``probes`` without the non-members whose point is named by an e-mail address: such a person is not listed. A
+    point may have been stored that way before this rule. All of them count as non-members when the deadline passes first;
+    the second value says that it did."""
+    named_so = [p.entity_id for p in probes
+                if p.entity_type == PERSON_ENTITY_TYPE and is_address(_stored_name(p))]
+    if not named_so:
+        return probes, False
+    timed_out = False
+    try:
+        hidden = await _within(deadline, non_members(graph_provider, org_id, named_so))
+    except TimeoutError:
+        logger.warning("entity search org=%s: membership of %d people not read in time", org_id, len(named_so))
+        hidden, timed_out = set(named_so), True
+    return [p for p in probes
+            if not (p.entity_type == PERSON_ENTITY_TYPE and p.entity_id in hidden and is_address(_stored_name(p)))], timed_out
+
+
 async def _names_from_permitted_records(
     graph_provider: "IGraphDBProvider",
     context: EntityAccessContext,
@@ -1398,12 +1439,22 @@ async def _names_from_permitted_records(
 
     async def _spell_named() -> None:
         record_ids = sorted({r["_key"] for p in named for r in p.permitted if r.get("_key")})
+        if not record_ids:
+            return
         try:
-            named_spellings.update(await readable_spellings(
-                graph_provider, context.org_id, [p.entity_id for p in named], record_ids,
-            ))
+            mentions = await graph_provider.get_named_entity_mentions_in_records(
+                context.org_id, [p.entity_id for p in named], record_ids,
+            )
         except Exception as exc:
             raise EntityAccessError("Entity name lookup failed") from exc
+        named_spellings.update(spellings_on(mentions))
+        for probe in named:
+            name = probe.found_as or named_spellings.get(probe.entity_id)
+            probe.named_by = tuple(dict.fromkeys(
+                str(row["recordId"]) for row in mentions or []
+                if row.get("entityId") == probe.entity_id and row.get("recordId")
+                and name in [s.strip() for s in row.get("extractedNames") or [] if isinstance(s, str)]
+            ))
 
     timed_out = named_timed_out = False
     try:
@@ -1469,7 +1520,11 @@ async def _names_from_permitted_records(
             continue
         stored = _stored_name(probe)
         # Equal only after folding case is not enough: the stored casing may be an unreadable record's.
-        shown[(probe.entity_type, probe.entity_id)] = stored if stored in own else own[0]
+        name = shown[(probe.entity_type, probe.entity_id)] = stored if stored in own else own[0]
+        spelled = probe.found_as or name
+        probe.named_by = tuple(
+            row["_key"] for row in probe.permitted if spelled in spellings.get((probe.entity_id, row.get("_key")), ())
+        )
     for probe in named:
         if probe.entity_id in named_spellings:
             shown[(probe.entity_type, probe.entity_id)] = named_spellings[probe.entity_id]
@@ -1511,6 +1566,37 @@ async def list_accessible_entity_records(
         graph_provider, context, ref,
         record_types=record_types, limit=limit, offset=offset, max_scan=max_scan,
     )
+
+
+async def with_more_records(
+    graph_provider: "IGraphDBProvider", context: EntityAccessContext, hit: EntityHit,
+) -> EntityHit:
+    """``hit`` with the newest ``WIDER_RECORD_COUNT`` records behind it that the user can read, and all of those that
+    spell its name, for a caller that chooses among them. ``hit`` as it is when it has no more, or when they can't be
+    read in time."""
+    if not hit.more_records or hit.entity_type in (RECORD_ENTITY_TYPE, RECORD_GROUP_ENTITY_TYPE):
+        return hit
+
+    async def _read() -> EntityHit:
+        page = await list_accessible_entity_records(
+            graph_provider, context, entity_id=hit.entity_id, entity_type=hit.entity_type, limit=WIDER_RECORD_COUNT,
+        )
+        records = list({r["_key"]: r for r in (*page.records, *hit.records) if r.get("_key")}.values())
+        probe = _Probe(
+            hit={"name": hit.graph_filter_name}, entity_id=hit.entity_id, entity_type=hit.entity_type, connector_ids=[],
+            # More records can make another spelling the name; the one that was found is the one shown.
+            permitted=records, exhausted=True, found_as=hit.name,
+        )
+        await _names_from_permitted_records(
+            graph_provider, context, [probe], time.monotonic() + NAME_LOOKUP_MIN_SECONDS,
+        )
+        return replace(hit, records=records, named_by=tuple(dict.fromkeys((*hit.named_by, *probe.named_by))))
+
+    try:
+        return await asyncio.wait_for(_read(), timeout=WIDER_SECONDS)
+    except (EntityAccessError, TimeoutError):
+        logger.warning("entity search org=%s: more records of a hit could not be read", context.org_id, exc_info=True)
+        return hit
 
 
 @dataclass(frozen=True)
@@ -1911,4 +1997,5 @@ __all__ = [
     "list_accessible_person_records",
     "readable_person_offsets",
     "search_entities_for_user",
+    "with_more_records",
 ]

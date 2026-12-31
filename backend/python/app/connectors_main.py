@@ -1,6 +1,7 @@
 import asyncio
 import functools
 import gc
+import itertools
 import json
 import logging
 import os
@@ -25,6 +26,7 @@ from app.api.middlewares.body_limit import BodyLimitMiddleware
 from app.api.middlewares.request_log import install_request_logging
 from app.api.middlewares.service_auth import install_service_auth
 from app.api.routes.api_toolsets import router as api_toolsets_router
+from app.api.routes.coding_sessions import router as coding_sessions_router
 from app.api.routes.entity import router as entity_router
 from app.api.routes.local_repos import BodyLimit as LocalReposBodyLimit
 from app.api.routes.local_repos import router as local_repos_router
@@ -109,6 +111,7 @@ from app.connectors.core.sync.sync_runner import (
 )
 from app.connectors.core.sync.task_manager import (
     code_edge_build_task_manager,
+    connector_delete_task_manager,
     reindex_task_manager,
 )
 from app.connectors.core.thread_pool import get_shared_connector_thread_pool
@@ -118,6 +121,10 @@ from app.connectors.services.records_snapshot import (
     interval_seconds,
     run_records_snapshot,
 )
+from app.connectors.sources.custom_source.admin_router import (
+    router as custom_source_admin_router,
+)
+from app.connectors.sources.custom_source.router import install_ingest_routes
 from app.connectors.sources.localKB.api.kb_router import install_push_routes, kb_router
 from app.connectors.sources.localKB.api.knowledge_hub_router import (
     get_knowledge_hub_service,
@@ -142,7 +149,6 @@ from app.edition_containers import ConnectorAppContainer
 from app.edition_services import (
     build_sync_dispatcher,
     configure_app,
-    connector_deleted_hook,
     create_coordinator,
     get_connector_registry_cls,
     get_data_entities_processor_cls,
@@ -276,8 +282,9 @@ def interrupted_run_record(doc: dict, now: int) -> dict:
     }
 
 
-async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> None:
-    """Reset sync state left behind by a crash.
+async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> set[str]:
+    """Reset sync state left behind by a crash. Returns the connectors it left for a lease that looked live, for
+    ``recheck_skipped_sync_state``.
 
     Anything holding a live lease is syncing right now on some process;
     everything else marked SYNCING/FULL_SYNCING or isLocked=True is stale.
@@ -306,28 +313,38 @@ async def reset_stale_sync_state(graph_provider, logger: logging.Logger) -> None
     Org by org: the startup task binds no org, and the graph is org-scoped on
     Postgres (an unbound read raises).
     """
+    skipped: set[str] = set()
     try:
         await for_each_org(
             graph_provider, "stale_sync_reset",
-            functools.partial(_reset_org_stale_sync_state, graph_provider, logger), logger,
+            functools.partial(_reset_org_stale_sync_state, graph_provider, logger, skipped=skipped), logger,
         )
     except Exception as e:
         logger.error(f"Startup sweep for stale sync state failed: {error_text(e)}", exc_info=True)
+    return skipped
 
 
 def _running_here(coordinator: Any, connector_id: str) -> bool:  # noqa: ANN401
     """A sync of this connector is alive in this process: it holds the lease here, or its task is running."""
+    # Cannot say: leave the row (fail closed; the next boot or the stale repair frees it).
+    return _running_here_or_unknown(coordinator, connector_id) is not False
+
+
+def _running_here_or_unknown(coordinator: Any, connector_id: str) -> bool | None:  # noqa: ANN401
+    """``_running_here``, with None when the coordinator cannot say."""
     check = getattr(coordinator, "is_running_here", None)
     if check is None:
         return False
     try:
         return check(connector_id) is True
     except Exception:
-        return True  # cannot say: leave the row (fail closed; the next boot or the stale repair frees it)
+        return None
 
 
-async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: logging.Logger, org_id: str) -> None:
-    """One org's part of ``reset_stale_sync_state``, called under that org."""
+async def _reset_org_stale_sync_state(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, org_id: str, *, skipped: set[str] | None = None,
+) -> None:
+    """One org's part of ``reset_stale_sync_state``, called under that org. Adds to ``skipped`` what it left for a live lease."""
     try:
         # Both lookups go through get_nodes_by_field_in: it is the one that
         # translates _key back to "id" on both providers (Arango stores _key,
@@ -342,9 +359,13 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             CollectionNames.APPS.value,
             "isLocked",
             [True],
-            ["id", "status", "orgId"],
+            [*_STALE_CHECK_FIELDS, ConnectorStateKeys.SYNC_PROGRESS, ConnectorStateKeys.SYNC_RUNS],
         ), org_id)
 
+        # A locked row whose status is running but that the status read did not return (Neo4j and Arango answer a failed read
+        # with []) is a run, not a locked-only row: unlocked to IDLE it would lose the full sync it owes.
+        seen = {doc.get("id") for doc in stuck}
+        stuck = stuck + [doc for doc in locked if doc.get("id") not in seen and doc.get("status") in _RUNNING_STATUSES]
         stuck_keys = {doc["id"] for doc in stuck if doc.get("id")}
         full_sync_keys = {
             doc["id"]
@@ -416,6 +437,8 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                     f"Startup sweep skipping {len(live)} connector(s) syncing elsewhere: "
                     f"{sorted(live)}"
                 )
+                if skipped is not None:
+                    skipped |= live
             stuck_keys -= live
             locked_only = {k: v for k, v in locked_only.items() if k not in live}
             if not stuck_keys and not locked_only:
@@ -570,6 +593,154 @@ async def repair_stale_syncs_forever(
             error_class.log_failure(logger, "stale_sync_repair.failed", e, level=logging.WARNING, include_error_text=False)
 
 
+# How long ``recheck_skipped_sync_state`` keeps looking at the runs the start-up sweep left for a lease that looked live.
+RECHECK_WINDOW_SEC = 600
+
+
+async def recheck_skipped_sync_state(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, ids: set[str], ttl: float, *,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> None:
+    """Look again at the runs the start-up sweep left because their lease still looked live.
+
+    A process restarted inside the lease TTL finds the dead process's own lease there. The boot resume leaves that run for
+    the same reason, and the periodic stale repair only runs with several processes, so on one process nothing else would
+    free it: the connector would show "syncing", refuse every sync, and the full sync it owed would be lost. So once the
+    lease could have expired (TTL + 2 s), and again every TTL + 2 s while some still look live (the dead process may have
+    used a longer TTL) for ``RECHECK_WINDOW_SEC``: a run whose lease is gone is marked failed and queued with what it owed
+    (``repair_stale_sync``), and a holder that still renews keeps its run. Each pass looks only at what the last one left
+    undecided; a pass that cannot read the leases or the graph decides nothing."""
+    pending = set(ids)
+    pause = max(float(ttl), 0.0) + 2
+    for _ in range(max(1, int(RECHECK_WINDOW_SEC // pause))):
+        if not pending:
+            return
+        await sleep(pause)
+        found: set[str] = set()
+        settled: set[str] = set()
+        try:
+            failed = await for_each_org(
+                graph_provider, "stale_sync_recheck",
+                functools.partial(_recheck_org_skipped, graph_provider, logger, pending, found, settled), logger,
+                raise_on_error=True,
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "stale_sync_recheck.failed", e, level=logging.WARNING, include_error_text=False)
+            continue
+        pending -= settled
+        if not failed:
+            pending &= found  # no longer running or locked: something else settled it
+    if pending:
+        logger.warning("stale_sync_recheck.still_held", extra={"connectors": len(pending)})
+
+
+async def _recheck_org_skipped(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, only: set[str], found: set[str], settled: set[str], org_id: str,
+) -> None:
+    """One org's pass of ``recheck_skipped_sync_state``, under that org. Every write is conditional on the row still showing
+    what was read, so a run that started since keeps it.
+
+    Both reads raise on failure: Neo4j and Arango otherwise answer a failed read with [], which reads as "nothing running" and
+    would end the looking, or, for the status read alone, turn a dead full sync caught in its prep into a locked-only row that is
+    unlocked to IDLE without the full sync it owes. A running status is never unlocked as locked-only for the same reason."""
+    stuck = [d for d in of_org(await graph_provider.get_nodes_by_field_in(
+        CollectionNames.APPS.value, "status", _RUNNING_STATUSES, _STALE_CHECK_FIELDS, raise_on_error=True,
+    ), org_id) if d.get("id") in only]
+    stuck_ids = {d["id"] for d in stuck}
+    locked = [d for d in of_org(await graph_provider.get_nodes_by_field_in(
+        CollectionNames.APPS.value, "isLocked", [True], ["id", "status", "orgId", "updatedAtTimestamp"], raise_on_error=True,
+    ), org_id) if d.get("id") in only and d["id"] not in stuck_ids]
+    found |= stuck_ids | {d["id"] for d in locked}
+    # Running, but not in the status read (it changed between the two reads): the next pass repairs it as a run, with its flags.
+    docs = stuck + [d for d in locked if d.get("status") not in _RUNNING_STATUSES]
+    coordinator = get_coordinator()
+    if not docs or coordinator is None or not getattr(coordinator, "reports_liveness", True):
+        return
+    here_or_unknown = {d["id"]: _running_here_or_unknown(coordinator, d["id"]) for d in docs}
+    settled |= {cid for cid, here in here_or_unknown.items() if here}  # a run of this process, started since the boot: not the dead one
+    docs = [d for d in docs if here_or_unknown[d["id"]] is False]  # None: cannot say, so looked at again on the next pass
+    try:
+        live = await coordinator.peek_many({d["id"] for d in docs})
+        stops = await coordinator.recorded_stops({d["id"] for d in docs})
+    except Exception as e:
+        error_class.log_failure(logger, "stale_sync_recheck.failed", e, level=logging.WARNING, include_error_text=False, step="read_leases")
+        return
+    now = coordination_now_ms()
+    repaired: list[str] = []
+    try:
+        for doc in docs:
+            cid = doc["id"]
+            if cid in live:
+                continue
+            if cid in stuck_ids:
+                # Stopped by a person after it started (the stop route only records a stop for a run held elsewhere): failed and
+                # IDLE, keeping a full sync it owes, as the route writes for a stop with nothing running. Nothing is started.
+                stopped = stops.get(cid, -1) >= int(doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0)
+                if await repair_stale_sync(graph_provider, cid, doc, now, owe_resync=not stopped, requeue=True) and not stopped:
+                    repaired.append(cid)
+            else:
+                updates: dict[str, Any] = {"isLocked": False, "updatedAtTimestamp": now}
+                if doc.get("status") != "DELETING":
+                    updates["status"] = AppStatus.IDLE.value
+                await graph_provider.update_node_fields_if_match(
+                    cid, CollectionNames.APPS.value, updates,
+                    {"isLocked": True, "status": doc.get("status"), "updatedAtTimestamp": doc.get("updatedAtTimestamp")},
+                )
+            settled.add(cid)  # written, or a newer write won: either way no longer the dead run's row
+    finally:
+        # A later write that fails must not drop the wake of a row already queued: it is settled, so no pass looks at it again.
+        if repaired:
+            logger.warning("stale_sync_recheck.repaired", extra={"repaired": len(repaired)})
+            task = spawn_detached(_wake_queued_start(graph_provider, logger, repaired, org_id), name="stale_sync_recheck_wake")
+            _REPAIR_WAKES.add(task)
+            task.add_done_callback(_REPAIR_WAKES.discard)
+
+
+def _start_recheck(app_container: ConnectorAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger, skipped: set[str] | None) -> None:
+    """Start ``recheck_skipped_sync_state`` for what the sweep skipped, held until shutdown cancels it."""
+    if not skipped:
+        return
+    ttl = getattr(get_coordinator(), "ttl_sec", 0) or 0
+    task = spawn_detached(recheck_skipped_sync_state(graph_provider, logger, skipped, ttl), name="stale_sync_recheck")
+    _hold_takeover_task(app_container, task)
+
+
+async def _requeue_generated_code_forever(
+    app_container: ConnectorAppContainer, graph_provider: IGraphDBProvider, logger: logging.Logger,
+    *, sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> None:
+    """Run the generated-code re-queue now and every ``INTERVAL_SECONDS`` (``migrations.file_type_requeue.generated``)."""
+    from uuid import uuid4
+
+    from app.migrations.file_type_requeue.generated import (
+        INTERVAL_SECONDS,
+        LEASE_KEY,
+        LEASE_TTL_SECONDS,
+        run_generated_requeue,
+    )
+    from app.modules.indexing.vector_membership_backfill import (
+        VectorMembershipBackfillLeaderLock,
+    )
+
+    while True:
+        try:
+            lock = VectorMembershipBackfillLeaderLock(
+                logger, await MessagingUtils._get_redis_config(app_container), f"generated_code_requeue:{uuid4().hex}",
+                ttl_seconds=LEASE_TTL_SECONDS, key=LEASE_KEY,
+            )
+            try:
+                await run_generated_requeue(
+                    app_container.config_service(), graph_provider, app_container.kafka_service(), logger, lock=lock,
+                )
+            finally:
+                await lock.close()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            error_class.log_failure(logger, "generated_code_requeue.failed", e, level=logging.WARNING, include_error_text=False)
+        await sleep(INTERVAL_SECONDS)
+
+
 async def _open_claim_store(app_container: ConnectorAppContainer, logger: logging.Logger) -> ResumeClaimStore | None:
     """The claim store, opened by phase B. None: this mode needs none (one process). A store that is configured and cannot be
     reached is waited for, asked again every few seconds: nothing resumes unclaimed meanwhile, on any pod
@@ -629,13 +800,13 @@ async def _sweep_stale_state(app_container: ConnectorAppContainer, graph_provide
         store_task = _claim_store_task(app_container, logger)
         done, _ = await asyncio.wait({store_task}, timeout=SWEEP_STORE_WAIT_SECONDS)
         if done:
-            await reset_stale_sync_state(graph_provider, logger)
+            _start_recheck(app_container, graph_provider, logger, await reset_stale_sync_state(graph_provider, logger))
             return
         logger.warning("Start-up sweep of stale sync state deferred until the claim store opens")
 
         async def sweep_after_store() -> None:
             await asyncio.shield(store_task)
-            await reset_stale_sync_state(graph_provider, logger)
+            _start_recheck(app_container, graph_provider, logger, await reset_stale_sync_state(graph_provider, logger))
 
         sweep = spawn_detached(sweep_after_store(), name="stale_sync_sweep")
         app_container.resume_sweep_task = sweep
@@ -1571,6 +1742,12 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
             logger.warning(f"Error cancelling sync tasks at shutdown: {error_text(e)}")
 
         try:
+            # Each gives its lease back; the storage-release loop goes on with them after the restart.
+            await connector_delete_task_manager.cancel_all()
+        except Exception as e:
+            logger.warning(f"Error cancelling connector deletes at shutdown: {type(e).__name__}")
+
+        try:
             await reindex_task_manager.cancel_all()
         except Exception as e:
             logger.warning(f"Error cancelling reindex tasks at shutdown: {error_text(e)}")
@@ -1676,6 +1853,85 @@ async def refresh_connector_metrics(graph_provider, logger, interval_s: int = 60
         await asyncio.sleep(interval_s)
 
 
+#: Seconds between attempts to build the writer; the last one repeats.
+_WRITER_PAUSES = (2, 5, 15, 30, 60)
+
+
+async def start_custom_source_writer(app: FastAPI, data_store: GraphDataStore, config_service: object, logger: logging.Logger) -> None:
+    """Build the process's one writer of custom sources. Without it their write routes answer 503, so a build that fails
+    is tried again until it works or the service stops."""
+    if await _build_custom_source_writer(app, data_store, config_service, logger):
+        return
+
+    async def again() -> None:
+        for attempt in itertools.count():
+            await asyncio.sleep(_WRITER_PAUSES[min(attempt, len(_WRITER_PAUSES) - 1)])
+            if await _build_custom_source_writer(app, data_store, config_service, logger):
+                logger.info("Custom sources take pushes: the writer was built")
+                return
+
+    app.state.custom_source_writer_retry = spawn_detached(again(), name="custom_source_writer_retry")
+
+
+async def _build_custom_source_writer(
+    app: FastAPI, data_store: GraphDataStore, config_service: object, logger: logging.Logger,
+) -> bool:
+    processor = None
+    try:
+        from app.connectors.sources.custom_source.content import Content
+        from app.connectors.sources.custom_source.doors import open_soon
+        from app.connectors.sources.custom_source.push_addresses import asker
+        from app.connectors.sources.custom_source.upload_storage import UploadStorage
+        from app.connectors.sources.custom_source.writer import Writer
+        from app.services.cache.invalidation_hooks import (
+            notify_connector_permissions_changed,
+        )
+        from app.services.graph_db.ingest_rows import ingest_rows_for
+
+        # One processor for all orgs: every write names its own.
+        processor = get_data_entities_processor_cls()(logger, data_store, config_service)
+        await processor.initialize(org_agnostic=True)
+        rows = ingest_rows_for(data_store.graph_provider)
+        # ArangoDB makes the row collections here; elsewhere the graph store's schema has them.
+        if ensure_schema := getattr(rows, "ensure_schema", None):
+            await ensure_schema()
+
+        async def drop_access(org_id: str, connector_id: str) -> None:
+            await notify_connector_permissions_changed(connector_id, org_id, at_once=True)
+
+        content = Content(data_store, rows, UploadStorage(config_service, logger), config_service)
+        app.state.custom_source_writer = Writer(
+            processor, content, drop_access, asker(config_service), open_people=functools.partial(open_soon, data_store, config_service),
+        )
+        app.state.custom_source_processor = processor
+    except asyncio.CancelledError:  # the service stops: nobody else knows this processor yet
+        await _close_custom_source_producer(processor, logger)
+        raise
+    except Exception as e:
+        logger.error(f"Custom sources take no pushes: the writer could not be built: {error_text(e)}")
+        await _close_custom_source_producer(processor, logger)
+        return False
+    return True
+
+
+async def stop_custom_source_writer(app: FastAPI, logger: logging.Logger) -> None:
+    if retry := getattr(app.state, "custom_source_writer_retry", None):
+        retry.cancel()
+        await asyncio.gather(retry, return_exceptions=True)
+        app.state.custom_source_writer_retry = None
+    app.state.custom_source_writer = None
+    await _close_custom_source_producer(getattr(app.state, "custom_source_processor", None), logger)
+
+
+async def _close_custom_source_producer(processor: object, logger: logging.Logger) -> None:
+    if getattr(processor, "messaging_producer", None) is None:
+        return
+    try:
+        await processor.messaging_producer.cleanup()
+    except Exception as e:
+        logger.warning(f"Error closing the custom source producer: {error_text(e)}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
@@ -1767,9 +2023,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Before the refresh services: their first scan starts in the background right away, and a
     # personal action's OAuth endpoints come only from this registry.
+    # In a thread, as in the query service: it imports every toolset's module, and the background tasks the container
+    # started have store queries in flight on this loop.
     logger.info("Initializing in-memory toolset registry...")
     toolset_registry = get_toolset_registry()
-    toolset_registry.auto_discover_toolsets()
+    await asyncio.to_thread(toolset_registry.auto_discover_toolsets)
     app.state.toolset_registry = toolset_registry
     logger.info(f"Loaded {len(toolset_registry.list_toolsets())} toolsets in memory")
 
@@ -1934,6 +2192,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error(f"Failed to start messaging producer: {error_text(e)}")
         raise
 
+    await start_custom_source_writer(app, data_store, app_container.config_service(), logger)
+
     # Resume sync services and start Kafka consumers off the startup critical
     # path. Both steps make blocking calls (per-connector init, Kafka group
     # join) that can take tens of seconds; running them here would keep the
@@ -1972,6 +2232,35 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             logger.error(f"pre_sync_hook failed: {error_text(e)}", exc_info=True)
 
         await _start_services_after_resume(app_container, graph_provider, data_store, logger)
+
+        # Before the longer steps below: it decides who can open what a connector that does not sync has stored.
+        try:
+            from app.migrations.gitlab_item_keys_migration import (
+                run_gitlab_item_keys_at_startup,
+            )
+
+            app.state.gitlab_item_keys_task = spawn_detached(
+                run_gitlab_item_keys_at_startup(
+                    graph_provider, data_store, app_container.config_service(), logger,
+                    redis_config=await MessagingUtils._get_redis_config(app_container),
+                ),
+                name="gitlab_item_keys",
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "migration.gitlab_item_keys.failed", e, include_error_text=False)
+
+        # Linear's "No priority" is stored as no value from this release on; the tickets stored before hold UNKNOWN.
+        try:
+            from app.migrations.linear_no_priority_migration import (
+                run_linear_no_priority_rewrite_at_startup,
+            )
+
+            app.state.linear_no_priority_task = spawn_detached(
+                run_linear_no_priority_rewrite_at_startup(graph_provider, app_container.config_service(), logger),
+                name="linear_no_priority",
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "migration.linear_no_priority.failed", e, include_error_text=False)
 
         # After the drain: once a licence key is entered, it queues the full sync that lifts each limited connector;
         # when the licence lapses, it limits the connectors that copy access.
@@ -2074,6 +2363,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.error(f"File-type re-queue failed: {error_text(e)}", exc_info=True)
 
+        # The second pass (generated code a connector now indexes symbols-only): once now, then every few minutes, so turning
+        # "Index Generated Code" on reaches the files stored as generated-skipped without a restart.
+        try:
+            app.state.generated_code_requeue_task = spawn_detached(
+                _requeue_generated_code_forever(app_container, graph_provider, logger), name="generated_code_requeue",
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "generated_code_requeue.start_failed", e, include_error_text=False)
+
         try:
             from app.migrations.gitlab_system_notes_requeue import (
                 run_gitlab_system_notes_requeue_at_startup,
@@ -2104,7 +2402,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.storage_release_task = spawn_detached(
         run_storage_release_loop(
             app_container, graph_provider, config_service_for=_org_config_service,
-            on_connector_deleted=connector_deleted_hook(app_container),
         ),
         name="storage_release",
     )
@@ -2112,7 +2409,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Sweeps what indexing still writes for a connector after its delete.
     from app.connectors.services.late_write_sweep import run_late_write_sweep_loop
     app.state.late_write_sweep_task = spawn_detached(
-        run_late_write_sweep_loop(app_container, graph_provider), name="late_write_sweep",
+        run_late_write_sweep_loop(app_container, graph_provider, config_service_for=_org_config_service), name="late_write_sweep",
     )
     # Keeps the graph's deletion log to its retention; a Redis lease keeps it to one replica.
     from app.connectors.services.deletion_log_trim import run_deletion_log_trim_loop
@@ -2230,7 +2527,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
         "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
-        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
+        "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task", "linear_no_priority_task",
+        # generated_code_requeue_task is detached: cancelling the start-up task does not stop it, and it publishes events
+        "generated_code_requeue_task", "gitlab_item_keys_task",
     ):
         task = getattr(app.state, task_name, None)
         if task is not None and not task.done():
@@ -2259,6 +2558,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await kb_push_api.close_runtime(app)
     except Exception as e:
         logger.warning(f"Error stopping the knowledge-base push runtime at shutdown: {error_text(e)}")
+    await stop_custom_source_writer(app, logger)
     # Shutdown all container resources
     try:
         await shutdown_container_resources(app_container)
@@ -2665,6 +2965,7 @@ app.include_router(mcp_servers_router)
 app.include_router(api_toolsets_router)
 app.include_router(kb_router)
 install_push_routes(app)  # the push routes and the ENABLE_KB_PUSH gate (off by default)
+install_ingest_routes(app)  # custom sources; they match only while ENABLE_CUSTOM_SOURCES is on
 check_knowledge_hub_listing()
 app.include_router(knowledge_hub_router)
 app.include_router(demo_data_router)
@@ -2673,9 +2974,11 @@ app.add_middleware(LocalReposBodyLimit)
 # The form around the file: refused before it is stored on the way in. The handler counts the file itself.
 app.add_middleware(BodyLimitMiddleware, limits={CONVERT_BUFFER_PATH: CONVERT_MAX_UPLOAD_BYTES + 1024 * 1024})
 app.include_router(local_repos_router)
+app.include_router(coding_sessions_router)
 install_secret_unavailable_handlers(app)
 app.include_router(artifacts_router)
 app.include_router(permission_explain_router)
+app.include_router(custom_source_admin_router)
 app.include_router(user_access_router)
 if oauth_apps_router is not None:
     app.include_router(oauth_apps_router)

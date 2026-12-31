@@ -1,6 +1,7 @@
 """Knowledge Hub Unified Browse Service"""
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import math
@@ -48,6 +49,7 @@ from app.connectors.sources.localKB.handlers.kh_listing_ext import (
 from app.connectors.sources.localKB.handlers.kh_search import (
     SearchPage,
     at_least_shown,
+    exact_turn,
     search_page,
 )
 from app.core.org_context import for_org
@@ -311,6 +313,21 @@ class KnowledgeHubService:
             return None
         value = (issued.filters or {}).get("ext")
         return value if isinstance(value, str) else None
+
+    async def cursor_origins(self, cursor: str | None, user_id: str, org_id: str) -> list[str] | None:
+        """The origins filter a presented cursor of this service carries, ``[]`` when it carries none (it lists every
+        origin), or None: no cursor, or one that does not verify (the listing refuses it itself, with its own answer)."""
+        if not cursor:
+            return None
+        try:
+            secret = await self._get_cursor_secret()
+            if secret is None:
+                return None
+            issued = decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id)
+        except CursorError:
+            return None
+        value = (issued.filters or {}).get("origins")
+        return [o for o in value if isinstance(o, str)] if isinstance(value, list) else []
 
     async def renewed_cursor(self, cursor: str, user_id: str, org_id: str) -> str:
         """``cursor`` stamped as issued now, nothing else changed: the same boundary, filters (and ``ext``), parent, user, org
@@ -674,6 +691,7 @@ class KnowledgeHubService:
         filters: dict[str, Any],
         flatten: bool,
         want_counts: bool,
+        exact_total: bool = False,
         max_depth: int = 50,
         access: dict[str, list[str]],
         excluded: frozenset[str] = frozenset(),
@@ -689,6 +707,8 @@ class KnowledgeHubService:
         Three modes, one shape: a global search is partitioned and merged, while
         a root listing and a scoped browse or flatten are each a single query
         that also returns `currentNode`, `parentNode` and the breadcrumb trail.
+        `exact_total` (a provider with `kh_exact_totals`): the total is counted
+        whole, and again when the cursor carries it as a lower bound.
         """
         secret = await self._get_cursor_secret()
         # Nothing can verify it, so it cannot be trusted to say where to resume.
@@ -754,6 +774,7 @@ class KnowledgeHubService:
                     # Depth counts from the root, and each App is one hop below it.
                     max_depth=max_depth - 1 if max_depth < 50 else 50,
                     skip=skip,
+                    **({"exact_total": True} if exact_total else {}),
                 )
             try:
                 global_page = await self._walk_pages(fetch_global, cursor, page, limit, placing=True)
@@ -769,8 +790,9 @@ class KnowledgeHubService:
                 token, secret, user_id, org_id,
                 mode=mode, parent_id=parent_id, parent_type=parent_type,
             )
-            if want_counts and page_cursor is not None and page_cursor.total is not None and page_cursor.counts_by_type is None:
-                # The listing was counted without per-type counts, so the cursor carries the total alone: counted again as if it had aged out.
+            if page_cursor is not None and page_cursor.total is not None and (
+                    (want_counts and page_cursor.counts_by_type is None) or (exact_total and page_cursor.total_capped)):
+                # The listing was counted without per-type counts, so the cursor carries the total alone (or only up to its cap): counted again as if it had aged out.
                 page_cursor = replace(page_cursor, total=None, total_capped=False, counted_at_ms=0)
             # The cursor decides sort and filters, so a page cannot resume a
             # keyset from an order that no longer applies.
@@ -791,29 +813,32 @@ class KnowledgeHubService:
                         after=after, direction=going, include_ids=want_counts and counting,
                     )
                 start_type = _start_type(parent_type)
-                page = await self.graph_provider.get_knowledge_hub_connector_page_v3(
-                    app_id=parent_id if start_type == "app" else "",
-                    org_id=org_id,
-                    grantee_ids=access["grantee_ids"],
-                    gated_app_ids=access["gated_app_ids"],
-                    # Browsing stays inside one connector: the page reads that
-                    # connector's grants, not every grant the user holds.
-                    granted_ids=None,
-                    user_key=user_key,
-                    limit=rows,
-                    flatten=flatten,
-                    sort_field=field,
-                    sort_dir=order,
-                    after=after,
-                    direction=going,
-                    filters=_for_provider(active),
-                    include_total=counting,
-                    start_id=parent_id,
-                    start_type=start_type,
-                    include_scope=True,
-                    via_parent_id=page_cursor.via_parent_id if page_cursor else None,
-                    max_depth=max_depth,
-                )
+                exact = exact_total and counting
+                async with exact_turn() if exact else contextlib.nullcontext():
+                    page = await self.graph_provider.get_knowledge_hub_connector_page_v3(
+                        app_id=parent_id if start_type == "app" else "",
+                        org_id=org_id,
+                        grantee_ids=access["grantee_ids"],
+                        gated_app_ids=access["gated_app_ids"],
+                        # Browsing stays inside one connector: the page reads that
+                        # connector's grants, not every grant the user holds.
+                        granted_ids=None,
+                        user_key=user_key,
+                        limit=rows,
+                        flatten=flatten,
+                        sort_field=field,
+                        sort_dir=order,
+                        after=after,
+                        direction=going,
+                        filters=_for_provider(active),
+                        include_total=counting,
+                        start_id=parent_id,
+                        start_type=start_type,
+                        include_scope=True,
+                        via_parent_id=page_cursor.via_parent_id if page_cursor else None,
+                        max_depth=max_depth,
+                        **({"exact_total": True} if exact else {}),
+                    )
                 return {
                     "partitions": [{
                         "rows": page["rows"],
@@ -1182,6 +1207,8 @@ class KnowledgeHubService:
                     user_key, org_id, parent_id, parent_type, is_org_admin=is_org_admin,
                 ))
             preparing = False
+            can_count = await self.graph_provider.kh_exact_totals() is True
+            exact_total = can_count and bool(include and 'exactTotal' in include)
             try:
                 page_result, scope = await self._v2_nodes(
                     user_id=user_id,
@@ -1199,6 +1226,7 @@ class KnowledgeHubService:
                     filters=filters,
                     flatten=use_search_mode,
                     want_counts=bool(include and 'counts' in include),
+                    exact_total=exact_total,
                     max_depth=max(1, depth) if depth else 50,
                     within=within,
                     limit_apps=limit_apps,
@@ -1277,6 +1305,7 @@ class KnowledgeHubService:
                     limit=limit,
                     totalItems=total_count,
                     totalCapped=page_result.total_capped,
+                    exactTotalAvailable=page_result.total_capped and can_count and not exact_total,
                     hasNext=has_next,
                     hasPrev=has_prev,
                     startIndex=page_result.start_index,

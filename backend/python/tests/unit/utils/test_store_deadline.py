@@ -14,7 +14,7 @@ from app.core import org_context
 from app.core.db.uow import KernelDB
 from app.services.graph_db.arango.arango_http_client import ArangoHTTPClient
 from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
-from app.utils.store_deadline import store_deadline, store_timeout
+from app.utils.store_deadline import statement_limit, store_deadline, store_timeout
 
 
 def test_outside_a_deadline_a_statement_keeps_its_own_limit() -> None:
@@ -34,6 +34,15 @@ def test_inside_one_the_shorter_of_its_own_limit_and_the_time_left_applies() -> 
 def test_a_passed_deadline_still_sets_a_limit_so_the_store_refuses_the_statement() -> None:
     with store_deadline(time.monotonic() - 5):
         assert store_timeout(None) == pytest.approx(0.001)
+
+
+def test_a_statement_limit_holds_for_every_statement_from_its_own_start() -> None:
+    with statement_limit(5):
+        assert store_timeout(None) == store_timeout(None) == 5
+        assert store_timeout(2.0) == 2.0
+        with store_deadline(time.monotonic() + 1):
+            assert store_timeout(None) <= 1
+    assert store_timeout(None) is None
 
 
 class _Response:
@@ -179,6 +188,75 @@ async def test_a_postgres_statement_after_a_slow_one_gets_the_time_left() -> Non
         await tx.fetch("SELECT 5")                      # the rollback may have undone a limit set in the block: set again
     assert _limits(con) == [1_000, 500]
     assert [sql for sql, _ in con.sent if sql.startswith("SELECT ")] == [f"SELECT {n}" for n in range(1, 6)]
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_an_undone_block_leaves_the_units_own_limit_under_a_deadline_further_away(read_only: bool) -> None:
+    from app.core.db import DbConfig
+    from app.core.db.uow import Tx
+
+    con = _Con()
+    tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
+    tx.statement_limit_ms, tx.read_only = 5_000, read_only
+    now = [100.0]
+    with patch("app.utils.store_deadline.time.monotonic", lambda: now[0]), store_deadline(700.0):
+        async with tx.savepoint("s", discard=True):
+            await tx.fetch("SELECT 1")
+        await tx.fetch("SELECT 2")
+        with pytest.raises(ValueError):
+            async with tx.savepoint("s"):
+                raise ValueError
+        await tx.fetch("SELECT 3")
+        assert (_limits(con), tx.statement_limit_ms) == ([], 5_000)      # 600 s are left: nothing to lower, no extra round trip
+        now[0] = 698.0
+        async with tx.savepoint("s", discard=True):
+            await tx.fetch("SELECT 4")                                   # lowered inside the block, so its rollback takes that back
+        assert tx.statement_limit_ms == 5_000
+        await tx.fetch("SELECT 5")
+    assert _limits(con) == [2_000, 2_000]
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_a_limit_a_deadline_set_in_a_released_block_stays_in_force(read_only: bool) -> None:
+    """Nothing undoes it on the server, so the unit must not go back to the limit it had when the block began."""
+    from app.core.db import DbConfig
+    from app.core.db.uow import Tx
+
+    con = _Con()
+    tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
+    tx.statement_limit_ms, tx.read_only = 5_000, read_only
+    with patch("app.utils.store_deadline.time.monotonic", lambda: 100.0), store_deadline(101.0):
+        async with tx.savepoint("s"):
+            await tx.fetch("SELECT 1")
+        assert tx.statement_limit_ms == 1_000
+        await tx.fetch("SELECT 2")
+    assert _limits(con) == [1_000]
+
+
+@pytest.mark.parametrize(("sql", "args", "known"), [
+    ("SELECT set_config('statement_timeout', '10s', true)", (), False),
+    ("SELECT set_config('statement_timeout', '1s', true) WHERE false", (), False),
+    ("SELECT 1 -- set_config('statement_timeout', '1s', true)", (), False),
+    ("SET LOCAL statement_timeout = 9000", (), False),
+    ("INSERT INTO t (id, reset_at) VALUES ($1, now()) ON CONFLICT (id) DO UPDATE SET reset_at = now()", ("a",), True),
+    ("INSERT INTO t (id) VALUES ($1) ON CONFLICT DO\n NOTHING", ("a",), True),
+    ("SELECT set_config('jit', 'off', true), set_config('enable_sort', $1, true)", ("off",), True),
+    ("SELECT 1", (), True),
+])
+async def test_a_unit_forgets_its_limit_after_a_statement_that_may_have_set_it(sql: str, args: tuple, known: bool) -> None:
+    """An unknown limit costs a deadline one round trip, a wrong one would let a statement run past it. Other settings cost none."""
+    from app.core.db import DbConfig
+    from app.core.db.uow import Tx
+
+    con = _Con()
+    tx = Tx(con, KernelDB(DbConfig(service="query", dsn="postgresql://x@h/db")), klass="read", idempotent=True, request_id="r")  # type: ignore[arg-type]
+    tx.statement_limit_ms = 5_000
+    with patch("app.utils.store_deadline.time.monotonic", lambda: 100.0), store_deadline(110.0):      # further away than the unit's limit
+        await tx.execute(sql, *args)
+        assert tx.statement_limit_ms == (5_000 if known else None)
+        await tx.execute("SELECT 2")
+        await tx.execute("SELECT 3")
+    assert _limits(con) == ([] if known else [10_000])
 
 
 async def test_a_postgres_statement_outside_a_deadline_sends_nothing_more() -> None:

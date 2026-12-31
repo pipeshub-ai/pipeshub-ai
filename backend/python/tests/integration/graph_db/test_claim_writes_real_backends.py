@@ -499,15 +499,15 @@ async def test_a_values_pass_chunk_merges_into_the_stored_claims(graph) -> None:
 
     provider, org = graph
     key = await _new_record(provider, org)
-    first = await vp.write_chunk(provider, RECORDS, 1, ["a", "b"], [vp.ChunkRead(key, {"a": 1, "b": 2}, 5)],
+    first = await vp.write_chunk(provider, RECORDS, 1, ["a", "b"], [vp.ChunkRead(key, {"a": 1, "b": 2}, 5, 0)],
                                  connector_id=f"conn-{org}")
-    second = await vp.write_chunk(provider, RECORDS, 2, ["c"], [vp.ChunkRead(key, {"c": 3}, 5)], connector_id=f"conn-{org}")
-    again = await vp.write_chunk(provider, RECORDS, 1, ["a", "b"], [vp.ChunkRead(key, {"a": 9}, 6)],
+    second = await vp.write_chunk(provider, RECORDS, 2, ["c"], [vp.ChunkRead(key, {"c": 3}, 5, 0)], connector_id=f"conn-{org}")
+    again = await vp.write_chunk(provider, RECORDS, 1, ["a", "b"], [vp.ChunkRead(key, {"a": 9}, 6, 0)],
                                  connector_id=f"conn-{org}")
     assert first.written == second.written == again.written == [key]
     node = await _record(provider, key)
     assert decode_map(node, SOURCE_ATTRIBUTES) == {"a": 9, "c": 3}
-    assert decode_map(node, VALUES_AS_OF) == {"1": 6, "2": 5}
+    assert decode_map(node, VALUES_AS_OF) == {"1": 6, "g1": 0, "2": 5, "g2": 0}
 
 
 async def test_an_upsert_then_its_chunk_one_leaves_the_values_current_until_the_source_changes(
@@ -523,7 +523,7 @@ async def test_an_upsert_then_its_chunk_one_leaves_the_values_current_until_the_
     ticket.source_attributes, ticket.source_updated_at = {"a": 1}, 1_000
     await provider.batch_upsert_records([ticket])
     store = GraphDataStore(logger, provider)
-    out = await store.write_claim_chunk(f"conn-{org}", 1, ["a"], [vp.ChunkRead(key, {"a": 1}, 1_000)])
+    out = await store.write_claim_chunk(f"conn-{org}", 1, ["a"], [vp.ChunkRead(key, {"a": 1}, 1_000, 0)])
     assert out.written == [key]
     node = await _record(provider, key)
     assert node["sourceVersion"] == 1_000 and vp.chunk_is_current(node, 1)
@@ -533,6 +533,69 @@ async def test_an_upsert_then_its_chunk_one_leaves_the_values_current_until_the_
     node = await _record(provider, key)
     assert not vp.chunk_is_current(node, 1), "values read before the source changed are unknown, never answered"
     assert decode_map(node, claims.SOURCE_ATTRIBUTES) == {"a": 1}, "the upsert never replaces the claim map"
+
+
+async def test_the_background_values_pass_writes_chunk_two_beside_chunk_one(graph, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a sync wrote chunk 1, the values pass reads chunk 2 of the same records, page by page, finds each record by
+    its source id, and writes chunk 2 at the version it was read at: chunk 1 is kept, both chunks are current, and the
+    chunk's keys read ``indexed`` once the pass of a complete sync finished."""
+    from app.connectors.core.attributes.values_passes import (
+        PassBudget,
+        run_values_passes,
+    )
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.models import entities
+    from app.modules.attributes import coverage as cov
+    from app.modules.attributes import values_pass as vp
+    from app.modules.attributes.definition import AttributeDefinition, AttributeType
+
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    provider, org = graph
+    connector_id = f"conn-{org}"
+    tickets = [_ticket(org, str(uuid.uuid4())) for _ in range(3)]
+    for t in tickets:
+        t.source_attributes, t.source_updated_at = {f"{connector_id}/a": 1}, 1_000
+    await provider.batch_upsert_records(tickets)
+    store = GraphDataStore(logger, provider)
+    await store.write_claim_chunk(connector_id, 1, [f"{connector_id}/a"],
+                                  [vp.ChunkRead(t.id, {f"{connector_id}/a": 1}, 1_000, 0) for t in tickets])
+
+    defs = [AttributeDefinition(key=f"{connector_id}/{f}", label=f, type=AttributeType.NUMBER, connector_name="JIRA",
+                                connector_id=connector_id, values_chunk=chunk) for f, chunk in (("a", 1), ("c", 2))]
+    saved: dict[str, object] = {}
+
+    class _Config:
+        async def get_config(self, key: str, *_: object, **__: object) -> object:
+            return saved.get(key)
+
+        async def compare_and_set_config(self, key: str, expected: object, value: object) -> bool:
+            if saved.get(key) != expected:
+                return False
+            saved[key] = value
+            return True
+
+    config = _Config()
+    await cov.CoverageStore(config).update(org, connector_id, lambda _: {defs[0].key: cov.INDEXED, defs[1].key: cov.BUILDING})
+    external = [t.external_record_id for t in tickets]
+
+    def fetcher(chunk: int, chunk_defs: list, budget: PassBudget) -> object:
+        async def fetch(cursor: str | None) -> tuple[list, str | None]:
+            start = int(cursor or 0)
+            page = external[start:start + 2]
+            budget.charge(1 + len(page))
+            found = await provider.get_records_by_connector_external_ids(connector_id, page)
+            reads = [vp.ChunkRead(found[e].id, {chunk_defs[0].key: n + start}, 1_000, 0) for n, e in enumerate(page)]
+            return reads, str(start + 2) if start + 2 < len(external) else None
+        return fetch
+
+    out = await run_values_passes(store, config, org, connector_id, defs, fetcher, complete=True, log=logger)
+    assert (out.finished, out.api_calls, out.promoted) == ([2], 2, 1)
+    for n, t in enumerate(tickets):
+        node = await _record(provider, t.id)
+        assert decode_map(node, claims.SOURCE_ATTRIBUTES) == {f"{connector_id}/a": 1, f"{connector_id}/c": n}
+        assert vp.chunk_is_current(node, 1) and vp.chunk_is_current(node, 2)
+    assert await cov.CoverageStore(config).load(org, connector_id) == {defs[0].key: cov.INDEXED,
+                                                                       defs[1].key: cov.INDEXED}
 
 
 async def test_a_whole_record_replacement_keeps_the_counter_and_the_claims(graph) -> None:

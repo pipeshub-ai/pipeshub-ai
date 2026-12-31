@@ -54,6 +54,8 @@ export interface NotificationExtension {
   useSocketEffects(opts: NotificationSocketOptions): void;
   /** The notification socket (re)connected. */
   onSocketConnect(): void;
+  /** The server ended this session, just before the page signs out; `message` says why, in words for the person. */
+  onForceLogout(message: string | undefined): void;
   /**
    * Unread notices that arrived while the socket was down, oldest first, found when it reconnected: what a live
    * push would have done for them (a pop-up, a refreshed list) is done now instead.
@@ -80,6 +82,7 @@ export const defaultNotificationExtension: NotificationExtension = {
   usePanelRows: () => NO_PANEL_ROWS,
   useSocketEffects: () => {},
   onSocketConnect: () => {},
+  onForceLogout: () => {},
   onMissedNotifications: () => {},
   onUnreadAtStart: () => {},
   chatReadBy: () => null,

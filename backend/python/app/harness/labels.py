@@ -108,6 +108,9 @@ MARKS_UNNAMED: Final = "harness/marks_unnamed"
 #: The name under which a run, right before its answer, lists every record that reached the answer: what no step says of
 #: code it ran. It brings the model nothing, so it is no label of what the run was given. No list: not known.
 ANSWER_SOURCES: Final = "harness/answer_sources"
+#: The name under which a call lists, among its ``skillLabels``, the records its result only counted: it told the model
+#: nothing in them, so the answer outlives them (``remember_counted``).
+COUNTED: Final = "harness/counted"
 SourceKind = Literal["indexed", "attachment", "generated", "live"]
 ToolKind = Literal["records", "none", "public", "opaque"]
 
@@ -115,6 +118,7 @@ ToolKind = Literal["records", "none", "public", "opaque"]
 _GENERATING = frozenset(
     {Connectors.CODING_SANDBOX.value, Connectors.DATABASE_SANDBOX.value, Connectors.IMAGE_GENERATION.value}
 )
+_SKILL_LISTINGS: Final = ("/skills_list", "/skill_search")
 _TERMINAL = frozenset({"run.completed", "run.failed", "run.cancelled"})
 
 
@@ -258,7 +262,7 @@ def skill_labels(data: Mapping[str, JsonValue]) -> list[TurnLabel]:
         return []
     labels: list[TurnLabel] = []
     for entry in entries:
-        if isinstance(entry, dict) and entry.get("skill") == ANSWER_SOURCES:
+        if isinstance(entry, dict) and entry.get("skill") in (ANSWER_SOURCES, COUNTED):
             continue
         label = label_from_wire(entry.get("label")) if isinstance(entry, dict) else None
         labels.append(label if label is not None else unknown_label())
@@ -283,6 +287,20 @@ def answer_sources(records: Collection[str]) -> dict[str, JsonValue] | None:
         return None
     sources: list[JsonValue] = [{"kind": "indexed", "recordId": rid} for rid in sorted(records)]
     return {"skill": ANSWER_SOURCES, "label": {"complete": True, "sources": sources, UNNAMED_READS_KEY: False}}
+
+
+def counted_entry(records: Collection[str]) -> dict[str, JsonValue]:
+    """The ``skillLabels`` entry that lists the records a call only counted (``COUNTED``), which ``knownRecordIds`` names."""
+    sources: list[JsonValue] = [{"kind": "indexed", "recordId": rid} for rid in sorted(records)]
+    return {"skill": COUNTED, "label": {"complete": True, "sources": sources, UNNAMED_READS_KEY: False}}
+
+
+def counted_in(data: Mapping[str, JsonValue]) -> set[str]:
+    """The records one ``x.pipeshub.citations.recorded`` says a call only counted (``counted_entry``)."""
+    entries = data.get("skillLabels")
+    counted = [e for e in entries if isinstance(e, dict) and e.get("skill") == COUNTED] if isinstance(entries, list) else []
+    labels = [label_from_wire(entry.get("label")) for entry in counted]
+    return {source.record_id for label in labels if label is not None for source in label.sources if source.record_id}
 
 
 def _is_sub_agent(tool_id: str) -> bool:
@@ -898,11 +916,16 @@ def _pins_history(spec: object) -> bool:
     return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
 
 
-def _wire_records(label: object) -> frozenset[str]:
-    """The records a label's wire form names, whether or not it is complete."""
+def named_in(label: object) -> frozenset[LabelSource]:
+    """The sources a label's wire form names, whether or not it is complete (``label_from_wire`` keeps none then)."""
     listed = label.get("sources") if isinstance(label, dict) else None
     sources = [LabelSource.from_wire(s) for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []
-    return frozenset(s.record_id for s in sources if s is not None and s.record_id)
+    return frozenset(s for s in sources if s is not None)
+
+
+def _wire_records(label: object) -> frozenset[str]:
+    """The records a label's wire form names, whether or not it is complete."""
+    return frozenset(s.record_id for s in named_in(label) if s.record_id)
 
 
 def spec_pins_history(spec: RunSpec) -> bool:
@@ -977,6 +1000,7 @@ class SessionSourceLedger:
         # The flow rule's memory facts (memory v2 I12): a session any of whose runs was given memory reads as private.
         self._principals: dict[str, str] = {}
         self._memory: set[str] = set()
+        self._skills_listed = False
 
     def apply(self, events: Sequence[JournalEvent]) -> None:
         self.provenance.apply(events)
@@ -1001,6 +1025,8 @@ class SessionSourceLedger:
                 slots = event.data.get("slots")
                 if isinstance(slots, dict) and gave_passages(slots.get(PACKET_SLOT)):
                     self._memory.add(self._memory_source(run))
+            elif event.type == "tool.intent":
+                self._skills_listed = self._skills_listed or str(event.data.get("toolId")).endswith(_SKILL_LISTINGS)
             elif event.type == "run.spec_pinned":
                 if _pins_history(event.data.get("spec")):
                     self._pinned.add(run)
@@ -1013,6 +1039,10 @@ class SessionSourceLedger:
                     _ = self._titled.setdefault(source, described)
                 if _gave_memory(event.data.get("skillLabels"), looked_up=True):
                     self._memory.add(self._memory_source(run))
+
+    def skills_were_listed(self, run_id: str) -> bool:
+        """Whether a run of the session listed or searched the skills so far, or, for a child, its parent may have."""
+        return self._skills_listed or self._parent_unseen(run_id)
 
     def label_for(self, run_id: str) -> TurnLabel:
         """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for

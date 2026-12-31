@@ -19,6 +19,7 @@ from harness_core.access.token_count import dense_tokens
 from harness_core.logs import HarnessLog
 from harness_core.memories import InMemoryMemorySource
 from harness_core.memories.packet import (
+    ANSWER_RULE,
     PacketCandidate,
     PacketOff,
     PacketUnavailable,
@@ -525,3 +526,35 @@ async def test_b2_a_search_the_index_could_not_vouch_for_is_never_nothing_new() 
     assert SECRET in str((await tool.execute(query="venue")).data)
     out = await tool.execute(query="the offsite venue")
     assert out.data == {"outcome": "incomplete", "reasons": ["check_unavailable"], "items": [], "note": CHECK_UNAVAILABLE_NOTE}
+
+
+async def test_b2_answers_are_shown_under_the_rule_for_them_and_the_person_s_words_alone_read_as_before() -> None:
+    """Memory v2, answer passages: a passage of the assistant's answer comes with the rule that it is not the person's
+    claim; a result of the person's words alone carries the header unchanged, byte for byte."""
+    answer = Passage(PacketCandidate(f"sha256:{9:064x}", 0, 30), "I suggested the lakeside venue", "assistant", T0, "unknown")
+    tool, _ = _tool(Gate([answer, BUDGET]), Index([answer, BUDGET]))
+    out = await tool.execute(query="offsite")
+    text = str(out.data)
+    assert out.success and text.startswith(f"{PASSAGES_HEADER} {ANSWER_RULE}")
+    assert 'speaker="assistant" origin="answer"' in text
+    plain, _ = _tool(Gate([BUDGET]), Index([BUDGET]))
+    words = str((await plain.execute(query="offsite")).data)
+    assert words.startswith(PASSAGES_HEADER + "\n") and ANSWER_RULE not in words
+
+
+async def test_b2_when_no_answer_fits_the_rule_s_room_goes_back_to_the_person_s_words() -> None:
+    """Review of #9236: an answer that is ranked but not chosen leaves the header without its rule, and the person's
+    words get the room the rule would have taken, as before answers were served."""
+    words = [_passage(30 + n, "word " * 60 + str(n), day=n) for n in range(5)]
+    answer = Passage(PacketCandidate(f"sha256:{99:064x}", 0, 1600), "answer " * 228, "assistant", T0, "unknown")
+    # Room for the header and all five of the person's passages, not for the answer's rule as well.
+    budget = dense_tokens(PASSAGES_HEADER) + sum(dense_tokens(render_passage(p)) + 1 for p in words) + 2
+    assert budget < dense_tokens(f"{PASSAGES_HEADER} {ANSWER_RULE}") + sum(dense_tokens(render_passage(p)) + 1 for p in words)
+    tool, _ = _tool(Gate([*words, answer]), Index([*words, answer]), budget=budget)
+    recall = PassageRecall(Gate([*words, answer]), Index([*words, answer]), log=LOG, budget=budget)
+    found = await recall.find("offsite")
+    assert found.packet is not None and len(found.packet.shown) == 5
+    assert found.packet.truncated, "an answer found and left out still counts as cut"
+    text = str((await tool.execute(query="offsite")).data)
+    assert ANSWER_RULE not in text and "answer answer" not in text
+    assert all(f"word {n}" in text for n in range(5)), "all five of the person's passages fit, as before answers"

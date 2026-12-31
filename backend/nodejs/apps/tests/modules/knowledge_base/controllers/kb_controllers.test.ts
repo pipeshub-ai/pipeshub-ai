@@ -1,5 +1,6 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
+import { EventEmitter } from 'events'
 import sinon from 'sinon'
 import axios from 'axios'
 import { ConnectorServiceCommand } from '../../../../src/libs/commands/connector_service/connector.service.command'
@@ -308,7 +309,24 @@ describe('Knowledge Base Controller', () => {
 
       expect(execStub.calledOnce).to.be.true
       expect(execStub.firstCall.args[0]).to.include('/api/v1/knowledge-hub/nodes')
-      expect(execStub.firstCall.args[4]).to.deep.equal({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS })
+      expect(execStub.firstCall.args[4]).to.include({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS })
+    })
+
+    it('ends the read when its client leaves, and answers nobody', async () => {
+      const res = Object.assign(new EventEmitter(), createMockResponse())
+      const execStub = sinon.stub(connectorUtils, 'executeConnectorCommand').callsFake(async (...args) => {
+        res.emit('close')
+        args[4]?.signal?.throwIfAborted() // as fetch does
+        throw new Error('still waiting for an answer')
+      })
+      const next = createMockNext()
+
+      await getKnowledgeHubNodes(createMockAppConfig())(createMockRequest(), res, next)
+
+      expect(execStub.calledOnce).to.be.true
+      expect(execStub.firstCall.args[4]?.signal?.aborted).to.be.true
+      expect(next.called).to.be.false
+      expect(res.status.called).to.be.false
     })
 
     it('authorIds forwarded, 21 ids refused', async () => {
@@ -395,7 +413,7 @@ describe('Knowledge Base Controller', () => {
           `${READ}/api/v1/knowledge-hub/nodes/app/kb%201?limit=5&q=plan&flattened=false`,
         )
         expect(execStub.firstCall.args[2]).to.equal(req.headers)
-        expect(execStub.firstCall.args[4]).to.deep.equal({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS, retries: 1 })
+        expect(execStub.firstCall.args[4]).to.include({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS, retries: 1 })
         expect(res.status.calledWith(200)).to.be.true
       })
 
@@ -408,7 +426,7 @@ describe('Knowledge Base Controller', () => {
 
         expect(execStub.calledTwice).to.be.true
         expect(execStub.secondCall.args[0]).to.equal('http://localhost:8088/api/v1/knowledge-hub/nodes?limit=5')
-        expect(execStub.secondCall.args[4]).to.deep.equal({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS })
+        expect(execStub.secondCall.args[4]).to.include({ timeoutMs: KNOWLEDGE_HUB_NODES_TIMEOUT_MS }).and.not.have.property('retries')
         expect(res.status.calledWith(200)).to.be.true
         expect(next.called).to.be.false
       })
@@ -470,6 +488,29 @@ describe('Knowledge Base Controller', () => {
   // -----------------------------------------------------------------------
   // Knowledge Base CRUD
   // -----------------------------------------------------------------------
+  describe('names with both < and >', () => {
+    const handlers = {
+      kbName: [createKnowledgeBase, updateKnowledgeBase],
+      folderName: [createFolder, updateFolder],
+      recordName: [updateRecord],
+    }
+    for (const [field, makers] of Object.entries(handlers)) {
+      for (const [n, maker] of makers.entries()) {
+        it(`sends a comparison on and refuses a tag beside one in ${field} (${n + 1})`, async () => {
+          const execute = sinon.stub(ConnectorServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
+          const send = async (name: string) => {
+            const req = createMockRequest({ params: { kbId: 'kb-1', folderId: 'f-1', recordId: 'r-1' }, body: { [field]: name } })
+            await (maker as any)(createMockAppConfig(), {} as any)(req, createMockResponse(), createMockNext())
+          }
+          await send('x <5 & y> <b>')
+          sinon.assert.notCalled(execute)
+          await send('x <5 & y> 3')
+          sinon.assert.called(execute)
+        })
+      }
+    }
+  })
+
   describe('createKnowledgeBase', () => {
     it('should return a handler function', () => {
       const handler = createKnowledgeBase(createMockAppConfig())
