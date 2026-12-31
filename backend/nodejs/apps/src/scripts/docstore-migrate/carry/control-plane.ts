@@ -278,14 +278,14 @@ const orgHeads = {
         return { id: String(_id), oid: false, doc };
       },
     );
-    await mongo.replace(HEADS, docs, docs);
+    const inTheWay = await mongo.replace(HEADS, docs, docs);
     const keep = new Set(docs.map((d) => d.id));
     const gone: Array<{ id: string; oid: boolean }> = [];
     for await (const d of mongo.scan(HEADS, { pick: [] }))
       if (!keep.has(d.id)) gone.push({ id: d.id, oid: d.oid });
     return {
       written: docs.length,
-      removed: gone.length ? await mongo.remove(HEADS, gone) : 0,
+      removed: inTheWay + (gone.length ? await mongo.remove(HEADS, gone) : 0),
     };
   },
   async clear(k: KernelTx): Promise<void> {

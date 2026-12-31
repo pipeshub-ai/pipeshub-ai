@@ -133,7 +133,9 @@ const rowsNow = (
   rt: MigrationRuntime,
   m: CollectionMapping,
   model: mongoose.Model<unknown>,
+  owe: RowsNow['owe'],
 ): RowsNow => ({
+  owe,
   async current(ids) {
     const docs = await rt.jobs((_tx, k) => readDecoded(k, m, ids.map(String)), {
       write: false,
@@ -148,6 +150,9 @@ const rowsNow = (
   },
 });
 
+/** For a write that is made again in full when it failed. */
+export const nothingOwed = (): Promise<void> => Promise.resolve();
+
 /**
  * Brings these documents of a collection level in MongoDB with PostgreSQL: rebuilt from their rows and written over, or removed when
  * PostgreSQL no longer has them. The change-log follower's unit of work.
@@ -156,6 +161,7 @@ export async function reverseIds(
   rt: MigrationRuntime,
   m: CollectionMapping,
   ids: string[],
+  owe: RowsNow['owe'],
 ): Promise<{ written: number; removed: number }> {
   const model = modelFor(m.collection);
   if (!model) throw new Error(`${m.collection}: no Mongoose model`);
@@ -163,13 +169,17 @@ export async function reverseIds(
   const docs = await rt.jobs((_tx, k) => readDecoded(k, m, ids), {
     write: false,
   });
-  await writeOver(col, writesOf(m, model, docs), rowsNow(rt, m, model));
+  const inTheWay = await writeOver(
+    col,
+    writesOf(m, model, docs),
+    rowsNow(rt, m, model, owe),
+  );
   const have = new Set(docs.map((d) => String(d._id).toLowerCase()));
   const gone = ids.filter((id) => !have.has(id.toLowerCase()));
   const r = gone.length
     ? await col.deleteMany({ _id: { $in: gone.map(idFilter) } } as never)
     : { deletedCount: 0 };
-  return { written: docs.length, removed: r.deletedCount };
+  return { written: docs.length, removed: inTheWay + r.deletedCount };
 }
 
 /**
@@ -229,7 +239,11 @@ export async function reverseCollection(
     );
     if (docs.length === 0) break;
     const last = String(docs[docs.length - 1]?._id);
-    await writeOver(col, writesOf(m, model, docs), rowsNow(rt, m, model));
+    removed += await writeOver(
+      col,
+      writesOf(m, model, docs),
+      rowsNow(rt, m, model, nothingOwed),
+    );
     written += docs.length;
     const ids = docs.map((d) => idFilter(String(d._id)));
     const gone = await col.deleteMany({

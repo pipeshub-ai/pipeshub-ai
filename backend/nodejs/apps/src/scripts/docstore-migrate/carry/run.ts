@@ -8,7 +8,7 @@ import type { Tx as KernelTx } from '../../../libs/db';
 import { CARRIERS, carriedSources } from './index';
 import { clearKeys } from './keymap';
 import { canonicalText, setOwn, sourceDoc } from './plain';
-import { idFilter, idString } from '../mongo-read';
+import { idFilter, idKey } from '../mongo-read';
 import { writeOver, type ReplaceOp } from '../write-over';
 import type {
   Carrier,
@@ -110,22 +110,24 @@ export function mongoCarry(source: Db | (() => Db)): CarryMongo {
           upsert: true,
         },
       });
-      const known = new Map(
-        all.map((d) => [idString(mongoId(d.id, d.oid)), d]),
-      );
+      const known = new Map(all.map((d) => [idKey(mongoId(d.id, d.oid)), d]));
+      let removed = 0;
       for (let i = 0; i < docs.length; i += BATCH)
-        await writeOver(
+        removed += await writeOver(
           db.collection(collection),
           docs.slice(i, i + BATCH).map(opOf),
           {
             current: (ids) =>
               Promise.resolve(
-                ids.flatMap((id) => known.get(idString(id)) ?? []).map(opOf),
+                ids.flatMap((id) => known.get(idKey(id)) ?? []).map(opOf),
               ),
             // a carrier stops the copy at a document it refuses, so there is none to keep
             refused: () => Promise.resolve(new Set<string>()),
+            // every restore compares the whole group, so the next one finds what is missing
+            owe: () => Promise.resolve(),
           },
         );
+      return removed;
     },
     async update(collection, ops) {
       if (!ops.length) return;

@@ -13,7 +13,7 @@ import {
   type Document,
   type ObjectId,
 } from 'mongodb';
-import { idString } from './mongo-read';
+import { idKey, idString } from './mongo-read';
 
 type Id = ObjectId | string;
 
@@ -26,6 +26,11 @@ export interface RowsNow {
   current(ids: Id[]): Promise<ReplaceOp[]>;
   /** Ids (`idString`) of the documents the copy left out: PostgreSQL never held them, so they stay whatever they hold. */
   refused(): Promise<ReadonlySet<string>>;
+  /**
+   * Called before these documents are taken out of MongoDB. When this write then fails or is killed they may be missing there, so
+   * whoever writes again must write them too, though nothing about them has changed.
+   */
+  owe(ids: Id[]): Promise<void>;
 }
 
 const DUPLICATE_KEY = 11000;
@@ -95,18 +100,20 @@ async function holderOf(
   return holder?._id ?? null;
 }
 
+/** Writes them all. Returns how many documents were in the way that PostgreSQL no longer has: they are gone from MongoDB. */
 export async function writeOver(
   col: Collection,
   ops: ReplaceOp[],
   rows: RowsNow,
-): Promise<void> {
-  if (!ops.length) return;
+): Promise<number> {
+  if (!ops.length) return 0;
   let refused = await tryWrite(col, ops);
-  if (!refused.length) return;
+  if (!refused.length) return 0;
   const indexes = await col.indexes();
   const stay = await rows.refused();
   let written = new Set<string>();
   let unexplained = 0;
+  let removed = 0;
   while (refused.length) {
     const inTheWay = new Map<string, Id>();
     for (const r of refused) {
@@ -114,16 +121,17 @@ export async function writeOver(
       if (holder === null) continue;
       const id = idString(holder);
       const what = `${col.collectionName}: ${id} holds the value of the unique index ${r.index} that ${idString(idOf(r.op))} has in PostgreSQL`;
+      // the list of the copy has the text of an id alone
       if (stay.has(id.toLowerCase()))
         throw new Error(
           `${what}, and stays in MongoDB because the copy left it out: change or remove it there, then run this again`,
         );
       // it was written from the same read that this one was refused in: PostgreSQL itself holds the value twice
-      if (written.has(id))
+      if (written.has(idKey(holder)))
         throw new Error(
           `${what}, where both have it: MongoDB can hold only one. Change one of them, then run this again`,
         );
-      inTheWay.set(id, holder);
+      inTheWay.set(idKey(holder), holder);
     }
     // written over between the refusal and the look for it: once more, but not for ever
     if (!inTheWay.size && ++unexplained > 5)
@@ -134,12 +142,16 @@ export async function writeOver(
       ...refused.map((r) => idOf(r.op)),
       ...inTheWay.values(),
     ]);
-    if (inTheWay.size)
+    const keys = now.map((op) => idKey(idOf(op)));
+    if (inTheWay.size) {
+      await rows.owe([...inTheWay.values()]);
       await col.deleteMany({ _id: { $in: [...inTheWay.values()] } } as never);
+      const kept = new Set(keys);
+      for (const key of inTheWay.keys()) if (!kept.has(key)) removed += 1;
+    }
     refused = now.length ? await tryWrite(col, now) : [];
-    const again = new Set(refused.map((r) => idString(idOf(r.op))));
-    written = new Set(
-      now.map((op) => idString(idOf(op))).filter((id) => !again.has(id)),
-    );
+    const again = new Set(refused.map((r) => idKey(idOf(r.op))));
+    written = new Set(keys.filter((key) => !again.has(key)));
   }
+  return removed;
 }

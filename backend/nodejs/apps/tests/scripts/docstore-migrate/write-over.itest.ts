@@ -61,6 +61,7 @@ const opOf = (_id: ObjectId, doc: Document): ReplaceOp => ({ replaceOne: { filte
 const rowsOf = (ops: ReplaceOp[], refused: ObjectId[] = []) => ({
   current: async (ids: Array<ObjectId | string>) => ops.filter((o) => ids.some((id) => idString(id) === idString(o.replaceOne.filter._id))),
   refused: async () => new Set(refused.map(String)),
+  owe: async () => undefined,
 });
 
 (haveMongod ? describe : describe.skip)('docstore-migrate: unique values written back', function () {
@@ -127,6 +128,28 @@ const rowsOf = (ops: ReplaceOp[], refused: ObjectId[] = []) => ({
     const ops = [opOf(a, { email: 'twice@example.com' }), opOf(b, { email: 'twice@example.com' })];
     const error = await writeOver(col, ops, rowsOf(ops)).then(() => null, (e: Error) => e);
     expect(error?.message).to.include('MongoDB can hold only one').and.not.include('twice@');
+  });
+
+  it('says which documents it is about to take out before it does, and how many of them PostgreSQL no longer has', async () => {
+    const col = await seed({ collection: 'users', key: { email: 1 } }, [{ _id: a, email: 'p1' }, { _id: b, email: 'p2' }, { _id: c, email: 'p3' }]);
+    // `c` is deleted; `a` and `b` move on
+    const ops = [opOf(a, { email: 'p2' }), opOf(b, { email: 'p3' })];
+    const owed: string[][] = [];
+    const owe = async (ids: Array<ObjectId | string>): Promise<void> => {
+      expect(await col.countDocuments({ _id: { $in: ids as never[] } }), 'still there').to.equal(ids.length);
+      owed.push(ids.map(String));
+    };
+    expect(await writeOver(col, [ops[0] as ReplaceOp], { ...rowsOf(ops), owe })).to.equal(1);
+    expect(owed).to.deep.equal([[String(b)], [String(c)]]);
+    expect(await writeOver(col, ops, { ...rowsOf(ops), owe }), 'nothing in the way any more').to.equal(0);
+  });
+
+  it('an ObjectId and a string of the same text are two documents, also while they exchange a value', async () => {
+    const id = String(a);
+    await seed({ collection: 'agentRuns', key: { activeSessionKey: 1 } }, [{ _id: a, activeSessionKey: 's1' }, { _id: id, activeSessionKey: 's2' }]);
+    const docs: SourceDoc[] = [{ id, oid: true, doc: { activeSessionKey: 's2' } }, { id, oid: false, doc: { activeSessionKey: 's1' } }];
+    await mongoCarry(db).replace('agentRuns', docs, docs);
+    expect(Object.fromEntries((await held('agentRuns')).map((d) => [typeof d._id, d.activeSessionKey]))).to.deep.equal({ object: 's2', string: 's1' });
   });
 
   it('a document that changes two unique values at once ends as PostgreSQL has it, in one run', async () => {
@@ -199,14 +222,19 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none'])
     const ONLINE = { MIGRATE_TEST_HOOKS: '1' };
     const TEST_ENV = { MIGRATE_TEST_HOOKS: '1', MIGRATE_FENCE_CLIENT_OPTIONS: JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 }), MIGRATE_FENCE_TEST_MS: '200' };
     const saved = Object.keys(TEST_ENV).map((k) => [k, process.env[k]] as const);
+    const store = process.env.DOC_STORE;
     let w: World;
     before(async () => {
       Object.assign(process.env, TEST_ENV);
       w = await startWorld(bin, 'migrate_unique', DB);
     });
     after(async () => {
-      await w?.stop();
-      for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      try {
+        await w?.stop();
+      } finally {
+        for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+      expect(process.env.DOC_STORE, 'the next file finds the store it would have found').to.equal(store);
     });
     const mongo = (): Db => w.mongo.client.db(DB);
     const sql = async (q: string, p: unknown[] = []): Promise<any[]> => (await w.stack.admin((k) => k.query(q, p))).rows;
@@ -249,8 +277,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none'])
     it('rollback --reverse, the copy in full', async () => {
       expect((await runCommand(w, ['migrate', '--offline'])).code).to.equal(0);
       const now = await use();
+      // PostgreSQL never had this one, whose address somebody has now: it goes, and is counted
+      await mongo().collection('users').insertOne({ _id: new ObjectId('ffffffffffffffffffffffff'), email: 'gone@example.com', slug: 'user-gone' });
+      await sql("UPDATE identity.users SET email = 'gone@example.com' WHERE id = (SELECT id FROM identity.users ORDER BY id OFFSET 2 LIMIT 1)");
       const r = await runCommand(w, ['rollback', '--reverse']);
       expect(r.code, JSON.stringify(r.out).slice(0, 600)).to.equal(0);
+      expect(r.out.reversed.users.removed).to.equal(1);
       await expectBack(now);
     });
 
@@ -286,6 +318,27 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none'])
       expect((await runCommand(w, ['migrate', '--online'], ONLINE)).code).to.equal(0);
       expect((await runCommand(w, ['cutover', '--fence-armed', '--shadow-clean', '--drain-wait', '20', '--grace', '0.3'], ONLINE)).out.ok).to.equal(true);
       await expectItToStay(['reverse', '--until-idle', '3'], ONLINE, await takeItsValue());
+    });
+
+    it('a follower that stops at an address two organisations have loses neither person, also when only the other one changes after', async () => {
+      expect((await runCommand(w, ['migrate', '--online'], ONLINE)).code).to.equal(0);
+      expect((await runCommand(w, ['cutover', '--fence-armed', '--shadow-clean', '--drain-wait', '20', '--grace', '0.3'], ONLINE)).out.ok).to.equal(true);
+      const [stays] = await sql('SELECT id, email, org_id FROM identity.users ORDER BY id LIMIT 1');
+      const [takes] = await sql('SELECT id FROM identity.users WHERE org_id <> $1 ORDER BY id LIMIT 1', [stays.org_id]);
+      await sql('UPDATE identity.users SET email = $2 WHERE id = $1', [takes.id, stays.email]);
+      // PostgreSQL gives the rows as they lie: the taker first, so that it is written and the other one refused. Not a change, so not logged
+      await w.stack.admin(async (k) => {
+        await k.query('BEGIN');
+        await k.query('SET LOCAL session_replication_role = replica');
+        await k.query('UPDATE identity.users SET email = email WHERE id = $1', [stays.id]);
+        await k.query('COMMIT');
+      });
+      const follow = (): Promise<string> => runCommand(w, ['reverse', '--until-idle', '3'], ONLINE).then((r) => (r.code === 0 ? 'done' : JSON.stringify(r.out)), (e: Error) => e.message);
+      for (let run = 1; run <= 2; run += 1) expect(await follow(), `run ${String(run)}`).to.include('MongoDB can hold only one');
+      await sql("UPDATE identity.users SET email = 'moved-on@example.com' WHERE id = $1", [takes.id]);
+      expect(await follow()).to.equal('done');
+      const emailOf = async (id: string): Promise<unknown> => (await mongo().collection('users').findOne({ _id: new ObjectId(id) }))?.email;
+      expect([await emailOf(stays.id), await emailOf(takes.id)]).to.deep.equal([stays.email, 'moved-on@example.com']);
     });
 
     it('the reverse follower, then rollback --online', async () => {
