@@ -64,7 +64,7 @@ async def test_a_repo_without_blocks_or_with_old_blocks_is_stale() -> None:
     assert [s.record_group_id for s in stale] == ["mixed", "never", "old"]
     code_query, file_query = (c.kwargs["filters"] for c in graph.get_documents_paginated.await_args_list)
     assert code_query == {"orgId": "org", "recordType": "CODE_FILE", "indexingStatus": "COMPLETED"}
-    # The Local Repository files text as FILE: read for a bumped language's newly parsed files (CG32), by each
+    # The Local Repository files text as FILE: read for a bumped language's newly parsed files, by each
     # instance's id (PostgreSQL then reads the connector's index, not the org's records again).
     assert file_query == {"orgId": "org", "recordType": "FILE", "connectorId": "c-local", "indexingStatus": "COMPLETED"}
     graph.get_org_apps.assert_awaited_once_with("org", active_only=False, app_type=LocalRepoConnector._connector_metadata["name"],

@@ -1,4 +1,4 @@
-"""A language that starts to parse re-indexes the repos holding its files as text, per connector's record typing (CG32 S1).
+"""A language that starts to parse re-indexes the repos holding its files as text, per connector's record typing.
 
 GitHub and GitLab file every repository file as CODE_FILE; the Local Repository connector (and the folder walk it runs)
 files a source file it has no parser for as FILE, in the folder's own group. The records here are built the way each

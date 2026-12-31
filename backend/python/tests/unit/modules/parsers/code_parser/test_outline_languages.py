@@ -1,9 +1,9 @@
 """The symbols tier (T3): a language with a config and no call types gets named symbols, an outline and `read_code` by
-symbol, and nothing else (CG11 Q2, CG32).
+symbol, and nothing else.
 
 A language slice adds a row to OUTLINE_CASES: a file, the exact named symbols it declares, and a construct the grammar
 gets wrong with the definitions that must survive above it. `symbols_jsonl` gives those symbols in the notation of a
-CG14 case's `symbols.jsonl` ({"path", "qualified", "lang"}), so the same rows seed the accuracy case.
+an accuracy case's `symbols.jsonl` ({"path", "qualified", "lang"}), so the same rows seed the accuracy case.
 """
 import pytest
 
@@ -12,7 +12,7 @@ from app.models.blocks import BlockType
 from app.modules.parsers.code_parser import CodeFileParser, detect_language
 from app.modules.parsers.code_parser.lang_config import LANGUAGES
 
-# What CG14's endpoint reads as no symbol (EE tests/evals/code_graph/pipeline.py): unnamed kinds, line-keyed spans.
+# What the accuracy eval reads as no symbol: unnamed kinds, line-keyed spans.
 _UNNAMED_KINDS = frozenset({"imports", "header", "statements", "file_summary", "comment", "filler"})
 
 # (file name, source, named symbols as "kind:Qualified", source with a bad construct, symbols that must survive it)
@@ -36,7 +36,7 @@ def _items(container) -> list:
 
 
 def symbols_jsonl(path: str, src: bytes) -> list[dict]:
-    """The named symbols of one file, as CG14 `symbols.jsonl` rows."""
+    """The named symbols of one file, as accuracy-case `symbols.jsonl` rows."""
     rows = []
     for item in _items(_parse(path, src)):
         meta = item.code_metadata
