@@ -1,4 +1,4 @@
-"""A stored blob that cannot be read (store outage, decode error) is not a blob that is not there (CG42).
+"""A stored blob that cannot be read (store outage, decode error) is not a blob that is not there.
 
 A tsconfig, the two record-to-blob id lookups and the Go module vote. The reads go through the real
 ``BlobCodeFactsSource``; only the store under it raises. Every build path: in process full (slices) and incremental,
@@ -186,7 +186,7 @@ GO = {
 @pytest.mark.parametrize("touched", [None, "cmd/z1/main.go"], ids=["full", "incremental"])
 @pytest.mark.parametrize("bounded", [False, True], ids=["in-process", "bounded"])
 async def test_a_go_file_unreadable_through_the_retries_holds_the_go_files(monkeypatch, bounded, touched) -> None:
-    """Interim answer to Q5 (awaits the user): the Go files keep their edges and are owed; the rest of the repo builds."""
+    """The Go files keep their edges and are owed; the rest of the repo builds."""
     graph = FakeGraphProvider()
     await project(graph, GO)
     await _build(graph, monkeypatch, bounded=bounded, touched=None, source=_blob_source(graph, set()))
@@ -387,10 +387,10 @@ async def test_a_stored_object_gone_under_its_document_is_absent_on_every_vendor
 @pytest.mark.parametrize("vendor", ["s3", "azureBlob", "gcs"])
 async def test_a_relookup_outage_after_an_object_404_is_read_failed(vendor, caplog) -> None:
     """The document may have been replaced: whether content exists is unknown. The failure line carries no error text."""
-    log = logging.getLogger("cg42-facts")
+    log = logging.getLogger("code-facts-test")
     with caplog.at_level(logging.WARNING):
         out = await _load_through(_real_reader(vendor, relookup_down=True), log)
     assert out["a"].read_failed and not out["a"].recognised
-    mine = [r for r in caplog.records if r.name == "cg42-facts"]
+    mine = [r for r in caplog.records if r.name == "code-facts-test"]
     assert len(mine) == 1 and not getattr(mine[0], "error_message", None)
     assert "sig=secret" not in mine[0].getMessage() + str(mine[0].__dict__)

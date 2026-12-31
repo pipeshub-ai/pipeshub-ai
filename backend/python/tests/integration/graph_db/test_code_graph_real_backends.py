@@ -220,7 +220,7 @@ async def test_the_builder_writes_the_cross_file_call(repo: _Repo) -> None:
 
 
 async def test_a_held_file_keeps_its_edges_through_a_build(repo: _Repo) -> None:
-    """A file whose input could not be read (CG42: an unreadable tsconfig or Go vote input) is held: the build keeps
+    """A file whose input could not be read (an unreadable tsconfig or Go vote input) is held: the build keeps
     its edges on the store and owes it."""
     from app.modules.code_graph.edge_builder import _Withheld
 
