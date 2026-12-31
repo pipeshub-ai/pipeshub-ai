@@ -1,0 +1,15 @@
+situation,class,call_id,process,asked_at_s,told_to_wait,granted_after_s,sent_after_s,answered_after_s,units
+backlog,query,fb2234246502,chat,0.8,0,0.0,0.0,5.5,1000
+backlog,classify,257de2b5c033,indexing0,503.0,1,23.64,23.65,28.21,1000
+burst,query,6bd182f98dff,chat,124.6,0,0.0,0.0,1.66,1000
+burst,index,2c58ce862257,indexing1,301.5,9,21.8,21.8,24.73,1000
+burst,classify,d47b62605480,indexing1,297.1,0,85.94,85.95,88.82,1000
+known,query,7f7d34652927,chat,0.8,0,0.0,0.0,11.87,1000
+known,index,7bd0c39de6aa,indexing0,12.4,5,6.49,6.49,9.19,1000
+known,classify,3a52715f3e56,indexing0,155.8,4,42.89,42.9,47.45,1000
+queue,query,6e5068724ac7,chat,0.6,0,0.0,0.0,8.79,1000
+queue,index,fe0fe09c26fa,indexing1,678.8,0,6.74,6.74,11.85,1000
+queue,classify,d86da58652cf,indexing0,9.2,0,16.64,16.64,20.99,1000
+unknown,query,5984e64d3af8,chat,0.8,0,0.0,0.0,4.92,1000
+unknown,index,53e2707740e1,indexing1,56.8,1,18.99,18.99,22.21,1000
+unknown,classify,5f6492d0ba4a,indexing1,57.0,1,61.31,61.31,67.21,1000

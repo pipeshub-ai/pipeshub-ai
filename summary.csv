@@ -1,0 +1,185 @@
+situation,figure,version,median,lowest,highest,rounds
+backlog,chat p50 s,main,3.506,3.506,3.506,1
+backlog,chat p50 s,priority,3.609,3.609,3.609,1
+backlog,chat p95 s,main,6.362,6.362,6.362,1
+backlog,chat p95 s,priority,6.345,6.345,6.345,1
+backlog,chat refused,main,0,0,0,1
+backlog,chat refused,priority,0,0,0,1
+backlog,search p95 s,main,0.357,0.357,0.357,1
+backlog,search p95 s,priority,0.378,0.378,0.378,1
+backlog,429s,main,0,0,0,1
+backlog,429s,priority,2,2,2,1
+backlog,429s to chat,main,0,0,0,1
+backlog,429s to chat,priority,1,1,1,1
+backlog,429s of the embedding model,main,0,0,0,1
+backlog,429s of the embedding model,priority,0,0,0,1
+backlog,classified a minute,main,24.173,24.173,24.173,1
+backlog,classified a minute,priority,47.247,47.247,47.247,1
+backlog,classify files failed,main,0,0,0,1
+backlog,classify files failed,priority,0,0,0,1
+backlog,longest classify gap s,main,12.566,12.566,12.566,1
+backlog,longest classify gap s,priority,19.279,19.279,19.279,1
+backlog,requests a minute served,main,68.535,68.535,68.535,1
+backlog,requests a minute served,priority,115.465,115.465,115.465,1
+backlog,minutes to classify all,main,62.849,62.849,62.849,1
+backlog,minutes to classify all,priority,32.12,32.12,32.12,1
+backlog,classify lateness p50 min,main,29.379,29.379,29.379,1
+backlog,classify lateness p50 min,priority,13.937,13.937,13.937,1
+backlog,classify lateness p95 min,main,55.864,55.864,55.864,1
+backlog,classify lateness p95 min,priority,26.965,26.965,26.965,1
+burst,chat p50 s,main,3.516,3.479,3.553,2
+burst,chat p50 s,adaptive,3.624,3.624,3.624,1
+burst,chat p50 s,priority,3.578,3.525,3.631,2
+burst,chat p95 s,main,6.193,6.106,6.28,2
+burst,chat p95 s,adaptive,6.45,6.45,6.45,1
+burst,chat p95 s,priority,6.441,6.374,6.507,2
+burst,chat refused,main,1.5,0,3,2
+burst,chat refused,adaptive,23,23,23,1
+burst,chat refused,priority,0.5,0,1,2
+burst,search p95 s,main,0.368,0.351,0.385,2
+burst,search p95 s,adaptive,0.353,0.353,0.353,1
+burst,search p95 s,priority,0.404,0.383,0.425,2
+burst,429s,main,30.5,28,33,2
+burst,429s,adaptive,113,113,113,1
+burst,429s,priority,6.0,3,9,2
+burst,429s to chat,main,11.0,10,12,2
+burst,429s to chat,adaptive,75,75,75,1
+burst,429s to chat,priority,4.0,0,8,2
+burst,429s of the embedding model,main,3.0,1,5,2
+burst,429s of the embedding model,adaptive,4,4,4,1
+burst,429s of the embedding model,priority,22.0,22,22,2
+burst,classified a minute,main,59.424,57.83,61.018,2
+burst,classified a minute,adaptive,62.568,62.568,62.568,1
+burst,classified a minute,priority,48.666,48.016,49.316,2
+burst,classify files failed,main,0.0,0,0,2
+burst,classify files failed,adaptive,0,0,0,1
+burst,classify files failed,priority,0.0,0,0,2
+burst,longest classify gap s,main,29.807,28.956,30.658,2
+burst,longest classify gap s,adaptive,30.532,30.532,30.532,1
+burst,longest classify gap s,priority,16.481,15.024,17.937,2
+burst,requests a minute served,main,117.592,114.277,120.907,2
+burst,requests a minute served,adaptive,110.466,110.466,110.466,1
+burst,requests a minute served,priority,110.491,109.139,111.842,2
+burst,indexed a minute,main,182.106,179.651,184.562,2
+burst,indexed a minute,adaptive,160.371,160.371,160.371,1
+burst,indexed a minute,priority,223.061,222.438,223.684,2
+burst,indexing steps back s,main,16.25,13.5,19,2
+burst,indexing steps back s,adaptive,29,29,29,1
+burst,indexing steps back s,priority,27.75,17,38.5,2
+burst,indexing back s,main,7.5,0.5,14.5,2
+burst,indexing back s,adaptive,1,1,1,1
+burst,indexing back s,priority,0.75,0,1.5,2
+burst,classify steps back s,main,16.0,13.5,18.5,2
+burst,classify steps back s,adaptive,29.5,29.5,29.5,1
+burst,classify steps back s,priority,0.25,0,0.5,2
+burst,classify back s,main,9.25,2,16.5,2
+burst,classify back s,adaptive,0,0,0,1
+burst,classify back s,priority,17.75,17.5,18,2
+known,chat p50 s,main,3.414,3.335,3.494,2
+known,chat p50 s,adaptive,3.537,3.444,3.631,2
+known,chat p50 s,priority,3.425,3.341,3.509,2
+known,chat p95 s,main,5.902,5.845,5.959,2
+known,chat p95 s,adaptive,7.493,5.963,9.023,2
+known,chat p95 s,priority,5.867,5.763,5.972,2
+known,chat refused,main,0.0,0,0,2
+known,chat refused,adaptive,2.0,2,2,2
+known,chat refused,priority,0.0,0,0,2
+known,search p95 s,main,0.359,0.359,0.36,2
+known,search p95 s,adaptive,0.363,0.361,0.365,2
+known,search p95 s,priority,0.365,0.364,0.365,2
+known,429s,main,14.5,12,17,2
+known,429s,adaptive,36.0,32,40,2
+known,429s,priority,0.0,0,0,2
+known,429s to chat,main,2.0,2,2,2
+known,429s to chat,adaptive,19.5,18,21,2
+known,429s to chat,priority,0.0,0,0,2
+known,429s of the embedding model,main,0.0,0,0,2
+known,429s of the embedding model,adaptive,0.0,0,0,2
+known,429s of the embedding model,priority,0.0,0,0,2
+known,classified a minute,main,49.297,47.947,50.647,2
+known,classified a minute,adaptive,50.203,47.602,52.804,2
+known,classified a minute,priority,35.425,35.161,35.689,2
+known,classify files failed,main,0.0,0,0,2
+known,classify files failed,adaptive,0.0,0,0,2
+known,classify files failed,priority,0.0,0,0,2
+known,longest classify gap s,main,30.456,30.222,30.69,2
+known,longest classify gap s,adaptive,30.75,30.405,31.095,2
+known,longest classify gap s,priority,10.741,9.1,12.381,2
+known,requests a minute served,main,104.663,102.235,107.09,2
+known,requests a minute served,adaptive,103.701,98.004,109.398,2
+known,requests a minute served,priority,101.487,101.184,101.789,2
+known,indexed a minute,main,121.973,116.949,126.996,2
+known,indexed a minute,adaptive,120.574,117.095,124.052,2
+known,indexed a minute,priority,174.105,173.922,174.289,2
+queue,chat p50 s,main,5.129,4.901,5.358,2
+queue,chat p50 s,adaptive,5.825,5.528,6.121,2
+queue,chat p50 s,priority,5.174,5.009,5.34,2
+queue,chat p95 s,main,8.168,7.74,8.596,2
+queue,chat p95 s,adaptive,9.488,9.18,9.797,2
+queue,chat p95 s,priority,8.233,8.014,8.451,2
+queue,chat refused,main,0.0,0,0,2
+queue,chat refused,adaptive,0.0,0,0,2
+queue,chat refused,priority,0.0,0,0,2
+queue,search p95 s,main,0.362,0.362,0.363,2
+queue,search p95 s,adaptive,0.361,0.358,0.365,2
+queue,search p95 s,priority,0.366,0.361,0.371,2
+queue,429s,main,0.0,0,0,2
+queue,429s,adaptive,0.0,0,0,2
+queue,429s,priority,0.0,0,0,2
+queue,429s to chat,main,0.0,0,0,2
+queue,429s to chat,adaptive,0.0,0,0,2
+queue,429s to chat,priority,0.0,0,0,2
+queue,429s of the embedding model,main,0.0,0,0,2
+queue,429s of the embedding model,adaptive,0.0,0,0,2
+queue,429s of the embedding model,priority,0.0,0,0,2
+queue,classified a minute,main,52.707,52.455,52.959,2
+queue,classified a minute,adaptive,53.245,52.895,53.595,2
+queue,classified a minute,priority,49.659,49.656,49.661,2
+queue,classify files failed,main,0.0,0,0,2
+queue,classify files failed,adaptive,0.0,0,0,2
+queue,classify files failed,priority,0.0,0,0,2
+queue,longest classify gap s,main,5.94,4.895,6.984,2
+queue,longest classify gap s,adaptive,6.072,4.868,7.277,2
+queue,longest classify gap s,priority,7.656,6.604,8.707,2
+queue,requests a minute served,main,121.061,120.731,121.391,2
+queue,requests a minute served,adaptive,120.789,120.644,120.935,2
+queue,requests a minute served,priority,122.405,122.215,122.595,2
+queue,indexed a minute,main,198.867,197.852,199.883,2
+queue,indexed a minute,adaptive,183.268,182.658,183.879,2
+queue,indexed a minute,priority,219.785,217.878,221.692,2
+unknown,chat p50 s,main,3.4,3.303,3.497,2
+unknown,chat p50 s,adaptive,3.456,3.351,3.561,2
+unknown,chat p50 s,priority,3.498,3.369,3.626,2
+unknown,chat p95 s,main,5.899,5.841,5.957,2
+unknown,chat p95 s,adaptive,5.904,5.849,5.959,2
+unknown,chat p95 s,priority,5.932,5.863,6.002,2
+unknown,chat refused,main,2.0,1,3,2
+unknown,chat refused,adaptive,4.0,3,5,2
+unknown,chat refused,priority,0.0,0,0,2
+unknown,search p95 s,main,0.358,0.356,0.36,2
+unknown,search p95 s,adaptive,0.359,0.357,0.361,2
+unknown,search p95 s,priority,0.375,0.374,0.375,2
+unknown,429s,main,25.5,23,28,2
+unknown,429s,adaptive,35.5,35,36,2
+unknown,429s,priority,5.0,2,8,2
+unknown,429s to chat,main,9.0,7,11,2
+unknown,429s to chat,adaptive,19.0,18,20,2
+unknown,429s to chat,priority,5.0,2,8,2
+unknown,429s of the embedding model,main,0.0,0,0,2
+unknown,429s of the embedding model,adaptive,0.5,0,1,2
+unknown,429s of the embedding model,priority,24.0,18,30,2
+unknown,classified a minute,main,50.652,50.406,50.898,2
+unknown,classified a minute,adaptive,51.761,50.399,53.124,2
+unknown,classified a minute,priority,30.175,30.153,30.198,2
+unknown,classify files failed,main,0.0,0,0,2
+unknown,classify files failed,adaptive,0.0,0,0,2
+unknown,classify files failed,priority,0.0,0,0,2
+unknown,longest classify gap s,main,29.33,29.271,29.39,2
+unknown,longest classify gap s,adaptive,30.209,29.645,30.773,2
+unknown,longest classify gap s,priority,14.276,13.562,14.99,2
+unknown,requests a minute served,main,105.483,102.302,108.664,2
+unknown,requests a minute served,adaptive,107.567,102.561,112.572,2
+unknown,requests a minute served,priority,105.044,104.647,105.441,2
+unknown,indexed a minute,main,128.275,122.342,134.208,2
+unknown,indexed a minute,adaptive,123.577,116.872,130.281,2
+unknown,indexed a minute,priority,221.714,219.437,223.99,2
