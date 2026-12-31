@@ -29,6 +29,7 @@ EVENT = "http.request.end"
 # In the ASGI scope: shared by every layer, unlike a ContextVar set in a BaseHTTPMiddleware's call_next task.
 _FAILURE_KEY = "pipeshub.request_failure"
 _FIELDS_KEY = "pipeshub.request_log_fields"
+_NO_DURATION_KEY = "pipeshub.request_no_duration"
 # Never routine: a service token naming another org is our bug or a stolen token.
 _REASON_LEVEL = {"org_mismatch": logging.WARNING}
 _CRASH_BODY = {"detail": "Internal server error"}
@@ -74,6 +75,12 @@ def add_request_log_fields(request: Request, **fields: object) -> None:
     """Event fields for this request's line only (not bound to the route's own lines): a bounded value the route
     computed, such as ``oauth_error``. Never raw request input. ``None`` values are skipped."""
     request.scope.setdefault(_FIELDS_KEY, {}).update({k: v for k, v in fields.items() if v is not None})
+
+
+def leave_out_duration(request: Request) -> None:
+    """Keep ``duration_ms`` off this request's line: for an answer whose time is held to a rule of its own, which a log of how
+    long the work took would undo."""
+    request.scope[_NO_DURATION_KEY] = True
 
 
 def bind_request_log_fields(request: Request, **ids: object) -> None:
@@ -183,6 +190,8 @@ class _Request:
             "client_ip": _client_ip(self.scope),
             **self.scope.get(_FIELDS_KEY, {}),
         }
+        if self.scope.get(_NO_DURATION_KEY):
+            del fields["duration_ms"]
         failure = _failure_for(self.scope, escaped, escaped=True) if escaped is not None else _marked(self.scope)
         reason = (failure.reason or _reason(failure.exc)) if failure else None
         outcome = _end_outcome(escaped=escaped is not None, marked=failure is not None, status=status,
