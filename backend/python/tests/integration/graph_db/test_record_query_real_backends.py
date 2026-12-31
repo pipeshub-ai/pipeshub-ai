@@ -3342,8 +3342,10 @@ async def test_the_mail_fields_are_read_from_the_mail_node_and_pruned_as_the_eva
         g.org, [g.rid(n) for n in _MAIL_FIELDS]), pushdown=Pushdown())
     by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
     for name, fields in _MAIL_FIELDS.items():
-        part = {k: v for k, v in by_key[name]["mail"].items() if k != "subject" and v is not None}
+        # A mail written with no thread id stores an empty one, which composes no thread.
+        part = {k: v for k, v in by_key[name]["mail"].items() if k != "subject" and v not in (None, "")}
         assert part == fields, name
+    assert by_key["m-bare"]["mail"]["threadId"] in (None, "")
 
     # A known miss leaves the scan; an unknown (nothing stored, a Gmail record, a list at the cut) stays.
     keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [{"field": "sender_domain", "in": ["Acme.com"]}]})))
