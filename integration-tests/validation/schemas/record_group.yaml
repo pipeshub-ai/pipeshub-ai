@@ -8,6 +8,13 @@ fields:
       - OPEN
       - STRICT
       - RESTRICTED
+  # A chat conversation's sharing and kind, stored only when its source said so (channelSharing, channelType).
+  channel_sharing:
+    required: false
+    type: string
+  channel_type:
+    required: false
+    type: string
   connector_id:
     required: true
     type: string

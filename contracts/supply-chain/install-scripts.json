@@ -9,7 +9,6 @@
       "fsevents": {"run": "skip", "why": "macOS only"}
     },
     "backend/nodejs/apps/package-lock.json": {
-      "@scarf/scarf": {"run": "skip", "why": "install telemetry only"},
       "bun": {"run": "skip", "why": "a dependency of @pipeshub-ai/mcp that nothing in the API runs; its script copies the platform binary into bin/"},
       "fsevents": {"run": "skip", "why": "macOS only"},
       "msgpackr-extract": {"run": "skip", "why": "the lock carries the prebuilt @msgpackr-extract/msgpackr-extract-linux-* binaries; the script only builds from source when none fits"},

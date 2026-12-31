@@ -32,7 +32,7 @@ export function isSyncRunning(status?: string | null): boolean {
 // ========================================
 
 /** Simple label-value info row */
-export function InfoRow({ label, value }: { label: string; value: string }) {
+export function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
   const isMobile = useIsMobile();
   return (
     <Flex direction={isMobile ? 'column' : 'row'} align={isMobile ? 'start' : 'center'} gap={isMobile ? '1' : '4'}>
