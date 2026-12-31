@@ -24,6 +24,13 @@ if TYPE_CHECKING:
 # closed; a unit test keeps it equal to the registry's multi-valued fields.
 PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset({"labels", "components", "fixVersions", "iterations", "iterationIds"})
 
+# The Mail node properties a pushed ``mail`` entry may name, each with whether it holds a list. Spelled out, as the
+# list properties are, so the query-text guard can prove the name closed; a unit test keeps it equal to the pushdown's.
+PUSHED_MAIL_PROPERTIES: dict[str, bool] = {
+    "fromAddress": False, "fromDomain": False, "toAddresses": True, "ccAddresses": True, "recipientDomains": True,
+    "hasAttachments": False, "mailboxId": False, "threadId": False,
+}
+
 # People, organisations and links read per row beyond the ones the query
 # decides on (``Pushdown["facts"]``), which are read whole: hydration runs once
 # per window row, so a record linked to thousands of others stays one bounded
@@ -48,7 +55,7 @@ CLASSIFICATION_FAILED: tuple[str, ...] = (ProgressStatus.FAILED.value,)
 CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICATION_FAILED
 
 __all__ = [
-    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "pushed_list_property", "ORGANIZATION_EDGES", "PERSON_EDGES",
+    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "pushed_list_property", "pushed_mail_properties", "ORGANIZATION_EDGES", "PERSON_EDGES",
     "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
     "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",
@@ -63,6 +70,20 @@ def pushed_list_property(entry: dict[str, Any]) -> str:
         if known == prop:
             return known
     raise ValueError(f"not a list property: {prop!r}")
+
+
+def pushed_mail_properties(entry: dict[str, Any]) -> list[tuple[str, bool]]:
+    """The properties of a pushed ``mail`` entry, each with whether it holds a list; a ValueError for any other name."""
+    out: list[tuple[str, bool]] = []
+    for prop in entry.get("properties") or ():
+        known = next((k for k in PUSHED_MAIL_PROPERTIES if k == prop), None)
+        if known is None:
+            raise ValueError(f"not a mail property: {prop!r}")
+        # The registry's own string, never the entry's: only a member reaches the query text.
+        out.append((known, PUSHED_MAIL_PROPERTIES[known]))
+    if not out:
+        raise ValueError("a mail entry names no property")
+    return out
 
 
 def classification_pending(row: dict[str, Any]) -> bool:

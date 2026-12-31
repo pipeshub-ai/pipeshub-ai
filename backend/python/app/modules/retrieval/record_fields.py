@@ -22,6 +22,11 @@ from app.connectors.core.base.data_processor.record_people import (
 from app.models.content_state import CONTENT_STATE_PROPERTY, ContentState
 from app.models.entities import DeliveryStatus, Priority, RecordType, Status
 from app.models.work_state import StateCategory
+from app.utils.mail_address import (
+    MAIL_RECIPIENTS_STORED_MAX,
+    normalise_mail_address,
+    normalise_mail_domain,
+)
 from app.modules.retrieval.record_types import (
     DEAL_TYPES,
     FILE_TYPES,
@@ -94,6 +99,9 @@ class RecordField:
     # The field that holds the same in the source's own words (by record type where there are two), named when one of those
     # words is asked of this field.
     own_words_in: str | None = None
+    # Found by name when asked (describe, an error listing the fields), never listed in the tool's base text: mail
+    # fields would grow every prompt for questions most installs never ask.
+    lazy: bool = False
 
     @property
     def row_name(self) -> str | None:
@@ -182,8 +190,31 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", DEAL_TYPES),
     # Matched whole: a word of a subject asked as the subject would be an exact zero that is wrong. A connector's
     # placeholder for no subject reads as none (``subject_or_none``).
-    RecordField("subject", FieldKind.TEXT, Store.MAIL, "subject", MAIL_TYPES,
+    RecordField("subject", FieldKind.TEXT, Store.MAIL, "subject", MAIL_TYPES, lazy=True,
                 description="a mail's whole subject line, matched whole (case ignored); never one word of it"),
+    # The address fields hold the stored form of ``app.utils.mail_address``; a question's value is put in the same form
+    # (``mail_query_value``) and compared whole. Absent is unknown: none of them is written as null, and mail stored
+    # before its connector wrote them holds none.
+    RecordField("sender_address", FieldKind.VALUE, Store.MAIL, "fromAddress", MAIL_TYPES, missing_is_unknown=True,
+                lazy=True, description="the whole address a mail is from (name@domain), as written; never a name"),
+    RecordField("sender_domain", FieldKind.VALUE, Store.MAIL, "fromDomain", MAIL_TYPES, missing_is_unknown=True,
+                lazy=True, description="the domain of the address a mail is from (acme.com); a subdomain is another "
+                                       "domain; a company's name is not its domain"),
+    # To and Cc, never Bcc: a Bcc list is only on the sender's copy.
+    RecordField("recipient_address", FieldKind.VALUE, Store.MAIL, "toAddresses", MAIL_TYPES, multi=True,
+                missing_is_unknown=True, lazy=True,
+                description="the whole addresses a mail is to or copied to (To and Cc, not Bcc); \"in\" matches any"),
+    RecordField("recipient_domain", FieldKind.VALUE, Store.MAIL, "recipientDomains", MAIL_TYPES, multi=True,
+                missing_is_unknown=True, lazy=True,
+                description="the domains of a mail's To and Cc addresses; \"in\" matches any"),
+    RecordField("has_attachment", FieldKind.VALUE, Store.MAIL, "hasAttachments", MAIL_TYPES, ("TRUE", "FALSE"),
+                missing_is_unknown=True, lazy=True,
+                description="whether a mail has a real attachment (inline pictures are not); TRUE can hold with no "
+                            "file record (an attached mail or link) and FALSE with one (a logo)"),
+    # Composed at read from the mailbox and the source's thread id, so the key never mixes two mailboxes' threads.
+    RecordField("thread", FieldKind.VALUE, Store.MAIL, "threadId", MAIL_TYPES, missing_is_unknown=True, lazy=True,
+                description="a mail's thread, as the key a result shows (pass it back as it is); name a thread to a "
+                            "person by its subject"),
     RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", DEAL_TYPES, calendar_dates=True),
     RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, DEAL_TYPES, DEAL_OUTCOMES,
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
@@ -226,6 +257,21 @@ INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
 
 # A file's own facts: a question on one is about files, so it scans FILE records only (``pushdown``).
 FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
+
+# The record types whose own fields are found by describing the type (``describe=["MAIL"]``), not listed in the tool.
+LAZY_TYPES: frozenset[str] = frozenset(
+    t for f in FIELDS.values() if f.lazy and f.record_types is not None for t in f.record_types)
+
+# The mail fields a question normalises and compares whole: the stored forms are exact, so case is never folded.
+MAIL_ADDRESS_FIELDS: frozenset[str] = frozenset({"sender_address", "recipient_address"})
+MAIL_DOMAIN_FIELDS: frozenset[str] = frozenset({"sender_domain", "recipient_domain"})
+MAIL_EXACT_FIELDS: frozenset[str] = MAIL_ADDRESS_FIELDS | MAIL_DOMAIN_FIELDS | {"has_attachment", "thread"}
+# The Mail node's recipient lists ``recipient_address`` reads together.
+MAIL_RECIPIENT_PROPERTIES: tuple[str, ...] = ("toAddresses", "ccAddresses")
+# The stored lists a writer cuts at ``MAIL_RECIPIENTS_STORED_MAX``: one that long may lack a recipient the mail has.
+MAIL_CUT_LISTS: frozenset[str] = frozenset({"recipient_address", "recipient_domain"})
+MAIL_LIST_CUT_AT = MAIL_RECIPIENTS_STORED_MAX
+THREAD_KEY_SEPARATOR = ":"
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
 ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail"}
@@ -321,8 +367,14 @@ def canonical_field(name: str) -> str:
     elif key not in FIELDS:
         key = _pack_aliases().field_aliases().get(key, key)
     if key not in FIELDS:
-        raise ValueError(f"unknown field {name!r}; fields: {', '.join(sorted(FIELDS))}")
+        listed = sorted(n for n, f in FIELDS.items() if not f.lazy)
+        raise ValueError(f"unknown field {name!r}; fields: {', '.join(listed)}. {LAZY_FIELDS_POINTER}")
     return key
+
+
+# Where the fields only one record type has are found; said wherever the fields are listed without them.
+LAZY_FIELDS_POINTER = 'Fields that only one record type has are not listed: pass describe=["MAIL"] (a record type) for ' \
+    "mail's sender, recipient, subject, attachment, read, flag, importance and thread fields."
 
 
 def field(name: str) -> RecordField:
@@ -376,6 +428,35 @@ def answers_mail_fields(connector_name: object) -> bool:
     """Whether a record of ``connector_name`` (as stored on the record) may answer a mail field."""
     return str(connector_name or "") not in MAIL_FIELDS_NOT_ANSWERED
 
+
+def mail_query_value(name: str, value: str) -> str | None:
+    """A question's value of the mail field ``name`` in the form the field stores: an address or a domain in the one
+    stored form (``app.utils.mail_address``), a thread key as given; None when ``value`` is not one."""
+    if name in MAIL_ADDRESS_FIELDS:
+        return normalise_mail_address(value)
+    if name in MAIL_DOMAIN_FIELDS:
+        return normalise_mail_domain(value.strip().removeprefix("@"))
+    if name == "thread":
+        mailbox, sep, thread = value.strip().partition(THREAD_KEY_SEPARATOR)
+        return f"{mailbox}{sep}{thread}" if sep and mailbox and thread else None
+    return value
+
+
+def thread_key(mailbox_id: object, thread_id: object) -> str | None:
+    """The thread key ``<mailboxId>:<threadId>``; None when either is not stored, or the mailbox id holds the separator
+    (the key is split on the first one)."""
+    if not isinstance(mailbox_id, str) or not isinstance(thread_id, str) or not mailbox_id or not thread_id:
+        return None
+    if THREAD_KEY_SEPARATOR in mailbox_id:
+        return None
+    return f"{mailbox_id}{THREAD_KEY_SEPARATOR}{thread_id}"
+
+
+def split_thread_key(key: str) -> tuple[str, str]:
+    """A thread key's mailbox id and thread id, split on the first separator."""
+    mailbox, _, thread = key.partition(THREAD_KEY_SEPARATOR)
+    return mailbox, thread
+
 __all__ = [
     "DEAL_OUTCOMES",
     "EDGES_FROM_PERSON",
@@ -383,9 +464,18 @@ __all__ = [
     "FIELD_ALIASES",
     "FILE_FIELDS",
     "HIERARCHY_WORDS",
+    "LAZY_FIELDS_POINTER",
+    "LAZY_TYPES",
     "LIST_FIELDS",
+    "MAIL_ADDRESS_FIELDS",
+    "MAIL_CUT_LISTS",
+    "MAIL_DOMAIN_FIELDS",
+    "MAIL_EXACT_FIELDS",
     "MAIL_FIELDS_NOT_ANSWERED",
+    "MAIL_LIST_CUT_AT",
+    "MAIL_RECIPIENT_PROPERTIES",
     "MAIL_TYPES",
+    "THREAD_KEY_SEPARATOR",
     "NO_SUBJECT",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",
@@ -407,6 +497,9 @@ __all__ = [
     "canonical_role",
     "field",
     "holds_one_person_in_role",
+    "mail_query_value",
+    "split_thread_key",
+    "thread_key",
     "writers_may_lack_edges",
     "role_edges",
     "subject_or_none",

@@ -90,6 +90,8 @@ from .ops.record_query import MENTIONS_CONDITION_TEXT as _MENTIONS_CONDITION_TEX
 from .ops.record_query import added_aggregates_text as _added_aggregates_text
 from .ops.record_query import added_conditions_text as _added_conditions_text
 from .ops.record_query import aggregate_ops as _aggregate_ops
+from app.modules.retrieval.record_fields import LAZY_FIELDS_POINTER
+
 from .ops.record_query import field_guide as _record_field_guide
 from .ops.record_query import roles_guide as _record_roles_guide
 from .ops.record_query import work_guide as _record_work_guide
@@ -1693,7 +1695,8 @@ class KnowledgeGraph:
             + _added_conditions_text()
             + _MENTIONS_CONDITION_TEXT
             + "or {\"any_of\": [...]}, {\"all_of\": [...]}, {\"not\": {...}}.\n"
-            f"Fields: {_record_field_guide()}.\n{_record_work_guide()}\nRoles: {_record_roles_guide()}.\n"
+            f"Fields: {_record_field_guide()}. {LAZY_FIELDS_POINTER}\n{_record_work_guide()}\n"
+            f"Roles: {_record_roles_guide()}.\n"
             "Values are not listed here: pass describe=[field] to get a field's values among the matches; "
             "describe also takes the name of a field not listed (a custom field such as \"story points\"): "
             "it finds the attributes of that name you can see, each with its key and values. Use the key as "
@@ -1739,7 +1742,8 @@ class KnowledgeGraph:
             ToolParameter(
                 name="describe", type=ParameterType.ARRAY, required=False, items={"type": "string"},
                 description=(
-                    "Value fields whose values among the matches to list, with counts (top 20); "
+                    "Value fields whose values among the matches to list, with counts (top 20), "
+                    "or a record type (MAIL), to list its own fields; "
                     "any other name looks up the attributes of that name."
                 ),
             ),

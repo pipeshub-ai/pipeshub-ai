@@ -320,10 +320,12 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     matches_nothing,
     pushed_list_property,
+    pushed_mail_properties,
     record_query_seed,
     walk_levels,
     with_walked_records,
 )
+from app.modules.retrieval.record_fields import MAIL_FIELDS_NOT_ANSWERED, MAIL_LIST_CUT_AT
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
@@ -28430,7 +28432,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "deal": d == null ? null : {{
                             amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed,
                         }},
-                        "mail": ml == null ? null : {{subject: ml.subject}},
+                        "mail": ml == null ? null : {{
+                            subject: ml.subject, fromAddress: ml.fromAddress, fromDomain: ml.fromDomain,
+                            toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
+                            recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
+                            isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
+                        }},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
@@ -28637,6 +28644,18 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                             AND LENGTH(t.{prop}[* FILTER NOT REGEX_TEST(TO_STRING(CURRENT), "^[ -~]*$")
                                 OR UPPER(TRIM(TO_STRING(CURRENT))) IN @lists_{i}]) == 0
                         LIMIT 1 RETURN 1) == 0""")
+        # Known misses only (``Pushdown.mail``): a mail goes only when its Mail node stores every property read with
+        # none of the wanted values; ``any_mail`` drops one only when that holds for every branch.
+        mail_groups = [[entry] for entry in pushed.get("mail", [])] + list(pushed.get("any_mail", []))
+        if mail_groups:
+            bind_vars["mail_cut"], bind_vars["mail_unanswered"] = MAIL_LIST_CUT_AT, sorted(MAIL_FIELDS_NOT_ANSWERED)
+        mails = CollectionNames.MAILS.value
+        for i, entries in enumerate(mail_groups):
+            misses = " AND ".join(self._record_query_mail_miss(entry, f"mail_{i}_{j}", bind_vars)
+                                  for j, entry in enumerate(entries))
+            where.append(f"""(rec.connectorName IN @mail_unanswered OR LENGTH(FOR m IN 1..1 OUTBOUND rec {is_of_type}
+                        FILTER IS_SAME_COLLECTION("{mails}", m) AND {misses}
+                        LIMIT 1 RETURN 1) == 0)""")
         # Known misses only (``Pushdown.attributes``): a record goes only when its source claims lack the key or every
         # wanted value, its extracted claims do not name the key, and its stamp of the key's chunk is shown current.
         for i, entry in enumerate(pushed.get("attributes", [])):
@@ -28691,6 +28710,17 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             RETURN {{keys, capped: {hit_cap}}}
             """
         return query, bind_vars
+
+    @staticmethod
+    def _record_query_mail_miss(entry: dict[str, Any], name: str, bind_vars: dict[str, Any]) -> str:
+        """Whether the Mail document ``m`` is a known miss for one pushed ``mail`` entry: every property stored, none
+        holding a wanted value, no list among them at the writers' cut."""
+        bind_vars[name] = list(entry["values"])
+        props = pushed_mail_properties(entry)
+        held = " AND ".join((f"IS_ARRAY(m.{p})" if is_list else f"m.{p} != null") for p, is_list in props)
+        hits = " OR ".join((f"m.{p} ANY IN @{name}" if is_list else f"m.{p} IN @{name}") for p, is_list in props)
+        cut = [f"LENGTH(m.{p}) >= @mail_cut" for p, is_list in props if is_list]
+        return f"({held} AND NOT ({hits})" + (f" AND NOT ({' OR '.join(cut)})" if cut else "") + ")"
 
     @staticmethod
     def _record_query_attribute_kept(entry: Mapping[str, Any], name: str, bind_vars: dict[str, Any]) -> str:

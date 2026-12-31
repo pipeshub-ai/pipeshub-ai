@@ -296,9 +296,34 @@ def field_guide() -> str:
     """Field names only, for the tool description: values come from ``describe``."""
     by_kind: dict[str, list[str]] = {}
     for f in FIELDS.values():
-        if f.store is not Store.EDGE:  # people, organisations and links have their own conditions
-            by_kind.setdefault(f.kind.value, []).append(_MATCHED_WHOLE.get(f.name, f.name))
+        # People, organisations and links have their own conditions; a lazy field is listed by describing its type.
+        if f.store is not Store.EDGE and not f.lazy:
+            by_kind.setdefault(f.kind.value, []).append(f.name)
     return "; ".join(f"{kind}: {', '.join(names)}" for kind, names in by_kind.items())
+
+
+# Recipes the fields of a record type need beside their own lines.
+_TYPE_NOTES: dict[str, tuple[str, ...]] = {
+    "MAIL": (
+        "Mail involving an address: any_of of sender_address and recipient_address (Bcc is never matched); a domain "
+        "likewise with sender_domain and recipient_domain.",
+        "A company name is not a domain: find the domain with describe=[\"sender_domain\"] over the matches, or use "
+        "organization.",
+        "Records of Gmail answer none of these fields yet: each is unknown for them, never a match or a miss.",
+    ),
+}
+
+
+def type_fields_guide(record_type: str) -> str:
+    """The fields only ``record_type`` has (``describe=[<type>]``), from the registry alone: names, kinds, fixed values,
+    meanings and recipes. No value from data, so it needs no access check."""
+    lines = [f"Fields of {record_type} records (use them in where, group_by and describe like any field):"]
+    for f in FIELDS.values():
+        if f.lazy and f.record_types is not None and record_type in f.record_types:
+            values = f" ({', '.join(f.values)})" if f.values else ""
+            meaning = _MATCHED_WHOLE.get(f.name, f.description)
+            lines.append(f"- {f.name}: {f.kind.value}{values}{', several per record' if f.multi else ''}; {meaning}")
+    return "\n".join([*lines, *_TYPE_NOTES.get(record_type, ())])
 
 
 def work_guide() -> str:
@@ -307,7 +332,7 @@ def work_guide() -> str:
         "record_type TICKET is an issue, ticket, task or story from a tracker or help desk; "
         "item_type is the type the source stores (EPIC, FEATURE, STORY, ...). state_category is the source's "
         f"status mapped to one category: {', '.join(c.value for c in StateCategory)}; everyday \"open\" (not done) is "
-        f"{', '.join(_NOT_DONE)} together. {', '.join(LIST_FIELDS)} "
+        f"{', '.join(_NOT_DONE)} together. {', '.join(n for n in LIST_FIELDS if not FIELDS[n].lazy)} "
         "hold several values: \"in\" matches any. PROJECT, RELEASE and ITERATION records carry project_status, "
         "health, progress (0-1), start_date, target_date, completed."
     )
@@ -1334,6 +1359,7 @@ def render(
         )
     if query.asks_for_hierarchy:
         lines.append(HIERARCHY_GUIDE)
+    lines += [type_fields_guide(record_type) for record_type in query.described_types]
     for name, values in result.described.items():
         lines.append(f"Values of {name} among the matches: " + (
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
@@ -1524,4 +1550,5 @@ def value_fields() -> list[str]:
 
 
 __all__ = ["MENTIONS_CONDITION_TEXT", "NO_MATCHES_MSG", "added_aggregates_text", "added_conditions_text",
-           "aggregate_ops", "execute_find_records", "field_guide", "render", "roles_guide", "value_fields"]
+           "aggregate_ops", "execute_find_records", "field_guide", "render", "roles_guide", "type_fields_guide",
+           "value_fields"]
