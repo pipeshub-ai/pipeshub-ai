@@ -3814,7 +3814,8 @@ async def knowledge_graph_lookup(
 @router.delete(
     "/api/v1/records/{record_id}",
     dependencies=[
-        Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE, OAuthScopes.KB_DELETE)),
+        # Only a collection's own files are deleted here (a synced record is refused below).
+        Depends(require_scopes(OAuthScopes.KB_DELETE)),
         Depends(keep_path_inside_connection),
     ],
 )
