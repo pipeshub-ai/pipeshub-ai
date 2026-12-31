@@ -5833,10 +5833,10 @@
           "needReconnect_other": "{{count}} devono riconnettersi",
           "needReconnect_many": "{{count}} devono riconnettersi",
           "search": "Cerca persone per nome o email",
-          "inviteEveryoneHint": "Tutti quelli che non si sono ancora connessi",
           "inviteEveryone": "Invita tutti ({{count}})",
           "noMatches": "Nessuno corrisponde a “{{q}}”",
-          "nobody": "Ancora nessuno da mostrare. Le persone appaiono dopo la prossima sincronizzazione."
+          "nobody": "Ancora nessuno da mostrare. Le persone appaiono dopo la prossima sincronizzazione.",
+          "peopleList": "Persone che possono collegarsi"
         },
         "link": {
           "title": "Collega il tuo account {{source}}",
@@ -5858,7 +5858,21 @@
           "rateLimited": "Troppi tentativi, riprova tra un minuto.",
           "cancelled": "Hai annullato l'accesso.",
           "signInFailed": "L'accesso non è stato completato. Riprova."
-        }
+        },
+        "mine": {
+          "title": "Connettori che richiedono il tuo account",
+          "description": "Collega il tuo account per vedere in ricerca e chat ciò che puoi aprire lì.",
+          "loadError": "Non è stato possibile caricare i connettori che richiedono il tuo account."
+        },
+        "disconnect": "Scollega",
+        "disconnectWho": "Scollega il tuo account da {{name}}",
+        "disconnectDialog": {
+          "title": "Scollegare il tuo account da {{name}}?",
+          "message": "Non vedrai più i risultati di questo connettore finché non ti ricolleghi.",
+          "pickAgain": "Per ricollegarti, accedi a {{source}} e scegli di nuovo le tue pagine.",
+          "confirming": "Scollegamento…"
+        },
+        "disconnected": "Scollegato da {{name}}"
       },
       "indexPriorityNotice": "Dai priorità all'indicizzazione di questo connettore",
       "indexPriorityNoticeEnterprise": "La priorità di indicizzazione fa parte della Enterprise Edition."

@@ -292,6 +292,9 @@ class TrashStore(MockTransactionStore):
         held = [r["id"] for r in await self.get_user_granted_records(connector_id, user_id)]
         return sum(self._s.delete_edge(PERMISSION, user_id, USERS, record_id, RECORDS) for record_id in held)
 
+    async def remove_authenticated_as(self, connector_id: str) -> bool:
+        return False      # nobody here signed the connector in as another person's account
+
     async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[AppUser]:
         return await super().get_app_users(org_id, connector_id)
 
