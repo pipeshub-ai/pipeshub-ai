@@ -622,6 +622,17 @@ describe("Team connectors page: a notice's link to one connector's settings", ()
     expect(nav.replace).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Jira');
   });
 
+  it('reads the list again when the one it holds predates the connector', async () => {
+    nav.params = new URLSearchParams('connectorType=Jira&settingsFor=c2');
+    api.getActiveConnectors
+      .mockResolvedValueOnce({ connectors: [makeInstance({ _key: 'c1' })] })
+      .mockResolvedValue({ connectors: [makeInstance({ _key: 'c1' }), makeInstance({ _key: 'c2' })] });
+    renderInTheme(<TeamConnectorsPage />);
+
+    await waitFor(() => expect(useConnectorsStore.getState().selectedInstance?._key).toBe('c2'));
+    expect(api.getActiveConnectors).toHaveBeenCalledTimes(2);
+  });
+
   it('opens nothing for an id that is not one of these connectors', async () => {
     nav.params = new URLSearchParams('connectorType=Jira&settingsFor=elsewhere');
     api.getActiveConnectors.mockResolvedValue({ connectors: [makeInstance({ _key: 'c1' })] });

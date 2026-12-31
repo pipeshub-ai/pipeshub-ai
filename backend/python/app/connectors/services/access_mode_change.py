@@ -37,8 +37,17 @@ def _sources(config: object) -> list[dict[str, Any]]:
     return [s for s in (sync, sync.get("values"), sync.get("customValues")) if isinstance(s, dict)]
 
 
-def _states_a_mode(config: object) -> bool:
-    return any(source.get(ACCESS_MODE_FIELD) for source in _sources(config))
+def _stated(config: object) -> list[object]:
+    """Every mode the sync config says, in ``access_mode``'s order."""
+    return [s[ACCESS_MODE_FIELD] for s in _sources(config) if s.get(ACCESS_MODE_FIELD)]
+
+
+def _refuse_unknown(config: object) -> None:
+    if any(mode not in (ACCESS_MODE_PER_USER, ACCESS_MODE_WORKSPACE) for mode in _stated(config)):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{ACCESS_MODE_FIELD} must be {ACCESS_MODE_PER_USER} or {ACCESS_MODE_WORKSPACE}",
+        )
 
 
 def _field(metadata: object) -> dict[str, Any] | None:
@@ -51,33 +60,36 @@ def _field(metadata: object) -> dict[str, Any] | None:
 
 
 def _write_mode(config: dict[str, Any], mode: str) -> None:
+    """Writes ``mode`` to ``sync.customValues`` and over every other copy, so no older one is read first."""
     sync = config.get("sync")
     sync = dict(sync) if isinstance(sync, dict) else {}
     values = sync.get("customValues")
     sync["customValues"] = {**(values if isinstance(values, dict) else {}), ACCESS_MODE_FIELD: mode}
+    if ACCESS_MODE_FIELD in sync:
+        sync[ACCESS_MODE_FIELD] = mode
+    if isinstance(sync.get("values"), dict) and ACCESS_MODE_FIELD in sync["values"]:
+        sync["values"] = {**sync["values"], ACCESS_MODE_FIELD: mode}
     config["sync"] = sync
 
 
 def new_connector_mode(metadata: dict[str, Any], config: dict[str, Any]) -> str | None:
     """For a connector being created: the mode it starts in, written into ``config`` when the request names
     none, so it never rests on ``access_mode``'s fallback (which keeps connectors saved before the setting
-    as they were). None for a connector type without the setting. ``ValueError`` for an unknown mode."""
+    as they were). None for a connector type without the setting. An unknown mode in any copy is a 400."""
     field = _field(metadata)
     if field is None:
         return None
-    if not _states_a_mode(config):
+    _refuse_unknown(config)
+    if not _stated(config):
         _write_mode(config, field.get("defaultValue") or ACCESS_MODE_PER_USER)
-    mode = access_mode(config)
-    if mode not in (ACCESS_MODE_PER_USER, ACCESS_MODE_WORKSPACE):
-        raise ValueError(f"{ACCESS_MODE_FIELD} must be {ACCESS_MODE_PER_USER} or {ACCESS_MODE_WORKSPACE}")
-    return mode
+    return access_mode(config)
 
 
 def show_unstated_mode(metadata: object, config: dict[str, Any]) -> dict[str, Any]:
     """The config to answer a read with: a type with the setting and no stored mode names the one in force.
     A form left without one fills in the field's default, and saving that would change the mode. A copy;
     nothing is stored."""
-    if _field(metadata) is None or _states_a_mode(config):
+    if _field(metadata) is None or _stated(config):
         return config
     shown = dict(config)
     _write_mode(shown, ACCESS_MODE_WORKSPACE)
@@ -90,20 +102,11 @@ def keep_access_mode(stored: object, new: dict[str, Any], sent: object) -> None:
     A stated mode must be known (400) and replaces every copy, since ``access_mode`` reads the first one.
     A save that leaves it out keeps the stored one: ``sync.customValues`` is replaced as a whole.
     """
-    stated = [s[ACCESS_MODE_FIELD] for s in _sources(sent) if s.get(ACCESS_MODE_FIELD)]
+    _refuse_unknown(sent)
+    stated = _stated(sent)
     if stated:
-        if any(mode not in (ACCESS_MODE_PER_USER, ACCESS_MODE_WORKSPACE) for mode in stated):
-            raise HTTPException(
-                status_code=400,
-                detail=f"{ACCESS_MODE_FIELD} must be {ACCESS_MODE_PER_USER} or {ACCESS_MODE_WORKSPACE}",
-            )
         _write_mode(new, stated[0])
-        sync = new["sync"]
-        if ACCESS_MODE_FIELD in sync:
-            sync[ACCESS_MODE_FIELD] = stated[0]
-        if isinstance(sync.get("values"), dict) and ACCESS_MODE_FIELD in sync["values"]:
-            sync["values"] = {**sync["values"], ACCESS_MODE_FIELD: stated[0]}
-    elif _states_a_mode(stored) and not _states_a_mode(new):
+    elif _stated(stored) and (not _stated(new) or access_mode(new) != access_mode(stored)):
         _write_mode(new, access_mode(stored))
 
 

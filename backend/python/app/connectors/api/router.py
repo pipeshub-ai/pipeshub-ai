@@ -6715,10 +6715,7 @@ async def create_connector_instance(
         configured = bool(config)
         mode = None
         if isinstance(config, dict):
-            try:
-                mode = new_connector_mode(metadata, config)
-            except ValueError as e:
-                raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e
+            mode = new_connector_mode(metadata, config)
 
         # ============================================================
         # 8. Create Connector Instance in Database
@@ -8039,9 +8036,10 @@ async def update_connector_instance_config(
                 instance.get("authType"), scope=instance.get("scope"),
             )
         keep_access_mode(existing_config, new_config, body)
+        replaced_mode = None
         if replacing:
             # The stored mode cannot be read: the replacement starts as a new connector does.
-            new_connector_mode(await connector_registry.get_connector_metadata(connector_type), new_config)
+            replaced_mode = new_connector_mode(await connector_registry.get_connector_metadata(connector_type), new_config)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -8304,7 +8302,8 @@ async def update_connector_instance_config(
                 detail=action_failed("save this connector's settings")
             )
         logger.info(f"Updated config for instance {connector_id}")
-        if opened_to_workspace(existing_config, new_config):
+        # An unreadable config may have held either mode, so naming the workspace over it is announced.
+        if opened_to_workspace(existing_config, new_config) or replaced_mode == ACCESS_MODE_WORKSPACE:
             await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
         if auth_updated:
             await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)

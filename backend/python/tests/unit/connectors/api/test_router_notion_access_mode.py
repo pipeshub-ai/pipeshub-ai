@@ -383,6 +383,44 @@ async def test_a_filters_sync_save_that_was_not_written_is_not_announced(
     notices.assert_not_awaited()
 
 
+async def test_a_replacement_of_unreadable_settings_that_names_the_workspace_is_announced(
+    config: ConfigurationService, notices: AsyncMock,  # noqa: F811
+) -> None:
+    """The stored mode cannot be read, so this may be the change that opens the pages."""
+    with (
+        patch.object(routes, "_read_for_save", AsyncMock(return_value=({}, True))),
+        patch.object(routes, "_require_secrets_entered_again", MagicMock()),
+    ):
+        await _save("config", config, notices, "unreadable-1", _form("workspace"))
+    notices.assert_awaited_once()
+
+
+async def test_a_create_naming_an_unknown_mode_in_any_copy_is_refused(
+    config: ConfigurationService, graph: Graph, notices: AsyncMock,  # noqa: F811
+) -> None:
+    sent = {"sync": {"accessMode": "per_user", "customValues": {"accessMode": "everyone"}}}
+    answer = await _create(config, graph, notices, sent)
+    assert isinstance(answer, HTTPException) and answer.status_code == 400
+    assert graph.created == []
+
+
+@pytest.mark.parametrize("route", SAVES)
+@pytest.mark.parametrize(("held", "sent", "kept"), [
+    ({"values": {"accessMode": "per_user"}, "customValues": {"accessMode": "workspace"}}, {"values": {}}, "per_user"),
+    ({"accessMode": "per_user", "customValues": {"accessMode": "workspace"}}, {"accessMode": ""}, "per_user"),
+    ({"values": {"accessMode": "workspace"}, "customValues": {"accessMode": "per_user"}}, {"values": {}}, "workspace"),
+], ids=["values-over-custom", "flat-over-custom", "open-stays-open"])
+async def test_a_save_that_names_no_mode_does_not_change_the_one_in_force(
+    config: ConfigurationService, notices: AsyncMock, route: str,  # noqa: F811
+    held: dict[str, Any], sent: dict[str, Any], kept: str,
+) -> None:
+    connector_id = await _stored(config, held)
+    assert await _mode(config, connector_id) == kept
+    await _save(route, config, notices, connector_id, sent)
+    assert await _mode(config, connector_id) == kept
+    notices.assert_not_awaited()
+
+
 def test_access_mode_still_reads_no_choice_as_the_workspace() -> None:
     """Changing this fallback would remove people's access to connectors saved before the setting."""
     assert access_mode({}) == access_mode({"sync": {}}) == access_mode(None) == "workspace"

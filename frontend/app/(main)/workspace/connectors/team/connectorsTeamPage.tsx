@@ -456,10 +456,17 @@ function TeamConnectorsPageContent() {
   // A notice's link to one connector's settings (`settingsFor`): open them once that connector has loaded.
   const settingsFor = searchParams.get('settingsFor');
   const openedSettingsFor = useRef<string | null>(null);
+  const rereadFor = useRef<string | null>(null);
   useEffect(() => {
     if (!settingsFor) {
       openedSettingsFor.current = null;
+      rereadFor.current = null;
       return;
+    }
+    // The cached list can be older than the connector the notice names: read it again, once.
+    if (teamList && rereadFor.current !== settingsFor && !teamList.connectors?.some((c) => c._key === settingsFor)) {
+      rereadFor.current = settingsFor;
+      void rereadTeamList();
     }
     const instance = instances.find((i) => i._key === settingsFor);
     if (!instance || openedSettingsFor.current === settingsFor) return;
@@ -469,7 +476,7 @@ function TeamConnectorsPageContent() {
     const params = new URLSearchParams(searchParams.toString());
     params.delete('settingsFor');
     router.replace(`/workspace/connectors/team/?${params.toString()}`);
-  }, [settingsFor, instances, openInstancePanel, setInstancePanelTab, searchParams, router]);
+  }, [settingsFor, instances, teamList, rereadTeamList, openInstancePanel, setInstancePanelTab, searchParams, router]);
 
   const handleToggleSyncActive = useCallback(
     async (instance: ConnectorInstance) => {
