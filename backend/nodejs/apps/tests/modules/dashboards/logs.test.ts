@@ -81,6 +81,11 @@ describe('dashboards API: what its log lines say', () => {
     const refused = await linesOf('POST', '', { definition: wrong });
     expect(refused.got.status).to.equal(400);
     said.push(text(refused.lines));
+    // refused by the checks every route has, whose words name the place: the client is told it, the log is not
+    const tooLong = await linesOf('POST', '', { definition: { ...twoTiles(), queries: { [WORDS.query]: { where: Array.from({ length: 10_001 }, () => 0) } } } });
+    expect([tooLong.got.status, tooLong.got.text.includes(WORDS.query)]).to.deep.equal([400, true]);
+    expect(tooLong.lines.find((r) => r.message === 'http.request.error')?.error_message).to.equal('Dashboard request refused: TOO_BIG');
+    said.push(text(tooLong.lines));
     // the store fails, and its error repeats what it was given
     const failure = async (): Promise<never> => Promise.reject(Object.assign(new Error('duplicate key value'), { code: '23505', detail: `Key (title)=(${WORDS.title})` }));
     setDashboardRepository({ list: failure, findOpenable: failure, create: failure, saveVersion: failure, remove: failure } as never);

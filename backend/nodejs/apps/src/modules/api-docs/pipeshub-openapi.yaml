@@ -26513,15 +26513,33 @@ components:
         definition:
           type: object
           nullable: true
-          description: Null when a newer version of PipesHub saved it.
-          allOf:
-            - $ref: '#/components/schemas/DashboardDefinition'
+          additionalProperties: true
+          description: As `DashboardDefinition`. Null when a newer version of PipesHub saved it.
         savedAt:
           type: string
           format: date-time
         createdAt:
           type: string
           format: date-time
+    OpenedDashboard:
+      allOf:
+        - $ref: '#/components/schemas/Dashboard'
+        - type: object
+          required: [description]
+          properties:
+            description:
+              type: object
+              nullable: true
+              description: Null for a token that may not read records, beside a definition that is null, and with `descriptionReason`.
+              anyOf:
+                - $ref: '#/components/schemas/DashboardDescription'
+                - type: object
+                  nullable: true
+                  enum: [null]
+            descriptionReason:
+              type: string
+              enum: [unavailable, too_many_requests]
+              description: Why there is no description now, though there will be one later. The dashboard opens all the same; its tiles cannot be counted until then.
     DashboardSuggestedIn:
       type: object
       additionalProperties: false
@@ -26550,9 +26568,11 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2147483647
         shareRevision:
           type: integer
           minimum: 0
+          maximum: 2147483647
         definition:
           $ref: '#/components/schemas/DashboardDefinition'
         suggestedIn:
@@ -26565,6 +26585,7 @@ components:
         version:
           type: integer
           minimum: 0
+          maximum: 2147483647
           description: The version that was opened. Another one answers 409.
         timezone:
           type: string
@@ -26577,6 +26598,8 @@ components:
           description: The tiles of one entry of `requests` in the description.
           items:
             type: string
+            minLength: 1
+            maxLength: 32
         pageMarks:
           type: array
           maxItems: 12
@@ -26588,8 +26611,11 @@ components:
             properties:
               tile:
                 type: string
+                minLength: 1
+                maxLength: 32
               mark:
                 type: string
+                minLength: 1
                 maxLength: 8192
         followUp:
           type: boolean
@@ -26620,8 +26646,11 @@ components:
           items:
             oneOf:
               - type: string
+                minLength: 1
+                maxLength: 32
               - type: integer
                 minimum: 0
+                maximum: 2147483647
         pageMarks:
           type: array
           maxItems: 12
@@ -26633,10 +26662,14 @@ components:
               tile:
                 oneOf:
                   - type: string
+                    minLength: 1
+                    maxLength: 32
                   - type: integer
                     minimum: 0
+                    maximum: 2147483647
               mark:
                 type: string
+                minLength: 1
                 maxLength: 8192
         followUp:
           type: boolean
@@ -92077,21 +92110,7 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/Dashboard'
-                  - type: object
-                    required: [description]
-                    properties:
-                      description:
-                        type: object
-                        nullable: true
-                        description: Null for a token that may not read records, beside a definition that is null, and with `descriptionReason`.
-                        allOf:
-                          - $ref: '#/components/schemas/DashboardDescription'
-                      descriptionReason:
-                        type: string
-                        enum: [unavailable, too_many_requests]
-                        description: Why there is no description now, though there will be one later. The dashboard opens all the same; its tiles cannot be counted until then.
+                $ref: '#/components/schemas/OpenedDashboard'
         '400':
           description: >-
             `timezone` is missing or not known.
