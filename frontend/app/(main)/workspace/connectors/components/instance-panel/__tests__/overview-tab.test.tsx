@@ -411,7 +411,8 @@ describe('OverviewTab: record status', () => {
     );
     expect((await screen.findByText('Not published')).parentElement?.textContent).toContain('40');
     expect(screen.getByText('Left out by filters').parentElement?.textContent).toContain('2');
-    expect(screen.queryAllByText('40 not published · 2 left out by a date filter'), 'a quick sync sees only what changed').toHaveLength(full ? 1 : 0);
+    expect(screen.queryAllByText(/left out by a date filter/).map((line) => line.textContent), 'a quick sync sees only what changed')
+      .toEqual(full ? ['40 not published · 2 left out by a date filter'] : []);
     expect(screen.queryByText(/aren't published in SharePoint/), 'the count of the sync before').toBeNull();
   });
 
