@@ -26,12 +26,21 @@ class _Port(RunUsagePort):
         self.events.append("stop")
 
 
+class _Config:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
 class _Services:
     def __init__(self) -> None:
         self.shut = False
+        self.config = _Config()
 
-    def config_service(self) -> object:
-        return object()
+    def config_service(self) -> _Config:
+        return self.config
 
     def logger(self) -> object:
         return object()
@@ -75,6 +84,7 @@ async def test_a_startup_step_that_fails_still_stops_the_usage_port(monkeypatch:
         await gateway_main.run_gateway(port=1)
     assert port.events == ["start", "stop"]
     assert services.shut
+    assert services.config.closed, "its change listener would outlive the process's shutdown"
 
 
 async def test_on_stop_the_cut_calls_lookups_record_before_the_usage_port_stops(monkeypatch: pytest.MonkeyPatch) -> None:

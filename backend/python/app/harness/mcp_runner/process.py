@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import os
 import socket
 import sys
@@ -31,13 +30,9 @@ _MAX_SWEEP_INTERVAL_S = 60.0
 _LOG = HarnessLog.named("app.harness.mcp_runner")
 
 
-@functools.cache
 def _config_service() -> Any:  # noqa: ANN401 - ConfigurationService
-    """The process's configuration service, built once on the first sweep that asks (the runner has no DI
-    container), as the broker client builds its own."""
-    from app.harness.assembly.services import HarnessServices
-
-    return HarnessServices().config_service()
+    """The broker client's configuration service (the runner has no DI container), which closes with that client."""
+    return process_broker_client.config_service()
 
 
 async def sweep_forever(runner: MCPRunner, *, interval_s: float) -> None:

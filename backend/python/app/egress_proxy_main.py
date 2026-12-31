@@ -40,7 +40,7 @@ import contextlib
 import logging
 import os
 import signal
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import app.utils.runtime_threads  # noqa: F401 - must precede all ML library imports
 from app import edition_services
@@ -207,7 +207,7 @@ async def _refresh_loop(server: EgressServer, config_service: ConfigurationServi
 
 
 async def run_proxy(data_port: int = EGRESS_PROXY_PORT, control_port: int = EGRESS_CONTROL_PORT) -> None:
-    from app.harness.assembly.services import HarnessServices
+    from app.harness.assembly.services import HarnessServices, close_services
 
     control_hosts = control_bind_addresses_from_env()
     validate_env_flags()
@@ -239,12 +239,12 @@ async def run_proxy(data_port: int = EGRESS_PROXY_PORT, control_port: int = EGRE
     try:
         _ = await stopped.wait()
     finally:
-        _ = await asyncio.gather(*background, return_exceptions=True)
-        await plugin_host.stop()
-        await server.stop()
-        shutdown = cast("object", services.shutdown_resources())  # pyright: ignore[reportUnknownMemberType]
-        if asyncio.iscoroutine(shutdown):
-            await shutdown
+        try:
+            _ = await asyncio.gather(*background, return_exceptions=True)
+            await plugin_host.stop()
+            await server.stop()
+        finally:
+            await close_services(services)
 
 
 # Read by the agent-loop route checks: this main serves no FastAPI routes.

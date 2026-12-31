@@ -20,7 +20,7 @@ import contextlib
 import os
 import signal
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from aiohttp import web
 
@@ -427,7 +427,7 @@ async def start_broker_listener(
 
 
 async def run_broker(port: int = SANDBOX_BROKER_PORT) -> None:
-    from app.harness.assembly.services import HarnessServices
+    from app.harness.assembly.services import HarnessServices, close_services
 
     try:
         kind = configured_kind()
@@ -473,17 +473,17 @@ async def run_broker(port: int = SANDBOX_BROKER_PORT) -> None:
     try:
         await stopped.wait()
     finally:
-        await runner.cleanup()
-        await sweeper
-        if not prepull.done():
-            _ = prepull.cancel()
-        await service.broker.aclose()
-        await revocations.stop()
-        provider.close()
-        _LOG.info("broker.stopped")
-        shutdown = cast("object", services.shutdown_resources())  # pyright: ignore[reportUnknownMemberType]
-        if asyncio.iscoroutine(shutdown):
-            await shutdown
+        try:
+            await runner.cleanup()
+            await sweeper
+            if not prepull.done():
+                _ = prepull.cancel()
+            await service.broker.aclose()
+            await revocations.stop()
+            provider.close()
+            _LOG.info("broker.stopped")
+        finally:
+            await close_services(services)
 
 
 # Read by the agent-loop route checks: this main serves no FastAPI routes.
