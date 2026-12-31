@@ -58038,6 +58038,10 @@ paths:
             OAuth token lacks the `kb:write` scope, or `kb:read` when a replacement file is sent; or the caller is only a READER
             on the record's knowledge base (`User lacks permission to edit records` for a rename,
             `You do not have permission to upload to this knowledge base` when a file is sent).
+            A personal access token or OAuth app limited to a folder may replace a file below that folder.
+            A file outside what the app is limited to is answered
+            `This item is not shared with this connected app. To change what the app can see,
+            connect it again or create a new token.`
           content:
             application/json:
               schema:
@@ -59721,6 +59725,10 @@ paths:
               precedes the upload needs `kb:read`, so the caller gets
               `You do not have permission to upload to this knowledge base`
             - Caller is `READER`: `You do not have permission to upload to this knowledge base`
+            - A personal access token or OAuth app limited to a folder uploads into that folder and below it
+              (`folderId`), with its user's rights. Anywhere else, including the collection root:
+              `This item is not shared with this connected app. To change what the app can see,
+              connect it again or create a new token.`
           content:
             application/json:
               schema:

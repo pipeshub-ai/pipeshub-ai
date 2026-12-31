@@ -75,8 +75,9 @@ interface RecordDetailData {
     externalRevisionId?: string;
     mimeType?: string;
     recordName?: string;
+    parentNodeId?: string | null;
   };
-  knowledgeBase?: { id?: string };
+  knowledgeBase?: { id?: string } | null;
 }
 import {
   validateNoFormatSpecifiers,
@@ -98,6 +99,12 @@ import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { StorageVendor } from '../../storage/types/storage.service.types';
 import { kbDirectDownloadEnabled } from '../utils/direct-download-switch';
 import { createUploadCleanup } from '../utils/upload-cleanup';
+import { connectionLimitOf } from '../../../libs/utils/connection-limit';
+import {
+  assertLimitedReplace,
+  assertLimitedUpload,
+  isOutsideConnectionLimit,
+} from '../utils/limited-upload';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 import { downloadNameToSend } from '../../storage/utils/utils';
 import {
@@ -1266,10 +1273,14 @@ const streamKbUpload = async (opts: {
  * included), so a 200 alone is insufficient — we must inspect `userRole` in the
  * response body. Throws the appropriate HTTP error otherwise.
  */
+const UPLOAD_REFUSED_MESSAGE =
+  'You do not have permission to upload to this knowledge base';
+
 const assertKbWritePermission = async (
   connectorBackend: string,
   kbId: string,
   headers: Record<string, string>,
+  folderId?: string,
 ): Promise<void> => {
   const kbCheckResponse = await executeConnectorCommand(
     `${connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
@@ -1279,10 +1290,17 @@ const assertKbWritePermission = async (
   if (kbCheckResponse.statusCode === 404) {
     throw new NotFoundError('Knowledge base not found');
   }
-  if (kbCheckResponse.statusCode === 403) {
-    throw new ForbiddenError(
-      'You do not have permission to upload to this knowledge base',
+  if (isOutsideConnectionLimit(kbCheckResponse)) {
+    return assertLimitedUpload(
+      connectorBackend,
+      kbId,
+      folderId,
+      headers,
+      UPLOAD_REFUSED_MESSAGE,
     );
+  }
+  if (kbCheckResponse.statusCode === 403) {
+    throw new ForbiddenError(UPLOAD_REFUSED_MESSAGE);
   }
   if (kbCheckResponse.statusCode !== 200) {
     throw handleBackendError(kbCheckResponse, 'verify knowledge base access');
@@ -1290,9 +1308,7 @@ const assertKbWritePermission = async (
   const kbCheck = kbCheckResponse.data as KbCheckData | undefined;
   const kbUserRole = kbCheck?.userRole;
   if (!kbUserRole || !['OWNER', 'WRITER'].includes(kbUserRole)) {
-    throw new ForbiddenError(
-      'You do not have permission to upload to this knowledge base',
-    );
+    throw new ForbiddenError(UPLOAD_REFUSED_MESSAGE);
   }
   // After the role check, so a caller with no access cannot learn the state of the KB.
   if (kbCheck.status === 'DELETING') {
@@ -1346,6 +1362,7 @@ export const uploadRecords =
         appConfig.connectorBackend,
         kbId,
         req.headers as Record<string, string>,
+        folderId,
       );
 
       if (folderId) {
@@ -1505,16 +1522,26 @@ export const updateRecord =
 
         // The new file is stored before the Python update checks the KB role, so the
         // same check runs here or a KB reader's file replaces the stored one anyway.
-        const recordDetail = getRecordResponse.data as RecordDetailData | undefined;
-        const kbId = recordDetail?.knowledgeBase?.id;
-        if (!kbId) {
+        const recordDetail = (getRecordResponse.data ?? {}) as RecordDetailData;
+        const kbId = recordDetail.knowledgeBase?.id;
+        if (kbId) {
+          await assertKbWritePermission(
+            appConfig.connectorBackend,
+            kbId,
+            req.headers as Record<string, string>,
+          );
+        } else if (connectionLimitOf(req.user)) {
+          await assertLimitedReplace(
+            appConfig.connectorBackend,
+            recordId,
+            recordDetail.record?.parentNodeId,
+            updatedData,
+            req.headers as Record<string, string>,
+            UPLOAD_REFUSED_MESSAGE,
+          );
+        } else {
           throw new ForbiddenError('You do not have permission to edit this record');
         }
-        await assertKbWritePermission(
-          appConfig.connectorBackend,
-          kbId,
-          req.headers as Record<string, string>,
-        );
 
         // A pushed record's content is whatever its pusher sent; a file replaced here would be
         // overwritten by the next push and would break the revision the record names.

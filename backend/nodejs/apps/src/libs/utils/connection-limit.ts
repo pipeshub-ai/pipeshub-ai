@@ -27,6 +27,11 @@ export const connectionLimitOf = (user: unknown): ConnectionLimit | null => {
   };
 };
 
+/** The reason Python gives for the same refusal (`selection_scope.CONNECTION_OUTSIDE_MESSAGE`). */
+export const CONNECTION_OUTSIDE_MESSAGE =
+  'This item is not shared with this connected app. To change what the app can see, ' +
+  'connect it again or create a new token.';
+
 /** The reason Python gives for the same refusal (`connection_limit.CANNOT_ADD_SOURCE_MESSAGE`). */
 export const CANNOT_ADD_SOURCE_MESSAGE =
   'This connected app is limited to some of your sources, so it cannot add a new one. ' +
