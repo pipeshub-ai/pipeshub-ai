@@ -12,6 +12,7 @@ from app.models.mail_fields import (
     writes_mail_fields,
 )
 from app.schema.arango.documents import mail_record_schema
+from app.utils.mail_address import MAIL_RECIPIENTS_STORED_MAX
 
 if TYPE_CHECKING:
     import pytest
@@ -79,3 +80,24 @@ def test_unread_recipient_lists_stay_unknown() -> None:
     assert fields["cc_addresses"] == ["c@z.com"]
     # Without the To list the recipient domains are not known either.
     assert fields["recipient_domains"] is None
+
+
+def test_a_malformed_recipient_entry_does_not_swallow_its_neighbour() -> None:
+    fields = address_fields("a@x.com", ["bad@example.com (", "good@example.com"], ['"open', "c@z.com"])
+    assert fields["to_addresses"] == ["good@example.com"]
+    assert fields["cc_addresses"] == ["c@z.com"]
+    assert fields["recipient_domains"] == ["example.com", "z.com"]
+
+
+def test_a_header_string_is_read_as_one_header() -> None:
+    fields = address_fields("a@x.com", '"Doe, John" <j@x.com>, b@y.com', "")
+    assert fields["to_addresses"] == ["j@x.com", "b@y.com"]
+    assert fields["cc_addresses"] == []
+
+
+def test_recipient_domains_come_from_every_recipient_not_the_cut_lists() -> None:
+    # A list at the stored maximum is read as cut; the domains list is not at the maximum, so it must be complete.
+    to = [f"u{i}@x.com" for i in range(MAIL_RECIPIENTS_STORED_MAX)] + ["late@y.com"]
+    fields = address_fields("a@x.com", to, [])
+    assert len(fields["to_addresses"]) == MAIL_RECIPIENTS_STORED_MAX
+    assert fields["recipient_domains"] == ["x.com", "y.com"]

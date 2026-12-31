@@ -86,6 +86,12 @@ class TestFieldsFromGraph:
         fields = mail_core_fields(_message(to_recipients=[], cc_recipients=[]), None)
         assert fields["to_addresses"] == [] and fields["cc_addresses"] == [] and fields["recipient_domains"] == []
 
+    def test_each_graph_recipient_is_parsed_on_its_own(self) -> None:
+        # Joined into one header, the open comment swallowed the separator and the valid neighbour with it.
+        fields = mail_core_fields(_message(to_recipients=[_r("bad@example.com ("), _r("good@example.com")]), None)
+        assert fields["to_addresses"] == ["good@example.com"]
+        assert fields["recipient_domains"] == ["example.com", "partner.example"]
+
     def test_a_sender_that_is_a_legacy_dn_is_unknown(self) -> None:
         fields = mail_core_fields(_message(from_=_r(LEGACY_DN)), None)
         assert fields["from_address"] is None and fields["from_domain"] is None
