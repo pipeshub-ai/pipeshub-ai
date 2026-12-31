@@ -219,6 +219,8 @@ external MongoDB, or with anything in the documents or the graph that PostgreSQL
 is in the way. One case shows only during the copy: a link to a category, topic or language that no longer exists. The command
 names it: go back with `--back`, delete that link in ArangoDB, and run the command again.
 
+If you installed PipesHub with `sudo`, run this command with `sudo` as well.
+
 The command reads the install from `.env` alone. If you set `PIPESHUB_ENV_FILE`, `PIPESHUB_PROJECT`, `COMPOSE_PROJECT_NAME`,
 `PIPESHUB_COMPOSE_OVERRIDES` or `COMPOSE_FILE` in your shell, it stops and asks you to unset it. Put the project name
 (`COMPOSE_PROJECT_NAME`) and the extra files (`PIPESHUB_COMPOSE_OVERRIDES`) in `.env` first.

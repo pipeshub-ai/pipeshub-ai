@@ -37,6 +37,7 @@ say() {
   [ "${FAIL:-}" != "$1" ]
 }
 case "$args" in
+  " version ") [ -z "${NO_DOCKER:-}" ] || { echo "permission denied" >&2; exit 1; } ;;
   *" volume inspect "*) [[ " ${VOLUMES-t_arango_data} " == *" ${*: -1} "* ]] ;;
   *" inspect -f {{.State"*) echo "${HEALTH:-healthy}" ;;
   *" inspect -f {{index"*) case "$args" in *migrate*) echo "${MIGRATE_RELEASE:-}" ;; *) echo "${APP_RELEASE:-}" ;; esac ;;
@@ -54,7 +55,7 @@ case "$args" in
       preflight) echo "${PREFLIGHT:-{\"ok\": true, \"problems\": []\}}"; say "graph preflight"; [ -z "${PREFLIGHT:-}" ] || exit 3 ;;
       status) echo '{"progress": {"org": "org1"}, "running": true}' ;;
       "bulk --offline")
-        if [ -n "${REFUSES:-}" ]; then say "graph bulk"; echo '{"ok": false, "refused_rows": [{"diff": "missing", "refused_because": "it links to nothing", "row": "[\"edge\", \"records/r0\", \"topics/lost\"]"}]}'; exit 3; fi
+        if [ -n "${REFUSES:-}" ]; then say "graph bulk"; echo '{"ok": false, "refused": 73, "refused_rows": [{"diff": "missing", "refused_because": "it links to nothing", "row": "[\"edge\", \"records/r0\", \"topics/lost\"]"}]}'; exit 3; fi
         if [ -n "${RESTARTED:-}" ] && ! grep -q wipe "$CALLS"; then say "graph bulk"; echo '{"error": "source_restarted", "ok": false}'; exit 3; fi
         echo '{"ok": true}'; say "graph bulk" ;;
       *) echo '{"ok": true}'; say "graph $cmd" ;;
@@ -138,6 +139,15 @@ for v in PIPESHUB_ENV_FILE PIPESHUB_PROJECT PIPESHUB_COMPOSE_OVERRIDES COMPOSE_P
   install; OUT="$(export "$v=docker-compose.https.yml"; run --yes --no-backup; echo "$RC $OUT")"
   check "$v in the shell is refused" "$OUT" "1 $v is set in this shell"; check_eq "$v in the shell: nothing ran" "$(steps)" ""
 done
+install; NO_DOCKER=1 run --check
+check "Docker that does not answer is said to be that" "$RC $(steps)$OUT" "Docker does not answer"
+check_not "and not a wrong project" "$OUT" "COMPOSE_PROJECT_NAME"
+if [ "$(id -u)" != 0 ]; then install; chmod 000 "$INST/.env"; run --check; chmod 600 "$INST/.env"; check "an env file of root's asks for sudo" "$RC $OUT" "run this command with sudo too"; fi
+install; sed -i.bak '/COMPOSE_PROJECT_NAME/d' "$INST/.env"; VOLUMES=pipeshub-ai_arango_data run --yes
+check_eq "no project name for the backup: found before the application stops" "$RC $(steps)" "1 "
+install; sed -i.bak '/COMPOSE_PROJECT_NAME/d' "$INST/.env"; VOLUMES=pipeshub-ai_arango_data run --yes --no-backup
+check_eq "without a backup the default name does" "$RC $(steps | grep -c start-new)" "0 1"
+install; OUT="$(export MONGO_URI=mongodb://elsewhere; run --yes; echo "$RC $OUT")"; check "MONGO_URI in the shell is refused" "$OUT" "1 MONGO_URI is set"
 install; VOLUMES=other_arango_data run --yes
 check_eq "a project that holds no ArangoDB data is refused" "$RC $(steps)" "1 "
 install MONGO_URI=mongodb://elsewhere; run --yes; check_eq "so is a MongoDB named by MONGO_URI" "$RC $(steps)" "1 "
@@ -170,6 +180,7 @@ done
 install; REFUSES=1 run --yes
 check "an item PostgreSQL refuses is named, with the reason" "$OUT" "  - it links to nothing
     ['edge', 'records/r0', 'topics/lost']"
+check "and how many there are in all" "$OUT" "Refused in all: 73"
 check "and what to do about it" "$OUT" "with --back, delete the items named above in ArangoDB, then run it again"
 check_not "which is not to run it again as it is" "$OUT" "To go on from here"
 install; KILL="migrate-to-postgres --offline" run --yes

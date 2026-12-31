@@ -36,6 +36,9 @@ done
 unset COMPOSE_PROFILES      # the env file's, also for the run that ends the move
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+env_file="$(dirname "$SCRIPTS")/.env"
+[ ! -e "$env_file" ] || [ -r "$env_file" ] || { echo "You may not read $env_file. If PipesHub was installed with sudo, run this command with sudo too. Nothing was changed." >&2; exit 1; }
+docker version >/dev/null || { echo "Docker does not answer: start it, or run this command as a user who may use it (sudo). Nothing was changed." >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=docstore-migrate.sh
 . "$SCRIPTS/docstore-migrate.sh"
 
@@ -92,7 +95,8 @@ done
 [ -z "$(env_get COMPOSE_FILE)" ] || die "$ENV_FILE sets COMPOSE_FILE, which this command does not read. List the extra files in PIPESHUB_COMPOSE_OVERRIDES instead, then run it again. Nothing was changed."
 rm -f "$UNFINISHED"      # of a move that a restored backup undid
 rm -f "$ENV_FILE.tmp.switched"      # of a run that was cut short; it holds passwords
-[ -z "$(env_get MONGO_URI)" ] || die "$ENV_FILE sets MONGO_URI, so the documents may be in another MongoDB than this install's own, which this command does not cover. Nothing was changed."
+[ -z "$(env_val MONGO_URI)" ] || die "MONGO_URI is set in $ENV_FILE or in this shell, so the documents may be in another MongoDB than this install's own, which this command does not cover. Nothing was changed."
+[ "$BACKUP$BACK$CHECK" != 100 ] || [ -n "$PROJECT" ] || die "The backup needs the name of the project in $ENV_FILE: add COMPOSE_PROJECT_NAME=$NAME if this install runs as that (docker compose ls). Nothing was changed."
 docker volume inspect "${NAME}_arango_data" >/dev/null 2>&1 \
   || die "There is no volume ${NAME}_arango_data, so ArangoDB's data is not in the project $NAME. Set COMPOSE_PROJECT_NAME in $ENV_FILE to the project this install runs as (docker compose ls). Nothing was changed."
 
@@ -122,7 +126,7 @@ graph() {
       --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai python -m app.migrations.graph_to_pg "$@" 2>>"$LOG" | tee -a "$LOG" | tail -n 1
 }
 # Why each item was refused, and which one it is.
-refusals() { sed "s/\\\\\"/'/g" | grep -oE '"(refused_because|row)": "[^"]*"' | sed 's/^"refused_because": "/  - /; s/^"row": "/    /; s/"$//' | head -n 40 || true; }
+refusals() { sed "s/\\\\\"/'/g" | grep -oE '"(refused_because|row)": "[^"]*"' | sed 's/^"refused_because": "/  - /; s/^"row": "/    /; s/"$//' || true; }
 codes() { grep -o "\"$1\": \"[^\"]*\"" | sed "s/^\"$1\": \"//; s/\"\$//" | sort -u || true; }
 
 # default | readonly. As root: the application's own login may not.
@@ -296,7 +300,8 @@ if ! report="$(graph bulk --offline)"; then
       org="$(printf '%s\n' "$(graph status)" | codes org | head -n 1)"
       graph reset --wipe-target --confirm "$org" >/dev/null || stopped "The unfinished copy could not be cleared."
       graph bulk --offline >/dev/null || stopped "The graph could not be copied. Run this command again to see why." ;;
-    *'"refused_because"'*) printf '%s\n' "$report" | refusals >&2; REFUSED=1; stopped "PostgreSQL refused the items above, so the graph could not be copied whole." ;;
+    # The tool names the first 50 and counts them all.
+    *'"refused_because"'*) printf '%s\n' "$report" | refusals >&2; echo "Refused in all: $(printf '%s\n' "$report" | grep -o '"refused": [0-9]*' | grep -o '[0-9]*$')" >&2; REFUSED=1; stopped "PostgreSQL refused the items above, so the graph could not be copied whole." ;;
     *) printf '%s\n' "$report" | codes detail | sed 's/^/  - /' >&2; stopped "The graph could not be copied." ;;
   esac
 fi
@@ -326,7 +331,8 @@ env_set PIPESHUB_COMPOSE_OVERRIDES "$first$DOCS_FILE:$GRAPH_FILE$rest"
 ENV_FILE="$real"
 : >"$UNFINISHED"
 # In one step, so no stop leaves half a file. A link stays a link.
-if [ -L "$ENV_FILE" ]; then cat "$ENV_FILE.tmp.switched" >"$ENV_FILE"; rm -f "$ENV_FILE.tmp.switched"; else mv -f "$ENV_FILE.tmp.switched" "$ENV_FILE"; fi
+if [ -L "$ENV_FILE" ]; then cat "$ENV_FILE.tmp.switched" >"$ENV_FILE" && rm -f "$ENV_FILE.tmp.switched"; else mv -f "$ENV_FILE.tmp.switched" "$ENV_FILE"; fi \
+  || { rm -f "$UNFINISHED"; stopped "$ENV_FILE could not be written. Copy $ENV_FILE.bak.before-postgres over it first."; }
 MOVING=0
 graph reset --yes >/dev/null || echo "The finished copy could not be closed in PostgreSQL. That changes nothing for PipesHub. Details: $LOG" >&2
 exec "$SCRIPTS/move-arangodb-to-postgres.sh"
