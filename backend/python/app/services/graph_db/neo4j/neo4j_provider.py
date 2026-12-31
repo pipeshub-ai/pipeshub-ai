@@ -19951,6 +19951,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         run: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
         warning: str | None = None,
         background: bool = False,
+        plan_behind: bool = False,
         **options: Any,  # noqa: ANN401 - passed through to execute_query, such as a timeout
     ) -> list[dict[str, Any]]:
         """Run *hinted*; if its hinted *index* is not ready, run *unhinted* and log that once per index. ``run``: what runs a statement
@@ -19959,7 +19960,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
         ``background``: a scan of a recovery job. It asks first whether the index is ONLINE and, if not (or if the server answers with the notification
         anyway), raises ``GraphIndexNotReady`` instead of running anything: the unhinted twin is the planner's own plan, a scan of the label, which a
-        job that can wait a pass should not pay for. A read that must answer (``background`` false) keeps the twin."""
+        job that can wait a pass should not pay for. A read that must answer (``background`` false) keeps the twin.
+
+        ``plan_behind``: whichever of the two is cut off is planned for the callers that follow (``_planned_behind``)."""
         if background and not await self._index_ready(index):
             self._note_hint_missing(index, None, step="index_not_ready")
             raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass")
@@ -19967,8 +19970,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         notices: list[str] | None = [] if run is None else None
         run = run or self.client.execute_query
         extra = {"notices": notices} if notices is not None else {}
+
+        async def _run_one_of_hinted(statement: str, **more: Any) -> list[dict[str, Any]]:  # noqa: ANN401 - passed through
+            with self._planned_behind(statement, parameters) if plan_behind else contextlib.nullcontext():
+                return await run(statement, parameters=parameters, txn_id=transaction, **more, **options)
+
         try:
-            rows = await run(hinted, parameters=parameters, txn_id=transaction, **extra, **options)
+            rows = await _run_one_of_hinted(hinted, **extra)
         except ClientError as exc:
             # Raised only where the server sets dbms.cypher.hints_error; elsewhere a
             # missing or building index is a notification and the plan goes without it.
@@ -19978,7 +19986,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             self._note_hint_missing(index, exc, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass") from exc
-            return await run(unhinted, parameters=parameters, txn_id=transaction, **options)
+            return await _run_one_of_hinted(unhinted)
         if notices and any(code == _HINTED_INDEX_NOT_FOUND for code in notices):
             # The server ran the statement without the hint (the index is missing or still populating): the answer is right, but its
             # plan is not the one this read was written for. Said once per index.
@@ -19986,7 +19994,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             self._note_hint_missing(index, None, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass")
-            return await run(unhinted, parameters=parameters, txn_id=transaction, **options)
+            return await _run_one_of_hinted(unhinted)
         self._hint_indexes_missing.discard(index)
         return rows
 
@@ -26318,7 +26326,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         """Around a run of ``query``: when it fails, or its caller gives up, it is planned for the callers that follow."""
         try:
             yield
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, ClientError) and exc.code == _INDEX_NOT_FOUND:
+                raise  # refused for its hint, not cut off: no plan of it will ever be made
             behind: dict[str, list[Any]] = vars(self).setdefault("_reads_behind", {})
             key, now = self._kh_plan_key(query, parameters), time.monotonic()
             last, task = behind.get(key, (-math.inf, None))
@@ -32192,11 +32202,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
         if unhinted is not None and unhinted[0] != query:
-            with self._planned_behind(query, parameters):
-                rows = await self._execute_hinted(
-                    query, unhinted[0], parameters, None, index=_RECORD_UNDECIDED_INDEX,
-                    **options,
-                )
+            rows = await self._execute_hinted(
+                query, unhinted[0], parameters, None, index=_RECORD_UNDECIDED_INDEX, plan_behind=True, **options,
+            )
         else:
             rows = await self._run_or_plan_behind(query, parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]

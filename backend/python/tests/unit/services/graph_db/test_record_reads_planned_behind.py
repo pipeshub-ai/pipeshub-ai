@@ -7,15 +7,21 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sys
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
+from neo4j.exceptions import ClientError
 
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-from app.utils.db_query_log import query_ended, slow_queries_untold
+from app.utils.db_query_log import (
+    _first_outside,
+    query_ended,
+    slow_queries_untold,
+)
 from app.utils.logger import log_record_fields
 from tests.support.eventually import until
 from tests.support.log_capture import failure_line
@@ -32,6 +38,10 @@ READS: dict[str, Callable[[Neo4jProvider, dict[str, Any]], Awaitable[Any]]] = {
     "a walk": lambda p, limit: p._record_query_walk(ORG, {"walk": {
         "ids": [ID], "depth": 1, "link_relations": [], "record_types": [], "relations": ["PARENT_CHILD"]}}, 10, limit.get("timeout_seconds")),
 }
+
+
+# Asks for the records not classified yet as well, which are found by an index named in the statement.
+UNDECIDED: Any = {"organizations": [[ID]]}
 
 
 class Store:
@@ -100,6 +110,64 @@ async def test_the_next_question_finds_the_plan(read: str, how: str) -> None:
     (asked,) = store.behind
     assert ORG not in str(asked) and ID not in str(asked)
     assert "-" * len(ORG) in str(asked) and "-" * len(ID) in str(asked)
+
+
+class WithoutTheIndex(Store):
+    """Has no index of the name the statement asks for: ``refuses`` as a server set to refuse such a hint does, or answers
+    with a notification, as one does by default. A plan of either statement is made only under a long limit."""
+
+    def __init__(self, *, refuses: bool) -> None:
+        super().__init__()
+        self.refuses = refuses
+
+    async def execute_query(self, query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None,
+                            notices: list[str] | None = None, **kw: Any) -> list[dict]:  # noqa: ANN401
+        if "USING INDEX" not in query:
+            return await super().execute_query(query, parameters, txn_id, **kw)
+        if self.refuses:
+            raise ClientError._hydrate_neo4j(code="Neo.ClientError.Schema.IndexNotFound", message="no such index")
+        rows = await super().execute_query(query, parameters, txn_id, **kw)
+        if notices is not None:
+            notices.append("Neo.ClientNotification.Schema.HintedIndexNotFound")
+        return rows
+
+
+@pytest.mark.parametrize("refuses", [True, False])
+async def test_without_the_index_the_statement_that_was_cut_off_is_the_one_planned(refuses: bool) -> None:
+    store = WithoutTheIndex(refuses=refuses)
+    p = provider(store)
+    p._index_online, p._hint_indexes_missing = set(), set()
+
+    async def asked() -> bool:
+        try:
+            await p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown=UNDECIDED, timeout_seconds=0.05)
+        except TimeoutError:
+            return False
+        return True
+
+    # The hinted statement first, where the server plans it at all, then the one without the hint.
+    for _ in range(1 if refuses else 2):
+        assert not await asked()
+        await behind_ended(p)
+    assert await asked()
+    assert len(store.behind) == (1 if refuses else 2)
+
+
+@pytest.mark.parametrize("refuses", [True, False])
+async def test_a_statement_with_a_hint_is_logged_under_the_read_that_sent_it(refuses: bool) -> None:
+    callers: list[str] = []
+
+    class Named(WithoutTheIndex):
+        async def execute_query(self, query: str, *args: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
+            frame = _first_outside(sys._getframe(), (__name__,))
+            callers.append(frame.f_code.co_name if frame else "unknown")
+            self.plans.add(query)
+            return await super().execute_query(query, *args, **kw)
+
+    p = provider(Named(refuses=refuses))
+    p._index_online, p._hint_indexes_missing = set(), set()
+    await p.get_record_query_candidates(ORG, connector_ids=[ID], pushdown=UNDECIDED, timeout_seconds=1)
+    assert callers == ["get_record_query_candidates"] * 2  # with the hint, then without it
 
 
 async def test_an_answer_plans_nothing_behind_it() -> None:
