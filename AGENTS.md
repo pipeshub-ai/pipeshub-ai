@@ -32,6 +32,7 @@ Some folders have their own `AGENTS.md`: what the code does, the rules it must k
 | [`backend/nodejs/apps/src/libs/services/`](./backend/nodejs/apps/src/libs/services/AGENTS.md) | The Node logger, its typed fields, and log redaction |
 | [`backend/nodejs/apps/src/modules/`](./backend/nodejs/apps/src/modules/AGENTS.md) | Any Node feature module, above all the ones that proxy to the Python services |
 | [`backend/nodejs/apps/src/modules/configuration_manager/`](./backend/nodejs/apps/src/modules/configuration_manager/AGENTS.md) | Admin settings routes, their audit lines, stored secrets |
+| [`backend/nodejs/apps/src/modules/dashboards/`](./backend/nodejs/apps/src/modules/dashboards/AGENTS.md) | Saved dashboards: routes, the switch, and calls to the query service's tile routes |
 | [`backend/nodejs/apps/src/modules/oauth_provider/`](./backend/nodejs/apps/src/modules/oauth_provider/AGENTS.md) | PipesHub as an OAuth server: apps, tokens, PATs, error answers |
 | [`backend/nodejs/apps/src/modules/storage/`](./backend/nodejs/apps/src/modules/storage/AGENTS.md) | Blob storage routes and the local, S3, Azure and Google Cloud Storage providers |
 | [`backend/nodejs/apps/src/modules/user_management/`](./backend/nodejs/apps/src/modules/user_management/AGENTS.md) | Users, roles, admins, groups, teams, invites |

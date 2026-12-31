@@ -1242,11 +1242,24 @@ saved changes get no line here; the team service's own log has them.
 
 ## Dashboard audit events (Node)
 
-The same mechanism, for the dashboards people save. Never a title, a definition, a filter value or a number of theirs.
+The same mechanism, for the dashboards people save (`/api/v1/dashboards`). `target` is the dashboard's id unless a row says otherwise,
+and `version` the version a change made. `origin` is `proposal` when an answer had suggested this very dashboard to the same
+person, else `page`. Never a title, a definition, a filter value or a number of theirs.
 
 | Event | Outcome | `reason` | Notes |
 | --- | --- | --- | --- |
+| `dashboard.create` | `success` | | `version`, `origin`; none for a request sent again with its `Idempotency-Key`, which makes nothing |
+| `dashboard.save` | `success`, `failure` | failure: `not_found` | `version` and `origin` on success; a save that lost against another one (409) writes none |
+| `dashboard.delete` | `success`, `failure` | failure: `not_found` | |
+| `dashboard.open` | `failure` | `not_found` | opening it, or asking for its results |
 | `dashboard.hand_over`, `dashboard.give_back` | `success` | | a delete gave a person's dashboards to an admin, a restore gave them back; `target` is the person, `count` how many; none is written for none |
+
+`not_found` is one reason for a dashboard of another person, of another organisation and for none, as the answer is; an id that is no
+id is `invalid_id`. A refused definition is a 400 whose log line holds the code of the refusal and not its path, which can hold the
+author's own words.
+
+A request whose answer depends on a person, a container or a parent that a dashboard names writes `http.request.end` and
+`upstream.call.end` without `duration_ms` (`leaveTimeOutOfLogs`): how long it took could tell whether that person found something.
 
 ## Configuration audit events (Node)
 

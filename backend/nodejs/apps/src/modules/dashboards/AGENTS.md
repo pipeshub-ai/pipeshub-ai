@@ -1,0 +1,88 @@
+# Dashboards — agent guide
+
+This module serves the dashboards people save (`/api/v1/dashboards`): keeping them, opening them, and asking the query service what their tiles show. Read this before you add a route here, change what a dashboard answers, or call the query service's tile routes.
+
+Rules shared by every Node module are in [../AGENTS.md](../AGENTS.md). The store is `libs/repositories/dashboard/` ([README](../../libs/repositories/README.md)). The contract of a definition is [contracts/dashboards](../../../../../../contracts/dashboards). What happens to dashboards when a person leaves is in [user_management/AGENTS.md](../user_management/AGENTS.md).
+
+## How it fits
+
+```mermaid
+flowchart LR
+  App["app.ts<br/>whenDashboardsAreOn"] --> R["routes/<br/>sign-in, app session, person, scopes"]
+  R --> C["controller/"]
+  C --> Repo[("getDashboardRepository()")]
+  C --> T["services/tile-service.ts"]
+  T -->|"the person's own token"| Q["Query service<br/>/api/v1/dashboard-tiles"]
+```
+
+## Files
+
+| File                                       | What it does                                                                      |
+| ------------------------------------------ | --------------------------------------------------------------------------------- |
+| `availability.ts`, `feature.ts`            | The constant of the build, the organisation's flag, and the mount that needs both |
+| `routes/dashboards.routes.ts`              | Every route with its checks                                                       |
+| `middlewares/require-person.middleware.ts` | `requirePerson`: a live member of the token's organisation, read at each request  |
+| `controller/dashboards.controller.ts`      | The handlers, the answers, the audit lines                                        |
+| `services/tile-service.ts`                 | The only client of the query service's tile routes                                |
+| `services/proposal-origin.ts`              | Whether an answer had suggested a saved dashboard to the same person, for the audit line alone |
+| `refusals.ts`                              | What a refusal tells the client and keeps out of the log                          |
+| `contract/reader.ts`                       | Reads a definition: `checkStored` before it is stored, `readStored` after         |
+
+## Rules
+
+**A dashboard holds what to count, never what was counted.**
+No result is stored, cached or logged. Every answer, a refusal too, carries `Cache-Control: no-store`, and each question goes to the query service again. Pinned by `results.test.ts` ("keeps no answer itself", "no answer may be kept").
+
+**Everything is counted as the person who asks.**
+`TileService` passes the request's own token on and nothing else says who is asking. Never call the tile routes with a token Node signed, and never take a definition, a person or an organisation from the body of `/results`.
+
+**Only a person in the app writes.**
+A route that changes something stored takes `requireAppSession` straight after `authenticate`. `POST /preview` and `POST /:dashboardId/results` are reads that are posted; a new posted route is a write unless it joins `READS` in `openapi-parity.test.ts`. Pinned by `dashboard-routes.contract.ts` for every kind of token and state of the account, on both stores.
+
+**What is not theirs does not exist.**
+A dashboard of another person, of another organisation, a missing one and an id that is no id get the same 404. The repository takes the person with every call; do not read first and check after. Do not validate the id in the address: a 400 would tell the two apart.
+
+**Off means an unknown address.**
+`whenDashboardsAreOn` is the only place that asks whether dashboards are served: the constant of the build and the organisation's flag, and a flag that cannot be read is off. The router itself always holds every route, so the scans of routes see them. `app.test.ts` asks the whole app: it fails when the router is mounted without the switch. A build that keeps settings per organisation calls `setDashboardsSettingsSource`.
+
+**What a person kept can be opened without the query service.**
+`GET /:dashboardId` answers with the definition while the service is away or refuses for the number of questions (`notNow`): `description` is null and `descriptionReason` says why. Every other route that counts passes the failure on, and a refusal of the person or of the question is never hidden. Pinned by `results.test.ts` ("opens a dashboard while nothing can be counted").
+
+**The wait for an answer is not shortened, and its time is not logged where a key decides it.**
+Tiles that name a person, a container or a parent are answered at a time the query service chooses, so that nobody can tell "hidden" from "none". So `TILE_WAIT_MS` and `DESCRIBE_WAIT_MS` are each longer than its longest answer to that question (20 s and 3 s), a client that leaves aborts nothing, and `leaveTimeOutOfLogs` keeps `duration_ms` off the request's lines.
+
+**The author's words stay out of the log.**
+Titles, filter values, names of queries and the text of a search are the person's. A refusal's path can hold one, and so can the fields of a validation error, so refusals go through `refusals.ts`. Pinned by `logs.test.ts`.
+
+**A definition reaches the reader as it was sent.**
+The app-wide markup filter leaves these bodies alone (`DASHBOARD_BODY_PATH` in `xss-sanitization.middleware.ts`): it would change `a < b` and drop a query named `constructor`. It does so only where the build serves dashboards, so that one without them treats their addresses as any unknown one; where only an organisation's flag is off, markup in a body gets 404 here and 400 at an unknown address, which tells nothing but that the build has them. The contract's reader checks every part instead, and the web app shows words as text only.
+
+**Numbers and keys are checked before they reach a store.**
+A limit of 0, a version of 1.5 or a key with a control character gets one answer here; below, MongoDB and PostgreSQL would each give their own. The validators and `getIdempotencyKey` hold them.
+
+## Decisions
+
+- **The switch is at the mount, not in the router.** Rejected: a check in each route, which answers 403 or 404 in words of its own and hides the routes from the scans.
+- **`capabilities` asks the query service** to describe a tile that names nothing. Rejected: a second list in Node of what each store and token can do.
+- **`dashboard:read` is a scope no token can hold yet.** It joins `OAuthScopes` and the API docs in the change that sets `DASHBOARDS_AVAILABLE`; `scopes.config.test.ts` fails until it does.
+
+## Changing this code
+
+### Adding a route
+
+- [ ] `authenticate`, then `requireAppSession` for a write, then `requirePerson`, scopes and a strict schema.
+- [ ] `OPERATIONS` in `tests/modules/dashboards/support/dashboards-http.ts`: the matrix, the cache, the switch and the API-file tests all run over it.
+- [ ] `pipeshub-openapi.yaml`, `npm run routes:inventory`, and an audit row in [docs/logging.md](../../../../../../docs/logging.md) for a write.
+
+### Turning dashboards on
+
+- [ ] The constant here and in the query service, the scope and its texts, and the tests that say that nobody serves them.
+- [ ] `availability.test.ts` stays green: the routes stay off until every program's token is refused here.
+
+## Tests
+
+From `backend/nodejs/apps`: `npm test` runs `tests/modules/dashboards/*.test.ts`; `npm run test:itest` runs the access matrix and the store contract on a MongoDB replica set. `npm run test:pg-stores` runs both on PostgreSQL (label `ci:db`).
+
+## Keeping this file true
+
+When a rule, a file or a checklist step here changes, update this file in the same pull request. Cite files and symbols, not line numbers.
