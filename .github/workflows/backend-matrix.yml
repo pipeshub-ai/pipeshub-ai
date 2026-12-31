@@ -180,6 +180,8 @@ on:
       - 'backend/python/app/connectors/services/trash_purge.py'
       - 'backend/python/app/connectors/services/ungranted_records.py'
       - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      # The check of the person roles after a sync graph_db/test_role_checks_real_backends.py runs on the stores
+      - 'backend/python/app/connectors/core/sync/role_checks.py'
       - 'backend/python/app/services/janitor/**'
       - 'backend/python/app/services/principal_lifecycle/**'
       # Where every suite above finds its backend, and the contracts the

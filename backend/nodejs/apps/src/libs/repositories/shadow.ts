@@ -89,10 +89,12 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findLiveIdentity',
   'findMessage',
   'findOpen',
+  'findOpenable',
   'findOpeningMessage',
   'findOwned',
   'findOwnedByInitiator',
   'findRefreshByHash',
+  'findVersion',
   'findVisible',
   'findVisibleSummary',
   'get',
@@ -127,6 +129,8 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'findDetail',
   'hasGrantRowsSince',
   'hasRemovedAccount',
+  'history',
+  'readersOf',
   'isAllowed',
   'list',
   'listAccessToCheck',
@@ -262,6 +266,7 @@ export const COMPARE_VIEW: Record<string, (v: unknown) => unknown> = {
   groupsOfUser: unordered,
   memberIdsOfTypes: unordered,
   summariesForUsers: unordered,
+  'dashboard.readersOf': unordered,
   // these have no `_id`
   findHolders: (v) =>
     [...(v as AddressHolder[])].sort((a, b) =>

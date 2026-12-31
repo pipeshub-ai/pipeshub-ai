@@ -1240,6 +1240,14 @@ service's 400s: no name, the last owner, people who are gone), and system failur
 `update_team` is not atomic. It saves a rename and member removals before checks that can still answer 400 or 500, and those
 saved changes get no line here; the team service's own log has them.
 
+## Dashboard audit events (Node)
+
+The same mechanism, for the dashboards people save. Never a title, a definition, a filter value or a number of theirs.
+
+| Event | Outcome | `reason` | Notes |
+| --- | --- | --- | --- |
+| `dashboard.hand_over`, `dashboard.give_back` | `success` | | a delete gave a person's dashboards to an admin, a restore gave them back; `target` is the person, `count` how many; none is written for none |
+
 ## Configuration audit events (Node)
 
 Every settings change an admin saves through the configuration manager (`/api/v1/configurationManager`) is one INFO line on

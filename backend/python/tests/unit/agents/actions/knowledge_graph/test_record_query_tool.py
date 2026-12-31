@@ -67,6 +67,23 @@ async def test_the_taxonomy_mode_takes_no_people_or_organisations(engine: AsyncM
     engine.assert_not_called()
 
 
+async def test_describing_a_record_type_alone_reads_no_graph(engine: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(side_effect=EntityAccessError("down")))
+    ok, text = await op.execute_find_records(_state(), describe=["MAIL"])
+    assert (ok, text) == (True, op.type_fields_guide("MAIL"))
+    engine.assert_not_called()
+
+
+@pytest.mark.parametrize("args", [
+    {"describe": ["MAIL", "status"]}, {"describe": ["MAIL"], "limit": 5},
+    {"describe": ["MAIL"], "where": [{"field": "record_type", "in": ["MAIL"]}]},
+    {"describe": ["MAIL"], "group_by": {"field": "status"}},
+])
+async def test_a_type_described_beside_a_question_of_records_runs_the_query(engine: AsyncMock, args: dict) -> None:
+    await op.execute_find_records(_state(), **args)
+    engine.assert_called_once()
+
+
 async def test_a_failed_lookup_is_an_error_not_zero(engine: AsyncMock) -> None:
     engine.side_effect = EntityAccessError("down")
     ok, text = await op.execute_find_records(_state())

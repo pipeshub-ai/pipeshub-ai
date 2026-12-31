@@ -129,6 +129,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     graph_stream_error,
     iter_graph_stream,
     mail_author,
+    mail_core_fields,
     mail_sender,
     mail_sent_at,
     mail_thread_ref,
@@ -154,6 +155,7 @@ from app.models.entities import (
     RecordType,
     SourcePerson,
 )
+from app.models.mail_fields import mailbox_id_or_none
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.microsoft.microsoft import (
@@ -1666,6 +1668,10 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 is_parent=False,
                 internet_message_id='',
                 conversation_index='',
+                # Only what a post says plainly: Graph's post ``from`` and ``hasAttachments`` are not described as a
+                # message's are, so the sender and attachment fields stay unknown for group mail.
+                received_at_timestamp=datetime_to_epoch_ms(post.received_date_time),
+                mailbox_id=mailbox_id_or_none(group_id),
             )
 
             # Apply indexing filter
@@ -2854,7 +2860,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             # Process email with attachments
             email_update = await self._process_single_email_with_folder(
-                org_id, user.email, message, folder_id, folder_name, metadata_read=metadata_read
+                org_id, user.email, message, folder_id, folder_name, metadata_read=metadata_read,
+                mailbox_id=user.source_user_id,
             )
             if email_update and await self._nothing_to_write(email_update):
                 email_update = None  # and no attachment listing
@@ -2895,6 +2902,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         existing_record: Record | None = None,
         *,
         metadata_read: bool = False,
+        mailbox_id: str | None = None,
     ) -> RecordUpdate | None:
         """Process a single email with folder information.
 
@@ -2902,6 +2910,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             message: Pydantic Message object
             existing_record: Optional existing record to skip DB lookup (used during reindex)
             metadata_read: The read asked for the mail's source metadata; otherwise the record keeps what it holds
+            mailbox_id: The Graph object id of the user or shared mailbox the mail was read from
         """
         try:
             # message is a Pydantic Message object
@@ -2967,6 +2976,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 is_parent=False,
                 internet_message_id=message.internet_message_id or '',
                 conversation_index=normalize_conversation_index(message.conversation_index),
+                **mail_core_fields(message, mailbox_id),
             )
 
             held = held_metadata(existing_record)
@@ -4313,7 +4323,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
             email_update = await self._process_single_email_with_folder(
                 org_id, user_email, message, folder_id, folder_name,
-                existing_record=record  # Pass record to skip DB lookup
+                existing_record=record,  # Pass record to skip DB lookup
+                mailbox_id=user_id,
             )
 
             if not email_update or not email_update.record:

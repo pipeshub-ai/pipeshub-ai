@@ -760,6 +760,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # _carry_role_carriers_forward: the same App fields backfill_role_carriers sets (roleCarriers* and one roleCarrier: flag per
     # TYPE:EDGE the probe found), from a store read; no record field and no caller payload
     '_carry_role_carriers_forward',
+    # backfill_chat_authors: author edges copied from a chat record's INVOLVED_IN edges, the MESSAGE:AUTHORED_BY carrier and the App's chatAuthors*
+    # cursor, claim and stamp; no record field and no caller payload
+    'backfill_chat_authors',
     'batch_create_entity_relations', 'replace_record_entity_relations', 'batch_update_connector_status', 'batch_update_nodes',
     'batch_update_team_member_roles', 'batch_upsert_node_relations', 'batch_upsert_nodes', 'batch_upsert_people',
     'claim_push_record', 'update_indexing_status_for_record_ids', 'update_record_fields_for_ids', '_promote_queued_copies', 'write_attempt_start', 'compare_and_set_indexing_status', 'compare_and_set_record_fields',
