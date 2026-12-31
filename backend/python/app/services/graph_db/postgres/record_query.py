@@ -38,6 +38,7 @@ from app.modules.retrieval.record_fields import (
     MAIL_LIST_CUT_AT,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    recipients_partial_stored,
 )
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.services.graph_db.common.containment import containment_param, walk_containment
@@ -61,6 +62,7 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
     bounded_walk,
     classified_entities,
+    mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
     pushed_mail_properties,
@@ -277,19 +279,23 @@ def _mail_miss(p: Params, entry: PushedMail) -> str:
     """Whether the Mail node ``m`` is a known miss for one pushed ``mail`` entry: every property stored, none holding a
     wanted value (compared as JSON, so a boolean is never a string), no list among them at the writers' cut."""
     wanted = p.add(_j(list(entry["values"])))
+    props = pushed_mail_properties(dict(entry))
+    lists = mail_lists_guarded(props)
     arms: list[str] = []
     hits: list[str] = []
-    cut: list[str] = []
-    for prop, is_list in pushed_mail_properties(dict(entry)):
+    for prop, is_list in props:
         stored = f"m.doc->'{prop}'"
         if is_list:
-            arms.append(f"jsonb_typeof({stored}) = 'array'")
             hits.append(f"EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} "
                         f"ELSE '[]' END) AS v WHERE {wanted}::jsonb @> jsonb_build_array(v))")
-            cut.append(f"jsonb_array_length(CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} ELSE '[]' END) >= {int(MAIL_LIST_CUT_AT)}")
         else:
             arms.append(f"coalesce({stored}, 'null') <> 'null'" + (f" AND {stored} <> '\"\"'" if prop in PUSHED_MAIL_TEXT else ""))
             hits.append(f"{wanted}::jsonb @> jsonb_build_array({stored})")
+    arms += [f"jsonb_typeof(m.doc->'{prop}') = 'array'" for prop in lists]
+    if lists and recipients_partial_stored():
+        arms.append("m.doc->'recipientsPartial' = 'false'::jsonb")
+    cut = [f"jsonb_array_length(CASE WHEN jsonb_typeof(m.doc->'{prop}') = 'array' THEN m.doc->'{prop}' ELSE '[]' END) "
+           f">= {int(MAIL_LIST_CUT_AT)}" for prop in lists]
     miss = f"{' AND '.join(arms)} AND NOT ({' OR '.join(hits)})"
     return f"({miss} AND NOT ({' OR '.join(cut)}))" if cut else f"({miss})"
 

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from app.config.constants.arangodb import ProgressStatus
 from app.modules.retrieval.record_fields import (
+    MAIL_RECIPIENT_LISTS,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
 )
@@ -58,7 +59,7 @@ CLASSIFICATION_FAILED: tuple[str, ...] = (ProgressStatus.FAILED.value,)
 CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICATION_FAILED
 
 __all__ = [
-    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "pushed_list_property", "pushed_mail_properties", "ORGANIZATION_EDGES", "PERSON_EDGES",
+    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "pushed_list_property", "pushed_mail_properties", "mail_lists_guarded", "ORGANIZATION_EDGES", "PERSON_EDGES",
     "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
     "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",
@@ -87,6 +88,12 @@ def pushed_mail_properties(entry: dict[str, Any]) -> list[tuple[str, bool]]:
     if not out:
         raise ValueError("a mail entry names no property")
     return out
+
+
+def mail_lists_guarded(props: list[tuple[str, bool]]) -> tuple[str, ...]:
+    """The recipient lists a prune must find stored and short of the cut before it drops a mail as a known miss: all of
+    them when the entry reads a list, as ``record_fields.recipients_may_be_missing`` reads them, none otherwise."""
+    return MAIL_RECIPIENT_LISTS if any(is_list for _, is_list in props) else ()
 
 
 def classification_pending(row: dict[str, Any]) -> bool:

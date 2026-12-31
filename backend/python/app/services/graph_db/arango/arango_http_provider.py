@@ -134,6 +134,7 @@ from app.modules.pipeline import parser_identity
 from app.modules.retrieval.record_fields import (
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
+    recipients_partial_stored,
 )
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
@@ -323,6 +324,7 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
     bounded_walk,
     classified_entities,
+    mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
     pushed_mail_properties,
@@ -28721,10 +28723,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         holding a wanted value, no list among them at the writers' cut."""
         bind_vars[name] = list(entry["values"])
         props = pushed_mail_properties(entry)
-        held = " AND ".join((f"IS_ARRAY(m.{p})" if is_list else f"m.{p} != null"
-                             + (f' AND m.{p} != ""' if p in PUSHED_MAIL_TEXT else "")) for p, is_list in props)
+        lists = mail_lists_guarded(props)
+        held = " AND ".join([*(f"m.{p} != null" + (f' AND m.{p} != ""' if p in PUSHED_MAIL_TEXT else "")
+                               for p, is_list in props if not is_list),
+                             *(f"IS_ARRAY(m.{p})" for p in lists),
+                             *(["m.recipientsPartial == false"] if lists and recipients_partial_stored() else [])])
         hits = " OR ".join((f"m.{p} ANY IN @{name}" if is_list else f"m.{p} IN @{name}") for p, is_list in props)
-        cut = [f"LENGTH(m.{p}) >= @mail_cut" for p, is_list in props if is_list]
+        cut = [f"LENGTH(m.{p}) >= @mail_cut" for p in lists]
         if cut:
             # Bound only when read: ArangoDB refuses a query that binds a name it does not use.
             bind_vars["mail_cut"] = MAIL_LIST_CUT_AT

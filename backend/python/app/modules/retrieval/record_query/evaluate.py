@@ -51,7 +51,6 @@ from app.modules.retrieval.record_fields import (
     LIST_FIELDS,
     MAIL_CUT_LISTS,
     MAIL_EXACT_FIELDS,
-    MAIL_LIST_CUT_AT,
     MAIL_RECIPIENT_PROPERTIES,
     MAIL_TYPES,
     ROLE_EDGES,
@@ -62,6 +61,7 @@ from app.modules.retrieval.record_fields import (
     Store,
     answers_mail_fields,
     holds_one_person_in_role,
+    recipients_may_be_missing,
     subject_or_none,
     thread_key,
     writers_may_lack_edges,
@@ -295,11 +295,9 @@ def _mail_content_state(row: Row) -> str | None:
     return ContentState.DRAFT.value if drafted else ContentState.CURRENT.value
 
 
-def _cut(row: Row, name: str) -> bool:
-    """Whether a stored recipient list ``name`` reads is at the writers' cut, so it may lack a recipient the mail has."""
-    mail = row.get(ROW_SECTIONS[Store.MAIL]) or {}
-    props = MAIL_RECIPIENT_PROPERTIES if name == "recipient_address" else (str(FIELDS[name].property),)
-    return any(isinstance(mail.get(p), list) and len(mail[p]) >= MAIL_LIST_CUT_AT for p in props)
+def _cut(row: Row) -> bool:
+    """Whether the mail's stored recipients may lack one it has (``recipients_may_be_missing``)."""
+    return recipients_may_be_missing(row.get(ROW_SECTIONS[Store.MAIL]) or {})
 
 
 def _mail_in(cond: FieldCondition, value: Any) -> bool:  # noqa: ANN401 - a value or a list, as field_value read it
@@ -424,7 +422,7 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
     if cond.in_ is not None and cond.field in MAIL_EXACT_FIELDS:
         if _mail_in(cond, value):
             return Verdict(True)
-        if cond.field in MAIL_CUT_LISTS and _cut(row, cond.field):
+        if cond.field in MAIL_CUT_LISTS and _cut(row):
             return Verdict(None, frozenset({cond.field}))
         return Verdict(False, absent=frozenset() if value else frozenset({cond.field}))
     if cond.in_ is not None:
@@ -969,8 +967,8 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     if is_attribute_key(name):
         return attr.is_unknown(row, name)
     spec = field_spec(name)
-    if name in MAIL_CUT_LISTS and _cut(row, name):
-        # The recipients past the writers' cut were not stored, and any of them may be a group of its own.
+    if name in MAIL_CUT_LISTS and _of_types(FIELDS[name], row) and _cut(row):
+        # A recipient the stored lists do not hold may be a group of its own.
         return True
     return field_value(row, name) is None and _not_written(spec, row)
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors, EntityRelations, MimeTypes
 from app.connectors.core.base.data_processor.record_people import (
@@ -37,7 +37,7 @@ from app.utils.mail_address import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from app.modules.record_index.packs import PackRegistry
 
@@ -271,6 +271,25 @@ MAIL_RECIPIENT_PROPERTIES: tuple[str, ...] = ("toAddresses", "ccAddresses")
 # The stored lists a writer cuts at ``MAIL_RECIPIENTS_STORED_MAX``: one that long may lack a recipient the mail has.
 MAIL_CUT_LISTS: frozenset[str] = frozenset({"recipient_address", "recipient_domain"})
 MAIL_LIST_CUT_AT = MAIL_RECIPIENTS_STORED_MAX
+# Every stored list a recipient answer reads: recipientDomains is built from To and Cc, so a gap in either is a gap in it.
+MAIL_RECIPIENT_LISTS: tuple[str, ...] = (*MAIL_RECIPIENT_PROPERTIES, "recipientDomains")
+# True on a mail whose To or Cc named an entry that is not an address; written beside the lists, never for Bcc.
+RECIPIENTS_PARTIAL_PROPERTY = "recipientsPartial"
+# Off until the mail schema stores the mark: read before then, its absence would make every mail partial.
+RECIPIENTS_PARTIAL_STORED = False
+
+
+def recipients_may_be_missing(mail: Mapping[str, Any]) -> bool:
+    """Whether a mail may have a recipient its stored lists do not hold: a list is absent or at the writers' cut, or
+    (once stored) the partial mark is not false. The one rule every recipient reader and store prune keeps."""
+    if any(not isinstance(mail.get(p), list) or len(mail[p]) >= MAIL_LIST_CUT_AT for p in MAIL_RECIPIENT_LISTS):
+        return True
+    return RECIPIENTS_PARTIAL_STORED and mail.get(RECIPIENTS_PARTIAL_PROPERTY) is not False
+
+
+def recipients_partial_stored() -> bool:
+    """Whether a store prune reads the partial mark; read at call time, so the switch is one constant."""
+    return RECIPIENTS_PARTIAL_STORED
 THREAD_KEY_SEPARATOR = ":"
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
@@ -476,7 +495,12 @@ __all__ = [
     "MAIL_EXACT_FIELDS",
     "MAIL_FIELDS_NOT_ANSWERED",
     "MAIL_LIST_CUT_AT",
+    "MAIL_RECIPIENT_LISTS",
     "MAIL_RECIPIENT_PROPERTIES",
+    "RECIPIENTS_PARTIAL_PROPERTY",
+    "RECIPIENTS_PARTIAL_STORED",
+    "recipients_may_be_missing",
+    "recipients_partial_stored",
     "MAIL_TYPES",
     "THREAD_KEY_SEPARATOR",
     "NO_SUBJECT",

@@ -67,7 +67,11 @@ from app.models.entities import (
 )
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
-from app.modules.retrieval.record_fields import MAIL_LIST_CUT_AT, PERSON_EDGES, ROLE_EDGES
+from app.modules.retrieval.record_fields import (
+    MAIL_LIST_CUT_AT,
+    PERSON_EDGES,
+    ROLE_EDGES,
+)
 from app.modules.retrieval.record_query import extensions, paging
 from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,

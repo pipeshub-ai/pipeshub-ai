@@ -219,6 +219,7 @@ from app.modules.pipeline import parser_identity
 from app.modules.retrieval.record_fields import (
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
+    recipients_partial_stored,
 )
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.node_schema_registry import (
@@ -286,6 +287,7 @@ from app.services.graph_db.common.record_query_rows import (
     WalkEdge,
     bounded_walk,
     classified_entities,
+    mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
     pushed_mail_properties,
@@ -31929,11 +31931,14 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         a wanted value, no list among them at the writers' cut."""
         params[name] = list(entry["values"])
         props = pushed_mail_properties(entry)
-        held = " AND ".join(f"m.{p} IS NOT NULL" + (f" AND m.{p} <> ''" if p in PUSHED_MAIL_TEXT else "")
-                            for p, _ in props)
+        lists = mail_lists_guarded(props)
+        held = " AND ".join([*(f"m.{p} IS NOT NULL" + (f" AND m.{p} <> ''" if p in PUSHED_MAIL_TEXT else "")
+                               for p, is_list in props if not is_list),
+                             *(f"m.{p} IS NOT NULL" for p in lists),
+                             *(["m.recipientsPartial = false"] if lists and recipients_partial_stored() else [])])
         hits = " OR ".join(f"any(v IN m.{p} WHERE v IN ${name})" if is_list else f"m.{p} IN ${name}"
                            for p, is_list in props)
-        cut = [f"size(m.{p}) >= $mail_cut" for p, is_list in props if is_list]
+        cut = [f"size(m.{p}) >= $mail_cut" for p in lists]
         if cut:
             params["mail_cut"] = MAIL_LIST_CUT_AT
         return f"({held} AND NOT ({hits})" + (f" AND NOT ({' OR '.join(cut)})" if cut else "") + ")"
