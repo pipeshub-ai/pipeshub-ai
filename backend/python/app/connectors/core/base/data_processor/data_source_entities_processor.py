@@ -48,6 +48,7 @@ from app.connectors.core.base.connector.source_user_listing import (
     SourceUserListing,
 )
 from app.connectors.core.base.content_cache.types import StoredRow
+from app.connectors.core.base.data_processor.chat_author_backfill import start_chat_author_backfill
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     COMMENTERS_BACKFILL_VERSION,
@@ -4036,6 +4037,11 @@ class DataSourceEntitiesProcessor:
         except Exception as e:
             self._log_failure(f"Failed to update permissions for record {record.id}: {e}", e, exc_info=True)
             raise
+
+    def start_chat_author_backfill(self, connector_id: str) -> None:
+        """Starts, beside the sync, the copy of the authors of the connector's older chat records (``chat_author_backfill``):
+        detached, once per connector in this process, and nothing on a store that is not a graph."""
+        start_chat_author_backfill(getattr(self.data_store_provider, "graph_provider", None), self.org_id, connector_id, self.logger)
 
     async def link_record_commenters(self, record: Record, commenters: list[Commenter], *, unlinked: int = 0) -> None:
         """Write ``record``'s commenters and ``commenterCount`` from comments read outside its sync (the indexing

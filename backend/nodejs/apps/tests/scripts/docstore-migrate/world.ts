@@ -30,6 +30,7 @@ export interface World {
 }
 
 export async function startWorld(bin: string, pgDb: string, mongoDb: string, extraEnv: NodeJS.ProcessEnv = {}, replSet = true): Promise<World> {
+  const storeBefore = process.env.DOC_STORE;
   process.env.DOC_STORE = 'postgres';
   const stack = await startPgStack(bin, pgDb, { importer: true });
   const mongo = await startMongo(process.env.PG_TEST_WORK ?? '/tmp', replSet);
@@ -72,9 +73,14 @@ export async function startWorld(bin: string, pgDb: string, mongoDb: string, ext
       });
     },
     async stop() {
-      await this.rt.close(); // the current one: a suite that ran a command reopened it
-      await mongo.stop();
-      await stack.stop();
+      try {
+        await this.rt.close(); // the current one: a suite that ran a command reopened it
+        await mongo.stop();
+        await stack.stop();
+      } finally {
+        if (storeBefore === undefined) delete process.env.DOC_STORE;
+        else process.env.DOC_STORE = storeBefore;
+      }
     },
   };
 }

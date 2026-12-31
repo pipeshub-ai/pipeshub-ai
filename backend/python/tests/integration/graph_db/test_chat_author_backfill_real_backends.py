@@ -1,0 +1,233 @@
+"""On Neo4j, ArangoDB and PostgreSQL: ``backfill_chat_authors`` gives the chat records a Slack connector stored before it linked
+every writer as author the same author edges the connector's writer now writes, page by page, and stamps the connector.
+
+Environment: NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL, ARANGO_IT_PASSWORD, PG_CORE_URL (a backend the job names that is
+unreachable fails the test).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import logging
+import uuid
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.config.constants.arangodb import (
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+    ProgressStatus,
+)
+from app.connectors.core.base.data_processor.chat_authors import CHAT_AUTHORS_VERSION
+from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.models.entities import FileRecord, MessageRecord, RecordType, SourcePerson
+from tests.integration.graph_db.postgres.pg_support import OrgBound
+from tests.integration.real_graph import (
+    backend_unavailable,
+    connect_arango,
+    connect_neo4j,
+    connect_postgres,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+logger = logging.getLogger("chat-authors-it")
+C = CollectionNames
+SLACK = Connectors.SLACK_WORKSPACE
+CREATED = 1_765_000_000_000
+
+
+@dataclass
+class World:
+    graph: IGraphDBProvider
+    org: str
+    run: str
+    store: str
+    app: str = ""
+    made: dict[str, set[str]] = field(default_factory=dict)
+
+    def id(self, name: str) -> str:
+        return f"{self.run}-{name}"
+
+    async def write(self, collection: str, docs: list[dict[str, Any]]) -> None:
+        await self.graph.batch_upsert_nodes(docs, collection=collection)
+        self.made.setdefault(collection, set()).update(d["id"] for d in docs)
+
+    def message(self, name: str, *, authors: list[SourcePerson] | None = None) -> MessageRecord:
+        return MessageRecord(id=self.id(name), org_id=self.org, record_name=name, record_type=RecordType.MESSAGE,
+                             external_record_id=f"ext-{name}", version=1, origin=OriginTypes.CONNECTOR, connector_name=SLACK,
+                             connector_id=self.app, indexing_status=ProgressStatus.COMPLETED.value, source_created_at=CREATED,
+                             authors=authors)
+
+    async def old_message(self, name: str, *writers: str) -> str:
+        """A chat record as an earlier build stored it: its writers only as INVOLVED_IN (member -> record)."""
+        record = self.message(name)
+        await self.graph.batch_upsert_records([record])
+        self.made.setdefault(C.RECORDS.value, set()).add(record.id)
+        if writers:
+            await self.graph.batch_create_entity_relations([
+                {"_from": f"{C.USERS.value}/{self.id(w)}", "_to": f"{C.RECORDS.value}/{record.id}", "edgeType": "INVOLVED_IN",
+                 "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "sourceTimestamp": CREATED} for w in writers])
+        return record.id
+
+    async def authors(self, record_id: str) -> set[tuple[Any, ...]]:
+        """The record's author edges: (member, origin, source, source time)."""
+        edges = await self.graph.get_edges_from_node(f"{C.RECORDS.value}/{record_id}", C.ENTITY_RELATIONS.value, raise_on_error=True)
+        out = set()
+        for e in edges:
+            if e.get("edgeType") != "AUTHORED_BY":
+                continue
+            to = str(e.get("_to") or e.get("to_id") or "")
+            out.add((to.rsplit("/", 1)[-1], e.get("origin"), e.get("source"), e.get("sourceTimestamp")))
+        return out
+
+    async def backfill(self, *, limit: int = 500, provider: Any = None) -> int:  # noqa: ANN401
+        pages = 0
+        while True:
+            done = await (provider or self.graph).backfill_chat_authors(self.org, self.app, limit=limit)
+            assert done is not None, "the connector is held by another process"
+            pages += 1
+            if done:
+                return pages
+
+    async def unstamp(self) -> None:
+        await self.graph.batch_upsert_nodes([{**self._app_doc(), "chatAuthorsVersion": None, "chatAuthorsCursor": None,
+                                              "chatAuthorsClaim": None, "chatAuthorsClaimUntil": None}], collection=C.APPS.value)
+
+    def _app_doc(self) -> dict[str, Any]:
+        return {"id": self.app, "orgId": self.org, "name": "Slack", "type": SLACK.value, "appGroup": "Slack", "scope": "team",
+                "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
+
+    def another_process(self) -> Any:  # noqa: ANN401
+        other = copy.copy(self.graph._p if self.store == "postgres" else self.graph)
+        other._role_carrier_owner = f"other-{uuid.uuid4().hex[:8]}"  # type: ignore[attr-defined]
+        return OrgBound(other, self.org) if self.store == "postgres" else other
+
+
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
+async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+    async with contextlib.AsyncExitStack() as cleanup:
+        run = f"ca-{uuid.uuid4().hex[:10]}"
+        org = f"org-{run}"
+        if request.param == "postgres":
+            graph, _db, org = await cleanup.enter_async_context(connect_postgres(logger))
+        else:
+            try:
+                graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, "chat_authors_it"))
+            except Exception as exc:  # reported as a skip or a failure by backend_unavailable
+                backend_unavailable(request.param, exc)
+            if (disconnect := getattr(graph, "disconnect", None)) is not None:
+                cleanup.push_async_callback(disconnect)
+        w = World(graph, org, run, request.param)
+
+        async def remove() -> None:
+            for collection, ids in w.made.items():
+                await graph.delete_nodes_and_edges(sorted(ids), collection)
+        cleanup.push_async_callback(remove)
+        w.app = w.id("slack")
+        await w.write(C.APPS.value, [w._app_doc()])
+        members = [w.id(n) for n in ("ann", "ben")]
+        await w.write(C.USERS.value, [{"id": p, "userId": p, "orgId": org, "email": f"{p}@example.test", "fullName": p, "isActive": True}
+                                      for p in members])
+        yield w
+
+
+async def test_older_chat_records_get_their_members_as_authors_and_the_connector_is_stamped(world: World) -> None:
+    w = world
+    both = await w.old_message("both", "ann", "ben")
+    stranger = await w.old_message("stranger-only")      # its only writer had no member node: no INVOLVED_IN to copy
+    file = FileRecord(id=w.id("file"), org_id=w.org, record_name="f", record_type=RecordType.FILE, external_record_id="ext-file", version=1,
+                      origin=OriginTypes.CONNECTOR, connector_name=SLACK, connector_id=w.app, is_file=True,
+                      indexing_status=ProgressStatus.COMPLETED.value)
+    await w.graph.batch_upsert_records([file])
+    w.made[C.RECORDS.value].add(file.id)
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: None}
+
+    # One record a page: the stamp comes with the last page, never before it.
+    pages = 0
+    while not await w.graph.backfill_chat_authors(w.org, w.app, limit=1):
+        pages += 1
+        assert (await w.graph.get_chat_author_stamps(w.org, [w.app]))[w.app] is None
+    assert pages >= 3
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+
+    expected = {(w.id(m), "INFERRED", w.app, CREATED) for m in ("ann", "ben")}
+    assert await w.authors(both) == expected
+    assert await w.authors(stranger) == set()
+    assert await w.authors(file.id) == set()
+    carriers = (await w.graph.get_role_carriers(w.org, [w.app]))
+    assert carriers.get(w.app) is None or "MESSAGE:AUTHORED_BY" in carriers[w.app]
+    # Stamped: nothing more to do.
+    assert await w.graph.backfill_chat_authors(w.org, w.app) is True
+
+
+async def test_a_record_that_has_an_author_edge_is_left_alone_and_a_rerun_adds_nothing(world: World) -> None:
+    w = world
+    saved = w.message("saved", authors=[SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    await w.graph.batch_upsert_records([saved])
+    w.made.setdefault(C.RECORDS.value, set()).add(saved.id)
+    await w.graph.batch_create_entity_relations([
+        {"_from": f"{C.USERS.value}/{w.id(m)}", "_to": f"{C.RECORDS.value}/{saved.id}", "edgeType": "INVOLVED_IN",
+         "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for m in ("ann", "ben")])
+    await link_record_people(saved, w.graph, logger)
+    written = await w.authors(saved.id)
+    assert {a[0] for a in written} == {w.id("ann")}
+    old = await w.old_message("old", "ben")
+
+    await w.backfill()
+    assert await w.authors(saved.id) == written, "the connector writer's edges are the truth"
+    after = {rid: await w.authors(rid) for rid in (saved.id, old)}
+    await w.unstamp()
+    await w.backfill()
+    assert {rid: await w.authors(rid) for rid in (saved.id, old)} == after
+
+
+async def test_the_copy_of_an_older_record_equals_what_the_connector_writes_now(world: World) -> None:
+    w = world
+    people = [SourcePerson(source_id=f"U-{m}", email=f"{w.id(m)}@example.test") for m in ("ann", "ben")]
+    fresh = w.message("fresh", authors=people)
+    await w.graph.batch_upsert_records([fresh])
+    w.made.setdefault(C.RECORDS.value, set()).add(fresh.id)
+    await link_record_people(fresh, w.graph, logger)
+    assert await w.authors(fresh.id) == {(w.id(m), "INFERRED", w.app, CREATED) for m in ("ann", "ben")}
+    old = await w.old_message("old-copy", "ann", "ben")
+    await w.backfill()
+    assert await w.authors(old) == await w.authors(fresh.id)
+
+
+async def test_one_process_pages_a_connector_and_the_other_leaves_it_alone(world: World) -> None:
+    w = world
+    await w.old_message("a", "ann")
+    await w.old_message("b", "ben")
+    theirs = w.another_process()
+    assert await w.graph.backfill_chat_authors(w.org, w.app, limit=1) is False
+    assert await theirs.backfill_chat_authors(w.org, w.app, limit=1) is None, "a second process paged a held connector"
+    assert (await w.graph.get_chat_author_stamps(w.org, [w.app]))[w.app] is None
+    await w.backfill(limit=1)
+    assert await theirs.backfill_chat_authors(w.org, w.app) is True
+
+
+async def test_a_service_account_involved_in_an_older_record_is_never_copied_as_its_author(world: World) -> None:
+    """The connector's writer links only people as authors; a machine identity on an old record stays involved only. Both
+    ways a node says it is one: ``kind`` and, on a node written before ``kind``, the reserved address."""
+    w = world
+    await w.write(C.USERS.value, [
+        {"id": w.id("svc"), "userId": w.id("svc"), "orgId": w.org, "email": f"{w.id('svc')}@example.test", "fullName": "svc",
+         "isActive": True, "kind": "service"},
+        {"id": w.id("old-svc"), "userId": w.id("old-svc"), "orgId": w.org, "email": f"{w.id('old-svc')}@service.pipeshub.internal",
+         "fullName": "old-svc", "isActive": True},
+    ])
+    mixed = await w.old_message("mixed", "ann", "svc", "old-svc")
+    machines = await w.old_message("machines-only", "svc", "old-svc")
+    await w.backfill()
+    assert await w.authors(mixed) == {(w.id("ann"), "INFERRED", w.app, CREATED)}
+    assert await w.authors(machines) == set()
