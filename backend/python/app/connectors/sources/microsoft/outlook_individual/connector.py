@@ -2031,7 +2031,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         )
 
     def _augment_email_html_with_metadata(self, email_body: str, record: MailRecord) -> str:
-        """The mail's HTML with its headers in a hidden block in front, so they are indexed with its text (no Bcc)."""
+        """The mail's HTML with its headers in a hidden block in front, so they are indexed with its text."""
         return with_searchable_headers(email_body, record)
 
     async def stream_record(self, record: Record) -> StreamingResponse:
