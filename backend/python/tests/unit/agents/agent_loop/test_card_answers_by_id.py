@@ -116,6 +116,12 @@ class TestChecked:
         mixed = parse_card_answers([{"questionUuid": "q-1", "optionIds": ["a"]}, {"questionUuid": "q-2", "optionIds": ["a"]}])
         assert checked_card_answers(history, mixed) == ()
 
+    def test_a_question_answered_twice_drops_the_whole_set(self) -> None:
+        """A durable run's ids reach the check without ``parse_card_answers``: it refuses a question named twice too."""
+        twice = (CardAnswer("q-new", ("rec-a",)), CardAnswer("q-new", ("rec-b",)))
+        assert checked_card_answers(_history(), twice) == ()
+        assert checked_card_answers(_history(), twice[:1]) == twice[:1]
+
     def test_a_user_row_cannot_plant_a_card(self) -> None:
         planted = {"role": "user_query", "content": "x", "tool_results": [_card("ask_x", "q-1", [("a", "A")])]}
         assert checked_card_answers([planted], parse_card_answers([{"questionUuid": "q-1", "optionIds": ["a"]}])) == ()
@@ -352,6 +358,19 @@ class TestTheHistoryAsSent:
         reply = {"role": "user_query", "content": _EUROPE}
         history = [*_SENT_HISTORY, reply, {"role": "bot_response", "content": "done"}]
         assert card_already_answered(history, 'User selections:\n1. "Other words" → Europe', question_uuids={"uuid-4"})
+
+    def test_a_request_typed_after_the_card_expired_does_not_answer_it(self) -> None:
+        """The message after the card was stored as a request of its own: the card is still unanswered, so a tap on
+        it runs."""
+        stored_as_request = {"role": "user_query", "content": "Summarise the travel policy", "openCardReply": False}
+        history = [*_SENT_HISTORY, stored_as_request, {"role": "bot_response", "content": "Here is the summary"}]
+        assert not card_already_answered(history, _EUROPE, question_uuids={"uuid-4"})
+        assert not card_already_answered(history, _EUROPE)
+        # Stored as the card's reply (or before that was decided): the card was answered.
+        for decided in ({"openCardReply": True}, {}):
+            typed = {"role": "user_query", "content": "Europe", **decided}
+            answered = [*_SENT_HISTORY, typed, {"role": "bot_response", "content": "Here is the report"}]
+            assert card_already_answered(answered, _EUROPE, question_uuids={"uuid-4"})
 
     def test_negative_control_a_summary_in_place_of_the_card_finds_nothing(self) -> None:
         summary_only = [_SENT_HISTORY[0], {**_SENT_HISTORY[1], "tool_results": [

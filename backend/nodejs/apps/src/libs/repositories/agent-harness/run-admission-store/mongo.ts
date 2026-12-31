@@ -11,11 +11,14 @@ import {
 } from '../../../../modules/agent-harness/domain/answered-run';
 import mongoose, { ClientSession, Types } from 'mongoose';
 import {
-  historyOpenCardReply,
   idsMayAnswerACard,
   storedHistoryCardReply,
 } from '../../../utils/card-options-access';
-import { runHistoryTurns, withCheckedCardAnswers } from './history-turns';
+import {
+  admittedOpenCardReply,
+  runHistoryTurns,
+  withCheckedCardAnswers,
+} from './history-turns';
 import {
   DURABLE_TRANSACTION_OPTIONS,
   durableCommits,
@@ -117,6 +120,7 @@ import {
 } from '../../../../modules/agent-harness/domain/run-spec';
 import {
   ConversationWriter,
+  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
@@ -476,6 +480,8 @@ export class MongoRunAdmissionStore
             : {}),
         };
         let added: AddedMessage[] = [];
+        // The question a regenerate asks again, as stored: its open-card decision is kept, not made again.
+        let askedAgain: RetractedQuestion | undefined;
         if (command.regenerate !== undefined && replaced !== null) {
           await refuseRepeatedAction<Tx>(
             {
@@ -493,6 +499,7 @@ export class MongoRunAdmissionStore
           );
           if (retracted === null) throw notLastAnswer();
           const { added: messages, ...asked } = retracted;
+          askedAgain = asked;
           added = messages;
           ({ turn, input } = turnAskedAgain(
             command,
@@ -567,7 +574,12 @@ export class MongoRunAdmissionStore
           previousConversations,
           idsMayAnswerACard(
             input.query,
-            historyOpenCardReply(previousConversations, input.query, now),
+            admittedOpenCardReply(
+              previousConversations,
+              input.query,
+              now,
+              askedAgain,
+            ),
           ),
         ));
         // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
@@ -582,10 +594,11 @@ export class MongoRunAdmissionStore
         }
         // Text typed after a card is the card's answer or a request of its own as of now, the run's admission: kept with
         // the message, so every later read agrees with the run (which decides it as of the same time).
-        const open = historyOpenCardReply(
+        const open = admittedOpenCardReply(
           previousConversations,
           input.query,
           now,
+          askedAgain,
         );
         if (open !== undefined) turn = { ...turn, openCardReply: open };
 

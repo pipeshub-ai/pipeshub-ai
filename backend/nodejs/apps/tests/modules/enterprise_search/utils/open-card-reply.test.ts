@@ -3,6 +3,7 @@ import sinon from 'sinon'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 import {
   historyOpenCardReply,
+  isCardReply,
   openCardReply,
 } from '../../../../src/libs/utils/card-options-access'
 import { buildAiChatRequest } from '../../../../src/modules/enterprise_search/utils/ai-chat-payload'
@@ -45,6 +46,21 @@ describe('text typed after a card', () => {
       { type: 'tool_call', toolName: 'ask_user_question', resultPreview: JSON.stringify(card(EXPIRES)) },
     ] }]
     expect(openCardReply(rows, 'Europe', AFTER)).to.equal(false)
+  })
+
+  it('reads no card from a question call that never ran: failed, blocked or waiting for approval', () => {
+    const rows = (status?: string) => [{ messageType: 'bot_response', parts: [
+      { type: 'tool_call', toolName: 'ask_user_question', ...(status ? { status } : {}), resultPreview: 'Asking…' },
+    ] }]
+    for (const status of ['failed', 'blocked', 'awaiting_approval']) {
+      expect(openCardReply(rows(status), 'Summarise the travel policy', AFTER), status).to.equal(undefined)
+      expect(isCardReply({ messageType: 'user_query', content: 'Summarise the travel policy' }, rows(status)), status)
+        .to.equal(false)
+    }
+    for (const status of [undefined, 'completed']) {
+      expect(openCardReply(rows(status), 'Europe', AFTER), String(status)).to.equal(true)
+      expect(isCardReply({ messageType: 'user_query', content: 'Europe' }, rows(status)), String(status)).to.equal(true)
+    }
   })
 
   it('reads a card saved whole by that, not by a preview of it cut too short to read', () => {

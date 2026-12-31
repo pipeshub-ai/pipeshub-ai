@@ -58,6 +58,13 @@ def card_reply_text(run: RunContext) -> str:
     return f"User selections:\n{lines}"
 
 
+def card_reply_query_fields(run: RunContext) -> dict[str, object]:
+    """The request fields that carry the reply's checked ids and the admission's open-card decision into the loop
+    state (``card_answers``, ``open_card_reply``): every environment a run builds passes both, or the loop reads the
+    reply from its text alone and the ids the run checked are lost."""
+    return {"answers": list(run.card_answers) or None, "openCardReply": run.open_card_reply}
+
+
 def card_answer_texts(run: RunContext) -> dict[str, str]:
     """The answers by ``question_key`` of their question: what a job handed the reply answers from."""
     from harness_core.gateway.asking import question_key

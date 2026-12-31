@@ -1,4 +1,5 @@
 import {
+  callDidNotRun,
   checkedCardAnswers,
   idsMayAnswerACard,
   openCardReply,
@@ -1629,12 +1630,9 @@ const toolResultsFromParts = (parts?: IMessagePart[]): PreviousToolResult[] => {
         ...(part.resultSummary && { result_summary: part.resultSummary }),
         // A blocked call, or one still waiting for approval, never ran: replaying it as a
         // success would tell the next turn it had.
-        status:
-          part.status === 'failed' ||
-          part.status === 'blocked' ||
-          part.status === 'awaiting_approval'
-            ? ('error' as const)
-            : ('success' as const),
+        status: callDidNotRun(part.status)
+          ? ('error' as const)
+          : ('success' as const),
         ...(part.artifactId && { artifact_id: part.artifactId }),
       };
     });

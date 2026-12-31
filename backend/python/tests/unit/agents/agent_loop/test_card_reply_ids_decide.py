@@ -91,20 +91,27 @@ class TestTheTextIsBuiltFromTheSavedCard:
         assert card_selections_text(_history(), (), "fallback") == "fallback"
 
 
-async def _model_saw(answers: list[dict[str, Any]] | None, text: str, history: list[dict[str, Any]] | None = None) -> str:
-    """What the model is given as the card's answer when this reply arrives (the ToolMessage the resume binds)."""
+async def _resumed(
+    answers: list[dict[str, Any]] | None, text: str, history: list[dict[str, Any]] | None = None,
+    open_card_reply: bool | None = None,
+) -> list[str]:
+    """What the model is given as the card's answer when this reply arrives (the ToolMessages the resume binds)."""
     context = make_context(
         conversation_id="conv-1", previous_conversations=history if history is not None else _history(),
-        card_answers=parse_card_answers(answers),
+        card_answers=parse_card_answers(answers), open_card_reply=open_card_reply,
     )
     context.config_service.get_config = AsyncMock(return_value=None)
     agent, _runtime, _goal, _ = await PipesHubAgentFactory().create(context, context.llm, "quick", query=text)
-    resumed = [
-        m for m in await agent.context.messages()
+    return [
+        str(m.content) for m in await agent.context.messages()
         if isinstance(m, ToolMessage) and "answered" in str(m.content)
     ]
+
+
+async def _model_saw(answers: list[dict[str, Any]] | None, text: str, history: list[dict[str, Any]] | None = None) -> str:
+    resumed = await _resumed(answers, text, history)
     assert len(resumed) == 1
-    return str(resumed[0].content)
+    return resumed[0]
 
 
 @pytest.fixture(autouse=True)
@@ -132,3 +139,29 @@ class TestTheModelReadsWhatTheIdsSay:
     async def test_a_reply_with_no_ids_reads_from_its_text(self) -> None:
         saw = await _model_saw(None, _text("Travel policy"))
         assert "Travel policy" in saw
+
+
+class TestTextTypedAtTheOpenCard:
+    """Node keeps the ids sent beside text typed while the card is open; a durable run then reads the request as the
+    ids say. The classic path must give the model the same answer for the same request."""
+
+    @pytest.mark.asyncio
+    async def test_ids_beside_typed_text_decide_the_answer(self) -> None:
+        saw = await _model_saw([{"questionUuid": "q-1", "optionIds": ["rec-expense"]}], "the travel one")
+        assert "Expense policy" in saw and "travel one" not in saw
+
+    @pytest.mark.asyncio
+    async def test_the_classic_answer_is_the_durable_runs_request(self) -> None:
+        from app.harness.assembly.context import _reply_as_its_ids_say
+
+        answers = [{"questionUuid": "q-1", "optionIds": ["rec-expense"]}]
+        durable = _reply_as_its_ids_say("the travel one", answers, _history())
+        assert durable == _text("Expense policy")
+        assert "Expense policy" in await _model_saw(answers, "the travel one")
+
+    @pytest.mark.asyncio
+    async def test_typed_text_stored_as_a_request_of_its_own_keeps_no_ids(self) -> None:
+        resumed = await _resumed(
+            [{"questionUuid": "q-1", "optionIds": ["rec-expense"]}], "the travel one", open_card_reply=False,
+        )
+        assert resumed == []
