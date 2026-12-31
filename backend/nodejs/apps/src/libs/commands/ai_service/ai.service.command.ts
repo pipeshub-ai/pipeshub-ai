@@ -38,7 +38,8 @@ interface FetchCommandError extends Error {
 
 const AI_SERVICE_TIMEOUT_MS = 620_000;
 
-// Response-headers deadline for a stream: above the query service's own pre-header waits (TurnGate MAX_WAIT_SECONDS 50 s + 13 s store bound).
+// Response-headers deadline for a stream: a sizing margin over the query service's usual pre-header waits (TurnGate
+// MAX_WAIT_SECONDS 50 s + store reads), not a hard bound; a new account's first turn can add up to 30 s for the user ensure.
 export const STREAM_HEADERS_TIMEOUT_MS = 75_000;
 
 /**
