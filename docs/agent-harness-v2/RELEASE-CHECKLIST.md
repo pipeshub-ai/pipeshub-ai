@@ -69,7 +69,7 @@ its check passes on the release commit.
      release run is unfinished (a re-run uses the workflow of its own tag, which may still need it), delete the
      repository's copy; `DOCKERHUB_USERNAME` stays a repository secret. Every run of `release-publish.yml`, a rehearsal
      included, stops before it builds until this is done.
-  3. Push the release tag. Approve the `sign` jobs, then `promote`. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
+  3. Push the release tag and approve the `approve` job: signing and publishing follow once every check has passed. Check: `cosign verify pipeshubai/pipeshub-ai:<version>
      --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]'
      --certificate-oidc-issuer https://token.actions.githubusercontent.com` succeeds, and `image-digests.txt` is on
      the GitHub release.

@@ -170,15 +170,24 @@ warns.
 | Helm chart | `oci://ghcr.io/pipeshub-ai/charts/pipeshub-ai`, chart version and `appVersion` both `<version>`. A published version is never replaced: a chart change ships as a new release. It is published only when signing is on |
 | Offline bundle, per architecture | Release assets: every image of a default install, the Compose files with `install.sh`, `SHA256SUMS` and the signed manifest |
 
-A release waits for two approvals, both after every check has passed: `sign`
-(environment `release-signing`), then `promote` (`dockerhub-publish`). Creating
-the tag is the go-ahead for its builds, and the chart, the GHCR copies and the
-offline bundles follow the promotion on their own (`release-build`, which has no
-reviewer and accepts only `v*` tags). A run started with "Run workflow"
-waits for an approval before it builds; re-running a pushed tag's run does not. A
-fork that signs with a key (kept in `release-signing`) approves its offline
-bundles too. Tag only commits on `main` or `release/*`: a
-tagged commit runs its own copy of the workflow, with the Docker Hub token.
+A release waits for one approval, the `approve` job (environment
+`release-signing`). It is asked for as soon as the preflight has passed, and the
+builds do not wait for it, so give it whenever you like. It means: sign and
+publish if every check passes. Once approved, signing, the release tags, the
+chart, the GHCR copies and the offline bundles follow on their own
+(`release-build`, which has no reviewer and accepts only `v*` tags). To stop an
+approved release, cancel its run before "Publish release tags".
+
+The approval counts for the first attempt only. When a run is re-run, whole or in
+part, `sign` (`release-signing`) and `promote` (`dockerhub-publish`) each ask
+again; the chart, the GHCR copies and the offline bundles do not, because they publish only
+what `promote` has published. A run started with "Run workflow" also waits before it
+builds and before it publishes (`dockerhub-publish`). A fork that signs with a key
+(kept in `release-signing`) approves the signing and the offline bundles too.
+
+Tag only commits on `main` or `release/*`: a tagged commit runs its own copy of
+the workflow, with the Docker Hub token. Once a tag is moved, the run it
+started before signs and publishes nothing more.
 
 A stable release is refused before anything is built unless it runs from its
 own tag, `RELEASE_SIGNING` is set, the `release-signing` environment has a

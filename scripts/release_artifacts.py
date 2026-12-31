@@ -116,7 +116,7 @@ def publishing_problems(environment: object, refs: object, build_refs: object, t
 def preflight(version: str, promote: bool, ref_type: str, ref_name: str, signing: str,
               environment: object, rulesets: object, repository: str = "") -> list[str]:
     """Why this run may not go ahead; empty when it may. A stable release that publishes moves :latest, so it must be
-    signed; any run that signs must wait for a person."""
+    signed; any run from a tag must wait for a person."""
     stable = promote and "-" not in version
     signs = ref_type == "tag" and signing in ("keyless", "key")
     problems = []
@@ -129,7 +129,7 @@ def preflight(version: str, promote: bool, ref_type: str, ref_name: str, signing
             problems.append("Release signing is not configured: set the repository variable RELEASE_SIGNING to "
                             "keyless or key (docs/agent-harness-v2/RELEASE-CHECKLIST.md). A stable release is never "
                             "published unsigned.")
-    if (signs or (stable and signing in ("keyless", "key"))) and not has_required_reviewer(environment):
+    if ref_type == "tag" and not has_required_reviewer(environment):
         problems.append("The environment 'release-signing' does not exist, cannot be read, or has no required "
                         "reviewer. Create it with a maintainer as required reviewer before releasing "
                         "(docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
