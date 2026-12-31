@@ -13133,7 +13133,8 @@
       "measure": "Misura",
       "value": "Valore",
       "barSummary": "{{title}}. Grafico a barre. Il più grande: {{label}}, {{value}}.",
-      "lineSummary": "{{title}}. Grafico a linee, da {{from}} a {{to}}. Ultimo: {{value}}. Massimo: {{highest}} in {{month}}."
+      "lineSummary": "{{title}}. Grafico a linee, da {{from}} a {{to}}. Ultimo: {{value}}. Massimo: {{highest}} in {{month}}.",
+      "lineSummarySoFar": "{{title}}. Grafico a linee, da {{from}} a {{to}}. Ultimo: {{value}}."
     },
     "measures": {
       "sum": "Somma: {{field}}",

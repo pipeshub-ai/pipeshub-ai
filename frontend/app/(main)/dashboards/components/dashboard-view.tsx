@@ -137,9 +137,15 @@ function OpenDashboard({ dashboard, refresher }: { dashboard: Dashboard; refresh
           ))}
         </Grid>
       </div>
-      <DeleteDialog dashboard={toDelete} onClose={() => setToDelete(null)} onDeleted={() => router.replace('/dashboards/')} />
+      <DeleteDialog dashboard={toDelete} onClose={() => setToDelete(null)} onDeleted={(id) => { if (isAt(id)) router.replace('/dashboards/'); }} />
     </Page>
   );
+}
+
+/** Whether the address still is this dashboard's. The page may be closed by then: a refusal comes before the answer to a deletion. */
+function isAt(id: string): boolean {
+  const { pathname, search } = window.location;
+  return pathname.replace(/\/$/, '') === '/dashboards' && new URLSearchParams(search).get('dashboardId') === id;
 }
 
 export function DashboardView({ id }: { id: string }) {

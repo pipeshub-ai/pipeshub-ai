@@ -62,7 +62,8 @@ export function tileWords(result: TileResult, tile: TileDefinition, t: TFunction
   const { status, reason, value } = result;
   const total = result.total ?? value ?? 0;
 
-  if (status === 'ok') {
+  // With a reason it is a state of a newer server, which may mean that the value is not the whole one.
+  if (status === 'ok' && !reason) {
     const notes = leftOut(result, tile, t);
     // Nobody looked at the records of a source that does not keep the field: finding nothing says nothing about them.
     const unasked = Object.entries(result.neverCarried ?? {});

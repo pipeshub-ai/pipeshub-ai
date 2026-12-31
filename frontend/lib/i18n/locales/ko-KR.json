@@ -12795,7 +12795,8 @@
       "measure": "측정값",
       "value": "값",
       "barSummary": "{{title}}. 막대 차트. 최댓값: {{label}}, {{value}}.",
-      "lineSummary": "{{title}}. 꺾은선 차트, {{from}}~{{to}}. 최근: {{value}}. 최고: {{month}} {{highest}}."
+      "lineSummary": "{{title}}. 꺾은선 차트, {{from}}~{{to}}. 최근: {{value}}. 최고: {{month}} {{highest}}.",
+      "lineSummarySoFar": "{{title}}. 꺾은선 차트, {{from}}~{{to}}. 최근: {{value}}."
     },
     "measures": {
       "sum": "합계: {{field}}",

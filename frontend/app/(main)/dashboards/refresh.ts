@@ -214,8 +214,11 @@ export class TileRefresher {
 
   private readonly onReturn = () => {
     if (document.visibilityState === 'hidden' || this.state.refreshing) return;
-    if (!this.begun) void this.cycle(false);
-    if (!this.begun || this.intervalMs === null) return;
+    if (!this.begun) {
+      void this.cycle(false);
+      return;
+    }
+    if (this.intervalMs === null) return;
     if (Date.now() - this.lastEndedAt >= this.intervalMs) void this.cycle(false);
     else if (!this.timer) this.schedule();
   };
@@ -305,6 +308,8 @@ export class TileRefresher {
         if (this.ends(error)) return;
       }
       if (this.stopped || book.turn !== turn) return;
+      // The rows on screen went meanwhile, five minutes after a refresh that failed: more of them would bring them back.
+      if (more && !this.state.tiles.get(id)?.result) return;
       if (!next?.rows?.length) {
         failed = !next || next.status === 'failed';
         if (!failed) shown = { ...shown, nextPageMark: undefined };
@@ -399,7 +404,7 @@ export class TileRefresher {
       const now = Date.now();
       const over = failing.filter(([, b]) => b.failedAt !== null && now - b.failedAt >= KEEP_AFTER_FAILURE_MS);
       for (const [, book] of over) book.failedAt = null;
-      this.patch(over.map(([id]) => id), { result: null, checkedAt: null });
+      this.patch(over.map(([id]) => id), { result: null, checkedAt: null, loadingMore: false });
       this.watchExpiry();
     }, first + KEEP_AFTER_FAILURE_MS - Date.now());
   }

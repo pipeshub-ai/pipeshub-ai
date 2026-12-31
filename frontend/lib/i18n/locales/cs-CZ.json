@@ -13347,7 +13347,8 @@
       "measure": "Ukazatel",
       "value": "Hodnota",
       "barSummary": "{{title}}. Sloupcový graf. Největší: {{label}}, {{value}}.",
-      "lineSummary": "{{title}}. Spojnicový graf, {{from}} až {{to}}. Poslední: {{value}}. Nejvyšší: {{highest}}, {{month}}."
+      "lineSummary": "{{title}}. Spojnicový graf, {{from}} až {{to}}. Poslední: {{value}}. Nejvyšší: {{highest}}, {{month}}.",
+      "lineSummarySoFar": "{{title}}. Spojnicový graf, {{from}} až {{to}}. Poslední: {{value}}."
     },
     "measures": {
       "sum": "Součet: {{field}}",

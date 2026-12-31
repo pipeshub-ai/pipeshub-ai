@@ -19,12 +19,26 @@ Read this before you change `/dashboards/`: the list, an open dashboard, its til
 - **A dashboard opens although nothing can be counted.** With `descriptionReason` the server says that it cannot describe the tiles now: the titles show, each tile says that it could not be read, and the dashboard is opened again when the person asks, or by itself after half a minute, then after twice as long each time, up to about five minutes (`UnreadTiles`). No tile is asked for meanwhile.
 - **Off means absent.** With `ENABLE_DASHBOARDS` off, unknown or unreadable, the page is the not-found page and asks nothing.
 
+## Decisions
+
+All from the pull request that added the page (#9788).
+
+- **A plain class holds the results, not SWR or a store.** Those keep an answer after the page is left, for whoever opens it next. The class is gone with the page, and holds the timing in one place that a fake clock can test.
+- **The id of a dashboard is a query parameter, not a path.** The desktop app is a static export, which has no page for an address like `/dashboards/<id>`.
+- **Charts are ours.** Rejected: a chart library. The app has none, the licence of the one we looked at was not cleared, and two kinds of chart are a few lines each.
+
 ## Changing this code
 
 - A new status or reason: `types.ts`, `tileWords`, a text in every locale, a row in `tile-states.test.tsx` and in `STATES` of `tests/e2e/dashboards/support/dashboards-world.ts`.
 - A new tile type: a body in `components/tile-body.tsx` with a table view, its height in `tile.tsx`, and both test files above.
 - Anything about when to ask: `refresh.test.ts` first. It runs on a fake clock and holds every timing.
+- Removing a state, reason or tile type: only when no server that a browser can meet sends it, since a tile of it then reads "needs a newer version". Take away its case in `tileWords`, its text in every locale, its rows in both test files, and what this guide says of it.
+- Removing the page: also its view in `app/components/library-views.tsx`, `dashboards` in every locale, `tests/e2e/dashboards/` with its lines in `tests/e2e/support/spec-sets.ts` and `.github/workflows/main.yml`, and `selectDashboardsEnabled`. The charts stay if anything else draws them.
 
 ## Tests
 
 `npx vitest run dashboards components/charts` for the units. `tests/e2e/dashboards/` runs in the `served-ui` project against the built app and answers every request itself; `AF_THEME=dark` runs it dark.
+
+## Keeping this file true
+
+A change to a rule, a decision, a file or a symbol named here changes this file in the same pull request. A new decision gets a line with what was rejected, why, and the pull request. Name files and symbols, not line numbers.

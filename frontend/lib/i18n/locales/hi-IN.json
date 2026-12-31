@@ -12913,7 +12913,8 @@
       "measure": "माप",
       "value": "मान",
       "barSummary": "{{title}}। बार चार्ट। सबसे बड़ा: {{label}}, {{value}}।",
-      "lineSummary": "{{title}}। लाइन चार्ट, {{from}} से {{to}}। सबसे नया: {{value}}। सबसे ज़्यादा: {{month}} में {{highest}}।"
+      "lineSummary": "{{title}}। लाइन चार्ट, {{from}} से {{to}}। सबसे नया: {{value}}। सबसे ज़्यादा: {{month}} में {{highest}}।",
+      "lineSummarySoFar": "{{title}}। लाइन चार्ट, {{from}} से {{to}}। सबसे नया: {{value}}।"
     },
     "measures": {
       "sum": "योग: {{field}}",

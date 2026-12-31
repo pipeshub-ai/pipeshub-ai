@@ -12913,7 +12913,8 @@
       "measure": "Kennzahl",
       "value": "Wert",
       "barSummary": "{{title}}. Balkendiagramm. Größte Gruppe: {{label}}, {{value}}.",
-      "lineSummary": "{{title}}. Liniendiagramm, {{from}} bis {{to}}. Aktuell: {{value}}. Höchster Wert: {{highest}} im {{month}}."
+      "lineSummary": "{{title}}. Liniendiagramm, {{from}} bis {{to}}. Aktuell: {{value}}. Höchster Wert: {{highest}} im {{month}}.",
+      "lineSummarySoFar": "{{title}}. Liniendiagramm, {{from}} bis {{to}}. Aktuell: {{value}}."
     },
     "measures": {
       "sum": "Summe: {{field}}",

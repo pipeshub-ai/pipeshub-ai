@@ -12795,7 +12795,8 @@
       "measure": "度量",
       "value": "值",
       "barSummary": "{{title}}。長條圖。最大：{{label}}，{{value}}。",
-      "lineSummary": "{{title}}。折線圖，{{from}} 至 {{to}}。最新：{{value}}。最高：{{month}}，{{highest}}。"
+      "lineSummary": "{{title}}。折線圖，{{from}} 至 {{to}}。最新：{{value}}。最高：{{month}}，{{highest}}。",
+      "lineSummarySoFar": "{{title}}。折線圖，{{from}} 至 {{to}}。最新：{{value}}。"
     },
     "measures": {
       "sum": "總和：{{field}}",
@@ -12835,7 +12836,7 @@
     "values": {
       "not_started": "未開始",
       "in_progress": "進行中",
-      "open": "未解決",
+      "open": "未關閉",
       "done": "完成",
       "cancelled": "已取消",
       "new": "新增",
