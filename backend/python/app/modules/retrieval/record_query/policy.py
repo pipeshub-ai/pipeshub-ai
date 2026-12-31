@@ -34,6 +34,15 @@ NO_READABLE_PARENT = "(no parent you can open)"
 # Said, with the same words, whenever a person condition that commenters can answer meets a source whose commenters
 # are not all read yet: it names no record and no person, so it tells nothing about what the asker cannot open.
 COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is linked to its records"
+# Said, with the same words, whenever a question about authors meets a chat source whose older records are not all linked to
+# their authors yet (``chat_authors``).
+CHAT_AUTHORS_NOT_ALL_READ = "at least: older chat records of a source in scope do not all name their authors yet"
+# The same, when a condition that an unlinked author makes true (nobody wrote it, not written by someone) is asked: the copy of
+# such an author can take a record out, so the total is no lower bound either.
+CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND = "not exact: older chat records of a source in scope do not all name their authors yet"
+# Qualifiers that say a total may count records that do not match: a count that also stopped early is then no lower
+# bound either, so it is never shown as "at least".
+NO_LOWER_BOUND: frozenset[str] = frozenset({CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND})
 HIERARCHY_GUIDE = (
     'Hierarchy (epics, parents, sub-tasks, subtasks, children, sub-issues): {"inside": {"id": <record id>, "depth": '
     '1-8}} counts what lies within a record (depth 1: its direct children); {"field": "parent", "in": [<record id>]} '
@@ -88,9 +97,14 @@ SOURCES_AMONG_CONTAINERS = ("container takes whole sources (a knowledge base, an
 # Withholds "exact" while a source in scope is still being read for the roles it writes (``role_carriers``) and a record the
 # asker can open waits for the answer.
 ROLES_STILL_CHECKED = "not complete yet: which roles a source records is still being checked, ask again in a moment"
-ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {role} for their record type or for that "
-                    "record, or has not been checked for it yet: whether anyone holds it is unknown, neither a match nor "
-                    "a miss.")
+# The same for a zero beside records whose source has no such role: none matched, but none of those was judged either.
+ROLES_NOT_JUDGED = "not exact: the records named below were not judged"
+ROLE_NOT_CHECKED = ("Not checked yet: {n} records. Which roles their source records is still being read, so whether anyone is "
+                    "their {role} is not known. Say that {n} records are not checked yet, and to ask again in a minute.")
+COMMENTERS_NOT_READ = ("Not counted: {n} records whose commenters were not read: whether anyone commented there is unknown, "
+                       "neither a match nor a miss.")
+ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source records no {role} for their record type or for that record: whether "
+                    "anyone holds it is unknown, neither a match nor a miss.")
 
 # --- breakdowns -----------------------------------------------------------------------------------------------------
 
@@ -191,7 +205,10 @@ __all__ = [
     "EITHER_DIRECTION",
     "OTHER_GROUP",
     "RECORDS_TAKE_IDS",
+    "ROLES_NOT_JUDGED",
     "ROLES_STILL_CHECKED",
+    "COMMENTERS_NOT_READ",
+    "ROLE_NOT_CHECKED",
     "ROLE_NOT_WRITTEN",
     "SOURCES_AMONG_CONTAINERS",
     "SOURCE_NOT_A_RECORD",

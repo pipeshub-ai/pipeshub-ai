@@ -99,6 +99,7 @@ from app.modules.retrieval.record_query.engine import (
 )
 from app.modules.retrieval.record_query.evaluate import (
     CLASSIFICATION_FAILED,
+    COMMENTER,
     CONTENT_STATE,
     NO_TEXT,
     NOT_CLASSIFIED,
@@ -128,11 +129,14 @@ from app.modules.retrieval.record_query.number_class import NumberClass
 from app.modules.retrieval.record_query.number_class import label as number_label
 from app.modules.retrieval.record_query.paging import NEWEST
 from app.modules.retrieval.record_query.policy import (
+    COMMENTERS_NOT_READ,
     CONTAINER_NOT_A_RECORD,
     CONTAINER_TAKES_IDS,
     HIERARCHY_GUIDE,
+    NO_LOWER_BOUND,
     OPEN_LEFT_OUT,
     RECORDS_TAKE_IDS,
+    ROLE_NOT_CHECKED,
     ROLE_NOT_WRITTEN,
     SOURCE_NOT_A_RECORD,
     STOPPED_BEFORE_ANY_MSG,
@@ -307,9 +311,34 @@ def field_guide() -> str:
     """Field names only, for the tool description: values come from ``describe``."""
     by_kind: dict[str, list[str]] = {}
     for f in FIELDS.values():
-        if f.store is not Store.EDGE:  # people, organisations and links have their own conditions
-            by_kind.setdefault(f.kind.value, []).append(_MATCHED_WHOLE.get(f.name, f.name))
+        # People, organisations and links have their own conditions; a lazy field is listed by describing its type.
+        if f.store is not Store.EDGE and not f.lazy:
+            by_kind.setdefault(f.kind.value, []).append(f.name)
     return "; ".join(f"{kind}: {', '.join(names)}" for kind, names in by_kind.items())
+
+
+# Recipes the fields of a record type need beside their own lines.
+_TYPE_NOTES: dict[str, tuple[str, ...]] = {
+    "MAIL": (
+        "Mail involving an address: any_of of sender_address and recipient_address (Bcc is never matched); a domain "
+        "likewise with sender_domain and recipient_domain.",
+        "A company name is not a domain: find the domain with describe=[\"sender_domain\"] over the matches, or use "
+        "organization.",
+        "Records of Gmail answer none of these fields yet: each is unknown for them, never a match or a miss.",
+    ),
+}
+
+
+def type_fields_guide(record_type: str) -> str:
+    """The fields only ``record_type`` has (``describe=[<type>]``), from the registry alone: names, kinds, fixed values,
+    meanings and recipes. No value from data, so it needs no access check."""
+    lines = [f"Fields of {record_type} records (use them in where, group_by and describe like any field):"]
+    for f in FIELDS.values():
+        if f.lazy and f.record_types is not None and record_type in f.record_types:
+            values = f" ({', '.join(f.values)})" if f.values else ""
+            meaning = _MATCHED_WHOLE.get(f.name, f.description)
+            lines.append(f"- {f.name}: {f.kind.value}{values}{', several per record' if f.multi else ''}; {meaning}")
+    return "\n".join([*lines, *_TYPE_NOTES.get(record_type, ())])
 
 
 def work_guide() -> str:
@@ -448,6 +477,9 @@ async def _find_records(
         query = RecordQuery.model_validate(raw)
     except ValidationError as exc:
         return False, _errors(exc)
+    if _types_described_only(raw, query):
+        # The registry answers; reading records would only add a way to fail.
+        return True, "\n".join(type_fields_guide(t) for t in query.described_types)
     conditions = walk_conditions(query.where)
     by_people = any(isinstance(c, (PersonCondition, OrganizationCondition)) for c in conditions)
     if (by_people or (query.group_by and (query.group_by.organization or query.group_by.by_person
@@ -972,6 +1004,12 @@ def _names_by_id(conditions: list[Any]) -> bool:
                for c in conditions)
 
 
+def _types_described_only(raw: dict[str, Any], query: RecordQuery) -> bool:
+    """Whether the call asks for nothing but the fields of record types: no condition, grouping, text, page or rows."""
+    return (bool(query.describe) and len(query.described_types) == len(query.describe)
+            and set(raw) <= {"describe", "limit"} and ("limit" not in raw or query.limit == 0))
+
+
 def _no_recall(query: RecordQuery) -> bool:
     """A pure describe has nothing to recall, and a cursor page continues a
     query whose first page already ran the check: searching again would
@@ -1259,6 +1297,32 @@ def _of_kinds(query: RecordQuery, result: RecordQueryResult, counted: str, of: s
     return f": {', '.join(named)}" if named else ""
 
 
+# A stopped count whose qualifiers say it is no lower bound (``NO_LOWER_BOUND``): how far the count got, without "lower bound".
+_STOPPED_NO_BOUND = {
+    "limit": "the count also stopped at its limit",
+    "incomplete": "the count also stopped at its time or size limit",
+}
+_NARROWER = "add a narrower condition such as a date window, a container or a person"
+
+
+def _unbounded(result: RecordQueryResult) -> list[str]:
+    """The qualifiers of ``result`` that say its total may count records that do not match."""
+    return [line for line in result.not_exact if line in NO_LOWER_BOUND]
+
+
+def _at_least(result: RecordQueryResult) -> bool:
+    """Whether ``result``'s counts are lower bounds: the count stopped early and no qualifier says it may count too many."""
+    return result.approximate and not _unbounded(result)
+
+
+def _total_note(result: RecordQueryResult, exact: str) -> str:
+    if result.approximate and (unbounded := _unbounded(result)):
+        return f" ({'; '.join(unbounded)}; {_STOPPED_NO_BOUND[result.stopped or 'limit']}; {_NARROWER})"
+    if result.approximate:
+        return _APPROXIMATE_NOTE[result.stopped or "limit"]
+    return f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
+
+
 _APPROXIMATE_NOTE = {
     "limit": (" (approximate: the count stopped at its limit; add a narrower condition such as a date window, "
               "a container or a person)"),
@@ -1314,16 +1378,13 @@ def render(
     keeps its end."""
     cite_refs = cite_refs or {}
     named = attributes.label if attributes is not None else (lambda key: key)
-    total = f"at least {result.total}" if result.approximate else str(result.total)
+    total = f"at least {result.total}" if _at_least(result) else str(result.total)
     exact = number_label(NumberClass.INCLUDES_EXTRACTED_VALUES if result.includes_extracted else NumberClass.EXACT)
     if result.stopped_before_any:
         lines = [STOPPED_BEFORE_ANY_MSG]
     else:
         lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not result.not_exact else []
-        lines += [f"Total: {total} matching records you can open" + (
-            _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate
-            else f" ({'; '.join(result.not_exact)})" if result.not_exact else f" ({exact})"
-        )]
+        lines += [f"Total: {total} matching records you can open" + _total_note(result, exact)]
     if left_out:
         lines.append(left_out)
     if kinds := _of_kinds(query, result, "total"):
@@ -1367,10 +1428,10 @@ def render(
         by = query.group_by
         label = (named(by.field) if by.field else None) or by.month or (
             "organization" if by.organization else (by.person_role or "person"))
-        several = f", {LIST_GROUP_NOTE}" if by.field in LIST_FIELDS else ""
+        several = f", {LIST_GROUP_NOTE}" if by.field in FIELDS and FIELDS[by.field].multi else ""
         top = TOP_GROUPS_CAPPED if result.groups_capped else f"top {len(result.groups)}"
         lines.append(f"Groups by {label} ({top}, {kind} counts{several}):")
-        lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
+        lines += [f"- {g.label}: {'at least ' if _at_least(result) else ''}{g.count}"
                   + (f", {query.aggregate.op} {_number(g.value)}" if g.value is not None else "")
                   + (f", {g.value_unknown} with {named(str(query.aggregate.field))} not known"
                      if g.value_unknown else "") + f" ({_value_kind(kind, g.value_unknown)})"
@@ -1384,7 +1445,11 @@ def render(
     not_known = {name: n for name, n in result.unknown.items()
                  if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound
                  and name not in roles}
-    lines += [ROLE_NOT_WRITTEN.format(n=n, role=name) for name, n in roles.items()]
+    for name, n in sorted(roles.items()):
+        if waiting := result.roles_unchecked.get(name, 0):
+            lines.append(ROLE_NOT_CHECKED.format(n=waiting, role=name))
+        if n > waiting:
+            lines.append((COMMENTERS_NOT_READ if name == COMMENTER else ROLE_NOT_WRITTEN).format(n=n - waiting, role=name))
     # Those whose status maps to no state category are said by status below; the rest are as unknown as any other field.
     if state_unknown := result.unknown.get(STATE_CATEGORY, 0) - result.no_state_category_unjudged:
         not_known[STATE_CATEGORY] = state_unknown
@@ -1429,6 +1494,7 @@ def render(
         )
     if query.asks_for_hierarchy:
         lines.append(HIERARCHY_GUIDE)
+    lines += [type_fields_guide(record_type) for record_type in query.described_types]
     for name, values in result.described.items():
         lines.append(f"Values of {name} among the matches: " + (
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
@@ -1525,7 +1591,7 @@ def _text_lines(
         return [TEXT_ON_FIRST_PAGE]
     lines = [OWN_TEXT_NOTE]
     about = text.about or ""
-    total = f"at least {result.total}" if result.approximate else str(result.total)
+    total = f"at least {result.total}" if _at_least(result) else str(result.total)
     unsearchable = result.no_searchable_text
     searchable = result.total - unsearchable
     if query.where and result.total and not searchable:
@@ -1623,4 +1689,5 @@ def value_fields() -> list[str]:
 
 
 __all__ = ["MENTIONS_CONDITION_TEXT", "NO_MATCHES_MSG", "added_aggregates_text", "added_conditions_text",
-           "aggregate_ops", "execute_find_records", "field_guide", "render", "roles_guide", "value_fields"]
+           "aggregate_ops", "execute_find_records", "field_guide", "render", "roles_guide", "type_fields_guide",
+           "value_fields"]

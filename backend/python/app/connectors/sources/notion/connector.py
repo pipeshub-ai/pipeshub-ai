@@ -152,10 +152,12 @@ from app.connectors.core.base.user_access import (
     ACCESS_MODE_PER_USER,
     ACCESS_MODE_WORKSPACE,
     METHOD_CONNECTOR,
+    METHOD_OAUTH,
     STATUS_REVOKED,
     UserConnection,
     is_per_user,
     get_connection,
+    get_workspace_name,
     list_connections,
     delete_connection,
     delete_invite,
@@ -165,6 +167,7 @@ from app.connectors.core.base.user_access import (
     save_connection,
     save_invite,
     save_members,
+    save_workspace_name,
     was_removed,
 )
 from app.connectors.core.base.user_access_invites import ConnectRequest, send_connect_request
@@ -175,6 +178,7 @@ from app.connectors.sources.notion.per_user import (
     acting_as,
     active_connection,
     check_token_workspace,
+    other_workspace_message,
     parse_identity,
     refresh_connection,
     refresh_lock,
@@ -579,19 +583,20 @@ class UnconvertibleImageError(Exception):
             hide_optional_marker=True,
             display_name="Who can see synced pages",
             description=(
-                "Notion workspace members in your organization: people whose email matches a Notion workspace "
-                "member can search every page this connector can read. Notion guests are not included. "
                 "Only people who connect their Notion account: each person finds only the pages they share "
-                "from that account, and people who have not connected find nothing. After a change, search "
-                "results update at the next sync. Switching to connected people only can stop pages opening "
-                "right away."
+                "from that account, and people who have not connected find nothing.\n"
+                "Notion workspace members in your organization: matched by email, Notion guests not "
+                "included.\n"
+                "After a change, search results update at the next sync. Switching to connected people only "
+                "can stop pages opening right away."
             ),
             field_type="SELECT",
-            default_value=ACCESS_MODE_WORKSPACE,
-            options=[ACCESS_MODE_WORKSPACE, ACCESS_MODE_PER_USER],
+            # New connectors only. One saved without a value stays in workspace mode (``access_mode``).
+            default_value=ACCESS_MODE_PER_USER,
+            options=[ACCESS_MODE_PER_USER, ACCESS_MODE_WORKSPACE],
             option_labels={
-                ACCESS_MODE_WORKSPACE: "Notion workspace members in your organization",
                 ACCESS_MODE_PER_USER: "Only people who connect their Notion account",
+                ACCESS_MODE_WORKSPACE: "Notion workspace members in your organization",
             },
         ))
         .add_filter_field(CommonFields.enable_manual_sync_filter())
@@ -1118,6 +1123,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # Step 3: Sync all pages (Search API returns all, regardless of hierarchy)
         # along with all page attachments and comments
         await self._sync_objects_by_type("page")
+        await self._reread_owed_data_sources()
         await self._record_property_coverage()
 
         await self._finish_sync()
@@ -1617,7 +1623,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         connection.last_error = reason
         await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
         stored = await self._update_connection(connection)
-        self.logger.warning("Notion per-user access revoked for user %s: %s", connection.user_id, reason)
+        # Not the reason: it can name a workspace, and a workspace is often named after a person.
+        self.logger.warning("Notion per-user access revoked for user %s", connection.user_id)
         if was_active and stored:
             await self._ask_to_connect(connection.user_id, connection.email, reconnect=True)
 
@@ -1690,11 +1697,13 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _ask_to_connect(self, user_id: str, email: str, *, reconnect: bool) -> bool:
         """An in-app notification and an email asking the user to connect. True when either went."""
         try:
+            # The loaded client, not a config read: a failed one would give an OAuth connector the token wording.
+            client = self.notion_client.get_client() if self.notion_client else None
             notified, emailed = await send_connect_request(
                 ConnectRequest(
                     org_id=str(self.data_entities_processor.org_id), connector_id=self.connector_id,
                     connector_name=self.display_name, source_name="Notion", user_id=user_id, email=email,
-                    reconnect=reconnect,
+                    reconnect=reconnect, sign_in=isinstance(client, NotionRESTClientViaOAuth),
                 ),
                 config_service=self.config_service, notification_service=self._notification_service,
                 logger=self.logger, now_ms=get_epoch_timestamp_in_ms(),
@@ -1761,11 +1770,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                             me.data.json(), connector_workspace_id=self.workspace_id,
                             connector_id=self.connector_id, logger=self.logger,
                         )
-                    except NotionAccessError as e:
+                    except NotionAccessError:
+                        reason = other_workspace_message(
+                            await get_workspace_name(
+                                self.config_service, self.connector_id, workspace_id=self.workspace_id
+                            ),
+                            self.display_name, signed_in=connection.method == METHOD_OAUTH,
+                        )
                         self._mark_incomplete(
                             "A connected person's Notion account is in another workspace; they need to connect Notion again."
                         )
-                        await self._revoke_connection(connection, user, str(e))
+                        await self._revoke_connection(connection, user, reason)
                         note_unread_parts()
                         return False
                 walked = True
@@ -2226,6 +2241,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self.config_service, self.data_entities_processor.org_id,
                 property_attributes.property_definitions(data_sources),
                 floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id),
+                before_retype=self._owe_retyped_values if entities.writes_claims(self.connector_name) else None,
             )
         except Exception as e:
             if self._is_unauthorized(e):
@@ -2241,6 +2257,112 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         log_event(self.logger, "notion.properties.registered", connector_id=self.connector_id,
                   data_sources=len(data_sources), definitions=len(found.definitions), fetched=len(found.fetched),
                   restricted=found.restricted, left_out=found.left_out, refused=found.refused)
+
+    def _reread_sync_point_key(self) -> str:
+        return generate_record_sync_point_key(RecordType.DATASOURCE.value, "notion_attribute_reread", "global")
+
+    async def _owed_rereads(self) -> list[str]:
+        """The data sources a retype owes a read of every row. A read the store did not serve raises."""
+        point = await self.pages_sync_point.read_sync_point(self._reread_sync_point_key()) or {}
+        try:
+            ids = json.loads(point.get("dataSources") or "[]")
+        except (TypeError, ValueError):
+            ids = []
+        return sorted({str(i) for i in ids if i}) if isinstance(ids, list) else []
+
+    async def _write_owed_rereads(self, ids: list[str]) -> None:
+        # Kept by a full sync: its search walk is no complete inventory of rows either.
+        await self.pages_sync_point.update_sync_point(
+            self._reread_sync_point_key(), {"dataSources": json.dumps(sorted(ids)), "keepOnFullSync": True})
+
+    async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
+        """Before a save retypes properties: every row of each data source that holds one is read again. A row's values
+        read under the old type then read as unknown, and the watermark walk reads only rows whose last_edited_time
+        moved; Notion's documentation does not say that a property type change moves it
+        (https://developers.notion.com/reference/update-a-data-source). Stored before the save, so a run cut off after
+        it still owes the read; a write that fails fails the save."""
+        owed = set(await self._owed_rereads()) | {attribute_keys.parse_key(k).parts[0] for k in keys}
+        await self._write_owed_rereads(sorted(owed))
+        log_event(self.logger, "notion.properties.reread_owed", connector_id=self.connector_id,
+                  keys=len(keys), data_sources=len(owed))
+
+    async def _reread_owed_data_sources(self) -> None:
+        """Every row of each owed data source, listed through Query a data source (the documented way to find every
+        row; search is not), and its values written as claims at the version stored. A data source is no longer owed
+        only once all its rows were listed and written. Never raises: what is still owed is read by the next sync."""
+        props = self._property_read
+        if self._per_user or not (entities.writes_claims(self.connector_name) and props.read):
+            return
+        try:
+            owed = await self._owed_rereads()
+            if not owed:
+                return
+            done = [ds_id for ds_id in owed if await self._reread_data_source_rows(ds_id, props)]
+            if done:
+                await self._write_owed_rereads([i for i in owed if i not in done])
+        except Exception as e:
+            if self._is_unauthorized(e):
+                raise
+            error_class.log_failure(self.logger, "notion.properties.reread_failed", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return
+        log_event(self.logger, "notion.properties.reread_done", connector_id=self.connector_id,
+                  data_sources=len(done), left=len(owed) - len(done))
+
+    async def _reread_data_source_rows(self, ds_id: str, props: _PropertyRead) -> bool:
+        """True once every row of ``ds_id`` was listed and its values written, or Notion says it is gone. A stored row
+        whose parent is another data source is left: its membership is the walk's to save."""
+        kit = self._property_kit()
+        cursor: str | None = None
+        capped = unstamped = False
+        while True:
+            body: dict[str, Any] = {"page_size": self._SYNC_PAGE_SIZE}
+            if cursor:
+                body["start_cursor"] = cursor
+            datasource = await self._get_fresh_datasource()
+            # Before the call: a version stamped later could pass a reindex that read the row after this answer.
+            read_ms = get_epoch_timestamp_in_ms()
+            response = await datasource.query_data_source_by_id(data_source_id=ds_id, request_body=body)
+            if self._is_definitive_not_found(response):
+                return True
+            if response is not None and not response.success and response.status_code == _UNAUTHORIZED_STATUS:
+                # Raised, so the sync refreshes the token and runs again; read as a False, the owe would only wait.
+                raise ApiCallError(f"HTTP {_UNAUTHORIZED_STATUS}", _UNAUTHORIZED_STATUS)
+            if not response or not response.success or not response.data:
+                return False
+            data = response.data.json()
+            if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+                return False
+            # A query stops at 10,000 results with has_more false and every page marked incomplete
+            # (https://developers.notion.com/reference/query-a-data-source, "Pagination limit"): the rows it reached are
+            # written, the ones past it are unread, so the data source stays owed.
+            capped = capped or (data.get("request_status") or {}).get("type") == "incomplete"
+            reads: list[ChunkRead] = []
+            for page in data["results"]:
+                if not isinstance(page, dict) or not page.get("id") or property_attributes.row_data_source(page) != ds_id:
+                    continue
+                # Stamped with this answer's version, never the stored row's: a reindex that stored a newer read
+                # between the query and the lookup below would otherwise take these older values as current.
+                edited = page.get("last_edited_time")
+                version = _row_read_version(self._parse_iso_timestamp(edited) if isinstance(edited, str) else None,
+                                            read_ms)
+                if version is None:
+                    unstamped = True  # no version to write it at: the data source stays owed
+                    continue
+                record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page["id"])
+                if record is None or not record.id or record.parent_external_record_id != ds_id:
+                    continue  # not stored yet: the walk saves it with its values
+                reads.append(ChunkRead(record.id, kit.values(page, props.defs.fetched), version, props.defs.read_gen))
+            if reads and not await kit.write_first_chunk(
+                self.data_entities_processor.data_store_provider, props.defs.fetched.values(), reads, self.logger,
+            ):
+                return False
+            if not data.get("has_more"):
+                return not (capped or unstamped)
+            next_cursor = data.get("next_cursor")
+            if not next_cursor or next_cursor == cursor:
+                return False  # more is listed but cannot be reached
+            cursor = next_cursor
 
     async def _type_gen_only(self) -> _PropertyRead:
         """For a run whose definitions are unread: the scope's type generation alone, which a clear is stamped with.
@@ -5277,14 +5399,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if block_type == "synced_block":
                         synced_from = type_data.get("synced_from")
                         if synced_from and isinstance(synced_from, dict):
-                            if synced_from.get("type") == "block_id":
-                                original_block_id = synced_from.get("block_id")
-                                if original_block_id:
-                                    children_block_id = original_block_id
-                                    self.logger.debug(
-                                        f"Synced block {block_id} is a reference to {original_block_id}, "
-                                        f"fetching children from original block"
-                                    )
+                            original_block_id = synced_from.get("block_id")
+                            # Per person, a copy that names no original still counts as one (_process_children_of).
+                            if original_block_id or self._per_user:
+                                children_block_id = original_block_id or ""
+                                self.logger.debug(
+                                    f"Synced block {block_id} is a reference to {original_block_id}, "
+                                    f"fetching children from original block"
+                                )
 
                     # Process children with wrapper as parent
                     child_indices = await self._process_children_of(
@@ -5328,14 +5450,14 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     if block_type == "synced_block":
                         synced_from = type_data.get("synced_from")
                         if synced_from and isinstance(synced_from, dict):
-                            if synced_from.get("type") == "block_id":
-                                original_block_id = synced_from.get("block_id")
-                                if original_block_id:
-                                    children_block_id = original_block_id
-                                    self.logger.debug(
-                                        f"Synced block {block_id} is a reference to {original_block_id}, "
-                                        f"fetching children from original block"
-                                    )
+                            original_block_id = synced_from.get("block_id")
+                            # Per person, a copy that names no original still counts as one (_process_children_of).
+                            if original_block_id or self._per_user:
+                                children_block_id = original_block_id or ""
+                                self.logger.debug(
+                                    f"Synced block {block_id} is a reference to {original_block_id}, "
+                                    f"fetching children from original block"
+                                )
 
                     # Initialize children as BlockGroupChildren (optimized range-based format)
                     parsed_group.children = BlockGroupChildren()
@@ -6423,6 +6545,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         workspace_id, self.workspace_id,
                     )
                 self.workspace_id = workspace_id
+                await save_workspace_name(self.config_service, self.connector_id, workspace_id, workspace_name)
                 self.workspace_name = (
                     workspace_name if isinstance(workspace_name, str) and workspace_name
                     else self.workspace_name or self._DEFAULT_WORKSPACE_NAME

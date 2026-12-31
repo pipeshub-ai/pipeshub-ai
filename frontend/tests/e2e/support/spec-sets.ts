@@ -83,7 +83,7 @@ const QA_INDEXED = [String.raw`qa/indexed-journey-.*\.spec\.ts`];
 const PERF = [String.raw`perf/.*\.spec\.ts`];
 
 // UI journeys whose every API the spec serves (page.route): they need only the built app, no stack and no model.
-const SERVED_UI = [String.raw`author-filters/.*\.spec\.ts`];
+const SERVED_UI = [String.raw`author-filters/.*\.spec\.ts`, String.raw`dashboards/.*\.spec\.ts`];
 
 // What the authenticated project leaves to others: the login page, setup, seed, first-run and responsive folders.
 const OWN_PROJECTS = [String.raw`auth/login\.spec\.ts`, 'setup/.*', 'seed/.*', 'first-run/.*', 'responsive/.*'];

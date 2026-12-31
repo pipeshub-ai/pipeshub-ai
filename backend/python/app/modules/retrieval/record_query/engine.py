@@ -28,6 +28,10 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import EntityRelations
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_VERSION,
+    writes_chat_authors,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILL_VERSION,
     comment_record_types,
@@ -38,6 +42,7 @@ from app.connectors.core.base.data_processor.record_people import (
     PARTIAL_ROLE_WRITERS,
 )
 from app.models.content_state import ContentState
+from app.models.entities import RecordType
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.definition import (
     ANY_SOURCE,
@@ -79,6 +84,7 @@ from app.modules.retrieval.record_query.evaluate import (
     STATE_CATEGORY,
     aggregate_value,
     bounded_groups,
+    edge_may_be_untold,
     evaluate,
     field_value,
     is_work_item,
@@ -169,6 +175,9 @@ RESCAN_GROWTH = 4
 CANDIDATE_CEILING_FACTOR = 16
 WINDOW = 500
 DEADLINE_SECONDS = 20.0
+# How long a read before the scan waits: which roles a question's connectors write (``role_carriers``), and whether a
+# chat connector's older records name their authors yet (``get_chat_author_stamps``).
+ROLE_CHECK_WAIT_SECONDS = 2.0
 _SERVER_GRACE_SECONDS = 2.0
 # A person id that names the user asking.
 SELF_ID = "me"
@@ -249,6 +258,7 @@ async def run_record_query(
     group_key_cap: int = policy.MAX_GROUP_KEYS,
     holders_only: bool = False,
     pointers: bool = True,
+    closing_line: bool = True,
     rows_in_order: int = 0,
 ) -> RecordQueryResult:
     """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
@@ -262,7 +272,8 @@ async def run_record_query(
     ``holders_only`` (the holder probe) reads only records whose stored claims name an attribute key the conditions use
     (``pushdown``): the caller reads values and ``named`` alone, so ``unknown`` counts only among those records.
     ``pointers`` False leaves out the advice of a zero (``_zero_guards``) and its reads: for a caller that takes the result
-    as evidence and says none of its notes.
+    as evidence and says none of its notes. ``closing_line`` False leaves out the log line that says how much was read and
+    how long it took: for a caller whose answer must tell neither, in a log either.
     ``rows_in_order``: how many of the matches the result hands on beyond its page, as decided for this asker in this
     query (``RecordQueryResult.in_order``).
 
@@ -304,8 +315,14 @@ async def run_record_query(
                                      declarations=declarations, walk_node_cap=walk_node_cap, apps=apps_read)
     pushed = pushdown(query, attributes, holders_only=holders_only)
     parents = ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
-    carriers = await _role_carriers(graph_provider, context, query, connector_ids)
+    # Out of the query's own time, and at most a part of it.
+    carriers = await _role_carriers(graph_provider, context, query, connector_ids,
+                                    wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4))
     commenters_note = await _commenters_not_all_read(graph_provider, context, query, connector_ids)
+    # Read before the scan: like the role check, out of the query's own time.
+    chat_authors_note = await _chat_authors_not_all_read(
+        graph_provider, context, query, connector_ids,
+        wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4))
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
@@ -412,11 +429,15 @@ async def run_record_query(
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
     # Split only now, over admitted rows, so the count in the archived line tells of no record the user cannot read.
     admitted_rows, archived = split_archived(query, admitted_rows)
+    unchecked = _roles_unchecked(query, admitted_rows, carriers)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
-                     not_exact=[*_qualifiers(query, walk), *_roles_still_checked(query, admitted_rows, carriers), *commenters_note,
-                                *_partly_written_roles(context, query, connector_ids)],
+                     not_exact=[*_qualifiers(query, walk), *([policy.ROLES_STILL_CHECKED] if unchecked else []), *commenters_note,
+                                *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
+    result.roles_unchecked = dict(unchecked)
+    if not result.total and not result.not_exact and not ROLE_EDGES.keys().isdisjoint(result.unknown):
+        result.not_exact.append(policy.ROLES_NOT_JUDGED)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -451,18 +472,19 @@ async def run_record_query(
                                            declarations=declarations, query_id=qid, apps=apps_read)
         if len(result.notes) > said:
             result.told_ids = None
-    logger.info(
-        "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
-        "not_classified=%d ms=%d",
-        qid, context.org_id, scans, len(found.keys), len(admitted_rows), result.total, result.approximate,
-        result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
-    )
+    if closing_line:
+        logger.info(
+            "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
+            "not_classified=%d ms=%d",
+            qid, context.org_id, scans, len(found.keys), len(admitted_rows), result.total, result.approximate,
+            result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
+        )
     return result
 
 
-# What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the other of
+# What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the others of
 # records the answer counts as undecided.
-_NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED})
+_NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, policy.ROLES_NOT_JUDGED})
 
 
 def _tells_of_rows_alone(query: RecordQuery) -> bool:
@@ -686,25 +708,32 @@ def _parents_as_walks(query: RecordQuery) -> RecordQuery:
 
 async def _role_carriers(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+    *, wait_seconds: float,
 ) -> Mapping[str, frozenset[str]] | None:
     """For a query that asks whether anyone holds a role: the record types each connector writes each role for
-    (``role_carriers``); None when the query asks no such thing. A connector whose set is not known decides nothing,
-    so its records are unknown for the condition."""
-    if not any(isinstance(c, PersonCondition) and c.asks_missing for c in walk_conditions(query.where)):
+    (``role_carriers``); None when the query asks no such thing. A connector whose set is not known after ``wait_seconds``
+    decides nothing, so its records are unknown for the condition. The commenter role alone reads none and waits for none:
+    they never decide it."""
+    asked = {c.person.role for c in walk_conditions(query.where) if isinstance(c, PersonCondition) and c.asks_missing}
+    if not asked - {COMMENTER}:
         return None
-    return await known_role_carriers(graph_provider, context.org_id, connector_ids)
+    return await known_role_carriers(graph_provider, context.org_id, connector_ids, wait_seconds=wait_seconds)
 
 
-def _roles_still_checked(
+def _roles_unchecked(
     query: RecordQuery, rows: list[Row], carriers: Mapping[str, frozenset[str]] | None,
-) -> list[str]:
-    """The line that withholds "exact" while the roles of a connector are not known yet (``_role_carriers``) and one of its
-    records the user can open is undecided for that reason. Not for the commenter role: its carriers never decide it, so
-    asking again would not help, and ``_commenters_not_all_read`` speaks for it."""
-    if carriers is None:
-        return []
-    undecided = (settle(query.where, row).unknown_fields for row in rows if ROLE_CARRIERS not in row)
-    return [policy.ROLES_STILL_CHECKED] if any(not fields.isdisjoint(ROLE_EDGES.keys() - {COMMENTER}) for fields in undecided) else []
+) -> Counter[str]:
+    """How many of the records the user can open are undecided because the roles of their connector are not known yet
+    (``_role_carriers``), by role. Not for the commenter role: its carriers never decide it, so asking again would not
+    help, and ``_commenters_not_all_read`` speaks for it. Nor where a missing edge never says nobody holds the role
+    (``edge_may_be_untold``: a chat record's author): that record stays unknown after the check too."""
+    waiting: Counter[str] = Counter()
+    if carriers is not None:
+        for row in rows:
+            if ROLE_CARRIERS not in row:
+                roles = settle(query.where, row).unknown_fields & (ROLE_EDGES.keys() - {COMMENTER})
+                waiting.update(role for role in roles if not edge_may_be_untold(row, role_edges(role)))
+    return waiting
 
 
 def _partly_written_roles(context: EntityAccessContext, query: RecordQuery, connector_ids: list[str]) -> list[str]:
@@ -784,6 +813,61 @@ async def _commenters_not_all_read(
         return [policy.COMMENTERS_NOT_ALL_READ]
     if any(stamps.get(app) != COMMENTERS_BACKFILL_VERSION for app in writers):
         return [policy.COMMENTERS_NOT_ALL_READ]
+    return []
+
+
+def _author_bounds(conditions: list[Condition], *, negated: bool = False) -> set[bool]:
+    """For each author condition in ``conditions``: whether an author edge added later can only make it match more
+    (True: a named author, or "has an author"), or can make it stop matching (False: "nobody wrote it", or either
+    under a ``not``)."""
+    authored = EntityRelations.AUTHORED_BY.value
+    out: set[bool] = set()
+    for cond in conditions:
+        if isinstance(cond, AllOf):
+            out |= _author_bounds(cond.all_of, negated=negated)
+        elif isinstance(cond, AnyOf):
+            out |= _author_bounds(cond.any_of, negated=negated)
+        elif isinstance(cond, Not):
+            out |= _author_bounds([cond.not_], negated=not negated)
+        elif isinstance(cond, PersonCondition) and cond.person.role is not None and authored in role_edges(cond.person.role):
+            out.add((cond.person.missing is not True) != negated)
+    return out
+
+
+async def _chat_authors_not_all_read(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+    *, wait_seconds: float,
+) -> list[str]:
+    """The one fixed line that withholds "exact" from an author question over a chat connector whose older records are not
+    all linked to their authors yet (``chat_authors``), until its backfill stamps it. A total over it is a lower bound
+    while every author condition can only match more once the authors are copied, and a grouping by author likewise;
+    a condition the copy can make false ("nobody wrote it", one under ``not``) leaves no bound. A connector the
+    question's own sources or record types leave out (top-level conditions, as ``_partly_written_roles`` reads them)
+    does not count. A failed read of the stamps, or one not done in ``wait_seconds``, reads as not stamped."""
+    authored = EntityRelations.AUTHORED_BY.value
+    by = query.group_by
+    bounds = _author_bounds(query.where)
+    if by is not None and by.person_role is not None and authored in role_edges(by.person_role):
+        bounds.add(True)
+    if not bounds:
+        return []
+    pushed = pushdown(query)
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    if not _admits(kinds, RecordType.MESSAGE.value):
+        return []
+    writers = [app for app in connector_ids
+               if writes_chat_authors(kind := context.app_types.get(app)) and _admits(sources, str(kind))]
+    if not writers:
+        return []
+    line = policy.CHAT_AUTHORS_NOT_ALL_READ if bounds == {True} else policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND
+    try:
+        stamps = await asyncio.wait_for(graph_provider.get_chat_author_stamps(context.org_id, writers),
+                                        timeout=max(wait_seconds, 0.0))
+    except Exception as exc:  # the answer then says it may miss authors
+        log_failure(logger, "record_query.chat_author_stamps_not_read", exc, level=logging.INFO, include_error_text=False)
+        return [line]
+    if any(stamps.get(app) != CHAT_AUTHORS_VERSION for app in writers):
+        return [line]
     return []
 
 

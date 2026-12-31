@@ -227,6 +227,7 @@ class TestAdminOAuthCreatesNewConfig:
         graph_provider.get_document = AsyncMock(return_value={"scope": "personal"})
 
         with (
+            patch(f"{_ROUTER}.forget_workspace_name", new_callable=AsyncMock) as forget,
             patch(_PATCH_VALIDATE, new_callable=AsyncMock, return_value=_base_instance()),
             patch(_PATCH_OAUTH_FIELDS, return_value=["clientId", "clientSecret"]),
             patch(_PATCH_SECRET_OAUTH_FIELDS, return_value={"clientSecret"}),
@@ -239,6 +240,8 @@ class TestAdminOAuthCreatesNewConfig:
                 "conn1", request, graph_provider
             )
 
+        # The next sign-in may choose another workspace.
+        forget.assert_awaited_once_with(config_service, "conn1")
         assert result["success"] is True
         assert result["config"]["auth"]["oauthConfigId"] == "oauth-new-1"
         # Credentials are cleared in the store and never sent back

@@ -76,6 +76,7 @@ from app.connectors.core.sync.resume_claim import (
     run_start_stamp,
     start_clock_fields,
 )
+from app.connectors.core.sync.role_checks import check_roles_after_sync
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     RecordOutcome,
@@ -1097,6 +1098,7 @@ async def _reissue_pending_resync(
             return
         result = await dispatcher.submit(dataclasses.replace(
             resync_spec,
+            trigger="follow_up",
             row_fence=uuid4().hex,
             # A running row here is over: this run's own (its IDLE write failed), or a dead one.
             resume_over_run=(int(started or 0), int(doc.get("updatedAtTimestamp") or 0)) if running else None,
@@ -2169,5 +2171,9 @@ async def run_sync_task(
         finally:
             # After the cleanup task copied the context, so its lines keep the run's fields.
             reset_log_fields(fields_token)
+            if outcome in (SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL):
+                check_roles_after_sync(
+                    graph_provider, getattr(getattr(connector, "data_entities_processor", None), "org_id", None), connector_id,
+                )
         if cancelled_while_ending:
             raise asyncio.CancelledError

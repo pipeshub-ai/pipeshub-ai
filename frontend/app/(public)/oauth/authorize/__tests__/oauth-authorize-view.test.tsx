@@ -21,7 +21,8 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => params,
 }));
 
-vi.mock('@/config', () => ({
+vi.mock('@/config', async () => ({
+  ConsentWorkspace: (await import('../../components/consent-workspace')).ConsentWorkspace,
   useAuthStore: (fn: (s: { isHydrated: boolean; isAuthenticated: boolean }) => unknown) =>
     fn({ isHydrated: true, isAuthenticated: true }),
 }));
@@ -120,6 +121,33 @@ describe('OAuthAuthorizeView not-granted scopes', () => {
 
     expect(await screen.findByText(NOT_GRANTED_HEADING)).toBeTruthy();
     expect(screen.queryByText(OWNER_HINT)).toBeNull();
+  });
+
+  it('shows the app logo, and the generic icon once the logo fails to load', async () => {
+    const response = consentResponse([]);
+    Object.assign(response.data.consentData.app, { logoUrl: 'https://app.example.com/logo.png' });
+    get.mockResolvedValue(response);
+
+    const { container } = render(h(Theme, null, h(OAuthAuthorizeView, null)));
+    await screen.findByText('Claude');
+
+    const logo = container.querySelector('img[src="https://app.example.com/logo.png"]');
+    expect(logo).toBeTruthy();
+    expect(screen.queryByText('settings_applications')).toBeNull();
+
+    fireEvent.error(logo!);
+    expect(container.querySelector('img[src="https://app.example.com/logo.png"]')).toBeNull();
+    expect(screen.getByText('settings_applications')).toBeTruthy();
+  });
+
+  it('names the workspace being connected', async () => {
+    const response = consentResponse([]);
+    (response.data.consentData as { workspace?: { name: string } }).workspace = { name: 'Acme' };
+    get.mockResolvedValue(response);
+
+    render(h(Theme, null, h(OAuthAuthorizeView, null)));
+
+    expect(await screen.findByText('Workspace: Acme')).toBeTruthy();
   });
 
   it('names the host of a metadata document client, since the app picks its own name', async () => {

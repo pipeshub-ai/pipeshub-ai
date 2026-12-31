@@ -157,6 +157,19 @@ async def test_a_total_over_many_windows_is_exact_from_one_scan(readable: set[st
     assert provider.calls[0]["pushdown"]["people"] == [{"edges": ["ASSIGNED_TO"], "ids": ["ravi"]}]
 
 
+async def test_the_line_of_how_much_was_read_can_be_left_out(readable: set[str], caplog: pytest.LogCaptureFixture) -> None:
+    """For a caller that must not tell it, and only for one: the result is the same."""
+    rows = [_row(i, assignee="ravi") for i in range(5)]
+    readable.update(r["_key"] for r in rows[:3])
+    caplog.set_level("INFO")
+    said = []
+    for how in ({}, {"closing_line": False}):
+        caplog.clear()
+        result = await run_record_query(FakeProvider(rows), CONTEXT, q(), **how)
+        said.append((result.total, len([r for r in caplog.records if "scanned=5 admitted=3" in r.getMessage()]), len(caplog.records)))
+    assert said == [(3, 1, 1), (3, 0, 0)]
+
+
 async def test_a_scan_stopped_by_its_cap_says_the_total_is_approximate(readable: set[str]) -> None:
     rows = [_row(i, assignee="ravi") for i in range(300)]
     readable.update(r["_key"] for r in rows)
