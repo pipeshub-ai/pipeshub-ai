@@ -11,7 +11,7 @@ name: Release — prepare
 #
 # Run it on the branch you will tag (main, or the release branch for a hotfix) with the version. It runs the writer
 # (`python -m db.released_heads v<version>`), sets the chart's two versions and opens one pull request with the result.
-# Merge that, then tag the merge commit. When both files are already current it says so, and you can tag straight away.
+# Merge that, then tag the merge commit, as that version or a release candidate of it. When both files are already current it says so.
 #
 # A pull request opened with the job token starts no workflows, so its required checks do not run on their own:
 # close and reopen it to start them.
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version you will tag, e.g. 1.3.1 (no leading v)'
+        description: 'Final version of the release, e.g. 1.3.1 (no leading v); its candidates are tagged from the same preparation'
         required: true
         type: string
 
@@ -77,9 +77,12 @@ jobs:
           CHART_CHANGED: ${{ steps.chart.outputs.changed }}
         run: |
           set -euo pipefail
-          if python3 -m db.released_heads --check; then
+          # A revision changed since a candidate of this version is recorded with it; the checkout has no tags.
+          candidate="$(git ls-remote --tags --refs origin "v${VERSION}-*" | sed 's#.*refs/tags/##' | python3 -m db.released_heads --newest-tag)"
+          [ -z "$candidate" ] || git fetch -q --no-tags --depth=1 origin tag "$candidate"
+          if python3 -m db.released_heads --check && { [ -z "$candidate" ] || python3 -m db.released_heads --check-release; }; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
-            [ "$CHART_CHANGED" = true ] || echo "::notice::released_heads.json and the Helm chart are current: tag v${VERSION} on ${GITHUB_REF_NAME} now."
+            [ "$CHART_CHANGED" = true ] || echo "::notice::released_heads.json and the Helm chart are current: v${VERSION} and its release candidates can be tagged on ${GITHUB_REF_NAME}."
             exit 0
           fi
           python3 -m db.released_heads "v${VERSION}"
@@ -96,7 +99,7 @@ jobs:
           retention-days: 1
           overwrite: true
 
-  # No checkout: it writes through the API. released_heads.json is checked to be only a release name, epochs and no edits; in
+  # No checkout: it writes through the API. released_heads.json is checked to be only a release name, epochs and revision names; in
   # Chart.yaml, read from the API, only the two version lines change.
   open-pr:
     name: Open the pull request
@@ -127,13 +130,14 @@ jobs:
         run: |
           set -euo pipefail
           file="$RUNNER_TEMP/heads/released_heads.json"
-          # Exactly {"release": "v<version>", "epochs": {branch: int, ...}, "edited": []}, and nothing else ships.
+          # Exactly {"release": "v<version>", "epochs": {branch: int, ...}, "edited": [revision, ...]}, and nothing else ships.
           [ "$HEADS_CHANGED" != true ] || python3 -I - "$file" "v${VERSION}" <<'PY'
           import json, re, sys
           d = json.load(open(sys.argv[1]))
           ok = (set(d) == {"release", "epochs", "edited"} and d["release"] == sys.argv[2] and isinstance(d["epochs"], dict)
-                and d["epochs"] and all(re.fullmatch(r"[a-z_]+", k) and type(v) is int for k, v in d["epochs"].items()) and d["edited"] == [])
-          sys.exit(0 if ok else "released_heads.json is not a release name, its epochs and no edits; nothing was pushed")
+                and d["epochs"] and all(re.fullmatch(r"[a-z_]+", k) and type(v) is int for k, v in d["epochs"].items())
+                and isinstance(d["edited"], list) and all(isinstance(r, str) and re.fullmatch(r"[a-z_]+_[0-9]{4}", r) for r in d["edited"]))
+          sys.exit(0 if ok else "released_heads.json is not a release name, its epochs and edited revisions; nothing was pushed")
           PY
           # One branch per target and version, so preparing a hotfix branch never takes over main's pull request.
           branch="release/record-heads-v${VERSION}-${BASE//\//-}"
@@ -176,5 +180,5 @@ jobs:
             --title "chore(release): prepare v${VERSION}" \
             --body "$(printf '%s\n\n%s\n\n%s\n' \
               "Records what v${VERSION} ships, on \`${BASE}\` (${RUN_URL}): its migration heads in \`backend/db/released_heads.json\` (\`python -m db.released_heads v${VERSION}\`) and the version of the Helm chart in \`deployment/helm/pipeshub-ai/Chart.yaml\`. A file that was already current is left out." \
-              "Merge it, then tag the merge commit \`v${VERSION}\` soon: until that release is published, the chart on \`${BASE}\` names an image that does not exist yet. The release workflow checks both files before it builds anything (\`deployment/docker-compose/RELEASE.md\`)." \
+              "Merge it, then tag the merge commit, as \`v${VERSION}\` or as a release candidate of it. Until \`v${VERSION}\` is published, the chart on \`${BASE}\` names an image that does not exist yet. The release workflow checks both files before it builds anything (\`deployment/docker-compose/RELEASE.md\`)." \
               "Opened with the job token, so required checks have not started: close and reopen this pull request to run them.")"

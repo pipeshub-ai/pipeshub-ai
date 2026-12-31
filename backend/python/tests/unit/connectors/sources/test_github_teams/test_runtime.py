@@ -477,7 +477,7 @@ class TestRejectedCredentials:
         assert res.status_code == 401
         assert "no refresh token" in str(c.run_state.rejected)
         assert c.run_state.unrefreshable_token == "tok"
-        logged = " ".join(str(a) for call in c.logger.error.call_args_list for a in call.args)
+        logged = " ".join(str(a) for call in c.logger.warning.call_args_list for a in call.args)
         assert "Bad credentials" in logged and "tok" not in logged.replace("token", "")
 
     async def test_an_access_token_is_rejected_but_never_counted(self) -> None:

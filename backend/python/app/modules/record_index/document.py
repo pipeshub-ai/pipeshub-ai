@@ -32,7 +32,11 @@ from app.modules.record_index.catalog import (
     AttributeType,
 )
 from app.modules.retrieval.record_fields import FIELDS, FieldKind, Store
-from app.modules.retrieval.record_query.evaluate import field_value, keyword_case
+from app.modules.retrieval.record_query.evaluate import (
+    field_value,
+    keyword_case,
+    reads_pull_request,
+)
 from app.services.vector_db.record_index import (
     ELEMENT_KEY,
     ELEMENT_VALUE,
@@ -160,8 +164,14 @@ def build_document(
     keys to the record's raw values; ``access`` is the scope payload the record's points carry."""
     notes = notes if notes is not None else BuildNotes()
     builder = _Builder(notes)
+    full = dict(row)
     for f in CORE_FIELDS:
-        builder.add(f.name, _KIND_TYPE[f.kind], field_value(dict(row), f.name), f.kind)
+        if reads_pull_request(full, f.name):
+            # A pull request's labels, milestone and dates: a document projected before the record query read them
+            # holds none, and an index-served filter would read that as no value. They stay served from the graph
+            # until the document schema is raised with a projector that re-projects older documents on its own.
+            continue
+        builder.add(f.name, _KIND_TYPE[f.kind], field_value(full, f.name), f.kind)
     for key, raw in (source_attributes or {}).items():
         definition: AttributeDefinition | None = catalog.get(key) if catalog is not None else None
         if definition is None:

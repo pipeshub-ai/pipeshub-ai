@@ -33,16 +33,24 @@ LISTS = {"labels": "labels", "component": "components", "release": "fixVersions"
 NAMES = (*LISTS, "state_category")
 TYPES = [*(t.value for t in RecordType), "A_NEW_TYPE", None]
 TICKETS, PROJECTS = {"TICKET", "CASE", "TASK"}, {"PROJECT", "RELEASE", "ITERATION"}
-NOT_READ = {"labels": {"PULL_REQUEST", "MAIL", "GROUP_MAIL"}, "state_category": {"DEAL", "COMMENT", "INLINE_COMMENT"}}
+NOT_READ = {"labels": {"MAIL", "GROUP_MAIL"}, "state_category": {"DEAL", "COMMENT", "INLINE_COMMENT"}}
+# What a pull request's node holds of the five, and the types that carry each besides tickets.
+PULL_REQUEST_HOLDS = {"labels", "state_category"}
 NOT_SAID = {"OTHERS", "A_NEW_TYPE", None}
 WANTED = {"state_category": "done", "content_state": "current"}
 
 
+def held_by_node(name: str, row: dict[str, Any]) -> bool:
+    return bool(row.get("ticket") or (name == "state_category" and row.get("project"))
+                or (name in PULL_REQUEST_HOLDS and row.get("pullRequest")))
+
+
 def never(name: str, row: dict[str, Any]) -> bool:
-    if row.get("ticket") or (name == "state_category" and (row.get("project") or row.get("pullRequest"))):
+    if held_by_node(name, row):
         return False
     kind = row["recordType"]
-    carries = TICKETS | (PROJECTS | {"PULL_REQUEST"} if name == "state_category" else set())
+    carries = TICKETS | (PROJECTS if name == "state_category" else set()) | (
+        {"PULL_REQUEST"} if name in PULL_REQUEST_HOLDS else set())
     return kind not in carries | NOT_READ.get(name, set()) | NOT_SAID
 
 
@@ -170,7 +178,7 @@ def test_a_condition_and_a_grouping_say_the_same_of_a_record_without_a_value(kin
             if name == "state_category" and node in ("ticket", "project", "pullRequest"):
                 assert line.label == "no state category: status 'no category maps this'"
             else:
-                read = node == "ticket" or kind not in NOT_READ.get(name, set()) | NOT_SAID
+                read = held_by_node(name, row) or kind not in NOT_READ.get(name, set()) | NOT_SAID
                 assert (line.key, line.label) == (
                     VALUE_UNKNOWN, f"unknown ({name} not stored)" if read else f"unknown ({name} not stored or not read)"), name
 

@@ -90,7 +90,14 @@ def _field_name(name: object, role_form: Callable[[str], str] | None = None) -> 
         raise ValueError(f"{exc}. {role!r} is a person role, not a field: use {role_form(role)}") from exc
 
 
+# Words that name a role but are neither a field nor a role's other name. ``shared`` is refused here, not read: each
+# source means something else by its shared flag, so no field reads it and the refusal points at the role.
+_ROLE_WORDS: dict[str, str] = {"shared": "shared_with"}
+
+
 def _role_named(name: str) -> str | None:
+    if (word := _ROLE_WORDS.get(name.strip().lower())) is not None:
+        return word
     try:
         return canonical_role(name)
     except ValueError:
