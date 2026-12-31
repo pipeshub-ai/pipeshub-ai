@@ -91,7 +91,7 @@ async def test_a_connector_whose_roles_are_not_known_yet_decides_nothing() -> No
 async def test_a_chat_message_with_no_linked_author_is_not_said_to_wait_for_the_check() -> None:
     """A writer of a Slack message can lack an edge whatever the check finds, so asking again would not help."""
     g = WorkGraph()
-    g.add(Node("M1", "M1", record_type="MESSAGE", connector_id="slack", connector_name=Connectors.SLACK.value), readable=True)
+    g.add(Node("M1", "M1", record_type="MESSAGE", connector_name=Connectors.SLACK.value), readable=True)
     g.add(Node("T1", "T1", record_type="TICKET"), readable=True)
     g.carriers = {}
     nobody = {"person": {"role": "author", "missing": True}}
