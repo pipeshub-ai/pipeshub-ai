@@ -203,7 +203,9 @@ def _call_mark(call: Node, position: int, src: bytes, scopes: dict) -> str | Non
         else:
             head = called = None
         mark = f"={called}()" + (f"#{position}" if position else "")
-        scopes[key] = mark if head and _lookup(call, head, src, scopes) is _MISSING else None
+        # `var New = func() *U {..}` at package level: a function value, not the package's (or another's) func New.
+        scopes[key] = mark if head and _lookup(call, head, src, scopes) is _MISSING \
+            and head not in _package_bindings(call, src, scopes) else None
     return scopes[key]
 
 
@@ -218,15 +220,23 @@ def _resolved(value: str | tuple[Node, int] | None, src: bytes, scopes: dict) ->
     return name if name and _lookup(node, name.partition(".")[0], src, scopes) is _MISSING else None
 
 
-def _package_var(root: Node, name: str, src: bytes, scopes: dict) -> str | None:
-    """*name*'s type from this file's package-level `var`s, when they give it one."""
+def _package_bindings(node: Node, src: bytes, scopes: dict) -> dict[str, list]:
+    """name -> values of this file's package-level `var`s, `const`s and `type`s (the last two untyped)."""
     if _PACKAGE not in scopes:
+        root = node
+        while root.parent is not None:
+            root = root.parent
         found: dict[str, list] = {}
         for decl in root.named_children:
-            if decl.type == "var_declaration":
+            if decl.type in ("var_declaration", "const_declaration", "type_declaration"):
                 _declare(decl, src, set(), {}, lambda n, v, *_: found.setdefault(n, []).append(v))
         scopes[_PACKAGE] = found
-    types = {_resolved(v, src, scopes) for v in scopes[_PACKAGE].get(name, ())}
+    return scopes[_PACKAGE]
+
+
+def _package_var(root: Node, name: str, src: bytes, scopes: dict) -> str | None:
+    """*name*'s type from this file's package-level `var`s, when they give it one."""
+    types = {_resolved(v, src, scopes) for v in _package_bindings(root, src, scopes).get(name, ())}
     return types.pop() if len(types) == 1 else None
 
 

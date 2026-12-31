@@ -132,6 +132,11 @@ def test_a_redeclared_assigned_or_shadowed_name_keeps_the_right_type(source: byt
     # A range variable named like an imported package is bound, not the package.
     pytest.param(b"package p\nimport \"example.org/client\"\nfunc f(values []*Client) { for _, client := range values "
                  b"{ client.Do() } }\n", [("client", "Do", "=")], id="range-shadows-import"),
+    # A package-level `var New` (a `package p_test` file beside p's func New) is a function value, never p's New.
+    pytest.param(b"package p_test\nvar New = func() *U { return nil }\nfunc f() { x := New(); x.Run() }\n",
+                 [("x", "Run", "=")], id="package-var-function-value"),
+    pytest.param(b"package p_test\nfunc f() { x := New(); x.Run() }\nvar (\n New = func() *U { return nil }\n)\n",
+                 [("x", "Run", "=")], id="package-var-declared-after-use"),
 ])
 def test_a_local_type_spacing_grouped_spec_or_import_shadow(source: bytes, expected: list) -> None:
     assert _types(source) == expected
