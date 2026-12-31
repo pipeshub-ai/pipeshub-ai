@@ -1,0 +1,237 @@
+"""Naming the Notion workspace wherever someone has to pick it on Notion's sign-in page."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.connectors.core.base.token_service import oauth_service
+from app.connectors.core.base.user_access import (
+    clean_workspace_name,
+    delete_all_connections,
+    get_workspace_name,
+    save_workspace_name,
+    workspace_path,
+)
+from app.connectors.core.base.user_access_invites import (
+    ConnectRequest,
+    send_connect_request,
+)
+from app.connectors.sources.notion.per_user import (
+    NotionAccessError,
+    check_token_workspace,
+    verify_token,
+)
+from tests.unit.connectors.sources.test_notion_connect_invites import (
+    _routes,
+    _Store,
+    _user,
+)
+from tests.unit.connectors.sources.test_notion_per_user_access import _bot, _connector
+
+_PER_USER = "app.connectors.sources.notion.per_user"
+_INVITES = "app.connectors.core.base.user_access_invites"
+
+
+@pytest.mark.parametrize(("given", "shown"), [
+    ("  Acme   Inc ", "Acme Inc"),
+    ("Acme\r\nBcc: someone", "Acme Bcc: someone"),
+    ("Ac\x00me\x1b[31m\u202ecorp", "Acme[31mcorp"),
+    ("\u200b\x00 \n", None),
+    ("x" * 500, "x" * 100),
+    (None, None),
+    ({"name": "Acme"}, None),
+])
+def test_a_name_is_one_short_line_without_control_characters(given: object, shown: str | None) -> None:
+    assert clean_workspace_name(given) == shown
+
+
+class TestStoredName:
+    async def test_kept_until_the_source_names_the_workspace_again(self) -> None:
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        await save_workspace_name(store, "c1", "ws-1", None)  # /users/me of a person's sign-in names none
+        assert await get_workspace_name(store, "c1") == "Acme"
+        await save_workspace_name(store, "c1", "ws-1", "Acme Renamed")
+        assert store.data[workspace_path("c1")] == {"workspaceId": "ws-1", "name": "Acme Renamed"}
+
+    async def test_another_workspace_without_a_name_drops_the_old_name(self) -> None:
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        assert await get_workspace_name(store, "c1", workspace_id="ws-2") is None
+        await save_workspace_name(store, "c1", "ws-2", None)
+        assert await get_workspace_name(store, "c1") is None
+
+    async def test_nothing_is_stored_without_a_name_or_a_workspace(self) -> None:
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", None)
+        await save_workspace_name(store, "c1", None, "Acme")
+        assert store.data == {}
+
+    async def test_a_store_outage_reads_as_unknown_and_fails_nobody(self) -> None:
+        store = MagicMock(get_config=AsyncMock(side_effect=ConnectionError), update_config=AsyncMock(side_effect=ConnectionError))
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        assert await get_workspace_name(store, "c1") is None
+
+    async def test_it_goes_with_the_connector(self) -> None:
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        assert await delete_all_connections(store, "c1") is True
+        assert workspace_path("c1") not in store.data
+
+
+def test_the_token_response_keeps_the_workspace_and_the_stored_credentials_do_not() -> None:
+    token = oauth_service.OAuthToken.from_dict({"access_token": "at", "workspace_id": "ws-1", "workspace_name": "Acme"})
+    assert (token.workspace_id, token.workspace_name) == ("ws-1", "Acme")
+    assert "workspace_name" not in token.to_dict() and "workspace_id" not in token.to_dict()
+
+
+class TestConnectRequest:
+    async def _send(self, store: _Store, *, source: str = "Notion", connector: str = "Team Notion",
+                    reconnect: bool = False) -> tuple[dict, dict]:
+        notifications = MagicMock(publish_notification=AsyncMock(return_value=True))
+        with patch(f"{_INVITES}.get_configured_frontend_base_url", new=AsyncMock(return_value="https://ph.example")), \
+                patch(f"{_INVITES}._send_email", new=AsyncMock(return_value=True)) as mail:
+            await send_connect_request(
+                ConnectRequest(org_id="org-1", connector_id="c1", connector_name=connector, source_name=source,
+                               user_id="u1", email="u1@acme.com", reconnect=reconnect),
+                config_service=store, notification_service=notifications, logger=MagicMock(), now_ms=0,
+            )
+        return notifications.publish_notification.await_args.kwargs, mail.await_args.kwargs
+
+    @pytest.mark.parametrize("reconnect", [False, True])
+    async def test_the_notification_and_the_email_name_the_workspace(self, reconnect: bool) -> None:
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        note, mail = await self._send(store, reconnect=reconnect)
+        verb = "Reconnect" if reconnect else "Connect"
+        assert note["title"] == f"{verb} your Notion account for the Acme workspace"
+        assert note["message"].endswith("Choose the Acme workspace when Notion asks.")
+        assert mail["subject"] == f"{verb} your Notion account to PipesHub: Acme workspace"
+        assert mail["template_data"]["workspaceName"] == "Acme" and mail["template_data"]["asksForWorkspace"] is True
+
+    async def test_an_unknown_name_says_who_can_tell(self) -> None:
+        note, mail = await self._send(_Store())
+        assert note["title"] == "Connect your Notion account for the Team Notion connector"
+        assert note["message"].endswith(
+            "Notion may ask which workspace to choose. Your admin can tell you which one the Team Notion connector uses.")
+        assert "Notion workspace" not in note["message"]  # the connector's stand-in name is never shown
+        assert mail["template_data"]["workspaceName"] is None
+
+    async def test_a_stored_name_cannot_break_the_subject(self) -> None:
+        store = _Store()
+        store.data[workspace_path("c1")] = {"workspaceId": "ws-1", "name": "Acme\r\nBcc: x" + "y" * 500}
+        _, mail = await self._send(store)
+        assert "\r" not in mail["subject"] and "\n" not in mail["subject"] and len(mail["subject"]) < 200
+
+    async def test_a_source_without_workspaces_is_unchanged(self) -> None:
+        note, mail = await self._send(_Store(), source="Other")
+        assert note["title"] == "Connect your Other account"
+        assert note["message"] == "Connect your Other account to see your Other pages in PipesHub search and chat."
+        assert mail["subject"] == "Connect your Other account to PipesHub"
+        assert mail["template_data"]["asksForWorkspace"] is False
+
+
+class TestWrongWorkspace:
+    @pytest.mark.parametrize(("name", "signed_in", "message"), [
+        ("Acme", True, "You chose a different Notion workspace. Try again and choose the Acme workspace when Notion asks."),
+        (None, True, "You chose a different Notion workspace from the one the Eng connector uses. "
+                     "Ask your admin which one to choose, then try again."),
+        ("Acme", False, "This token belongs to a different Notion workspace. "
+                        "Create a token in the Acme workspace and try again."),
+        (None, False, "This token belongs to a different Notion workspace from the one the Eng connector uses. "
+                      "Ask your admin which one it is, then try again."),
+    ])
+    def test_the_message_names_the_right_workspace(self, name: str | None, signed_in: bool, message: str) -> None:
+        with pytest.raises(NotionAccessError) as refused:
+            check_token_workspace(_bot("ws-2"), connector_workspace_id="ws-1", connector_id="c1", logger=MagicMock(),
+                                  workspace_name=name, connector_name="Eng", signed_in=signed_in)
+        assert str(refused.value) == message
+
+
+class TestVerifyToken:
+    async def _verify(self, store: _Store, me: dict, admin: dict, sign_in: object = None):  # noqa: ANN202
+        def answer(body: dict) -> SimpleNamespace:
+            return SimpleNamespace(status_code=200, success=True, error=None, data=SimpleNamespace(json=lambda: body))
+
+        user_client, admin_client = MagicMock(), MagicMock()
+        user_client.get_client.return_value.close = admin_client.get_client.return_value.close = AsyncMock()
+        sources = {
+            user_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(me))),
+            admin_client: MagicMock(retrieve_bot_user=AsyncMock(return_value=answer(admin))),
+        }
+        client = MagicMock(return_value=user_client, build_from_services=AsyncMock(return_value=admin_client))
+        with patch(f"{_PER_USER}.NotionClient", client), patch(f"{_PER_USER}.NotionRESTClientViaToken"), \
+                patch(f"{_PER_USER}.NotionDataSource", side_effect=sources.__getitem__):
+            return await verify_token("tok", connector_id="c1", config_service=store, logger=MagicMock(),
+                                      connector_name="Eng", sign_in=sign_in)
+
+    async def test_a_persons_sign_in_fills_in_a_name_never_stored(self) -> None:
+        """A connector signed in before the name was kept: the first matching sign-in provides it."""
+        store = _Store()
+        sign_in = SimpleNamespace(workspace_id="ws-1", workspace_name="Acme")
+        await self._verify(store, _bot("ws-1"), _bot("ws-1"), sign_in)
+        assert await get_workspace_name(store, "c1") == "Acme"
+
+    async def test_the_integrations_own_name_wins_and_is_kept_current(self) -> None:
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", "Old")
+        admin = _bot("ws-1")
+        admin["bot"]["workspace_name"] = "New"
+        await self._verify(store, _bot("ws-1"), admin)
+        assert await get_workspace_name(store, "c1") == "New"
+
+    async def test_the_wrong_workspace_is_refused_by_name_and_leaves_no_trace(self) -> None:
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        wrong = _bot("ws-2")
+        wrong["bot"]["workspace_name"] = "Personal"
+        with pytest.raises(NotionAccessError, match="choose the Acme workspace"):
+            await self._verify(store, wrong, _bot("ws-1"), SimpleNamespace(workspace_id="ws-2", workspace_name="Personal"))
+        assert store.data == {workspace_path("c1"): {"workspaceId": "ws-1", "name": "Acme"}}
+
+
+async def test_the_sync_stores_the_name_notion_gives_and_never_the_stand_in() -> None:
+    connector = _connector()
+    connector.config_service = _Store()
+    connector.connector_id = "c1"
+    bot = _bot("ws-1")
+    bot["bot"]["workspace_name"] = None
+    response = SimpleNamespace(success=True, data=SimpleNamespace(json=lambda: bot))
+    datasource = MagicMock(retrieve_bot_user=AsyncMock(return_value=response))
+    with patch.object(connector, "_get_fresh_datasource", new=AsyncMock(return_value=datasource)):
+        await connector._ensure_workspace_from_bot(refresh=True)
+        assert connector.config_service.data == {}  # the record group's stand-in name is not a name
+        bot["bot"]["workspace_name"] = "Acme"
+        await connector._ensure_workspace_from_bot(refresh=True)
+    assert await get_workspace_name(connector.config_service, "c1") == "Acme"
+
+
+class TestWhoIsTold:
+    async def test_the_connect_link_page_is_told_the_name(self) -> None:
+        routes = _routes()
+        store = _Store()
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        link = SimpleNamespace(org_id="org-1", user_id="u1", connector_id="c1", expires_at=1)
+        app = {"name": "Eng", "type": "Notion", "config": {}}
+        with patch.object(routes, "_config_service", return_value=store), \
+                patch.object(routes, "_open_link", new=AsyncMock(return_value=link)), \
+                patch.object(routes, "_link_target", new=AsyncMock(return_value=(_user("u1"), app))):
+            info = await routes.connect_link_info(MagicMock(), token="t", graph_provider=AsyncMock())
+        assert info["workspaceName"] == "Acme"
+
+    async def test_the_members_list_is_told_the_name(self) -> None:
+        routes = _routes()
+        store = _Store()
+        store.data["/services/connectors/c1/config"] = {"sync": {"accessMode": "per_user"}}
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        graph = AsyncMock()
+        graph.get_filtered_connector_instances.return_value = ([{"_key": "c1", "name": "Eng", "type": "Notion"}], 1)
+        request = MagicMock()
+        request.state.user = {"userId": "u1"}
+        with patch.object(routes, "current_org_id", return_value="org-1"), \
+                patch.object(routes, "get_user_or_503", new=AsyncMock(return_value=_user("u1"))), \
+                patch.object(routes, "_config_service", return_value=store):
+            result = await routes.list_my_per_user_connectors(request, graph_provider=graph)
+        assert [c["workspaceName"] for c in result["connectors"]] == ["Acme"]

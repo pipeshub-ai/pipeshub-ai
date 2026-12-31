@@ -152,10 +152,12 @@ from app.connectors.core.base.user_access import (
     ACCESS_MODE_PER_USER,
     ACCESS_MODE_WORKSPACE,
     METHOD_CONNECTOR,
+    METHOD_OAUTH,
     STATUS_REVOKED,
     UserConnection,
     is_per_user,
     get_connection,
+    get_workspace_name,
     list_connections,
     delete_connection,
     delete_invite,
@@ -165,6 +167,7 @@ from app.connectors.core.base.user_access import (
     save_connection,
     save_invite,
     save_members,
+    save_workspace_name,
     was_removed,
 )
 from app.connectors.core.base.user_access_invites import ConnectRequest, send_connect_request
@@ -1761,6 +1764,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         check_token_workspace(
                             me.data.json(), connector_workspace_id=self.workspace_id,
                             connector_id=self.connector_id, logger=self.logger,
+                            workspace_name=await get_workspace_name(
+                                self.config_service, self.connector_id, workspace_id=self.workspace_id
+                            ),
+                            connector_name=self.display_name, signed_in=connection.method == METHOD_OAUTH,
                         )
                     except NotionAccessError as e:
                         self._mark_incomplete(
@@ -6531,6 +6538,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         workspace_id, self.workspace_id,
                     )
                 self.workspace_id = workspace_id
+                await save_workspace_name(self.config_service, self.connector_id, workspace_id, workspace_name)
                 self.workspace_name = (
                     workspace_name if isinstance(workspace_name, str) and workspace_name
                     else self.workspace_name or self._DEFAULT_WORKSPACE_NAME

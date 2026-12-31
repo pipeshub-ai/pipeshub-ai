@@ -5749,6 +5749,12 @@
           "cancelled": "Cancelaste el inicio de sesión.",
           "signInFailed": "El inicio de sesión no terminó. Inténtalo de nuevo."
         },
+        "workspace": {
+          "choose": "Elige el espacio de trabajo {{workspace}} cuando {{source}} te lo pida.",
+          "ask": "{{source}} puede preguntarte qué espacio de trabajo elegir. Tu administrador puede decirte cuál usa el conector {{name}}.",
+          "tokenChoose": "Crea el token en el espacio de trabajo {{workspace}}.",
+          "tokenAsk": "Tu administrador puede decirte qué espacio de trabajo de {{source}} usa el conector {{name}}."
+        },
         "mine": {
           "title": "Conectores que necesitan tu cuenta",
           "description": "Conecta tu cuenta para ver en la búsqueda y el chat lo que puedes abrir allí.",

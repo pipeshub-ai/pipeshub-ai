@@ -172,6 +172,7 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     read_oauth_config,
 )
+from app.connectors.core.base.user_access import save_workspace_name
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
     AuthFieldKeys,
@@ -9427,6 +9428,10 @@ async def handle_oauth_callback(
         # The provider's token fields (scopes, uid, account_id, team_id) stay off the logs: this route serves every
         # connector and can't tell an opaque id from a login.
         add_request_log_fields(request, has_refresh_token=bool(token.refresh_token))
+        # Kept for people who later connect their own account and must pick this workspace (Notion only names it here).
+        await save_workspace_name(
+            config_service, connector_id, getattr(token, "workspace_id", None), getattr(token, "workspace_name", None)
+        )
 
         # ============================================================
         # 6. Post-Processing: Cache, Token Refresh, Status Update

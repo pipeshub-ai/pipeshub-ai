@@ -5753,6 +5753,12 @@
           "cancelled": "你取消了登录。",
           "signInFailed": "登录未完成。请重试。"
         },
+        "workspace": {
+          "choose": "当 {{source}} 询问时，请选择 {{workspace}} 工作空间。",
+          "ask": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 连接器使用的是哪一个。",
+          "tokenChoose": "请在 {{workspace}} 工作空间中创建令牌。",
+          "tokenAsk": "请向管理员确认 {{name}} 连接器使用的是哪个 {{source}} 工作空间。"
+        },
         "mine": {
           "title": "需要你账号的连接器",
           "description": "连接你的账号，即可在搜索和聊天中看到你在那里可以打开的内容。",

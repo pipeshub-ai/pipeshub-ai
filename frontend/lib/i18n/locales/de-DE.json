@@ -5685,6 +5685,12 @@
           "cancelled": "Sie haben die Anmeldung abgebrochen.",
           "signInFailed": "Die Anmeldung wurde nicht abgeschlossen. Versuchen Sie es erneut."
         },
+        "workspace": {
+          "choose": "Wählen Sie den Arbeitsbereich {{workspace}} aus, wenn {{source}} danach fragt.",
+          "ask": "{{source}} fragt eventuell, welchen Arbeitsbereich Sie wählen möchten. Ihr Administrator kann Ihnen sagen, welchen der Connector {{name}} verwendet.",
+          "tokenChoose": "Erstellen Sie das Token im Arbeitsbereich {{workspace}}.",
+          "tokenAsk": "Ihr Administrator kann Ihnen sagen, welchen {{source}}-Arbeitsbereich der Connector {{name}} verwendet."
+        },
         "mine": {
           "title": "Konnektoren, die Ihr Konto benötigen",
           "description": "Verbinden Sie Ihr Konto, um in Suche und Chat zu sehen, was Sie dort öffnen können.",

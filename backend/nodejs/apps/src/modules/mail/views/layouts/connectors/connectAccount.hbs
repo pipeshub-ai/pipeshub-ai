@@ -59,6 +59,25 @@
                     in search and chat. You pick the pages in {{sourceName}};
                     their sub-pages are included.
                   </div>
+                  {{#if asksForWorkspace}}
+                  <div
+                    style="
+                      font-size: 15px;
+                      font-weight: 400;
+                      color: #434245;
+                      line-height: 22px;
+                      margin: 0 0 16px 0;
+                    "
+                  >
+                    {{#if workspaceName}}
+                    Choose the <strong style="font-weight: 700;">{{workspaceName}}</strong>
+                    workspace when {{sourceName}} asks.
+                    {{else}}
+                    {{sourceName}} may ask which workspace to choose. Your admin can
+                    tell you which one the {{connectorName}} connector uses.
+                    {{/if}}
+                  </div>
+                  {{/if}}
                   {{#if connectorName}}
                   <div
                     style="

@@ -5878,6 +5878,12 @@
           "cancelled": "Hai annullato l'accesso.",
           "signInFailed": "L'accesso non è stato completato. Riprova."
         },
+        "workspace": {
+          "choose": "Scegli lo spazio di lavoro {{workspace}} quando {{source}} te lo chiede.",
+          "ask": "{{source}} potrebbe chiederti quale spazio di lavoro scegliere. Il tuo amministratore può dirti quale usa il connettore {{name}}.",
+          "tokenChoose": "Crea il token nello spazio di lavoro {{workspace}}.",
+          "tokenAsk": "Il tuo amministratore può dirti quale spazio di lavoro {{source}} usa il connettore {{name}}."
+        },
         "mine": {
           "title": "Connettori che richiedono il tuo account",
           "description": "Collega il tuo account per vedere in ricerca e chat ciò che puoi aprire lì.",

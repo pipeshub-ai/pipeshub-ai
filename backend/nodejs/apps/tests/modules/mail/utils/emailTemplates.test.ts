@@ -199,6 +199,27 @@ describe('mail/utils/emailTemplates', () => {
       expect(noOrg).to.not.match(/from\s+(asked|null)/)
     })
 
+    it('connectorAccountConnect names the workspace to choose, or says who can tell', () => {
+      const data = {
+        connectorName: 'Team Notion',
+        sourceName: 'Notion',
+        link: 'https://app.test/connect-account?token=t1',
+        optOutLink: 'https://app.test/connect-account?token=t1&optOut=1',
+        expiresInDays: 7,
+        asksForWorkspace: true,
+      }
+      const named = emailTemplates.connectorAccountConnect({ ...data, workspaceName: '<b>Acme</b>' })
+      expect(named).to.match(/Choose the <strong[^>]*>&lt;b&gt;Acme&lt;\/b&gt;<\/strong>\s+workspace when Notion asks\./)
+
+      const unknown = emailTemplates.connectorAccountConnect({ ...data, workspaceName: null })
+      expect(unknown).to.match(
+        /Notion may ask which workspace to choose\. Your admin can\s+tell you which one the Team Notion connector uses\./,
+      )
+
+      const other = emailTemplates.connectorAccountConnect({ ...data, asksForWorkspace: false })
+      expect(other).to.not.include('workspace')
+    })
+
     it('should throw when templateData is null (compileTemplate guard)', () => {
       expect(() => emailTemplates.loginWithOTPRequest(null as any)).to.throw('Invalid templateData')
     })

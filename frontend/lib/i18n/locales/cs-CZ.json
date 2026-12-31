@@ -5951,6 +5951,12 @@
           "cancelled": "Přihlášení jste zrušili.",
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu."
         },
+        "workspace": {
+          "choose": "Až se {{source}} zeptá, vyberte pracovní prostor {{workspace}}.",
+          "ask": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá konektor {{name}}.",
+          "tokenChoose": "Vytvořte token v pracovním prostoru {{workspace}}.",
+          "tokenAsk": "Správce vám řekne, který pracovní prostor {{source}} používá konektor {{name}}."
+        },
         "mine": {
           "title": "Konektory, které potřebují váš účet",
           "description": "Připojte svůj účet, abyste ve vyhledávání a chatu viděli, co tam můžete otevřít.",

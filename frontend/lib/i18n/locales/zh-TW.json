@@ -5753,6 +5753,12 @@
           "cancelled": "你取消了登入。",
           "signInFailed": "登入未完成。請重試。"
         },
+        "workspace": {
+          "choose": "當 {{source}} 詢問時，請選擇 {{workspace}} 工作區。",
+          "ask": "{{source}} 可能會詢問要選擇哪個工作區。請向管理員確認 {{name}} 連接器使用哪一個。",
+          "tokenChoose": "請在 {{workspace}} 工作區中建立權杖。",
+          "tokenAsk": "請向管理員確認 {{name}} 連接器使用哪個 {{source}} 工作區。"
+        },
         "mine": {
           "title": "需要你帳號的連接器",
           "description": "連接你的帳號，即可在搜尋和聊天中看到你在那裡可以開啟的內容。",
