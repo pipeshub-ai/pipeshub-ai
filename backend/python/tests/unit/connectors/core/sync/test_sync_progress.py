@@ -1046,6 +1046,59 @@ async def test_a_store_that_refuses_progress_writes_does_not_fail_the_sync() -> 
     assert (run["outcome"], run["counts"]["new"]) == ("succeeded", 1)
 
 
+async def test_a_progress_write_in_flight_when_the_run_ends_is_let_finish() -> None:
+    """A cancel there closes the store's connection under the write, and the Neo4j server logs an error for it."""
+    gp = _graph_provider()
+    began, ended = asyncio.Event(), []
+
+    async def write(*args: object, **_: object) -> bool:
+        if Keys.SYNC_PROGRESS in args[2]:
+            began.set()
+            try:
+                await asyncio.sleep(0.05)
+            except asyncio.CancelledError:
+                ended.append("cancelled")
+                raise
+            ended.append("answered")
+        return True
+
+    gp.update_node_fields_if_match = AsyncMock(side_effect=write)
+    gp.update_node = AsyncMock(side_effect=lambda *a, **_: ended.append("idle") if a[2].get("status") == AppStatus.IDLE.value else None)
+
+    async def run_sync() -> None:
+        await began.wait()
+
+    await run_sync_task(_connector(run_sync), "c1", gp, _LOG)
+    assert ended == ["answered", "idle"]
+
+
+async def test_a_progress_write_the_store_never_answers_does_not_hold_up_the_idle_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.core.sync import sync_runner
+
+    monkeypatch.setattr(sync_runner, "_PROGRESS_WRITER_STOP_TIMEOUT_S", 0.05)
+    gp = _graph_provider()
+    began, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def write(*args: object, **_: object) -> bool:
+        if Keys.SYNC_PROGRESS in args[2]:
+            began.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        return True
+
+    gp.update_node_fields_if_match = AsyncMock(side_effect=write)
+
+    async def run_sync() -> None:
+        await began.wait()
+
+    await asyncio.wait_for(run_sync_task(_connector(run_sync), "c1", gp, _LOG), timeout=5)
+    assert _idle_write(gp)
+    await asyncio.wait_for(cancelled.wait(), timeout=1)
+
+
 # ---- what is read back ----------------------------------------------------
 
 
