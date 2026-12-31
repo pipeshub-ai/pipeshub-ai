@@ -4,8 +4,9 @@ A ticket links its requester (``REPORTED_BY``). It links no assignee and no subm
 stored (``TICKET_GRANT_MODEL``), and a submitting requester is kept only as the creator's name, which writes no edge. A declaration
 states only what the connector writes, so neither role is declared.
 
-Custom fields are not declared here. They are catalog attributes (``custom_fields.py``), and a declaration is readable
-by every user of the connector, so naming a field Zendesk shows to staff alone would tell end users it exists.
+Custom fields and the built-in values kept beside them (``custom_fields.BUILTIN_SPECS``) are not declared here. They
+are catalog attributes (``custom_fields.py``), and a declaration is readable by every user of the connector, so naming
+a field Zendesk shows to staff alone would tell end users it exists.
 """
 
 from __future__ import annotations

@@ -29215,7 +29215,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER e.edgeType == @authored AND (IS_SAME_COLLECTION(@users, v) OR IS_SAME_COLLECTION(@people, v))
                         LIMIT 1 RETURN 1) == 0
                     FOR u, i IN INBOUND r @@relations
-                        FILTER i.edgeType == @involved AND IS_SAME_COLLECTION(@users, u)
+                        FILTER i.edgeType == @involved AND IS_SAME_COLLECTION(@users, u) AND {aql_not_a_service_account("u")}
                         RETURN MERGE({{_from: r._id, _to: u._id, edgeType: @authored, origin: @inferred, source: r.connectorId,
                                        createdAtTimestamp: now, updatedAtTimestamp: now}},
                                      r.sourceCreatedAtTimestamp == null ? {{}} : {{sourceTimestamp: r.sourceCreatedAtTimestamp}})

@@ -308,7 +308,8 @@ everywhere but there (`record_people.holds_one_person`). A writer gets an edge o
 resolve to a person here: an app or bot, a user of another PipesHub organization, a writer past the
 per-record person limits, or one whose person node could not be written gets none, so on a chat record no author edge is
 unknown, never "no author" (`record_fields.writers_may_lack_edges`). A total counts records, and a
-group by author counts a record under each of its writers.
+group by author counts a record under each of its linked writers, so a grouping by author or person
+over chat records is a lower bound (`other_groups_at_least`).
 Chat records stored before their connector named every writer as author hold
 their writers only as involved. `backfill_chat_authors` copies those members to
 author, page by page and with no call to the source, on every chat record that has
@@ -630,7 +631,8 @@ there are.
   not judge a record (`unknown`), and when a match could be in a group that is not
   known: by organisation, a record whose classification has not succeeded; by
   person, a record with nobody in the role, unless its connector is known to
-  write the role (a chat record with no author edge counts even then: a writer can lack an edge); by either, every match when the request may not see people and
+  write the role (a chat record counts even then, with or without an author edge: a writer can lack an edge, and
+  nothing stored says how many writers it had); by either, every match when the request may not see people and
   companies; by a field or a month, a record whose value is not known (stored
   before the field was, no stored content state, its type's node not written
   yet, a status that maps to
@@ -1390,11 +1392,10 @@ record never read (no `commenterCount`).
 
 - **Writers.** Only a connector in `COMMENTER_WRITERS`
   (`connectors/core/base/data_processor/commenters.py`) writes the edges and
-  the count. The list is empty in this release: Jira Cloud and Confluence
-  Cloud have their writers in place (below) and join it in a later release,
-  once the release whose stores keep the edges is out and a question that
-  names a person in no role can be exact again. Until then their writers
-  change nothing stored and their backfill does not run. Each connector has one function
+  the count: Jira Cloud and Confluence Cloud. They joined in the release
+  after the one whose stores first keep the edges, so no process of an
+  earlier release meets an edge it would drop; below that release a sync
+  drops commenter edges, so it is the floor a rollback may go to. Each connector has one function
   that returns the comments its record's text shows, and the text builder and
   the commenters both take that list and nothing else; a guard test per
   connector fails if authors are read from the raw comment payload. A person
@@ -1501,10 +1502,9 @@ record never read (no `commenterCount`).
   that do not write commenters it says nothing, so every answer that ignored
   commenters before says what it said. A failed read of the stamps
   (`get_commenter_backfill_stamps`) says it too.
-- **What the agent sees.** Every API accepts the role. The lists offered to
-  the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)
-  leave it out until a connector writes it: offered before, it could never
-  match.
+- **What the agent sees.** Every API accepts the role, and the lists offered
+  to the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in
+  Node) carry it now that a connector writes it.
 - **Stores.** Neo4j, ArangoDB and PostgreSQL each count a row's commenter
   edges in the store (`commenterEdges`), return `commenterCount` as stored,
   read the stamps, and carry a role-carrier set forward by the probe.
