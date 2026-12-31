@@ -467,6 +467,10 @@ class _DatabaseUnavailable(RuntimeError):
     """Notion could not answer for a database right now (429, 5xx, unusable payload)."""
 
 
+class _WorkspaceNotCleared(Exception):
+    """Back in workspace mode, a page only one person may open may still be stored: the workspace stays closed."""
+
+
 class UnconvertibleImageError(Exception):
     """An image that will never convert: the SVG converter is unavailable, or the
     object is permanently gone or of an unsupported type.
@@ -615,6 +619,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _SEARCH_CURSOR_RESTART_LIMIT = 3
     # Above the connector's own rate_limit=3 the limiter just serializes them anyway.
     _PLACEHOLDER_SWEEP_CONCURRENCY = 3
+    _UNCLEAR_ANSWERS_LIMIT = 10
     # Runaway backstop only — `visited` already guarantees termination.
     _PLACEHOLDER_SWEEP_SAFETY_MAX = 10000
     # Pages whose comments are re-read per run, in rotation (see _recheck_page_comments): every page
@@ -1063,17 +1068,24 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # The token's own workspace, every run: a token swapped for one from another
         # workspace must not keep writing under the old workspace group.
         await self._ensure_workspace_from_bot(refresh=True)
-        if self.workspace_id:
-            await self._create_workspace_record_group()
+        try:
+            if self.workspace_id:
+                await self._create_workspace_record_group()
 
-        # Load filters
-        self.sync_filters, self.indexing_filters = await load_connector_filters(
-            self.config_service, "notion", self.connector_id, self.logger
-        )
+            # Load filters
+            self.sync_filters, self.indexing_filters = await load_connector_filters(
+                self.config_service, "notion", self.connector_id, self.logger
+            )
 
-        # Step 1: Sync users
-        async with self.removing_listed_authenticator_link_on_failure():
-            await self._sync_users()
+            # Step 1: Sync users
+            async with self.removing_listed_authenticator_link_on_failure():
+                await self._sync_users()
+        except _WorkspaceNotCleared as e:
+            # The user step would open the workspace, and the walks would save pages that inherit from it.
+            self._mark_incomplete(f"The workspace cannot see its pages yet: {e} The next sync tries again.")
+            note_unread_parts()
+            self._report_incomplete_reasons()
+            return
         await self._register_authenticated_identity(datasource)
 
         await self._load_property_definitions()
@@ -6349,6 +6361,55 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         except Exception as e:
             self.logger.warning("Could not load Notion workspace from bot user: %s", e)
 
+    async def _remove_what_only_people_could_open(self) -> None:
+        """Delete the pages and data sources that came from a person's own account and that the connector's sign-in
+        cannot open. Raises _WorkspaceNotCleared when Notion did not answer for all of them, or a delete failed: some
+        may still be stored.
+
+        The reconcile deletes them too, but only after the walks, and never in a run whose list was cut short.
+        """
+        left: list[Record] = []
+        unclear = 0
+
+        async def ask(record: Record) -> str:
+            # Enough unclear answers and Notion is down or rate limiting: the workspace stays closed either way, and asking for
+            # thousands of pages, each with its retries, would hold the connector for hours.
+            nonlocal unclear
+            if unclear >= self._UNCLEAR_ANSWERS_LIMIT:
+                return "unknown"
+            try:
+                answer, _ = await self._fetch_placeholder_object(record)
+            except Exception:
+                answer = "unknown"
+            unclear += answer == "unknown"
+            return answer
+
+        for record_type in GRANTED_TYPES:
+            # A list cut short vouches for nothing: every page is then asked for by its id. Notion may cut a large workspace's
+            # list each time, so waiting for a whole one could keep the workspace closed for good.
+            listed = await self._list_visible_objects(self._PLACEHOLDER_OBJECT_TYPES[record_type]) or {}
+            live = {i for i, obj in listed.items() if not (obj.get("archived") or obj.get("in_trash"))}
+            unlisted = [
+                r for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
+                if r.external_record_id and r.external_record_id not in live
+                and not r.is_placeholder and not in_connector_trash(r)
+            ]
+            answers = await gather_with_concurrency(self._PLACEHOLDER_SWEEP_CONCURRENCY, *[ask(r) for r in unlisted])
+            gone = [r for r, answer in zip(unlisted, answers, strict=True) if answer == "gone"]
+            self._touched_data_sources.update(
+                r.parent_external_record_id for r in gone
+                if r.parent_record_type == RecordType.DATASOURCE and r.parent_external_record_id
+            )
+            left += [r for r, answer in zip(unlisted, answers, strict=True) if answer == "unknown"]
+            if gone and not await self._delete_records(gone):
+                left += gone
+        if left:
+            self.logger.warning(
+                "Workspace stays closed: %d pages not checked or not deleted, first ids: %s",
+                len(left), [r.external_record_id for r in left[:10]],
+            )
+            raise _WorkspaceNotCleared(f"{len(left)} pages that may belong to one person only could not all be checked and removed.")
+
     async def _resume_inheritance(self, workspace_group_id: str | None) -> None:
         """Every page and data source inherits again from what it hangs under, as in workspace mode."""
         for record_type in GRANTED_TYPES:
@@ -6389,6 +6450,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     # to per-user mode sees it was left and cuts inheritance again. Pages nobody edits
                     # are never saved again, so give each its inheritance back here, before the marker
                     # moves (a run cut short restores again).
+                    # The marker opens everything the group holds, so what the workspace may not see goes first.
+                    await self._remove_what_only_people_could_open()
                     await self._resume_inheritance(existing.id)
                     existing.permission_model = PermissionModel.RECORD_GROUP_LEVEL
                     existing.inherit_permissions = True

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import Connectors, OriginTypes
-from app.models.entities import MailRecord, RecordType
+from app.models.entities import MailRecord, PullRequestRecord, RecordType
 from app.scripts.kg_record_people import (
     EXIT_PARTIAL,
     LINKED_TYPES,
@@ -61,7 +61,7 @@ async def test_a_dry_run_counts_edges_and_writes_nothing() -> None:
     data_store.execute_idempotent_in_transaction = AsyncMock()
     code = await backfill(graph, data_store, "org-1", apply=False, logger=logging.getLogger("t"), out=out)
     assert code == 0
-    assert _lines(out)[-1]["total"] == {"records": 2, "edges": 4, "skipped": 0, "failed_pages": 0}
+    assert _lines(out)[-1]["total"] == {"records": 2, "edges": 4, "roles_kept": 0, "skipped": 0, "failed_pages": 0}
     data_store.execute_idempotent_in_transaction.assert_not_awaited()
     graph.update_node.assert_not_awaited()
     graph.stamp_external_org_parents.assert_not_awaited()
@@ -87,6 +87,42 @@ async def test_apply_writes_each_page_in_one_retried_transaction() -> None:
     pages = [c.kwargs["after_key"] for c in graph.page_record_ids_by_type.await_args_list]
     assert pages == [None, "m1", "m2"]
     assert graph.page_record_ids_by_type.await_args.args[1] == LINKED_TYPES
+
+
+async def test_a_pull_request_role_storage_cannot_rebuild_keeps_its_edges() -> None:
+    """A source that shows no emails (GitHub) linked a pull request's people by account id, and those ids are not
+    stored: the rebuild must keep those roles' edges, not replace them with what the stored emails name, and
+    report them. A role the stored emails name in full is still rebuilt."""
+    pr_base = {**BASE, "record_type": RecordType.PULL_REQUEST, "connector_name": Connectors.GITHUB}
+    by_id = PullRequestRecord(
+        id="pr1", external_record_id="pr1", creator_name="ann", assignee=["dan", "eve"],
+        assignee_email=["eve@acme.com"], review_name=["cat"], **pr_base,
+    )
+    by_email = PullRequestRecord(
+        id="pr2", external_record_id="pr2", creator_name="bob", creator_email="bob@acme.com", **pr_base,
+    )
+    graph, out = _graph([["pr1", "pr2"]]), io.StringIO()
+    graph.get_typed_records_batch = AsyncMock(return_value={"pr1": by_id, "pr2": by_email})
+    tx_store = MagicMock(
+        get_users_by_emails=graph.get_users_by_emails, get_user_by_source_id=graph.get_user_by_source_id,
+        replace_record_entity_relations=AsyncMock(),
+        get_record_group_organization=graph.get_record_group_organization,
+    )
+    data_store = MagicMock()
+
+    async def _run(fn: object) -> object:
+        return await fn(tx_store)
+
+    data_store.execute_idempotent_in_transaction = AsyncMock(side_effect=_run)
+    code = await backfill(graph, data_store, "org-1", apply=True, logger=logging.getLogger("t"), out=out)
+    assert code == 0
+    writes = {c.args[0]: c for c in tx_store.replace_record_entity_relations.await_args_list}
+    roles = {"CREATED_BY", "ASSIGNED_TO", "REVIEWED_BY", "AUTHORED_BY"}
+    assert roles <= set(writes["pr1"].kwargs["keep_edge_types"])
+    assert writes["pr1"].args[3] == []
+    assert [e["edgeType"] for e in writes["pr2"].args[3]] == ["CREATED_BY"]
+    assert "CREATED_BY" not in writes["pr2"].kwargs["keep_edge_types"]
+    assert _lines(out)[-1]["total"]["roles_kept"] == 3
 
 
 async def test_apply_has_the_entity_index_project_the_orgs_people_again() -> None:
@@ -123,7 +159,7 @@ async def test_a_failed_page_is_reported_and_the_run_carries_on() -> None:
     lines = _lines(out)
     assert code == 1
     assert lines[1] == {"after": "m1", "error": "RuntimeError"}
-    assert lines[-1]["total"] == {"records": 1, "edges": 2, "skipped": 0, "failed_pages": 1}
+    assert lines[-1]["total"] == {"records": 1, "edges": 2, "roles_kept": 0, "skipped": 0, "failed_pages": 1}
 
 
 async def test_a_failed_page_logs_its_traceback(caplog) -> None:
@@ -160,7 +196,7 @@ async def test_a_failed_page_id_read_is_reported_and_stops_the_run() -> None:
 
     assert code == EXIT_PARTIAL
     assert _lines(out)[-2] == {"after": "m1", "error": "RuntimeError"}
-    assert _lines(out)[-1]["total"] == {"records": 1, "edges": 2, "skipped": 0, "failed_pages": 1}
+    assert _lines(out)[-1]["total"] == {"records": 1, "edges": 2, "roles_kept": 0, "skipped": 0, "failed_pages": 1}
 
 
 async def test_a_failed_typed_read_fails_the_page_rather_than_skipping_its_records() -> None:

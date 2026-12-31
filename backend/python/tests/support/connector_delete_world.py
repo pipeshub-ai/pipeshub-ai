@@ -471,6 +471,8 @@ def install(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
 
     for module in (connector_delete_request, connector_intents, conversation_redaction_intents, delete_notices, event_service, storage_release):
         monkeypatch.setattr(module, "get_epoch_timestamp_in_ms", lambda: world.now)
+    # A default argument keeps the function it was given when the module was loaded.
+    monkeypatch.setitem(storage_release.release_connector_storage.__kwdefaults__, "now_ms", lambda: world.now)
     monkeypatch.setattr(event_service, "_DELETE_TRY_WAITS_S", (0.0, 0.0))
     monkeypatch.setattr(event_service, "_delete_turns", asyncio.Semaphore(event_service._DELETES_AT_ONCE))
     monkeypatch.setattr(event_service, "get_coordinator", lambda: None)

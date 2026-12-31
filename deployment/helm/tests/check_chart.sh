@@ -932,6 +932,9 @@ check_notes() { # name, "has"|"lacks", text, args...
 }
 DIND=(--set sandbox.dind.enabled=true)
 EVICT="requests differ from its limits"
+RETIRING="ArangoDB is planned to be removed in PipesHub 3.0"
+check_notes "arangodb" has "$RETIRING" "${DIND[@]}" --set neo4j.enabled=false --set arango.enabled=true --set arango.auth.rootPassword=ci-arango
+check_notes "neo4j" lacks "$RETIRING" "${DIND[@]}"
 check_notes "dind defaults" lacks "$EVICT" "${DIND[@]}"
 # The one-replica note speaks of the replica minimum and of keeping a replica up under the budget.
 check_notes "single replica" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set replicaCount=1
