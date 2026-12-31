@@ -463,14 +463,15 @@ class ScopeRewriteJob:
         if now.generation != epoch.generation or not same_mark(now.unsafe, epoch.unsafe):
             raise GenerationMoved(f"{connector_id} changed after its graph was read")
 
-    async def _membership_of(self, org_id: str, vrid: str, keys: Sequence[str] | None) -> _Plan | tuple[VirtualRecordState, dict[str, Any], list[str]]:
-        """The plan when the membership alone makes it, else what its scope fields are projected from (the page's projection is one batch)."""
+    async def _membership_of(self, org_id: str, vrid: str, keys: Sequence[str] | None) -> _Plan | tuple[VirtualRecordState, dict[str, Any], list[str]] | None:
+        """The plan when the membership alone makes it, else what its scope fields are projected from (the page's projection is one batch).
+        None for a virtual record with no live record: its points can be in any collection, which `_plans` lists once for the page."""
         # one read of the graph gives the membership and the fields, so a point never holds the one of one read and the other of another
         state = await resolve_virtual_record_state(self._graph, vrid, org_id=org_id)
         if not state.complete:
             raise Unplaceable("the graph read was incomplete")
-        if not state.records:  # its records are gone: the points await the delete path and stay on the legacy filter; membership is left as it is
-            return _Plan({} if keys else ScopeFields.legacy().to_payload(), list(await self._locator.all_collections(fresh=True, strict=True)))
+        if not state.records:
+            return None
         if not (state.connector_ids and state.roots_resolved):
             raise Unplaceable("membership unreadable (no connector, or the group roots could not be resolved)")
         member = {CONNECTOR_IDS_FIELD: state.connector_ids, RECORD_GROUP_IDS_FIELD: state.record_group_ids,
@@ -500,16 +501,29 @@ class ScopeRewriteJob:
             self._log.warning("scope rewrite: %s: %s", v, unplaced[v])
 
         pending: dict[str, tuple[VirtualRecordState, dict[str, Any], list[str]]] = {}
+        gone: list[str] = []
         for v in vrids:
             try:
                 got = await self._membership_of(org_id, v, keys)
             except Exception as exc:
                 fail(v, exc)
                 continue
-            if isinstance(got, _Plan):
+            if got is None:
+                gone.append(v)
+            elif isinstance(got, _Plan):
                 plans[v] = got
             else:
                 pending[v] = got
+        if gone:  # their records are gone: the points await the delete path and stay on the legacy filter; membership is left as it is
+            # One listing for the page (it can scan the whole configuration store), after the graph reads: never older than what it is used with.
+            try:
+                everywhere = list(await self._locator.all_collections(fresh=True, strict=True))
+            except Exception as exc:
+                for v in gone:
+                    fail(v, exc)
+            else:
+                payload = {} if keys else ScopeFields.legacy().to_payload()
+                plans.update({v: _Plan(payload, everywhere) for v in gone})
         fields = await scope_fields_for_states(self._graph, {v: st for v, (st, _, _) in pending.items()}, org_id, self._log) if pending else {}
         for v, (_, member, collections) in pending.items():
             try:
