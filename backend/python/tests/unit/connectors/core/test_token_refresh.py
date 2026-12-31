@@ -729,11 +729,11 @@ class TestBuildCompleteOAuthConfig:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("saved", ["shared app", "connector"])
     @pytest.mark.parametrize(("directory", "segment"), [
-        ({"tenantId": "contoso-id"}, "contoso-id"), ({"tenant_id": "contoso-id"}, "contoso-id"),
+        ({"tenantId": "contoso-id"}, "contoso-id"), ({"tenant_id": "contoso-id"}, "contoso-id"), ({"tenantId": "", "tenant_id": "contoso-id"}, "common"),
         ({"tenantId": "common"}, "common"), ({"tenantId": "Organizations"}, "common"), ({"tenantId": "consumers"}, "common"), ({}, "common"),
     ])
     async def test_a_microsoft_refresh_goes_to_the_directory_of_the_sign_in(self, saved, directory, segment) -> None:
-        """A app limited to one directory is refused at /common: the sign-in ended after an hour and never came back."""
+        """An app limited to one directory is refused at /common: the sign-in ended after an hour and never came back."""
         login = "https://login.microsoftonline.com/{}/oauth2/v2.0/{}"
         urls = {"authorizeUrl": login.format("common", "authorize"), "tokenUrl": login.format("common", "token")}
         app = {"clientId": "cid", "clientSecret": "csec", **directory}

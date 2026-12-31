@@ -680,7 +680,7 @@ class TokenRefreshService:
     @staticmethod
     def _apply_directory(oauth_flow_config: dict[str, any], settings: dict[str, any]) -> None:
         """Refresh at the directory the sign-in used: Microsoft refuses an app limited to one at /common."""
-        directory = str(settings.get(AuthFieldKeys.TENANT_ID) or settings.get("tenant_id") or "").strip()
+        directory = str(settings.get(AuthFieldKeys.TENANT_ID, settings.get("tenant_id")) or "").strip()
         if directory.lower() in ("organizations", "consumers"):  # the sign-in stays at /common for these, too
             return
         for key in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
