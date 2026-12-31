@@ -2985,7 +2985,6 @@ index graph.nodes_record_authors_partial on graph.nodes unique=false exclusion=f
 index graph.nodes_record_change on graph.nodes unique=false exclusion=false valid=true def=777fb834c8f1b11be623609f14341d37
 index graph.nodes_record_changed on graph.nodes unique=false exclusion=false valid=true def=6d55e8590fb0e7d877453caf148a4551
 index graph.nodes_record_classify_owed_due on graph.nodes unique=false exclusion=false valid=true def=5dbd1190299a8bc925a4d8d54f69b2f9
-index graph.nodes_record_commenters_partial on graph.nodes unique=false exclusion=false valid=true def=3f7d8be1adb3f2050987ed421d902809
 index graph.nodes_record_connector_c on graph.nodes unique=false exclusion=false valid=true def=4563f2292eb5e031c329251800726514
 index graph.nodes_record_connector_id on graph.nodes unique=false exclusion=false valid=true def=e9822c643d639761d85db36c3c97c7b7
 index graph.nodes_record_entities_owed_due on graph.nodes unique=false exclusion=false valid=true def=bb5a7080db3c5e012bf0f55170c17ce5

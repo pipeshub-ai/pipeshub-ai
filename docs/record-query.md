@@ -1468,11 +1468,9 @@ record never read (no `commenterCount`).
   neither is a person of this org a question can name. A write with
   `commenters=None` leaves the mark as stored, and so does an upsert from a
   build that does not know it. A record with no mark reads as true (an
-  older build's write, or a path that missed it). Each store indexes the
-  org's true marks: Neo4j `record_org_commenters_partial` (orgId,
-  commentersPartial), ArangoDB the sparse `records_commenters_partial`,
-  PostgreSQL `nodes_record_commenters_partial` (`graph_0061`). The probe
-  does not start from that index, which cannot find an absent mark.
+  older build's write, or a path that missed it). No store indexes the
+  mark: an index of true marks could not find an absent one, so the probe
+  reads it as a filter on a scan the question already bounds.
 - **The count.** `record_people.link_record_people` writes
   `commenterCount` after the edges: distinct people linked, plus identities
   read that resolve to nobody in the org, plus `commenters_unlinked` (people

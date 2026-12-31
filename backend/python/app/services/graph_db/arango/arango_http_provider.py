@@ -64,11 +64,7 @@ from app.config.custom_source_stores import CustomSourcesNotSupported, offered_o
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import (
-    PARTIAL_MARKS,
-    mark_name,
-    partial_mark,
-)
+from app.connectors.core.base.data_processor.partial_marks import partial_mark
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
@@ -1775,13 +1771,6 @@ def owed_due_index_name(due_field: str) -> str:
     return f"records_{due_field.lower()}_page"
 
 
-def partial_mark_index(field: str) -> tuple[str, list[str]]:
-    """The name and fields of the index of one ``PARTIAL_MARK_OF`` mark on (org, true). The record query's probe does not start from it:
-    it cannot find an absent mark, which reads as true, so the probe filters its own scan.
-    Sparse, so a record stored before the field holds no entry; the probe binds both fields by equality, which a sparse index serves."""
-    return f"records_{mark_name(field)}", ["orgId", partial_mark(field)]
-
-
 EXTRACTION_WAITING_INDEXES = {
     "queued": ("records_extraction_waiting", ["orgId", "indexingStatus", "extractionStatus", "_key"]),
     "deferred": ("records_extraction_deferred_waiting", ["orgId", "indexingStatus", "extractionDeferred", "extractionStatus", "_key"]),
@@ -2521,7 +2510,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         # not built is an error (the next start builds it again).
         record_indexes = [(["orgId", due], True, owed_due_index_name(due)) for _marker, due in OWED_FIELDS.values()] + [
             (fields, kind == "deferred", name) for kind, (name, fields) in EXTRACTION_WAITING_INDEXES.items()
-        ] + [(fields, True, name) for name, fields in map(partial_mark_index, sorted(PARTIAL_MARKS))]
+        ]
         for fields, sparse, name in record_indexes:
             if not await self.http_client.ensure_persistent_index(
                 CollectionNames.RECORDS.value, fields, sparse=sparse, name=name, in_background=True,

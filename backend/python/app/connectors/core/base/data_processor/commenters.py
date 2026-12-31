@@ -32,7 +32,7 @@ MAX_COMMENTERS_PER_RECORD = 50
 COMMENTER_COUNT_FIELD = "commenterCount"
 # The record property that says the record's commenter edges may not name every commenter its source shows: true from
 # its creation by a writer until its commenters are written, and after a write that left one of them without an edge.
-# Every store indexes it on (org, true), for the record query's probe. Never stored as null.
+# No store indexes it: the record query reads it as a filter on a scan it already bounds. Never stored as null.
 COMMENTERS_PARTIAL_FIELD = "commentersPartial"
 # The record query row's count of the record's COMMENTED_BY edges, read in the store: a row lists at most
 # ``LINKED_PER_ROW`` people, so the evaluator never counts them from the row.

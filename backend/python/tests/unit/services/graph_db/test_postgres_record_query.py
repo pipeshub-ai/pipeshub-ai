@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.connectors.core.base.data_processor.partial_marks import mark_name
 from app.core.org_context import OrgContext, bind
 from app.modules.attributes.claims import (
     UNREADABLE_NEEDLE,
@@ -74,16 +73,15 @@ def test_the_seed_of_records_not_classified_yet_asks_for_an_order_only_its_index
     # and filter (a PostgreSQL 17 run did, with the statistics of a first sync). ucs_basic order is given by no index whose predicate the seed's conditions imply but its own.
     assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._UNDECIDED_SEED), pg._UNDECIDED_SEED
     same_order = {name for name, ix in _online_indexes().items() if ix["table"] == "graph.nodes" and ix["cols"] == "org_id, (id COLLATE ucs_basic)"}
-    assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent", "nodes_record_commenters_partial",
-                          "nodes_record_authors_partial"}
+    assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent"}
     assert "refreshIntentId' IS NOT NULL" in _online_indexes()["nodes_record_refresh_intent"]["where"]      # a condition the seed does not state
     for mark in ("commentersPartial", "authorsPartial"):
-        assert mark in _online_indexes()[f"nodes_record_{mark_name(mark)}"]["where"] and mark not in pg._UNDECIDED_SEED
+        assert mark not in pg._UNDECIDED_SEED
 
 
 @pytest.mark.parametrize("mark", ["commentersPartial", "authorsPartial"])
 def test_the_probe_keeps_a_record_whose_mark_is_true_or_absent(mark: str) -> None:
-    # Absent reads as true; JSON false alone drops the record. No seed of its own: an index of true marks cannot find an absent one.
+    # Absent reads as true; JSON false alone drops the record. No seed and no index of its own: a filter on the question's scan.
     assert pg._partially_marked(mark) == f"r.doc->'{mark}' IS DISTINCT FROM 'false'::jsonb"
     assert not hasattr(pg, "_PARTIAL_MARK_SEEDS")
 
