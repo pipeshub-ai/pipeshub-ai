@@ -1711,8 +1711,9 @@ const withSavedCard = (
   const card = saved[saved.length - 1];
   if (card === undefined) return own;
   let last = -1;
+  // A question call that failed showed no card: the saved card belongs to one that ran.
   own.forEach((row, index) => {
-    if (isAskToolName(row.tool_name)) last = index;
+    if (isAskToolName(row.tool_name) && row.status !== 'error') last = index;
   });
   if (last < 0) return [...own, ...saved];
   return own.map((row, index) =>

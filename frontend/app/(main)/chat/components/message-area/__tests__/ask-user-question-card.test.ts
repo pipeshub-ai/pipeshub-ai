@@ -154,6 +154,22 @@ describe('parseAnswerMessage', () => {
     );
     expect(answers.q1.selectedOptionIds).toEqual(['eu']);
   });
+
+  it('gives a question worded like another only the answer its ids name', () => {
+    const payload = {
+      name: 'ask_user_question' as const,
+      questions: [
+        { uuid: 'q1', question: 'Which region?', options: [{ id: 'eu', label: 'EU' }, { id: 'us', label: 'US' }] },
+        { uuid: 'q2', question: 'Which region?', options: [{ id: 'eu2', label: 'EU' }, { id: 'us2', label: 'US' }] },
+      ],
+    } as AskUserQuestionPayload;
+
+    const answers = parseAnswerMessage('User selections:\n1. "Which region?" → US', payload, [
+      { questionUuid: 'q2', optionIds: ['us2'] },
+    ]);
+    expect(answers.q2.selectedOptionIds).toEqual(['us2']);
+    expect(answers.q1).toBeUndefined();
+  });
 });
 
 describe('mergeAskUserQuestionPayloads', () => {

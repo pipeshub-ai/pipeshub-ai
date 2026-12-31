@@ -1294,7 +1294,7 @@ class PipesHubAgentFactory:
             await parked_turn.restore_question(context, agent.context)
             # A resumed run adds no goal message (`_skip_start`), so files sent with the reply ride on it.
             await inject_ask_user_question_resume(
-                agent, resume_answers, typed=typed_reply, files=goal.attachment_text if typed_reply else "",
+                agent, resume_answers, typed=typed_reply, files=goal.attachment_text,
                 question_uuids=card_uuids or None,
             )
 
@@ -1955,7 +1955,13 @@ def _resume_result(answers: str, *, typed: bool, files: str = "") -> dict[str, s
             "and say in one line which you chose. Not for who a write goes to: a skip does not confirm a person or "
             "an address, so do not write to them."
         )
-    return {"status": "answered", "answers": answers, "next": next_step}
+    result = {"status": "answered", "answers": answers}
+    # Files sent with a reply ride on it whichever way it was read: a typed reply its ids turned into selections too.
+    if files.strip():
+        result["files"] = files.strip()
+        next_step += ' They attached files with it, in "files".'
+    result["next"] = next_step
+    return result
 
 
 async def inject_ask_user_question_resume(

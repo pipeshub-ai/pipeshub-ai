@@ -165,3 +165,27 @@ class TestTextTypedAtTheOpenCard:
             [{"questionUuid": "q-1", "optionIds": ["rec-expense"]}], "the travel one", open_card_reply=False,
         )
         assert resumed == []
+
+
+class TestFilesSentWithAReplyReadByItsIds:
+    @pytest.mark.asyncio
+    async def test_a_typed_reply_read_by_its_ids_keeps_the_files_sent_with_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A resumed run adds no goal message, so the files travel on the answer, read by ids or by text."""
+        import app.agents.agent_loop.factory as factory
+
+        async def _files(_context: Any, _logger: Any, **_budget: Any) -> tuple[str, list[Any]]:  # noqa: ANN401
+            return "\n\nAttached files from the user:\nlog.txt: connection pool exhausted", []
+
+        monkeypatch.setattr(factory, "resolve_attachments_for_goal", _files)
+        context = make_context(
+            conversation_id="conv-1", previous_conversations=_history(),
+            card_answers=parse_card_answers([{"questionUuid": "q-1", "optionIds": ["rec-expense"]}]),
+        )
+        context.config_service.get_config = AsyncMock(return_value=None)
+        context.tool_state["attachments"] = [{"recordId": "r1"}]
+        agent, _runtime, _goal, _ = await PipesHubAgentFactory().create(context, context.llm, "quick", query="the travel one")
+        result = json.loads(str((await agent.context.messages())[-1].content))
+        assert result["status"] == "answered"
+        assert "Expense policy" in result["answers"]
+        assert "connection pool exhausted" in result["files"]
+        assert 'They attached files with it, in "files".' in result["next"]
