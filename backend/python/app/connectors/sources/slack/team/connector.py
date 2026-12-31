@@ -103,6 +103,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.slack.common import channel_fields
 from app.connectors.sources.slack.common.apps import SlackWorkspaceApp
 from app.connectors.sources.slack.common.bursts import (
     SlackRegroupMixin,
@@ -118,7 +119,6 @@ from app.connectors.sources.slack.common.bursts import (
     thread_record_ids,
     unsaved_ts,
 )
-from app.connectors.sources.slack.common import channel_fields
 from app.connectors.sources.slack.common.chat_author_backfill import (
     start_chat_author_backfill,
 )
