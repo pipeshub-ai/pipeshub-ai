@@ -5355,6 +5355,12 @@
           "throttled": "En pausa: {{source}} nos pidió ir más despacio · se reanuda aproximadamente {{time}}",
           "stalled": "Sin progreso desde hace {{n, number}} min. Puede que el origen sea lento o no esté accesible."
         },
+        "leftOutBy": {
+          "folder": "excluidos por el filtro de carpetas: {{n, number}}",
+          "date": "excluidos por un filtro de fecha: {{n, number}}",
+          "extension": "excluidos por el filtro de extensión de archivo: {{n, number}}",
+          "created_by": "excluidos por el filtro “Created by”: {{n, number}}"
+        },
         "indexing": {
           "left": "Preparando para búsqueda · pendientes: {{n, number}}",
           "leftWithEta": "Preparando para búsqueda · pendientes: {{n, number}} · {{eta}}",
@@ -5637,9 +5643,9 @@
           "peopleNamesFirst": "Los primeros {{shown}} nombres en GitHub: {{names}}",
           "peopleFix": "Solución: verifique el dominio de su empresa en la organización de GitHub y conecte con la cuenta de un propietario de la organización. O pida a cada persona que muestre un correo electrónico en su perfil de GitHub; para los colaboradores externos es la única forma. Debe ser la dirección que usa en PipesHub, y puede tardar un día en detectarse.",
           "peopleUnread": "La última sincronización no pudo leer a todas las personas de GitHub, así que puede haber otras sin vincular que no se nombran aquí. La próxima sincronización lo intentará de nuevo. Si este aviso continúa, conecte con la cuenta de un propietario de la organización.",
-          "rebuild": "El índice de permisos de este conector necesita una reconstrucción completa. Hasta entonces la búsqueda comprueba cada resultado, así que no se oculta nada por esto.",
           "unfinished": "Un cambio de permisos no terminó correctamente. Pida a quien administra PipesHub que revise el índice de permisos de este conector.",
           "stale": "La búsqueda rápida no pudo comprobar algunos elementos; se encuentran con la búsqueda clásica.",
+          "late": "Las actualizaciones de permisos de este conector llevan más de un día sin terminar. Puede ser normal en un conector muy grande. Si no lo es, pida a quien administra PipesHub que compruebe que el servicio de indexación está en ejecución.",
           "sweep": "Las actualizaciones de permisos de este conector siguen fallando. Pida a quien administra PipesHub que revise sus registros.",
           "other": "Algo en los permisos de este conector requiere que una persona lo revise.",
           "unreadable": "No se puede leer la lista de carpetas que esperan una actualización. Pida a quien administra PipesHub que reconstruya el índice de permisos de este conector. Mientras tanto, la búsqueda comprueba cada resultado."

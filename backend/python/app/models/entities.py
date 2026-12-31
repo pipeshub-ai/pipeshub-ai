@@ -31,6 +31,7 @@ from app.models.blocks import (
 )
 from app.models.citation_source import is_live_record_id
 from app.models.mail_fields import MAIL_FIELD_PROPERTIES, writes_mail_fields
+from app.models.mail_state import MAIL_STATE_PROPERTIES
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     SOURCE_VERSION_FIELDS,
@@ -1611,6 +1612,14 @@ class MailRecord(Record):
     is_draft: bool | None = None
     received_at_timestamp: int | None = None
     mailbox_id: str | None = None
+    recipients_partial: bool | None = None
+    # The mail's own state (app.models.mail_state); None is unknown. Not written to the store yet: the rule that
+    # accepts them ships a release before any connector writes them, and a writer leaves out every None.
+    is_read: bool | None = None
+    flag_status: str | None = None
+    importance: str | None = None
+    attachment_names: list[str] | None = None
+    list_id: str | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted email-specific metadata for LLM context"""
@@ -1719,6 +1728,7 @@ class MailRecord(Record):
             conversation_index=mail_doc.get("conversationIndex"),
             label_ids=mail_doc.get("labelIds", []),
             **{attribute: mail_doc.get(prop) for attribute, prop in MAIL_FIELD_PROPERTIES.items()},
+            **{attribute: mail_doc.get(prop) for attribute, prop in MAIL_STATE_PROPERTIES.items()},
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.stored_content_from_arango(record_doc),

@@ -926,6 +926,7 @@ def record_insert_doc(doc: dict[str, Any]) -> dict[str, Any]:
 # `deletedByUserId` predates the trash and is documented, so it stays in.
 INTERNAL_RECORD_FIELDS = frozenset({
     "commenterCount",       # the record query compares it with the commenter edges; no client reads it
+    "commentersPartial",    # whether the record query reads the record's commenters as a lower bound; no client reads it
     "linkKeysDigest",       # link keys: what the record lives at and refers to, and a probe still joining its referrers
     "linkRefsDigest",
     "linksJoinPending",
