@@ -90,7 +90,7 @@ class PgGraphWriter:
             await self._p.batch_create_edges([e for _, e in edges], coll)
         except TaxonomyNodeGoneError:
             if len(edges) == 1:
-                return [(edges[0][0], f"{coll}: the node it links to is not in the source")]
+                return [(edges[0][0], f"{coll}: the node it links to is not in PostgreSQL (the source does not have it, or it was refused)")]
             half = len(edges) // 2
             return await self._write_edges(edges[:half], coll) + await self._write_edges(edges[half:], coll)
         return []

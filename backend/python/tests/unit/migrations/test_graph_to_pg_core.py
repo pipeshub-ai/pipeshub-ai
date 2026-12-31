@@ -1,7 +1,6 @@
 """The copy's row shape, fold, command line and bulk bookkeeping, without a store."""
 from __future__ import annotations
 
-import asyncio
 import importlib
 import inspect
 import json
@@ -103,7 +102,7 @@ async def test_a_link_to_a_category_the_source_lost_is_refused_alone() -> None:
 
     rows = [edge_row("belongsToTopic", {"_from": f"records/r{i}", "_to": f"topics/{'gone' if i == 3 else 't'}", "createdAtTimestamp": 1}) for i in range(7)]
     [(ident, why)] = await PgGraphWriter(SimpleNamespace(batch_create_edges=create), "o1").write(rows)
-    assert ident == rows[3].ident and "not in the source" in why
+    assert ident == rows[3].ident and "not in PostgreSQL" in why
     assert kept == ["r0", "r1", "r2", "r4", "r5", "r6"]
 
 
@@ -335,7 +334,6 @@ async def test_every_node_is_written_before_the_first_edge(monkeypatch: pytest.M
         return []
 
     async def page(stream: Stream, after: str | None, limit: int) -> Page:
-        await asyncio.sleep(0.01 if stream.kind == NODE else 0)
         if stream.kind == NODE:
             return Page([node_row(stream.coll, {"_key": "k"})], None)
         return Page([edge_row(stream.coll, {"_from": "records/r", "_to": "topics/k"})], None)
