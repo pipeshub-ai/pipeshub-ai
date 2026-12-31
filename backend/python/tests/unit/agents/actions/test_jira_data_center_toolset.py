@@ -1549,6 +1549,23 @@ class TestUpdateIssue:
         assert any("net" in w for w in json.loads(payload)["warnings"])
 
     @pytest.mark.asyncio
+    async def test_an_update_that_went_through_is_a_success_when_reading_it_back_fails(self) -> None:
+        jira = _build_jira()
+        jira.client.edit_issue_v2 = AsyncMock(return_value=_mock_response(204))
+        jira.client.get_issue_v2 = AsyncMock(side_effect=httpx.ReadTimeout(""))
+        with patch.object(jira, "_get_site_url", AsyncMock(return_value=None)):
+            ok, payload = await jira.update_issue("P-1", summary="x")
+        assert ok is True and json.loads(payload)["data"]["key"] == "P-1"
+
+    @pytest.mark.asyncio
+    async def test_an_update_that_never_reached_jira_says_so(self) -> None:
+        jira = _build_jira()
+        jira.client.get_issue_v2 = AsyncMock(return_value=_mock_response(200, {"fields": {"project": {"key": "P"}}}))
+        jira.client.edit_issue_v2 = AsyncMock(side_effect=httpx.ConnectTimeout(""))
+        ok, payload = await jira.update_issue("P-1", summary="x")
+        assert ok is False and "could not be reached" in payload
+
+    @pytest.mark.asyncio
     async def test_an_update_retry_that_fails_is_not_reported_as_the_first_refusal(self) -> None:
         jira = _build_jira()
         jira.client.get_issue_v2 = AsyncMock(return_value=_mock_response(200, {"fields": {"project": {"key": "P"}}}))
@@ -1556,7 +1573,7 @@ class TestUpdateIssue:
         jira.client.edit_issue_v2 = AsyncMock(side_effect=[refused, httpx.ReadTimeout("")])
         ok, payload = await jira.update_issue("P-1", summary="x", reporter_name="bob")
         assert ok is False
-        assert "could not be reached" in payload and "not allowed" not in payload
+        assert "may already have been made" in payload and "not allowed" not in payload
 
     @pytest.mark.asyncio
     async def test_retry_without_reporter_on_400(self):

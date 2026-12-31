@@ -8,10 +8,14 @@ CREATE_UNCONFIRMED = (
     "Jira did not confirm in time, so the issue may already have been created. "
     "Look for it in Jira before trying again."
 )
+UPDATE_UNCONFIRMED = (
+    "Jira did not confirm in time, so the change may already have been made. "
+    "Check the issue in Jira before trying again."
+)
 
 
-def create_unconfirmed(error: Exception) -> bool:
-    """Whether the create may have reached Jira: it was sent, and only the answer is missing."""
+def write_unconfirmed(error: Exception) -> bool:
+    """Whether the write may have reached Jira: it was sent, and only the answer is missing."""
     return classify_httpx_failure("POST", error) == "maybe_sent"
 
 
