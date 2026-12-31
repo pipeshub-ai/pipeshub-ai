@@ -11,10 +11,11 @@ import pytest
 from app.config.constants.arangodb import RECORD_TYPE_COLLECTION_MAPPING
 from app.models.entities import Record, RecordType
 from app.modules.retrieval.carried_fields import CARRIED_FIELDS, Carries, carries
-from app.modules.retrieval.record_fields import FIELDS, INTERNAL_FIELDS, LIST_FIELDS
+from app.modules.retrieval.record_fields import FIELDS, INTERNAL_FIELDS, LIST_FIELDS, Store
 from app.services.graph_db.common.typed_record import _BY_COLLECTION
 
-NAMES = (*LIST_FIELDS, "state_category")
+# A mail's own lists (its recipients) are read from its Mail node, which says itself whether they are stored.
+NAMES = (*(n for n in LIST_FIELDS if FIELDS[n].store is not Store.MAIL), "state_category")
 PAIRS = [(t.value, name) for t in RecordType for name in NAMES]
 
 # Parts of a property's name that say it may be the field under another name.
