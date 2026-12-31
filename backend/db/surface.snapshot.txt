@@ -2981,7 +2981,6 @@ index graph.nodes_person_name_trgm on graph.nodes unique=false exclusion=false v
 index graph.nodes_person_parts on graph.nodes unique=false exclusion=false valid=true def=3426868b8c8675e27958efabae345f13
 index graph.nodes_person_source_key on graph.nodes unique=false exclusion=false valid=true def=d323e5dcb2e3f071a2800438a9566e43
 index graph.nodes_pkey on graph.nodes unique=true exclusion=false valid=true def=de1eb284c514a58aa3faf661f3ec3508
-index graph.nodes_record_authors_partial on graph.nodes unique=false exclusion=false valid=true def=de2c12903eb3c1b44dfd4d581a66d7f9
 index graph.nodes_record_change on graph.nodes unique=false exclusion=false valid=true def=777fb834c8f1b11be623609f14341d37
 index graph.nodes_record_changed on graph.nodes unique=false exclusion=false valid=true def=6d55e8590fb0e7d877453caf148a4551
 index graph.nodes_record_classify_owed_due on graph.nodes unique=false exclusion=false valid=true def=5dbd1190299a8bc925a4d8d54f69b2f9
