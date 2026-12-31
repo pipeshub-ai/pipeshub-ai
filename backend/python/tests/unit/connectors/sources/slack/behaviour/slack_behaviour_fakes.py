@@ -637,6 +637,9 @@ class FakeSlackStore:
     def full_sync_running(self, connector_id: str) -> bool:
         return self.full_sync_in_progress
 
+    def start_chat_author_backfill(self, connector_id: str) -> None:
+        """No graph here, so nothing to backfill: the real processor starts nothing on a store that is not a graph."""
+
     async def get_records_in_record_group(
         self, connector_id: str, external_group_id: str, limit: int, after_key: str | None = None,
         *, visibility: RecordVisibility = RecordVisibility.LIVE,
