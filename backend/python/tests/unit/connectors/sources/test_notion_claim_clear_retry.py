@@ -123,11 +123,53 @@ async def test_a_failed_clear_saves_only_that_page_as_unread_and_the_next_sync_r
 @pytest.mark.usefixtures("writing")
 @pytest.mark.parametrize("fail", ["raises", "partial"])
 async def test_a_failed_clear_whose_unread_save_fails_too_leaves_the_run_incomplete(fail: str) -> None:
-    connector, graph, moved, still, _ = await _moved_world(fail_claims=1, fail_revision=fail)
+    connector, _, moved, still, _ = await _moved_world(fail_claims=1, fail_revision=fail)
     assert not await connector._write_row_values([moved, still])
-    assert connector._failed_pages == {moved.external_record_id}
+    # Not among the pages retried next sync: nothing selects it again (its new parent and revision are stored).
+    assert connector._failed_pages == set()
+    assert connector._clears_unsaved == {moved.external_record_id}
     assert connector._read_failed and connector_module._CLEARS_UNSAVED in connector._incomplete_reasons
     assert not _is_unread(moved.external_revision_id)
+
+
+def _finishing(connector: NotionConnector) -> AsyncMock:
+    for name in ("_reconcile_with_source", "_refresh_touched_data_sources", "_sweep_placeholder_records",
+                 "_retire_leftover_database_records"):
+        setattr(connector, name, AsyncMock())
+    connector.notify = AsyncMock()
+    return connector.notify
+
+
+@pytest.mark.usefixtures("writing")
+async def test_a_lost_clear_retry_is_not_promised_a_retry_next_sync() -> None:
+    connector, _, moved, still, _ = await _moved_world(fail_claims=1, fail_revision="raises")
+    assert not await connector._write_row_values([moved, still])
+    notify = _finishing(connector)
+    await connector._finish_sync()
+    assert notify.await_count == 1
+    message = notify.await_args.kwargs["message"]
+    assert "next sync" not in message
+    assert message.startswith("1 Notion page(s)") and "reindexing" in message
+    assert connector._read_failed and connector.last_sync_summary["skipped"] == connector_module._CLEARS_UNSAVED
+
+
+async def test_a_run_with_failed_pages_and_lost_clear_retries_tells_each_apart() -> None:
+    connector, _ = _connector([])
+    connector._failed_pages = {"page-a", "page-b"}
+    connector._clears_unsaved = {"page-c"}
+    notify = _finishing(connector)
+    await connector._finish_sync()
+    messages = [c.kwargs["message"] for c in notify.await_args_list]
+    assert len(messages) == 2
+    assert messages[0].startswith("2 Notion page(s)") and "retried on the next sync" in messages[0]
+    assert messages[1].startswith("1 Notion page(s)") and "next sync" not in messages[1]
+
+
+async def test_a_new_run_forgets_the_last_runs_lost_clear_retries() -> None:
+    connector, _ = _connector([])
+    connector._clears_unsaved = {"page-c"}
+    connector._forget_last_run()
+    assert connector._clears_unsaved == set()
 
 
 @pytest.mark.usefixtures("writing")
