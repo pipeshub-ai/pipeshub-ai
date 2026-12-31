@@ -56,6 +56,7 @@ from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.microsoft.send_safe_middleware import SendReportHandler
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.settle import SETTLE_S, settle
 
 _LOG = logging.getLogger("test")
 
@@ -1105,13 +1106,13 @@ async def test_a_progress_write_the_store_never_answers_does_not_hold_up_the_idl
 
     # Not wait_for: its cancel would end the runner's wait too, and hide a wait without a bound.
     run = asyncio.create_task(run_sync_task(_connector(run_sync), "c1", gp, _LOG))
-    done, _ = await asyncio.wait({run}, timeout=5)
+    done, _ = await asyncio.wait({run}, timeout=SETTLE_S)
     if not done:
         run.cancel()
     assert done, "the run waited on a write the store never answered"
     await run
     assert _idle_write(gp)
-    await asyncio.wait_for(cancelled.wait(), timeout=1)
+    await settle(cancelled.wait())
 
 
 # ---- what is read back ----------------------------------------------------
