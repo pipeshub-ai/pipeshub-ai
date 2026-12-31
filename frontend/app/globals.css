@@ -111,6 +111,9 @@
   /* The one focus ring. Radix's --focus-8 and any custom focus outline read it. */
   --focus-ring: var(--emerald-9);
 
+  /* The one colour of a chart's marks. A role, so a chart names it and never a scale step. */
+  --chart-mark: #047857;
+
   --page-background: #dcdcdc;
   --file-icon-fill: #ffffff;
   /* Uploaded MCP server logos are drawn for light backgrounds: in dark mode they sit on a light plate. */
@@ -186,6 +189,8 @@
   --emerald-track: var(--emerald-9);
 
   --focus-ring: var(--emerald-8);
+
+  --chart-mark: #12b589;
 
   --page-background: #111113;
   --file-icon-fill: #212225;
