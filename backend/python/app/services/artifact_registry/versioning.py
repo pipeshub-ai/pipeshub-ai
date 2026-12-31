@@ -33,6 +33,7 @@ from app.models.entities import (
     deserialize_artifact_versions,
     serialize_artifact_versions,
 )
+from app.services.cache.invalidation_hooks import notify_principals_changed
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 from app.utils.spool import SpoolHandle
@@ -426,8 +427,8 @@ def _type_for_storage(mime_type: str) -> str:
 
 
 # Reports of dashboards lie in a folder of their own in storage, so that a file no report leads to can be found there. Storage
-# lists what lies below a folder and not what lies in it: hence two names.
-REPORTS_FOLDER = "dashboards/reports"
+# lists what lies below a folder and not what lies in it, so they are one further down and nothing else is listed with them.
+REPORTS_FOLDER = "dashboards/reports/files"
 
 
 class VersionManager:
@@ -534,7 +535,7 @@ class VersionManager:
                 raise VersionSyncError("a graph write of a new artifact was refused")
         except BaseException:
             if provenance is not None:
-                await self._take_back(actor.org_id, artifact_id, str(document_id))
+                await self._take_back(actor, artifact_id, str(document_id))
             raise
 
         logger.info(
@@ -543,15 +544,19 @@ class VersionManager:
         )
         return to_metadata(record, document_id=str(document_id))
 
-    async def _take_back(self, org_id: str, artifact_id: str, document_id: str) -> None:
+    async def _take_back(self, actor: Actor, artifact_id: str, document_id: str) -> None:
         """What `create` wrote before it failed. Never raises. The bytes first: the graph is likely down, and once its nodes
         are gone nothing leads to the bytes, so where these can't go the nodes stay."""
 
         async def nodes() -> None:
-            for collection in (CollectionNames.RECORDS.value, CollectionNames.ARTIFACTS.value):
-                await self._graph_provider.delete_nodes_and_edges([artifact_id], collection)
+            try:
+                for collection in (CollectionNames.RECORDS.value, CollectionNames.ARTIFACTS.value):
+                    await self._graph_provider.delete_nodes_and_edges([artifact_id], collection)
+            finally:
+                # The owner's edge may have been there for a moment, and what they may open been read with it.
+                await notify_principals_changed(actor.org_id, user_ids=[actor.user_id])
 
-        for what, undo in (("bytes", lambda: self._blob_store.purge_document(org_id, document_id)), ("nodes", nodes)):
+        for what, undo in (("bytes", lambda: self._blob_store.purge_document(actor.org_id, document_id)), ("nodes", nodes)):
             try:
                 await undo()
             except Exception as exc:

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Final
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import spawn_in_request
 from app.modules.dashboards.contract import QueryKey
-from app.modules.dashboards.words import Word, Words, named
+from app.modules.dashboards.words import A_PERSON, Word, Words, named
 from app.modules.retrieval.entity_permissions import (
     PERSON_ENTITY_TYPE,
     _person_ref,
@@ -45,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 # Kept back from the deadline, so that the answer is put together before it.
 _MARGIN_SECONDS: Final = 0.25
-_A_PERSON: Final = Word("a person")
 # People asked for in one read, so that all nodes of each are inside what it gives (MAX_PERSON_NODES).
 _PEOPLE_AT_ONCE: Final = 20
 
@@ -64,7 +63,7 @@ class Names:
     def words(self, sentence: Iterable[Word]) -> Words:
         """``sentence`` with names in place of keys. A person who is not shown is "a person", anything else
         "something you can't open"."""
-        shown = (_A_PERSON if w.kind == "person" and self.of.get(QueryKey(w.kind, w.text)) is None else w for w in sentence)
+        shown = (A_PERSON if w.kind == "person" and self.of.get(QueryKey(w.kind, w.text)) is None else w for w in sentence)
         return named(shown, self.of.get)
 
 

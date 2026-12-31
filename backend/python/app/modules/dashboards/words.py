@@ -89,6 +89,8 @@ Words = tuple[Word, ...]
 
 # Whom a sentence counts for, as it says it to themselves. One that somebody else will read names them.
 YOU: Final = Word("you")
+# Somebody whose name the reader is not shown.
+A_PERSON: Final = Word("a person")
 
 
 NameOf = Callable[[QueryKey], str | None]
@@ -254,6 +256,7 @@ def _day(bound: str, field: str, week: str) -> str:
 
 
 __all__ = [
+    "A_PERSON",
     "CALENDAR_WORDS",
     "GROUPS",
     "YOU",

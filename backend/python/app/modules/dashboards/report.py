@@ -17,7 +17,7 @@ import datetime as dt
 import json
 import logging
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo
@@ -34,8 +34,8 @@ from app.modules.dashboards.evaluator import (
     apart,
 )
 from app.modules.dashboards.limits import KEYED_AT_ONCE
-from app.modules.dashboards.source import RecordsSource
-from app.modules.dashboards.words import Word, named, tile_words
+from app.modules.dashboards.source import RecordsRead
+from app.modules.dashboards.words import A_PERSON, Word, named, tile_words
 from app.services.artifact_registry.access import AccessDeniedError
 from app.services.artifact_registry.erasure import ArtifactEraser
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
@@ -52,11 +52,8 @@ if TYPE_CHECKING:
     from app.modules.dashboards.contract import Definition, TileRef
     from app.modules.dashboards.evaluator import Answer
     from app.modules.dashboards.limits import Limits
-    from app.modules.dashboards.plan import QueryRun
-    from app.modules.dashboards.result import HoldsRole, RunOutcome
     from app.modules.dashboards.viewer import Viewer
     from app.modules.dashboards.words import Words
-    from app.modules.retrieval.record_query.relative_time import TimeAnchor
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +71,6 @@ _KEPT: Final = (
 # What a viewer needs of the tile itself, to draw it. ``group_by`` says what the keys of its bars are: a person's id has no label;
 # ``measure`` which field ``withoutNumber`` speaks of.
 _DRAWN: Final = ("title", "width", "columns", "text", "group_by", "measure")
-_A_PERSON: Final = Word("a person")
 _UNNAMED: Final[Mapping[str, Word]] = MappingProxyType({
     "container": Word("something that is not counted here"),
     "parent": Word("something that is not counted here")})
@@ -110,34 +106,6 @@ class Report:
     only_for_maker: tuple[Mapping[str, Any], ...]
 
 
-@dataclass
-class _Sources:
-    ids: set[str] = field(default_factory=set[str])
-    # One of the records that each query counted, the same one each time.
-    one_of: dict[str, str] = field(default_factory=dict[str, str])
-
-    def of(self, definition: Definition, anchor: TimeAnchor) -> _Noting:
-        return _Noting(RecordsSource(definition, anchor), self)
-
-
-@dataclass(frozen=True)
-class _Noting:
-    """A ``TileSource`` that keeps which records its numbers come from."""
-
-    inner: RecordsSource
-    sources: _Sources
-
-    async def run(self, viewer: Viewer, run: QueryRun, deadline: float) -> RunOutcome:
-        outcome = await self.inner.run(viewer, run, deadline)
-        if outcome.result is not None and (counted := outcome.result.matched_ids):
-            self.sources.ids |= counted
-            self.sources.one_of[run.query] = min(counted)
-        return outcome
-
-    async def holds_role(self, viewer: Viewer, deadline: float) -> HoldsRole:
-        return await self.inner.holds_role(viewer, deadline)
-
-
 async def make_report(
     definition: Definition, viewer_of: Callable[[], Awaitable[Viewer]], limits: Limits, *, org_id: str, user_id: str,
     graph: Any, blobs: Any, config_service: ConfigurationService,  # noqa: ANN401 - IGraphDBProvider, BlobStorage
@@ -146,7 +114,7 @@ async def make_report(
     RecordsChanged, and what ``evaluator.answer`` and ``answer_description`` raise; nothing is stored then."""
     if not await dashboards_on(config_service):
         raise ReportsOff
-    sources = _Sources()
+    sources = RecordsRead()
     viewer, described, bodies = await _answers(definition, viewer_of, limits, sources, org_id=org_id, user_id=user_id)
     shown = {tile["tile"]: tile for body in bodies for tile in body["tiles"]}
     refs = [listed.get("id", place) for place, listed in enumerate(definition.data["tiles"])]
@@ -205,7 +173,7 @@ async def _people_on(viewer: Viewer, definition: Definition, one_of: Mapping[str
 
 
 async def _answers(
-    definition: Definition, viewer_of: Callable[[], Awaitable[Viewer]], limits: Limits, sources: _Sources, *, org_id: str,
+    definition: Definition, viewer_of: Callable[[], Awaitable[Viewer]], limits: Limits, sources: RecordsRead, *, org_id: str,
     user_id: str,
 ) -> tuple[Viewer, dict[str, Any], list[dict[str, Any]]]:
     """Who looked, what each tile counts, and the answers of the whole page, asked for as a page asks, all of one viewer: one access, one
@@ -229,7 +197,7 @@ async def _answers(
         async with turns:
             return await body_of(answer(
                 Asked(definition, tuple(tiles)), the_viewer, limits, org_id=org_id, user_id=user_id, started=clock.monotonic(),
-                source_of=sources.of))
+                source_of=sources.source))
 
     try:
         # Each ends by itself, so that every place in the limits is given back.
@@ -310,7 +278,7 @@ class _Told:
         if word.kind == "person" and word.text in self.known:
             return {"kind": "person", "id": self.person(word.text)}
         if word.kind == "person":
-            word = _A_PERSON
+            word = A_PERSON
         elif word.kind in _UNNAMED and self.names.get(QueryKey(word.kind, word.text)) is None:
             word = _UNNAMED[word.kind]
         (said,) = named((word,), self.name)

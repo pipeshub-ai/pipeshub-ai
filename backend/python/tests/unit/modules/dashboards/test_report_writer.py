@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
 
@@ -16,6 +16,7 @@ from app.modules.dashboards import report as writer
 from app.modules.dashboards.contract import read_stored
 from app.modules.dashboards.limits import LimitsUnavailable, OverLimit
 from app.modules.dashboards.report import RecordsChanged, ReportsOff, TooManySources
+from app.services.artifact_registry import versioning
 from app.services.artifact_registry.erasure import ArtifactEraser
 from app.services.artifact_registry.versioning import VersionSyncError
 from tests.support.log_capture import assert_text_free
@@ -24,6 +25,9 @@ from tests.unit.modules.dashboards.reports import ARTIFACTS, RECORDS, TILE, Plac
 from tests.unit.modules.dashboards.worlds import TICKETS, tickets
 from tests.unit.modules.retrieval.record_query_reference import tiles as t
 from tests.unit.modules.retrieval.record_query_reference import world as w
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 ME = t.Request(w.ADMIN)
 NUMBER = {**TILE, "type": "number"}
@@ -63,7 +67,7 @@ async def test_a_report_holds_what_the_page_shows_and_needs_nothing_else(monkeyp
     record = place.graph.nodes[RECORDS][report.artifact_id]
     assert record["mimeType"] == "application/vnd.pipeshub.dashboard-snapshot+json"
     file = place.blobs.documents[record["externalRecordId"]]
-    assert (file["content_type"], file["folder"]) == ("application/json", "dashboards/reports")
+    assert (file["content_type"], file["folder"]) == ("application/json", "dashboards/reports/files")
 
 
 async def test_the_name_tells_when_and_nothing_else(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -494,6 +498,28 @@ def _nothing_left(place: Place) -> None:
     assert not place.graph.nodes[ARTIFACTS]
     assert not [r for r in place.graph.nodes[RECORDS].values() if r["recordType"] == "ARTIFACT"]
     assert not place.graph.edges[CollectionNames.PERMISSION.value]
+
+
+async def test_what_its_owner_may_open_is_read_anew_once_a_report_was_taken_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Their edge was there until the write after it failed: what was read of their access meanwhile holds the report."""
+    place, told = Place(tickets("a", 2)), []
+    real = place.graph.batch_create_edges
+
+    async def notify(org_id: str | None = None, *, user_ids: Iterable[str] = ()) -> None:
+        told.append((org_id, list(user_ids)))
+        _nothing_left(place)
+
+    async def fails(edges: list[dict[str, Any]], collection: str, **more: Any) -> Any:  # noqa: ANN401
+        if collection == CollectionNames.IS_OF_TYPE.value:
+            assert place.graph.edges[CollectionNames.PERMISSION.value]
+            raise ConnectionError("graph down")
+        return await real(edges, collection, **more)
+
+    monkeypatch.setattr(place.graph, "batch_create_edges", fails)
+    monkeypatch.setattr(versioning, "notify_principals_changed", notify)
+    with served.serving(monkeypatch), pytest.raises(ConnectionError):
+        await place.make(_of(NUMBER), ME)
+    assert told == [(w.ORG, [ME.asker])]
 
 
 @pytest.mark.parametrize("at", ["storing the file", "writing the graph", "looking at it again"])
