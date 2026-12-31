@@ -98,6 +98,10 @@ def test_a_branch_applies_to_none_of_several_repositories() -> None:
     assert code_branch(FilterCollection.from_dict({**_repos("repo_ids", 1), **branch})) == "release/1"
     assert code_branch(FilterCollection.from_dict({**_repos("repo_ids", 2), **branch})) is None
     assert code_branch(FilterCollection.from_dict({**_repos("project_ids", 3), **branch})) is None
+    # A blank entry is no repository, as the save check counts: the one real repository keeps its branch.
+    blank = {"repo_ids": {"operator": "in", "type": "multiselect", "value": ["acme/r0", ""]}}
+    assert sync_filter_selection_problems(_schema("repo_ids"), {**blank, **branch}) == []
+    assert code_branch(FilterCollection.from_dict({**blank, **branch})) == "release/1"
 
 
 @pytest.mark.parametrize("key", ["repo_ids", "project_ids"])

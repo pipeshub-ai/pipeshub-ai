@@ -1213,7 +1213,8 @@ def selected_repo_count(sync_filters: FilterCollection | None) -> int:
     """How many repositories a code connector's parsed sync filters select (0 when none, or not a code connector)."""
     if not sync_filters:
         return 0
-    return max((len(v) for key in _REPO_SELECTION_KEYS
+    # Blanks do not count, as in the save guard (sync_filter_selection_problems).
+    return max((len(_selected_ids(list(v))) for key in _REPO_SELECTION_KEYS
                 if isinstance(v := sync_filters.get_value(key, default=None), (list, tuple))), default=0)
 
 
