@@ -136,7 +136,6 @@ class TestBuiltinValues:
     def test_unknown_channel_and_score_are_unread(self) -> None:
         values, unread = builtin_values({"id": 502, "via": {"channel": 9999},
                                          "satisfaction_rating": {"score": "great"}}, NAMES)
-        assert "via_channel" not in values and "satisfaction" not in values
         assert {"via_channel", "satisfaction"} <= unread
         assert values["via_channel"] is values["satisfaction"] is Unreadable.READ_FAILED
 
