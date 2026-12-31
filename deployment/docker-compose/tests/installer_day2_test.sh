@@ -2088,6 +2088,14 @@ for ask in "--enable-engines" "--disable-engines" "--upgrade --enable-engines --
   check "  $ask with a 1.x image in a file of COMPOSE_FILE: refused" "$rc:$out" "which a file in COMPOSE_FILE or PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
   check_exact "    after reading that file" "$(grep -c -- '-f docker-compose.yml -f site.yml .*config pipeshub-ai' "$DOCKER_LOG") $(grep -c ' up ' "$DOCKER_LOG")" "1 0"
 done
+# --add-claude-code starts nothing, and reads the image of the saved tag.
+for named in COMPOSE_FILE=docker-compose.yml:custom.yml PIPESHUB_COMPOSE_OVERRIDES=custom.yml; do
+  work="$TMP_ROOT/override-claude-${named%%=*}"; custom_image "$work" mirror.local/app:1.3.0
+  sed -i.bak -e 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' -e '/^PIPESHUB_COMPOSE_OVERRIDES=/d' "$work/.env"; echo "$named" >>"$work/.env"
+  OVERRIDE_IMAGE=mirror.local/app:1.3.0 HAVE="redis:7 mongo:8 mirror.local/app:1.3.0 pipeshubai/pipeshub-ai:2.0.0" HEALTHY=1 run_in "$work" --add-claude-code --yes
+  refute "  --add-claude-code with a 1.x image in a file of ${named%%=*}: not refused for it" "$out" "is of 1.x"
+  check "    and goes on to its own steps" "$out" "Claude Code"
+done
 work="$TMP_ROOT/override-other"; custom_image "$work" mirror.local/app:2.0.0
 left_as_is "  an override that names no image leaves IMAGE_TAG=1.3.0 refused" "$work" --yes
 work="$TMP_ROOT/mine-reposwitch"; new_install "$work" slim; rm -f "$DOCKER_LOG.pulled"

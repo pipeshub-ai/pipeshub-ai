@@ -5347,7 +5347,6 @@ ${stay}"
 # Whether this run starts the files that COMPOSE_FILE in .env names (engines_compose_files): the runs that switch engines.
 reads_saved_compose_file() {
   [[ -n "${SAVED_COMPOSE_FILE:-}" ]] || return 1
-  if $FLAG_ADD_CLAUDE_CODE; then return 0; fi
   if $FLAG_UPGRADE; then $FLAG_ENABLE_ENGINES; return; fi
   { $FLAG_ENABLE_ENGINES || $FLAG_DISABLE_ENGINES; } && ! $FLAG_RECONFIGURE
 }
@@ -5369,6 +5368,8 @@ app_image_of_overrides() { # args: tag
 _OVERRIDE_PULLED=""
 judge_override_image() { # args: tag
   local image tag="" major named_in=PIPESHUB_COMPOSE_OVERRIDES
+  # It starts nothing, and reads the image of the saved tag (engines_app_image).
+  ! $FLAG_ADD_CLAUDE_CODE || return 1
   ! reads_saved_compose_file || named_in="COMPOSE_FILE or PIPESHUB_COMPOSE_OVERRIDES"
   image="$(app_image_of_overrides "$1")"
   [[ -n "$image" ]] || return 1
