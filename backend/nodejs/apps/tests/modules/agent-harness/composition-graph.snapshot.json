@@ -17544,6 +17544,7 @@
       "get": "function"
      }
     },
+    "recordAccess": "fake:recordAccess",
     "runs": {
      "class": "SessionRunService",
      "clock": "function",

@@ -13,6 +13,7 @@ import {
   AGENT_HARNESS_RETENTION_SWEEPER,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_ENGINE_PROFILES,
+  AGENT_HARNESS_RUN_FOLLOWUPS,
   AGENT_HARNESS_RUN_SWEEPER,
   AGENT_HARNESS_SCHEDULE_FIRER,
   AGENT_HARNESS_SCHEDULES,
@@ -36,6 +37,13 @@ import {
   PrincipalDeactivation,
 } from '../../../src/modules/agent-harness/application/principal-deactivation';
 import { shareUserDeactivation } from '../../../src/app';
+import type {
+  ReadFollowups,
+  RunFollowupsService,
+} from '../../../src/modules/agent-harness/application/run-followups-service';
+import type { AnswerChoices } from '../../../src/modules/agent-harness/domain/followups';
+import type { RecordReadAccess } from '../../../src/modules/agent-harness/ports/record-access';
+import { sourceKey } from '../../../src/modules/agent-harness/projection/citation-source';
 
 const dependencies = (
   extra: Partial<AgentHarnessDependencies> = {},
@@ -169,6 +177,37 @@ describe('agent harness composition (bindAgentHarness)', () => {
       bindAgentHarness(container, dependencies());
       expect(await engineAuthorityOf(container)('org-1')).to.equal(null);
     });
+  });
+
+  it("gives the follow-ups read the app's record check, so a block's record option shows a reader who can read it", async () => {
+    const asked: string[] = [];
+    const recordAccess: RecordReadAccess = {
+      decide: async ({ authorization, sources }) => {
+        asked.push(authorization);
+        return new Map(
+          sources.flatMap((s) =>
+            s.kind === 'indexed' && s.recordId === 'r1' ? [[sourceKey(s), 'readable'] as const] : [],
+          ),
+        ) as never;
+      },
+    };
+    const container = new Container();
+    bindAgentHarness(container, dependencies({ recordAccess }));
+    const block: AnswerChoices = { id: 'b1', label: 'Pick one', options: [{ id: 'o1', recordId: 'r1' }] };
+    // The block as a read finds it on a completed run; the run lookup around it has its own tests.
+    const service = container.get<RunFollowupsService>(AGENT_HARNESS_RUN_FOLLOWUPS) as unknown as {
+      asRead(
+        followups: [],
+        block: AnswerChoices,
+        orgId: string,
+        runId: string,
+        authorization: string,
+      ): Promise<ReadFollowups>;
+    };
+    const seen = await service.asRead([], block, 'org-1', 'run-1', 'Bearer reader');
+    expect(seen.answerChoices?.options.map((o) => o.id)).to.deep.equal(['o1']);
+    expect(seen).to.not.have.property('recordAccessUnchecked');
+    expect(asked).to.deep.equal(['Bearer reader']);
   });
 });
 
