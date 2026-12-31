@@ -175,8 +175,9 @@ PipesHub plans to remove ArangoDB as a graph database in 3.0. PostgreSQL holds t
 #### Move an ArangoDB install to PostgreSQL
 
 One command moves the documents (MongoDB) and the graph (ArangoDB) of a Docker Compose install. Search vectors, settings
-and uploaded files stay where they are. Upgrade to the latest 2.x release first: `./install.sh --upgrade --version X.Y.Z`
-(keep the `-slim` ending if `IMAGE_TAG` in `.env` has one). Without `--version`, an install pinned to a release stays on it.
+and uploaded files stay where they are. Upgrade to the latest 2.x release first, with its deployment files: see
+[Upgrading an existing Compose install](#upgrading-an-existing-compose-install). An install pinned to a release needs
+`--version X.Y.Z` to leave it (keep the `-slim` ending if `IMAGE_TAG` in `.env` has one).
 
 ```bash
 cd deployment/docker-compose                   # one-line installs: the install folder, ./pipeshub unless you chose another
@@ -215,9 +216,9 @@ scripts/move-arangodb-to-postgres.sh --back
 **After it succeeds**, sign in, search for something you know and open it. The old data stays in the volumes
 `<project>_mongodb_data` and `<project>_arango_data`: delete them only when you are sure. From the first start on PostgreSQL,
 what people add is only there, so going back then means restoring the backup ([BACKUP.md](BACKUP.md)) and losing what came
-after it.
+after it. After such a restore run `./install.sh --no-pull`: it starts MongoDB and ArangoDB again, which the move had taken out.
 
-**What it refuses**, with nothing changed: an install with custom sources, with a connector deletion under way, with an
+**What it refuses**, before the application stops and with no data moved: an install with custom sources, with a connector deletion under way, with an
 external MongoDB, with a Compose file of your own that sets `DATA_STORE` or `DOC_STORE`, or with anything in the documents or the graph that PostgreSQL would not hold exactly. `--check` names what
 is in the way. One case shows only during the copy: a link to a category, topic or language that no longer exists. The command
 names it: go back with `--back`, delete that link in ArangoDB, and run the command again.

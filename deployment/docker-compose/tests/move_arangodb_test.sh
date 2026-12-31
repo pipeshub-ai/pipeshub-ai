@@ -43,7 +43,7 @@ case "$args" in
   *" inspect -f {{index"*) case "$args" in *migrate*) echo "${MIGRATE_RELEASE:-}" ;; *) echo "${APP_RELEASE:-}" ;; esac ;;
   *" image inspect "*) [ -z "${NO_IMAGE:-}" ] ;;
   *" config --images "*) echo pipeshubai/pipeshub-migrate:latest ;;
-  *" config pipeshub-ai "*) [ -z "${BAD_FILES:-}" ] || { echo 'service "arango" has neither an image nor a build context' >&2; exit 15; }; printf '      DATA_STORE: %s\n      DOC_STORE: postgres\n' "${FINAL_STORE:-postgres}" ;;
+  *" config pipeshub-ai "*) [ -z "${BAD_FILES:-}" ] || { echo 'service "arango" has neither an image nor a build context' >&2; exit 15; }; printf '      DATA_STORE: %s\n' "${FINAL_STORE:-postgres}"; [ -n "${NO_DOC_STORE:-}" ] || echo '      DOC_STORE: "postgres"' ;;
   *" config --services "*) printf '%s\n' postgres pgbouncer arango ${SERVICES-mongodb redis} ;;
   *" pull "*) say pull ;;
   *" ps -q --status running "*) [ -z "${RUNNING:-}" ] || echo abc ;;
@@ -145,6 +145,8 @@ check_not "a PostgreSQL password in the shell does not create the logins: the en
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; FINAL_STORE=arangodb run --yes
 check "a file of the operator's own that names the old store is found before the application stops" "$RC $(steps)$OUT" "PipesHub would not run on PostgreSQL after the move"
 check_not "and nothing was stopped" "$(steps)" "app-off"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; NO_DOC_STORE=1 run --yes
+check "and one that takes a store's name out" "$RC $OUT" "PipesHub would not run on PostgreSQL after the move"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; BAD_FILES=1 run --yes
 check "one that changes a service the switch takes out: Compose's reason is shown" "$RC $OUT" 'PostgreSQL'"'"'s: service "arango" has neither'
 check_not "and nothing was stopped" "$(steps)" "app-off"
@@ -178,6 +180,11 @@ switched() { saved PIPESHUB_COMPOSE_OVERRIDES; }
 install; FAIL="pipeshub-backup create" run --yes
 check_eq "a failed backup: the app starts again on the old stores" "$RC $(steps)$(switched)" "1 schema|graph preflight|documents preflight|app-off|pipeshub-backup create|restart-arango|start-old"
 check_eq "without waiting for PostgreSQL" "$(wc -l <"$DATABASES" | tr -d ' ')" 1
+for state in readonly draining; do
+  install; FENCE=$state FAIL="pipeshub-backup create" run --yes
+  check_eq "and when an earlier run left MongoDB $state: it is writable first" "$RC $(steps)" "1 schema|graph preflight|app-off|pipeshub-backup create|migrate-to-postgres --reset|reopen|restart-arango|start-old"
+done
+install; FENCE=readonly REOPENED=readonly FAIL="pipeshub-backup create" run --yes; check_not "a MongoDB that stays read-only gets no app after a failed backup" "$(steps)" "start-old"
 install; FAIL="pipeshub-backup create|restart-arango" run --yes; check "and the reason is said even if that fails" "$OUT" "The backup failed"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; FAIL="graph verify --sample 50" run --yes; : >"$CALLS"; FAIL="pipeshub-backup create" run --yes
 check_eq "also when an earlier run left ArangoDB read-only: it is writable before the app starts on it" "$RC $(steps)" "1 graph preflight|app-off|pipeshub-backup create|restart-arango|start-old"

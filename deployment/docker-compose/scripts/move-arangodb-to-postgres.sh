@@ -206,8 +206,8 @@ fi
 # A file of the operator's own that names a store is read after the two of the switch, and would undo it.
 config="$("${SWITCHED[@]}" config pipeshub-ai 2>>"$LOG")" \
   || die "The files in PIPESHUB_COMPOSE_OVERRIDES do not work with PostgreSQL's: $(tail -n 1 "$LOG"). MongoDB and ArangoDB are no part of the install after the move, so a file of your own must not change them. Nothing was moved and the application was not stopped. Details: $LOG"
-stores="$(printf '%s\n' "$config" | sed -nE 's/^ +(DATA_STORE|DOC_STORE): *//p' | tr -d "\"'" | sort -u)"
-[ "$stores" = postgres ] || die "PipesHub would not run on PostgreSQL after the move: one of the files in PIPESHUB_COMPOSE_OVERRIDES sets DATA_STORE or DOC_STORE. Take that setting out. Nothing was moved and the application was not stopped."
+stores="$(printf '%s\n' "$config" | sed -nE 's/^ +(DATA_STORE|DOC_STORE): */\1=/p' | tr -d "\"'" | sort -u | paste -sd' ' -)"
+[ "$stores" = "DATA_STORE=postgres DOC_STORE=postgres" ] || die "PipesHub would not run on PostgreSQL after the move: one of the files in PIPESHUB_COMPOSE_OVERRIDES sets DATA_STORE or DOC_STORE. Take that setting out. Nothing was moved and the application was not stopped."
 # The tables have to be those of the release that runs here; a rolling tag (latest) can by now name a newer one.
 image="$("${DC[@]}" config --images pipeshub-migrate | grep migrate | head -n 1)"
 docker image inspect "$image" >/dev/null 2>&1 || "${DC[@]}" pull -q pipeshub-migrate >&2 || die "The image $image could not be pulled. Nothing was moved and the application was not stopped."
@@ -297,7 +297,11 @@ step "Stopping the application"
 app off
 if [ "$BACKUP" = 1 ]; then
   step "Backing up"
-  "$SCRIPTS/pipeshub-backup.sh" create || old_stores "The backup failed, so nothing was moved. The application is starting again."
+  "$SCRIPTS/pipeshub-backup.sh" create || {
+    # An earlier run that was cut short while it copied the documents left MongoDB read-only, and a copy that goes stale from here on.
+    [ "$state" = active ] || documents_back || stopped "The backup failed, and MongoDB could not be made writable again."
+    old_stores "The backup failed, so nothing was moved. The application is starting again."
+  }
   databases
 fi
 
