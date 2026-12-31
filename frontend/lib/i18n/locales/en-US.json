@@ -5699,6 +5699,7 @@
           "peopleUnread": "The last sync could not read all people in GitHub, so others may not be linked without being named here. The next sync tries again. If this stays, connect with an organization owner's account.",
           "unfinished": "A permission change did not finish cleanly. Ask whoever runs PipesHub to check this connector's permission index.",
           "stale": "Some items could not be checked by the faster search and are found by the classic search instead.",
+          "late": "Permission updates for this connector haven't finished in over a day. This can be normal for a very large connector. Otherwise, ask whoever runs PipesHub to check that the indexing service is running.",
           "sweep": "Permission updates keep failing for this connector. Ask whoever runs PipesHub to check its logs.",
           "other": "Something about this connector's permissions needs a person to look at it.",
           "unreadable": "The list of folders waiting to update can't be read. Ask whoever runs PipesHub to rebuild this connector's permission index. Search checks each result meanwhile."

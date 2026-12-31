@@ -15,7 +15,7 @@ import type { ConnectorInstance, PermissionFilter, PermissionFilterMode, Permiss
 const MAX_WARNINGS = 5;
 const MAX_NAMES = 10;
 const REFRESH_MS = 30_000;
-/** Not shown: the background sweep clears it, and search meanwhile checks access directly. An attempt that fails adds `sweep_failing`, which is shown. */
+/** Not shown: the background sweep clears it, and search meanwhile checks access directly. Attempts that keep failing add `sweep_failing`, and a day without finishing adds `not_finishing`; both are shown. */
 const REBUILDING = 'needs_full_pass';
 const FILTER_MODES: PermissionFilterMode[] = ['inherit', 'legacy', 'scopes'];
 
@@ -28,6 +28,7 @@ const ATTENTION_KEY: Record<string, string> = {
   writes_unreadable: 'unfinished',
   stale_points: 'stale',
   sweep_failing: 'sweep',
+  not_finishing: 'late',
 };
 
 /** The icon font renders its name as text, so it is hidden from screen readers: the sentence beside it carries the meaning. */
