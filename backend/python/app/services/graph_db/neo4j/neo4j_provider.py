@@ -31903,6 +31903,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
                     RETURN {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}} LIMIT 1
                   }}),
+                  message: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
+                    RETURN {{inThread: mg.inThread}} LIMIT 1
+                  }}),
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
                     RETURN {{channelType: cg.channelType, channelSharing: cg.channelSharing}} LIMIT 1
