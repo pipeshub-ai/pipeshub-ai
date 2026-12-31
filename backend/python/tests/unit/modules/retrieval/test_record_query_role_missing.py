@@ -89,10 +89,10 @@ async def test_a_connector_whose_roles_are_not_known_yet_decides_nothing() -> No
 
 
 async def test_a_chat_message_with_no_linked_author_is_not_said_to_wait_for_the_check() -> None:
-    """A writer of a chat message can lack an edge whatever the check finds, so asking again would not help."""
+    """A writer of a Slack message can lack an edge whatever the check finds, so asking again would not help."""
     g = WorkGraph()
-    for key, kind in (("M1", "MESSAGE"), ("T1", "TICKET")):
-        g.add(Node(key, key, record_type=kind), readable=True)
+    g.add(Node("M1", "M1", record_type="MESSAGE", connector_id="slack", connector_name=Connectors.SLACK.value), readable=True)
+    g.add(Node("T1", "T1", record_type="TICKET"), readable=True)
     g.carriers = {}
     nobody = {"person": {"role": "author", "missing": True}}
     q, result = await ask(g, [nobody])
@@ -103,6 +103,15 @@ async def test_a_chat_message_with_no_linked_author_is_not_said_to_wait_for_the_
     assert result.unknown == {"author": 1} and not result.roles_unchecked
     text = render(q, result)
     assert "Not checked yet" not in text and policy.ROLES_STILL_CHECKED not in text and policy.ROLES_NOT_JUDGED in text
+
+
+async def test_a_message_from_a_source_that_names_one_author_waits_for_the_check_as_a_ticket_does() -> None:
+    """Only the Slack connectors hold writers an edge can miss; another source's message names its one author."""
+    g = WorkGraph()
+    g.add(Node("M1", "M1", record_type="MESSAGE"), readable=True)
+    g.carriers = {}
+    _, result = await ask(g, [{"person": {"role": "author", "missing": True}}])
+    assert result.unknown == {"author": 1} == result.roles_unchecked
 
 
 async def test_two_roles_are_said_in_the_same_order_every_time() -> None:
