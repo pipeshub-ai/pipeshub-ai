@@ -25,7 +25,7 @@ def _types(source: bytes) -> list[tuple[str, str, str | None]]:
     pytest.param(b"package main\nfunc users(r *http.Request) { r.Context() }\nfunc main() { var r = gin.Default(); r.GET(\"/x\", h) }\n",
                  [("r", "Context", "http.Request"), ("gin", "Default", None), ("r", "GET", "=gin.Default()")], id="untyped-var"),
     pytest.param(b"package main\nfunc f(r *http.Request) { r.Context() }\nfunc g(rs []R) { for _, r := range rs { r.Run() } }\n",
-                 [("r", "Context", "http.Request"), ("r", "Run", None)], id="range"),
+                 [("r", "Context", "http.Request"), ("r", "Run", "=")], id="range"),
     pytest.param(b"package main\nfunc (c *Context) JSON() { c.Render() }\nfunc other() { c := cfg(); c.Load() }\n",
                  [("c", "Render", "Context"), ("c", "Load", "=cfg()")], id="method-receiver"),
     pytest.param(b"package main\nfunc main() { r := gin.Default(); http.HandleFunc(\"/\", func(w http.ResponseWriter, "
@@ -72,18 +72,18 @@ P = b"package m\n"
     pytest.param(P + b"func g(x *Other) { x.Go() }\nfunc f() { x := NewT(); x.Run() }\n",
                  [("x", "Go", "Other"), ("x", "Run", "=NewT()")], id="ctor-beats-other-param"),
     pytest.param(P + b"func newT() *T { return nil }\nfunc f() { newT := func() *U { return nil }; x := newT(); x.Run() }\n",
-                 [("x", "Run", None)], id="local-func-shadows-package-func"),
+                 [("x", "Run", "=")], id="local-func-shadows-package-func"),
     pytest.param(P + b"func f(store *S) { s := store.New(); s.Get() }\n",
-                 [("store", "New", "S"), ("s", "Get", None)], id="local-shadows-package-alias"),
+                 [("store", "New", "S"), ("s", "Get", "=")], id="local-shadows-package-alias"),
     pytest.param(P + b"func (c *Client) f() { { c.Do(); c := &Conf{}; c.Load() } }\n",
                  [("c", "Do", "Client"), ("c", "Load", "Conf")], id="use-before-declaration"),
     pytest.param(P + b"func f(r *Req, rs []X) { for _, r := range rs { r.Run() }; r.Ctx() }\n",
-                 [("r", "Run", None), ("r", "Ctx", "Req")], id="range-shadows-param"),
+                 [("r", "Run", "="), ("r", "Ctx", "Req")], id="range-shadows-param"),
     pytest.param(P + b"func f() (c *Client) { c.Do(); return }\n", [("c", "Do", "Client")], id="named-result"),
     pytest.param(P + b"func f(v *A, x any) { switch v := x.(type) { case *B: v.M() }; v.N() }\n",
-                 [("v", "M", None), ("v", "N", "A")], id="type-switch-alias"),
+                 [("v", "M", "="), ("v", "N", "A")], id="type-switch-alias"),
     pytest.param(P + b"func f(i *A) { for i := 0; i < 3; i++ { i.M() }; i.N() }\n",
-                 [("i", "M", None), ("i", "N", "A")], id="for-initializer"),
+                 [("i", "M", "="), ("i", "N", "A")], id="for-initializer"),
     pytest.param(P + b"func f(c *Client) { run := func() { c.Do() }; run() }\n", [("c", "Do", "Client")], id="closure-capture"),
     pytest.param(P + b"func (rt *RT) f() { rt.rt.RoundTrip() }\nfunc g() { mk().Run() }\n",
                  [("rt", "RoundTrip", "RT"), ("mk()", "Run", None)], id="chained-receiver-keeps-file-table"),
@@ -104,7 +104,7 @@ def test_the_type_table_records_each_functions_first_named_result() -> None:
 @pytest.mark.parametrize(("source", "expected"), [
     # A redeclaring `c, err :=` reads the outer `c` on its own right-hand side.
     pytest.param(b"package p\nfunc f(c *Client) { if true { c, err := c.Clone(); _ = err; c.Do() } }\n",
-                 [("c", "Clone", "Client"), ("c", "Do", None)], id="redeclare-reads-outer"),
+                 [("c", "Clone", "Client"), ("c", "Do", "=")], id="redeclare-reads-outer"),
     # `for _, v = range` assigns, it does not redeclare: v keeps its declared type.
     pytest.param(b"package p\nfunc f(v *P, vs []P) { for _, v = range vs { v.M() } }\n",
                  [("v", "M", "P")], id="range-assignment"),
@@ -113,4 +113,25 @@ def test_the_type_table_records_each_functions_first_named_result() -> None:
                  [("A()", "M", None)], id="shadowed-callee-chain"),
 ])
 def test_a_redeclared_assigned_or_shadowed_name_keeps_the_right_type(source: bytes, expected: list) -> None:
+    assert _types(source) == expected
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    # A local `type T = U` shadows the package's T: the literal says nothing of which Run.
+    pytest.param(b"package p\nfunc f() { type T = U; x := T{}; x.Run() }\n", [("x", "Run", "=")], id="local-type-alias"),
+    pytest.param(b"package p\nfunc f() { type T struct{}; var x T; x.Run() }\n", [("x", "Run", "=")], id="local-type-written"),
+    pytest.param(b"package p\nfunc f() { x := T{}; x.Run() }\n", [("x", "Run", "T")], id="package-type-literal"),
+    # Any spacing before `:=` declares the loop's own c.
+    pytest.param(b"package p\nfunc f(vs []*U) { c := &T{}; for _, c     := range vs { c.Run() } }\n",
+                 [("c", "Run", "=")], id="range-wide-spacing"),
+    # A grouped `var (..)` sees its earlier specs: the local New shadows the package's.
+    pytest.param(b"package p\nfunc New() *T { return nil }\nfunc f() { var (\n New = func() *U { return nil }\n x = New()\n)\n"
+                 b" x.Run() }\n", [("x", "Run", "=")], id="grouped-var-sees-earlier-spec"),
+    pytest.param(b"package p\nfunc New() *T { return nil }\nfunc f() { var (\n x = New()\n New = 1\n)\n x.Run() }\n",
+                 [("x", "Run", "=New()")], id="grouped-var-not-later-spec"),
+    # A range variable named like an imported package is bound, not the package.
+    pytest.param(b"package p\nimport \"example.org/client\"\nfunc f(values []*Client) { for _, client := range values "
+                 b"{ client.Do() } }\n", [("client", "Do", "=")], id="range-shadows-import"),
+])
+def test_a_local_type_spacing_grouped_spec_or_import_shadow(source: bytes, expected: list) -> None:
     assert _types(source) == expected

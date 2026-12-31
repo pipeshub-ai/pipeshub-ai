@@ -180,3 +180,31 @@ async def test_a_dot_import_that_does_not_define_the_callee_keeps_the_packages_o
                                   b"func TestY() { x := New(); x.Run(); Other() }\n"})
     await _build(graph)
     assert "p/t.go::method:T.Run" in _targets(graph, CALLS, "p/y_test.go")
+
+
+@pytest.mark.asyncio
+async def test_a_method_before_the_callee_in_its_file_does_not_hide_it(graph, go_repo) -> None:
+    await go_repo({"p/t.go": _TU,
+                   "p/a.go": b"package p\n\nfunc (t *T) Make() *T { return t }\n\nfunc Make() *U { return nil }\n\n"
+                             b"func f() { x := Make(); x.Run() }\n"})
+    await _build(graph)
+    assert "p/t.go::method:U.Run" in _targets(graph, CALLS, "p/a.go")
+
+
+@pytest.mark.asyncio
+async def test_an_outside_dot_import_in_a_test_file_leaves_the_bare_callee_untyped(graph, go_repo) -> None:
+    # `. "example.org/external/q"` may define New: the package's own New (a *T) is not known to be the callee.
+    await go_repo({"p/t.go": _TU, "p/n.go": b"package p\n\nfunc New() *T { return nil }\n",
+                   "p/y_test.go": b'package p_test\n\nimport . "example.org/external/q"\n\n'
+                                  b"func TestY() { x := New(); x.Run() }\n"})
+    await _build(graph)
+    assert "p/t.go::method:T.Run" not in _targets(graph, CALLS, "p/y_test.go")
+
+
+@pytest.mark.asyncio
+async def test_a_range_value_named_like_an_imported_package_is_not_the_package(graph, go_repo) -> None:
+    await go_repo({"client/c.go": b"package client\n\nfunc Do() {}\n",
+                   "app/a.go": b'package app\n\nimport "example.com/app/client"\n\ntype Client struct{}\n\n'
+                               b"func f(values []*Client) { for _, client := range values { client.Do() } }\n"})
+    await _build(graph)
+    assert "client/c.go::function:Do" not in _targets(graph, CALLS, "app/a.go")

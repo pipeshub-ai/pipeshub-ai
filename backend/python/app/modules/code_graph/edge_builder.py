@@ -761,6 +761,7 @@ class _Builder:
         self._named_memo: dict[tuple[str, str | None], list[str]] = {}
         self._named_from_memo: dict[tuple[str, str | None, str | None], str | None] = {}
         self._top_level_memo: dict[tuple[str, str], str | None] = {}
+        self._go_function_memo: dict[tuple[str, str], str | None] = {}
         self._bases_memo: dict[str, list[str]] = {}
         # Ruby: type -> (base, how it is reached: "inherit", "include" or "extend"), beside `_bases_memo`.
         self._base_vias: dict[str, list[tuple[str, str]]] = {}
@@ -1014,6 +1015,11 @@ class _Builder:
             if not target_file:
                 # A bare specifier (`react`, `os`) resolves to no repo file.
                 self.result.external_refs += 1
+                if family == "go" and not local and relation == RecordRelations.IMPORTS_FROM.value:
+                    # `. "example.org/q"` (the parse does not tell it from `_`): an outside package may define a bare
+                    # callee, which `_go_call_result` then cannot tell from the package's own.
+                    self.module_bindings.setdefault(from_file or "", {})["."] = self._unplaced(
+                        specifier, from_file or "", family)
                 continue
             if family == "go":
                 # A Go import names a package, a folder of files: an edge to each of its non-test files.
@@ -2784,6 +2790,8 @@ class _Builder:
         """`x := F(); x.m()` (the parser's `=F()`, `=pkg.F()`, `=F()#k` for result k): m on F's declared result,
         read and resolved in F's own file. A callee outside the repo, ambiguous or without a recorded result leaves
         no edge: never the file table's guess by the receiver's name, which is another function's variable."""
+        if not call:   # `=`: a local the parser saw bound but could not type; never the package of that name
+            return None, CONFIDENCE_INFERRED, None
         call_file = self.index.file_by_record[record_id] or ""
         call, _, position = call.partition("#")
         qualifier, _, function = call.removesuffix("()").rpartition(".")
@@ -2793,22 +2801,34 @@ class _Builder:
             # A _test.go file sees its own names and its package's other test files' helpers too.
             folder = call_file.rpartition("/")[0]
             bound = {v.rpartition("/")[0] for v in self.module_bindings.get(call_file, {}).values() if isinstance(v, str)}
-            if any(f.rpartition("/")[0] not in bound and (hit := self._top_level_in_file(f, function))
-                   and self._kind(hit) == "function" for f in self.module_imports.get(call_file, ())):
+            if "." in self.module_bindings.get(call_file, {}) or any(
+                    f.rpartition("/")[0] not in bound and self._go_function_in_file(f, function)
+                    for f in self.module_imports.get(call_file, ())):
                 # A package imported with no name (`. "q"`) that defines F: in a `package p_test` file F is q's, and
                 # the builder does not know the package clause, so neither p's F nor q's is taken.
                 files = []
             files = [call_file, *files, *sorted({
                 f for cid in self.index.candidates(function) if (f := self.index.file_by_block[cid] or "") != call_file
                 and f.endswith("_test.go") and f.rpartition("/")[0] == folder})]
-        # A method is top-level in Go too (`func (t *T) Make()`): only functions are callees here.
-        hits = [hit for f in files if (hit := self._top_level_in_file(f, function)) and self._kind(hit) == "function"]
+        hits = [hit for f in files if (hit := self._go_function_in_file(f, function))]
         row = self.index.rows[hits[0]] if len(hits) == 1 else None
         key = f"{function}()" + (f"#{position}" if position else "")
         returned = self._types(row.record_id).get(key) if row is not None else None
         if not returned:
             return None, CONFIDENCE_INFERRED, None
         return self._resolve_go_method(returned, name, row.record_id)
+
+    def _go_function_in_file(self, file_path: str, name: str) -> str | None:
+        """The top-level function *name* of a Go file. A method is top-level in Go too (`func (t *T) Make()`), and may
+        come first: only functions are callees here."""
+        key = (file_path, name)
+        if key not in self._go_function_memo:
+            record = self.index.record_by_file[file_path]
+            self._go_function_memo[key] = next(
+                (candidate for candidate in (self.index.blocks_by_record[record] or ())
+                 if (row := self.index.rows[candidate]) and row.name == name and self._kind(candidate) == "function"
+                 and self._at_module_scope(row) and candidate not in self.index.shadowed), None)
+        return self._go_function_memo[key]
 
     def _promoted_method(self, owner: str, name: str) -> str | None:
         """Go: `m` on a struct, else on what it embeds, depth by depth. The shallowest single

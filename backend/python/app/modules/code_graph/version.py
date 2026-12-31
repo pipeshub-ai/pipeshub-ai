@@ -78,7 +78,8 @@ PARSER_VERSION = "2026.12.13"
 # (`import com.acme.Other as Config` is `com.acme.Other`).
 # go 2026.12.31: a receiver is typed by the declaration that reaches it, block by block (never another function's
 # same-named parameter); `x := F()` / `x := pkg.F()` give `=F()` / `=pkg.F()`, which the builder types from F's
-# declared first result, recorded in the type table as `F()`.
+# declared first result, recorded in the type table as `F()`; a local bound with no usable type is `=` (never the
+# imported package of that name).
 LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29",
                                             "go": "2026.12.31"}
 

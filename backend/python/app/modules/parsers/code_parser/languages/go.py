@@ -9,8 +9,11 @@ of `r := gin.Default()` in `main`.
 A declaration gives its written type (`var c Client`), a literal's type (`&T{}`, `T{}`, `new(T)`), or `=F()` /
 `=pkg.F()` for a value from a plain function call (`x := F(..)`, `x, err := pkg.F(..)`), which the builder types
 from the callee's declared first result. Any other binding (`:=` from a method, `range`, `case v := <-ch`, a
-type-switch alias) is bound but untyped: it shadows, and the call gets no type. A call whose function or package
-name a local binding reaches is not typed (`newT := func() *U {..}; x := newT()`).
+type-switch alias, a local `type`) is bound but untyped: it shadows, and the call gets `=`, which the builder
+leaves unresolved (never the imported package of that name). A call whose function or package name a local binding
+reaches is not typed (`newT := func() *U {..}; x := newT()`), nor a written or literal type a local name reaches
+(`type T = U; x := T{}`). A `var`/`const` name is visible after its own spec, so a grouped `var (..)` sees its earlier
+specs.
 """
 from __future__ import annotations
 
@@ -27,6 +30,8 @@ __all__ = ["receiver_type", "type_table"]
 _FUNCS = frozenset({"function_declaration", "method_declaration", "func_literal"})
 _MISSING = object()
 _PACKAGE = ("go", "package")   # the scopes cache's key for this file's package-level vars
+_WRITTEN, _LITERAL = -1, -2    # positions of a written type (`var c T`) and a literal's (`&T{}`), resolved in scope
+_BOUND = "="                   # a binding with no type the builder can use
 
 
 def _text(node: Node, src: bytes) -> str:
@@ -73,8 +78,9 @@ def _value(values: list[Node], names: int, k: int, src: bytes) -> str | tuple[No
         value, position = values[0], k
     else:
         return None
-    literal = _literal_type(value, src) if position == 0 else None
-    return literal or ((value, position) if value.type == "call_expression" else None)
+    if position == 0 and _literal_type(value, src):
+        return value, _LITERAL
+    return (value, position) if value.type == "call_expression" else None
 
 
 def _declare(stmt: Node, src: bytes, here: set[str], reuse: dict, add) -> None:  # noqa: ANN001
@@ -95,18 +101,23 @@ def _declare(stmt: Node, src: bytes, here: set[str], reuse: dict, add) -> None: 
             typ = spec.child_by_field_name("type")
             value = spec.child_by_field_name("value")
             values = value.named_children if value is not None else []
-            for k, ident in enumerate(names):
+            for k, ident in enumerate(names):   # visible after its own spec (the lookup compares the use's offset)
                 if spec.type != "var_spec":
-                    add(_text(ident, src), None)
+                    add(_text(ident, src), None, spec.end_byte)
                 else:
-                    add(_text(ident, src), _typed(typ, src) if typ is not None else _value(values, len(names), k, src))
+                    add(_text(ident, src), (typ, _WRITTEN) if typ is not None else _value(values, len(names), k, src),
+                        spec.end_byte)
+    elif kind == "type_declaration":
+        for spec in stmt.named_children:
+            if spec.type in ("type_spec", "type_alias") and (name := spec.child_by_field_name("name")) is not None:
+                add(_text(name, src), None)
     elif kind == "for_clause":
         init = stmt.child_by_field_name("initializer")
         if init is not None:
             _declare(init, src, here, reuse, add)
     elif kind in ("range_clause", "receive_statement"):
         left = stmt.child_by_field_name("left")
-        if left is not None and b":=" in src[left.end_byte:stmt.end_byte][:4]:
+        if left is not None and any(c.type == ":=" for c in stmt.children):
             for ident in _idents(left):
                 add(_text(ident, src), None)
     elif kind == "expression_list" and stmt.parent is not None and stmt.parent.type == "type_switch_statement" \
@@ -169,7 +180,9 @@ def _lookup(node: Node, name: str, src: bytes, scopes: dict) -> object:
                 return found
         else:
             starts, values = _declarations(parent, src, scopes).get(name, ((), ()))
-            at = bisect_left(starts, child.start_byte)   # declared in an earlier statement only
+            # Declared in an earlier statement only; in a `var`/`const` declaration, in an earlier spec.
+            at = bisect_left(starts, node.start_byte if child.type in ("var_declaration", "const_declaration")
+                             else child.start_byte)
             if at:
                 return values[at - 1]
         child, parent = parent, parent.parent
@@ -195,7 +208,14 @@ def _call_mark(call: Node, position: int, src: bytes, scopes: dict) -> str | Non
 
 
 def _resolved(value: str | tuple[Node, int] | None, src: bytes, scopes: dict) -> str | None:
-    return value if value is None or isinstance(value, str) else _call_mark(*value, src, scopes)
+    if value is None or isinstance(value, str):
+        return value
+    node, position = value
+    if position >= 0:
+        return _call_mark(node, position, src, scopes)
+    name = _typed(node, src) if position == _WRITTEN else _literal_type(node, src)
+    # `type T = U; x := T{}`: a local name the type's head reaches is not the package's type.
+    return name if name and _lookup(node, name.partition(".")[0], src, scopes) is _MISSING else None
 
 
 def _package_var(root: Node, name: str, src: bytes, scopes: dict) -> str | None:
@@ -204,7 +224,7 @@ def _package_var(root: Node, name: str, src: bytes, scopes: dict) -> str | None:
         found: dict[str, list] = {}
         for decl in root.named_children:
             if decl.type == "var_declaration":
-                _declare(decl, src, set(), {}, lambda n, v: found.setdefault(n, []).append(v))
+                _declare(decl, src, set(), {}, lambda n, v, *_: found.setdefault(n, []).append(v))
         scopes[_PACKAGE] = found
     types = {_resolved(v, src, scopes) for v in scopes[_PACKAGE].get(name, ())}
     return types.pop() if len(types) == 1 else None
@@ -223,7 +243,7 @@ def receiver_type(call: Node, src: bytes, scopes: dict, cfg: LanguageConfig, fil
     name = _text(operand, src)
     found = _lookup(call, name, src, scopes)
     if found is not _MISSING:
-        return _resolved(found, src, scopes)
+        return _resolved(found, src, scopes) or _BOUND
     root = call
     while root.parent is not None:
         root = root.parent
