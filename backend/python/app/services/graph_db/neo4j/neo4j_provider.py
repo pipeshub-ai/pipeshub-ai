@@ -1448,7 +1448,6 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 # SEEK, because a plain hint lets it scan the whole index (every org's records) and filter.
 _RECORD_UNDECIDED_INDEX = "record_org_extraction_status"
 _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
-_RECORD_COMMENTERS_PARTIAL_INDEX = "record_org_commenters_partial"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The unique id index of records (``_unique_id_constraint``): a by-id read of a page names it so the org tested beside the id cannot move the seek to (orgId, id).
 _RECORD_ID_INDEX = "record_id_unique"
@@ -2744,12 +2743,6 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             "FOR (n:Record) ON (n.orgId, n.extractionStatus)"
         )
 
-        # COMPOSITE: orgId + commentersPartial. The record query's commenter probe seeks the org's records whose
-        # commenters may be a lower bound (commenters.COMMENTERS_PARTIAL_FIELD): few once a connector's backfill ran.
-        indexes.append(
-            f"CREATE INDEX {_RECORD_COMMENTERS_PARTIAL_INDEX} IF NOT EXISTS "
-            "FOR (n:Record) ON (n.orgId, n.commentersPartial)"
-        )
 
         # SINGLE: parsingStatus. The indexing service's stale-record recovery
         # pages on it every tick; unindexed, each tick scans every Record.
