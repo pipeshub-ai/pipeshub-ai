@@ -51,7 +51,7 @@ def test_value_fields_list_their_values() -> None:
     assert "RESOLVED" in field("status").values and "HIGHEST" in field("priority").values
     assert field("deal_outcome").values == ("WON", "LOST", "OPEN")
     # Free value fields hold the source's own names (types, labels, releases), which describe lists.
-    free = {"item_type", "labels", "component", "release", "iteration", "milestone", "health"}
+    free = {"item_type", "labels", "component", "release", "iteration", "milestone", "health", "extension"}
     assert {n for n, f in FIELDS.items() if f.kind is FieldKind.VALUE and f.store is not Store.RECORD
             and not f.values} == free
 

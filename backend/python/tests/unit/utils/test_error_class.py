@@ -14,6 +14,7 @@ import asyncpg.exceptions as asyncpg_exceptions
 import httpx
 import pytest
 import redis.exceptions as redis_exceptions
+from google.auth.exceptions import RefreshError
 
 from app.agent_loop_lib.core.exceptions import RunCancelled, TransportError
 from app.agents.mcp.errors import MCPHttpStatusError
@@ -220,6 +221,16 @@ class TestOAuth:
     def test_mcp_oauth_error(self) -> None:
         assert EC.classify_error(MCPOAuthError("x", error_code="invalid_grant")) == "auth_expired"
         assert EC.classify_error(MCPOAuthError("x", error_code="invalid_client")) == "misconfigured"
+
+    @pytest.mark.parametrize(("args", "cls"), [
+        (("invalid_grant: Token has been expired or revoked.", {"error": "invalid_grant"}), "auth_expired"),
+        (("invalid_client: The OAuth client was not found.", {"error": "invalid_client"}), "misconfigured"),
+        (("internal_failure", {"error": "internal_failure"}), "internal"),
+        (("no answer", "<html>502</html>"), "internal"),
+        ((), "internal"),
+    ])
+    def test_google_refresh_error(self, args: tuple[object, ...], cls: str) -> None:
+        assert EC.classify_error(RefreshError(*args)) == cls
 
     def test_text_markers_need_an_error_code(self) -> None:
         assert EC.classify_error(ValueError("invalid_grant")) == "internal"

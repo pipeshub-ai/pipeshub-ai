@@ -75,11 +75,11 @@ NOT_WRITTEN, STORED_BEFORE, NOT_READ = (
 @pytest.mark.parametrize(("kind", "fields", "node", "reason"), [
     ("TICKET", ("labels", "state_category"), {}, NOT_WRITTEN),
     ("PROJECT", ("state_category",), {}, NOT_WRITTEN),
-    ("PULL_REQUEST", ("state_category",), {}, NOT_WRITTEN),
+    ("PULL_REQUEST", ("labels", "state_category"), {}, NOT_WRITTEN),
     ("TICKET", ("labels", "component", "release", "iteration"), {"ticket": {"status": "OPEN"}}, STORED_BEFORE),
     ("MAIL", ("labels",), {}, NOT_READ),
     ("GROUP_MAIL", ("labels",), {}, NOT_READ),
-    ("PULL_REQUEST", ("labels",), {"pullRequest": {"status": "OPEN", "labels": ["done"]}}, NOT_READ),
+    ("PULL_REQUEST", ("labels",), {"pullRequest": {"status": "OPEN"}}, STORED_BEFORE),
     ("DEAL", ("state_category",), {"deal": {"isClosed": True, "isWon": True}}, NOT_READ),
     ("COMMENT", ("state_category",), {}, NOT_READ),
     ("INLINE_COMMENT", ("state_category",), {}, NOT_READ),
