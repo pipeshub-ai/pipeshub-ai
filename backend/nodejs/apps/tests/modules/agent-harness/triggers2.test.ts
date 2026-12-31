@@ -546,7 +546,7 @@ describe('TRIGGERS2 TR-07: completion notices', () => {
     });
     expect(broken.w.notifier.ends).to.have.length(1);
     expect(broken.w.notifier.ends[0]).to.not.have.property('digest');
-    expect(broken.w.logs.map((l) => l.event)).to.include('schedule.run_digest_failed');
+    expect(broken.w.logs.find((l) => l.event === 'schedule.run_digest_failed')?.meta).to.include({ outcome: 'failure' });
   });
 
   it('TR-07: a run expired at its deadline is still told (the watch outlives the deadline)', async () => {

@@ -1029,7 +1029,7 @@ class Neo4jClient:
                 if isinstance(first, (NotALeader, DatabaseUnavailable)) and COMMITS_IN_BATCHES.search(query):
                     raise
                 log_event(self.logger, "db.query.retry", level=logging.WARNING, backend="neo4j", op="execute_query",
-                          reason="connection_lost", error_type=type(first).__name__)
+                          outcome="retry", reason="connection_lost", error_type=type(first).__name__)
                 try:
                     return await self._run_autocommit(
                         query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices

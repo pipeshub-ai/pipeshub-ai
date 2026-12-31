@@ -246,6 +246,7 @@ export class ScheduleFirer {
           'schedule.tick_failed',
           harnessLogMeta('schedule.tick_failed', {
             phase,
+            outcome: 'failure',
             errorType: errorType(error),
           }),
         );
@@ -575,6 +576,7 @@ export class ScheduleFirer {
         harnessLogMeta('schedule.run_end_failed', {
           orgId,
           firingId,
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );
@@ -616,6 +618,7 @@ export class ScheduleFirer {
           orgId: run.orgId,
           runId: run.runId,
           scheduleId,
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );
@@ -707,6 +710,7 @@ export class ScheduleFirer {
         harnessLogMeta('schedule.notify_failed', {
           ...this.fields(firing),
           runId: runId,
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );
@@ -740,6 +744,7 @@ export class ScheduleFirer {
           orgId: run.orgId,
           runId: run.runId,
           scheduleId,
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );
@@ -761,6 +766,7 @@ export class ScheduleFirer {
         harnessLogMeta('schedule.run_digest_failed', {
           ...this.fields(firing),
           runId,
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );
@@ -830,6 +836,7 @@ export class ScheduleFirer {
         harnessLogMeta('schedule.notify_failed', {
           ...this.fields(firing),
           runId: run.runRef,
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );
@@ -918,6 +925,7 @@ export class ScheduleFirer {
         'schedule.firing_failed',
         harnessLogMeta('schedule.firing_failed', {
           ...this.fields(firing),
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );
@@ -943,6 +951,7 @@ export class ScheduleFirer {
         harnessLogMeta('schedule.firing_failed', {
           ...this.fields(firing),
           reason: typeof result === 'string' ? result : undefined,
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );
@@ -1382,6 +1391,7 @@ export class ScheduleFirer {
         'schedule.notify_failed',
         harnessLogMeta('schedule.notify_failed', {
           ...this.fields(firing),
+          outcome: 'failure',
           errorType: errorType(error),
         }),
       );

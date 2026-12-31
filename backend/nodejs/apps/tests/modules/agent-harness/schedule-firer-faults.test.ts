@@ -72,7 +72,7 @@ describe('schedule firer faults: a tick', () => {
     };
     await w.firer.tick();
     expect(w.warned('schedule.tick_failed')).to.have.length(1);
-    expect(w.warned('schedule.tick_failed')[0]!.meta).to.include({ phase: 'due', errorType: 'TypeError' });
+    expect(w.warned('schedule.tick_failed')[0]!.meta).to.include({ phase: 'due', outcome: 'failure', errorType: 'TypeError' });
     // The watch phase ran after it: the ended run was told.
     expect(w.notifier.ends.map((notice) => notice.status)).to.deep.equal(['completed']);
     w.store.dueCron = dueCron;
@@ -115,7 +115,7 @@ describe('schedule firer faults: a tick', () => {
     await w.firer.tick();
     const [firing] = await w.store.firings(ORG, schedule.id, 1);
     expect(firing).to.include({ status: 'refused', reason: 'agent_forbidden' });
-    expect(w.warned('schedule.notify_failed')[0]?.meta).to.include({ errorType: 'RangeError', scheduleId: schedule.id });
+    expect(w.warned('schedule.notify_failed')[0]?.meta).to.include({ outcome: 'failure', errorType: 'RangeError', scheduleId: schedule.id });
   });
 
   it('a refusal the store cannot settle leaves the firing pending for another tick, with a log line', async () => {
@@ -128,7 +128,7 @@ describe('schedule firer faults: a tick', () => {
     await w.firer.tick();
     const [firing] = await w.store.firings(ORG, schedule.id, 1);
     expect(firing?.status).to.equal('pending');
-    expect(w.warned('schedule.firing_failed')[0]?.meta).to.include({ reason: 'agent_forbidden', errorType: 'Error' });
+    expect(w.warned('schedule.firing_failed')[0]?.meta).to.include({ reason: 'agent_forbidden', outcome: 'failure', errorType: 'Error' });
   });
 });
 
@@ -187,7 +187,7 @@ describe('schedule firer faults: a fired run waiting for approval (P2.6c, AP-10)
     await w.firer.tick();
     await w.firer.tick();
     expect(attempts).to.equal(1);
-    expect(w.warned('schedule.notify_failed')[0]?.meta).to.include({ runId: firing.runId, errorType: 'Error' });
+    expect(w.warned('schedule.notify_failed')[0]?.meta).to.include({ runId: firing.runId, outcome: 'failure', errorType: 'Error' });
   });
 });
 
@@ -202,7 +202,7 @@ describe('schedule firer faults: a fired run that ends (TR-07)', () => {
     const [firing] = await w.store.firings(ORG, schedule.id, 1);
     w.runs.statuses.set(firing!.runId!, 'completed');
     await w.firer.runEnded(asRun(firing!.runId!, w.admission.requests[0]!.idempotencyKey, 'completed'));
-    expect(w.warned('schedule.notify_failed')[0]?.meta).to.include({ runId: firing!.runId, errorType: 'Error' });
+    expect(w.warned('schedule.notify_failed')[0]?.meta).to.include({ runId: firing!.runId, outcome: 'failure', errorType: 'Error' });
     expect(await w.store.watched(w.clock.value, 10)).to.deep.equal([]);
   });
 
@@ -219,6 +219,7 @@ describe('schedule firer faults: a fired run that ends (TR-07)', () => {
       orgId: ORG,
       runId: firing!.runId,
       scheduleId: schedule.id,
+      outcome: 'failure',
       errorType: 'TypeError',
     });
     expect(w.notifier.ends).to.deep.equal([]);

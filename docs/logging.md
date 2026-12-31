@@ -600,6 +600,8 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   when no `ready` came, 30 seconds without a failure also ends it. The checks and loops see each success, so a check run only
   every 30 seconds or more still adds its failures up to one outage. The crawling worker and the connector schedule sweep write
   only the first WARNING and the one ERROR of a lost connection to their job store; any other error of theirs is ERROR each time.
+  The Redis providers' `Redis connection error` and `Redis cluster connection error` have their own `sys-redis-` root, never
+  the ids of the request that opened the client.
 - **The janitor** (`libs/services/janitor/runner.ts`) tries a failed task again on a later tick. `Janitor tick failed`,
   `Janitor batch failed; it resumes from its cursor` and `Janitor task skipped: the data retention settings could not be read`
   are at `levelFor(error_class)`, with `task`, `error_class`, `error` and, for the settings store, `reason` (`timeout` or
@@ -1024,7 +1026,7 @@ which every Postgres graph provider runs through) write one record per call that
 | --- | --- | --- |
 | `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating; a Neo4j cascade delete refused for transaction memory, which `_delete_nodes_by_keys` splits and sends again) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
 | `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below |
-| `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
+| `db.query.retry` | WARNING | `backend=neo4j`, `op`, `outcome=retry`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
 | `db.schema.read_timed_out`, `db.schema.no_time_left` | WARNING | `collection`, `timeout_s`: an ArangoDB schema update whose live-schema read did not finish within its timeout, or left no time for the write; no write was sent |
 | `graph.provider.step_failed` | `log_failure` with `include_error_text=False`; an explicit level where the step says so (DEBUG for an expected fallback such as full-text search being unavailable); the PostgreSQL code-graph sweep's per-org line is a `log_event` at WARNING, with `error_class` and `error_type` and no stack, because the pass raises its first failure after the loop and that handler logs it | `op` (the provider method), `step` (snake_case: `departments_seed`, `kh_scope_page_enrichment`, `rollback`, `batch_delete`, ...; Neo4j schema setup names the statement group, such as `unique id constraints`, and adds `statement`, our own DDL), and the step's id fields (`connector_id`, `record_id`, `agent_id`, `kb_id`, `collection`, `target_org_id`, `attempt`) |
@@ -1865,7 +1867,7 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `citation_verify.*`, as Python logs it). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`
-  suffix; `outcome` is a field only as `success`, `failure`, `partial` or `skipped`.
+  suffix; `outcome` is a field only as `success`, `failure`, `partial` or `skipped`, and as `retry` on Python's `db.query.retry`.
 - **`caused_by_request_id`** (Node only) is the id of the request that scheduled the work, such as a crawl a person set up. The
   scheduled run keeps its own root in `request_id`, so its lines stay one chain. Searching for this field finds the runs one request
   caused, with limits: agent schedule firings do not keep the request that created the schedule, and crawl jobs stored before this

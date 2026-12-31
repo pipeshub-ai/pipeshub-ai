@@ -16,6 +16,10 @@ import {
 } from './connectionConfig';
 import { IRedisConnectionProvider } from './connectionProvider.interface';
 import { Logger } from '../logger.service';
+import {
+  newSystemRoot,
+  runWithRequestContext,
+} from '../../context/request-context';
 import { oncePerOutage } from '../../utils/outage-level';
 import { readTlsCaCertificate } from './tlsCa';
 import { storeTlsMinVersion } from '../../config/store-tls';
@@ -126,9 +130,14 @@ export class ClusterRedisProvider implements IRedisConnectionProvider {
     };
   }
 
-  /** On every client: ioredis prints each failed reconnect of a client that has no `error` listener. */
+  /**
+   * On every client: ioredis prints each failed reconnect of a client that has no `error` listener. Logged under its own
+   * `sys-redis-` root: a client reconnects in the context of whatever request opened it, and the outage is not that request's.
+   */
   private readonly onClientError = oncePerOutage((level, error) => {
-    logger[level]('Redis cluster connection error', { error });
+    runWithRequestContext({ rootId: newSystemRoot('redis') }, () => {
+      logger[level]('Redis cluster connection error', { error });
+    });
   });
 
   private track(client: Cluster): Cluster {
