@@ -1655,6 +1655,9 @@ stay_folder steps-nofiles; URL_FAILS=v1.3.0 follow
 check_exact "the release files cannot be downloaded: it stops" "$([[ $rc != 0 ]] && echo stopped)" stopped
 check "  and the Compose file is back" "$(cat "$work/docker-compose.yml")" "pipeshub-qdrant-version"
 follow; check_exact "  and works when run again" "$rc $(on_old)" "0 1"
+stay_folder steps-edited; mv "$work/docker-compose.yml" "$work/docker-compose.yml.2x"; { cat "$old_1x/docker-compose.yml"; echo "# an edit of the owner"; } >"$work/docker-compose.yml"
+before="$(cksum <"$work/docker-compose.yml")"; URL_FAILS=v1.3.0 follow
+check_exact "  an edited 1.x Compose file is not written over" "$([[ $rc != 0 ]] && echo stopped) $(cksum <"$work/docker-compose.yml")" "stopped $before"
 stay_folder steps-cut; mv "$work/docker-compose.yml" "$work/docker-compose.yml.2x"; follow
 check_exact "cut off after the file was set aside: run again" "$rc $(on_old)" "0 1"
 
@@ -1702,6 +1705,11 @@ for owner in "$$" ""; do
   check_exact "an upgrade is converting the data (its lock ${owner:+has an owner}$([[ -n "$owner" ]] || echo "has no owner yet")): the steps stop" "$([[ $rc != 0 ]] && echo stopped) $(grep -c 'NEW args=' <<<"$out") $(folder_sum "$work")" "stopped 0 $before"
   check "  saying why" "$out" "an upgrade, backup or restore is running"
 done
+# The file stays where the running upgrade needs it: nothing is moved, not even for a moment.
+stay_folder steps-locked-file; mkdir "$work/.pipeshub-upgrade.lock"; echo "$$" >"$work/.pipeshub-upgrade.lock/owner"
+printf '#!/bin/sh\necho "mv $*" >>"$MV_LOG"\nexec /bin/mv "$@"\n' >"$TMP_ROOT/race-bin/mv"; chmod +x "$TMP_ROOT/race-bin/mv"; export MV_LOG="$TMP_ROOT/mv.log"; : >"$MV_LOG"
+rm "$TMP_ROOT/race-bin/curl"; PATH="$TMP_ROOT/race-bin:$PATH"; follow; PATH="$real_path"
+check_exact "  and no file is moved while it runs" "$rc $(grep -c docker-compose "$MV_LOG")" "1 0"; rm "$TMP_ROOT/race-bin/mv"; unset MV_LOG
 stay_folder steps-dead-lock; with_updater "$work"; mkdir "$work/.pipeshub-upgrade.lock"; echo 99999999 >"$work/.pipeshub-upgrade.lock/owner"; follow
 check_exact "a lock whose run is gone does not stop them" "$rc $(on_old)" "0 1"
 echo "-- the steps look at the search data first --"
@@ -2011,6 +2019,12 @@ custom_image() { # args: dir, image
 work="$TMP_ROOT/override-2x"; custom_image "$work" mirror.local/app:2.0.0
 OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" --yes
 check_exact "an override that names a 2.x image, beside IMAGE_TAG=1.3.0: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"
+for ask in "--version 1.3.0" "--upgrade --version 1.3.0"; do
+  work="$TMP_ROOT/override-asked${ask//[^a-z]/}"; custom_image "$work" mirror.local/app:2.0.0; sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env"; echo PIPESHUB_DATA_2X=true >>"$work/.env"
+  OVERRIDE_IMAGE=mirror.local/app:2.0.0 HAVE="redis:7 mongo:8 mirror.local/app:2.0.0" HEALTHY=1 run_in "$work" $ask --yes
+  check "  $ask beside it, on data of 2.x: refused" "$rc:$out" "1:"
+  check_exact "    and neither saved nor started" "$(val "$work" IMAGE_TAG) $(grep -c ' up ' "$DOCKER_LOG")" "2.0.0 0"
+done
 work="$TMP_ROOT/override-own"; custom_image "$work" mirror.local/app:prod
 OVERRIDE_IMAGE=mirror.local/app:prod LABELS="|" HAVE="redis:7 mongo:8 mirror.local/app:prod" HEALTHY=1 run_in "$work" --yes
 check_exact "  one that names no release: starts" "$rc $(grep -c ' up -d' "$DOCKER_LOG")" "0 1"

@@ -394,12 +394,16 @@ In a checkout of the repository, check out the release's tag with the command th
     echo "Stopped before changing anything: $*" >&2
     exit 1
   }
+  not_locked() {
+    o="$(head -n 1 .pipeshub-upgrade.lock/owner 2>/dev/null)" || o=""
+    if [ -d .pipeshub-upgrade.lock ] && { [ -z "$o" ] || ps -p "$o" >/dev/null 2>&1; }; then
+      stop "an upgrade, backup or restore is running in this folder (.pipeshub-upgrade.lock). Run these steps again once it has finished."
+    fi
+  }
+  not_locked
   if grep -q pipeshub-qdrant-version docker-compose.yml 2>/dev/null; then mv docker-compose.yml docker-compose.yml.2x; fi
   [ -e docker-compose.yml ] || f=docker-compose.yml.2x
-  o="$(head -n 1 .pipeshub-upgrade.lock/owner 2>/dev/null)" || o=""
-  if [ -d .pipeshub-upgrade.lock ] && { [ -z "$o" ] || ps -p "$o" >/dev/null 2>&1; }; then
-    stop "an upgrade, backup or restore is running in this folder (.pipeshub-upgrade.lock). Run these steps again once it has finished."
-  fi
+  not_locked
 
   p="${PIPESHUB_PROJECT:-$(sed -nE 's/^[[:blank:]]*(export[[:blank:]]+)?COMPOSE_PROJECT_NAME=//p' .env | tail -n 1 | sed -E 's/[[:space:]]+(#.*)?$//' | tr -d "\"'\r")}"
   volume="${p:-pipeshub-ai}_qdrant_storage"
@@ -423,7 +427,7 @@ In a checkout of the repository, check out the release's tag with the command th
   curl -fsSL https://get.pipeshub.com/install -o "$d/install.sh" || stop "the installer could not be downloaded."
   PIPESHUB_REF="v${v%-slim}" PIPESHUB_DIR="$PWD" bash "$d/install.sh" --upgrade --version "$v" &&
     [ -s docker-compose.yml ] && [ "$(head -n 1 .pipeshub-release 2>/dev/null)" = "v${v%-slim}" ] || {
-    if [ -f docker-compose.yml.2x ] && grep -q PIPESHUB_DATA_2X install.sh && ! grep -q pipeshub-qdrant-version docker-compose.yml 2>/dev/null; then cp docker-compose.yml.2x docker-compose.yml; fi
+    if [ -f docker-compose.yml.2x ] && grep -q PIPESHUB_DATA_2X install.sh && [ ! -e docker-compose.yml ]; then cp docker-compose.yml.2x docker-compose.yml; fi
     echo "PipesHub $v was not installed; see the messages above. Run these steps again once that is fixed." >&2
     exit 1
   }

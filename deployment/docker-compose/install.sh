@@ -5382,7 +5382,8 @@ refuse_1x_install() {
   want="${want:-$(_unquote "$(_saved_env_val IMAGE_TAG)")}"; want="${want:-latest}"
   # Writes the settings and starts nothing: only a return to 1.x is refused, by what is here.
   if $FLAG_PRINT_ENV_ONLY; then refuse_return_to_1x "${asked:-$want}"; return 0; fi
-  ! judge_override_image "$want" || return 0
+  # A version asked for is judged as well: the other services of this project come from it.
+  if judge_override_image "$want" && [[ -z "$asked" ]]; then return 0; fi
   repo="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
   ref="${repo:-$DEFAULT_APP_IMAGE_REPO}:${want}"
   if [[ ! "$want" =~ ^v?[0-9]+\.[0-9] ]]; then
@@ -10350,7 +10351,7 @@ else
     fi
   fi
   # The image that is about to start: a rolling tag, pulled or cached, can turn out to be of 1.x.
-  if ! judge_override_image "${IMAGE_TAG:-latest}"; then
+  if ! judge_override_image "${IMAGE_TAG:-latest}" || [[ -n "${CLI_VERSION:-${PIPESHUB_VERSION:-}}" ]]; then
     refuse_return_to_1x "${IMAGE_TAG:-latest}" "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"
     [[ "${IMAGE_SOURCE:-}" == local ]] || refuse_1x "${IMAGE_TAG:-latest}" "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}" true
   fi
