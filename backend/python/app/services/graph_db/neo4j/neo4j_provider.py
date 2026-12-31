@@ -2040,6 +2040,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     """
 
     _ner_dialect = "neo4j"
+    # Neo4j reads what was last committed, in a transaction too. So a caller that holds a transaction asks in it and
+    # takes no second connection: with every connection held by such a caller, a second one is never free.
+    transaction_sees_later_commits = True
 
     def __init__(
         self,

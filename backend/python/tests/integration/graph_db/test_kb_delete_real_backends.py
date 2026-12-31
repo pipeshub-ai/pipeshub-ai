@@ -318,7 +318,7 @@ async def test_create_that_commits_after_the_cascade_collected_is_removed(env, d
         gate_in.set()
         await gate_out.wait()
 
-    undo = wrap(env.processor, "_refuse_if_kb_not_live", after=lambda result, *a: hold())
+    undo = wrap(env.processor, "_refuse_if_kb_not_live", after=lambda result, *a, **kw: hold())
     push_task = asyncio.ensure_future(push_outcome(env, ext="late-1", text="late"))
     try:
         await asyncio.wait_for(gate_in.wait(), 30)
@@ -630,7 +630,7 @@ async def test_the_post_commit_fallback_removes_a_create_but_never_touches_an_up
     await env.push(env.body(ext="kept-1", name="kept-1", text="kept"))
     marker: dict = {}
 
-    async def start_marker(result: object, *a: object) -> None:
+    async def start_marker(result: object, *a: object, **kw: object) -> None:
         """Start the marker while the push is open (on Neo4j it waits for the push's KB lock)."""
         marker["task"] = asyncio.ensure_future(env.kb_service._mark_deleting(env.kb_id))
         await asyncio.sleep(0.3)
