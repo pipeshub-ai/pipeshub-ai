@@ -667,7 +667,10 @@ describe('license notice: what every signed-in user may read', () => {
 
     describe("the seat limit, for the admins' banner", () => {
       let people: number | Error;
+      let clock: sinon.SinonFakeTimers;
       beforeEach(() => {
+        // Only Date: the server and fetch keep real timers.
+        clock = sinon.useFakeTimers({ now: NOW, toFake: ['Date'] });
         people = 12;
         install({ seats: 10 });
         setIdentityPort({ oldestOrgId: async () => 'org' } as never);
@@ -679,6 +682,7 @@ describe('license notice: what every signed-in user may read', () => {
         } as unknown as UserRepository);
       });
       afterEach(() => {
+        clock.restore();
         setIdentityPort();
         setUserRepository();
       });
