@@ -341,7 +341,8 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   leave out included, and after the issues it could not write are saved to retry; a retry builds an issue again even
   when Jira reports it unchanged); GitHub each retyped repository
   (`labels_reread_owed` in its issues checkpoint, met by the first sweep of a run that reads the labels, which drops
-  the watermark and saved place); Notion each data source holding a retyped property (its rows listed through Query a
+  the watermark and saved place; under a Modified window the sweep starts at the window, so issues stored before it
+  are not read again and the repository stays out of coverage); Notion each data source holding a retyped property (its rows listed through Query a
   data source and stamped with the version of that answer; a query capped at its result limit, or with more pages it
   cannot reach, leaves it owed). Coverage may
   be met over several runs: a Jira project that met the token with nothing left to retry, and a GitHub repository

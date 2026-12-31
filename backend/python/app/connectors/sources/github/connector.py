@@ -91,6 +91,7 @@ from app.connectors.sources.github.declaration import GITHUB_DECLARATION
 from app.connectors.sources.github.label_attributes import LabelAttributes
 from app.connectors.sources.github_teams.common.utils import (
     listing_payload,
+    sync_window_start,
     updated_since_filter_field,
 )
 from app.connectors.sources.github_teams.connector import (
@@ -270,7 +271,14 @@ class GitHubPersonalIssuesSync(IssuesSync):
         ok = await super().fetch_issues_batched(repo)
         checkpoint = self._checkpoints.get(group_id)
         if ok and checkpoint is not None:
-            await labels.sweep_done(repo, checkpoint, from_first=self._listed_from_the_first_issue(group_id),
+            from_first = self._listed_from_the_first_issue(group_id)
+            if from_first and group_id in labels.owe_met and sync_window_start(self.c.sync_filters) is not None:
+                # The listing starts at the window: issues stored before it moved there are not read again, so their
+                # values stay under the old number. The repository stays out of coverage rather than claim them.
+                from_first = False
+                log_event(self.logger, "github.labels.reread_windowed", level=logging.WARNING,
+                          connector_id=self.c.connector_id, repo_id=str(repo.id))
+            await labels.sweep_done(repo, checkpoint, from_first=from_first,
                                     claims_written=labels.claim_write_failures == failures_before)
         return ok
 

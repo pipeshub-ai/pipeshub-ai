@@ -86,6 +86,8 @@ class LabelAttributes:
         self.listed_whole: set[str] = set()
         # Repositories an earlier run listed whole (``LISTED_WHOLE``) whose sweep this run completed.
         self.covered: set[str] = set()
+        # Issues groups whose owe this run met by dropping the watermark: their sweep lists from the first issue.
+        self.owe_met: set[str] = set()
         self.claims_unwritten = False
         self.claim_write_failures = 0  # counted, so a sweep can tell a failure of its own from another repository's
         self._unvalued: set[str] = set()  # issues stored this run without their values (claim writer only)
@@ -161,6 +163,7 @@ class LabelAttributes:
             change = {REREAD_OWED: None}  # past the fetched window: no read of its issues writes its values
         await self.c.record_sync_point.update_sync_point(IssuesSync._checkpoint_key(group_id), change)
         if GitHubLiterals.LAST_SYNC_TIME.value in change:
+            self.owe_met.add(group_id)
             log_event(self.c.logger, "github.labels.reread_started", connector_id=self.c.connector_id,
                       repo_id=group_id.removesuffix(_WORK_ITEMS))
         return {**checkpoint, **change}
