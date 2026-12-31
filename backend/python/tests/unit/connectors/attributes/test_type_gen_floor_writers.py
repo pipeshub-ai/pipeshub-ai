@@ -20,6 +20,7 @@ from app.models.entities import CLAIM_WRITING_CONNECTORS
 from app.modules.attributes import catalog_store as cs
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
+from app.modules.attributes.definition import Visibility
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.connectors.attributes.fakes import FakeTicketsSource
 
@@ -40,11 +41,16 @@ _KIT_SAVES = frozenset({"register", "restrict_stored"})
 class _Floor:
     def __init__(self) -> None:
         self.value: int | None = None
+        self.down = False
 
     async def read(self) -> int | None:
+        if self.down:
+            raise ConnectionError("graph store down")
         return self.value
 
     async def raise_to(self, count: int) -> None:
+        if self.down:
+            raise ConnectionError("graph store down")
         self.value = max(self.value or 0, count)
 
 
@@ -112,6 +118,31 @@ def test_a_before_retype_that_fails_saves_nothing() -> None:
         assert await GenerationalCatalogStore(config).generation(ORG, CONNECTOR) == cs.NO_GENERATION  # type: ignore[arg-type]
 
     asyncio.run(run())
+
+
+def test_an_unchanged_register_goes_on_while_the_floor_cannot_be_read_and_nothing_is_restricted() -> None:
+    """A run whose fields did not change publishes the count it found, so the floor decides nothing in its save. Were
+    the register to fail, the connector would restrict every field for every non-staff reader until a good run."""
+
+    async def run() -> tuple[bool, int, set[Visibility]]:
+        config, floor = InMemoryConfigService(), _Floor()
+        kit = AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+        await kit.register(config, ORG, _fields(1, 2), floor=floor)  # type: ignore[arg-type]
+        started = await kit.scope_generation(config, ORG)  # type: ignore[arg-type]
+        floor.down = True
+        registered, restricted = True, 0
+        try:
+            await kit.register(config, ORG, _fields(1, 2), floor=floor)  # type: ignore[arg-type]
+        except Exception:
+            # What Jira, Linear and Zendesk do after a register that fails.
+            registered = False
+            restricted = await kit.restrict_stored(config, ORG, only_over=started, floor=floor)  # type: ignore[arg-type]
+        stored = await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)  # type: ignore[arg-type]
+        return registered, restricted, {d.visibility for d in stored}
+
+    registered, restricted, visibilities = asyncio.run(run())
+    assert registered and restricted == 0
+    assert Visibility.RESTRICTED not in visibilities
 
 
 def test_a_new_scope_with_a_floor_demotes_nothing() -> None:

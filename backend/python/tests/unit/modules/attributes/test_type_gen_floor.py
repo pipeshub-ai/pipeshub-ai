@@ -7,6 +7,7 @@ The real-store runs of the sync point under it are in ``tests/integration/graph_
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from typing import Any
 
@@ -26,6 +27,7 @@ from app.modules.retrieval.record_query import attributes as rq
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 from tests.support.in_memory_config import InMemoryConfigService
+from tests.support.log_capture import failure_line
 from tests.support.type_gen_floor import InMemorySyncPoints
 from tests.unit.modules.attributes.test_type_gen_guard import (
     CONN,
@@ -213,16 +215,26 @@ def test_a_save_that_keeps_the_count_is_published_though_the_floor_cannot_be_rea
     asyncio.run(run())
 
 
-def test_an_unchanged_save_still_fails_while_the_floor_cannot_be_read() -> None:
-    async def run() -> None:
+def test_an_unchanged_save_goes_on_while_the_floor_cannot_be_read(caplog: pytest.LogCaptureFixture) -> None:
+    """A save over a counted pointer that changes nothing issues no number, so the floor decides nothing in it. Failing
+    it would fail the connector's register and send it to restrict every field for a run whose fields did not change."""
+
+    async def run() -> tuple[str, str, int, int | None]:
         config, floor = InMemoryConfigService(), _Floor()
         store = _store(config)
         await _save(store, floor, _def("team"))
+        before = await store.generation(ORG, CONN)
         floor.down = True
-        with pytest.raises(ConnectionError):
-            await store.save_scope(ORG, CONN, [_def("team")], floor=floor)
+        after = await store.save_scope(ORG, CONN, [_def("team")], floor=floor)
+        floor.down = False
+        return before, after, await store.type_gen(ORG, CONN), floor.value
 
-    asyncio.run(run())
+    with caplog.at_level(logging.WARNING, logger=cs.logger.name):
+        before, after, count, held = asyncio.run(run())
+    assert after == before
+    assert held == count == NOW_S
+    failure_line(caplog.records, "attribute_catalog.type_gen_floor_unread", "unavailable", logging.WARNING,
+                 "graph store down")
 
 
 async def _drop_count(config: InMemoryConfigService) -> None:
@@ -256,6 +268,37 @@ def test_a_scope_an_older_build_saved_over_the_floor_gives_every_key_a_number_ab
     points = rebuilt[f"{CONN}/points"]
     # A record read under the text type, before the older build saved, is not taken for a number.
     assert _graph_state(_node({points.key: "3"}, {"1": 100, "g1": number_gen - 1}), points) == "unknown"
+
+
+def test_a_scope_an_older_build_saved_moves_every_key_s_epoch_so_its_documents_are_projected_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The older build's projector has no guard: a document it projected while that build ran holds a value read under
+    an old type as current. ``type_gen`` is not in the projection shape, so only an epoch the roll forward's save moves
+    makes the projector project that document again, under the guard."""
+
+    async def run() -> tuple[int, dict[str, AttributeDefinition], dict[str, AttributeDefinition]]:
+        config, floor = InMemoryConfigService(), _Floor()
+        store = _store(config)
+        await _save(store, floor, _def("points", AttributeType.TEXT), _def("team"))
+        text_gen = await store.type_gen(ORG, CONN)
+        await _save(store, floor, _def("points", AttributeType.NUMBER), _def("team"))
+        page_row = cs._page_row
+        with monkeypatch.context() as m:
+            m.setattr(cs, "_page_row", lambda row, epoch, _type_gen: page_row(row, epoch, 0))
+            older = await _save(store, None, _def("points", AttributeType.NUMBER, description="Points"), _def("team"))
+        await _drop_count(config)
+        rebuilt = await _save(store, floor, _def("points", AttributeType.NUMBER, description="Points"), _def("team"))
+        return text_gen, older, rebuilt
+
+    text_gen, older, rebuilt = asyncio.run(run())
+    key = f"{CONN}/points"
+    read_as_text = _node({key: "3"}, {"1": 100, "g1": text_gen})
+    assert not _index_unknown(read_as_text, older[key]), "what the older build's projector left in the index"
+    held = {k: d.key_epoch for k, d in older.items()}
+    assert _moved_keys(held, {k: d.key_epoch for k, d in rebuilt.items()}) == sorted(held)
+    assert _index_unknown(read_as_text, rebuilt[key])
+    assert _graph_state(read_as_text, rebuilt[key]) == "unknown"
 
 
 def test_a_lost_pointer_moves_every_key_s_epoch_so_the_projector_re_projects_its_documents() -> None:
