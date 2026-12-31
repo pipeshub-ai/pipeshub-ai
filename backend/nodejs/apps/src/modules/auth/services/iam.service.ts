@@ -13,6 +13,7 @@ import {
   serverFailureMessage,
 } from '../../../libs/errors/reader-friendly';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { CHECK_FAILED } from '../utils/signInMethodsThatWork';
 
 const ADMIN_CHECK_TIMEOUT_MS = 10_000;
 
@@ -264,6 +265,7 @@ export class IamService {
           markClientSafe(
             new ServiceUnavailableError(
               "Your admin rights can't be checked just now, so nothing was changed. Please try again in a moment.",
+              { reasonCode: CHECK_FAILED },
             ),
           ),
           error,

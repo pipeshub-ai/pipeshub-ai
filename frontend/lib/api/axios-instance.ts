@@ -3,6 +3,7 @@ import { useAuthStore } from '@/config';
 import { ErrorType, extractApiErrorMessage, processError, ProcessedError } from './api-error';
 import { showErrorToast } from './error-toast';
 import { endFailureNotices, markFailedRequest, nextMoment } from './error-description';
+import { toast } from '@/lib/store/toast-store';
 import {
   refreshOrSignOut,
   sessionOver,
@@ -222,6 +223,18 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error),
 );
 
+/**
+ * A sign-in change that was stored while the server could not be sure nothing else changed beside it. With an action,
+ * the toast is not replaced by the page's own "saved": that one waits for this one to go.
+ */
+function adviseSignInCheck(data: unknown): void {
+  if ((data as { signInCheckAdvised?: unknown } | null)?.signInCheckAdvised !== true) return;
+  toast.warning(i18n.t('apiError.signInCheckAdvised'), {
+    duration: null,
+    action: { label: i18n.t('apiError.signInCheckAdvisedAction'), href: '/workspace/authentication' },
+  });
+}
+
 // ── Response interceptor ───────────────────────────────────────────────────
 //
 // Safety-net for 401s that slipped past the proactive refresh: e.g. a token
@@ -235,6 +248,7 @@ apiClient.interceptors.response.use(
     // says that a kept copy is still good and downloads nothing.
     const { sentAt } = response.config;
     if (response.status < 300 && sentAt !== undefined) endFailureNotices(keyOf(response.config), sentAt);
+    adviseSignInCheck(response.data);
     return response;
   },
   async (error: AxiosError) => {

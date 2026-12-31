@@ -52,6 +52,11 @@ export const org: CollectionMapping = {
         'marks an organisation whose create failed partway; preflight refuses the move while any document holds it, so no such row is copied',
     },
     {
+      path: 'adminRoleGuardSeq',
+      reason:
+        'makes the standalone or replica-set admin lock write a change every time; PostgreSQL takes a row lock',
+    },
+    {
       path: 'adminRoleLease',
       reason:
         'standalone-Mongo lease for admin-role changes; PostgreSQL serialises them with the org row lock',

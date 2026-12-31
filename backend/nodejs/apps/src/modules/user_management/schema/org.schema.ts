@@ -40,6 +40,7 @@ export interface IOrg extends Document {
   signupReferrerDomain?: string;
   /** Written during admin demotion txns to serialize last-admin checks. */
   adminRoleGuardAt?: Date;
+  adminRoleGuardSeq?: number;
   /** Held by one admin-role change at a time on a standalone MongoDB (no transactions to serialise them). */
   adminRoleLease?: { holder: string; until: Date };
   /** The default chat's coding engine for the org (ENGPICK); absent: none. */
@@ -115,6 +116,7 @@ const orgSchema = new Schema<IOrg>(
       default: undefined,
     },
     adminRoleGuardAt: { type: Date },
+    adminRoleGuardSeq: { type: Number },
     adminRoleLease: {
       type: { holder: { type: String }, until: { type: Date } },
       default: undefined,

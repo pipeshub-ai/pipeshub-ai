@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { BaseError, withCause } from '../../../libs/errors/base.error';
 import { ServiceUnavailableError } from '../../../libs/errors/http.errors';
 import { ConfigStoreUnavailable } from '../../../libs/errors/encryption.errors';
@@ -8,6 +9,10 @@ import {
 import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { isSmtpReady } from '../../mail/utils/smtp-configured';
 import { AuthMethodType } from '../types/auth-method';
+import {
+  withoutRemovedSignInMethods,
+  type StoredAuthStep,
+} from './removedSignInMethods';
 
 export interface SignInSettings {
   /** The mail settings, as they are or as they would be after the change being judged. */
@@ -15,9 +20,12 @@ export interface SignInSettings {
   provider(
     method: 'google' | 'microsoft' | 'samlSso',
   ): Promise<Record<string, unknown>>;
+  /** Whether an administrator who can sign in has a password. */
+  adminHasPassword(): Promise<boolean>;
 }
 
 const SETTINGS_OF: Record<string, string> = {
+  [AuthMethodType.PASSWORD]: 'password sign-in',
   [AuthMethodType.OTP]: 'mail',
   [AuthMethodType.GOOGLE]: 'Google sign-in',
   [AuthMethodType.MICROSOFT]: 'Microsoft sign-in',
@@ -26,7 +34,7 @@ const SETTINGS_OF: Record<string, string> = {
 };
 
 /** Why one of these checks' 503 may be shown as it is: it can hold a name people chose ("Redis Fans"). */
-const CHECK_FAILED = 'sign_in_check_failed';
+export const CHECK_FAILED = 'sign_in_check_failed';
 
 /**
  * A copy of the error with words saying where it happened in front, its class, status and code kept. A copy because
@@ -72,14 +80,71 @@ export const readingFailsClosed = (
   }) as unknown as KeyValueStoreService;
 
 /**
- * Runs a check that decides whether a change may be made. A failure underneath it (the database, a repository) is the
- * retryable 503 with nothing changed, never a 500; a refusal the check makes itself is left as it is.
+ * How long one check may take, however many reads it makes: it holds up every other sign-in change meanwhile. Each
+ * read has its own limit, which does not bound their sum, nor an answer that only trickles in.
+ */
+export const SIGN_IN_CHECK_LIMIT = { ms: 9_000 };
+
+const timeLeft = (): number =>
+  Math.max(
+    0,
+    Math.min(
+      SIGN_IN_CHECK_LIMIT.ms,
+      (turnDeadline.getStore() ?? Number.POSITIVE_INFINITY) - Date.now(),
+    ),
+  );
+
+/** By when a change holding its turn must have done its reading. */
+const turnDeadline = new AsyncLocalStorage<number>();
+
+/**
+ * Runs `change` under one limit for all it reads, its checks and its other reads alike: whoever waits behind it gets
+ * the turn before giving up.
+ */
+export const underOneLimit = <T>(change: () => Promise<T>): Promise<T> =>
+  turnDeadline.run(Date.now() + SIGN_IN_CHECK_LIMIT.ms, change);
+
+/** Whether this runs inside a change that holds its turn. */
+export const inSignInTurn = (): boolean =>
+  turnDeadline.getStore() !== undefined;
+
+/**
+ * `store` whose reads end within the limit, for what a change reads between its check and its write. Writes are never
+ * given up on: one abandoned could still land, over a later change.
+ */
+export const readingWithLimit = <Store extends object>(store: Store): Store =>
+  new Proxy(store, {
+    get: (target, property) => {
+      const value = Reflect.get(target, property) as unknown;
+      if (typeof value !== 'function') return value;
+      const call = value.bind(target) as (...args: unknown[]) => unknown;
+      return property === 'get'
+        ? (...args: unknown[]) =>
+            judgingFailsClosed(async () => await call(...args))
+        : call;
+    },
+  });
+
+/**
+ * Runs a check that decides whether a change may be made. A failure underneath it (the database, a repository), or no
+ * answer within the limit, is the retryable 503 with nothing changed, never a 500; a refusal the check makes itself is
+ * left as it is. `check` only reads: one that runs on past the limit must have nothing left to do.
  */
 export async function judgingFailsClosed<T>(
-  check: () => Promise<T>,
+  check: (tooLate: () => boolean) => Promise<T>,
 ): Promise<T> {
+  let late = false;
+  let timer: NodeJS.Timeout | undefined;
   try {
-    return await check();
+    return await Promise.race([
+      check(() => late),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          late = true;
+          reject(new Error('the sign-in check was not finished in time'));
+        }, timeLeft());
+      }),
+    ]);
   } catch (error) {
     if (error instanceof BaseError && error.statusCode !== 500) throw error;
     throw withCause(
@@ -91,6 +156,8 @@ export async function judgingFailsClosed<T>(
       ),
       error,
     );
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -117,25 +184,56 @@ export async function anyMethodWorks<Method extends string>(
   );
 }
 
+const filled = (value: unknown): boolean =>
+  typeof value === 'string' ? value.trim() !== '' : Boolean(value);
+
+/** Whether one of two checks answers yes. One that fails raises only when the other does not say yes. */
+export async function eitherWorks(
+  first: () => Promise<boolean>,
+  second: () => Promise<boolean>,
+): Promise<boolean> {
+  let unread: { error: unknown } | undefined;
+  try {
+    if (await first()) return true;
+  } catch (error) {
+    unread = { error };
+  }
+  if (await second()) return true;
+  if (unread !== undefined) throw unread.error;
+  return false;
+}
+
 /** Whether every step of a policy has a method that would really sign someone in with these settings. */
 export async function everyStepPassable(
   steps: readonly { allowedMethods: readonly { type: string }[] }[],
   settings: SignInSettings,
 ): Promise<boolean> {
   const works: Record<string, () => Promise<boolean>> = {
+    // With mail working, anyone without a password can be sent a link to set one.
+    [AuthMethodType.PASSWORD]: () =>
+      eitherWorks(
+        async () => isSmtpReady(await settings.mail()),
+        () => settings.adminHasPassword(),
+      ),
     [AuthMethodType.OTP]: async () => isSmtpReady(await settings.mail()),
     [AuthMethodType.GOOGLE]: async () =>
-      Boolean((await settings.provider('google')).clientId),
+      filled((await settings.provider('google')).clientId),
     [AuthMethodType.MICROSOFT]: async () =>
-      Boolean((await settings.provider('microsoft')).clientId),
+      filled((await settings.provider('microsoft')).clientId),
     [AuthMethodType.SAML_SSO]: async () =>
-      Boolean((await settings.provider('samlSso')).entryPoint),
+      filled((await settings.provider('samlSso')).entryPoint),
   };
-  const password: string = AuthMethodType.PASSWORD;
   let unread: { error: unknown } | undefined;
+  const password: string = AuthMethodType.PASSWORD;
   for (const { allowedMethods } of steps) {
-    // A password needs no settings: nothing is read, so a slow store does not hold up a save that has its turn.
-    if (allowedMethods.some((method) => method.type === password)) continue;
+    // An administrator with a password settles a step that allows one: no settings are read, so a slow store does not
+    // hold up a save that has its turn. Without one, or when that can't be asked, every method is judged below.
+    if (
+      allowedMethods.some((method) => method.type === password) &&
+      (await settings.adminHasPassword().catch(() => false))
+    ) {
+      continue;
+    }
     try {
       const passable = await anyMethodWorks(
         allowedMethods.map((method) => method.type),
@@ -149,4 +247,35 @@ export async function everyStepPassable(
   }
   if (unread !== undefined) throw unread.error;
   return true;
+}
+
+/**
+ * A policy as sign-in reads it. A step that lost a method the edition holds back, and has no working one left, offers
+ * password instead (or is dropped when another step already asks for it), only for as long as that is so: nothing is
+ * stored.
+ */
+export async function signInStepsNow(
+  stored: Parameters<typeof withoutRemovedSignInMethods>[0],
+  unavailable: readonly string[],
+  settings: SignInSettings,
+): Promise<StoredAuthStep[]> {
+  const { steps, heldSteps } = withoutRemovedSignInMethods(stored, unavailable);
+  const password: string = AuthMethodType.PASSWORD;
+  const kept: StoredAuthStep[] = [];
+  for (const step of steps) {
+    const hasPassword = step.allowedMethods.some((m) => m.type === password);
+    if (
+      !hasPassword &&
+      heldSteps.includes(step) &&
+      !(await everyStepPassable([step], settings))
+    ) {
+      const asked = steps.some((s) =>
+        s.allowedMethods.some((m) => m.type === password),
+      );
+      if (asked) continue;
+      step.allowedMethods.push({ type: password });
+    }
+    kept.push({ ...step, order: kept.length + 1 });
+  }
+  return kept;
 }

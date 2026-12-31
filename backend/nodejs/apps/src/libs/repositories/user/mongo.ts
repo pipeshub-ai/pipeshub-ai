@@ -54,6 +54,7 @@ import type {
   UserRole,
   UserWithGroupsDto,
 } from './types';
+import { ADMIN_LEASE_BUSY_MESSAGE } from './types';
 
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
@@ -192,9 +193,6 @@ export const adminLeaseTiming = { leaseMs: 30_000, waitMs: 5_000 };
 
 const ACCOUNT_BUSY_MESSAGE =
   'Another change to this account is in progress. Try again in a moment.';
-
-const ADMIN_LEASE_BUSY_MESSAGE =
-  'Another administrator change for this organisation is in progress. Try again in a moment.';
 
 /** Takes the lease when it is free or expired; expiry is judged by the server's clock. */
 const tryTakeAdminLease = async (
@@ -1915,9 +1913,32 @@ export class MongoUserRepository implements UserRepository {
   async lockOrgAdminChanges(orgId: string, tx: Tx): Promise<void> {
     await Org.updateOne(
       { _id: orgId, isDeleted: { $ne: true } },
-      { $set: { adminRoleGuardAt: new Date() } },
-      { session: sessionOf(tx) },
+      // The counter makes this a write every time: two in one millisecond would otherwise not conflict.
+      {
+        $set: { adminRoleGuardAt: new Date() },
+        $inc: { adminRoleGuardSeq: 1 },
+      },
+      { session: sessionOf(tx), strict: false },
     );
+    // A server that runs without transactions holds a lease instead, which the write above does not wait for.
+    const leased = await Org.exists({
+      _id: orgId,
+      $expr: { $gt: ['$adminRoleLease.until', '$$NOW'] },
+    }).session(sessionOf(tx) ?? null);
+    if (leased) {
+      throw new ServiceUnavailableError(ADMIN_LEASE_BUSY_MESSAGE, {
+        retryAfter: '5',
+      });
+    }
+  }
+
+  async lockOrgsAdminChanges(orgIds: readonly string[], tx: Tx): Promise<void> {
+    for (const orgId of orgIds) await this.lockOrgAdminChanges(orgId, tx);
+  }
+
+  async assertOrgAdminChangesLocked(orgId: string, tx: Tx): Promise<void> {
+    // Any command of the transaction: the server refuses it once it has aborted the transaction.
+    await Org.exists({ _id: orgId }).session(sessionOf(tx) ?? null);
   }
 
   async holdLiveAdmin(orgId: string, id: string, tx?: Tx): Promise<boolean> {

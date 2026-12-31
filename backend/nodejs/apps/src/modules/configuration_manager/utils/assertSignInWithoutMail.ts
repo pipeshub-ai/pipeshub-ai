@@ -7,10 +7,16 @@ import { configCipher } from '../../../libs/secrets/configCipher';
 import { decodeStored } from '../../../libs/secrets/updateConfig';
 import {
   everyStepPassable,
+  signInStepsNow,
+  type SignInSettings,
   judgingFailsClosed,
   readingFailsClosed,
 } from '../../auth/utils/signInMethodsThatWork';
-import { signInNeedsMail } from '../../auth/utils/signInChanges';
+import {
+  signInNeedsMail,
+  SIGN_IN_PASSWORD_NEEDS_MAIL,
+} from '../../auth/utils/signInChanges';
+import { anAdminHasPassword } from '../../auth/utils/adminPassword';
 import { withoutRemovedSignInMethods } from '../../auth/utils/removedSignInMethods';
 import { AuthMethodType } from '../../auth/types/auth-method';
 import { configPaths } from '../paths/paths';
@@ -40,15 +46,26 @@ export const assertSignInWithoutMail =
         String(currentOrgContext().orgId),
       );
       if (policy === null) return;
-      const { steps } = withoutRemovedSignInMethods(
+      const unavailable = await getSignInGate().unavailable({ strict: true });
+      const { steps, heldSteps } = withoutRemovedSignInMethods(
         policy.authSteps,
-        await getSignInGate().unavailable(),
+        unavailable,
       );
-      const otp: string = AuthMethodType.OTP;
-      const usesMail = steps.some((step) =>
-        step.allowedMethods.some((m) => m.type === otp),
-      );
-      if (!usesMail) return;
+      const uses = (method: string): boolean =>
+        steps.some((step) =>
+          step.allowedMethods.some((m) => m.type === method),
+        );
+      const codes = uses(AuthMethodType.OTP);
+      const orgId = String(currentOrgContext().orgId);
+      // With an administrator who has a password, mail matters only to those who sign in by emailed code. A step that
+      // lost a method may come to offer password, so it is looked at below.
+      if (
+        !codes &&
+        heldSteps.length === 0 &&
+        (!uses(AuthMethodType.PASSWORD) || (await anAdminHasPassword(orgId)))
+      ) {
+        return;
+      }
 
       const store = readingFailsClosed(keyValueStoreService);
       const read = async (
@@ -59,20 +76,27 @@ export const assertSignInWithoutMail =
           ? null
           : decodeStored<Record<string, unknown>>(path, stored, configCipher());
       };
-      const withMail = (
+      // Judged on the steps as sign-in would offer them with those mail settings.
+      const withMail = async (
         mail: () => Promise<Record<string, unknown> | null>,
-      ): Promise<boolean> =>
-        everyStepPassable(steps, {
+      ): Promise<boolean> => {
+        const settings: SignInSettings = {
           mail,
           provider: async (method) =>
             (method === 'microsoft'
               ? (await readMicrosoftSettings(read)).config
               : await read(PROVIDER_PATHS[method])) ?? {},
-        });
+          adminHasPassword: () => anAdminHasPassword(orgId),
+        };
+        return everyStepPassable(
+          await signInStepsNow(policy.authSteps, unavailable, settings),
+          settings,
+        );
+      };
       if (
         (await withMail(() => read(configPaths.smtp))) &&
         !(await withMail(() => Promise.resolve(null)))
       ) {
-        throw signInNeedsMail();
+        throw signInNeedsMail(codes ? undefined : SIGN_IN_PASSWORD_NEEDS_MAIL);
       }
     });

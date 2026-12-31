@@ -478,6 +478,18 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await credentials.userIdsWithPassword(await fx.newOrg(), [ok._id])).to.deep.equal([]);
     });
 
+    it('userIdsWithPassword can leave out those whose lock has no end, and only those', async () => {
+      const org = await fx.newOrg();
+      const [timed, forGood] = [await person(org), await person(org)];
+      for (const p of [timed, forGood]) await credentials.savePassword(p._id, org, 'hash-value', '1.1.1.1');
+      await credentials.setBlocked(timed._id, org, new Date(Date.now() + 60_000));
+      // As records brought over from elsewhere hold it: locked, with no time the lock ends.
+      await credentials.setBlocked(forGood._id, org, null as unknown as Date);
+      const all = [timed._id, forGood._id];
+      expect((await credentials.userIdsWithPassword(org, all)).sort()).to.deep.equal([...all].sort());
+      expect(await credentials.userIdsWithPassword(org, all, { usable: true })).to.deep.equal([timed._id]);
+    });
+
     it('listLiveFieldsByIds returns the named fields of live accounts only', async () => {
       const org = await fx.newOrg();
       const a = await person(org);
@@ -1494,6 +1506,17 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       await person(org, { role: 'admin' });
       const seen = await fx.uow.run(async (tx) => {
         await users.lockOrgAdminChanges(org, tx);
+        return users.countActiveAdmins(org, tx);
+      }, { org });
+      expect(seen).to.equal(1);
+    });
+
+    it('lockOrgsAdminChanges locks every organisation named, and assertOrgAdminChangesLocked answers in that unit of work', async () => {
+      const [org, below] = [await fx.newOrg(), await fx.newOrg()];
+      await person(org, { role: 'admin' });
+      const seen = await fx.uow.run(async (tx) => {
+        await users.lockOrgsAdminChanges([org, below], tx);
+        await users.assertOrgAdminChangesLocked(org, tx);
         return users.countActiveAdmins(org, tx);
       }, { org });
       expect(seen).to.equal(1);

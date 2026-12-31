@@ -1,4 +1,5 @@
 import { Router, Response, NextFunction } from 'express';
+import { reportsLostSignInLock } from '../utils/signInChanges';
 import { Container } from 'inversify';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
@@ -130,6 +131,7 @@ const authMethodValidationSchema = z.object({
 
 export function createOrgAuthConfigRouter(container: Container) {
   const router = Router();
+  router.use(reportsLostSignInLock);
   router.use(attachContainerMiddleware(container));
   // These settings decide how everyone signs in, so only an admin's interactive session may read or change them.
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
@@ -178,7 +180,9 @@ export function createOrgAuthConfigRouter(container: Container) {
     ValidationMiddleware.validate(authMethodValidationSchema),
     async (req: AuthSessionRequest, res: Response, next: NextFunction) => {
       try {
-        const unavailable = await getSignInGate().unavailable();
+        const unavailable = await judgingFailsClosed(() =>
+          getSignInGate().unavailable({ strict: true }),
+        );
         const steps = (req.body as z.infer<typeof authMethodValidationBody>)
           .authMethod;
         const held = steps

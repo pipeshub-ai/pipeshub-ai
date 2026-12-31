@@ -68,6 +68,9 @@ const OrgAuthConfigSchema = new Schema<IOrgAuthConfig>(
   { timestamps: true },
 );
 
+// Read by organization at every sign-in.
+OrgAuthConfigSchema.index({ orgId: 1 });
+
 // 🔹 Create and Export Mongoose Model
 export const OrgAuthConfig: Model<IOrgAuthConfig> =
   mongoose.model<IOrgAuthConfig>(

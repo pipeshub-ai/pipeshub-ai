@@ -12311,6 +12311,8 @@
     "syncEndingKeyEnds": "Ihr Lizenzschlüssel läuft am {{ended}} ab. Mit seiner Kulanzzeit übernehmen unternehmensweite Konnektoren bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht."
   },
   "apiError": {
+    "signInCheckAdvised": "Gespeichert. Prüfen Sie jedoch die Anmeldemethoden Ihrer Organisation: Möglicherweise wurde im selben Moment etwas anderes geändert.",
+    "signInCheckAdvisedAction": "Anmeldemethoden prüfen",
     "cancelled": "Die Anfrage wurde abgebrochen.",
     "timedOut": "Zeitüberschreitung der Anfrage. Bitte versuchen Sie es erneut.",
     "network": "Netzwerkfehler. Bitte prüfen Sie Ihre Verbindung.",

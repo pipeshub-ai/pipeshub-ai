@@ -405,7 +405,7 @@ export const LICENSED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
 export const licenceSignInGate = (
   licenseStore: LicenseStore = defaultStore,
 ): SignInGate => ({
-  async unavailable() {
+  async unavailable(options) {
     const held: string[] = [];
     for (const [method, feature] of Object.entries(LICENSED_SIGN_IN_METHODS)) {
       try {
@@ -415,6 +415,7 @@ export const licenceSignInGate = (
           method,
           error: error instanceof Error ? error.message : String(error),
         });
+        if (options?.strict) throw error;
         held.push(method);
       }
     }

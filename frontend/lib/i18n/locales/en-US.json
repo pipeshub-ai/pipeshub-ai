@@ -12311,6 +12311,8 @@
     "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."
   },
   "apiError": {
+    "signInCheckAdvised": "Saved, but check the sign-in methods of your organization: another change may have been made at the same moment.",
+    "signInCheckAdvisedAction": "Check sign-in methods",
     "cancelled": "Request was cancelled.",
     "timedOut": "Request timed out. Please try again.",
     "network": "Network error. Please check your connection.",

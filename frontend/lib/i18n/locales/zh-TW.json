@@ -12195,6 +12195,8 @@
     "syncEndingKeyEnds": "您的授權金鑰將於 {{ended}} 到期。加上其寬限期，全公司連接器會繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。"
   },
   "apiError": {
+    "signInCheckAdvised": "已儲存，但請檢查貴組織的登入方式：同一時間可能有其他變更。",
+    "signInCheckAdvisedAction": "檢查登入方式",
     "cancelled": "請求已取消。",
     "timedOut": "請求逾時。請再試一次。",
     "network": "網路錯誤。請檢查網路連線。",

@@ -1576,12 +1576,37 @@ export class PgUserRepository implements UserRepository, Importable {
   }
 
   async lockOrgAdminChanges(orgId: string, tx: Tx): Promise<void> {
+    await inUnit(tx, { write: true }, (k) =>
+      Promise.resolve(assertOrg(k, orgId)),
+    );
+    await this.lockOrgsAdminChanges([orgId], tx);
+  }
+
+  /**
+   * An advisory lock per organization, which one unit can take for many (row-level security shows it one). The row of
+   * the unit's own organization is locked too: servers of an earlier version order admin changes by it alone. Not FOR
+   * UPDATE, which would block every insert that refers to the organization while the lock is held.
+   */
+  async lockOrgsAdminChanges(orgIds: readonly string[], tx: Tx): Promise<void> {
     await inUnit(tx, { write: true }, async (k) => {
-      assertOrg(k, orgId);
       await k.query(
-        '/* pipeshub:identity.org_lock_admin_changes */ SELECT 1 FROM identity.orgs o WHERE o.org_id = $1 AND NOT o.is_deleted FOR UPDATE',
-        [k.orgId],
+        `/* pipeshub:identity.org_admin_changes_advisory */ SELECT pg_advisory_xact_lock(hashtextextended('org-admin:' || t.id, 0))
+          FROM unnest($1::text[]) WITH ORDINALITY AS t(id, at) ORDER BY t.at`,
+        [orgIds.map((id) => id.toLowerCase())],
       );
+      if (orgIds.includes(k.orgId)) {
+        await k.query(
+          '/* pipeshub:identity.org_lock_admin_changes */ SELECT 1 FROM identity.orgs o WHERE o.org_id = $1 AND NOT o.is_deleted FOR NO KEY UPDATE',
+          [k.orgId],
+        );
+      }
+    });
+  }
+
+  async assertOrgAdminChangesLocked(_orgId: string, tx: Tx): Promise<void> {
+    // Any statement of the transaction: it fails when the connection, and with it the locks, is gone.
+    await inUnit(tx, { write: false }, async (k) => {
+      await k.query('/* pipeshub:identity.org_admin_changes_alive */ SELECT 1');
     });
   }
 
