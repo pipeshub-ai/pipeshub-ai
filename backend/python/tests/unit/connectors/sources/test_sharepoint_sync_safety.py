@@ -488,6 +488,7 @@ def _permission_connector(permissions: object) -> object:
         stored[key] = sync_point_data
 
     connector.drive_delta_sync_point = SimpleNamespace(read_sync_point=read, update_sync_point=update)
+    connector._unpublished = {}
     return connector
 
 
