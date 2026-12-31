@@ -9,6 +9,7 @@ regex the way each database does (Neo4j ``=~`` matches the whole string, Arango
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +19,7 @@ import pytest
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.utils import jira_issue_browse_url_regex
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -98,6 +100,19 @@ def _arango_with_rows(rows: list[dict[str, Any]]) -> ArangoHTTPProvider:
     return provider
 
 
+async def _miss_records(provider: Neo4jProvider | ArangoHTTPProvider, caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    """What a lookup that finds nothing writes to a real logger, whichever method it calls."""
+    provider.logger = logging.getLogger(__name__)
+    with caplog.at_level(logging.DEBUG, logger=__name__):
+        assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
+    return [r for r in caplog.records if r.name == __name__]
+
+
+def _assert_miss_logged_at_info(records: list[logging.LogRecord], message: str) -> None:
+    assert logged_line(records, logging.INFO, "conn-1", "ENG-1").getMessage() == message
+    assert [r.getMessage() for r in records if r.levelno >= logging.WARNING] == []
+
+
 @pytest.fixture
 def record_passthrough() -> Iterator[None]:
     with patch(
@@ -118,12 +133,9 @@ class TestNeo4jIssueKeyLookup:
         assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
         provider.logger.error.assert_not_called()
 
-    async def test_a_key_the_connector_does_not_hold_is_logged_at_info(self) -> None:
+    async def test_a_key_the_connector_does_not_hold_is_logged_at_info(self, caplog: pytest.LogCaptureFixture) -> None:
         provider = _neo4j_with_rows([])
-        provider.logger.reset_mock()
-        assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
-        provider.logger.info.assert_called_once_with("No record found for issue key conn-1 ENG-1")
-        provider.logger.warning.assert_not_called()
+        _assert_miss_logged_at_info(await _miss_records(provider, caplog), "No record found for issue key conn-1 ENG-1")
 
 
 class TestArangoIssueKeyLookup:
@@ -136,9 +148,6 @@ class TestArangoIssueKeyLookup:
         assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
         provider.logger.error.assert_not_called()
 
-    async def test_a_key_the_connector_does_not_hold_is_logged_at_info(self) -> None:
+    async def test_a_key_the_connector_does_not_hold_is_logged_at_info(self, caplog: pytest.LogCaptureFixture) -> None:
         provider = _arango_with_rows([])
-        provider.logger.reset_mock()
-        assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
-        provider.logger.info.assert_called_once_with("No record found for Jira issue key %s %s", "conn-1", "ENG-1")
-        provider.logger.warning.assert_not_called()
+        _assert_miss_logged_at_info(await _miss_records(provider, caplog), "No record found for Jira issue key conn-1 ENG-1")
