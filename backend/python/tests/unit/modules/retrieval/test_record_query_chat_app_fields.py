@@ -7,8 +7,8 @@ import pytest
 
 from app.modules.retrieval.record_fields import FIELDS, Store
 from app.modules.retrieval.record_query.evaluate import (
+    NO_VALUE,
     VALUE_UNKNOWN,
-    WITHOUT_VALUE,
     evaluate_all,
     groups,
     unassigned,
@@ -64,7 +64,7 @@ def test_a_record_saved_before_the_fields_is_not_known_for_both(message: dict | 
 def test_a_record_people_alone_wrote_has_no_posting_app() -> None:
     row = _apps("h", [], [], "HUMAN")
     assert evaluate_all(_wanted("posting_app", "Deploy Bot"), row).value is False
-    assert [g.key for g in unassigned(q(group_by={"field": "posting_app"}), [row])] == [WITHOUT_VALUE]
+    assert [g.key for g in unassigned(q(group_by={"field": "posting_app"}), [row])] == [NO_VALUE]
 
 
 def test_an_app_with_too_many_apps_or_none_named_keeps_its_kind_and_not_its_apps() -> None:
