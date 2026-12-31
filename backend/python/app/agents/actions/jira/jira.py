@@ -15,6 +15,9 @@ from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.jira.write_outcome import (
     CREATE_UNCONFIRMED,
     TRANSITION_UNCONFIRMED,
+    UPDATE_UNCONFIRMED,
+    refused_transition,
+    refused_write,
     unfinished_update,
     write_unconfirmed,
 )
@@ -2054,11 +2057,11 @@ class Jira:
                     include_guidance=True
                 )
             else:
-                return self._handle_response(
+                return refused_write(self._handle_response(
                     response,
                     "Issue created successfully",
                     include_guidance=True
-                )
+                ), response, CREATE_UNCONFIRMED)
 
         except Exception as e:
             failure = _jira_failure("creating issue", e)
@@ -2333,9 +2336,9 @@ class Jira:
                     if type_resp.status not in [
                         HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value
                     ]:
-                        return self._handle_response(
+                        return refused_write(self._handle_response(
                             type_resp, "Issue updated successfully", include_guidance=True
-                        )
+                        ), type_resp, UPDATE_UNCONFIRMED)
                     type_changed = True
 
                 if fields:
@@ -2386,16 +2389,19 @@ class Jira:
                                         "One or more fields have invalid or missing values. "
                                         "Check the field_errors for details and correct the values."
                                     )
-                                return False, json.dumps({
+                                return refused_write((False, json.dumps({
                                     "error": "Issue update failed — required fields are missing or invalid",
                                     "field_errors": readable,
                                     "guidance": guidance,
-                                })
+                                })), response, UPDATE_UNCONFIRMED, type_changed=type_changed)
                         except Exception:
                             pass
 
                     if response.status not in [HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value]:
-                        return self._handle_response(response, "Issue updated successfully", include_guidance=True)
+                        return refused_write(
+                            self._handle_response(response, "Issue updated successfully", include_guidance=True),
+                            response, UPDATE_UNCONFIRMED, type_changed=type_changed,
+                        )
 
             transition_success = True
             transition_error = None
@@ -2405,26 +2411,19 @@ class Jira:
                     tr = await self.client.do_transition(issueIdOrKey=issue_key, transition=transition)
                     if tr.status not in [HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value]:
                         transition_success = False
-                        transition_error = f"Jira refused the status change (status {tr.status})"
-                        try:
-                            err_data = tr.json()
-                            if isinstance(err_data, dict) and "errorMessages" in err_data:
-                                transition_error = "; ".join(err_data.get("errorMessages", []))
-                        except Exception:
-                            pass
-                        logger.warning(f"Transition to '{status}' failed for {issue_key}: {transition_error}")
+                        transition_error = refused_transition(tr)
+                        logger.warning(f"Transition to '{status}' failed for {issue_key} (status {tr.status})")  # Jira's reason can quote the issue
                 except Exception as e:
                     transition_success = False
                     if write_unconfirmed(e):
-                        if not fields:
-                            raise
                         transition_error = TRANSITION_UNCONFIRMED
                     else:
                         transition_error = "Jira could not be reached; try the status change again in a moment"
                     logger.warning(f"Exception during transition to '{status}' for {issue_key}: {_error_text(e)}")
             if transition and not transition_success and not fields:
                 return False, json.dumps({
-                    "error": f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}.",
+                    "error": UPDATE_UNCONFIRMED if transition_error == TRANSITION_UNCONFIRMED
+                    else f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}.",
                 })
 
             try:
