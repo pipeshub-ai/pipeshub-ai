@@ -73,11 +73,11 @@ def test_both_connectors_keep_the_kind_and_sharing_on_the_channel_group(make) ->
 
 def test_the_group_document_holds_what_was_decided_and_leaves_out_what_was_not() -> None:
     c = _team()
-    said = c._to_channel_record_group({"id": "C1", "name": "a", "is_shared": False}).to_arango_base_record_group()
+    said = c._to_channel_record_group({"id": "C1", "name": "a", "is_channel": True, "is_shared": False}).to_arango_base_record_group()
     unsaid = c._to_channel_record_group({"id": "C2", "name": "b"}).to_arango_base_record_group()
     assert (said["channelType"], said["channelSharing"]) == ("PUBLIC", "NONE")
     # Never a null: every store merges a group update, so a key left out keeps what an earlier save decided.
-    assert unsaid["channelType"] == "PUBLIC" and "channelSharing" not in unsaid
+    assert "channelType" not in unsaid and "channelSharing" not in unsaid
 
 
 def test_a_group_of_another_source_writes_neither() -> None:
