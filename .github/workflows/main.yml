@@ -158,7 +158,7 @@ jobs:
           cd frontend
           npm run build
 
-      # The served-UI journeys (frontend/tests/e2e/author-filters) answer every API call themselves with page.route,
+      # The served-UI journeys (frontend/tests/e2e/author-filters and dashboards) answer every API call themselves with page.route,
       # so they need only the app built above: no backend, no login. They run light, then dark, against `next start`.
       - name: Install the Playwright browser
         working-directory: frontend
@@ -170,10 +170,10 @@ jobs:
         env:
           PLAYWRIGHT_NO_SERVER: '1'
           BASE_URL: http://localhost:3001
-          # The composer journeys. knowledge-author, sources-narrowing and search-narrowing still fail on main (the Knowledge
+          # The composer journeys and the dashboards page. knowledge-author, sources-narrowing and search-narrowing still fail on main (the Knowledge
           # table's row names, the Sources tab and an unnamed dialog on the search page), so they are not run here
           # until they are brought up to date.
-          SERVED_UI_SPECS: 'tests/e2e/author-filters/composer tests/e2e/author-filters/.*filter-c'
+          SERVED_UI_SPECS: 'tests/e2e/author-filters/composer tests/e2e/author-filters/.*filter-c tests/e2e/dashboards/'
         run: |
           npm run start > "$RUNNER_TEMP/next-start.log" 2>&1 &
           server=$!
@@ -182,8 +182,13 @@ jobs:
           curl -fsS -o /dev/null "$BASE_URL" || { cat "$RUNNER_TEMP/next-start.log"; exit 1; }
           # The patterns are regular expressions: split them into an array without letting the shell expand them as globs.
           read -r -a specs <<< "$SERVED_UI_SPECS"
+          # The dashboards file must be in the report with all of its tests: a pattern that stopped matching it would read as a pass.
+          # The count changes with the file.
+          held() { python3 ../scripts/assert_no_skips.py test-results/playwright-junit.xml --expect-suite 'dashboards/states.spec.ts=13' --allow author-filters/; }
           npx playwright test --project=served-ui "${specs[@]}"
+          held
           AF_THEME=dark npx playwright test --project=served-ui "${specs[@]}"
+          held
 
   # The frontend unit suite, one job per shard: on one runner it took about 28 minutes. Vitest splits the test files over
   # the shards, so a new file needs no entry. One shard's coverage means nothing on its own, so each writes a blob report
@@ -427,6 +432,16 @@ jobs:
             echo "No Docker Compose deployment files changed, skipping validation."
           fi
 
+          # The store telemetry guard reads every Compose file in the tree (integration-test stacks included),
+          # so any changed YAML file can break it.
+          COMPOSE_FILES=$(git diff --name-only "$MERGE_BASE" -- \
+            '*.yml' '*.yaml' 'deployment/docker-compose/tests/store_telemetry_test.py' || true)
+          if [ -n "$COMPOSE_FILES" ]; then
+            echo "compose=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "compose=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Validate MongoDB compose stability settings
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/mongodb_stability_test.sh
@@ -438,6 +453,21 @@ jobs:
       - name: Validate code-sandbox variables
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/compose_sandbox_env_test.sh
+
+      - name: Set up Python
+        if: steps.changes.outputs.compose == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # The runner's python3 has no PyYAML, and the telemetry guard imports it.
+      - name: Install PyYAML
+        if: steps.changes.outputs.compose == 'true'
+        run: backend/python/requirements/install.sh tools
+
+      - name: Store telemetry is off in every Compose file
+        if: steps.changes.outputs.compose == 'true'
+        run: python3 deployment/docker-compose/tests/store_telemetry_test.py
 
       # The runner's own Compose is newer than many hosts': render with the oldest release install.sh accepts. The key
       # follows the test, which pins that release and its sha256.
@@ -528,6 +558,10 @@ jobs:
       - name: Document-store move script tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/docstore_move_scripts_test.sh
+
+      - name: ArangoDB move script tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/move_arangodb_test.sh
 
       - name: Entrypoint ownership pass tests
         if: steps.changes.outputs.changed == 'true'

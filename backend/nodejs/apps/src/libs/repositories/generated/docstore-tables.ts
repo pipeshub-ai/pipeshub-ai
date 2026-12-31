@@ -272,6 +272,49 @@ export interface ConversationSemanticSearches {
   updated_at: Date;
 }
 
+export interface DashboardsDashboardHandOvers {
+  org_id: string;
+  dashboard_id: string;
+  pos: number;
+  user_id: string;
+  at: Date;
+}
+
+export interface DashboardsDashboardShares {
+  org_id: string;
+  dashboard_id: string;
+  principal_type: string;
+  principal_id: string;
+  shared_by: string | null;
+  shared_at: Date;
+  pos: number;
+}
+
+export interface DashboardsDashboardVersions {
+  org_id: string;
+  dashboard_id: string;
+  version: number;
+  definition: unknown;
+  saved_by: string | null;
+  saved_at: Date;
+}
+
+export interface DashboardsDashboards {
+  org_id: string;
+  id: string;
+  owner_user_id: string;
+  version: number;
+  share_revision: number;
+  next_tile: number;
+  definition: unknown;
+  saved_by: string | null;
+  saved_at: Date;
+  repeat_key: string | null;
+  repeat_digest: string | null;
+  place: number | null;
+  created_at: Date;
+}
+
 export interface IdentityOrgAuthConfig {
   org_id: string;
   id: string;
@@ -778,6 +821,10 @@ export interface DB {
   'conversation.redacted_records': ConversationRedactedRecords;
   'conversation.semantic_search_members': ConversationSemanticSearchMembers;
   'conversation.semantic_searches': ConversationSemanticSearches;
+  'dashboards.dashboard_hand_overs': DashboardsDashboardHandOvers;
+  'dashboards.dashboard_shares': DashboardsDashboardShares;
+  'dashboards.dashboard_versions': DashboardsDashboardVersions;
+  'dashboards.dashboards': DashboardsDashboards;
   'identity.org_auth_config': IdentityOrgAuthConfig;
   'identity.org_logos': IdentityOrgLogos;
   'identity.org_slugs': IdentityOrgSlugs;

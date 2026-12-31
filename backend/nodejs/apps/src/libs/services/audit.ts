@@ -37,6 +37,8 @@ export interface AuditFields {
   key?: string;
   /** The scopes a key was issued with; anything that is not a scope name is shown as `other`. */
   scopes?: readonly string[];
+  /** How many things the event was about, when it names none of them. */
+  count?: number;
 }
 
 const INVALID_EVENT = 'audit.invalid_event';
@@ -103,6 +105,7 @@ export function audit(event: string, fields: AuditFields): void {
     ...(typeof teamId === 'string' && { team_id: teamId }),
     ...(typeof keyId === 'string' && { key_id: keyId }),
     ...(fields.scopes !== undefined && { scopes: shownScopes(fields.scopes) }),
+    ...(fields.count !== undefined && { count: fields.count }),
     outcome: fields.outcome,
     reason,
     // The request body names the method, so only a known one is ever printed.

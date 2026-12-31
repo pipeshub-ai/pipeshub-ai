@@ -112,6 +112,7 @@ export function useCitationActions(): CitationCallbacks {
       const recordCitations: PreviewCitation[] = cited.map((c) => ({
         id: c.citationId,
         content: c.content,
+        blockType: c.blockType,
         pageNumbers: c.pageNum,
         paragraphNumbers: c.blockNum,
         boundingBox: c.boundingBox,

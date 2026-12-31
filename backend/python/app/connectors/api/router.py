@@ -172,6 +172,10 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     read_oauth_config,
 )
+from app.connectors.core.base.user_access import (
+    forget_workspace_name,
+    save_workspace_name,
+)
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
     AuthFieldKeys,
@@ -236,6 +240,14 @@ from app.connectors.core.sync.sync_runner import (
     stale_sync_after_ms,
     stop_was_requested,
     write_app_status,
+)
+from app.connectors.services.access_mode_change import (
+    ACCESS_MODE_WORKSPACE,
+    keep_access_mode,
+    new_connector_mode,
+    opened_to_workspace,
+    show_unstated_mode,
+    tell_of_workspace_access,
 )
 from app.connectors.services.connector_delete_request import (
     REQUEST_WAIT_SECONDS,
@@ -6702,6 +6714,13 @@ async def create_connector_instance(
             _require_filter_sections_are_objects(config.get("filters"), connector_type)
             _settle_filter_rows(config, None, connector_type)      # every row must be one the run can read
 
+        # Before the instance exists, so a refused mode leaves nothing behind. ``configured``: what the request
+        # itself brought, the default mode aside.
+        configured = bool(config)
+        mode = None
+        if isinstance(config, dict):
+            mode = new_connector_mode(metadata, config)
+
         # ============================================================
         # 8. Create Connector Instance in Database
         # ============================================================
@@ -6820,6 +6839,12 @@ async def create_connector_instance(
                 raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=detail) from failure
             raise
 
+        if mode == ACCESS_MODE_WORKSPACE:
+            await tell_of_workspace_access(
+                container, {"type": connector_type, "name": instance_name, "scope": scope},
+                connector_id=connector_id, actor_id=user_id, org_id=org_id,
+            )
+
         # ============================================================
         # 10. Return Success Response
         # ============================================================
@@ -6843,7 +6868,7 @@ async def create_connector_instance(
                 "scope": scope,
                 "createdBy": user_id,
                 "isAuthenticated": False,
-                "isConfigured": bool(config)
+                "isConfigured": configured
             },
             "message": "Connector instance created successfully."
         }
@@ -7085,6 +7110,7 @@ async def get_connector_instance_config(
         config = _config_for_response(
             config, await _secret_auth_field_names(connector_registry, connector_type)
         )
+        config = show_unstated_mode(await connector_registry.get_connector_metadata(connector_type), config)
 
         # Clean auth section in config (remove redundant OAuth fields that aren't needed)
         if OAuthConfigKeys.AUTH in config:
@@ -7617,6 +7643,8 @@ async def update_connector_instance_auth_config(
             _require_secrets_entered_again(
                 new_config.get(OAuthConfigKeys.AUTH), await _required_secret_auth_fields(connector_registry, connector_type, auth_type)
             )
+            # The stored mode cannot be read: the replacement starts as a new connector does.
+            new_connector_mode(await connector_registry.get_connector_metadata(connector_type), new_config)
 
         # Save configuration
         if not await _save_if_unchanged(config_service, config_path, existing_config, new_config):
@@ -7625,6 +7653,7 @@ async def update_connector_instance_auth_config(
                 detail=action_failed("save this connector's sign-in details"),
             )
         config_saved = True
+        await forget_workspace_name(config_service, connector_id)
         logger.info(f"Updated auth config for instance {connector_id}")
         await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
@@ -7773,6 +7802,7 @@ async def update_connector_instance_filters_sync_config(
                 if key in body["filters"]:
                     new_config["filters"][key] = body["filters"][key]
 
+        keep_access_mode(existing_config, new_config, body)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -7801,8 +7831,10 @@ async def update_connector_instance_filters_sync_config(
                 connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=indexing_changed,
             )
         # Save configuration
-        await _save_if_unchanged(config_service, config_path, existing_config, new_config)
+        saved = await _save_if_unchanged(config_service, config_path, existing_config, new_config)
         logger.info(f"Updated filters-sync config for instance {connector_id}")
+        if saved and opened_to_workspace(existing_config, new_config):
+            await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
 
         if needs_full_resync:
             logger.info(f"Sync filters changed for connector {connector_id}; marking pendingFullSync")
@@ -8008,6 +8040,11 @@ async def update_connector_instance_config(
                 connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
                 instance.get("authType"), scope=instance.get("scope"),
             )
+        keep_access_mode(existing_config, new_config, body)
+        replaced_mode = None
+        if replacing:
+            # The stored mode cannot be read: the replacement starts as a new connector does.
+            replaced_mode = new_connector_mode(await connector_registry.get_connector_metadata(connector_type), new_config)
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -8270,6 +8307,11 @@ async def update_connector_instance_config(
                 detail=action_failed("save this connector's settings")
             )
         logger.info(f"Updated config for instance {connector_id}")
+        if auth_credentials_changed:
+            await forget_workspace_name(config_service, connector_id)
+        # An unreadable config may have held either mode, so naming the workspace over it is announced.
+        if opened_to_workspace(existing_config, new_config) or replaced_mode == ACCESS_MODE_WORKSPACE:
+            await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
         if auth_updated:
             await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
@@ -9427,6 +9469,10 @@ async def handle_oauth_callback(
         # The provider's token fields (scopes, uid, account_id, team_id) stay off the logs: this route serves every
         # connector and can't tell an opaque id from a login.
         add_request_log_fields(request, has_refresh_token=bool(token.refresh_token))
+        # Kept for people who later connect their own account and must pick this workspace (Notion only names it here).
+        await save_workspace_name(
+            config_service, connector_id, getattr(token, "workspace_id", None), getattr(token, "workspace_name", None)
+        )
 
         # ============================================================
         # 6. Post-Processing: Cache, Token Refresh, Status Update

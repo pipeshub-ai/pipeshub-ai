@@ -46,6 +46,15 @@ def limits(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     return monkeypatch
 
 
+@pytest.fixture
+def patient_limits(limits: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """For a test whose padded downloads must outlive the refused ones: a busy host that stalls the loop for a second
+    or two must not time the padded ones out as well."""
+    limits.setattr(api_call, "_CALL_SOCK_READ_S", 5.0)
+    limits.setattr(api_call, "_CALL_TOTAL_S", 6.0)
+    return limits
+
+
 @contextlib.asynccontextmanager
 async def served(build: Callable[[str], Coroutine[object, object, Response]]) -> AsyncIterator[str]:
     app = FastAPI()
@@ -200,8 +209,8 @@ async def test_the_build_stops_when_the_client_leaves(limits, response_ended, ph
         await settle((response_ended if phase == "quiet" else build.cancelled).wait())
 
 
-async def test_past_the_cap_a_download_is_not_padded(limits) -> None:
-    limits.setattr(padded_stream, "MAX_PADDED_PER_CONNECTOR", 1)
+async def test_past_the_cap_a_download_is_not_padded(patient_limits) -> None:
+    patient_limits.setattr(padded_stream, "MAX_PADDED_PER_CONNECTOR", 1)
     release = asyncio.Event()
     builds = {"first": Build(0, release=release), "second": Build(60)}
 
@@ -250,13 +259,13 @@ async def test_the_header_lifts_the_overall_limit_only_for_a_spooled_download(li
 
 
 @pytest.mark.parametrize("connectors", [["c-1"] * 8, ["c-a"] * 4 + ["c-b"] * 4], ids=["one", "two"])
-async def test_each_connector_gets_two_padded_downloads_and_gives_them_back(limits, connectors: list[str]) -> None:
+async def test_each_connector_gets_two_padded_downloads_and_gives_them_back(patient_limits, connectors: list[str]) -> None:
     release = asyncio.Event()
     builds = {str(i): Build(0, release=release) for i in range(len(connectors))}
     refused = len(connectors) - 2 * len(set(connectors))
     async with served(lambda key: builds[key]()) as url:
         downloads = [asyncio.create_task(download(f"{url}?key={i}&cid={cid}")) for i, cid in enumerate(connectors)]
-        assert await until(lambda: sum(task.done() for task in downloads) == refused)
+        assert await until(lambda: sum(task.done() for task in downloads) == refused, timeout=30)
         release.set()
         got = await asyncio.gather(*downloads, return_exceptions=True)
     padded = [cid for cid, answer in zip(connectors, got, strict=True) if isinstance(answer, dict)]

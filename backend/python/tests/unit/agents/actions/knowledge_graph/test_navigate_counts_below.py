@@ -85,6 +85,40 @@ def test_projects_under_a_connector_are_not_counted_as_records() -> None:
     assert BELOW not in render_navigation_view_with_ids(page, 1)[0]
 
 
+TEAMS_BELOW = (
+    "3 directly here; a container with children may hold more containers (such as sub-teams), not listed here: "
+    'navigate(node_id="app", node_types=["recordGroup"], depth=3) lists those too.'
+)
+
+
+def _teams(*, has_children: bool = True, direct: bool = True) -> Any:  # noqa: ANN401
+    """The page of a connector whose three teams hold teams of their own."""
+    rows = [_node_row(i).model_copy(update={"node_type": "recordGroup", "is_record": False, "has_children": has_children})
+            for i in range(3)]
+    page = _view(rows, 0, 3, 3, direct=direct, count_call="")
+    page.current = NodeRef(id="app", name="Tracker", node_type="app", sub_type="LINEAR", is_record=False)
+    return page
+
+
+def test_the_top_containers_do_not_read_as_all_of_them() -> None:
+    """"How many open issues does each team have?" was answered for three of six teams: the others lie inside the three."""
+    lines = render_navigation_view_with_ids(_teams(), 1)[0].splitlines()
+    at = lines.index("Children 1-3 of 3:")
+    assert lines[at - 2:at] == [TEAMS_BELOW, ""]
+
+
+@pytest.mark.parametrize("page", [_teams(has_children=False), _teams(direct=False)])
+def test_containers_with_nothing_below_or_listed_at_every_depth_say_nothing(page: Any) -> None:  # noqa: ANN401
+    assert "may hold more containers" not in render_navigation_view_with_ids(page, 1)[0]
+
+
+def test_records_and_containers_side_by_side_are_both_spoken_of() -> None:
+    page = _teams()
+    page.rows = [page.rows[0], _node_row(7).model_copy(update={"has_children": True})]
+    text = render_navigation_view_with_ids(page, 1)[0]
+    assert text.count(BELOW) == 1 and text.count("may hold more containers") == 1 and text.count("directly here") == 1
+
+
 def test_where_nobody_asked_for_the_line_the_listing_is_as_it_was() -> None:
     page = _page()
     page.count_call = None

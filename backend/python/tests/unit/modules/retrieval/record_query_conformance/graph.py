@@ -43,6 +43,8 @@ class Node:
     updated: int = 0
     # (person-role edge type, person id)
     people: list[tuple[str, str]] = field(default_factory=list)
+    # Whether the node names an assignee, linked or not; None as for a record with no Ticket or pull request node.
+    states_assignee: bool | None = None
     content_state: str | None = None
 
 
@@ -140,6 +142,9 @@ class WorkGraph:
     async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
         return True
 
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        return dict.fromkeys(app_ids, 1)
+
     # --- the row read ---------------------------------------------------------------------------------------------
 
     def _parents(self, node: Node) -> list[str]:
@@ -160,6 +165,7 @@ class WorkGraph:
             "people": [{"role": e, "id": pid, "name": pid} for e, pid in node.people], "organizations": [],
             "links": [{"id": b if a == node.id else a, "relation": rel} for a, b, rel in self.links
                       if node.id in (a, b)],
+            "assigneeStated": node.states_assignee,
         }
         if parents:
             row["parentIds"] = self._parents(node)

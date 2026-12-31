@@ -45,6 +45,15 @@ describe('InstanceCard: who can see synced pages', () => {
     expect(screen.queryByText(expected === EVERYONE ? CONNECTED_ONLY : EVERYONE)).toBeNull();
   });
 
+  it('shows the workspace option as a warning, and the other one as plain text', () => {
+    renderInTheme(<InstanceCard instance={notion} config={withSync({})} />);
+    expect(screen.getByText(EVERYONE).closest('[data-accent-color="red"]')).toBeTruthy();
+    cleanup();
+
+    renderInTheme(<InstanceCard instance={notion} config={withSync({ accessMode: 'per_user' })} />);
+    expect(screen.getByText(CONNECTED_ONLY).closest('[data-accent-color="red"]')).toBeNull();
+  });
+
   it('shows no row until the config is loaded', () => {
     renderInTheme(<InstanceCard instance={notion} />);
 

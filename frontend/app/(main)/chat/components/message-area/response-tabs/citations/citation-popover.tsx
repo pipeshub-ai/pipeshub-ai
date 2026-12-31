@@ -11,7 +11,7 @@ import { openRecordSource } from '@/chat/utils/open-record-source';
 import { getConnectorConfig } from './utils';
 import { offersPreview } from '@/app/components/file-preview/utils';
 import { FileIcon } from '@/app/components/ui/file-icon';
-import { renderInlineMarkdown } from '@/app/components/ui/inline-markdown';
+import { renderCitedText } from '@/app/components/ui/inline-markdown';
 import type { CitationData } from './types';
 
 interface CitationPopoverContentProps {
@@ -160,7 +160,7 @@ function CitationPopoverContentInner({
                 overflow: 'hidden',
               }}
             >
-              {renderInlineMarkdown(citation.content)}
+              {renderCitedText(citation.content, citation.blockType)}
             </Text>
           </Box>
         )}

@@ -28,7 +28,7 @@ from app.services.permissions.structure_generation import (
     recover_expired_writes,
 )
 from app.services.vector_db.scope_backfill import BACKFILL_KEYS
-from app.services.vector_db.scope_sweep import SWEEP_KEY
+from app.services.vector_db.scope_sweep import CURRENT_KEY, SWEEP_KEY
 from app.services.vector_db.scope_view import connector_view, org_view
 
 from .test_open_write_lease import Clock, Graph, a_finished_pass
@@ -98,6 +98,15 @@ def test_a_connector_that_is_not_current_for_no_visible_reason_needs_a_full_pass
     assert codes({**current_app(), GENERATION_KEY: 4}) == ["needs_full_pass"]                         # moved after the pass, nothing registered
     never = {GENERATION_KEY: 4}
     assert codes(never) == []                                                                          # never back-filled: nothing to keep current
+
+
+def test_a_connector_not_current_for_over_a_day_is_reported_whatever_the_reason() -> None:
+    now, day = int(Clock()()), 24 * 3600
+    late = {**current_app(), GENERATION_KEY: 4}
+    assert codes({**late, CURRENT_KEY: now - day - 60}) == ["needs_full_pass", "not_finishing"]
+    assert codes({**late, CURRENT_KEY: now - day + 60}) == ["needs_full_pass"]
+    assert codes({GENERATION_KEY: 4, CURRENT_KEY: now - day - 60}) == ["not_finishing"]      # never back-filled, first seen over a day ago
+    assert codes({**current_app(), CURRENT_KEY: now - 9 * day}) == []                     # current: nothing is late
 
 
 def test_stale_points_and_a_failing_sweep_are_shown() -> None:

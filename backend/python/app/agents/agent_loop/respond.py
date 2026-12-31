@@ -93,6 +93,7 @@ from app.utils.diff_blocks import repair_diff_blocks
 from app.utils.error_class import failure_reason
 from app.utils.log_redaction import redact_error_for_log
 from app.utils.streaming import parse_confidence_from_answer
+from app.utils.text_fragments import split_fragment_directive
 from harness_core.contracts.generated.enums import CUT_SHORT_REASONS
 from app.utils.error_class import error_text
 
@@ -859,11 +860,23 @@ def _number_each_part(
     part's text reaches another's."""
     numbers: dict[str, int] = {}
     citations: list[dict[str, Any]] = []
+    linked: dict[str, dict[str, Any]] = {}
     answer: list[str] = []
     for part, nested in text_entries:
-        part["content"] = _shared_numbers(*normalize(part["content"]), numbers, citations)
+        text, own = normalize(part["content"])
+        shown = {int(chip["num"]) for chip in _CITATION_CHIP.finditer(text)}
+        for citation in own:
+            address = (citation.get("metadata") or {}).get("webUrl")
+            if citation.get("chunkIndex") not in shown and address and f"]({address})" in text:
+                linked.setdefault(split_fragment_directive(address)[0], citation)
+        part["content"] = _shared_numbers(text, own, numbers, citations)
         if not nested:
             answer.append(part["content"])
+    # Records linked at their source, as ``_cite_linked_sources`` adds them: after the numbered citations, with no number in
+    # the text, and only those no part cites.
+    cited = {split_fragment_directive((c.get("metadata") or {}).get("webUrl") or "")[0] for c in citations}
+    for citation in (c for page, c in linked.items() if page not in cited):
+        citations.append({**citation, "chunkIndex": len(citations) + 1})
     return "\n\n".join(answer), citations
 
 

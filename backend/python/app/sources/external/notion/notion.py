@@ -6,6 +6,13 @@ import httpx
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.notion.notion import NotionClient, NotionResponse
+from app.utils.error_class import failure_reason
+
+
+def _raised(exc: Exception) -> NotionResponse:
+    """A call that raised: its failure class as the error, never the exception's text, which can quote the request
+    (page content, a filter's values) or a token. The exception is kept for the caller to log."""
+    return NotionResponse(success=False, error=failure_reason(exc), exception=exc)
 
 
 class NotionDataSource:
@@ -57,7 +64,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     # Blocks methods
 
@@ -86,7 +93,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def update_block(self, block_id: str, request_body: Optional[Dict[str, Any]] = None, **kwargs) -> NotionResponse:
         """Update the content for the specified block_id based on the block type
@@ -115,7 +122,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def delete_block(self, block_id: str, **kwargs) -> NotionResponse:
         """Set a Block object, including page blocks, to archived: true
@@ -142,7 +149,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_block_children(
         self,
@@ -181,7 +188,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def append_block_children(self, block_id: str, request_body: Optional[Dict[str, Any]] = None, **kwargs) -> NotionResponse:
         """Create and append new children blocks to the parent block_id specified
@@ -210,7 +217,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     # Pages methods
 
@@ -240,7 +247,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_page(self, page_id: str, filter_properties: Optional[List[str]] = None, **kwargs) -> NotionResponse:
         """Retrieve a Page object using the ID specified
@@ -270,7 +277,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def update_page_properties(self, page_id: str, request_body: Optional[Dict[str, Any]] = None, **kwargs) -> NotionResponse:
         """Update the properties of a page in a database
@@ -299,7 +306,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_page_property_item(
         self,
@@ -340,7 +347,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     # Databases methods
 
@@ -370,7 +377,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def query_database(self, database_id: str, request_body: Optional[Dict[str, Any]] = None, **kwargs) -> NotionResponse:
         """Get a list of Pages contained in the database, filtered and ordered according to the filter conditions and sort criteria provided in the request
@@ -399,7 +406,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_database(self, database_id: str, **kwargs) -> NotionResponse:
         """Retrieve a Database object using the ID specified
@@ -426,7 +433,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def update_database(self, database_id: str, request_body: Optional[Dict[str, Any]] = None, **kwargs) -> NotionResponse:
         """Update an existing database as specified by the parameters
@@ -455,7 +462,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     # Data Sources methods
 
@@ -486,7 +493,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def update_data_source(
         self,
@@ -523,7 +530,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_data_source(self, database_id: str, data_source_id: str, **kwargs) -> NotionResponse:
         """Retrieve a specific data source by ID
@@ -552,7 +559,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def query_data_source(
         self,
@@ -589,7 +596,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_data_source_by_id(self, data_source_id: str, **kwargs) -> NotionResponse:
         """Retrieve a data source by its ID (without database_id)
@@ -616,7 +623,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def query_data_source_by_id(
         self,
@@ -650,7 +657,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     # Comments methods
 
@@ -680,7 +687,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_comments(
         self,
@@ -721,7 +728,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_comment(self, comment_id: str, **kwargs) -> NotionResponse:
         """Retrieve a specific comment by its ID
@@ -748,7 +755,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     # File Uploads methods
 
@@ -780,7 +787,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def send_file_upload(
         self,
@@ -834,7 +841,7 @@ class NotionDataSource:
                 )
             return NotionResponse.from_http(HTTPResponse(response))
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def complete_file_upload(self, file_id: str, request_body: Optional[Dict[str, Any]] = None, **kwargs) -> NotionResponse:
         """Complete a file upload process
@@ -865,7 +872,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_file_upload(self, file_id: str, **kwargs) -> NotionResponse:
         """Retrieve information about a file upload
@@ -892,7 +899,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def list_file_uploads(self, start_cursor: Optional[str] = None, page_size: Optional[int] = None, **kwargs) -> NotionResponse:
         """List all file uploads for the workspace
@@ -924,7 +931,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     # Search methods
 
@@ -954,7 +961,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     # Users methods
 
@@ -988,7 +995,7 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)
 
     async def retrieve_user(self, user_id: str, **kwargs) -> NotionResponse:
         """Retrieve a User using the ID specified
@@ -1015,4 +1022,4 @@ class NotionDataSource:
             response = await self.http_client.execute(request)
             return NotionResponse.from_http(response)
         except Exception as e:
-            return NotionResponse(success=False, error=str(e))
+            return _raised(e)

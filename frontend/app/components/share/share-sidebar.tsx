@@ -342,7 +342,7 @@ export function ShareSidebar({
       if (match) {
         // Valid org user — add as normal selection if not already present
         if (!selectedIds.has(match.id) && !existingMemberIds.has(match.id)) {
-          setSelectedItems((prev) => [...prev, { type: 'user', id: match.id, name: match.name, email: match.email }]);
+          setSelectedItems((prev) => [...prev, { type: 'user', id: match.id, name: match.name, email: match.email, isServiceAccount: match.isServiceAccount }]);
         }
       } else {
         // Unknown email — add as invalid chip if not already added
@@ -873,6 +873,7 @@ export function ShareSidebar({
                           name={user.name}
                           subtitle={user.email}
                           avatarUrl={user.avatarUrl}
+                          isServiceAccount={user.isServiceAccount}
                           isSelected={selectedIds.has(user.id)}
                           showRadio={user.isInOrg}
                           showInvite={!user.isInOrg}
@@ -882,6 +883,7 @@ export function ShareSidebar({
                               id: user.id,
                               name: user.name,
                               email: user.email,
+                              isServiceAccount: user.isServiceAccount,
                             })
                           }
                         />
@@ -943,6 +945,7 @@ export function ShareSidebar({
                           subtitle={member.email}
                           avatarUrl={member.avatarUrl}
                           isCurrentUser={member.isCurrentUser}
+                          isServiceAccount={member.isServiceAccount}
                           isOwner={member.isOwner}
                           role={member.role}
                           showRoleDropdown={!member.isCurrentUser && !member.isLocked}
@@ -1067,6 +1070,7 @@ export function ShareSidebar({
                       : pendingRemoval.email
                   }
                   avatarUrl={pendingRemoval.avatarUrl}
+                  isServiceAccount={pendingRemoval.isServiceAccount}
                 />
                 {adapter.supportsRoles && (pendingRemoval.type === 'user' || adapter.teamsHaveRoles) && (
                   <Text size="1" style={{ color: 'var(--slate-11)' }}>

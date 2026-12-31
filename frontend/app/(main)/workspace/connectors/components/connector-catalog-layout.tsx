@@ -42,8 +42,6 @@ interface ConnectorCatalogLayoutProps {
   onTabChange: (value: string) => void;
   /** Optional right-side element next to segmented control (e.g. "Your connectors →" link). */
   trailingAction?: React.ReactNode;
-  /** Optional admin actions rendered beside the search field in the header. */
-  headerActions?: React.ReactNode;
   /** Optional notice shown between the header and the tabs. */
   banner?: React.ReactNode;
   /** Registry connectors to display as cards. */
@@ -86,7 +84,6 @@ export function ConnectorCatalogLayout({
   activeTab,
   onTabChange,
   trailingAction,
-  headerActions,
   banner,
   registryConnectors,
   activeConnectors,
@@ -226,8 +223,6 @@ export function ConnectorCatalogLayout({
             {subtitle}
           </Text>
         </Flex>
-
-        {headerActions}
 
         {/* Phones: the trailing link sits under the subtitle, above search */}
         {isMobile && trailingAction && <Box width="100%">{trailingAction}</Box>}

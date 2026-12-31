@@ -868,9 +868,7 @@ def _merge(state: dict[str, Any], sources: Mapping[str, Any]) -> None:
     if isinstance(web, list) and web:
         existing_web = state.get("web_records")
         state["web_records"] = [*(existing_web if isinstance(existing_web, list) else []), *cast("list[Any]", web)]
-    known = sources.get("knownRecordIds")
-    if isinstance(known, list) and known:
-        restore_known(state, sources)
+    restore_known(state, sources)
 
 
 # ---- the child's side ----
