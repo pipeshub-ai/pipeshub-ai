@@ -60,7 +60,7 @@ graph providers, or the `find_records` agent tool.
 | `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
 | `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
-| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`); else unknown |
+| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`) or, for the assignee, where the source tells of every one (`STATED_ASSIGNEES`) and the record's own node names nobody; an assignee the node names decides it like an edge; else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
 
@@ -1378,8 +1378,16 @@ It is a bounded hybrid search beside the engine
   (`roleCarriersVersion`, a hash of both, `role_carriers_version`): a
   connector completed under any other set reads as pending, as one never
   backfilled does. The backfill adds the existing edges and sets that
-  version. It is queued the first time the recall check meets the connector
-  (`role_carriers.py`) and runs in the background, never inside the query
+  version. It is queued before anyone asks, by the connectors service
+  (`app/connectors/core/sync/role_checks.py`): when a sync of the connector
+  ends, and by a pass every five minutes over the connectors not complete
+  yet, for those no sync end reaches (a collection, a source that
+  applications push to, a paused connector, one synced before this version,
+  one whose backfill failed). The pass reads the list of an organization's
+  connectors and nothing else once all are complete, and keeps at most 10
+  under way in a process, so an update does not start them all together. A
+  query that meets an incomplete connector queues it too
+  (`role_carriers.py`). It runs in the background, never inside the query
   that queued it: one worker per process pages through the queued
   connectors in turn, 500 records per page with a pause between pages, and
   the connector node keeps the cursor (`roleCarriersAfter`, valid for the
@@ -1391,13 +1399,22 @@ It is a bounded hybrid search beside the engine
   seconds; a stopped process's claim runs out. The worker is replaced
   when it died or runs on another loop, a connector it was paging goes
   back to the queue however it stopped, and the app's shutdown stops it.
-  A failed page waits five minutes before a query can queue the connector
-  again. Until the set is complete, and when the read fails,
+  A failed page waits five minutes before the connector can be queued
+  again, twice as long after each further failure in a row, at most an
+  hour, and only the first of them is a warning in the log. Until the set
+  is complete, and when the read fails,
   every hit stays possible: a pending backfill only
   keeps more hits for the judge, it never drops one. Once complete, a mail
   found for "assigned to Mira" is a miss, not a candidate for the judge:
   live, all 20 possible matches the judge marked unclear for that question
-  were mail, files, pages or deals. On ArangoDB an edge that names a record
+  were mail, files, pages or deals. A question whether anyone holds a role
+  waits up to two seconds for a backfill that is on its way, here or in
+  another process, and is not decided before it is complete: its total then
+  says "not complete yet", not "exact", and one line says how many of the
+  records the user can open are not checked yet, apart from those the check
+  cannot settle: their source writes no such role, or tells it on some
+  records only, or they are chat records asked for their author. A zero
+  beside records of the second kind is not called exact either. On ArangoDB an edge that names a record
   the write cannot read fails the batch, since its pair could not be noted.
   When an edge type joins the set (`ROLE_CARRIERS_ADDED_EDGE_TYPES`), a
   connector completed under the set before it
@@ -1426,6 +1443,20 @@ It is a bounded hybrid search beside the engine
   under `any_of` or `not` leaves the line); its rows are not unknown, since
   nothing stored says which records the source did not tell. A stored
   per-record list of untold roles would make both exact.
+- **Sources that tell of every assignee** (`stated_assignees.py` in
+  `connectors/core/base/data_processor/`). In a source where nobody is
+  assigned to anything no record carries the role, and its role carriers say
+  nothing. `STATED_ASSIGNEES` names, per connector, the record types where
+  each record tells it by itself: issues of Jira, Linear, GitHub and GitLab
+  link whoever is assigned, and pull requests of GitHub and GitLab hold every
+  login. One of them whose own node names nobody (`assigneeStated` false) and
+  that links nobody has no assignee, before the carriers are known too. One
+  whose node was not written (`assigneeStated` null) is not decided by the
+  list, and any other connector is judged by its role carriers alone.
+- **A named assignee is an assignee**, linked or not: a ticket or a pull
+  request whose node names one (`assigneeStated` true) never counts as having
+  none. A grouping by person counts those nobody is linked to in a line of
+  their own, "(assignee named, not linked)", apart from "(no assignee)".
 - **Render**: the exact total as before, then "Possible matches the graph
   could not confirm: M" with up to 10 listed and cited like rows, and the
   rule that they are never added to an exact total. A failed or late search
