@@ -2291,11 +2291,6 @@ STUB
   # ArangoDB is planned to be removed in 3.0: an install on it is told so, and only that install is asked about it.
   retiring="keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0"
   check "an install on ArangoDB is told that it is being retired" "$out" "$retiring"
-  # Everything the move sources or runs is a file an install without the repository downloads.
-  downloads="$(grep -oE '/scripts/[A-Za-z0-9_.-]+\.sh' "$INNER_INSTALLER" | sort -u)"
-  for needed in move-arangodb-to-postgres.sh $(grep -oE '(\$SCRIPTS|scripts)/[a-z-]+\.sh' "$COMPOSE_DIR/scripts/move-arangodb-to-postgres.sh" | sed 's|.*/||' | sort -u); do
-    check "the installer downloads $needed for the move" "$downloads" "/scripts/$needed"
-  done
   # An upgrade does not look at the memory: this machine's answer is in the new install's output.
   low_ram=""; ! grep -q "Low RAM" <<<"$out" || low_ram='y\n'
   rc=0; out="$(reuse bash ./install.sh --upgrade)" || rc=$?

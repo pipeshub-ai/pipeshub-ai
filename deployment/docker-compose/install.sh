@@ -7674,10 +7674,8 @@ if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
   printf "  %-22s %s\n" "Public URL:"  "${FRONTEND_PUBLIC_URL}"
 fi
 printf "\n"
-# An install without the repository downloads the scripts this file names (installer_download_files). The move runs, beside itself:
-# /scripts/docstore-migrate.sh /scripts/migrate-to-postgres.sh /scripts/rollback-to-mongo.sh /scripts/pipeshub-backup.sh
 if [[ "$_graph_db" == arangodb ]]; then
-  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. Move it to PostgreSQL before then: ${SCRIPT_DIR}/scripts/move-arangodb-to-postgres.sh --check says whether it can. Guide: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
+  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. One command moves it to PostgreSQL. Do that before then: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
 fi
 
 # ==============================================================================

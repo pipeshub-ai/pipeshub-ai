@@ -22,8 +22,8 @@ check_eq() { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1" "expected: $3
 
 INST="$ROOT/install"; mkdir -p "$INST/scripts" "$ROOT/bin"
 cp "$SRC/scripts/move-arangodb-to-postgres.sh" "$SRC/scripts/docstore-migrate.sh" "$INST/scripts/"
-touch "$INST"/docker-compose{,.postgres-docstore,.postgres-graph,.postgres-only,.docstore-shadow,.https}.yml
-CALLS="$ROOT/calls" ARGV="$ROOT/argv"; export CALLS ARGV
+touch "$INST"/docker-compose{,.postgres-docstore,.postgres-graph,.postgres-only,.docstore-shadow,.external-mongodb,.podman,.https}.yml
+CALLS="$ROOT/calls" ARGV="$ROOT/argv" DATABASES="$ROOT/databases"; INST_SCRIPT="$INST/scripts/move-arangodb-to-postgres.sh"; export CALLS ARGV DATABASES INST_SCRIPT
 for s in migrate-to-postgres rollback-to-mongo pipeshub-backup; do
   printf '#!/usr/bin/env bash\necho "%s${*:+ $*}" >>"$CALLS"\n[ -z "${KILL:-}" ] || [ "$KILL" != "%s $1" ] || { kill -TERM "$PPID"; sleep 0.2; }\n[[ "|${FAIL:-}|" != *"|%s $1|"* ]]\n' "$s" "$s" "$s" >"$INST/scripts/$s.sh"; chmod +x "$INST/scripts/$s.sh"
 done
@@ -31,11 +31,21 @@ cat >"$ROOT/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$ARGV"
 args=" $* "
-say() { echo "$1" >>"$CALLS"; [ "${FAIL:-}" != "$1" ]; }
+say() {
+  echo "$1" >>"$CALLS"
+  [ "${KILL:-}" != "$1" ] || { pkill -TERM -f "$INST_SCRIPT"; sleep 0.3; }
+  [ "${FAIL:-}" != "$1" ]
+}
 case "$args" in
   *" volume inspect "*) [[ " ${VOLUMES:-} " == *" ${*: -1} "* ]] ;;
-  *" inspect -f "*) echo healthy ;;
-  *" ps -q "*) echo abc ;;
+  *" inspect -f {{.State"*) echo "${HEALTH:-healthy}" ;;
+  *" inspect -f {{index"*) case "$args" in *migrate*) echo "${MIGRATE_RELEASE:-}" ;; *) echo "${APP_RELEASE:-}" ;; esac ;;
+  *" image inspect "*) [ -z "${NO_IMAGE:-}" ] ;;
+  *" config --images "*) echo pipeshubai/pipeshub-migrate:latest ;;
+  *" config --services "*) printf '%s\n' postgres pgbouncer arango ${SERVICES-mongodb redis} ;;
+  *" pull "*) say pull ;;
+  *" ps -q --status running "*) [ -z "${RUNNING:-}" ] || echo abc ;;
+  *" ps "*"q "*) echo abc ;;
   *mongosh*) if [ -n "${PXH_REOPEN:-}" ]; then echo reopen >>"$CALLS"; echo "fence=${REOPENED:-active}"; else echo "fence=${FENCE:-active}"; fi ;;
   *arangosh*) [[ "$args" =~ PXH_MODE=([a-z]+) ]]; say "arango:${BASH_REMATCH[1]}" ;;
   *graph_to_pg*)
@@ -48,13 +58,13 @@ case "$args" in
         echo '{"ok": true}'; say "graph bulk" ;;
       *) echo '{"ok": true}'; say "graph $cmd" ;;
     esac ;;
+  *docstore-migrate.js*) say "documents preflight" || { printf '%s\n' '  "red": [' '    "message": "widgets holds 3 documents"' '  ],' '  "yellow": [' '    "message": "only a warning"' '  ],'; exit 3; } ;;
   *pendingMoveCode*) echo "code=move-0123456789" ;;
   *" run "*pipeshub-migrate*) say schema ;;
   *" restart arango "*) say restart-arango ;;
-  *" stop pipeshub-ai "*) say stop ;;
-  *" start pipeshub-ai "*) say start-old ;;
-  *" rm -sf "*) say remove-old ;;
-  *" up -d --wait "*) ;;
+  *" rm -sf pipeshub-ai arango "*) say remove-old ;;
+  *" rm -sf pipeshub-ai "*) say app-off ;;
+  *" up -d --wait --no-recreate "*) echo "databases: ${args##*--no-recreate }" >>"$DATABASES" ;;
   *" up -d pipeshub-ai "*) say start-old ;;
   *" up -d "*) say start-new ;;
 esac
@@ -62,35 +72,47 @@ STUB
 chmod +x "$ROOT/bin/docker"
 
 install() { # [env lines...]: a fresh ArangoDB install
-  : >"$CALLS"; : >"$ARGV"; rm -f "$INST"/.env* "$INST/move-to-postgres.log"
+  : >"$CALLS"; : >"$ARGV"; : >"$DATABASES"; rm -f "$INST"/.env* "$INST/.move-to-postgres.unfinished" "$INST/move-to-postgres.log"
   { printf 'COMPOSE_PROJECT_NAME=t\nDATA_STORE=arangodb\nCOMPOSE_PROFILES=graph-arango,sandbox\nARANGO_PASSWORD=rootsecret\nMONGO_PASSWORD=mongosecret\n'
     for l in "$@"; do echo "$l"; done; } >"$INST/.env"; chmod 600 "$INST/.env"
 }
-run() { OUT="$(cd / && env -u COMPOSE_PROFILES PATH="$ROOT/bin:$PATH" bash "$INST/scripts/move-arangodb-to-postgres.sh" "$@" 2>&1 </dev/null)"; RC=$?; }
+run() { OUT="$(cd / && env -u COMPOSE_PROFILES HEALTH_TRIES=1 PATH="$ROOT/bin:$PATH" bash "$INST/scripts/move-arangodb-to-postgres.sh" "$@" 2>&1 </dev/null)"; RC=$?; }
 steps() { paste -sd'|' "$CALLS"; }
 saved() { sed -n "s/^$1=//p" "$INST/.env"; }
 
 echo "== the move"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; run --yes
 check_eq "it ends well" "$RC" 0
-check_eq "the steps, in order" "$(steps)" "schema|graph preflight|stop|pipeshub-backup create|migrate-to-postgres --offline|arango:default|graph fill-source|arango:readonly|graph bulk|graph verify --sample 50|graph reset --yes|remove-old|start-new"
+check_eq "the steps, in order" "$(steps)" "schema|graph preflight|documents preflight|app-off|pipeshub-backup create|migrate-to-postgres --offline|arango:default|graph fill-source|arango:readonly|graph bulk|graph verify --sample 50|graph reset --yes|remove-old|start-new"
 check_eq "the overrides put documents and graph on PostgreSQL and keep the operator's" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml:docker-compose.https.yml"
 check_eq "the profiles start PostgreSQL and not ArangoDB" "$(saved COMPOSE_PROFILES)" "sandbox,postgres,postgres-migrate"
 check_eq "the app is told to accept this change of stores" "$(saved PIPESHUB_STORES_CHANGE)" "move-0123456789"
 check_eq "missing PostgreSQL passwords are made" "$(grep -cE '^PG_[A-Z]+_PASSWORD=[a-f0-9]{48}$' "$INST/.env")" 10
 check_eq "the env file stays private" "$(stat -c %a "$INST/.env" 2>/dev/null || stat -f %Lp "$INST/.env")" 600
-check_not "no volume is deleted" "$(cat "$ARGV")" "volume rm"
+check_eq "nor do its copies and the log" "$(cd "$INST" && stat -c %a .env.bak.before-postgres move-to-postgres.log 2>/dev/null | sort -u || true)" 600
+check_not "no copy of the env file is left half made" "$(ls -A "$INST")" ".env.switched"
+check_eq "no volume is deleted" "$(grep -E 'volume (rm|prune)| down |rm -[a-z]*v' "$ARGV")" ""
 for secret in rootsecret mongosecret "$(saved PG_MIGRATE_PASSWORD)"; do check_not "no password is shown or put on a command line" "$OUT$(cat "$ARGV")" "$secret"; done
 run --yes; check "a second run has nothing to do" "$OUT" "already keeps its graph in PostgreSQL"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.podman.yml:docker-compose.https.yml; run --yes
+check_eq "Podman's file stays right after the first one" "$(saved PIPESHUB_COMPOSE_OVERRIDES)" "docker-compose.podman.yml:docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml:docker-compose.https.yml"
+install; run --yes --no-backup
+check_eq "--no-backup leaves out the backup alone" "$RC $(steps | grep -c pipeshub-backup) $(steps | grep -c start-new)" "0 0 1"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; run --yes
+check_eq "documents already on PostgreSQL: checked, backed up, and only the graph moves" "$RC $(steps)" "0 schema|graph preflight|app-off|pipeshub-backup create|arango:default|graph fill-source|arango:readonly|graph bulk|graph verify --sample 50|graph reset --yes|remove-old|start-new"
+install; SERVICES=mongodb run --yes
+check_not "a Redis of the operator's own does not get a second one beside it" "$(cat "$DATABASES")" "redis"
 
 echo "== before anything moves"
 install; run --check
-check_eq "--check only looks" "$RC $(steps)" "0 schema|graph preflight"
+check_not "--check recreates no database that runs" "$(grep ' up ' "$ARGV" | grep -v -- --no-recreate)" "up"
+check_eq "--check only looks" "$RC $(steps)" "0 schema|graph preflight|documents preflight"
 install; run
-check_eq "without an answer nothing is stopped" "$RC $(steps)" "1 schema|graph preflight"
+check_eq "without an answer nothing is stopped" "$RC $(steps)" "1 schema|graph preflight|documents preflight"
 install; export PREFLIGHT='{"ok": false, "problems": [{"code": "identity_org", "detail": "x"}, {"code": "custom_source", "detail": "the source holds 2 custom source(s)"}]}'; run --yes
 check_eq "an install that cannot be copied is left running" "$RC $(steps)" "1 schema|graph preflight"
-check "and is told why" "$OUT" "the source holds 2 custom source(s)"
+check "and is told why" "$OUT" "  - the source holds 2 custom source(s)"
+check_not "but not what the move settles itself" "$OUT" "  - x"
 install; export PREFLIGHT='{"ok": false, "problems": [{"code": "identity_org", "detail": "x"}, {"code": "derived_fields_pending", "detail": "y"}]}'; run --yes
 check_eq "what the move settles itself does not stop it" "$RC" 0
 unset PREFLIGHT
@@ -98,14 +120,28 @@ install; sed -i.bak 's/arangodb/neo4j/' "$INST/.env"; run --yes
 check_eq "an install on Neo4j is refused" "$RC $(steps)" "1 "
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.docstore-shadow.yml; run --yes
 check_eq "so is one with a move of its own under way" "$RC $(steps)" "1 "
+install; FAIL="documents preflight" run --yes
+check_eq "documents that cannot be copied: found before the application stops" "$RC $(steps)" "1 schema|graph preflight|documents preflight"
+check "and it says what is in the way" "$OUT" "  - widgets holds 3 documents"
+check_not "leaving out what is only a warning" "$OUT" "only a warning"
+install; APP_RELEASE=2.0.0 MIGRATE_RELEASE=2.1.0 run --yes
+check_eq "tables of another release are not made" "$RC $(steps)" "1 "
+install; APP_RELEASE=2.0.0 MIGRATE_RELEASE=2.0.0 run --check; check_eq "those of the same release are" "$RC" 0
+install; NO_IMAGE=1 FAIL=pull run --yes; check_eq "an image that cannot be pulled stops nothing" "$RC $(steps)" "1 pull"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.external-mongodb.yml; run --yes; check_eq "an external MongoDB is refused" "$RC $(steps)" "1 "
+install COMPOSE_FILE=a.yml; run --yes; check_eq "so is COMPOSE_FILE" "$RC $(steps)" "1 "
+install; run --check --back; check_eq "--check with --back is refused" "$RC $(steps)" "2 "
+install; PIPESHUB_PROJECT=other run --yes
+check_eq "a project the backup would not know is refused" "$RC $(steps)" "1 "
 install; VOLUMES=t_postgres_data run --yes
-check "PostgreSQL's volume without its password is refused" "$RC $OUT" "1 "
+check "PostgreSQL's volume without its password is refused" "$RC $OUT" "PG_ADMIN_PASSWORD is not in"
+check_eq "before anything runs" "$RC $(steps)" "1 "
 check_eq "and no new password is written over it" "$(saved PG_ADMIN_PASSWORD)" ""
 
 echo "== a step that fails"
 switched() { saved PIPESHUB_COMPOSE_OVERRIDES; }
 install; FAIL="pipeshub-backup create" run --yes
-check_eq "a failed backup: the app starts again on the old stores" "$RC $(steps)$(switched)" "1 schema|graph preflight|stop|pipeshub-backup create|start-old"
+check_eq "a failed backup: the app starts again on the old stores" "$RC $(steps)$(switched)" "1 schema|graph preflight|documents preflight|app-off|pipeshub-backup create|start-old"
 install; FAIL="migrate-to-postgres --offline" FENCE=readonly run --yes
 check "failed documents: the copy is cleared and MongoDB writable before the app starts on it" "$(steps)" "|migrate-to-postgres --offline|migrate-to-postgres --reset|reopen|start-old"
 check_eq "and nothing was switched" "$RC $(switched)" "1 "
@@ -123,19 +159,40 @@ install; KILL="migrate-to-postgres --offline" run --yes
 check_eq "a run that is cut short switches nothing" "$RC $(switched)" "143 "
 check "and still says how to go on or back" "$OUT" "run it with --back"
 : >"$CALLS"; FENCE=retired run --yes
-check_eq "the next run goes on with the graph" "$RC $(steps)" "0 schema|stop|arango:default|graph fill-source|arango:readonly|graph bulk|graph verify --sample 50|graph reset --yes|remove-old|start-new"
+check_eq "the next run goes on with the graph" "$RC $(steps)" "0 schema|app-off|arango:default|graph fill-source|arango:readonly|graph bulk|graph verify --sample 50|graph reset --yes|remove-old|start-new"
 install; RESTARTED=1 FENCE=retired run --yes
 check "a copy ArangoDB restarted under is made again from the start" "$RC $(steps)" "graph bulk|graph reset --wipe-target --confirm org1|graph bulk|graph verify"
 
+echo "== a stop after the switch"
+for f in remove-old start-new; do
+  install; FAIL="$f" run --yes
+  check_eq "'$f' fails: the install is on PostgreSQL" "$RC $(switched)" "1 docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml"
+  check "'$f' fails: it says to run it again" "$OUT" "Run this command again to finish"
+  run --back; check_eq "'$f' fails: --back is refused" "$RC" 1; check_not "'$f' fails: and does not say it runs" "$OUT" "already runs on PostgreSQL"
+  : >"$CALLS"; run
+  check_eq "'$f' fails: the next run only finishes" "$RC $(steps)" "0 remove-old|start-new"
+  run; check "'$f' fails: and then there is nothing to do" "$OUT" "Nothing to do"
+done
+install; KILL="graph reset --yes" run --yes
+check_eq "killed right after the switch: the install is on PostgreSQL and nothing is started" "$RC $(steps | grep -c start)$(switched)" "143 0docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml"
+check "and it says to run it again" "$OUT" "Run this command again to finish"
+: >"$CALLS"; run; check_eq "which finishes the move" "$RC $(steps)" "0 remove-old|start-new"
+install; HEALTH=starting run --yes
+check "an application that does not come up is no finished move" "$RC $OUT" "Run this command again to finish"
+install; FAIL="graph reset --yes" run --yes
+check_eq "a copy that cannot be closed does not keep PipesHub down" "$RC" 0; check "but it is said" "$OUT" "could not be closed"
+
 echo "== --back"
+install; RUNNING=1 run --back
+check_eq "with PipesHub running on its old stores there is nothing to do" "$RC $(steps)" "0 "
 for state in active:"" readonly:"" retired:"rollback-to-mongo|"; do
   install; FENCE="${state%%:*}" run --back
-  check_eq "from a MongoDB that is ${state%%:*}, the app starts on the old stores" "$RC $(steps) $(switched)" "0 stop|${state#*:}migrate-to-postgres --reset|reopen|restart-arango|start-old "
+  check_eq "from a MongoDB that is ${state%%:*}, the app starts on the old stores" "$RC $(steps) $(switched)" "0 app-off|${state#*:}migrate-to-postgres --reset|reopen|restart-arango|start-old "
 done
 install; FENCE=retired FAIL="rollback-to-mongo " run --back
 check_not "MongoDB that is not the store again gets no app" "$RC $(steps)" "start-old"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; FENCE=retired run --back
-check_eq "documents that were on PostgreSQL before the move stay there" "$RC $(steps)" "0 stop|restart-arango|start-old"
+check_eq "documents that were on PostgreSQL before the move stay there" "$RC $(steps)" "0 app-off|restart-arango|start-old"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml:docker-compose.postgres-graph.yml; run --back
 check_eq "a move that ended is not undone" "$RC $(steps)" "1 "
 check "a finished move cannot be taken back, and it says what can" "$OUT" "restore the backup made before the move"

@@ -26,6 +26,7 @@ for arg in "$@"; do
     *) echo "unknown option: $arg" >&2; usage >&2; exit 2 ;;
   esac
 done
+[ "$BACK" = 0 ] || [ "$CHECK" = 0 ] || { echo "choose --check or --back, not both" >&2; exit 2; }
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=docstore-migrate.sh
@@ -37,8 +38,43 @@ NAME="${PROJECT:-pipeshub-ai}"
 step() { printf '\n==> %s\n' "$*"; }
 env_val() { eval "printf '%s' \"\${$1:-}\"" | grep . || env_get "$1"; }   # as Compose reads it: the environment, then the env file
 
+# What install.sh adds to every call where it wrote one (--ca-cert).
+if [ -f docker-compose.ca.yml ]; then DC+=(-f docker-compose.ca.yml); fi
+LOG="$(dirname "$ENV_FILE")/move-to-postgres.log"
+UNFINISHED="$(dirname "$ENV_FILE")/.move-to-postgres.unfinished"      # there from the switch until PipesHub ran on PostgreSQL
+(umask 077; : >>"$LOG")
+exec 9>>"$LOG"
+! command -v flock >/dev/null 2>&1 || flock -n 9 || die "This command is already running on this install."
+
+NOT_STARTED="Everything was moved and this install is set to PostgreSQL, but PipesHub did not start on it yet."
+# The last steps, by themselves: a run that ends after the switch is finished by the next one.
+finish() {
+  trap 'rc=$?; trap - EXIT; [ "$rc" = 0 ] || echo "$NOT_STARTED Run this command again to finish. Details: $LOG" >&2 || true; exit "$rc"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  step "Starting PipesHub on PostgreSQL"
+  # the containers: their volumes stay
+  "${DC[@]}" --profile '*' rm -sf pipeshub-ai arango arango-users mongodb mongodb-users >&2
+  "${DC[@]}" up -d >&2
+  local id state=""
+  id="$("${DC[@]}" ps -q pipeshub-ai)"
+  for _ in $(seq 1 "${HEALTH_TRIES:-180}"); do
+    state="$(docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null || true)"
+    [ "$state" != healthy ] || break
+    sleep 5
+  done
+  [ "$state" = healthy ] || die "PipesHub is not healthy after 15 minutes. Look at: ${DC[*]} logs pipeshub-ai"
+  rm -f "$UNFINISHED"
+  echo
+  echo "PipesHub runs on PostgreSQL. Sign in, search for something you know, and open it."
+  echo "The old data is still in the volumes ${NAME}_mongodb_data and ${NAME}_arango_data. Keep them until you are sure."
+}
+
 # ── can this install move at all ──────────────────────────────────────────────
 if has_override "$GRAPH_FILE" || has_override docker-compose.postgres-only.yml; then
+  if [ -f "$UNFINISHED" ] && [ "$BACK$CHECK" = 00 ]; then finish; exit 0; fi
+  [ ! -f "$UNFINISHED" ] || die "$NOT_STARTED Run this command without options to finish. To go back instead, restore the backup made before the move (BACKUP.md)."
   [ "$BACK" = 0 ] || die "PipesHub already runs on PostgreSQL, and what people added since is only there, so this command cannot take it back. To go back and lose that, restore the backup made before the move (BACKUP.md)."
   die "This install already keeps its graph in PostgreSQL. Nothing to do."
 fi
@@ -47,9 +83,13 @@ for f in docker-compose.docstore-shadow.yml docker-compose.external-mongodb.yml;
   ! has_override "$f" || die "This command does not cover an install that uses $f. Nothing was changed."
 done
 [ -z "$(env_get COMPOSE_FILE)" ] || die "$ENV_FILE sets COMPOSE_FILE, which this command does not read. List the extra files in PIPESHUB_COMPOSE_OVERRIDES instead, then run it again. Nothing was changed."
+rm -f "$UNFINISHED"      # of a move that a restored backup undid
+if [ "$BACKUP$BACK$CHECK" = 100 ]; then
+  for v in PIPESHUB_ENV_FILE PIPESHUB_PROJECT PIPESHUB_COMPOSE_OVERRIDES COMPOSE_PROJECT_NAME COMPOSE_FILE; do
+    eval "[ -z \"\${$v:-}\" ]" || die "$v is set in this shell, and the backup only knows the install that $(pwd)/.env describes. Unset it, or back up yourself and add --no-backup. Nothing was changed."
+  done
+fi
 
-# What install.sh adds to every call where it wrote one (--ca-cert).
-if [ -f docker-compose.ca.yml ]; then DC+=(-f docker-compose.ca.yml); fi
 # The services of the old stores and of PostgreSQL side by side, whatever profiles the env file names.
 profiles="$(env_get COMPOSE_PROFILES)"
 with_pg="$profiles"
@@ -57,9 +97,16 @@ for p in graph-arango postgres postgres-migrate; do case ",$with_pg," in *",$p,"
 export COMPOSE_PROFILES="$with_pg"
 WITH_DOCS=("${DC[@]}"); has_override "$DOCS_FILE" || WITH_DOCS+=(-f "$DOCS_FILE")
 SWITCHED=("${WITH_DOCS[@]}" -f "$GRAPH_FILE")
-
-LOG="$(dirname "$ENV_FILE")/move-to-postgres.log"
-(umask 077; : >>"$LOG")
+app() { # off | on. Off removes the container: Docker would start a stopped one again with the machine, in the middle of the move.
+  if [ "$1" = off ]; then "${DC[@]}" rm -sf pipeshub-ai >&2; else "${DC[@]}" up -d pipeshub-ai >&2; fi
+}
+# The databases the move needs, as they run now: naming one that this install replaced by its own (external Redis) would start it.
+databases() {
+  local all svc names=(postgres pgbouncer arango)
+  all="$("${DC[@]}" config --services)"
+  for svc in mongodb redis; do ! printf '%s\n' "$all" | grep -qx "$svc" || names+=("$svc"); done
+  "${DC[@]}" up -d --wait --no-recreate "${names[@]}" >&2
+}
 
 # One command of the graph copy, in a one-off container of the application image that knows both stores. Its report (JSON, one line)
 # goes to stdout, its events to the log. PG_MIGRATE_URL is passed by name, so the password is on no command line.
@@ -103,52 +150,75 @@ documents_back() {
 }
 
 # ── PostgreSQL beside the other stores ────────────────────────────────────────
+if [ "$BACK" = 1 ] && [ -n "$("${DC[@]}" ps -q --status running pipeshub-ai)" ]; then
+  if has_override "$DOCS_FILE" || [ "$(mongo_state)" = active ]; then
+    echo "PipesHub is running on the stores it ran on before. There is nothing to take back."
+    exit 0
+  fi
+fi
 step "Starting PostgreSQL beside the stores this install runs on"
+[ -n "$(env_get PG_MIGRATE_PASSWORD)" ] || (umask 077; cp "$ENV_FILE" "$ENV_FILE.bak.before-postgres")
 for key in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; do
   [ -z "$(env_get "PG_${key}_PASSWORD")" ] || continue
   ! docker volume inspect "${NAME}_postgres_data" >/dev/null 2>&1 \
     || [ "$key" = MONITOR ] || die "PostgreSQL's volume ${NAME}_postgres_data exists, but PG_${key}_PASSWORD is not in $ENV_FILE. Put the password back. Nothing was changed."
   env_set "PG_${key}_PASSWORD" "$(set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 48)"
 done
-"${DC[@]}" up -d --wait postgres pgbouncer arango >&2
+databases
 if [ "$BACK" = 1 ]; then
   step "Going back to the stores PipesHub ran on"
-  "${DC[@]}" stop pipeshub-ai >&2
-  "${DC[@]}" up -d --wait mongodb redis >&2
+  app off
   documents_back || die "The documents could not be handed back to MongoDB, so PipesHub stays stopped. Nothing is lost. Details: $LOG"
   # A restart is what ends the read-only mode for good, and what tells a later move that its half-made copy of the graph is out of date.
   "${DC[@]}" restart arango >&2
-  "${DC[@]}" up -d --wait arango >&2
-  "${DC[@]}" up -d pipeshub-ai >&2
+  databases
+  app on
   echo "PipesHub is starting on the stores it ran on before the move."
   exit 0
 fi
+# The tables have to be those of the release that runs here; a rolling tag (latest) can by now name a newer one.
+image="$("${DC[@]}" config --images pipeshub-migrate | grep migrate | head -n 1)"
+docker image inspect "$image" >/dev/null 2>&1 || "${DC[@]}" pull -q pipeshub-migrate >&2 || die "The image $image could not be pulled. Nothing was moved and the application was not stopped."
+release() { docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1" 2>/dev/null || true; }
+ours="$(release "$("${DC[@]}" ps -aq pipeshub-ai | head -n 1)")"; theirs="$(release "$image")"
+[ -z "$ours" ] || [ -z "$theirs" ] || [ "$ours" = "$theirs" ] \
+  || die "PipesHub $ours runs here, but $image is of $theirs. Bring both to one release first: ./install.sh --upgrade. Nothing was moved."
 "${DC[@]}" run --rm --no-deps -T pipeshub-migrate >>"$LOG" 2>&1 || die "PostgreSQL's tables could not be created. Nothing was moved and the application was not stopped. Details: $LOG"
 graph status >/dev/null || die "The graph copy tool did not start: it needs PipesHub 2.0 or later (./install.sh --upgrade), and PostgreSQL and ArangoDB running. Nothing was moved. Details: $LOG"
 
 # ── check, with the application running ───────────────────────────────────────
-if has_override "$DOCS_FILE"; then state=retired; else state="$(mongo_state)" || state=""; fi
+DOCS_MOVED=0
+if has_override "$DOCS_FILE"; then DOCS_MOVED=1 state=elsewhere; else state="$(mongo_state)" || state=""; fi
 [ -n "$state" ] || die "MongoDB did not answer, so it is not known whether an earlier run moved the documents. Nothing was changed. Details: $LOG"
+in_the_way() { # the reasons, one per line on stdin
+  echo "This install cannot move yet. Nothing was moved and the application was not stopped. What is in the way:" >&2
+  sed 's/^/  - /' >&2
+  exit 1
+}
 if [ "$state" = retired ]; then
   step "The documents were moved by an earlier run: going on with the graph"
   DOCS_MOVED=1 BACKUP=0
 else
-  DOCS_MOVED=0
   step "Checking the graph (reads every item; large installs take a while)"
-  # Two findings are expected here and settled during the move: PostgreSQL has no organization yet, and fields still to be filled in.
   if ! report="$(graph preflight)"; then
-    found="$(printf '%s\n' "$report" | codes code)"
-    [ -n "$found" ] || die "The check did not finish. Nothing was moved and the application was not stopped. Details: $LOG"
-    left="$(printf '%s\n' "$found" | grep -vxE 'identity_org|derived_fields_pending' || true)"
-    if [ -n "$left" ]; then
-      echo "This install cannot move yet. Nothing was moved and the application was not stopped. What is in the way:" >&2
-      printf '%s\n' "$report" | codes detail | sed 's/^/  - /' >&2
-      exit 1
-    fi
+    [ -n "$(printf '%s\n' "$report" | codes code)" ] || die "The check did not finish. Nothing was moved and the application was not stopped. Details: $LOG"
+    # Two findings are expected here and settled during the move: PostgreSQL has no organization yet, and fields still to be filled in.
+    left="$(printf '%s\n' "$report" | tr '{' '\n' | grep '"code"' | { grep -vE '"code": "(identity_org|derived_fields_pending)"' || true; } | codes detail)"
+    [ -z "$left" ] || printf '%s\n' "$left" | in_the_way
   fi
   echo "The graph can be copied."
 fi
-if [ "$CHECK" = 1 ]; then echo "The documents are checked at the start of the move, before anything is copied."; exit 0; fi
+if [ "$state" = active ]; then
+  step "Checking the documents"
+  # It only reads, so the application may stay connected.
+  if ! report="$("$SCRIPTS/docstore-migrate.sh" preflight --allow-clients 2>>"$LOG" | tee -a "$LOG")"; then
+    left="$(printf '%s\n' "$report" | sed '/"yellow"/,$d' | codes message)"
+    [ -n "$left" ] || die "The check did not finish. Nothing was moved and the application was not stopped. Details: $LOG"
+    printf '%s\n' "$left" | in_the_way
+  fi
+  echo "The documents can be copied."
+fi
+[ "$CHECK" = 0 ] || exit 0
 
 if [ "$YES" = 0 ]; then
   echo
@@ -164,7 +234,9 @@ MOVING=1
 how_to_go_on() { # whatever ended the run: a failed step, Ctrl+C, a closed terminal
   local rc=$?
   trap - EXIT
-  if [ "$MOVING" = 1 ] && [ "$rc" != 0 ]; then
+  if [ -f "$UNFINISHED" ] && [ "$rc" != 0 ]; then
+    echo "$NOT_STARTED Run this command again to finish. Details: $LOG" >&2 || true
+  elif [ "$MOVING" = 1 ] && [ "$rc" != 0 ]; then
     {
       echo
       echo "PipesHub is stopped and nothing is lost: the stores it ran on still hold everything. Details: $LOG"
@@ -179,17 +251,17 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 stopped() { printf '\n%s\n' "$1" >&2; exit 1; }
 old_stores() { # why; the application starts again where it ran
-  "${DC[@]}" start pipeshub-ai >&2
+  app on
   MOVING=0
   die "$1"
 }
 
 step "Stopping the application"
-"${DC[@]}" stop pipeshub-ai >&2
+app off
 if [ "$BACKUP" = 1 ]; then
   step "Backing up"
   "$SCRIPTS/pipeshub-backup.sh" create || old_stores "The backup failed, so nothing was moved. The application is starting again."
-  "${DC[@]}" up -d --wait postgres pgbouncer arango mongodb redis >&2
+  databases
 fi
 
 if [ "$DOCS_MOVED" = 0 ]; then
@@ -226,25 +298,24 @@ step "Switching to PostgreSQL"
 code="$("${SWITCHED[@]}" run --rm --no-deps -T --entrypoint /usr/local/bin/docker-entrypoint.sh pipeshub-ai \
   node -e 'process.stdout.write("code=" + require("/app/backend/dist/libs/config/store-record").pendingMoveCode(process.env) + "\n")' 2>>"$LOG" \
   | sed -n 's/^code=//p')" || stopped "The application image could not say which move it has to accept."
-(umask 077; cp "$ENV_FILE" "$ENV_FILE.bak.before-postgres")
+(umask 077; cp "$ENV_FILE" "$ENV_FILE.bak.before-postgres"; cp "$ENV_FILE" "$ENV_FILE.switched")
+real="$ENV_FILE" ENV_FILE="$ENV_FILE.switched"      # the lines change together, in one write
 [ -z "$code" ] || env_set PIPESHUB_STORES_CHANGE "$code"
 env_set COMPOSE_PROFILES "$(printf '%s\n' "$with_pg" | tr ',' '\n' | grep -vx graph-arango | paste -sd, -)"
-rest="$(printf '%s\n' "$_ov" | tr ':' '\n' | while read -r o; do [ "$(override_name "$o")" = "$DOCS_FILE" ] || printf '%s\n' "$o"; done | paste -sd: -)"
-env_set PIPESHUB_COMPOSE_OVERRIDES "$DOCS_FILE:$GRAPH_FILE${rest:+:$rest}"
+first="" rest=""
+while read -r o; do
+  case "$(override_name "$o")" in
+    ""|"$DOCS_FILE") ;;
+    docker-compose.podman.yml) first="$o:" ;;      # it has to come right after docker-compose.yml
+    *) rest="$rest:$o" ;;
+  esac
+done <<<"$(printf '%s\n' "$_ov" | tr ':' '\n')"
+env_set PIPESHUB_COMPOSE_OVERRIDES "$first$DOCS_FILE:$GRAPH_FILE$rest"
+ENV_FILE="$real"
+: >"$UNFINISHED"
+cat "$ENV_FILE.switched" >"$ENV_FILE"
+rm -f "$ENV_FILE.switched"
 MOVING=0
-graph reset --yes >/dev/null || true      # closes the copy's job; the copied rows stay
-"${DC[@]}" rm -sf arango arango-users mongodb mongodb-users >&2      # the containers: their volumes stay
-
-step "Starting PipesHub on PostgreSQL"
-export COMPOSE_PROFILES; COMPOSE_PROFILES="$(env_get COMPOSE_PROFILES)"
-"${SWITCHED[@]}" up -d >&2
-id="$("${SWITCHED[@]}" ps -q pipeshub-ai)"
-for _ in $(seq 1 180); do
-  state="$(docker inspect -f '{{.State.Health.Status}}' "$id" 2>/dev/null || true)"
-  [ "$state" != healthy ] || break
-  sleep 5
-done
-[ "$state" = healthy ] || die "The move is done, but PipesHub is not healthy after 15 minutes. Look at: ${SWITCHED[*]} logs pipeshub-ai"
-echo
-echo "PipesHub runs on PostgreSQL. Sign in, search for something you know, and open it."
-echo "The old data is still in the volumes ${NAME}_mongodb_data and ${NAME}_arango_data. Keep them until you are sure."
+graph reset --yes >/dev/null || echo "The finished copy could not be closed in PostgreSQL. That changes nothing for PipesHub. Details: $LOG" >&2
+unset COMPOSE_PROFILES      # the env file's from here on
+exec "$SCRIPTS/move-arangodb-to-postgres.sh"

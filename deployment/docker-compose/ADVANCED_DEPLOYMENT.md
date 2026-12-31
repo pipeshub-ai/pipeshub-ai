@@ -183,18 +183,27 @@ scripts/move-arangodb-to-postgres.sh --check   # can this install move? PipesHub
 scripts/move-arangodb-to-postgres.sh           # the move
 ```
 
+An install made with the one-line installer does not have these scripts. Copy the folder `deployment/docker-compose/scripts`
+of the release you run from the [repository](https://github.com/pipeshub-ai/pipeshub-ai/tags) into the install folder first,
+over the `scripts` folder that is there.
+
 **What to expect**
 
+- `--check` reads everything and moves nothing. It does start PostgreSQL beside your databases, adds its passwords to `.env`,
+  and leaves both there for the move.
 - PipesHub is unavailable from the moment you confirm until the command ends. The time depends on how much you have
-  indexed. The backup is often the longest part, because it includes several GB of downloaded model files; if you have just
-  made one yourself, `--no-backup` skips it. Do not upgrade or start PipesHub meanwhile.
+  indexed. The backup is often the longest part, because it includes several GB of downloaded model files. Do not upgrade or
+  start PipesHub meanwhile.
+- The backup is not encrypted, and it holds your settings and passwords. If you have just made one yourself, `--no-backup`
+  skips it; going back after the move then means restoring yours.
 - You need free disk space for the backup and for a second copy of your documents and graph.
-- The command stops the application, backs up the whole install, copies, compares every row, and checks that a sample of
+- The command checks again, stops the application, backs up the whole install, copies, compares every row, and checks that a sample of
   50 people can open the same records as before. Only then does PipesHub start on PostgreSQL.
 - Everyone has to sign in again afterwards.
 
-**If it stops partway**, it says what happened and whether PipesHub is running. Nothing is switched before the comparison
-passes, so run the same command again to go on, even after a closed terminal or a restart. Or go back to how it was:
+**If it stops partway**, it says what happened and whether PipesHub is running. Run the same command again to go on, even
+after a closed terminal or a restart. If the disk filled up, free some space first. Until the comparison has passed nothing
+is switched, so you can also go back to how it was:
 
 ```bash
 scripts/move-arangodb-to-postgres.sh --back
@@ -206,7 +215,9 @@ what people add is only there, so going back then means restoring the backup ([B
 after it.
 
 **What it refuses**, with nothing changed: an install with custom sources, with a connector deletion under way, with an
-external MongoDB, or with anything in the graph that PostgreSQL would not hold exactly. `--check` names what is in the way in the graph.
+external MongoDB, or with anything in the documents or the graph that PostgreSQL would not hold exactly. `--check` names what
+is in the way. One case shows only during the copy: a link to a category, topic or language that no longer exists. The command
+names it: go back with `--back`, delete that link in ArangoDB, and run the command again.
 
 ---
 
