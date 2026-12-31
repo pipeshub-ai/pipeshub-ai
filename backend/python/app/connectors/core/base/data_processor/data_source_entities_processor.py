@@ -10543,6 +10543,21 @@ class DataSourceEntitiesProcessor:
                 raise_on_error=raise_on_error,
             )
 
+    async def get_nodes_by_field_in(
+        self,
+        collection: str,
+        field: str,
+        values: list,
+        return_fields: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
+    ) -> list[dict]:
+        """``raise_on_error`` raises a failed read instead of answering []."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_nodes_by_field_in(
+                collection, field, values, return_fields, raise_on_error=raise_on_error,
+            )
+
     @retry_on_deadlock()
     async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool | None:
         # _sync_transaction: a reindex's path rewrite (Dropbox's moved folders) is checked against its stamp too.
