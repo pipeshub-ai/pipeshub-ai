@@ -94,7 +94,11 @@ if TYPE_CHECKING:
     from app.services.vector_db.membership import CollectionLocator
 
 ROOTS_PER_BATCH = 20  # roots whose subtrees are read and rewritten together
-PAGE = 200  # virtual records per write round (they are locked together)
+#: Virtual records locked together, read, written and proved in one block. The block has one fixed time limit (`MEMBERSHIP_LOCK_TIMEOUT_SECONDS`)
+#: and reads the graph record by record, so the page must be small enough to end inside it when the stores are slow: a page that does not is
+#: tried again at the same size, for ever.
+PAGE = 25
+READ_PAGE = 200  # virtual records per read-only check (no lock is held, so no such limit)
 WRITE_BATCH = 500  # points per request to the store
 SCAN_BATCH = 200  # virtual records per scroll
 SCAN_ATTEMPTS = 3  # scroll-and-count rounds before a scan is called incomplete
@@ -315,19 +319,22 @@ class ScopeRewriteJob:
         vrids = sorted(await self._graph.permission_stamp_graph().subtree_vrids(org_id, roots))
         for i in range(0, len(vrids), PAGE):
             await self._steps.reached("rewrite.page", connector_id)
-            if self._lease:
-                await self._lease.renew()      # outside the virtual-record locks: the app document is written only there
+            await self._renew()
             await self._page(org_id, connector_id, vrids[i:i + PAGE], result)
         if self._index is not None:
             await self._steps.reached("rewrite.index", connector_id)
             # every record of the subtree, also one never indexed into search: its document has no point to be found through
             records = await self._graph.permission_stamp_graph().subtree_records(org_id, roots)
-            if self._lease:
-                await self._lease.renew()
+            await self._renew()
             count = await self.stamp_index(org_id, connector_id, records)
             result.documents_written += count.written
             if count.stale:      # left on the stale marker (admits nothing): the root stays pending and the next run tries them again
                 raise RewriteIncomplete(f"{count.stale} record index document(s) of {connector_id} left on the stale marker")
+
+    async def _renew(self) -> None:
+        """Before each page, outside the virtual-record locks: the app document is written only there. `LeaseLost` when another holds it."""
+        if self._lease:
+            await self._lease.renew()
 
     async def stamp_index(self, org_id: str, connector_id: str, record_ids: Sequence[str]) -> StampCount:
         """The scope part of these records' record index documents, guarded (lease and generation) and fenced like a point's write."""
@@ -365,6 +372,7 @@ class ScopeRewriteJob:
         every change since it listed a root, and nothing would then write these records."""
         ordered, stale = sorted(set(vrids)), set[str]()
         for i in range(0, len(ordered), PAGE):
+            await self._renew()
             stale |= await self._page(org_id, connector_id, ordered[i:i + PAGE], RewriteResult(org_id, connector_id), keys=MEMBERSHIP_KEYS)
         return stale
 
@@ -378,6 +386,7 @@ class ScopeRewriteJob:
             if not (state.complete and state.records):      # (an incomplete read is the page's to refuse, failing closed)
                 gone.append(v)
         for i in range(0, len(gone), PAGE):
+            await self._renew()
             await self._page(org_id, connector_id, gone[i:i + PAGE], RewriteResult(org_id, connector_id))
 
     async def _page(self, org_id: str, connector_id: str, vrids: list[str], result: RewriteResult, *, keys: Sequence[str] | None = None) -> set[str]:
@@ -385,9 +394,9 @@ class ScopeRewriteJob:
         stale marker and returned, where a rewrite of roots raises, so that the root stays. A connector that keeps changing raises in both.
 
         shortcut: PAGE virtual records are read, written and proved under their locks in one block that must end inside
-        `MEMBERSHIP_LOCK_TIMEOUT_SECONDS` (120 s). The page size is unmeasured at scale; measure it before this is reachable. Every run also
+        `MEMBERSHIP_LOCK_TIMEOUT_SECONDS` (120 s). The page size is chosen with room to spare, not measured at scale. Every run also
         writes every point of the page again, whether it differs or not (a time fence is always older than the one a point has, so a right point
-        takes the new fence, which the change-and-inverse case needs): PAGE x chunks writes a page, which the same measurement must include."""
+        takes the new fence, which the change-and-inverse case needs): PAGE x chunks writes a page, which a measurement must include."""
         todo, failed, unplaced, floor, rounds, moves, moved, top = vrids, dict[str, str](), dict[str, str](), 0, 0, 0, False, 0      # (`unplaced` is every round's)
         async with vrid_write_locks(vrids):
             while todo:
@@ -697,8 +706,8 @@ class ScopeRewriteJob:
     async def _unnamed_change(self, org_id: str, vrids: list[str], all_roots: set[str]) -> bool:
         """Whether some point of these virtual records would change and does not name any pending root in its stored `pathIds` (see `_run`).
         shortcut: projects every virtual record below the roots, not only the unnamed ones; upgrade when a Union connector's rewrite is slow."""
-        for i in range(0, len(vrids), PAGE):
-            plans, unplaced = await self._plans(org_id, vrids[i:i + PAGE])
+        for i in range(0, len(vrids), READ_PAGE):
+            plans, unplaced = await self._plans(org_id, vrids[i:i + READ_PAGE])
             if unplaced:  # cannot tell: only a full pass is safe
                 return True
             by_collection: dict[str, list[str]] = {}
