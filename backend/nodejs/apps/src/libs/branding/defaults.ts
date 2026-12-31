@@ -6,6 +6,8 @@ export interface BrandConfig {
   privacyUrl: string | null;
   websiteUrl: string | null;
   footerBlurb: string;
+  /** The install serves its own SVG at /icon.svg, so PipesHub's bitmap icon must not be offered. */
+  hasCustomFavicon?: boolean;
 }
 
 export const DEFAULT_BRAND: BrandConfig = {

@@ -852,9 +852,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
         else:
             self.parsing_semaphore = asyncio.Semaphore(messaging_env.max_concurrent_parsing)
-            self.indexing_semaphore = asyncio.Semaphore(
-                concurrency.local_index_permits(self)
-            )
+            self.indexing_semaphore = concurrency.index_semaphore(self)
             self.logger.info(
                 "Worker thread event loop started with semaphores initialized"
             )

@@ -61,9 +61,6 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
 )
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
-from app.connectors.core.base.data_processor.data_source_entities_processor import (
-    DataSourceEntitiesProcessor,
-)
 from app.connectors.core.base.data_processor.record_links import (
     canonical_address,
     related_for_urls,
@@ -103,6 +100,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.slack.common import channel_fields
 from app.connectors.sources.slack.common.apps import SlackWorkspaceApp
 from app.connectors.sources.slack.common.bursts import (
     SlackRegroupMixin,
@@ -179,6 +177,9 @@ if TYPE_CHECKING:
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
     from app.connectors.core.base.data_store.data_store import DataStoreProvider
     from app.connectors.core.thread_pool import ThreadPoolLease
     from app.services.rate_budget import AccountBudget
@@ -878,6 +879,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
             if not self.external_client:
                 raise RuntimeError("Call init() first.")
+            # Detached: the copy of older records' authors never holds the sync up, and stops at once when stamped.
+            self.data_entities_processor.start_chat_author_backfill(self.connector_id)
 
             # Set when a read fails and the sync carries on without it; see
             # full_sync_coverage.
@@ -1537,6 +1540,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 # must not inherit from the App: membership is the grant.
                 inherit_permissions=False,
                 hide_children=True,
+                channel_type=channel_fields.channel_type(cd),
+                channel_sharing=channel_fields.channel_sharing(cd),
             )
         except Exception as exc:
             log_skipped_part(self.logger, exc, f"_to_channel_record_group({cid}): {exc}")

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Box, Text } from '@radix-ui/themes';
+import { Badge, Flex, Box, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { ShareRole, ShareSelection } from './types';
 import { RoleDropdownMenu } from './role-dropdown-menu';
@@ -127,6 +127,11 @@ export function ShareSearchInput({
             >
               {selection.email || selection.name}
             </Text>
+            {selection.isServiceAccount && (
+              <Badge color="gray" size="1" style={{ flexShrink: 0 }}>
+                {t('workspace.serviceAccounts.memberBadge')}
+              </Badge>
+            )}
             <button
               type="button"
               className="focus-ring-inset"

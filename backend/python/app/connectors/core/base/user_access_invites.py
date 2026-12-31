@@ -13,7 +13,12 @@ from urllib.parse import quote
 import aiohttp
 
 from app.config.constants.service import DefaultEndpoints, config_node_constants
-from app.connectors.core.base.user_access import LINK_TTL_DAYS, create_link
+from app.connectors.core.base.user_access import (
+    LINK_TTL_DAYS,
+    create_link,
+    get_workspace_name,
+    with_noun,
+)
 from app.services.notification.types import (
     NotificationOrigin,
     NotificationSeverity,
@@ -34,6 +39,8 @@ EMAIL_TEMPLATE = "connectorAccountConnect"
 _MAIL_ROUTE = "/api/v1/mail/emails/sendEmail"
 _MAIL_TIMEOUT_S = 15
 _OK = 200
+# Sources whose sign-in asks which workspace to use.
+_PICKS_WORKSPACE = frozenset({"Notion"})
 
 
 @dataclass
@@ -49,6 +56,8 @@ class ConnectRequest:
     reconnect: bool = False
     inviter_name: str | None = None
     org_name: str | None = None
+    # False when the connector takes a pasted token, so the source never asks which workspace.
+    sign_in: bool = True
 
 
 async def send_connect_request(
@@ -67,6 +76,29 @@ async def send_connect_request(
         if request.reconnect
         else f"Connect your {source} account to see your {source} pages in PipesHub search and chat."
     )
+    picks_workspace = source in _PICKS_WORKSPACE
+    workspace = await get_workspace_name(config_service, request.connector_id) if picks_workspace else None
+    subject = f"{title} to PipesHub"
+    add_noun, connector_phrase = False, None
+    if picks_workspace:
+        connector_label, connector_phrase = with_noun(request.connector_name, "connector")
+        if workspace:
+            label, phrase = with_noun(workspace, "workspace")
+            add_noun = label != workspace
+            title = f"{title} for {phrase}"
+            # An f-string that starts with "Create" reads as SQL to Semgrep.
+            make_token = "Create the token in"
+            message += f" Choose {phrase} when {source} asks." if request.sign_in else f" {make_token} {phrase}."
+        else:
+            label = connector_label
+            title = f"{title} for {connector_phrase}"
+            message += (
+                f" {source} may ask which workspace to choose. Your admin can tell you which one {connector_phrase} uses."
+                if request.sign_in
+                else f" Your admin can tell you which {source} workspace {connector_phrase} uses."
+            )
+        # In the title and subject too, so that two connectors of one source are told apart in a list.
+        subject = f"{subject}: {label}"
     notified = False
     if notification_service is not None:
         notified = await notification_service.publish_notification(
@@ -89,11 +121,16 @@ async def send_connect_request(
             config_service,
             request.org_id,
             request.email,
-            subject=f"{title} to PipesHub",
+            subject=subject,
             template_data={
                 "orgName": request.org_name,
                 "connectorName": request.connector_name,
                 "sourceName": source,
+                "workspaceName": workspace,
+                "asksForWorkspace": picks_workspace,
+                "pastesToken": not request.sign_in,
+                "addNoun": add_noun,
+                "connectorPhrase": connector_phrase,
                 "link": link,
                 "optOutLink": f"{link}&optOut=1",
                 "reconnect": request.reconnect,

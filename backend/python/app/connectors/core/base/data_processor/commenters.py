@@ -30,6 +30,10 @@ MAX_COMMENTERS_PER_RECORD = 50
 # The record property: how many people the connector read as commenters, linked or not. Absent means not read; it is
 # never stored as null.
 COMMENTER_COUNT_FIELD = "commenterCount"
+# The record property that says the record's commenter edges may not name every commenter its source shows: true from
+# its creation by a writer until its commenters are written, and after a write that left one of them without an edge.
+# No store indexes it: the record query reads it as a filter on a scan it already bounds. Never stored as null.
+COMMENTERS_PARTIAL_FIELD = "commentersPartial"
 # The record query row's count of the record's COMMENTED_BY edges, read in the store: a row lists at most
 # ``LINKED_PER_ROW`` people, so the evaluator never counts them from the row.
 COMMENTER_EDGES_ROW_KEY = "commenterEdges"
@@ -85,6 +89,7 @@ __all__ = [
     "COMMENTERS_BACKFILL_VERSION",
     "COMMENTER_COUNT_FIELD",
     "COMMENTER_EDGES_ROW_KEY",
+    "COMMENTERS_PARTIAL_FIELD",
     "COMMENTER_WRITERS",
     "COMMENT_RECORD_TYPES",
     "MAX_COMMENTERS_PER_RECORD",

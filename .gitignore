@@ -138,6 +138,8 @@ deployment/docker-compose/store-ca/
 deployment/docker-compose/docker-compose.ca.yml
 # --reconfigure's copies of it (they hold the same secrets)
 deployment/docker-compose/.env.bak.*
+# What the move to PostgreSQL did (names records)
+deployment/docker-compose/move-to-postgres.log
 deployment/docker-compose/.env.pipeshub-previous
 # A new .env being written (holds secrets; left only if the writer is killed)
 deployment/docker-compose/.env.tmp.*

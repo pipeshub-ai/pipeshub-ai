@@ -314,8 +314,9 @@ function TeamConnectorsPageContent() {
       const isCreateMode = connectorId === undefined;
 
       if (connector.type === CUSTOM_SOURCE_TYPE) {
-        if (!isCreateMode) router.push(customSourceHref(connectorId));
-        else if (customSourcesOn) setCreatingSource(true);
+        // A switch this page could not read: the sources page says so and offers "Try again".
+        if (isCreateMode && customSourcesOn) setCreatingSource(true);
+        else router.push(customSourceHref(connectorId));
         return;
       }
 
@@ -574,7 +575,6 @@ function TeamConnectorsPageContent() {
     // Off: only what exists is shown, and the page sends the admin away when nothing does.
     return flagsLoaded ? <CustomSourcePage enabled={customSourcesOn} switchKnown={flagsKnown} /> : null;
   }
-  const hasCustomSources = activeConnectors.some((c) => c.type === CUSTOM_SOURCE_TYPE);
 
   // If connectorType query param is present, show the connector type page
   if (showConnectorTypePage && !activeListMissing) {
@@ -643,13 +643,6 @@ function TeamConnectorsPageContent() {
         registryConnectors={activeListMissing ? [] : showCustomSources(registryConnectors, t)}
         activeConnectors={activeListMissing ? [] : showCustomSources(activeConnectors, t)}
         noAddFor={customSourcesOn ? undefined : CUSTOM_SOURCE_TYPE}
-        headerActions={
-          customSourcesOn || hasCustomSources ? (
-            <Button size="2" variant="soft" onClick={() => router.push(customSourceHref())}>
-              {t('workspace.customSources.title')}
-            </Button>
-          ) : undefined
-        }
         onSetup={handleSetup}
         onAddInstance={handleAddInstanceFromCatalog}
         onCardClick={handleCardClick}

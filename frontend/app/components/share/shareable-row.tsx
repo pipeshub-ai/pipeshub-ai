@@ -32,6 +32,8 @@ interface ShareableRowProps {
   showInvite?: boolean;
   /** Whether this is the current user */
   isCurrentUser?: boolean;
+  /** Whether this is a service account (shows the badge) */
+  isServiceAccount?: boolean;
   /** Callback when the row is toggled (selection) */
   onToggle?: () => void;
   /** Callback when role changes */
@@ -59,6 +61,7 @@ export function ShareableRow({
   roleOptions,
   teamHasRoles = false,
   isCurrentUser = false,
+  isServiceAccount = false,
   onToggle,
   onRoleChange,
   onInvite,
@@ -144,6 +147,7 @@ export function ShareableRow({
             avatarSize={32}
             profilePicture={avatarUrl}
             isSelf={isCurrentUser}
+            badge={isServiceAccount ? t('workspace.serviceAccounts.memberBadge') : undefined}
           />
         </Box>
       )}

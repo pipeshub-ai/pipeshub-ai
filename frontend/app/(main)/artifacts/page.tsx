@@ -15,6 +15,7 @@ import {
 } from '@/app/components/file-preview/utils';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
 import { ShareSidebar } from '@/app/components/share';
+import { LibraryViews } from '@/app/components/library-views';
 import { toast } from '@/lib/store/toast-store';
 import { ConfirmationDialog } from '@/workspace/components';
 import { isProcessedError } from '@/lib/api';
@@ -391,6 +392,7 @@ function ArtifactsPageContent() {
         viewMode={viewMode}
         onViewModeChange={setViewMode}
       />
+      <LibraryViews current="files" />
       {isSearchActive && (
         <Flex style={{ padding: 'var(--space-2) var(--space-4)' }}>
           <TextField.Root

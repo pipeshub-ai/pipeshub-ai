@@ -6,7 +6,7 @@ the connector filters, so both connectors apply them to each item after listing.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.config.constants.arangodb import MimeTypes
 from app.connectors.core.registry.filters import (
@@ -29,6 +29,8 @@ def parse_drive_datetime(dt_obj: object) -> int | None:
     try:
         if isinstance(dt_obj, str):
             parsed = datetime.fromisoformat(dt_obj.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:  # a filter's date: UTC, without saying so
+                parsed = parsed.replace(tzinfo=timezone.utc)
         else:
             parsed = dt_obj
         return int(parsed.timestamp() * 1000)

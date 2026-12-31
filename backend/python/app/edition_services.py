@@ -342,6 +342,13 @@ def register_extra_toolsets(registry: "ToolsetRegistry") -> None:
     pass
 
 
+def search_prompt_sections(context: "Mapping[str, Any]") -> "Mapping[str, str]":
+    """Paragraphs of the knowledge-search mode text to replace for this request, by section name
+    (``internal_search_prompt.REPLACEABLE_SECTIONS``; an empty text drops the paragraph). ``context``
+    is the request's chat state. OSS: none, so the mode text is unchanged."""
+    return {}
+
+
 def register_extra_agent_hooks(hooks: "HookRegistry", context: "AgentContext") -> None:
     """Hooks an edition adds to an agent turn. Both loops build their hooks through
     ``PipesHubAgentFactory._build_hooks``, which calls this after the completion gate and before the last
