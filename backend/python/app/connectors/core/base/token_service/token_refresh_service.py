@@ -23,7 +23,7 @@ from app.config.configuration_service import (
     delete_config_confirmed,
     update_config_changed,
 )
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     RefreshConfigError,
@@ -209,6 +209,17 @@ def connector_refresh_lock_key(connector_id: str) -> str:
 
 def _once_key(connector_id: str) -> str:
     return f"connector:{connector_id}"
+
+
+# Notion's token response has no expires_in; both connectors refresh after a 401 instead (NotionConnector.run_sync).
+_REFRESHED_AFTER_401_TYPES = frozenset({Connectors.NOTION.value, Connectors.NOTION_PERSONAL.value})
+
+
+def no_expiry_log_level(connector_type: str, token: OAuthToken) -> int:
+    """The level of the "has no expiry time" line: INFO where that is normal and the connector can still renew the token."""
+    if token.refresh_token and (connector_type or "").upper() in _REFRESHED_AFTER_401_TYPES:
+        return logging.INFO
+    return logging.WARNING
 
 
 @dataclass(frozen=True)
@@ -1729,7 +1740,10 @@ class TokenRefreshService:
             self.logger.warning(f"Token refresh service not running, scheduling anyway for {connector_id}")
 
         if not token.expires_in:
-            self.logger.warning(f"Token for connector {connector_id} has no expiry time, cannot schedule refresh")
+            self.logger.log(
+                no_expiry_log_level(connector_type, token),
+                f"Token for connector {connector_id} has no expiry time, cannot schedule refresh",
+            )
             return
 
         self.logger.debug(f"Scheduling token refresh for connector {connector_id} (type: {connector_type})")
