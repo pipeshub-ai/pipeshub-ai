@@ -81,6 +81,16 @@ class TestDecisions(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue({"node_unit", "python_unit"} <= runs(path))
 
+    def test_the_node_files_that_name_the_dashboard_tools_run_the_python_test_that_compares_them(self) -> None:
+        # tests/unit/harness/test_dashboards_tools.py reads the names Node keeps a suggested dashboard private by.
+        triggers = _workflow("unit-test.yml")[True]["pull_request"]["paths"]
+        self.assertIn("backend/nodejs/apps/src/**", triggers)
+        for name in ("domain/dashboard-proposals.ts", "domain/node-capabilities.ts", "projection/frames.ts"):
+            with self.subTest(name=name):
+                path = f"backend/nodejs/apps/src/modules/agent-harness/{name}"
+                self.assertTrue((ROOT / path).is_file())
+                self.assertTrue({"node_unit", "python_unit"} <= runs(path))
+
     def test_the_local_mount_path_tables_run_both_the_node_and_the_python_reader(self) -> None:
         # local-mount-path.test.ts (Node) and test_storage_search_mount_root.py (Python) read the same two tables.
         for name in ("local-mount-path.cases.json", "local-mount-path.generated.json"):

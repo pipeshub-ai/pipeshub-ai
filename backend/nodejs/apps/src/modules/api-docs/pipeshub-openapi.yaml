@@ -16611,7 +16611,22 @@ components:
       properties:
         type:
           type: string
-          enum: [text, reasoning, tool_call, sub_agent, user_input, notice]
+          enum: [text, reasoning, tool_call, sub_agent, user_input, notice, dashboard_proposal]
+        proposalId:
+          type: string
+          description: |
+            On a `dashboard_proposal` part: the id of a dashboard the run suggests. Only the person who asked is given
+            this part; anyone else who reads the answer is not.
+        definition:
+          type: object
+          description: |
+            On a `dashboard_proposal` part: the whole dashboard. Empty once a record it was made from is deleted.
+        dashboardId:
+          type: string
+          description: "On a `dashboard_proposal` part that changes a dashboard: which one."
+        baseVersion:
+          type: integer
+          description: "On a `dashboard_proposal` part that changes a dashboard: the version it was made from."
         content:
           type: string
         code:
