@@ -60,6 +60,7 @@ export const AUDIT_TABLES: DocTableSpec[] = [
   {
     collection: 'agentAuditAnchors',
     table: 'harness.audit_anchors',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'seq', path: 'seq', kind: 'int' }],
     columns: [
