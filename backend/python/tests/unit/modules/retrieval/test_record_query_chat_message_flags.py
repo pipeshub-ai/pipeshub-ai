@@ -1,4 +1,4 @@
-"""A chat record's flags: has_attachment, has_link and edited, read from its message node.
+"""A chat record's flags: has_file, has_link and edited, read from its message node.
 
 A record saved before the flags existed is not known for them, except that one with an attached file has an attachment.
 """
@@ -17,7 +17,7 @@ from app.modules.retrieval.record_query.evaluate import (
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 
-FLAGS = {"has_attachment": "hasAttachments", "has_link": "hasLinks", "edited": "hasEdits"}
+FLAGS = {"has_file": "hasAttachments", "has_link": "hasLinks", "edited": "hasEdits"}
 
 
 def q(**kw: object) -> RecordQuery:
@@ -44,11 +44,11 @@ def test_each_flag_is_a_chat_flag_of_the_message_node(name: str, prop: str) -> N
 
 
 def test_an_older_record_with_an_attached_file_has_an_attachment() -> None:
-    assert field_value(_message({"isReply": False}, attached=True), "has_attachment") == "TRUE"
+    assert field_value(_message({"isReply": False}, attached=True), "has_file") == "TRUE"
     # No attached file says nothing of an older record: its files may not have been stored.
-    assert field_value(_message({"isReply": False}, attached=False), "has_attachment") is None
+    assert field_value(_message({"isReply": False}, attached=False), "has_file") is None
     # The flag a newer writer stored wins.
-    assert field_value(_message({"hasAttachments": False}, attached=True), "has_attachment") == "FALSE"
+    assert field_value(_message({"hasAttachments": False}, attached=True), "has_file") == "FALSE"
 
 
 def test_the_stored_edited_flag_is_not_offered() -> None:

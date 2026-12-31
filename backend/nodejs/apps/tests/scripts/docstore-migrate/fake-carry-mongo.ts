@@ -68,8 +68,9 @@ export class FakeCarryMongo implements CarryMongo {
     }
   }
 
-  async replace(collection: string, docs: SourceDoc[]): Promise<void> {
+  async replace(collection: string, docs: SourceDoc[]): Promise<number> {
     for (const d of docs) this.put(collection, { _id: idOf(d.id, d.oid), ...d.doc });
+    return 0;
   }
 
   async update(collection: string, ops: Array<{ id: string; oid: boolean; set: Doc; unset: string[] }>): Promise<void> {

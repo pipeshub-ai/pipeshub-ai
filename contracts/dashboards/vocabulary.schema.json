@@ -235,10 +235,16 @@
         "size_bytes",
         "mime_type",
         "subject",
+        "sender_address",
+        "sender_domain",
+        "recipient_address",
+        "recipient_domain",
+        "has_attachment",
+        "thread",
         "channel_type",
         "shared_channel",
         "in_thread",
-        "has_attachment",
+        "has_file",
         "has_link",
         "edited"
       ]
