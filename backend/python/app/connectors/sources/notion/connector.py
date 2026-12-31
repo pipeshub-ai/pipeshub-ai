@@ -51,6 +51,7 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    ReindexSuperseded,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider, TransactionStore
 from app.connectors.core.base.token_service.startup_service import startup_service
@@ -2266,17 +2267,19 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _read_again_after_failed_clears(self, pages: list[Record]) -> bool:
         """Save only the revision of each page as unread, so the reconcile pass (``_stored_pages_to_save_again``) and the
         walk read it again and its clear is written then. False when that save failed: the pages are counted as failed
-        and the run is not reported clean."""
+        and the run is not reported clean. Written through the processor, so inside a reindex the write is bound to its
+        sync stamp: a sync that started since saved a newer revision, which this older one must not replace; the
+        reindex then ends with ``ReindexSuperseded``, and that sync reads and clears the page itself."""
         pages = [p for p in pages if p.id]
         if not pages:
             return True
         nodes = [{"_key": p.id, "externalRevisionId": _as_unread(p.external_revision_id)} for p in pages]
         try:
-            updated = await self.data_store_provider.execute_in_transaction(
-                lambda tx_store: tx_store.batch_update_nodes(nodes, CollectionNames.RECORDS.value)
-            )
+            updated = await self.data_entities_processor.batch_update_nodes(nodes, CollectionNames.RECORDS.value)
             if updated is not True:
                 raise RuntimeError(f"batch_update_nodes returned {updated!r}")
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "notion.claims.clear_retry_unsaved", e, include_error_text=False,
                                     connector_id=self.connector_id, pages=len(pages))
