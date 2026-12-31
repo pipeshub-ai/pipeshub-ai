@@ -191,6 +191,9 @@ NO_PERSON_ID = "no person"
 # and the most it reads before it gives up and the answer keeps its line.
 PROBE_SCAN_CAP = 500
 PROBE_CANDIDATE_CEILING = 8_000
+# The most the probe may take, and at most a quarter of what is left of the query's own time: it only decides a note, so
+# it never takes the time the answer's own scan needs. Past it the answer keeps its line.
+PROBE_WAIT_SECONDS = 2.0
 # Records one query hands to classification on first use, as one search does.
 MAX_TO_CLASSIFY = 50
 _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "connectorName", "mimeType",
@@ -824,7 +827,8 @@ async def _commenters_not_all_read(
         return []
     kinds = {app: comment_record_types(types[app]) or frozenset() for app in writers}
     try:
-        marked = await marked_readable(graph_provider, context, query, kinds, EntityRelations.COMMENTED_BY, deadline=deadline)
+        marked = await marked_readable(graph_provider, context, query, kinds, EntityRelations.COMMENTED_BY,
+                                       deadline=probe_deadline(deadline))
     except Exception as exc:  # an outage is not an absence: a probe that did not answer keeps the line
         log_failure(logger, "record_query.partial_mark_probe_failed", exc, level=logging.INFO,
                     include_error_text=False, query_id=query_id, role=EntityRelations.COMMENTED_BY.value)
@@ -836,6 +840,13 @@ async def _commenters_not_all_read(
 
 class PartialMarkProbeUnfinished(Exception):
     """The probe of a role's mark stopped before it could say whether a marked record is readable: the line stays."""
+
+
+def probe_deadline(deadline: float | None) -> float:
+    """When the probe of a role's mark must stop (``PROBE_WAIT_SECONDS``), given the query's own ``deadline``."""
+    now = clock.monotonic()
+    left = PROBE_WAIT_SECONDS if deadline is None else max(0.0, (deadline - now) / 4)
+    return now + min(PROBE_WAIT_SECONDS, left)
 
 
 def _probe_pushdown(query: RecordQuery, kinds: Iterable[str], field: str) -> Pushdown | None:
@@ -864,7 +875,21 @@ async def marked_readable(
     question's scope (``_probe_pushdown``), carries ``role``'s mark (``PARTIAL_MARK_OF``) and is readable by the asker.
     The scan is the question's own, through the same access check, and stops at the first record admitted; a record the
     asker cannot open never changes the answer. Raises ``PartialMarkProbeUnfinished`` when the candidates outgrow
-    ``PROBE_CANDIDATE_CEILING`` or the deadline before one is admitted, and whatever the store or the check raises."""
+    ``PROBE_CANDIDATE_CEILING`` or the deadline before one is admitted, and whatever the store or the check raises. The
+    deadline bounds every awaited read, the access checks too."""
+    if deadline is None:
+        return await _marked_readable(graph_provider, context, query, kinds, role, None)
+    try:
+        async with asyncio.timeout(max(0.0, deadline - clock.monotonic())):
+            return await _marked_readable(graph_provider, context, query, kinds, role, deadline)
+    except TimeoutError as exc:
+        raise PartialMarkProbeUnfinished("deadline") from exc
+
+
+async def _marked_readable(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery,
+    kinds: Mapping[str, frozenset[str]], role: EntityRelations, deadline: float | None,
+) -> bool:
     field = PARTIAL_MARK_OF[role.value]
     by_kinds: dict[frozenset[str], list[str]] = {}
     for app, declared in kinds.items():

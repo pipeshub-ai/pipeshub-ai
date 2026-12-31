@@ -22,8 +22,9 @@ What it checks, per store:
   scoped to a project by its source). Scoped to project B, a named commenter question is exact and equals
   the truth; scoped to A it says "at least" and its total is at most the truth; an asker who cannot open that issue
   gets an exact answer. The assignee role never carries the line.
-- Confluence: a page not streamed yet keeps the line while its connector is in scope and only then; a connector with
-  "Index page comments" off writes no count and keeps the line; Jira alone stays exact.
+- Confluence: a page not streamed yet keeps the line while its connector is in scope and only then; a page the sync
+  account loses sight of is dropped and its commenters are not counted; a connector with "Index page comments" off
+  writes no count and keeps the line; Jira alone stays exact.
 - A comment deleted and one restricted, then a full sync: their authors' edges go and the issue's revision changes.
 
 Needs a simulator serving Jira and Confluence on one port (CONNSIM_URL) and a store:
@@ -51,6 +52,7 @@ from app.connectors.core.base.connector.stream_purpose import streaming_for_inde
 from app.connectors.core.base.data_processor import commenters as commenters_module
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
+    COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILL_VERSION,
     COMMENTERS_PARTIAL_FIELD,
     MAX_COMMENTERS_PER_RECORD,
@@ -74,9 +76,12 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     get_entity_access_context,
 )
+from app.modules.retrieval.person_identity import people_of
+from app.modules.retrieval.record_query import engine, evaluate
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
+from app.modules.retrieval.record_query.pushdown import pushdown
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_neo4j,
@@ -97,8 +102,8 @@ SA = "svc-pipeshub-sync@simcorp.example.com"
 SITE = "http://confluence-sim.atlassian.net"
 TS = 1_700_000_000_000
 PAGE_TYPES = {RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value}
-COMMENTS_OFF = {"page_comments": {"operator": "is", "value": False},
-                "blogpost_comments": {"operator": "is", "value": False}}
+COMMENTS_OFF = {"page_comments": {"operator": "is", "type": "boolean", "value": False},
+                "blogpost_comments": {"operator": "is", "type": "boolean", "value": False}}
 
 
 def _basic(email: str) -> dict[str, str]:
@@ -278,7 +283,8 @@ class Org:
     async def full_sync(self, connector: Any) -> None:  # noqa: ANN401
         """A full sync as the platform runs one: sync points forgotten, then what the sync did not see is unlinked."""
         app_id = connector.connector_id
-        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING = set()
+        # A full sync of its own: what an earlier one left to retry is not this one's (the set is the test's, see ``org``).
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.clear()
         await self.p.delete_sync_points_by_connector_id(connector_id=app_id)
         processor, seen = _begin_full_sync_run(connector, app_id)
         try:
@@ -296,13 +302,44 @@ class Org:
         return [{**d, "id": d.get("id") or d.get("_key")} for d in docs
                 if not d.get("isDeleted") and not d.get("isPlaceholder")]
 
-    async def unsettled(self, apps: list[str]) -> list[tuple[Any, ...]]:
-        """Every stored record of ``apps`` but a file whose commenter mark is not false, placeholders and deleted ones
-        included: what the record query's probe may find."""
-        docs = [d for app in apps for d in await self.p.get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": app})]
-        return [(d.get("recordType"), d.get("externalRecordId"), d.get("isPlaceholder"), d.get("isDeleted"),
-                 d.get(COMMENTERS_PARTIAL_FIELD), d.get(COMMENTER_COUNT_FIELD))
-                for d in docs if d.get(COMMENTERS_PARTIAL_FIELD) is not False and d.get("recordType") != "FILE"]
+    async def explain(self, email: str, apps: list[str], *where: dict[str, Any]) -> dict[str, Any]:
+        """The parts of a question's answer that say why it counted what it did: notes, lines and unjudged records."""
+        result = await run_record_query(self.p, await self.context(email),
+                                        RecordQuery.model_validate({"where": list(where), "limit": 50}),
+                                        deadline_seconds=120, apps=apps)
+        context = await self.context(email)
+        resolved = await engine.resolve_people(self.p, context, RecordQuery.model_validate({"where": list(where)}))
+        pushed = pushdown(resolved)
+        found = await self.p.get_record_query_candidates(self.org, connector_ids=sorted(apps), pushdown=pushed,
+                                                         scan_cap=engine.PROBE_SCAN_CAP,
+                                                         within=engine.candidate_filters(context.row_scopes))
+        rows = []
+        if found.keys:
+            proof = await engine.admit(self.p, context, [k.id for k in found.keys][:5])
+            rows = [{"id": r.get("_key"), "people": r.get("people"), "count": r.get(COMMENTER_COUNT_FIELD),
+                     "edges": r.get(COMMENTER_EDGES_ROW_KEY), "type": r.get("recordType"),
+                     "connector": r.get("connectorName"),
+                     "verdict": evaluate._commenter(r, set(resolved.where[0].person.ids), missing=None).value}
+                    for r in (await self.p.get_record_query_rows(self.org, admitted=proof, pushdown=pushed)
+                              if proof.ids else [])]
+        return {"notes": result.notes, "not_exact": result.not_exact, "unknown": result.unknown, "rows": rows,
+                "roles_unchecked": result.roles_unchecked, "unjudged": result.unjudged, "stopped": result.stopped,
+                "pushed": dict(pushed), "candidates": [k.id for k in found.keys][:5], "row_scopes": context.row_scopes}
+
+    async def marked(self, email: str, apps: list[str], *where: dict[str, Any]) -> list[tuple[Any, ...]]:
+        """The records the commenter probe of this question finds and the asker opens, as the record query runs it: what
+        keeps the commenter line."""
+        context = await self.context(email)
+        query = RecordQuery.model_validate({"where": list(where), "limit": 50})
+        pushed = engine._probe_pushdown(query, {"TICKET"}, COMMENTERS_PARTIAL_FIELD)
+        found = await self.p.get_record_query_candidates(self.org, connector_ids=sorted(apps), pushdown=pushed,
+                                                         scan_cap=engine.PROBE_SCAN_CAP,
+                                                         within=engine.candidate_filters(context.row_scopes))
+        ids = [k.id for k in found.keys]
+        admitted = (await engine.admit(self.p, context, ids)).ids if ids else []
+        docs = [await self.doc(i) for i in admitted[:5]]
+        return [(len(ids), len(admitted))] + [(d.get("recordType"), d.get("externalRecordId"), d.get("connectorId"),
+                                              d.get(COMMENTERS_PARTIAL_FIELD), d.get(COMMENTER_COUNT_FIELD)) for d in docs]
 
     async def stream(self, connector: Any, external_id: str) -> str:  # noqa: ANN401
         """The record's text as indexing streams it (which is when Confluence writes commenters)."""
@@ -367,6 +404,7 @@ def _commenter(uk: str) -> dict[str, Any]:
 async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Org]:
     if not SIM:
         pytest.skip("set CONNSIM_URL to a simulator serving jira and confluence (rtest-remote.sh --sim)")
+    monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
     Router(monkeypatch).install()
     async with contextlib.AsyncExitStack() as stack:
         if request.param == "postgres":
@@ -463,7 +501,8 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset())
     # One Jira connector per project, so a question is scoped to a project by its source.
     ja, jb = [await org.add_connector(Connectors.JIRA.value, base_url=SITE,
-                                      sync={"project_keys": {"operator": "in", "value": [key]}}) for key in (a_key, b_key)]
+                                      sync={"project_keys": {"operator": "in", "type": "list", "value": [key]}})
+              for key in (a_key, b_key)]
     A, B = [ja.connector_id], [jb.connector_id]
     issues = [i for i in issues if i["fields"]["project"]["key"] in (a_key, b_key)]
 
@@ -475,6 +514,9 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         return {d["externalRecordId"]: d for app in (*A, *B) for d in await org.records(app) if d.get("recordType") == "TICKET"}
 
     await sync_jira()
+    for connector_id, key in ((A[0], a_key), (B[0], b_key)):
+        held = {d["externalRecordId"] for d in await org.records(connector_id) if d.get("recordType") == "TICKET"}
+        assert held == {str(i["id"]) for i in by_project[key]}, (key, len(held))
     stored = await jira_records()
     assert stored and all(COMMENTER_COUNT_FIELD not in d or d[COMMENTER_COUNT_FIELD] is None for d in stored.values())
     monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({Connectors.JIRA, Connectors.CONFLUENCE}))
@@ -528,7 +570,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         uk = org.user_key[person["email"].lower()]
         # Scoped to project B, which holds no record past the cap (project A's capped issue would say "at least").
         total, said, rows = await org.ask(SA, B, _commenter(uk))
-        assert (total, said) == (0, False), (person["account_id"], total, said, await org.unsettled(B))
+        assert (total, said) == (0, False), (person["account_id"], total, said, await org.marked(SA, B, _commenter(uk)))
         total, said, rows = await org.ask(SA, B, {"person": {"ids": [uk]}})
         assert said is False and hushed_doc["id"] not in rows, (person["account_id"], said)
 
@@ -566,7 +608,15 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await sync_jira()
     truth = (await check_jira("after one more comment"))["truth"]
     total, said, _ = await org.ask(reader, B, _commenter(uk))
-    assert said is False and total == truth_count(named, b_key, reader) >= 1, (total, said)
+    if not (said is False and total == truth_count(named, b_key, reader) >= 1):
+        target = records[str(b_target["id"])]["id"]
+        seen = await org.p.filter_accessible_record_ids([target], f"user-{org.user_key[reader]}", org.org)
+        raise AssertionError(("B", total, said, truth_count(named, b_key, reader), named in await org.commenters(target),
+                              bool(seen), (await org.ask(SA, B, _commenter(uk)))[:2],
+                              (await org.ask(reader, B, {"person": {"ids": [uk]}}))[:2],
+                              (await org.ask(reader, B, {"field": "record_type", "in": ["TICKET"]}))[:2],
+                              await org.explain(reader, B, _commenter(uk)),
+                              [(p.member, sorted(p.ids)) for p in await people_of(org.p, org.org, [uk])], uk, target))
     total, said, _ = await org.ask(reader, A, _commenter(uk))
     assert said is True and total <= truth_count(named, a_key, reader), (total, said)
     total, said, _ = await org.ask(reader, A, {"person": {"ids": [uk]}})
@@ -588,7 +638,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     pages = [d for d in await org.records(conf_id) if d.get("recordType") in PAGE_TYPES]
     ctruth = await sim.confluence_truth([d["externalRecordId"] for d in pages])
     commented = [d for d in pages if ctruth[d["externalRecordId"]] and ctruth[d["externalRecordId"]]["commenters"]]
-    assert len(commented) >= 2, "the gate needs two commented pages (CONNSIM_PAGES)"
+    assert len(commented) >= 3, "the gate needs three commented pages (CONNSIM_PAGES)"
     held_back, app_page = commented[0], commented[1]
     conf_app = (await sim.call("POST", "/_sim/confluence/app-accounts", {"name": "Page Robot"}))["accountId"]
     await sim.call("POST", "/_sim/confluence/comments", {"page": app_page["externalRecordId"], "author": conf_app})
@@ -624,6 +674,18 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     await org.full_sync(confluence)
     await org.stream(confluence, app_page["externalRecordId"])
     assert gone_person["email"].lower() not in await org.commenters(app_page["id"])
+
+    # A page the sync account loses sight of (a read restriction that leaves it out): the next full sync drops it, so
+    # none of its commenters is counted and the answer stays exact.
+    veiled = next(d for d in commented[2:] if d["id"] not in (held_back["id"], app_page["id"]))
+    await sim.call("PUT", f"/wiki/rest/api/content/{veiled['externalRecordId']}/restriction",
+                   [{"operation": "read", "restrictions": {"user": [{"accountId": gone_person["account_id"]}]}}])
+    assert (await sim.confluence_truth([veiled["externalRecordId"]]))[veiled["externalRecordId"]]["served"] is False
+    await org.full_sync(confluence)
+    veiled_doc = await org.doc(veiled["id"])
+    assert not veiled_doc or veiled_doc.get("isDeleted") is True, "a page the sync account cannot see is kept"
+    assert not await org.commenters(veiled["id"])
+    assert (await org.ask(asker, [conf_id], {"person": {"ids": [anyone]}}))[1] is False, "a hidden page"
 
     off = await org.add_connector(Connectors.CONFLUENCE.value, base_url=SITE, indexing=COMMENTS_OFF)
     await org.full_sync(off)
