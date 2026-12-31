@@ -175,7 +175,8 @@ RESCAN_GROWTH = 4
 CANDIDATE_CEILING_FACTOR = 16
 WINDOW = 500
 DEADLINE_SECONDS = 20.0
-# How long a question whether anyone holds a role waits for the check which roles its connectors write (``role_carriers``).
+# How long a read before the scan waits: which roles a question's connectors write (``role_carriers``), and whether a
+# chat connector's older records name their authors yet (``get_chat_author_stamps``).
 ROLE_CHECK_WAIT_SECONDS = 2.0
 _SERVER_GRACE_SECONDS = 2.0
 # A person id that names the user asking.
@@ -316,7 +317,10 @@ async def run_record_query(
     carriers = await _role_carriers(graph_provider, context, query, connector_ids,
                                     wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4))
     commenters_note = await _commenters_not_all_read(graph_provider, context, query, connector_ids)
-    chat_authors_note = await _chat_authors_not_all_read(graph_provider, context, query, connector_ids)
+    # Read before the scan: like the role check, out of the query's own time.
+    chat_authors_note = await _chat_authors_not_all_read(
+        graph_provider, context, query, connector_ids,
+        wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4))
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
@@ -829,13 +833,14 @@ def _author_bounds(conditions: list[Condition], *, negated: bool = False) -> set
 
 async def _chat_authors_not_all_read(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+    *, wait_seconds: float,
 ) -> list[str]:
     """The one fixed line that withholds "exact" from an author question over a chat connector whose older records are not
     all linked to their authors yet (``chat_authors``), until its backfill stamps it. A total over it is a lower bound
     while every author condition can only match more once the authors are copied, and a grouping by author likewise;
     a condition the copy can make false ("nobody wrote it", one under ``not``) leaves no bound. A connector the
     question's own sources or record types leave out (top-level conditions, as ``_partly_written_roles`` reads them)
-    does not count. A failed read of the stamps reads as not stamped."""
+    does not count. A failed read of the stamps, or one not done in ``wait_seconds``, reads as not stamped."""
     authored = EntityRelations.AUTHORED_BY.value
     by = query.group_by
     bounds = _author_bounds(query.where)
@@ -853,7 +858,8 @@ async def _chat_authors_not_all_read(
         return []
     line = policy.CHAT_AUTHORS_NOT_ALL_READ if bounds == {True} else policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND
     try:
-        stamps = await graph_provider.get_chat_author_stamps(context.org_id, writers)
+        stamps = await asyncio.wait_for(graph_provider.get_chat_author_stamps(context.org_id, writers),
+                                        timeout=max(wait_seconds, 0.0))
     except Exception as exc:  # the answer then says it may miss authors
         log_failure(logger, "record_query.chat_author_stamps_not_read", exc, level=logging.INFO, include_error_text=False)
         return [line]
