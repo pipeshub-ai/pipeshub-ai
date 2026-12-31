@@ -13,7 +13,7 @@ import datetime as dt
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -33,6 +33,7 @@ from app.connectors.sources.zendesk.custom_fields import (
 )
 from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION, ZENDESK_DUE_DECLARATION
 from app.models import entities
+from app.models.entities import TicketRecord
 from app.modules.attributes.claims import Unreadable, is_unreadable, unreadable_reason
 from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
@@ -359,13 +360,56 @@ class TestDueDate:
     async def test_an_unknown_zone_keeps_the_stored_day_and_is_not_read_again_this_run(
             self, zendesk_connector, mock_data_entities_processor, name: object) -> None:
         settings = _account_zone(zendesk_connector, name)
-        stored = SimpleNamespace(id="rec-601", version=1, source_updated_at=0, due_date=_midnight(dt.date(2026, 3, 1)))
-        mock_data_entities_processor.get_record_by_external_id = AsyncMock(side_effect=[stored, None])
+        typed = self._stored(mock_data_entities_processor, {"601"})
         kept = await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
         new = await _ticket_record(zendesk_connector, {"id": 602, "due_at": "2026-03-05T12:00:00Z"})
-        assert kept.due_date == stored.due_date and new.due_date is None
+        assert kept.due_date == typed.due_date and new.due_date is None
         assert zendesk_connector._due_dates_unread == {"601", "602"}
         settings.assert_awaited_once()
+
+    @staticmethod
+    def _stored(processor: Any, stored_ids: set[str]) -> Any:  # noqa: ANN401
+        """The lookup contract: the external-id read gives a base Record, which holds no due date; only the typed
+        read gives the stored ticket's."""
+        base = SimpleNamespace(id="rec-601", version=1, source_updated_at=0, source_attributes=None)
+        typed = MagicMock(spec=TicketRecord)
+        typed.due_date = _midnight(dt.date(2026, 3, 1))
+
+        async def lookup(connector_id: str, external_record_id: str, **_: Any) -> Any:  # noqa: ANN401
+            return base if external_record_id in stored_ids else None
+
+        processor.get_record_by_external_id = AsyncMock(side_effect=lookup)
+        processor.get_typed_record_by_external_id = AsyncMock(return_value=typed)
+        return typed
+
+    async def test_a_stored_ticket_whose_typed_read_fails_is_set_aside_not_cleared(
+            self, zendesk_connector, mock_data_entities_processor) -> None:
+        """Saved with no date, the stored due date would be gone: an outage is not an absence."""
+        _account_zone(zendesk_connector, None)
+        self._stored(mock_data_entities_processor, {"601"})
+        mock_data_entities_processor.get_typed_record_by_external_id = AsyncMock(side_effect=RuntimeError("down"))
+        with pytest.raises(RuntimeError):
+            await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+        assert zendesk_connector._due_dates_unread == set()
+
+    @pytest.mark.parametrize(("answer", "reason", "status"), [
+        (SimpleNamespace(success=False, status_code=403, headers={}, data=None, error="Forbidden"), "refused", 403),
+        (SimpleNamespace(success=True, status_code=200, headers={},
+                         data={"settings": {"localization": {"locale_ids": [1]}}}), "no_zone", 200),
+        (SimpleNamespace(success=True, status_code=200, headers={},
+                         data={"settings": {"localization": {"iana_time_zone": "Not/AZone"}}}), "unknown_zone", 200),
+    ])
+    async def test_the_failure_line_says_which_step_failed_and_zendesks_status(
+            self, zendesk_connector, monkeypatch: pytest.MonkeyPatch, answer: Any, reason: str, status: int) -> None:  # noqa: ANN401
+        """A refused read needs an admin; a settings answer naming no zone does not. No vendor text is logged."""
+        logged = MagicMock()
+        monkeypatch.setattr(zd.error_class, "log_failure", logged)
+        zendesk_connector._show_account_settings = AsyncMock(return_value=answer)
+        await _ticket_record(zendesk_connector, {"id": 601, "due_at": "2026-03-05T12:00:00Z"})
+        (_, event, _), fields = logged.call_args
+        assert event == "zendesk.account_time_zone.unread"
+        assert fields["reason"] == reason and fields["status_code"] == status
+        assert fields["include_error_text"] is False
 
     async def test_a_refused_settings_read_keeps_the_stored_day(self, zendesk_connector) -> None:
         zendesk_connector._show_account_settings = AsyncMock(return_value=SimpleNamespace(
@@ -474,7 +518,8 @@ class TestDueDateRetry:
 @pytest.mark.usefixtures("values_on")
 async def test_tickets_the_group_cleanup_saved_without_their_day_are_kept_for_a_retry(
         zendesk_connector, mock_tx_store) -> None:
-    """The cleanup re-reads a deleted group's tickets after the ticket stage wrote the sync point."""
+    """The cleanup re-reads a deleted group's tickets after the ticket stage wrote the sync point. Each is on the list
+    before its re-read saves it: recorded after, a run stopped in between would leave it read again by nothing."""
     states = _stateful_sync_points(zendesk_connector, {
         SYNC_POINT_KEY: {"lastEndTime": 100, "dueDatePendingIds": ["5"], "dueDatesBeyondRetry": False},
         "zendesk_ticket_groups": {"groupIds": ["group_7", "group_8"]},
@@ -482,8 +527,10 @@ async def test_tickets_the_group_cleanup_saved_without_their_day_are_kept_for_a_
     zendesk_connector._current_ticket_group_ids = ["group_7"]
     zendesk_connector._delete_empty_record_groups = AsyncMock(side_effect=[["group_8"], []])
     zendesk_connector._ticket_ids_in_groups = AsyncMock(return_value=["1"])
+    _account_zone(zendesk_connector, None)
 
     async def reread(ticket_ids: list[str]) -> set[str]:
+        assert "1" in states[SYNC_POINT_KEY]["dueDatePendingIds"], "kept only after the re-read saved it"
         zendesk_connector._due_dates_unread.update(ticket_ids)
         return set()
 
@@ -493,6 +540,23 @@ async def test_tickets_the_group_cleanup_saved_without_their_day_are_kept_for_a_
 
     assert states[SYNC_POINT_KEY]["dueDatePendingIds"] == ["1", "5"]
     assert states[SYNC_POINT_KEY]["lastEndTime"] == 100
+
+
+@pytest.mark.usefixtures("values_on")
+async def test_the_group_cleanup_keeps_nothing_while_the_zone_reads(zendesk_connector, mock_tx_store) -> None:
+    states = _stateful_sync_points(zendesk_connector, {
+        SYNC_POINT_KEY: {"lastEndTime": 100, "dueDatePendingIds": ["5"]},
+        "zendesk_ticket_groups": {"groupIds": ["group_7", "group_8"]},
+    })
+    zendesk_connector._current_ticket_group_ids = ["group_7"]
+    zendesk_connector._delete_empty_record_groups = AsyncMock(side_effect=[["group_8"], []])
+    zendesk_connector._ticket_ids_in_groups = AsyncMock(return_value=["1"])
+    zendesk_connector._retry_pending_tickets = AsyncMock(return_value=set())
+    _account_zone(zendesk_connector, "UTC")
+
+    await zendesk_connector._delete_removed_ticket_group_folders()
+
+    assert states[SYNC_POINT_KEY]["dueDatePendingIds"] == ["5"]
 
 
 def test_the_due_date_is_declared_only_while_it_is_written(zendesk_connector,
