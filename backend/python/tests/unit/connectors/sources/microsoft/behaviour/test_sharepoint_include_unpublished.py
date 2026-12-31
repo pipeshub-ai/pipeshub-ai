@@ -145,6 +145,24 @@ async def test_a_full_read_that_is_cut_keeps_the_count(make_world, monkeypatch) 
     assert h.connector.last_sync_summary["unpublished"] == 7
 
 
+async def test_a_file_published_while_its_library_is_read_is_not_counted(make_world, monkeypatch) -> None:
+    """Graph names it again on a later page of the same read: how it is listed last counts."""
+    h = await _library(make_world, published=3, never=7)
+    draft, client = list(h.world.files.values())[3], h.connector.msgraph_client
+    listed = client.get_delta_response_sharepoint
+
+    async def published_before_the_last_page(url: str) -> dict:
+        answer = await listed(url)
+        if answer["next_link"] is None and draft.publish():
+            h.world.touch(draft)
+            answer["drive_items"] += (await listed(url.replace("_8", "_2")))["drive_items"]  # the page that named it
+        return answer
+
+    monkeypatch.setattr(client, "get_delta_response_sharepoint", published_before_the_last_page)
+    assert await _counted(h) == ({"unpublished": 7}, 6), "the run came across it, and it is not left out"
+    assert len(h.db.records) == 4
+
+
 def _forget_checkpoints(h: Harness) -> None:
     """What a full sync does first."""
     for key in [k for k, v in h.checkpoints.sync_points.items() if not v.get("keepOnFullSync")]:

@@ -997,7 +997,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._rights_read: set[str] = set()
         # In the library at hand, the people whose rights were not written because their account is closed.
         self._left_out: set[str] = set()
-        # In the library at hand, the files counted as left out, and why: an item can be named more than once.
+        # In the library at hand, the files counted as left out, and why, as last listed: an item can be named more than once.
         self._counted_left_out: dict[str, str] = {}
         # What readers see nothing of because it is not published: by library as last listed in full, by site for its pages
         # (_keep_unpublished).
@@ -2099,6 +2099,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     resynced, listing_everything, listed, url = True, True, set(), root_url
                     restores.clear()
                     unchecked.clear()
+                    self._counted_left_out = dict.fromkeys(self._counted_left_out, "")
                     continue
                 # The run's summary names only the first few parts: the library gets its own line.
                 error_class.log_failure(self.logger, "sharepoint.library_changes_unread", e, level=logging.WARNING,
@@ -2128,6 +2129,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 external_id = self._delta_external_id(item, drive_id)
                 listed.add(external_id)
                 unchecked.discard(external_id)
+                if item.id in self._counted_left_out:
+                    self._counted_left_out[item.id] = ""  # how it is listed last decides
                 restores.pop(external_id, None)  # where it was listed last decides
                 below.gone.discard(external_id)
                 # Processed again when a listing wrote it in this run: a sharing-only change leaves the eTag alone,
@@ -2434,9 +2437,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
     def _passed_over(self, item: DriveItem, drive_id: str, reason: str | None) -> None:
         """A listed item that is not synced: nothing is read for it, and a file left out by a filter or not published (``reason``) is counted once."""
         self._metadata_reader().skip(drive_id, item.id)
-        if reason and getattr(item, 'file', None) is not None and item.id not in self._counted_left_out:
+        if reason and getattr(item, 'file', None) is not None:
+            if item.id not in self._counted_left_out:
+                self.progress.note_filtered(reason)
             self._counted_left_out[item.id] = reason
-            self.progress.note_filtered(reason)
 
     # ---- the folder filter (folder_ids) ------------------------------------------------------------------------
 
