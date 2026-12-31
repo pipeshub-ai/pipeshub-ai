@@ -342,6 +342,18 @@ class TestAWholeSite:
         serve_ops(api)
         assert await run(synced) == ("partial" if stays else "succeeded"), "the one that is not listed counts by itself"
 
+    async def test_a_listing_cut_short_is_no_success_and_removes_nothing(self, synced, api, library, db, checkpoints) -> None:
+        """A page without a next link and without a delta link is not the last one."""
+        held, api_delta = stored(db), library._delta
+        api.on("GET", delta_path(), page([root_item(), library.items["k"]]))
+        await run_full_sync(synced, db, checkpoints)
+        assert synced.full_sync_coverage().read_failed and stored(db) == held
+        assert await run(synced) == "partial"
+
+        library.items["late"] = file("late", "late.pdf", "k")
+        api.on("GET", delta_path(), api_delta)
+        assert await run(synced) == "succeeded" and "late" in stored(db), "it is listed again, not taken for read"
+
     async def test_subsites_that_cannot_be_listed_are_no_success(self, synced, api, library, db) -> None:
         api.on("GET", f"/v1.0/sites/{OPS_ID}/sites", CLOSED)
         library.delete("t1")

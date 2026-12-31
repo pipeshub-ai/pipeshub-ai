@@ -1,8 +1,9 @@
-"""Starts the chat-author backfill (``chat_authors``) of a Slack connector, beside its sync and never in front of it.
+"""Starts the chat-author backfill (``chat_authors``) of a chat connector, beside its sync and never in front of it.
+Connectors start it through ``DataSourceEntitiesProcessor.start_chat_author_backfill``, never with a graph provider of their own.
 
 The graph keeps the cursor and a claim on the connector, so this runs as a detached task that pages until the connector is
 stamped, another process holds it, or a page fails; a failed or stopped run resumes at the cursor the next time a sync starts.
-No call to Slack.
+No call to the source.
 """
 
 from __future__ import annotations

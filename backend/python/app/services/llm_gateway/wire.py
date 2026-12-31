@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from app.services.llm_gateway.rate_hints import RateHints, parse_rate_hints
 from app.services.model_identity.transport.client_paths import iter_http_clients
 from app.services.spend_guard.retry_policy import clamp_retry_after
 
@@ -48,6 +49,10 @@ _TOO_MANY_REQUESTS = 429
 _SERVER_ERROR = 500
 
 
+#: A request's address and the credential it carries. In memory only: never logged, and stored only as a stretched digest.
+Origin = tuple[str, str]
+
+
 @dataclass
 class WireOutcome:
     sent: bool = False
@@ -60,6 +65,10 @@ class WireOutcome:
     allowance_refused: bool = False
     # The provider's Retry-After (seconds) on the last 429 or 503 it answered, when it sent one.
     retry_after: float | None = None
+    # The rate limits the provider last stated in its headers, when it states them.
+    rate_hints: RateHints | None = None
+    # Where the request went and with which credential, to match it with the requests of people (``chat_presence``).
+    origin: Origin | None = field(default=None, repr=False)
 
     def judge(self, *, raised: BaseException | None, caller_budget_expired: bool = False) -> str:
         """``ok`` / ``ok_unrated`` (the request's fault) / ``fail`` / ``neutral`` / ``unsent`` (no wire evidence)."""
@@ -280,6 +289,12 @@ def note_response(status: int, retry_after: float | None = None) -> None:
         outcome.retry_after = retry_after
 
 
+def note_rate_hints(headers: Any) -> None:  # noqa: ANN401 - any mapping of header names to values
+    outcome = _current.get()
+    if outcome is not None and (hints := parse_rate_hints(lambda name: _header(headers, name))) is not None:
+        outcome.rate_hints = hints
+
+
 def _header(headers: Any, name: str) -> Any:  # noqa: ANN401 - any mapping of header names to values
     """``headers[name]`` whatever the case of its key (httpx and requests headers are case-insensitive; a plain dict is not)."""
     value = headers.get(name)
@@ -326,8 +341,74 @@ def cap_connect_timeout(request: httpx.Request, cap: float = CONNECT_TIMEOUT_CAP
         request.extensions["timeout"] = {"connect": cap, "read": None, "write": None, "pool": None}
 
 
+_CREDENTIAL_HEADERS = ("authorization", "api-key", "x-api-key", "x-goog-api-key")
+WATCH_MARKER = "_pipeshub_watch_hook"
+
+_watcher: Callable[[Origin, float | None], None] | None = None
+
+
+def watch_requests(watcher: Callable[[Origin, float | None], None] | None) -> None:
+    """Call ``watcher`` with each model request of this process (its origin, None), and again with the ``Retry-After`` (0 when
+    not said) when the provider answers 429. One per process; None stops it."""
+    global _watcher  # noqa: PLW0603 - set once at start-up
+    _watcher = watcher
+
+
+def _origin_of(request: httpx.Request) -> Origin | None:
+    if "embed" in request.url.path.rsplit("/", 1)[-1].lower():
+        return None  # embedding models have a limit of their own
+    address = f"{request.url.host}:{request.url.port or ''}"
+    return address, "|".join(f"{name}={request.headers[name]}" for name in _CREDENTIAL_HEADERS if name in request.headers)
+
+
+def _watch_request(request: httpx.Request) -> None:
+    outcome = _current.get()
+    if outcome is None and _watcher is None:
+        return
+    origin = _origin_of(request)
+    if outcome is not None:
+        outcome.origin = origin
+    if _watcher is not None and origin is not None:
+        _watcher(origin, None)
+
+
+def _watch_response(response: httpx.Response) -> None:
+    if (
+        _watcher is not None and response.status_code == _TOO_MANY_REQUESTS
+        and (origin := _origin_of(response.request)) is not None
+    ):
+        _watcher(origin, parse_retry_after(response.headers) or 0.0)
+
+
+async def _async_watch_request(request: httpx.Request) -> None:
+    with contextlib.suppress(Exception):
+        _watch_request(request)
+
+
+async def _async_watch_response(response: httpx.Response) -> None:
+    with contextlib.suppress(Exception):
+        _watch_response(response)
+
+
+def watch_client(sdk_client: Any) -> None:  # noqa: ANN401 - SDK clients are duck-typed across providers
+    """Report the requests of an SDK client that no model built by ``aimodels`` holds. Nothing happens while nobody watches."""
+    client = getattr(sdk_client, "_client", None)
+    if (
+        _watcher is None or not isinstance(client, httpx.AsyncClient) or has_wire_hook(client)
+        or getattr(client, WATCH_MARKER, False) is True
+    ):
+        return
+    hooks = client.event_hooks
+    hooks["request"] = [*hooks.get("request", []), _async_watch_request]
+    hooks["response"] = [*hooks.get("response", []), _async_watch_response]
+    client.event_hooks = hooks
+    setattr(client, WATCH_MARKER, True)
+
+
 def _request_hook(request: httpx.Request) -> None:
     admit_request()
+    with contextlib.suppress(Exception):
+        _watch_request(request)
     with contextlib.suppress(Exception):
         note_request_sent()
         cap_connect_timeout(request)
@@ -366,6 +447,9 @@ def _note_usage(body: bytes | None) -> None:
 def _response_hook(response: httpx.Response) -> None:
     with contextlib.suppress(Exception):
         note_response(response.status_code, parse_retry_after(response.headers))
+        note_rate_hints(response.headers)
+    with contextlib.suppress(Exception):
+        _watch_response(response)
     with contextlib.suppress(Exception):
         if _wants_usage(response):
             body = None
@@ -382,6 +466,9 @@ async def _async_request_hook(request: httpx.Request) -> None:
 async def _async_response_hook(response: httpx.Response) -> None:
     with contextlib.suppress(Exception):
         note_response(response.status_code, parse_retry_after(response.headers))
+        note_rate_hints(response.headers)
+    with contextlib.suppress(Exception):
+        _watch_response(response)
     with contextlib.suppress(Exception):
         if _wants_usage(response):
             body = None

@@ -29,6 +29,7 @@ from app.connectors.core.base.data_processor.commenters import (
     comment_record_types,
 )
 from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
+from app.connectors.core.base.data_processor.stated_assignees import states_assignees
 from app.models.entities import pull_request_state_category
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
@@ -604,6 +605,7 @@ def _commenters_all_linked(row: Row) -> bool:
 # Sync links whoever a source names in this role, member or not, so nobody linked is nobody assigned, but only where the
 # record's own node says so too: a person without a known email, or one that could not be written, gets no edge.
 ASSIGNEE = "assignee"
+ASSIGNED_TO = EntityRelations.ASSIGNED_TO.value
 ASSIGNEE_STATED_ROW_KEY = "assigneeStated"
 
 
@@ -638,16 +640,35 @@ def partly_written(row: Row, edges: Iterable[str]) -> bool:
 _PARTIAL = frozenset((connector, kind, edge.value) for connector, kind, edge in PARTIAL_ROLE_WRITERS)
 
 
+def edge_may_be_untold(row: Row, edges: Iterable[str]) -> bool:
+    """Whether no edge of ``edges`` on ``row`` never says that nobody holds the role, whatever roles its connector turns
+    out to write: a chat record's writer can lack one (``writers_may_lack_edges``), and a source may tell a role on some
+    records only (``partly_written``)."""
+    return writers_may_lack_edges(edges, row.get("recordType")) or partly_written(row, edges)
+
+
+def _roles_linked(row: Row) -> set[str]:
+    held = row.get(ROLES_HELD)
+    return {p["role"] for p in row.get("people") or []} if held is None else set(held)
+
+
+def _assignee_not_linked(row: Row, edges: set[str]) -> bool:
+    """Whether ``edges`` asks for the assignee and the record's own node names one that nothing links."""
+    return ASSIGNED_TO in edges and bool(row.get(ASSIGNEE_STATED_ROW_KEY)) and ASSIGNED_TO not in _roles_linked(row)
+
+
 def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdict:
     """Whether anyone holds ``role`` on ``row``. Nobody is a fact only on a record whose connector writes the role
-    for its record type (``ROLE_CARRIERS``) and for every record of it (``partly_written``); on any other record, or
-    one whose connector's set is not known yet, no edge says nothing, so the record is unknown, never a match."""
-    held = row.get(ROLES_HELD)
-    if held is None:
-        held = {p["role"] for p in row.get("people") or []}
-    if edges & set(held):
+    for its record type (``ROLE_CARRIERS``) and for every record of it (``partly_written``), or whose own node says that
+    it has no assignee where the source tells of every one (``states_assignees``); on any other record, or one whose
+    connector's set is not known yet, no edge says nothing, so the record is unknown, never a match. An assignee the
+    node names holds the role, linked or not."""
+    if edges & _roles_linked(row) or _assignee_not_linked(row, edges):
         return Verdict(not missing)
-    if writers_may_lack_edges(edges, row.get("recordType")) or partly_written(row, edges):
+    if (edges == {ASSIGNED_TO} and row.get(ASSIGNEE_STATED_ROW_KEY) is False
+            and states_assignees(row.get("connectorName"), row.get("recordType"))):
+        return Verdict(missing)
+    if edge_may_be_untold(row, edges):
         # A writer can lack an edge (an app, a user of another organization, one whose person node failed to write), and
         # a connector may tell a role on some records only: no edge here is not "nobody".
         return Verdict(None, frozenset({role}))
@@ -708,6 +729,9 @@ class Tally:
     # Records a state category condition could not judge, by their raw status: a
     # status that maps to no state category, never guessed into one.
     no_state_category: Counter[str] = field(default_factory=Counter)
+    # Every row a figure here speaks of: the matches, those left out for a value they lack and the undecided ones. One
+    # that just doesn't match is in none, and nothing tells of it.
+    told: set[str] = field(default_factory=set)
 
 
 def record_type(row: Row) -> str:
@@ -718,6 +742,8 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
     out = Tally()
     for row in rows:
         verdict = settle(query.where, row)
+        if verdict.value is not False or verdict.absent or verdict.never_carried:
+            out.told.add(str(row["_key"]))
         if verdict.value is True:
             out.matched.append(row)
             out.included.update(verdict.included)
@@ -895,8 +921,8 @@ def other_group(query: RecordQuery, rows: list[Row], shown: list[Group]) -> Grou
 
 def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     """Whether ``row`` may belong to a group nothing says yet: its value is not known, as a condition on it would be
-    unknown (nobody in a role too, unless its connector is known to write the role; a chat record's authors, whose
-    edges may not be every writer, always), classification, which links
+    unknown (nobody in a role too, unless that is known; a chat record's authors, whose edges may not be every writer,
+    always), its assignee is named and not linked, classification, which links
     records to organisations, has not succeeded, or the request may not see people and companies. A parent the user
     cannot open is not said here: it reads as none."""
     by = query.group_by
@@ -910,7 +936,7 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
             return "people" not in row or not _commenters_all_linked(row)
         # A chat record's writers are linked only where each resolves to a person, and nothing stored counts them: one
         # author's edge does not say the record is in no other author's group, though it does say someone wrote it.
-        return ("people" not in row or writers_may_lack_edges(edges, row.get("recordType"))
+        return ("people" not in row or writers_may_lack_edges(edges, row.get("recordType")) or _assignee_not_linked(row, edges)
                 or _role_held(row, edges, "person", missing=False).value is None)
     name = by.field or by.month
     if name is None:
@@ -933,6 +959,8 @@ COMMENTERS_UNREAD_LABEL = "unknown (commenters not read)"
 NO_ORGANIZATION = "no_organization"
 # Rows a field, month or person grouping puts in no group: the record does not carry it.
 NO_VALUE = "no_value"
+# Of a grouping by person, those whose own node names an assignee that nothing links.
+NAMED_ONLY = "named_only"
 UNASSIGNED_LABELS = {
     NO_ORGANIZATION: "(no organization)",
     NOT_CLASSIFIED: "unknown (not classified yet)",
@@ -942,16 +970,18 @@ UNASSIGNED_LABELS = {
 
 
 def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
-    """The rows a field, month or person grouping puts in no group, by why: ``NO_VALUE``, and also
-    ``VALUE_UNKNOWN``: by a person role, those that may be in another group (commenters not all read, a chat record with
-    no author edge); by a field, those whose value is not known (an attribute not read yet or not read whole, a field
-    that can be not known, ``_value_not_known``), which may hold any. Empty for a grouping that tells its reasons
-    itself."""
+    """The rows a field, month or person grouping puts in no group, by why: ``NO_VALUE``; grouped by assignee
+    ``NAMED_ONLY``, told apart as the condition tells them ("nobody is assigned" does not match one whose node names
+    somebody); and also ``VALUE_UNKNOWN``: by a person role, those that may be in another group (commenters not all
+    read, a chat record with no author edge); by a field, those whose value is not known (an attribute not read yet or
+    not read whole, a field that can be not known, ``_value_not_known``), which may hold any. Empty for a grouping that
+    tells its reasons itself."""
     by = query.group_by
     if by is None or by.organization or by.field == STATE_CATEGORY or by.field in LIST_FIELDS:
         return {}
+    edges = _role_edges(by.person_role) if by.by_person or by.person_role is not None else set()
     name = by.field or by.month
-    out: dict[str, list[Row]] = {NO_VALUE: [], VALUE_UNKNOWN: []}
+    out: dict[str, list[Row]] = {NO_VALUE: [], NAMED_ONLY: [], VALUE_UNKNOWN: []}
     for row in rows:
         if not _group_keys(query, row):
             # A record whose value is not known (a chat record with no author edge, commenters not all read) is not one
@@ -959,7 +989,7 @@ def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
                        else by.person_role is not None and may_be_in_another_group(query, row)
                        or name is not None and _value_not_known(row, name))
-            out[VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
+            out[NAMED_ONLY if _assignee_not_linked(row, edges) else VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
     return {why: lacking for why, lacking in out.items() if lacking}
 
 
@@ -987,7 +1017,7 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
         unread = (f"unknown ({name} not read)" if is_attribute_key(by.field) or _mail_field(by.field)
                   else COMMENTERS_UNREAD_LABEL if by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
                   else f"unknown ({name} not known)" if by.person_role is not None else f"unknown ({name} not stored)")
-        labels = {NO_VALUE: label, VALUE_UNKNOWN: unread}
+        labels = {NO_VALUE: label, NAMED_ONLY: "(assignee named, not linked)", VALUE_UNKNOWN: unread}
         return [_group(query, why, labels[why], lacking) for why, lacking in without_group(query, rows).items()]
     members: dict[str, list[Row]] = defaultdict(list)
     for row in rows:

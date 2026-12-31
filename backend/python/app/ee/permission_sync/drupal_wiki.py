@@ -51,8 +51,8 @@ class DrupalWikiPermissionsMixin:
         """
         if await self._copies_no_source_access():
             return
-        synced = 0
-        page = 0
+        synced = unmatched = 0
+        page, before = 0, None
         while True:
             payload = await self._require_ok(
                 await self.data_source.list_groups(page=page, size=PAGE_SIZE), "reading the list of groups"
@@ -66,6 +66,7 @@ class DrupalWikiPermissionsMixin:
                         "Ignoring a Drupal Wiki group that arrived without an id"
                     )
                     continue
+                self._watch.begin(f"group {group_id}")
                 try:
                     detail = await self._require_ok(
                         await self.data_source.get_group(group_id), f"reading the members of group {group_id}"
@@ -93,6 +94,7 @@ class DrupalWikiPermissionsMixin:
                     if str(member.get("id")) in users_by_id
                     and users_by_id[str(member.get("id"))].is_active
                 ]
+                unmatched += len(detail.get("members") or []) - len(members)
                 source = group.get("groupSource")
                 groups_with_members.append((
                     AppUserGroup(
@@ -109,11 +111,14 @@ class DrupalWikiPermissionsMixin:
             if groups_with_members:
                 await self.data_entities_processor.on_new_user_groups(groups_with_members)
                 synced += len(groups_with_members)
-            if _listing_over(payload, "the list of groups"):
+            if _listing_over(payload, "the list of groups", before):
                 break
-            page += 1
+            page, before = page + 1, payload
 
-        self.logger.info("Synced %d Drupal Wiki group(s)", synced)
+        self.logger.info(
+            "Synced %d Drupal Wiki group(s). %d of their members are blocked in the wiki or have no email address, so they "
+            "were left out", synced, unmatched,
+        )
 
     async def _protected_space_permissions(self, space_id: int, space_name: str) -> list[Permission] | None:
         """A protected space's members, as the GraphQL member query names them: each enabled
@@ -137,8 +142,8 @@ class DrupalWikiPermissionsMixin:
             return None
         try:
             members = await self._graphql_read(self.graphql.get_space_members(space_id))
-        except DrupalWikiGraphQLRefusedError:
-            self._report_space_problem(MEMBERS_REFUSED, f"'{space_name}'")
+        except DrupalWikiGraphQLRefusedError as e:
+            self._report_space_problem(MEMBERS_REFUSED, f"'{space_name}'", str(e))
             return []
         except DrupalWikiGraphQLError as e:
             self._fail(
@@ -152,6 +157,7 @@ class DrupalWikiPermissionsMixin:
                        "so it was left as it is this time")
             return None
         grants: dict[tuple[str, str], Permission] = {}
+        unmatched = 0
         for user in users:
             email = ((user or {}).get("email") or "").strip().lower()
             if email in self._enabled_emails:
@@ -161,10 +167,17 @@ class DrupalWikiPermissionsMixin:
                 grants.setdefault(("user", email), Permission(
                     external_id=None, email=email, type=PermissionType.READ, entity_type=EntityType.USER,
                 ))
+            else:
+                unmatched += 1
         for group in groups:
             group_id = _as_int((group or {}).get("id"))
             if group_id is not None:
                 grants.setdefault(("group", str(group_id)), Permission(
                     external_id=str(group_id), email=None, type=PermissionType.READ, entity_type=EntityType.GROUP,
                 ))
+        self.logger.info(
+            "The protected Drupal Wiki space %s can be read by %d member(s) and %d group(s). %d more members are blocked in "
+            "the wiki or have no email address there, so they cannot read it here", self._space_label(space_id),
+            sum(1 for kind, _ in grants if kind == "user"), sum(1 for kind, _ in grants if kind == "group"), unmatched,
+        )
         return list(grants.values())
