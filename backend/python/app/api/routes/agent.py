@@ -3605,7 +3605,7 @@ def assistant_as_quick_search(
 # Node opens this stream with no bound of its own (executeStream; undici's ~300 s header timeout), after it has already
 # sent the browser its SSE head: a hung store answers 503 + Retry-After here, which Node turns into a RUN_ERROR frame.
 # PostgreSQL adds ABORT_TIMEOUT_S (5 s) for the rollback.
-# shortcut: a copy of code_graph's deadline guard with no env knob; fold into CG29's within_deadline once it lands.
+# shortcut: a copy of code_graph's deadline guard with no env knob; fold into a shared deadline helper once one exists.
 _CHAT_STREAM_PRE_S = 8.0
 
 

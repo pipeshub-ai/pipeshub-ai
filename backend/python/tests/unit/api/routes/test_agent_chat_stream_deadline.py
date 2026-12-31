@@ -1,4 +1,4 @@
-"""CG55: POST /api/v1/agent/{id}/chat/stream answers a hung pre-stream store read with 503 + Retry-After.
+"""POST /api/v1/agent/{id}/chat/stream answers a hung pre-stream store read with 503 + Retry-After.
 
 Before the fix a hung read never returned (the test's own outer cap fired). With it: 503 at the (shrunk) bound.
 The model stream itself is never bounded.
@@ -22,7 +22,7 @@ from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.log_capture import failure_line
 
 ORG = "o1"
-LOG = logging.getLogger("cg55-test")
+LOG = logging.getLogger("chat-stream-deadline-test")
 BOUND = 0.05
 OUTER = 5.0  # the test's own cap, so a regression fails instead of hanging the shard
 EVENT = "agent.chat_stream_deadline_exceeded"
