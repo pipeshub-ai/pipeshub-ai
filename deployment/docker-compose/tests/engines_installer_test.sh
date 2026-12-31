@@ -79,6 +79,7 @@ HOST_PYTHON="$(command -v python3 || true)"
 
 TMP_ROOT="$(cd "$(mktemp -d)" && pwd -P)" # macOS: /var is a link, and the installer names the real folder
 trap 'rm -rf "$TMP_ROOT"' EXIT
+. "$SCRIPT_DIR/roomy_mac.sh"
 
 PASS_FILE="$TMP_ROOT/.pass"; FAIL_FILE="$TMP_ROOT/.fail"
 : >"$PASS_FILE"; : >"$FAIL_FILE"

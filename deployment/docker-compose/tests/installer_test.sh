@@ -37,6 +37,7 @@ BOOTSTRAP="$COMPOSE_DIR/bootstrap-first-run.sh"
 
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
+. "$SCRIPT_DIR/roomy_mac.sh"
 
 # No Docker daemon answers (a Mac with Docker Desktop closed, a macOS runner): the installer would ask for sudo and stop.
 # A stand-in answers for the daemon, which has no image, volume or container, and leaves to the real command what needs

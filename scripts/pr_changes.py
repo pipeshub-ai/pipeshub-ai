@@ -184,6 +184,7 @@ CHECKS: dict[str, tuple[str, ...]] = {
         f"{COMPOSE}/tests/engines_installer_test.sh",
         f"{COMPOSE}/tests/offline_bundle_test.sh",
         f"{COMPOSE}/tests/in_terminal.py",
+        f"{COMPOSE}/tests/roomy_mac.sh",
         ".github/workflows/main.yml",
     ),
     "frontend": ("frontend/**", ".github/workflows/main.yml"),

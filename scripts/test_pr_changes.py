@@ -946,7 +946,8 @@ class TestLoadtestJob(unittest.TestCase):
 
     def test_installer_macos_output(self) -> None:
         for path in ("install.sh", "deployment/docker-compose/install.sh", "deployment/docker-compose/docker-compose.yml",
-                     "deployment/docker-compose/tests/installer_day2_test.sh", ".github/workflows/main.yml"):
+                     "deployment/docker-compose/tests/installer_day2_test.sh",
+                     "deployment/docker-compose/tests/roomy_mac.sh", ".github/workflows/main.yml"):
             self.assertIn("installer_macos", runs(path), path)
         for path in ("deployment/helm/pipeshub-ai/values.yaml", "deployment/docker-compose/tests/pg_fault_soak_guard_test.sh",
                      "backend/python/app/main.py"):
