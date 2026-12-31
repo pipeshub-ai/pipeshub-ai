@@ -192,7 +192,8 @@ const othersViews = async (rows: Row[], reply: Row): Promise<Array<[string, Row]
   }
   const owner = (m: Row): string => String(m.authorUserId)
   for (const cardsOnly of [true, false]) {
-    const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any, { cardsOnly })
+    // The same short deadline: the labels this view reads come from a store the unit run does not have.
+    const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any, { cardsOnly, timeoutMs: 50 })
     out.push([`per-record view${cardsOnly ? ', cards only' : ''}`, byId(redacted as Row[], reply._id)])
   }
   return out
