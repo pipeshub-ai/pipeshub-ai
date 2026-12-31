@@ -1,4 +1,4 @@
-"""One instance syncing several repositories (CG35): adding one syncs it and owes no full sync, removing one takes its
+"""One instance syncing several repositories: adding one syncs it and owes no full sync, removing one takes its
 records, groups, grants, code-graph build state and nothing else. Neo4j, ArangoDB and PostgreSQL against the simulated
 GitHub in ``sim/``; see README.md."""
 

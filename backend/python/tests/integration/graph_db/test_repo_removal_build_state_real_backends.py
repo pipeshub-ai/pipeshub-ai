@@ -1,4 +1,4 @@
-"""A repository taken out of a connector that stays takes its code-graph build state with it (CG35 S2), on Neo4j,
+"""A repository taken out of a connector that stays takes its code-graph build state with it, on Neo4j,
 ArangoDB and PostgreSQL, with the trash off and on. Left behind, the scheduled rebuild asks for the state again and again.
 
 Environment: NEO4J_IT_URI, ARANGO_IT_URL, PG_CORE_URL (see tests/integration/real_graph.py).
@@ -102,7 +102,7 @@ async def test_a_removed_repository_takes_its_build_state_and_leaves_the_others(
 
 @pytest.mark.parametrize("trash", [False, True])
 async def test_a_removed_repository_leaves_no_deleted_file_sync_points(store, monkeypatch, trash) -> None:
-    """Each code file's delete keeps its names for the group's next build; a removed group has none (CG35 review M2).
+    """Each code file's delete keeps its names for the group's next build; a removed group has none.
     A file deleted from a repository that stays keeps its point for that repository's build."""
     graph, org_id = store
     monkeypatch.setitem(PLATFORM_FLAG_DEFAULTS, CONFIG.ENABLE_SOFT_DELETE, trash)

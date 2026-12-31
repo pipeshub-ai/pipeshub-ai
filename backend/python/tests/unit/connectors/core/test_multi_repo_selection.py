@@ -1,4 +1,4 @@
-"""Many repositories in one GitHub or GitLab connector instance (CG35 S1): the repository field, the save and enable
+"""Many repositories in one GitHub or GitLab connector instance: the repository field, the save and enable
 check, the branch rule, and which saves owe a full sync."""
 
 from __future__ import annotations

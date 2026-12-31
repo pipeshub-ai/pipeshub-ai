@@ -1,4 +1,4 @@
-"""One instance syncing several projects (CG35), team and personal: an added project syncs and owes no full sync; a
+"""One instance syncing several projects, team and personal: an added project syncs and owes no full sync; a
 removed one takes its records, groups, grants and code-graph build state, and the others keep theirs."""
 
 import copy

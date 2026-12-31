@@ -853,7 +853,7 @@ async def test_a_deleted_group_takes_its_child_groups_and_their_records(backend)
 
     assert await processor.on_record_group_deleted(group.external_group_id, connector_id)
 
-    # A repository's code-graph build state goes with its group (CG35): left behind, it is asked to build forever.
+    # A repository's code-graph build state goes with its group: left behind, it is asked to build forever.
     async def build_state(owner: RecordGroup) -> dict | None:
         return await backend.provider.get_sync_point(
             sync_point_key_for(owner.id), CollectionNames.SYNC_POINTS.value, raise_on_error=True)

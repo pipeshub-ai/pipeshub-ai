@@ -70,7 +70,7 @@ async def test_a_strict_scope_keeps_its_own_repositories_open() -> None:
     assert "error" in (await tool._in_scope("repo-out") or {})
 
 
-# Sources that name some repositories of a connector (CG35: many repositories in one instance).
+# Sources that name some repositories of a connector (many repositories in one instance).
 
 def _held_tool(monkeypatch: pytest.MonkeyPatch, groups: dict[str, str]) -> cg.CodeGraph:
     async def user_key(_graph: object, user_id: str, _org: str) -> str:

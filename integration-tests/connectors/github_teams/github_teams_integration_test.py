@@ -2415,7 +2415,7 @@ class TestGitHubTeamsFilters:
     ) -> None:
         """TC-GH-ONEREPO-001: an instance holding two repositories and a Branch is refused on Enable.
 
-        Several repositories per instance are allowed (CG35, reversing #3251), but a branch belongs to one
+        Several repositories per instance are allowed (reversing #3251), but a branch belongs to one
         repository. The toggle, the gate every connector passes before it syncs, must refuse an instance
         configured around the save check, say why, and leave it disabled.
         """

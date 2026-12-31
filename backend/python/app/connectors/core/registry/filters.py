@@ -1205,7 +1205,7 @@ def _selected_ids(raw: Any) -> list[str]:
 
 # The code connectors' repository selection (GitHub, GitLab): a Branch applies only while it holds one repository.
 _REPO_SELECTION_KEYS = (SyncFilterKey.REPO_IDS.value, SyncFilterKey.PROJECT_IDS.value)
-# The most repositories one GitHub or GitLab connector instance syncs (user decision, CG35 Q3).
+# The most repositories one GitHub or GitLab connector instance syncs.
 MAX_REPOS_PER_INSTANCE = 50
 
 
