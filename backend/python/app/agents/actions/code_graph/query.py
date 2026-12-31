@@ -237,7 +237,7 @@ async def _select_by_path(
         readable = await access.readable(paths)
     paths = {key: path for key, path in paths.items() if key in readable}
     if not paths:
-        return [], files_capped
+        return [], files_capped  # a capped scan that kept nothing does not prove nothing matches
 
     # Bound the fan-out. Files are cheap to list, blocks are not: `backend/**`
     # matches thousands of files at ~30 blocks each, and an unbounded IN would
@@ -290,7 +290,8 @@ async def _visible_record_ids(
     )
     rows = [_unwrap(raw) for raw in rows or []]
     # The REST/MCP route holds a connected app to its repositories by this pin: a listing honours it like every read.
-    names = await repo_names(graph_provider, org_id, (row.get("recordGroupId") for row in rows)) if repo else {}
+    # `repo` itself too: a group id stands for its repo's name, so a parent group's id admits its code child group.
+    names = await repo_names(graph_provider, org_id, {repo, *(row.get("recordGroupId") for row in rows)}) if repo else {}
     visible: set[str] = set()
     for row in rows:
         if row.get("orgId") != org_id or row.get("connectorId") != connector_id:

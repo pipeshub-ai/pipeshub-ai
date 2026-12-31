@@ -297,3 +297,19 @@ async def test_in_product_a_bound_naming_one_repo_reaches_nothing_of_the_connect
         _ok, raw = await t.entry_points(connector_id=CONN)
     out = json.loads(raw)
     assert "error" in out and not _of_other(out, "make_report"), out
+
+
+async def test_a_listing_by_the_repos_parent_group_id_lists_its_code_group(monkeypatch) -> None:
+    """A group id stands for its repo: the parent group's id admits the files of its code child group (the gate; which groups
+    the scoped scan reads is ``ops._repo_groups``, covered in test_repo_groups_by_group_id)."""
+    monkeypatch.setattr(ops, "_SCOPED_ORGS", set())
+    out = await query._list_children(World(), ORG, USER, "billing/", CONN, 50, include_tests=True, repo="g-shop")
+    assert [f["path"] for f in out["files"]] == ["billing/cart.py"] and not _of_other(out), out
+
+
+async def test_a_capped_path_scan_the_repo_gate_empties_still_says_truncated(monkeypatch) -> None:
+    """Before the backfill the scan cap counts the other repo's rows: a sample of only those proves no miss."""
+    monkeypatch.setattr(ops, "_SCOPED_ORGS", set())
+    monkeypatch.setattr(query, "_SELECT_SCAN_LIMIT", 1)
+    rows, capped = await query._select_by_path(World(), ORG, "billing/*", CONN, "acme/shop", USER)
+    assert rows == [] and capped is True
