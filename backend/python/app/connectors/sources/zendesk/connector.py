@@ -1128,15 +1128,15 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return
         complete = (every_ticket_read and self._ticket_sync_complete and not self._ticket_values_unwritten
                     and not self._ticket_ids_pending)
-        # A field some ticket held a value of that this run could not read counts as not read: it leaves ``indexed``,
-        # since that ticket stores no value for it, and reads unknown until a run reads every ticket's value.
-        read = [d for ref, d in self._ticket_fields.fetched.items() if ref not in self._ticket_values_unread]
+        # A value some ticket held that this run could not read is stored on that ticket as unreadable (unknown), so
+        # it does not keep the key from ``indexed``: held back, a value that is never readable (a channel Zendesk added)
+        # would owe a full read of every ticket on every run.
         if self._ticket_values_unread:
             log_event(self.logger, "zendesk.ticket_values.unread", level=logging.WARNING,
                       connector_id=self.connector_id, fields=",".join(sorted(self._ticket_values_unread)))
         saved = await self._ticket_field_kit().record_coverage(
             self.config_service, self.data_entities_processor.org_id, self._ticket_fields.definitions,
-            read, complete=complete, log=self.logger,
+            self._ticket_fields.fetched.values(), complete=complete, log=self.logger,
         )
         if complete and not saved:
             # Recorded as current, the model would ask for no other full read, and only a full read indexes these keys.

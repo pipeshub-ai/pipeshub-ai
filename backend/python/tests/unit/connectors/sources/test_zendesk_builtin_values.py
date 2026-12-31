@@ -33,6 +33,7 @@ from app.connectors.sources.zendesk.custom_fields import (
 )
 from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
 from app.models import entities
+from app.modules.attributes.claims import Unreadable, is_unreadable, unreadable_reason
 from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
 from app.modules.attributes.definition import AttributeType, Cardinality, Visibility
 from app.modules.retrieval.record_query import attributes as attr
@@ -140,13 +141,14 @@ class TestBuiltinValues:
     def test_an_id_no_sideload_named_is_unread_not_none(self, field: str) -> None:
         ticket = {**TICKET, "organization_id": 1, "brand_id": 2, "ticket_form_id": 3}
         values, unread = builtin_values(ticket, NAMES)
-        assert field not in values and field in unread
+        assert values[field] is Unreadable.READ_FAILED and field in unread
 
     def test_unknown_channel_and_score_are_unread(self) -> None:
         values, unread = builtin_values({"id": 502, "via": {"channel": 9999},
                                          "satisfaction_rating": {"score": "great"}}, NAMES)
         assert "via_channel" not in values and "satisfaction" not in values
         assert {"via_channel", "satisfaction"} <= unread
+        assert values["via_channel"] is values["satisfaction"] is Unreadable.READ_FAILED
 
     @pytest.mark.parametrize(("rating", "score"), [("offered", "offered"), ("unoffered", "unoffered"),
                                                     (" Good ", "good"), ("bad", "bad")])
@@ -157,14 +159,15 @@ class TestBuiltinValues:
     @pytest.mark.parametrize("rating", ["great", "", 5, True, ["good"], {"score": None}, {"id": 3}])
     def test_a_rating_of_any_other_shape_is_unread_not_none(self, rating: object) -> None:
         values, unread = builtin_values({"id": 502, "satisfaction_rating": rating}, NAMES)
-        assert "satisfaction" not in values and "satisfaction" in unread
+        assert values["satisfaction"] is Unreadable.READ_FAILED and "satisfaction" in unread
 
     def test_no_rating_on_a_plan_without_csat_is_none_not_unread(self) -> None:
         values, unread = builtin_values({"id": 502, "satisfaction_rating": None}, NAMES)
         assert "satisfaction" not in values and "satisfaction" not in unread
 
     def test_no_metric_set_leaves_the_solved_date_unread_and_an_unsolved_one_has_none(self) -> None:
-        assert "solved_at" in builtin_values({"id": 999}, NAMES)[1]
+        values, unread = builtin_values({"id": 999}, NAMES)
+        assert values["solved_at"] is Unreadable.READ_FAILED and "solved_at" in unread
         values, unread = builtin_values({"id": 502}, NAMES)
         assert "solved_at" not in values and "solved_at" not in unread
 
@@ -208,6 +211,18 @@ class TestConnector:
         assert attrs[_key("solved_at")] == "2026-02-03T10:00:00Z"
         assert zendesk_connector._ticket_values_unread == set()
 
+    async def test_a_value_that_could_not_be_read_is_stored_unreadable_not_left_out(
+            self, zendesk_connector, values_on) -> None:
+        """Left out, the ticket's current claim would say it holds no channel, and a filter on it would answer "none"."""
+        await _load(zendesk_connector)
+        zendesk_connector._cache_value_sideloads(_page())
+        record = await _ticket_record(zendesk_connector, {**TICKET, "via": {"channel": 9999}, "brand_id": 404})
+        attrs = record.source_attributes
+        assert unreadable_reason(attrs[_key("via_channel")]) is Unreadable.READ_FAILED
+        assert is_unreadable(attrs[_key("brand")])
+        assert attrs[_key("organization")] == "Acme Rockets"
+        assert zendesk_connector._ticket_values_unread == {"via_channel", "brand"}
+
     async def test_one_shown_ticket_sideloads_its_metric_set_as_one_object(self, zendesk_connector) -> None:
         zendesk_connector._cache_value_sideloads({"ticket": TICKET, "metric_set": {"ticket_id": 501, "solved_at": "x"}})
         assert zendesk_connector._sideloaded_metric_sets["501"]["solved_at"] == "x"
@@ -244,18 +259,29 @@ class TestCoverage:
         await connector._record_ticket_field_coverage(every_ticket_read=True)
         return await CoverageStore(connector.config_service).load(ORG, CONN)
 
-    async def test_a_field_some_ticket_held_unread_stays_building_and_the_rest_are_indexed(
-            self, zendesk_connector, claims_on) -> None:
+    async def test_a_field_some_ticket_held_unread_is_indexed_with_the_rest(self, zendesk_connector, claims_on) -> None:
+        """That ticket stores the value as unreadable, so it reads unknown; held back from ``indexed``, a value that is
+        never readable would owe a full read of every ticket on every run."""
         states = await self._run(zendesk_connector, {"organization"})
-        assert states[_key("organization")] == BUILDING
+        assert states[_key("organization")] == INDEXED
         assert states[_key("tags")] == INDEXED and states[_key("360001")] == INDEXED
+        zendesk_connector.records_sync_point.read_sync_point = AsyncMock(return_value={"lastEndTime": 100})
+        assert await zendesk_connector._ticket_field_coverage_owed() is False
 
-    async def test_an_indexed_field_read_unread_later_leaves_indexed(self, zendesk_connector, claims_on) -> None:
+    async def test_an_indexed_field_read_unread_later_stays_indexed(self, zendesk_connector, claims_on) -> None:
         await _load(zendesk_connector)
         indexed = {d.key: INDEXED for d in zendesk_connector._ticket_fields.definitions}
         states = await self._run(zendesk_connector, {"brand"}, stored=indexed)
-        assert states[_key("brand")] == BUILDING
+        assert states[_key("brand")] == INDEXED
         assert states[_key("tags")] == INDEXED
+
+    async def test_an_incomplete_pass_still_leaves_every_fetched_key_building(self, zendesk_connector,
+                                                                              claims_on) -> None:
+        await _load(zendesk_connector)
+        zendesk_connector._ticket_sync_complete = False
+        await zendesk_connector._record_ticket_field_coverage(every_ticket_read=True)
+        states = await CoverageStore(zendesk_connector.config_service).load(ORG, CONN)
+        assert states[_key("organization")] == BUILDING and states[_key("tags")] == BUILDING
 
 
 # ------------------------------------------------------------------------------------------- what end users see
