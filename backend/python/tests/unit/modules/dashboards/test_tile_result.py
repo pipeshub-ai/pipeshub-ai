@@ -61,6 +61,8 @@ class Seen:
     needs_me: bool = False
     role: str = "yes"
     holds_number: bool = True
+    # More groups were met than can be held.
+    capped: bool = False
 
     @property
     def nothing(self) -> bool:
@@ -109,6 +111,8 @@ ROWS = (
         lambda s: NO_VALUES if s.tile in ("avg", "min", "max") else VALUE),
     Row("9a line, not all known", lambda s: s.tile == "line" and (s.unread or s.not_judged),
         "partial", _always("unfinished"), _always(LOWER_BOUND)),
+    Row("9b line, months not all held", lambda s: s.tile == "line" and s.capped,
+        "partial", _always("unfinished"), lambda s: LOWER_BOUND if s.settled else NOTHING),
     Row("9 count, not all known", lambda s: s.tile in COUNTS and (s.unread or s.not_judged),
         "partial", _always("at_least"), _always(VALUE)),
     Row("10 measure, not all decided", lambda s: s.tile in MEASURES and s.unread,
@@ -140,7 +144,10 @@ def every_combination() -> list[Seen]:
                 for parts in itertools.product(
                     TILES, ("none", "others_all_visible", "others"), (False, True), (0, TOTAL), (False, True), (0, 2),
                     ("settled", "unsettled", "may be more"), (False, True), ("yes", "no", "unknown", "not_asked"), (True, False))]
-    return before + ended + finished
+    capped = [Seen(tile, reach_cut=cut, left=left, unjudged=unjudged, settled=how != "unsettled", may_be_more=how == "may be more", capped=True)
+              for tile, cut, left, unjudged, how in itertools.product(
+                  ("bar", "line"), (False, True), (False, True), (0, 2), ("settled", "unsettled", "may be more"))]
+    return before + ended + finished + capped
 
 
 ALL = every_combination()
@@ -156,7 +163,7 @@ def engine_result(s: Seen) -> RecordQueryResult:
         unknown={"why": s.unjudged} if s.unjudged else {}, unjudged=s.unjudged, checked_all=not s.left,
         not_exact=[COMMENTERS_NOT_ALL_READ] if s.may_be_more else [] if s.settled else ["being read again"], approximate=s.left and bool(s.total),
         rows=[{"record_id": f"r{n}"} for n in range(s.total)] if s.tile == "table" else [],
-        next_cursor="next" if s.tile == "table" and s.total else None,
+        next_cursor="next" if s.tile == "table" and s.total else None, groups_capped=s.capped,
     )
 
 
@@ -204,12 +211,12 @@ def test_no_row_of_the_table_is_idle() -> None:
 
 
 def test_the_rules_are_those_of_the_reference() -> None:
-    """The reference knows no reach that was cut, so those combinations are left out."""
+    """The reference knows no reach that was cut and holds every group, so those combinations are left out."""
     carried = {reference.VALUE: VALUE, reference.NO_VALUES: NO_VALUES, reference.LOWER_BOUND: LOWER_BOUND,
                reference.NOTHING: NOTHING}
     compared = 0
     for s in ALL:
-        if s.reach_cut:
+        if s.reach_cut or s.capped:
             continue
         said = reference.verdict(reference.Facts(
             total=0 if s.ended != "finished" else s.total, counts=s.tile not in MEASURES, unsupported=s.refused is not None,
@@ -322,7 +329,7 @@ def test_a_line_whose_months_could_not_all_be_held_shows_none_of_them() -> None:
     """The month left out may be the latest there is, and then the line would call it older."""
     said = {"total": 12, "value": 12, "groups": _groups(m2026_02=5), "groups_capped": True}
     got = tile_result(_finished(**said), TILES["line"], PLAIN)
-    assert (got.status, got.reason, got.groups, got.older, got.lower_bound) == ("partial", "unfinished", (), 0, 12)
+    assert (got.status, got.reason, got.value, got.groups, got.older, got.lower_bound) == ("partial", "unfinished", None, (), 0, 12)
 
 
 def test_a_line_has_every_month_in_a_row_and_says_what_is_older() -> None:

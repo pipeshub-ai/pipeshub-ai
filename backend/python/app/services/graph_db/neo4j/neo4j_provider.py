@@ -19970,12 +19970,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         run = run or self.client.execute_query
         extra = {"notices": notices} if notices is not None else {}
 
-        async def ran(statement: str, **more: Any) -> list[dict[str, Any]]:  # noqa: ANN401 - passed through
+        async def _run_one_of_hinted(statement: str, **more: Any) -> list[dict[str, Any]]:  # noqa: ANN401 - passed through
             with self._planned_behind(statement, parameters) if plan_behind else contextlib.nullcontext():
                 return await run(statement, parameters=parameters, txn_id=transaction, **more, **options)
 
         try:
-            rows = await ran(hinted, **extra)
+            rows = await _run_one_of_hinted(hinted, **extra)
         except ClientError as exc:
             # Raised only where the server sets dbms.cypher.hints_error; elsewhere a
             # missing or building index is a notification and the plan goes without it.
@@ -19985,7 +19985,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             self._note_hint_missing(index, exc, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass") from exc
-            return await ran(unhinted)
+            return await _run_one_of_hinted(unhinted)
         if notices and any(code == _HINTED_INDEX_NOT_FOUND for code in notices):
             # The server ran the statement without the hint (the index is missing or still populating): the answer is right, but its
             # plan is not the one this read was written for. Said once per index.
@@ -19993,7 +19993,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             self._note_hint_missing(index, None, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass")
-            return await ran(unhinted)
+            return await _run_one_of_hinted(unhinted)
         self._hint_indexes_missing.discard(index)
         return rows
 

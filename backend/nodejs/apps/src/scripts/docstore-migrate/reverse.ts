@@ -38,6 +38,7 @@ import { carryMongo, carryPg } from './carry/steps';
 import { MARKER_COLLECTION, clearMarkers } from './follow';
 import type { Carrier } from './carry/types';
 import { refusedIds } from './refusals';
+import { writeOver, type ReplaceOp, type RowsNow } from './write-over';
 import { ACCOUNT_CHANGES } from '../../libs/utils/userActivities.utils';
 
 // eslint-disable-next-line @typescript-eslint/no-unused-expressions
@@ -107,7 +108,7 @@ export function replaceOp(
   model: mongoose.Model<unknown>,
   d: Record<string, unknown>,
   more: Record<string, unknown> = {},
-): { replaceOne: { filter: object; replacement: object; upsert: true } } {
+): ReplaceOp {
   const { _id, ...rest } = d;
   const cast = (
     model as unknown as {
@@ -124,6 +125,37 @@ export function replaceOp(
   };
 }
 
+const writesOf = (
+  m: CollectionMapping,
+  model: mongoose.Model<unknown>,
+  docs: Record<string, unknown>[],
+): ReplaceOp[] => docs.map((d) => replaceOp(model, d, m.setOnReverse));
+
+const rowsNow = (
+  rt: MigrationRuntime,
+  m: CollectionMapping,
+  model: mongoose.Model<unknown>,
+  owe: RowsNow['owe'],
+): RowsNow => ({
+  owe,
+  async current(ids) {
+    const docs = await rt.jobs((_tx, k) => readDecoded(k, m, ids.map(String)), {
+      write: false,
+    });
+    return writesOf(m, model, docs);
+  },
+  async refused() {
+    if (m.leftOutGivesWay) return new Set();
+    const job = await JobState.latest(rt);
+    const listed = job?.progress.collections[m.collection]?.skippedIds;
+    const ids = Object.keys(await refusedIds(rt, m.collection, listed));
+    return new Set(ids.map((id) => id.toLowerCase()));
+  },
+});
+
+/** For a write that is made again in full when it failed. */
+export const nothingOwed = (): Promise<void> => Promise.resolve();
+
 /**
  * Brings these documents of a collection level in MongoDB with PostgreSQL: rebuilt from their rows and written over, or removed when
  * PostgreSQL no longer has them. The change-log follower's unit of work.
@@ -132,6 +164,7 @@ export async function reverseIds(
   rt: MigrationRuntime,
   m: CollectionMapping,
   ids: string[],
+  owe: RowsNow['owe'],
 ): Promise<{ written: number; removed: number }> {
   const model = modelFor(m.collection);
   if (!model) throw new Error(`${m.collection}: no Mongoose model`);
@@ -139,19 +172,17 @@ export async function reverseIds(
   const docs = await rt.jobs((_tx, k) => readDecoded(k, m, ids), {
     write: false,
   });
-  if (docs.length)
-    await col.bulkWrite(
-      docs.map((d) => replaceOp(model, d, m.setOnReverse)),
-      {
-        ordered: false,
-      },
-    );
+  const inTheWay = await writeOver(
+    col,
+    writesOf(m, model, docs),
+    rowsNow(rt, m, model, owe),
+  );
   const have = new Set(docs.map((d) => String(d._id).toLowerCase()));
   const gone = ids.filter((id) => !have.has(id.toLowerCase()));
   const r = gone.length
     ? await col.deleteMany({ _id: { $in: gone.map(idFilter) } } as never)
     : { deletedCount: 0 };
-  return { written: docs.length, removed: r.deletedCount };
+  return { written: docs.length, removed: inTheWay + r.deletedCount };
 }
 
 /**
@@ -211,10 +242,12 @@ export async function reverseCollection(
     );
     if (docs.length === 0) break;
     const last = String(docs[docs.length - 1]?._id);
-    const ops = docs.map((d) => replaceOp(model, d, m.setOnReverse));
-    const r = await col.bulkWrite(ops, { ordered: false });
-    written +=
-      r.upsertedCount + r.modifiedCount + r.matchedCount - r.modifiedCount;
+    removed += await writeOver(
+      col,
+      writesOf(m, model, docs),
+      rowsNow(rt, m, model, nothingOwed),
+    );
+    written += docs.length;
     const ids = docs.map((d) => idFilter(String(d._id)));
     const gone = await col.deleteMany({
       _id: {

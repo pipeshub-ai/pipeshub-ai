@@ -401,6 +401,8 @@ export const usedAddresses: CollectionMapping = {
     d.accountId === undefined || d.accountId === null
       ? null
       : 'address of an account that has it',
+  // a row of that address: its account gave it up on PostgreSQL
+  leftOutGivesWay: true,
 };
 
 export const usedPasswordResetLinks: CollectionMapping = {
