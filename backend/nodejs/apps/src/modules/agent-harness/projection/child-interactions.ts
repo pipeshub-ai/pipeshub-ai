@@ -1,3 +1,4 @@
+import type { InteractionRequestedEvent } from '../contracts/generated/core/events/interaction-requested';
 import { JournalEvent } from '../domain/journal';
 import { AguiCustomName, AguiFrame, AGUI, AGUI_CUSTOM } from './frames';
 import { APPROVAL_COUNTED } from '../domain/interactions';
@@ -7,6 +8,9 @@ import {
   approvalCard,
   callResultFrames,
   callStartFrames,
+  CONNECT_REQUESTED_FRAME,
+  CONNECT_RESOLVED_FRAME,
+  connectCard,
   ENGINE_PROGRESS,
   engineProgressFrame,
   INTERACTION_WAITING_FRAME,
@@ -68,7 +72,23 @@ export interface StateFrame {
   held: HeldCard[];
 }
 
-type OpenKind = 'approval' | 'unknown_effect';
+/**
+ * How each kind of question a run can journal reaches its parent's stream when a sub-agent asks it. A new kind does
+ * not compile until it is decided here. `card`: said on the parent's stream. `never_asked`: a sub-agent's run never
+ * journals it (a sub-agent's question for the person ends its run, and the parent asks), so there is nothing to say.
+ */
+export const CHILD_QUESTIONS = {
+  approval: 'card',
+  connect: 'card',
+  question: 'never_asked',
+  client_tool: 'never_asked',
+} as const satisfies Record<
+  InteractionRequestedEvent['data']['kind'],
+  'card' | 'never_asked'
+>;
+
+/** The cards: an `approval` request draws the approval card or, for an action nobody knows the outcome of, its own. */
+type OpenKind = 'approval' | 'unknown_effect' | 'connect';
 
 interface OpenCard {
   kind: OpenKind;
@@ -225,7 +245,7 @@ export class ChildInteractions {
       if (event.type === 'run.suspended') {
         state.paused =
           data['reason'] === 'approval' &&
-          [...state.open.values()].some((card) => card.kind === 'approval');
+          [...state.open.values()].some((card) => card.kind !== 'unknown_effect');
       } else if (event.type === 'run.claimed') {
         state.paused = false;
       } else if (NOTICE_EVENTS.has(event.type)) {
@@ -285,6 +305,7 @@ export class ChildInteractions {
           say(
             this.resolved(
               childRunId,
+              state,
               card.kind,
               interactionId,
               data['decision'],
@@ -345,7 +366,13 @@ export class ChildInteractions {
     for (const [interactionId, card] of state.open) {
       if (!state.client.delete(card.requestSeq)) continue;
       frames.push({
-        frame: this.resolved(childRunId, card.kind, interactionId, 'expired'),
+        frame: this.resolved(
+          childRunId,
+          state,
+          card.kind,
+          interactionId,
+          'expired',
+        ),
         held: this.held(),
       });
     }
@@ -370,7 +397,8 @@ export class ChildInteractions {
    */
   private waiting(childRunId: string, state: ChildState): AguiFrame | null {
     const count = [...state.open.values()].filter(
-      (card) => card.kind === 'approval' && state.client.has(card.requestSeq),
+      (card) =>
+        card.kind !== 'unknown_effect' && state.client.has(card.requestSeq),
     ).length;
     const paused = state.paused && count > 0;
     const told = state.told;
@@ -394,10 +422,12 @@ export class ChildInteractions {
     const kind: OpenKind | null =
       state.builder.approval(interactionId) !== undefined
         ? 'approval'
-        : unknownEffectCard(state.builder, interactionId, state.verdicts) !==
-            null
-          ? 'unknown_effect'
-          : null;
+        : state.builder.connect(interactionId) !== undefined
+          ? 'connect'
+          : unknownEffectCard(state.builder, interactionId, state.verdicts) !==
+              null
+            ? 'unknown_effect'
+            : null;
     if (kind === null) return null;
     state.open.set(interactionId, {
       kind,
@@ -507,6 +537,13 @@ export class ChildInteractions {
         ...attribution,
       });
     }
+    const connect = state.builder.connect(interactionId);
+    if (connect !== undefined) {
+      return this.custom(CONNECT_REQUESTED_FRAME, {
+        ...connectCard(connect),
+        ...attribution,
+      });
+    }
     const unknown = unknownEffectCard(
       state.builder,
       interactionId,
@@ -519,10 +556,20 @@ export class ChildInteractions {
 
   private resolved(
     childRunId: string,
+    state: ChildState,
     kind: OpenKind,
     interactionId: string,
     decision: unknown,
   ): AguiFrame {
+    if (kind === 'connect') {
+      // As the run's own connect card ends: by what it came to, not by the decision.
+      const status = state.builder.connect(interactionId)?.status;
+      return this.custom(CONNECT_RESOLVED_FRAME, {
+        interactionId,
+        status: status === undefined || status === 'pending' ? 'expired' : status,
+        childRunId,
+      });
+    }
     return this.custom(
       kind === 'approval'
         ? APPROVAL_RESOLVED_FRAME
