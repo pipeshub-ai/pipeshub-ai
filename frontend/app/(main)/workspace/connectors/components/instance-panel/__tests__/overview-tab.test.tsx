@@ -386,12 +386,12 @@ describe('OverviewTab: record status', () => {
     expect(screen.queryByText(/published in SharePoint/)).toBeNull();
   });
 
-  it('names the filter that left files out, for each sync that ran', async () => {
+  it('names the filter that left files out, for each full sync', async () => {
     const counts = { found: 111, new: 111, changed: 0, unchanged: 0, removedCounted: 0, filtered: 162000, containers: 1 };
-    const full = { ...finishedRun(2), counts, filteredByReason: { date: 6589, folder: 155000, extension: 0, unpublished: 7, later: 3 } };
-    const quiet = finishedRun(1);
-    const huge = { ...finishedRun(3), counts, approximate: true, filteredByReason: { created_by: 12 } };
-    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: quiet, recentRuns: [quiet, full, huge] as SyncRun[] }));
+    const full = { ...finishedRun(2), full: true, counts, filteredByReason: { date: 6589, folder: 155000, extension: 0, unpublished: 7, later: 3 } };
+    const quick = { ...finishedRun(1), full: false, filteredByReason: { date: 2 } };
+    const huge = { ...finishedRun(3), full: true, counts, approximate: true, filteredByReason: { created_by: 12 } };
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: quick as SyncRun, recentRuns: [quick, full, huge] as SyncRun[] }));
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 111 })} />);
     const line = await screen.findByText(/left out by a date filter/);
     expect(line.textContent).toBe(

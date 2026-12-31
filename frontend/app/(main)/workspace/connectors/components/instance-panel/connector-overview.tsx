@@ -165,7 +165,8 @@ function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; d
           : { name: 'remove_circle_outline', color: 'var(--gray-11)' };
   const duration = durationLabel(t, run);
   const changed = run.counts.new + run.counts.changed;
-  const leftOut = leftOutByReason(t, run);
+  // A quick sync lists only what changed, so its numbers would say far too little.
+  const leftOut = run.full ? leftOutByReason(t, run) : [];
   return (
     <Flex gap="2" align="start" style={{ padding: 'var(--space-2) 0', borderTop: '1px solid var(--gray-a3)' }}>
       <MaterialIcon name={icon.name} size={16} color={icon.color} />
