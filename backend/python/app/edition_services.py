@@ -206,6 +206,12 @@ def indexing_fairness(slot_limit: "Callable[[str], int]") -> "IndexingFairness |
     return None
 
 
+def extra_pipeline_stages() -> "Sequence[StageSpec]":
+    """Stages the indexing pipeline runs after its built-in ones, each with its IO, concurrency limit and a
+    per-org on/off predicate (``app.modules.pipeline.stage_spec``). OSS: none."""
+    return ()
+
+
 def get_connector_registry_cls():
     """Return the ConnectorRegistry class (lazy to avoid circular imports)."""
     from app.connectors.core.registry.connector_registry import ConnectorRegistry
@@ -311,6 +317,7 @@ if TYPE_CHECKING:
     from app.connectors.sources.localKB.handlers.kh_listing_ext import (
         KnowledgeHubListing,
     )
+    from app.modules.pipeline.stage_spec import StageSpec
     from app.modules.retrieval.selection_scope import VectorNarrowing
     from app.services.graph_db.interface.graph_db_provider import (
         IGraphDBProvider,
