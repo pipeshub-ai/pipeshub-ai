@@ -322,6 +322,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         stage_admission: "concurrency.StageAdmission | None" = None,
         priority_lane: "concurrency.PriorityLane | None" = None,
         worker: "WorkerLoop | None" = None,
+        work_may_begin: asyncio.Event | None = None,
         fairness: IndexingFairness | None = None,
     ) -> None:
         self._fairness = fairness
@@ -358,6 +359,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         # Shared by every indexing consumer in the process (see WorkerLoop); None runs a loop of
         # this consumer's own.
         self._shared_worker = worker
+        # Set once every indexing consumer is connected: until then this one is joined to its group and takes nothing.
+        self._work_may_begin = work_may_begin
         # Shared with the ParsingClient/DoclingClient/EmbeddingServerEmbeddings
         # instances that this consumer's records flow through — see
         # app.services.messaging.backpressure. __apply_backpressure() also
@@ -697,8 +700,13 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             self.consumer = consumer
             auto_commit_status = "enabled" if self.kafka_config.enable_auto_commit else "disabled"
             self.logger.info(f"Successfully initialized aiokafka consumer for indexing (auto-commit: {auto_commit_status})")
-        except Exception as e:
-            self.logger.error(f"Failed to create consumer: {error_text(e)}")
+        except BaseException as e:
+            # A stop during the start cancels this: the group must not keep a member nobody polls.
+            if isinstance(e, Exception):
+                self.logger.error(f"Failed to create consumer: {error_text(e)}")
+            if consumer is not None and self.consumer is None:
+                with contextlib.suppress(Exception):
+                    await consumer.stop()
             await self.stop()
             raise
 
@@ -1848,6 +1856,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
     async def __consume_loop(self) -> None:
         """Main consumption loop with dual semaphore control"""
         try:
+            if self._work_may_begin is not None:
+                await self._work_may_begin.wait()
             self.logger.info("Starting Kafka consumer loop")
             failures = LoopFailures(self.logger)
             while self.running:

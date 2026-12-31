@@ -64,6 +64,7 @@ from app.services.redis.connection_provider_factory import (
 )
 
 if TYPE_CHECKING:
+    import asyncio
     from collections.abc import Awaitable, Callable, Mapping
 
     from app.services.messaging.backpressure import BackpressureCoordinator
@@ -362,6 +363,7 @@ class MessagingFactory:
         stream_ages: "Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
         *,
         dedupe: bool = True,
+        work_may_begin: "asyncio.Event | None" = None,
     ) -> IMessagingConsumer:
         """Create a messaging consumer based on broker type.
 
@@ -404,6 +406,8 @@ class MessagingFactory:
                       the indexes disagree.
             stream_ages: Optional (INDEXING consumers on Redis Streams only). Read before every trim
                       pass: the age limits of streams a reader outside PipesHub consumes.
+            work_may_begin: Optional (INDEXING consumers only). The consumer connects and joins its
+                      group in ``start``, and reads its first message once this is set.
             priority_lane: Optional (INDEXING consumers only). Makes this the consumer of
                       the priority topic: records are admitted ahead of the queued
                       backlog but under the lane's own caps and lease pools.
@@ -464,6 +468,7 @@ class MessagingFactory:
                 stage_admission=stage_admission,
                 priority_lane=priority_lane,
                 worker=worker if consumer_type == ConsumerType.INDEXING else None,
+                work_may_begin=work_may_begin if consumer_type == ConsumerType.INDEXING else None,
                 precision_filter=precision_filter if consumer_type == ConsumerType.INDEXING else None,
                 fairness=fairness,
                 inbox=None if consumer_type == ConsumerType.INDEXING or not dedupe else shared_inbox(),
@@ -500,6 +505,7 @@ class MessagingFactory:
                     stage_admission=stage_admission,
                     priority_lane=priority_lane,
                     worker=worker,
+                    work_may_begin=work_may_begin,
                     fairness=fairness,
                 )
             return KafkaMessagingConsumer(logger, config, retry_manager, inbox=shared_inbox() if dedupe else None)
@@ -528,6 +534,7 @@ class MessagingFactory:
                     stage_admission=stage_admission,
                     priority_lane=priority_lane,
                     worker=worker,
+                    work_may_begin=work_may_begin,
                     fairness=fairness,
                     stream_ages=stream_ages,
                 )

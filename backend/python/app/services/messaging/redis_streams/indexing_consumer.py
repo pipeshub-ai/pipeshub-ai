@@ -138,6 +138,8 @@ if TYPE_CHECKING:
     from app.services.resource_governor import ResourceGovernor
 
 _BUSYGROUP_ERROR = "BUSYGROUP"
+# Keys one SCAN call looks at: about a millisecond of the server's time.
+_LANE_SCAN_COUNT = 5000
 _WAITS_CONSUMER_IDS = itertools.count(1)
 _STREAM_TYPE = "stream"
 # ``record-events.3`` -- a lane stream, as opposed to its base topic.
@@ -416,6 +418,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         stage_admission: "concurrency.StageAdmission | None" = None,
         priority_lane: "concurrency.PriorityLane | None" = None,
         worker: "WorkerLoop | None" = None,
+        work_may_begin: asyncio.Event | None = None,
         fairness: IndexingFairness | None = None,
         stream_ages: "Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
     ) -> None:
@@ -458,6 +461,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         # Shared by every indexing consumer in the process (see WorkerLoop); None runs a loop of
         # this consumer's own.
         self._shared_worker = worker
+        # Set once every indexing consumer is connected: until then this one is joined to its group and takes nothing.
+        self._work_may_begin = work_may_begin
         # Shared with the ParsingClient/DoclingClient/EmbeddingServerEmbeddings
         # instances that this consumer's records flow through — see
         # app.services.messaging.backpressure. Reading is paused whenever one
@@ -799,7 +804,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         discovered: list[str] = []
         try:
             for base in bases:
-                async for key in self.redis.scan_iter(match=f"{base}.*"):
+                # Redis walks the whole keyspace whatever the pattern: at its default COUNT of 10 this was one round
+                # trip per 10 keys, minutes on a store with some 100,000 keys once the loop had work.
+                async for key in self.redis.scan_iter(match=f"{base}.*", count=_LANE_SCAN_COUNT):
                     name = key.decode() if isinstance(key, bytes) else str(key)
                     suffix = _LANE_SUFFIX.search(name)
                     if name in known or not suffix:
@@ -4283,6 +4290,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         are processed (retry of failed messages).
         """
         try:
+            if self._work_may_begin is not None:
+                await self._work_may_begin.wait()
             self.logger.info("Starting Redis Streams consumer loop")
             # Initial drain on startup
             await self._wait_out_backpressure()

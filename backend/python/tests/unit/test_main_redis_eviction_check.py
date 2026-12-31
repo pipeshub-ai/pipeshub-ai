@@ -23,6 +23,8 @@ CHECKED = {
     "kh_read_main.py": "check_main_redis_eviction_policy",
     "indexing_main.py": "_check_redis_eviction_policy",
 }
+# Where the start-up is, when it is not in ``lifespan`` itself.
+STARTS_IN = {"indexing_main.py": "_start_service"}
 # No connection to PipesHub's Redis at all.
 NO_REDIS = {"embedding_main.py", "docker_proxy_main.py"}
 # The agent harness's processes that write to the main Redis, checked where they start (no FastAPI lifespan): the worker
@@ -60,7 +62,7 @@ def test_a_harness_process_runs_the_check_where_it_starts(main: str, where: tupl
 
 @pytest.mark.parametrize(("main", "call"), sorted(CHECKED.items()))
 def test_the_service_start_up_runs_the_check(main: str, call: str) -> None:
-    assert call in _calls_in_lifespan(APP / main)
+    assert call in _calls_in_lifespan(APP / main, STARTS_IN.get(main, "lifespan"))
 
 
 def _redis(policy: str) -> MagicMock:

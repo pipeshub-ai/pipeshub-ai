@@ -635,7 +635,9 @@ class TestLaneStreamAdoption:
         return consumer
 
     def _scan(self, keys):
-        async def scan_iter(match=None):
+        async def scan_iter(match=None, count=None):
+            # Redis walks every key at COUNT a call: at its default of 10 a large store takes minutes.
+            assert count is not None and count >= 1000
             for key in keys:
                 yield key
 

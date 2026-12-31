@@ -175,6 +175,8 @@ def test_a_push_token_opens_no_route_of_the_service(module: str, monkeypatch: py
     mounted = [route.app for route in service.routes if isinstance(route, Mount)]
     for application in (service, *mounted):
         monkeypatch.setattr(application, "container", _container(_Config()), raising=False)
+    if start_up := getattr(main, "service_start", None):
+        monkeypatch.setattr(start_up, "ready", True)  # until its start is done it answers every route 503
     client = TestClient(service, raise_server_exceptions=False)
     public = PUBLIC.get(module, set())
     marked = MARKED.get(module, set())
