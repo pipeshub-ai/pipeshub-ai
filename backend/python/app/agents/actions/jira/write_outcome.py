@@ -15,8 +15,8 @@ CREATE_UNCONFIRMED = (
     "Look for it in Jira before trying again."
 )
 UPDATE_UNCONFIRMED = (
-    "Jira did not confirm it, so the change may already have been made. "
-    "Check the issue in Jira before trying again."
+    "Jira did not confirm it, so some or all of the changes may already have been made. "
+    "Check each one on the issue in Jira before trying again."
 )
 TRANSITION_UNCONFIRMED = "Jira did not confirm it, so it may already have been made; check the issue's status"
 

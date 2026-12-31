@@ -1147,7 +1147,7 @@ class TestUpdateIssue:
         jira.client.create_issue = AsyncMock(return_value=_mock_response(502, {}))
         updated, update = await jira.update_issue("P-1", summary="x")
         created, create = await jira.create_issue("P", "s", "Task")
-        assert not updated and "may already have been made" in update and "issue type was changed" not in update
+        assert not updated and "some or all of the changes may already have been made" in update and "issue type was changed" not in update
         assert not created and "may already have been created" in create and json.loads(create)["status_code"] == 502
 
     @pytest.mark.asyncio
