@@ -151,10 +151,11 @@ def with_mode_instructions(
     composition: bool = False,
     thorough: bool = False,
     entity_tools: bool = False,
+    sections: Mapping[str, str] | None = None,
 ) -> str:
     if policy.system_prompt_key == "internal_search":
         addendum = internal_search_instructions(
-            composition=composition, thorough=thorough, entity_tools=entity_tools,
+            composition=composition, thorough=thorough, entity_tools=entity_tools, sections=sections,
         )
     else:
         addendum = MODE_INSTRUCTIONS.get(policy.system_prompt_key, "")
@@ -173,6 +174,7 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
     disagree within a request. Entity tools are granted exactly when
     `entity_tools_granted` says so (`factory._initial_entity_tool_grant`), from
     the knowledge-graph policy decided before this runs."""
+    from app import edition_services
     internal_search = policy.system_prompt_key == "internal_search"
     thorough = internal_search and thorough_retrieval_enabled()
     with_mode = partial(
@@ -180,6 +182,7 @@ def apply_mode_instructions(chat_state: dict[str, Any], policy: ChatModePolicy) 
         composition=internal_search and answer_composition_rules_enabled(),
         thorough=thorough,
         entity_tools=entity_tools_granted(chat_state),
+        sections=edition_services.search_prompt_sections(chat_state) if internal_search else None,
     )
     chat_state["instructions"] = with_mode(chat_state.get("instructions"))
     chat_state[MODE_TEXT_STATE_KEY] = with_mode(None)
