@@ -127,6 +127,7 @@ class FakeStore:
         self.label_writes = 0
         self.metadata_writes = 0
         self.fail_label_reads = 0
+        self.vanish_before_label_write: list[str] = []
 
     async def get_record_by_external_id(self, connector_id: str, external_id: str) -> SimpleNamespace | None:
         return self.records.get(external_id)
@@ -156,10 +157,16 @@ class FakeStore:
     async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool:
         assert collection == "mails"
         self.label_writes += 1
+        for key in self.vanish_before_label_write:
+            self.mail_labels.pop(key, None)
+        found = True
         for node in nodes:
             assert set(node) == {"_key", "labelIds"}, "a label change writes the labels alone"
+            if node["_key"] not in self.mail_labels:
+                found = False  # as the stores: an update creates nothing, and says only that some node was missing
+                continue
             self.mail_labels[node["_key"]] = list(node["labelIds"])
-        return True
+        return found
 
     def labels_of(self, mid: str) -> list[str]:
         return sorted(self.mail_labels[self.records[mid].id])
@@ -335,6 +342,19 @@ async def test_labels_that_did_not_change_are_not_written_again() -> None:
     gmail.change_labels("m0", removed=["STARRED"])
     await make(gmail, store, point).run()
     assert store.labels_of("m0") == ["INBOX"] and store.label_writes == 0
+
+
+@pytest.mark.asyncio
+async def test_a_mail_removed_before_its_label_write_is_not_counted_written() -> None:
+    gmail, store, point = mailbox_of(2), FakeStore(), FakeSyncPoint()
+    await make(gmail, store, point).run()
+    gmail.change_labels("m0", added=["STARRED"])
+    gmail.change_labels("m1", added=["STARRED"])
+    store.vanish_before_label_write = ["r-m1"]
+    sync = make(gmail, store, point)
+    await sync.run()
+    assert store.mail_labels["r-m0"] == ["INBOX", "STARRED"] and "r-m1" not in store.mail_labels
+    assert sync.stats["relabelled"] == 1
 
 
 @pytest.mark.asyncio
