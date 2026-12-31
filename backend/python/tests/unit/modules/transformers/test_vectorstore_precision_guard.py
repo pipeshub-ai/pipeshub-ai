@@ -15,6 +15,7 @@ from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.services.messaging.precision_flip import PrecisionFlip, precision_flip_in
 from app.services.vector_db.collection_pin import FP32, INT8, CollectionPinStore
 from app.services.vector_db.precision_guard import PrecisionGuard
+from app.utils import indexing_timing as timing
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
 from app.utils.precision_witness import PrecisionWitness, set_precision_witness
 from tests.support.write_batch import write_batch
@@ -250,3 +251,19 @@ class TestLeaksAtTheEndOfARecord:
         await store._check_for_leaks("records", "o1", "v1")
         store.dense_embeddings = SimpleNamespace()
         await store._check_for_leaks("records", "o1", "v1")
+
+    @pytest.mark.asyncio
+    async def test_the_check_is_timed_only_when_it_runs(self) -> None:
+        db = _FakeDb()
+        db.add(INT8, n=1, vrid="v1")
+        store, _ = _store(db, [])
+        await store._guard._pins._claim_unfenced("records", INT8)
+        timeline, token = timing.begin_record("r1")
+        try:
+            await store._check_for_leaks("records", "o1", "v1")
+            assert timeline.stage_totals()["vector.leak_check"][0] == 1
+            store.dense_embeddings = SimpleNamespace()
+            await store._check_for_leaks("records", "o1", "v1")
+            assert timeline.stage_totals()["vector.leak_check"][0] == 1
+        finally:
+            timing.end_record(timeline, token, outcome="ok")

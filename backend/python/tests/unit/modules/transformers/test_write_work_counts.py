@@ -25,6 +25,8 @@ from app.modules.transformers import vectorstore as vsmod
 from app.modules.transformers.point_writer import PointWriter
 from app.modules.transformers.vector_budget import vector_budget, wire_slots
 from app.services.vector_db.models import WireCosts
+from app.utils import indexing_timing as timing
+from tests.support.eventually import until
 from tests.support.settle import settle
 from tests.unit.modules.transformers.test_vectorstore_deep import _make_vectorstore_p1
 
@@ -233,6 +235,54 @@ async def test_a_flush_that_fails_fails_the_record_without_further_embedding() -
     with pytest.raises(VectorStoreError):
         await vs._write_and_verify(docs(3000), "rec-1", "c")
     assert vs._embed_documents_with_retry.await_count < 60
+
+
+# -- the time of the write on the record's timeline -------------------------------------------------------------------
+
+
+@pytest.fixture
+def timeline() -> Iterator[timing.RecordTimeline]:
+    opened, token = timing.begin_record("rec-1")
+    yield opened
+    timing.end_record(opened, token, outcome="ok")
+
+
+def _store_stage_ok(timeline: timing.RecordTimeline) -> bool:
+    """Whether the ``store`` stage succeeded: what its ``indexing.stage.completed`` event says."""
+    return next(ok for name, _s, _n, ok in timeline.stage_facts() if name == "store")
+
+
+@pytest.mark.parametrize("local", [False, True], ids=["concurrent", "sequential"])
+async def test_the_wait_for_the_last_flushes_and_the_check_are_timed(timeline: timing.RecordTimeline, local: bool) -> None:
+    vs = make_store(World(), local=local)
+    await vs._write_and_verify(docs(3), "rec-1", "c")
+    totals = timeline.stage_totals()
+    assert totals["vector.drain"][0] == 1 and totals["vector.exists"][0] == 1
+    assert _store_stage_ok(timeline) is True
+
+
+async def test_a_flush_that_fails_in_the_drain_fails_the_store_stage(timeline: timing.RecordTimeline) -> None:
+    world = World()
+    world.fail_on = {1}
+    vs = make_store(world)
+    with pytest.raises(VectorStoreError):
+        await vs._write_and_verify(docs(3), "rec-1", "c")
+    assert timeline.stage_totals()["vector.drain"][0] == 1
+    assert _store_stage_ok(timeline) is False
+
+
+async def test_a_record_cancelled_while_the_store_holds_its_write_fails_the_store_stage(timeline: timing.RecordTimeline) -> None:
+    # A record's time limit cancels it where it waits: here, on a store that does not answer.
+    world = World()
+    world.store_gate = asyncio.Event()
+    vs = make_store(world)
+    run = asyncio.create_task(vs._write_and_verify(docs(3), "rec-1", "c"))
+    assert await until(lambda: bool(world.upserts))
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert timeline.stage_totals()["vector.drain"][0] == 1
+    assert _store_stage_ok(timeline) is False
 
 
 # -- the completion check ---------------------------------------------------------------------------------------------
