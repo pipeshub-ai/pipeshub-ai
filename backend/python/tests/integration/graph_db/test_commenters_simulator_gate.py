@@ -405,8 +405,29 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         by_project.setdefault(i["fields"]["project"]["key"], []).append(i)
     projects = sorted((k for k, v in by_project.items() if v), key=lambda k: -len(by_project[k]))
     assert len(projects) >= 2, f"the gate needs two projects with issues; the site has {projects}"
-    a_key, b_key = projects[0], projects[1]
-    capped = by_project[a_key][0]
+    readers = {p["email"].lower(): await sim.jira_readable(p["email"]) for p in humans}
+    # Project A: its capped issue opened by some people and not by others; project B: one of its issues opened by a
+    # reader of the capped issue.
+    choice = None
+    for a_key in projects:
+        for capped in by_project[a_key]:
+            can = [e for e, ids in readers.items() if str(capped["id"]) in ids]
+            if not can or len(can) == len(readers):
+                continue
+            for b_key in projects:
+                reader = next((e for e in can if b_key != a_key
+                               and any(str(i["id"]) in readers[e] for i in by_project[b_key])), None)
+                if reader:
+                    choice = (a_key, capped, b_key, reader)
+                    break
+            if choice:
+                break
+        if choice:
+            break
+    assert choice, ("the gate needs an issue some people open and others do not, and another project its reader opens",
+                    {k: [len([e for e, ids in readers.items() if str(i["id"]) in ids]) for i in by_project[k][:3]]
+                     for k in projects})
+    a_key, capped, b_key, reader = choice
     sa_groups = await sim.call("GET", f"/rest/api/3/user/groups?accountId="
                                       f"{(await sim.call('GET', '/rest/api/3/myself'))['accountId']}")
     group = next(g["name"] for g in sa_groups if g["name"].startswith("jira-"))
@@ -504,15 +525,11 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     assert beyond, "the 51-commenter issue links every commenter"
     named = beyond[0]
     uk = org.user_key[named]
-    readers = {p["email"].lower(): await sim.jira_readable(p["email"]) for p in humans}
 
     def truth_count(email: str, project: str, reader: str) -> int:
         return sum(1 for i in by_project[project] if email in _people_in(truth[i["key"]]["open"])
                    and str(i["id"]) in readers[reader])
 
-    reader = next((e for e, ids in readers.items() if str(capped["id"]) in ids
-                   and any(str(i["id"]) in ids for i in by_project[b_key])), None)
-    assert reader, "the gate needs a person who can open the capped issue and an issue of the other project"
     # A named commenter of the capped issue also on an issue of B the reader opens, so B's answer is not a trivial zero.
     b_target = next(i for i in by_project[b_key] if str(i["id"]) in readers[reader])
     await sim.mutate({"op": "comment", "issue": b_target["key"], "author": by_email[named]["account_id"]})
