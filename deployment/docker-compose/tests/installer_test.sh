@@ -2296,11 +2296,12 @@ STUB
   for needed in move-arangodb-to-postgres.sh $(grep -oE '(\$SCRIPTS|scripts)/[a-z-]+\.sh' "$COMPOSE_DIR/scripts/move-arangodb-to-postgres.sh" | sed 's|.*/||' | sort -u); do
     check "the installer downloads $needed for the move" "$downloads" "/scripts/$needed"
   done
+  # An upgrade does not look at the memory: this machine's answer is in the new install's output.
+  low_ram=""; ! grep -q "Low RAM" <<<"$out" || low_ram='y\n'
   rc=0; out="$(reuse bash ./install.sh --upgrade)" || rc=$?
   check_exact "an upgrade of it finishes, says so once and keeps ArangoDB" "$rc $(grep -c "$retiring" <<<"$out") $(saved DATA_STORE)" "0 1 DATA_STORE=arangodb"
   # The answers: go on below the recommended memory where the machine asks, the deployment type's default, "2" to choose each
   # component, then every default.
-  low_ram=""; ! grep -q "Low RAM" <<<"$out" || low_ram='y\n'
   asked() { (cd "$work" && env -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_STORES -u PIPESHUB_DEPLOY_TYPE PATH="$root/bin:$bare_path" PIPESHUB_IMAGE_SOURCE=local \
     PIPESHUB_STORES=classic bash ./install.sh --print-env-only "$@" 2>&1 < <(printf "$low_ram"'\n2\n'; for _ in {1..20}; do echo; done)); }
   rc=0; out="$(asked --reconfigure)" || rc=$?
@@ -2317,7 +2318,8 @@ STUB
   export VOLUMES="${project:-pipeshub-ai}_arango_data ${project:-pipeshub-ai}_neo4j_data"
   rc=0; out="$(asked --reconfigure)" || rc=$?
   unset VOLUMES
-  check "an install with the data of both graph stores is asked which one it runs" "$rc $out" "Graph DB?"
+  check "an install with the data of both graph stores is asked which one it runs" "$out" "Graph DB?"
+  check_exact "and gets the default when it names none" "$rc $(saved DATA_STORE)" "0 DATA_STORE=neo4j"
   out="$(fresh)"
   sed -i.bak 's/^DATA_STORE=.*/DATA_STORE=arangodb/' "$work/.env" && rm -f "$work/.env.bak"
   rc=0; out="$(reuse bash ./install.sh)" || rc=$?
