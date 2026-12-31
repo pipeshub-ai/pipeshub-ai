@@ -1974,7 +1974,7 @@ async def get_model_usage(request: Request, model_key: str) -> JSONResponse:
 # pre-read (no Node limit; the browser waits 90 s) and the Slack Bot save's agent check (SLACK_BOT_AGENT_TIMEOUT_MS,
 # 10 s), which this answers first on Neo4j/ArangoDB; PostgreSQL adds ABORT_TIMEOUT_S (5 s) for the rollback, so there
 # Node gives up first with the same sentence.
-# shortcut: a copy of code_graph's deadline guard with no env knob; fold into CG29's within_deadline once it lands.
+# shortcut: a copy of code_graph's deadline guard with no env knob; fold into a shared deadline helper once one exists.
 _AGENT_READ_S = 8.0
 
 
