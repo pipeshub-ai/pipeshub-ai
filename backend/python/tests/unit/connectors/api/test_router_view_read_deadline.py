@@ -43,7 +43,7 @@ def _request(read: Hang) -> MagicMock:
     req = MagicMock()
     req.state.user = {"userId": "u1", "orgId": "o1", "role": "admin"}
     req.headers = {}
-    req.app.container.logger.return_value = logging.getLogger("cg44")
+    req.app.container.logger.return_value = logging.getLogger("connector-view-read-test")
     req.app.state.connector_registry.get_connector_instance_for_view = read
     return req
 
@@ -68,7 +68,7 @@ async def _call(read: Hang) -> tuple[object, float]:
 
 async def test_hung_read_answers_503_retry_after_at_the_bound(caplog: pytest.LogCaptureFixture) -> None:
     read = Hang()
-    with caplog.at_level(logging.DEBUG, logger="cg44"):
+    with caplog.at_level(logging.DEBUG, logger="connector-view-read-test"):
         out, took = await _call(read)
     assert isinstance(out, HTTPException) and out.status_code == 503
     assert out.detail == DATABASE_UNREACHABLE and out.headers == {"Retry-After": "5"}

@@ -6917,8 +6917,8 @@ async def unbind_push_credential(
 # Bounds the connector's two graph reads (its document and its app->org edge) so a hung store answers 503 + Retry-After
 # before Node's sync-toggle pre-read (CONNECTOR_TOGGLE_READ_TIMEOUT_MS, 15 s) gives up with its 504. On PostgreSQL the
 # cancelled unit waits ABORT_TIMEOUT_S (5 s) for its rollback, so a hung store answers at about 13 s: 2 s margin.
-# shortcut: a second copy of code_graph's deadline guard with no env knob; CG29's within_deadline and
-# CONNECTOR_GRAPH_DEADLINE_SECONDS replace it once that lands.
+# shortcut: a second copy of code_graph's deadline guard with no env knob; fold it into a shared deadline helper with an
+# env knob once one exists.
 _VIEW_READ_S = 8.0
 
 
