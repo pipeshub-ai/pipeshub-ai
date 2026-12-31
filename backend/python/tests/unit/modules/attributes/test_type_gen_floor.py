@@ -249,22 +249,68 @@ class _ReadOnlyFloor(_Floor):
         await super().raise_to(count)
 
 
-@pytest.mark.parametrize("visibility", [Visibility.RECORD, Visibility.RESTRICTED], ids=["unchanged", "restricted"])
-def test_a_same_count_save_that_cannot_put_back_a_lost_floor_fails_and_publishes_nothing(
+async def _same_count_save_over_a_read_only_floor(
     visibility: Visibility,
+) -> tuple[InMemoryConfigService, GenerationalCatalogStore, _ReadOnlyFloor, str, int]:
+    """A scope saved once, its floor then lost while the store serves the floor's read and refuses its raise, and a save
+    of the same field at ``visibility``: the config, the store, the floor, the generation before and the count."""
+    config, floor = InMemoryConfigService(), _ReadOnlyFloor()
+    store = _store(config)
+    await _save(store, floor, _def("team"))
+    before, count = await store.generation(ORG, CONN), await store.type_gen(ORG, CONN)
+    floor.value, floor.down = None, True
+    await store.save_scope(ORG, CONN, [_def("team", visibility=visibility)], floor=floor)
+    return config, store, floor, before, count
+
+
+@pytest.mark.parametrize("visibility", [Visibility.RECORD, Visibility.RESTRICTED], ids=["unchanged", "restricted"])
+def test_a_same_count_save_that_cannot_put_back_a_lost_floor_is_published_and_logged(
+    visibility: Visibility, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Only a floor read the store did not serve is excused. A floor read as missing is put back before the save goes on,
-    and a raise the store did not serve fails the save, as the docs say."""
+    """It issues no number, so failing it would not close the gap, only keep a field made staff-only open (a
+    restriction's only write is this save) or fail an unchanged run's register."""
+
+    async def run() -> tuple[str, str, Visibility, int, int | None]:
+        _, store, floor, before, count = await _same_count_save_over_a_read_only_floor(visibility)
+        saved = {d.key: d for d in await store.load_scope(ORG, CONN)}
+        return before, await store.generation(ORG, CONN), saved[f"{CONN}/team"].visibility, count, floor.value
+
+    with caplog.at_level(logging.WARNING, logger=cs.logger.name):
+        before, after, stored, count, held = asyncio.run(run())
+    assert stored is visibility
+    assert (after == before) is (visibility is Visibility.RECORD)
+    assert held is None, "the store refused the raise"
+    fields = failure_line(caplog.records, "attribute_catalog.type_gen_floor_unraised", "unavailable", logging.WARNING,
+                          "graph store refused the write")
+    assert (fields["target_org_id"], fields["scope"], fields["count"]) == (ORG, CONN, count)
+    assert fields.get("held_floor") is None
+
+
+@pytest.mark.parametrize("visibility", [Visibility.RECORD, Visibility.RESTRICTED], ids=["unchanged", "restricted"])
+def test_the_next_save_the_store_serves_puts_back_a_floor_a_same_count_save_could_not(visibility: Visibility) -> None:
+    async def run() -> tuple[int | None, int]:
+        _, store, floor, _, count = await _same_count_save_over_a_read_only_floor(visibility)
+        floor.down = False
+        await store.save_scope(ORG, CONN, [_def("team", visibility=visibility)], floor=floor)
+        return floor.value, count
+
+    held, count = asyncio.run(run())
+    assert held == count
+
+
+def test_a_retype_that_cannot_raise_the_floor_fails_and_publishes_nothing() -> None:
+    """A save that publishes a higher count needs the floor to hold it before writers stamp it."""
 
     async def run() -> None:
         config, floor = InMemoryConfigService(), _ReadOnlyFloor()
         store = _store(config)
-        await _save(store, floor, _def("team"))
-        before = await store.generation(ORG, CONN)
-        floor.value, floor.down = None, True
+        await _save(store, floor, _def("points", AttributeType.TEXT))
+        before, count = await store.generation(ORG, CONN), await store.type_gen(ORG, CONN)
+        floor.down = True
         with pytest.raises(ConnectionError):
-            await store.save_scope(ORG, CONN, [_def("team", visibility=visibility)], floor=floor)
-        assert await store.generation(ORG, CONN) == before
+            await store.save_scope(ORG, CONN, [_def("points", AttributeType.NUMBER)], floor=floor)
+        assert (await store.generation(ORG, CONN), await store.type_gen(ORG, CONN)) == (before, count)
+        assert floor.value == count
 
     asyncio.run(run())
 
