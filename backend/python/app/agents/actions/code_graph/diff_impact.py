@@ -243,5 +243,6 @@ async def _untested_callers(
     untested = [{"file_path": p, "qualified_name": q, **({"repo": r} if several and r else {})}
                 for (p, q, r), w, u, d in zip(checked, reached, unknown, repeat)
                 if not u and not d and not w.get("impacted_tests")]
-    past_cap = sum(not a for a in sorted(again)[len(checked):])  # repeats sort last; uncounted past the cap
+    # A repeat past the cap was never checked, so nothing shows it is the known caller: unchecked like the rest.
+    past_cap = len(callers) - len(checked)
     return untested, past_cap + sum(unknown), _failures(symbols, direct)

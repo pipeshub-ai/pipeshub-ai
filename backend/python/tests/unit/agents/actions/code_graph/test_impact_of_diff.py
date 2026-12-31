@@ -389,7 +389,8 @@ async def test_a_caller_reached_by_a_one_repo_walk_and_a_multi_repo_walk_is_chec
 
 
 async def test_the_repeated_caller_does_not_take_a_distinct_callers_check(monkeypatch) -> None:
-    """Three checks for save, use and z: the repeat of save, last, is past the cap and counted nowhere."""
+    """Three checks for save, use and z: the repeat of save, last, is past the cap. Unchecked, it cannot be shown
+    to be save again, so it is counted as unchecked rather than dropped."""
     monkeypatch.setattr(diff_impact, "_MAX_UNTESTED_CHECKS", 3)
     g = _save_also_calls_util()
     imp.add_file(g, "rec-t", "src/t.py", ("k_t", "function", "t"))
@@ -398,11 +399,14 @@ async def test_the_repeated_caller_does_not_take_a_distinct_callers_check(monkey
     out = await _impact(_diff(imp.DB, "lib/util.py", "src/t.py"), g)
     assert sorted(_untested(out)) == [("lib/use.py", "function:use", None), (*SAVE, "acme/shop"),
                                       ("src/z.py", "function:z", "acme/shop")], out
-    assert "untested_unchecked" not in out, out
+    assert out.get("untested_unchecked") == 1 and out["truncated"] is True, out
 
 
-async def test_a_repeat_whose_check_is_ambiguous_stays_unchecked() -> None:
-    """save is in both repos; the multi-repo walk of util cannot say which copy calls it: unknown, not dropped."""
+@pytest.mark.parametrize("cap", [10, 3])
+async def test_a_repeat_whose_check_is_ambiguous_stays_unchecked(monkeypatch, cap) -> None:
+    """save is in both repos; the multi-repo walk of util cannot say which copy calls it: unknown, not dropped,
+    whether its check runs and is ambiguous (cap 10) or the cap cuts it, and only it, before it is checked (cap 3)."""
+    monkeypatch.setattr(diff_impact, "_MAX_UNTESTED_CHECKS", cap)
     g = _two_repos()
     imp.add_file(g, "rec-caller2", imp.CALLER, ("k_save2", "method", "OrderService.save"))
     _in_group(g, "repo-2", "acme/lib", ("rec-caller2", "k_save2"))
