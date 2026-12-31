@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 import msgspec
 
 from app.core.org_context import for_org, org_of
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.migrations.graph_to_pg.model import EDGE, NODE, Row
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.postgres.base import _VALIDATOR, _check_type_edge
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 JOB = "graph-to-pg"
+_NO_TARGET = "{}: the node it links to is not in PostgreSQL: the source does not have it (delete the link there, clear the copy with reset --wipe-target, then copy again), or it was refused too"
 
 _CENSUS_NODES = "/* pipeshub:graph_to_pg.census_nodes */ SELECT n.coll, count(*) AS n FROM graph.nodes n WHERE n.org_id = $1 GROUP BY n.coll"
 _CENSUS_EDGES = "/* pipeshub:graph_to_pg.census_edges */ SELECT e.coll, count(*) AS n FROM graph.edges e WHERE e.org_id = $1 GROUP BY e.coll"
@@ -65,7 +67,7 @@ class PgGraphWriter:
                 by_key = {r.key[0]: r for r in rows}
                 return [(by_key[x.key].ident if x.key in by_key else f"{coll}: no key", x.reason)
                         for x in await self._p.import_nodes([r.doc for r in rows], coll)]
-            refused, edges = [], []
+            refused, edges = [], []      # edges: (the row's ident, the edge)
             for r in rows:
                 fc, fi, tc, ti, _ = r.key
                 if (named := org_of(r.doc)) is not None and named != self._org:      # as import_nodes refuses a node naming another org
@@ -80,9 +82,20 @@ class PgGraphWriter:
                 except (ValueError, SchemaValidationError) as e:
                     refused.append((r.ident, str(e)))
                     continue
-                edges.append({**r.doc, "from_collection": fc, "from_id": fi, "to_collection": tc, "to_id": ti})
-            await self._p.batch_create_edges(edges, coll)
-            return refused
+                edges.append((r.ident, {**r.doc, "from_collection": fc, "from_id": fi, "to_collection": tc, "to_id": ti}))
+            return refused + await self._write_edges(edges, coll)
+
+    async def _write_edges(self, edges: list[tuple[str, dict[str, Any]]], coll: str) -> list[tuple[str, str]]:
+        """The provider refuses a whole batch for a link to a category, topic or language that does not exist: those links are left out."""
+        try:
+            await self._p.batch_create_edges([e for _, e in edges], coll)
+        except TaxonomyNodeGoneError as e:
+            lost = {ident for ident, d in edges if (d["to_collection"], d["to_id"]) in e.nodes}
+            if not lost:
+                raise
+            await self._p.batch_create_edges([d for ident, d in edges if ident not in lost], coll)
+            return [(ident, _NO_TARGET.format(coll)) for ident, _ in edges if ident in lost]
+        return []
 
 
 class PgGraphReader:
