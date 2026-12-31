@@ -79531,7 +79531,7 @@ paths:
                         description: Virtual records that search reads by the classic check.
                   attention:
                     type: array
-                    description: Codes of what needs a person or hides content. `sweep_failing` is listed from the third failure in a row; `not_finishing` when permission updates have not finished in over a day.
+                    description: Codes of what needs a person or hides content. `sweep_failing` is listed from the third failure in a row; `not_finishing` when the connector is not up to date and was last seen up to date over a day ago (or, if never, was first seen then).
                     items:
                       type: string
                   warnings:
