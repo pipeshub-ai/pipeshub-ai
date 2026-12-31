@@ -19,6 +19,7 @@ from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
 )
+from tests.support.settle import settle
 
 NOTE = [policy.COMMENTERS_NOT_ALL_READ]
 
@@ -204,8 +205,7 @@ async def test_a_slow_probe_stops_at_its_own_budget_and_says_the_line(
 
     monkeypatch.setattr(engine, "admit", slow_admit)
     graph = _graph({"jira": COMMENTERS_BACKFILL_VERSION}, marked=["r-1"])
-    # The bound only ends a regressed probe early; the probe's own budget is what the test checks.
-    assert await asyncio.wait_for(_note(NO_ROLE, graph, jira=Connectors.JIRA), 10) == NOTE
+    assert await settle(_note(NO_ROLE, graph, jira=Connectors.JIRA)) == NOTE
     assert cancelled.is_set()
 
 
