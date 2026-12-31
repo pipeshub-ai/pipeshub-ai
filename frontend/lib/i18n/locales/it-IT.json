@@ -5484,6 +5484,12 @@
           "throttled": "In pausa: {{source}} ha chiesto di rallentare · riprende circa {{time}}",
           "stalled": "Nessun avanzamento da {{n, number}} min. La fonte potrebbe essere lenta o irraggiungibile."
         },
+        "leftOutBy": {
+          "folder": "{{n, number}} esclusi dal filtro per cartella",
+          "date": "{{n, number}} esclusi da un filtro per data",
+          "extension": "{{n, number}} esclusi dal filtro per tipo di file",
+          "created_by": "{{n, number}} esclusi dal filtro “Created by”"
+        },
         "indexing": {
           "left": "Indicizzazione in corso · {{n, number}} rimanenti",
           "leftWithEta": "Indicizzazione in corso · {{n, number}} rimanenti · {{eta}}",

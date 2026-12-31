@@ -446,7 +446,7 @@
                                 {
                                     "name": "modified",
                                     "displayName": "Modified Date",
-                                    "description": "Filter pages and blogposts by modification date.",
+                                    "description": "Sync only files and pages whose modification date matches. Folders are always synced.",
                                     "filterType": "datetime",
                                     "category": "sync",
                                     "required": false,
@@ -468,7 +468,7 @@
                                 {
                                     "name": "created",
                                     "displayName": "Created Date",
-                                    "description": "Filter pages and blogposts by creation date.",
+                                    "description": "Sync only files and pages whose creation date matches. Folders are always synced.",
                                     "filterType": "datetime",
                                     "category": "sync",
                                     "required": false,

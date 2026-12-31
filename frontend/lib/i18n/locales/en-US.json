@@ -5411,6 +5411,12 @@
           "throttled": "Paused: {{source}} asked us to slow down · resumes about {{time}}",
           "stalled": "No progress for {{n, number}} min. The source may be slow or unreachable."
         },
+        "leftOutBy": {
+          "folder": "{{n, number}} left out by the folder filter",
+          "date": "{{n, number}} left out by a date filter",
+          "extension": "{{n, number}} left out by the file type filter",
+          "created_by": "{{n, number}} left out by the “Created by” filter"
+        },
         "indexing": {
           "left": "Making searchable · {{n, number}} left",
           "leftWithEta": "Making searchable · {{n, number}} left · {{eta}}",

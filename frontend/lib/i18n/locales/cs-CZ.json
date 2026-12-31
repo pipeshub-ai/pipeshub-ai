@@ -5551,6 +5551,12 @@
           "throttled": "Pozastaveno: zdroj {{source}} požádal o zpomalení · pokračování přibližně {{time}}",
           "stalled": "Žádný postup za {{n, number}} min. Zdroj může být pomalý nebo nedostupný."
         },
+        "leftOutBy": {
+          "folder": "vyřazeno filtrem složek: {{n, number}}",
+          "date": "vyřazeno filtrem data: {{n, number}}",
+          "extension": "vyřazeno filtrem typu souboru: {{n, number}}",
+          "created_by": "vyřazeno filtrem „Created by“: {{n, number}}"
+        },
         "indexing": {
           "left": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}}",
           "leftWithEta": "Zpřístupňování pro vyhledávání · zbývá: {{n, number}} · {{eta}}",

@@ -5371,6 +5371,12 @@
           "throttled": "일시 중지됨: {{source}}에서 속도를 줄여 달라고 요청함 · 약 {{time}} 재개",
           "stalled": "{{n, number}}분 동안 진행이 없습니다. 소스가 느리거나 연결할 수 없는 상태일 수 있습니다."
         },
+        "leftOutBy": {
+          "folder": "폴더 필터로 제외됨: {{n, number}}개",
+          "date": "날짜 필터로 제외됨: {{n, number}}개",
+          "extension": "파일 형식 필터로 제외됨: {{n, number}}개",
+          "created_by": "“Created by” 필터로 제외됨: {{n, number}}개"
+        },
         "indexing": {
           "left": "검색 가능하게 만드는 중 · {{n, number}}개 남음",
           "leftWithEta": "검색 가능하게 만드는 중 · {{n, number}}개 남음 · {{eta}}",

@@ -816,8 +816,8 @@ class CountryToRegionMapper:
             default_value=False,
             allowed_operators=[FilterOperator.IS]
         ))
-        .add_filter_field(CommonFields.modified_date_filter("Filter pages and blogposts by modification date."))
-        .add_filter_field(CommonFields.created_date_filter("Filter pages and blogposts by creation date."))
+        .add_filter_field(CommonFields.modified_date_filter("Sync only files and pages whose modification date matches. Folders are always synced."))
+        .add_filter_field(CommonFields.created_date_filter("Sync only files and pages whose creation date matches. Folders are always synced."))
         .add_filter_field(CommonFields.enable_manual_sync_filter())
         .add_filter_field(FilterField(
             name="pages",
@@ -4700,6 +4700,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         try:
             if isinstance(dt_obj, str):
                 dt = datetime.fromisoformat(dt_obj.replace('Z', '+00:00'))
+                if dt.tzinfo is None:  # a filter's date: UTC, without saying so
+                    dt = dt.replace(tzinfo=timezone.utc)
             else:
                 dt = dt_obj
             return int(dt.timestamp() * 1000)
