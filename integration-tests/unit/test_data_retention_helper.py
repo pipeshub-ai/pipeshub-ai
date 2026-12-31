@@ -38,7 +38,7 @@ class _Deployment:
 
 def _on_defaults_dropped(stored: dict[str, Any]) -> dict[str, Any]:
     """``stored`` without the tasks put back on their defaults (``{}``), which the save keeps as entries."""
-    return {**stored, "tasks": {name: switches for name, switches in stored["tasks"].items() if switches}}
+    return {**stored, "tasks": {name: switches for name, switches in stored["tasks"].items() if switches != {}}}
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ def test_one_test_putting_its_task_back_leaves_the_task_of_another_live(deployme
     second.__enter__()
     first.__exit__(None, None, None)
     assert deployment.stored["tasks"]["projectPurge"] == LIVE
-    assert not deployment.stored["tasks"].get("chatAbandonedUploads")
+    assert deployment.stored["tasks"]["chatAbandonedUploads"] == {}
     second.__exit__(None, None, None)
     assert _on_defaults_dropped(deployment.stored) == before
 
@@ -73,7 +73,7 @@ def test_a_second_change_of_one_setting_waits_for_the_first(deployment: _Deploym
         assert deployment.stored["tasks"]["userPurge"] == LIVE
     assert entered.wait(10)
     worker.join(10)
-    assert not deployment.stored["tasks"].get("userPurge")
+    assert deployment.stored["tasks"]["userPurge"] == {}
 
 
 def test_blocks_nest_and_each_puts_back_what_it_found(deployment: _Deployment) -> None:
