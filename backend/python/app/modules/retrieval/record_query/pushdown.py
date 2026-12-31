@@ -135,9 +135,11 @@ class Pushdown(TypedDict, total=False):
       record with an edge of one of them to a person of the org is dropped
       (a known miss for "nobody holds the role"), every other record stays.
     - ``partial_mark``: a record property of ``PARTIAL_MARK_OF``; only
-      records where it is true (the record query's probe of a role's lower
-      bound, never a question's own condition); the scan starts from them,
-      by each store's index of them.
+      records where it is not false, true or absent (the record query's probe
+      of a role's lower bound, never a question's own condition). Absent reads
+      as true: a record an older build wrote, or a path that missed the mark,
+      may lack an edge. A filter on the question's own scan, never its start:
+      an index of the marked records cannot find the absent ones.
     - ``any_attributes``: each entry is a list of key-only
       ``PushedAttribute``, any of which must keep the record by the same rule
       (an ``any_of`` of attribute conditions that each need their key).

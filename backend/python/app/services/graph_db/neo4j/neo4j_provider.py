@@ -1456,13 +1456,9 @@ _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
 
 
 def _partial_mark_index(field: str) -> str:
-    """The (orgId, mark) index of one ``PARTIAL_MARK_OF`` mark, for the record query's probe of the org's marked records."""
+    """The index of one ``PARTIAL_MARK_OF`` mark on (org, true). The record query's probe does not start from it: it cannot find
+    an absent mark, which reads as true, so the probe filters its own scan."""
     return f"record_org_{mark_name(field)}"
-
-
-def _partial_mark_hint(field: str) -> str:
-    # SEEK, as for the undecided records: a plain hint lets the planner scan every org's entries and filter.
-    return f"USING INDEX SEEK rec:Record(orgId, {partial_mark(field)})"
 
 
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
@@ -31818,7 +31814,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             params[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
         if pushed.get("partial_mark"):
-            where.append(f"rec.{partial_mark(pushed['partial_mark'])} = true")
+            # Not false: an absent mark reads as true.
+            where.append(f"coalesce(rec.{partial_mark(pushed['partial_mark'])}, true) = true")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification
@@ -31914,9 +31911,6 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             WITH DISTINCT {carry} WHERE"""
         elif seed.key == "containers":
             scan = "MATCH (rec:Record) WHERE rec.recordGroupId IN container_groups AND"
-        elif seed.key == "partial_mark":
-            scan = (f"MATCH (rec:Record) {_partial_mark_hint(seed.entry) if hinted else ''} "
-                    f"WHERE rec.orgId = $org_id AND rec.{partial_mark(seed.entry)} = true AND")
         else:
             scan = "MATCH (rec:Record) WHERE"
         filters = "\n                AND ".join(where)
@@ -31986,10 +31980,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
         if unhinted is not None and unhinted[0] != query:
-            seed = record_query_seed(pushdown)
-            hinted_index = _partial_mark_index(seed.entry) if seed.key == "partial_mark" else _RECORD_UNDECIDED_INDEX
             rows = await self._execute_hinted(
-                query, unhinted[0], parameters, None, index=hinted_index,
+                query, unhinted[0], parameters, None, index=_RECORD_UNDECIDED_INDEX,
                 **options,
             )
         else:

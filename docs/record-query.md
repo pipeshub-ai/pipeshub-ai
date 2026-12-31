@@ -1467,10 +1467,12 @@ record never read (no `commenterCount`).
   edge the store refused). An app and another org's member never set it:
   neither is a person of this org a question can name. A write with
   `commenters=None` leaves the mark as stored, and so does an upsert from a
-  build that does not know it. Each store indexes the org's marked records:
-  Neo4j `record_org_commenters_partial` (orgId, commentersPartial), ArangoDB
-  the sparse `records_commenters_partial`, PostgreSQL
-  `nodes_record_commenters_partial` (`graph_0061`).
+  build that does not know it. A record with no mark reads as true (an
+  older build's write, or a path that missed it). Each store indexes the
+  org's true marks: Neo4j `record_org_commenters_partial` (orgId,
+  commentersPartial), ArangoDB the sparse `records_commenters_partial`,
+  PostgreSQL `nodes_record_commenters_partial` (`graph_0061`). The probe
+  does not start from that index, which cannot find an absent mark.
 - **The count.** `record_people.link_record_people` writes
   `commenterCount` after the edges: distinct people linked, plus identities
   read that resolve to nobody in the org, plus `commenters_unlinked` (people
@@ -1511,7 +1513,8 @@ record never read (no `commenterCount`).
   (`engine.marked_readable`, given the role): the question's own scan
   (`get_record_query_candidates`, the same top-level pushdown with the
   people and the walk dropped, which only widens it), restricted to the
-  writers' comment-bearing types and to the role's mark (`partial_mark`), through the
+  writers' comment-bearing types and to records whose mark is not false
+  (`partial_mark`: true or absent, a filter on that scan), through the
   access check every row goes through, stopping at the first record
   admitted. A marked record the asker cannot open changes nothing. Its
   scans start at `PROBE_SCAN_CAP` (500) candidates and grow to

@@ -1776,7 +1776,8 @@ def owed_due_index_name(due_field: str) -> str:
 
 
 def partial_mark_index(field: str) -> tuple[str, list[str]]:
-    """The name and fields of the index of one ``PARTIAL_MARK_OF`` mark, for the record query's probe of the org's marked records.
+    """The name and fields of the index of one ``PARTIAL_MARK_OF`` mark on (org, true). The record query's probe does not start from it:
+    it cannot find an absent mark, which reads as true, so the probe filters its own scan.
     Sparse, so a record stored before the field holds no entry; the probe binds both fields by equality, which a sparse index serves."""
     return f"records_{mark_name(field)}", ["orgId", partial_mark(field)]
 
@@ -28527,9 +28528,6 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{records}", rec)"""
         if seed.key == "containers":
             return f"FOR rec IN {records} FILTER rec.orgId == @org_id AND rec.recordGroupId IN container_groups"
-        if seed.key == "partial_mark":
-            return (f'FOR rec IN {records} OPTIONS {{indexHint: "{partial_mark_index(seed.entry)[0]}"}} '
-                    f"FILTER rec.orgId == @org_id AND rec.{partial_mark(seed.entry)} == true")
         return f"FOR rec IN {records} FILTER rec.orgId == @org_id"
 
     _RECORD_QUERY_UNDECIDED = "(rec.extractionStatus == null OR rec.extractionStatus IN @undecided_extraction)"
@@ -28598,7 +28596,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             bind_vars[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.AQL).role_missing("rec", f"role_missing_{i}", "org_id"))
         if pushed.get("partial_mark"):
-            where.append(f"rec.{partial_mark(pushed['partial_mark'])} == true")
+            # Not false: an absent mark reads as true.
+            where.append(f"rec.{partial_mark(pushed['partial_mark'])} != false")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             bind_vars[f"orgs_{i}"], bind_vars["org_edges"] = list(org_ids), list(ORGANIZATION_EDGES)
             bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)

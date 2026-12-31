@@ -27,11 +27,7 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import (
-    PARTIAL_MARKS,
-    mark_name,
-    partial_mark,
-)
+from app.connectors.core.base.data_processor.partial_marks import partial_mark
 from app.core.org_context import current_org_id
 from app.models.entities import EntityType
 from app.models.source_dates import (
@@ -125,9 +121,9 @@ _UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".j
 
 
 def _partially_marked(field: str) -> str:
-    """As the predicate of the mark's index spells it (``commentersPartial``: graph_0061), so that the planner reads the
-    index: row-level security keeps a condition the statement does not spell out of the index's."""
-    return f"r.doc->'{partial_mark(field)}' = 'true'::jsonb"
+    """The record's mark is not false: true, or absent, which reads as true (an older build's write, or a path that
+    missed it). A filter on the question's own scan; graph_0061's index of true marks cannot find an absent one."""
+    return f"r.doc->'{partial_mark(field)}' IS DISTINCT FROM 'false'::jsonb"
 
 
 # The type nodes that store a state category.
@@ -160,10 +156,6 @@ _LINK_SEED = f"""/* pipeshub:graph.record_query_seed_links */ SELECT e.id FROM u
 # then reads every record of the organisation to find the few that wait: ucs_basic order is the index's alone.
 _UNDECIDED_SEED = f"""/* pipeshub:graph.record_query_seed_undecided */ SELECT r.id FROM graph.nodes r
     WHERE r.org_id = $1 AND r.coll = 'records' AND {_UNDECIDED} ORDER BY r.id COLLATE ucs_basic LIMIT $2"""
-# The records whose edges of a role may be a lower bound, one statement per mark (index nodes_record_<mark>, commentersPartial's built by graph_0061), in the
-# index's own ucs_basic order, which the primary key does not give: in id order a plan could read every record of the organisation by it.
-_PARTIAL_MARK_SEEDS = {field: f"""/* pipeshub:graph.record_query_seed_{mark_name(field)} */ SELECT r.id FROM graph.nodes r
-    WHERE r.org_id = $1 AND r.coll = 'records' AND {_partially_marked(field)} ORDER BY r.id COLLATE ucs_basic LIMIT $2""" for field in sorted(PARTIAL_MARKS)}
 # The next page of each container group, by the vetted read: row-level security keeps a plain statement from the index on the group.
 _GROUP_SEED = """/* pipeshub:graph.record_query_seed_groups */ SELECT g.id AS gid, p.node_id AS id FROM unnest($1::text[], $2::text[]) AS g(id, after)
     CROSS JOIN LATERAL graph.records_page_by_group(g.id, g.after, $3) p LIMIT $4"""
@@ -602,8 +594,6 @@ class RecordQueryMixin(PgBase):
             rows = await _read(tx, _LINK_SEED, org, list(seed.entry["ids"]), most)
         elif seed.key == "containers":
             return await self._group_ids(tx, groups or [], stop_at)
-        elif seed.key == "partial_mark":
-            rows = await _read(tx, _PARTIAL_MARK_SEEDS[partial_mark(seed.entry)], org, most)
         if rows is None:
             return None
         if seed.with_pending and len(rows) < most:
