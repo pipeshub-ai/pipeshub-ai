@@ -1,6 +1,5 @@
 """``authorsPartial`` on a record: a boolean the record schema accepts on every store, never null, kept out of API
-records, named for the author role in the one table of partial marks, and indexed on (org, true) by each store for the
-record query's probe."""
+records, named for the author role in the one table of partial marks, and indexed by no store."""
 from __future__ import annotations
 
 import ast
@@ -14,7 +13,6 @@ from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor import partial_marks
 from app.schema.arango.documents import RECORD_SCHEMA_GENERATION, record_schema
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
-from app.services.graph_db.arango import arango_http_provider as arango
 from app.services.graph_db.common.utils import INTERNAL_RECORD_FIELDS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
@@ -64,24 +62,9 @@ def test_api_records_leave_the_mark_out() -> None:
     assert f"'{FIELD}'," in NODE_INTERNAL_FIELDS.read_text(encoding="utf-8")
 
 
-def test_neo4j_indexes_the_mark_by_org() -> None:
+def test_no_store_indexes_the_mark() -> None:
+    # A filter on a scan the question already bounds: an index of true marks could not find an absent one, which reads as true.
     statements = Neo4jProvider(logging.getLogger("t"), AsyncMock())._generate_performance_indexes()
-    wanted = [s for s in statements if "record_org_authors_partial" in s]
-    assert wanted == ["CREATE INDEX record_org_authors_partial IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.authorsPartial)"]
-
-
-def test_arangodb_indexes_the_mark_by_org_sparse() -> None:
-    assert arango.partial_mark_index(FIELD) == ("records_authors_partial", ["orgId", FIELD])
-
-
-def test_postgresql_builds_a_partial_index_of_the_marked_records() -> None:
-    ix = _online_indexes()["nodes_record_authors_partial"]
-    assert (ix["table"], ix["cols"]) == ("graph.nodes", "org_id, (id COLLATE ucs_basic)")
-    assert ix["where"] == "coll = 'records' AND doc->'authorsPartial' = 'true'::jsonb"
-
-
-def test_every_mark_has_a_postgresql_index_of_its_true_marks() -> None:
-    found = _online_indexes()
-    for field in partial_marks.PARTIAL_MARKS:
-        ix = found[f"nodes_record_{partial_marks.mark_name(field)}"]
-        assert ix["where"] == f"coll = 'records' AND doc->'{field}' = 'true'::jsonb"
+    assert not [s for s in statements if FIELD in s]
+    assert "nodes_record_authors_partial" not in _online_indexes()
+    assert FIELD in partial_marks.PARTIAL_MARKS
