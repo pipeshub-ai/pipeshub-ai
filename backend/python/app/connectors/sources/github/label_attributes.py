@@ -15,6 +15,11 @@ With the claim writer on, an issue's upsert records only the version it was read
 it as chunk 1 claims. An issue whose values could not be told stores an empty map, so its version moves past its claims
 and its values read as unknown, never as the ones it held. The keys read ``indexed`` only after a run that listed every
 fetched repository from its first issue and wrote every claim.
+
+A save that retypes keys (a catalog renumbered after its history was lost: label keys are always many-valued enums)
+leaves every value stored under the old number unknown, and a listing from a watermark never reaches an issue that did
+not change. So before that save the retyped repositories lose their watermark and saved place, and their next sweep
+lists every issue; the sweep writes a watermark again only once it completes.
 """
 
 from __future__ import annotations
@@ -27,8 +32,12 @@ from app.connectors.core.attributes.kit import DefinitionsPass, DefinitionsUnrea
 from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.github import issue_labels
+from app.connectors.sources.github_teams.common.utils import resume_fields_to_clear
+from app.connectors.sources.github_teams.issues import IssuesSync
+from app.connectors.sources.github_teams.models import GitHubLiterals
 from app.models import entities
 from app.models.entities import TicketRecord
+from app.modules.attributes import keys as attribute_keys
 from app.modules.attributes.values_pass import ChunkRead
 from app.utils import error_class
 from app.utils.logging_fields import log_event
@@ -98,7 +107,8 @@ class LabelAttributes:
             ))
         try:
             found = await self.kit().register(self.c.config_service, self.c.data_entities_processor.org_id, definitions,
-                                              floor=type_gen_floor(self.c.data_entities_processor.data_store_provider, self.c.connector_id, self.c.data_entities_processor.org_id))
+                                              floor=type_gen_floor(self.c.data_entities_processor.data_store_provider, self.c.connector_id, self.c.data_entities_processor.org_id),
+                                              before_retype=self._owe_retyped_values if self.claims_on() else None)
         except Exception as e:
             error_class.log_failure(self.c.logger, "github.labels.register_failed", e, include_error_text=False,
                                     connector_id=self.c.connector_id, repos=len(definitions))
@@ -108,6 +118,18 @@ class LabelAttributes:
                       connector_id=self.c.connector_id, definitions=len(found.definitions),
                       left_out=found.left_out, refused=found.refused)
         self.found = found
+
+    async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
+        """Before the save that retypes ``keys``: each one's repository is listed from its first issue at its next
+        sweep. Stored in its issues checkpoint, so a run cut off after this still owes it; a write that fails fails the
+        save, and the next pass sees the change again."""
+        repo_ids = sorted({attribute_keys.parse_key(k).parts[-1] for k in keys})
+        for repo_id in repo_ids:
+            await self.c.record_sync_point.update_sync_point(
+                IssuesSync._checkpoint_key(f"{repo_id}-work-items"),
+                {GitHubLiterals.LAST_SYNC_TIME.value: None, **resume_fields_to_clear(None)},
+            )
+        log_event(self.c.logger, "github.labels.reread_owed", connector_id=self.c.connector_id, repos=len(repo_ids))
 
     async def affordable(self, repos: Iterable[GhObject]) -> bool:
         """Whether the account can pay for one page of labels per repository without spending the calls GitHub sync

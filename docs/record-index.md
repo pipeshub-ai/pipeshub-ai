@@ -326,7 +326,14 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   no floor, so a restriction is never held back by the graph store. Every connector in `CLAIM_WRITING_CONNECTORS`
   registers and restricts with the floor (`test_type_gen_floor_writers.py`). A listing that remembers what its records
   were read as names the generation too (Linear's whole-read mark), and a connector that only re-reads changed records
-  owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`).
+  owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`). The owe is stored in
+  the connector's own sync points before the save, so a run cut off after it still owes the read, and a failed write
+  fails the save; it is cleared only once the listing completes. It covers only the scopes holding a retyped key where
+  the connector can tell: Linear owes every team; Jira Cloud every project (a token in `attributes_reread`, met by the
+  project checkpoint after a listing with no lower bound); GitHub each retyped repository (its issues watermark and
+  saved place dropped); Notion each data source holding a retyped property (its rows listed through Query a data
+  source). Zendesk's owed-coverage check reads every ticket while a key is `building`. `test_retype_reread_writers.py`
+  holds every member of `CLAIM_WRITING_CONNECTORS` to one of the two.
 - **A value not read whole is unknown.** A value the source holds that could not be read whole is stored as the
   unreadable marker `{"$unreadable": <reason>}` (`claims.unreadable`; a cut list, a list longer than
   `claims.MAX_STORED_VALUES`, a group, a failed read, an incomplete computation), never left out (which reads as empty)

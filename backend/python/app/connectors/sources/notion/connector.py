@@ -1106,6 +1106,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # Step 3: Sync all pages (Search API returns all, regardless of hierarchy)
         # along with all page attachments and comments
         await self._sync_objects_by_type("page")
+        await self._reread_owed_data_sources()
         await self._record_property_coverage()
 
         await self._finish_sync()
@@ -2201,6 +2202,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self.config_service, self.data_entities_processor.org_id,
                 property_attributes.property_definitions(data_sources),
                 floor=type_gen_floor(self.data_entities_processor.data_store_provider, self.connector_id, self.data_entities_processor.org_id),
+                before_retype=self._owe_retyped_values if entities.writes_claims(self.connector_name) else None,
             )
         except Exception as e:
             if self._is_unauthorized(e):
@@ -2216,6 +2218,92 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         log_event(self.logger, "notion.properties.registered", connector_id=self.connector_id,
                   data_sources=len(data_sources), definitions=len(found.definitions), fetched=len(found.fetched),
                   restricted=found.restricted, left_out=found.left_out, refused=found.refused)
+
+    def _reread_sync_point_key(self) -> str:
+        return generate_record_sync_point_key(RecordType.DATASOURCE.value, "notion_attribute_reread", "global")
+
+    async def _owed_rereads(self) -> list[str]:
+        """The data sources a retype owes a read of every row. A read the store did not serve raises."""
+        point = await self.pages_sync_point.read_sync_point(self._reread_sync_point_key()) or {}
+        try:
+            ids = json.loads(point.get("dataSources") or "[]")
+        except (TypeError, ValueError):
+            ids = []
+        return sorted({str(i) for i in ids if i}) if isinstance(ids, list) else []
+
+    async def _write_owed_rereads(self, ids: list[str]) -> None:
+        # Kept by a full sync: its search walk is no complete inventory of rows either.
+        await self.pages_sync_point.update_sync_point(
+            self._reread_sync_point_key(), {"dataSources": json.dumps(sorted(ids)), "keepOnFullSync": True})
+
+    async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
+        """Before a save retypes properties: every row of each data source that holds one is read again. A row's values
+        read under the old type then read as unknown, and the watermark walk reads only rows whose last_edited_time
+        moved; Notion's documentation does not say that a property type change moves it
+        (https://developers.notion.com/reference/update-a-data-source). Stored before the save, so a run cut off after
+        it still owes the read; a write that fails fails the save."""
+        owed = set(await self._owed_rereads()) | {attribute_keys.parse_key(k).parts[0] for k in keys}
+        await self._write_owed_rereads(sorted(owed))
+        log_event(self.logger, "notion.properties.reread_owed", connector_id=self.connector_id,
+                  keys=len(keys), data_sources=len(owed))
+
+    async def _reread_owed_data_sources(self) -> None:
+        """Every row of each owed data source, listed through Query a data source (the documented way to find every
+        row; search is not), and its values written as claims at the version stored. A data source is no longer owed
+        only once all its rows were listed and written. Never raises: what is still owed is read by the next sync."""
+        props = self._property_read
+        if self._per_user or not (entities.writes_claims(self.connector_name) and props.read):
+            return
+        try:
+            owed = await self._owed_rereads()
+            if not owed:
+                return
+            done = [ds_id for ds_id in owed if await self._reread_data_source_rows(ds_id, props)]
+            if done:
+                await self._write_owed_rereads([i for i in owed if i not in done])
+        except Exception as e:
+            if self._is_unauthorized(e):
+                raise
+            error_class.log_failure(self.logger, "notion.properties.reread_failed", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id)
+            return
+        log_event(self.logger, "notion.properties.reread_done", connector_id=self.connector_id,
+                  data_sources=len(done), left=len(owed) - len(done))
+
+    async def _reread_data_source_rows(self, ds_id: str, props: _PropertyRead) -> bool:
+        """True once every row of ``ds_id`` was listed and its values written, or Notion says it is gone. A stored row
+        whose parent is another data source is left: its membership is the walk's to save."""
+        kit = self._property_kit()
+        cursor: str | None = None
+        while True:
+            body: dict[str, Any] = {"page_size": self._SYNC_PAGE_SIZE}
+            if cursor:
+                body["start_cursor"] = cursor
+            datasource = await self._get_fresh_datasource()
+            response = await datasource.query_data_source_by_id(data_source_id=ds_id, request_body=body)
+            if self._is_definitive_not_found(response):
+                return True
+            if not response or not response.success or not response.data:
+                return False
+            data = response.data.json()
+            if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+                return False
+            reads: list[ChunkRead] = []
+            for page in data["results"]:
+                if not isinstance(page, dict) or not page.get("id") or property_attributes.row_data_source(page) != ds_id:
+                    continue
+                record = await self.data_entities_processor.get_record_by_external_id(self.connector_id, page["id"])
+                if record is None or not record.id or record.parent_external_record_id != ds_id:
+                    continue  # not stored yet: the walk saves it with its values
+                reads.append(ChunkRead(record.id, kit.values(page, props.defs.fetched),
+                                       int(record.source_version or record.source_updated_at or 0), props.defs.read_gen))
+            if reads and not await kit.write_first_chunk(
+                self.data_entities_processor.data_store_provider, props.defs.fetched.values(), reads, self.logger,
+            ):
+                return False
+            if not data.get("has_more") or not data.get("next_cursor"):
+                return True
+            cursor = data["next_cursor"]
 
     async def _type_gen_only(self) -> _PropertyRead:
         """For a run whose definitions are unread: the scope's type generation alone, which a clear is stamped with.
