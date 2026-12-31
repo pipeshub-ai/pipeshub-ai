@@ -1,5 +1,7 @@
+import type { NextFunction, Request, Response } from 'express';
 import { withLogMessage } from '../../libs/errors/base.error';
 import { BadRequestError } from '../../libs/errors/http.errors';
+import { ValidationError } from '../../libs/errors/validation.error';
 import type { Refusal } from './contract/reader';
 
 /**
@@ -11,9 +13,10 @@ export function forTheClientOnly<E extends Error>(
   logMessage: string,
 ): E {
   const { metadata } = error as { metadata?: Record<string, unknown> };
-  for (const name of ['relayedDetails', 'fieldErrors'])
-    if (metadata?.[name] !== undefined)
-      Object.defineProperty(metadata, name, { enumerable: false });
+  for (const said of [metadata, error] as Array<object | undefined>)
+    for (const name of ['relayedDetails', 'fieldErrors', 'errors'])
+      if (said && Object.hasOwn(said, name))
+        Object.defineProperty(said, name, { enumerable: false });
   return withLogMessage(error, logMessage);
 }
 
@@ -25,3 +28,23 @@ export const refusedDefinition = (refusal: Refusal): BadRequestError =>
     ),
     `Dashboard definition refused: ${refusal.code}`,
   );
+
+/**
+ * After every route: the checks they share name the place in the request, and a query's name can stand there. The log gets
+ * their codes alone.
+ */
+export function quietValidation(
+  error: unknown,
+  _req: Request,
+  _res: Response,
+  next: NextFunction,
+): void {
+  if (!(error instanceof ValidationError)) {
+    next(error);
+    return;
+  }
+  const codes = [...new Set(error.errors.map(({ code }) => code))].sort();
+  next(
+    forTheClientOnly(error, `Dashboard request refused: ${codes.join(', ')}`),
+  );
+}

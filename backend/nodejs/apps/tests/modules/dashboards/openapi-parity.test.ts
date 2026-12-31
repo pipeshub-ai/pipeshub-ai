@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { expect } from 'chai';
 import type { Router } from 'express';
 import yaml from 'js-yaml';
+import type { z } from 'zod';
 import { requireAppSession } from '../../../src/libs/middlewares/require-app-session.middleware';
 import { requirePerson } from '../../../src/modules/dashboards/middlewares/require-person.middleware';
 import { createDashboardsRouter } from '../../../src/modules/dashboards/routes/dashboards.routes';
+import { previewSchema, resultsSchema, saveDashboardSchema } from '../../../src/modules/dashboards/validators/dashboards.validators';
 import { getIdempotencyKey, IDEMPOTENCY_KEY_HEADER } from '../../../src/modules/storage/utils/idempotency';
 import { schemaErrors } from '../ai_mode/support/spec-schemas';
 import { OPERATIONS } from './support/dashboards-http';
@@ -21,6 +23,12 @@ interface Operation {
   requestBody?: { content: { 'application/json': { schema: { $ref: string } } } };
 }
 
+/** Every tile with a mark that fits, and every mark with a tile that fits. */
+const marks = (tiles: unknown[], sent: string[]): object[] => [
+  ...tiles.map((tile) => ({ pageMarks: [{ tile, mark: 'm' }] })),
+  ...sent.map((mark) => ({ pageMarks: [{ tile: 't1', mark }] })),
+];
+
 /** Posted, but nothing is changed by them. */
 const READS = ['post /dashboards/preview', 'post /dashboards/{dashboardId}/results'];
 
@@ -29,7 +37,7 @@ describe('dashboards API: its description', () => {
   const container = { get: (name: string) => (name === 'AuthMiddleware' ? { authenticate } : { aiBackend: 'http://127.0.0.1:1' }) };
   const spec = yaml.load(readFileSync(join(__dirname, '../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8')) as {
     paths: Record<string, Record<string, Operation>>;
-    components: { parameters: Record<string, { name: string; in: string; schema: { pattern: string; minLength: number; maxLength: number } }> };
+    components: { schemas: Record<string, { allOf: Array<{ properties?: Record<string, { enum?: string[] }> }> }>; parameters: Record<string, { name: string; in: string; schema: { pattern: string; minLength: number; maxLength: number } }> };
   };
   const served = new Map(
     ((createDashboardsRouter(container as never) as Router & { stack: Layer[] }).stack as Layer[]).flatMap(({ route }) =>
@@ -73,9 +81,23 @@ describe('dashboards API: its description', () => {
   });
 
   it('describes the answer of a dashboard that opens while nothing can be counted', () => {
-    const opened = (documented.get('get /dashboards/{dashboardId}')!.responses['200'] as { content: { 'application/json': { schema: { allOf: Array<{ properties?: Record<string, { enum?: string[] }> }> } } } }).content['application/json'].schema;
-    expect(opened.allOf[1]!.properties!.descriptionReason!.enum).to.deep.equal(['unavailable', 'too_many_requests']);
+    const opened = (documented.get('get /dashboards/{dashboardId}')!.responses['200'] as { content: { 'application/json': { schema: { $ref: string } } } }).content['application/json'].schema;
+    expect(opened.$ref).to.equal('#/components/schemas/OpenedDashboard');
+    expect(spec.components.schemas.OpenedDashboard!.allOf[1]!.properties!.descriptionReason!.enum).to.deep.equal(['unavailable', 'too_many_requests']);
     expect(Object.keys(documented.get('get /dashboards/{dashboardId}')!.responses).filter((s) => ['429', '502', '503', '504'].includes(s))).to.deep.equal([]);
+  });
+
+  it('admits null where a dashboard has no definition or no description to show', () => {
+    const at = '2026-05-01T10:00:00.000Z';
+    const kept = { id: 'x', version: 3, shareRevision: 0, savedAt: at, createdAt: at };
+    expect(schemaErrors('Dashboard', { ...kept, definition: null })).to.equal(null);
+    expect(schemaErrors('Dashboard', { ...kept, definition: twoTiles() })).to.equal(null);
+    expect(schemaErrors('Dashboard', { ...kept, definition: 'x' })).to.not.equal(null);
+    const opened = (description: unknown): string | null => schemaErrors('OpenedDashboard', { ...kept, definition: null, description });
+    expect(opened(null)).to.equal(null);
+    expect(opened({ tiles: [], requests: [] })).to.equal(null);
+    for (const none of [undefined, {}, 'x']) expect(opened(none), JSON.stringify(none)).to.not.equal(null);
+    expect(schemaErrors('DashboardCreateRequest', { definition: null }), 'nobody sends none').to.not.equal(null);
   });
 
   it('says that a create sent again made nothing, and that a first one says nothing of it', () => {
@@ -113,5 +135,19 @@ describe('dashboards API: its description', () => {
       expect(schemaErrors(name, body), `${method} ${path}`).to.equal(null);
       expect(schemaErrors(name, { ...(body as object), orgId: 'x' }), `${method} ${path} with more`).to.not.equal(null);
     }
+  });
+
+  it('gives every part of a body the bounds the route has', () => {
+    const [results, preview] = [{ version: 3, timezone: 'UTC', tiles: ['t1'] }, { definition: twoTiles(), timezone: 'UTC' }];
+    const save = { version: 1, shareRevision: 0, definition: twoTiles() };
+    const [id, mark, most] = ['t'.repeat(32), 'm'.repeat(8192), 2_147_483_647];
+    const bodies: Array<[string, z.ZodObject, object, object[]]> = [
+      ['DashboardResultsRequest', resultsSchema, results, [{ version: most }, { version: most + 1 }, { tiles: [''] }, { tiles: [id] }, { tiles: [`${id}t`] }, ...marks(['', id, `${id}t`], ['', mark, `${mark}m`])]],
+      ['DashboardPreviewRequest', previewSchema, preview, [{ tiles: [''] }, { tiles: [id] }, { tiles: [`${id}t`] }, { tiles: [most] }, { tiles: [most + 1] }, ...marks(['', id, `${id}t`, most, most + 1], ['', mark, `${mark}m`])]],
+      ['DashboardSaveRequest', saveDashboardSchema, save, [{ version: most }, { version: most + 1 }, { shareRevision: most }, { shareRevision: most + 1 }]],
+    ];
+    for (const [name, schema, body, changes] of bodies)
+      for (const change of changes)
+        expect(schemaErrors(name, { ...body, ...change }) === null, `${name} ${JSON.stringify(change).slice(0, 80)}`).to.equal(schema.safeParse({ body: { ...body, ...change } }).success);
   });
 });

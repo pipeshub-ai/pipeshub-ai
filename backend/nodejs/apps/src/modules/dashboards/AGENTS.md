@@ -52,7 +52,7 @@ A dashboard of another person, of another organisation, a missing one and an id 
 Tiles that name a person, a container or a parent are answered at a time the query service chooses, so that nobody can tell "hidden" from "none". So `TILE_WAIT_MS` and `DESCRIBE_WAIT_MS` are each longer than its longest answer to that question (20 s and 3 s), a client that leaves aborts nothing, and `leaveTimeOutOfLogs` keeps `duration_ms` off the request's lines.
 
 **The author's words stay out of the log.**
-Titles, filter values, names of queries and the text of a search are the person's. A refusal's path can hold one, and so can the fields of a validation error, so refusals go through `refusals.ts`. Pinned by `logs.test.ts`.
+Titles, filter values, names of queries and the text of a search are the person's. A refusal's path can hold one, and so can the fields of a validation error, so refusals go through `refusals.ts`, and the router ends with its `quietValidation`. Pinned by `logs.test.ts`.
 
 **A definition reaches the reader as it was sent.**
 The app-wide markup filter leaves these bodies alone (`DASHBOARD_BODY_PATH` in `xss-sanitization.middleware.ts`): it would change `a < b` and drop a query named `constructor`. It does so only where the build serves dashboards, so that one without them treats their addresses as any unknown one; where only an organisation's flag is off, markup in a body gets 404 here and 400 at an unknown address, which tells nothing but that the build has them. The contract's reader checks every part instead, and the web app shows words as text only.

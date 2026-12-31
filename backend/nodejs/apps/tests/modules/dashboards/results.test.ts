@@ -7,7 +7,7 @@ import { checkStored } from '../../../src/modules/dashboards/contract/reader';
 import { PROBE } from '../../../src/modules/dashboards/controller/dashboards.controller';
 import { DashboardsFeature } from '../../../src/modules/dashboards/feature';
 import { DESCRIBE_WAIT_MS, TILE_WAIT_MS } from '../../../src/modules/dashboards/services/tile-service';
-import { DashboardsHttp, OPERATIONS, refusalOf, type Answer, type Json, type TileAnswer } from './support/dashboards-http';
+import { DashboardsHttp, OPERATIONS, RawBody, refusalOf, type Answer, type Json, type TileAnswer } from './support/dashboards-http';
 import { ADA, as, DASHBOARD, dashboard, oneDashboard, ORG, twoTiles } from './support/fake-dashboards';
 
 describe('dashboards API: what is counted', () => {
@@ -108,6 +108,8 @@ describe('dashboards API: what is counted', () => {
       [{ status: 500, body: { detail: 'secret host' } }, 'unavailable'],
       [{ status: 404, body: { detail: 'Not Found' } }, 'unavailable'],
       [{ body: 'text' }, 'unavailable'],
+      [{ body: new RawBody('<html>secret host</html>') }, 'unavailable'],
+      [{ body: new RawBody('{"tiles": [') }, 'unavailable'],
       [{ status: 429, body: { detail: 'Too many.', details: { reasonCode: 'too_many_requests' } }, headers: { 'retry-after': '7' } }, 'too_many_requests'],
     ];
     for (const [answer, reason] of away) {
@@ -189,7 +191,7 @@ describe('dashboards API: what is counted', () => {
     });
 
     it('its failure, its own switch and an answer that is none are "try again", never "no such dashboard"', async () => {
-      const answers: Array<[number, unknown]> = [[503, { detail: 'secret host', details: { reasonCode: 'unavailable' } }], [404, { detail: 'Not Found' }], [200, 'text'], [200, null], [200, {}], [200, { tiles: 'x' }]];
+      const answers: Array<[number, unknown]> = [[503, { detail: 'secret host', details: { reasonCode: 'unavailable' } }], [404, { detail: 'Not Found' }], [200, 'text'], [200, null], [200, {}], [200, { tiles: 'x' }], [200, new RawBody('<html>secret host</html>')]];
       for (const [status, body] of answers) {
         api.answer = () => ({ status, body });
         const got = await results();

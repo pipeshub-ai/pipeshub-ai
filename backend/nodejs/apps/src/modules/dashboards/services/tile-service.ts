@@ -75,7 +75,11 @@ export class TileService {
       throw refused(answer);
     } catch (error) {
       throw forTheClientOnly(
-        handleBackendError(error, OPERATION),
+        handleBackendError(
+          // A success that is no JSON is no answer either.
+          error instanceof SyntaxError ? refused({ statusCode: 200 }) : error,
+          OPERATION,
+        ),
         `The query service did not ${OPERATION}`,
       );
     }

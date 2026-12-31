@@ -37,6 +37,7 @@ export interface TileAnswer {
   /** The connection ends without an answer. */
   dropped?: true;
   status?: number;
+  /** A `RawBody` is sent as it is, JSON or not. */
   body?: unknown;
   headers?: Record<string, string>;
 }
@@ -78,7 +79,7 @@ export class DashboardsHttp {
             req.socket.destroy();
             return;
           }
-          res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(JSON.stringify(body));
+          res.writeHead(status, { 'content-type': 'application/json', ...headers }).end(body instanceof RawBody ? body.text : JSON.stringify(body));
         });
       });
     });
