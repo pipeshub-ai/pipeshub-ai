@@ -10,6 +10,7 @@ FAILED a terminal error that dead-letters the job.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import socket
@@ -316,8 +317,11 @@ class StageJobHandler:
         return job, self._registry.get(job.stage)
 
     async def _handle(self, job: StageJob, stage: Stage[Any]) -> None:
+        turn = getattr(stage, "turn", None)
         try:
-            await self._handle_job(job, stage)
+            # Before the claim and the stage's deadline: a job that waits for its turn is still queued and uses no time of its own.
+            async with turn() if turn is not None else contextlib.nullcontext():
+                await self._handle_job(job, stage)
         except ConnectorBeingDeleted:
             # Nothing more is written: the delete removes the records and their stage states,
             # and a write here would make its batch lose a write conflict.

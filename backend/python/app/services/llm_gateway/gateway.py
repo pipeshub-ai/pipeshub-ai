@@ -93,7 +93,7 @@ RATE_LIMIT_ATTEMPTS = MAX_ATTEMPTS
 CONTROLS_UNAVAILABLE_RETRY_S = 30.0
 TRIAL_LEASE_RENEW_S = 20.0  # the fallback renewal task's interval (the renewer has its own, in trial_lease)
 # How long one call lets others go first before its work is put back in the queue, and when it is asked again then.
-BUDGET_WAIT_MAX_S = 300.0
+BUDGET_WAIT_MAX_S = 240.0
 BUDGET_RETRY_S = 60.0
 _TOO_MANY_REQUESTS = 429
 _SERVER_ERROR = 500

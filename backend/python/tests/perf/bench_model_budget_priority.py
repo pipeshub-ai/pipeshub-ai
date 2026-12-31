@@ -350,6 +350,8 @@ async def indexing(args: argparse.Namespace) -> None:
 
 def run(args: argparse.Namespace) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
+    if any(args.out.iterdir()) and not (args.out / "run.json").exists():
+        raise SystemExit(f"{args.out} holds files that are not an earlier run's")
     for old in args.out.iterdir():
         old.unlink()
     replicas = 1 if args.situation == "backlog" else 2

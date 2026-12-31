@@ -24,6 +24,10 @@ from app.utils.error_class import log_failure
 logger = logging.getLogger(__name__)
 
 
+#: However many others wait, one waiter that lets them go first gets a permit after this long.
+LAST_WAITS_AT_MOST_S = 10.0
+
+
 class SlotTimings(NamedTuple):
     acquired: int
     released: int
@@ -41,6 +45,7 @@ class CrossLoopSemaphore:
         self._lock = threading.Lock()
         self._waiters: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()
         self._later: deque[tuple[asyncio.AbstractEventLoop, asyncio.Future[None]]] = deque()  # served when no other waits
+        self._passed_over_since = 0.0  # when the first of them came, or one of them last got a permit
         # Totals for slot(): wait against hold time tells this cap binding apart from a slow provider.
         self._acquired = 0
         self._released = 0
@@ -62,7 +67,7 @@ class CrossLoopSemaphore:
             return len(self._waiters) + len(self._later)
 
     async def acquire(self, *, last: bool = False) -> None:
-        """Take a permit, in the order asked. ``last`` lets every waiter without it go first."""
+        """Take a permit, in the order asked. ``last`` lets every waiter without it go first, for ``LAST_WAITS_AT_MOST_S``."""
         loop = asyncio.get_running_loop()
         queue = self._later if last else self._waiters
         with self._lock:
@@ -70,6 +75,8 @@ class CrossLoopSemaphore:
                 self._free -= 1
                 return
             future: asyncio.Future[None] = loop.create_future()
+            if last and not self._later:
+                self._passed_over_since = time.monotonic()
             queue.append((loop, future))
         try:
             await future
@@ -93,7 +100,12 @@ class CrossLoopSemaphore:
     def _wake_locked(self) -> None:
         """Hand free permits to waiters, oldest first, those that asked to be last after all others (the lock is held)."""
         while self._free > 0 and (self._waiters or self._later):
-            loop, future = (self._waiters or self._later).popleft()
+            now = time.monotonic()
+            overdue = self._later and now - self._passed_over_since >= LAST_WAITS_AT_MOST_S
+            queue = self._later if overdue or not self._waiters else self._waiters
+            if queue is self._later:
+                self._passed_over_since = now
+            loop, future = queue.popleft()
             try:
                 loop.call_soon_threadsafe(self._grant, future)
             except RuntimeError:

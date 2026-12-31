@@ -2490,3 +2490,41 @@ async def test_a_pause_with_no_output_leaves_the_one_on_the_state_while_the_stor
         with pytest.raises(StagePaused):
             await h.deliver(job)
     assert h.state(job).paused_output == "kept-classification"
+
+
+async def test_a_job_that_waits_for_its_turn_is_still_queued_and_keeps_its_whole_time_budget() -> None:
+    """As many classify jobs are admitted as the model call cap may grow to, and fewer work: waiting for them is no run."""
+    h = _Harness()
+    turns, seen = asyncio.Semaphore(1), []
+    first, second = _job(virtual_record_id="vr-1"), _job(virtual_record_id="vr-2", record_ids=("rec-2",))
+    h.seed(first)
+    h.seed(second)
+
+    class OneAtATime(type(h.stage)):  # type: ignore[misc]
+        budget_s = 0.3
+
+        def turn(self) -> asyncio.Semaphore:
+            return turns
+
+        async def run(self, job: StageJob, io: object) -> StageResult:
+            seen.append((job.virtual_record_id, h.state(second).status))
+            await asyncio.sleep(0.2)
+            return await super().run(job, io)
+
+    h.stage.__class__ = OneAtATime
+    await asyncio.gather(h.deliver(first), h.deliver(second))
+    assert seen[0] == ("vr-1", ProgressStatus.QUEUED)
+    assert [h.state(j).status for j in (first, second)] == [ProgressStatus.COMPLETED] * 2
+
+
+def test_classify_takes_its_turn_from_the_cap_on_model_calls() -> None:
+    from app.modules.pipeline.stages.classify import ClassifyStage
+    from app.utils.concurrency import _indexing_llm_semaphore
+
+    turn = ClassifyStage.turn(object())  # type: ignore[arg-type]
+    jobs = _indexing_llm_semaphore().jobs
+    with asyncio.Runner() as runner:
+        runner.run(turn.__aenter__())
+        assert jobs.in_use == 1
+        runner.run(turn.__aexit__(None, None, None))
+    assert jobs.in_use == 0

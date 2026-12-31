@@ -311,3 +311,27 @@ async def test_a_semaphore_serves_the_last_after_all_others() -> None:
     await asyncio.gather(*tasks)
     assert order == ["i1", "i2", "c1", "c2"]
     assert gate.in_use == 0
+
+
+async def test_a_waiter_that_lets_others_first_gets_a_permit_after_ten_seconds_however_many_others_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr("app.services.llm_gateway.limiter.time.monotonic", lambda: now[0])
+    gate, order = CrossLoopSemaphore(1), []
+    await gate.acquire()
+
+    async def ask(name: str) -> None:
+        await gate.acquire(last=name == "c")
+        order.append(name)
+
+    tasks = [asyncio.create_task(ask("c")), asyncio.create_task(ask("c"))]
+    for _ in range(24):  # indexing never has fewer than one call waiting, each takes a second
+        tasks.append(asyncio.create_task(ask("i")))
+        await asyncio.sleep(0)
+        now[0] += 1
+        gate.release()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+    assert [i for i, name in enumerate(order) if name == "c"] == [9, 19]
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

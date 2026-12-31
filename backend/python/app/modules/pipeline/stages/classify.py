@@ -15,6 +15,7 @@ so re-indexing unchanged content costs no LLM call.
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Any, ClassVar, Protocol
 
 from app.config.constants.arangodb import DepartmentNames
@@ -224,12 +225,11 @@ class ClassifyStage:
         # the kept output is still in the state, so the retry restores again. Returning False instead would run the stage and call the model.
         return True
 
-    async def run(self, job: StageJob, io: ClassifyIO) -> StageResult:
+    def turn(self) -> AbstractAsyncContextManager[None]:
         # The consumer admits as many jobs as the model call cap may grow to; as many work as it lets through now.
-        async with indexing_llm_job():
-            return await self._run(job, io)
+        return indexing_llm_job()
 
-    async def _run(self, job: StageJob, io: ClassifyIO) -> StageResult:
+    async def run(self, job: StageJob, io: ClassifyIO) -> StageResult:
         record_ids = await io.current_record_ids(job)
         if not record_ids:
             return StageResult(outcome=StageOutcome.STALE)
