@@ -76,6 +76,7 @@ from app.connectors.core.sync.resume_claim import (
     run_start_stamp,
     start_clock_fields,
 )
+from app.connectors.core.sync.role_checks import check_roles_after_sync
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
     RecordOutcome,
@@ -2169,5 +2170,9 @@ async def run_sync_task(
         finally:
             # After the cleanup task copied the context, so its lines keep the run's fields.
             reset_log_fields(fields_token)
+            if outcome in (SyncRunOutcome.SUCCEEDED, SyncRunOutcome.PARTIAL):
+                check_roles_after_sync(
+                    graph_provider, getattr(getattr(connector, "data_entities_processor", None), "org_id", None), connector_id,
+                )
         if cancelled_while_ending:
             raise asyncio.CancelledError

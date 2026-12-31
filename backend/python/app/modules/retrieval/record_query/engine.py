@@ -84,6 +84,7 @@ from app.modules.retrieval.record_query.evaluate import (
     STATE_CATEGORY,
     aggregate_value,
     bounded_groups,
+    edge_may_be_untold,
     evaluate,
     field_value,
     is_work_item,
@@ -174,6 +175,8 @@ RESCAN_GROWTH = 4
 CANDIDATE_CEILING_FACTOR = 16
 WINDOW = 500
 DEADLINE_SECONDS = 20.0
+# How long a question whether anyone holds a role waits for the check which roles its connectors write (``role_carriers``).
+ROLE_CHECK_WAIT_SECONDS = 2.0
 _SERVER_GRACE_SECONDS = 2.0
 # A person id that names the user asking.
 SELF_ID = "me"
@@ -309,7 +312,9 @@ async def run_record_query(
                                      declarations=declarations, walk_node_cap=walk_node_cap, apps=apps_read)
     pushed = pushdown(query, attributes, holders_only=holders_only)
     parents = ParentAdmission(graph_provider, context, window) if (pushed.get("facts") or {}).get("parents") else None
-    carriers = await _role_carriers(graph_provider, context, query, connector_ids)
+    # Out of the query's own time, and at most a part of it.
+    carriers = await _role_carriers(graph_provider, context, query, connector_ids,
+                                    wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4))
     commenters_note = await _commenters_not_all_read(graph_provider, context, query, connector_ids)
     chat_authors_note = await _chat_authors_not_all_read(graph_provider, context, query, connector_ids)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
@@ -418,11 +423,15 @@ async def run_record_query(
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
     # Split only now, over admitted rows, so the count in the archived line tells of no record the user cannot read.
     admitted_rows, archived = split_archived(query, admitted_rows)
+    unchecked = _roles_unchecked(query, admitted_rows, carriers)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
-                     not_exact=[*_qualifiers(query, walk), *_roles_still_checked(query, admitted_rows, carriers), *commenters_note,
+                     not_exact=[*_qualifiers(query, walk), *([policy.ROLES_STILL_CHECKED] if unchecked else []), *commenters_note,
                                 *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
+    result.roles_unchecked = dict(unchecked)
+    if not result.total and not result.not_exact and not ROLE_EDGES.keys().isdisjoint(result.unknown):
+        result.not_exact.append(policy.ROLES_NOT_JUDGED)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -466,9 +475,9 @@ async def run_record_query(
     return result
 
 
-# What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the other of
+# What withholds "exact" without telling of a record that is not named: one speaks of a source in scope, the others of
 # records the answer counts as undecided.
-_NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED})
+_NOT_EXACT_OF_NO_OTHER = frozenset({policy.COMMENTERS_NOT_ALL_READ, policy.ROLES_STILL_CHECKED, policy.ROLES_NOT_JUDGED})
 
 
 def _tells_of_rows_alone(query: RecordQuery) -> bool:
@@ -692,25 +701,32 @@ def _parents_as_walks(query: RecordQuery) -> RecordQuery:
 
 async def _role_carriers(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+    *, wait_seconds: float,
 ) -> Mapping[str, frozenset[str]] | None:
     """For a query that asks whether anyone holds a role: the record types each connector writes each role for
-    (``role_carriers``); None when the query asks no such thing. A connector whose set is not known decides nothing,
-    so its records are unknown for the condition."""
-    if not any(isinstance(c, PersonCondition) and c.asks_missing for c in walk_conditions(query.where)):
+    (``role_carriers``); None when the query asks no such thing. A connector whose set is not known after ``wait_seconds``
+    decides nothing, so its records are unknown for the condition. The commenter role alone reads none and waits for none:
+    they never decide it."""
+    asked = {c.person.role for c in walk_conditions(query.where) if isinstance(c, PersonCondition) and c.asks_missing}
+    if not asked - {COMMENTER}:
         return None
-    return await known_role_carriers(graph_provider, context.org_id, connector_ids)
+    return await known_role_carriers(graph_provider, context.org_id, connector_ids, wait_seconds=wait_seconds)
 
 
-def _roles_still_checked(
+def _roles_unchecked(
     query: RecordQuery, rows: list[Row], carriers: Mapping[str, frozenset[str]] | None,
-) -> list[str]:
-    """The line that withholds "exact" while the roles of a connector are not known yet (``_role_carriers``) and one of its
-    records the user can open is undecided for that reason. Not for the commenter role: its carriers never decide it, so
-    asking again would not help, and ``_commenters_not_all_read`` speaks for it."""
-    if carriers is None:
-        return []
-    undecided = (settle(query.where, row).unknown_fields for row in rows if ROLE_CARRIERS not in row)
-    return [policy.ROLES_STILL_CHECKED] if any(not fields.isdisjoint(ROLE_EDGES.keys() - {COMMENTER}) for fields in undecided) else []
+) -> Counter[str]:
+    """How many of the records the user can open are undecided because the roles of their connector are not known yet
+    (``_role_carriers``), by role. Not for the commenter role: its carriers never decide it, so asking again would not
+    help, and ``_commenters_not_all_read`` speaks for it. Nor where a missing edge never says nobody holds the role
+    (``edge_may_be_untold``: a chat record's author): that record stays unknown after the check too."""
+    waiting: Counter[str] = Counter()
+    if carriers is not None:
+        for row in rows:
+            if ROLE_CARRIERS not in row:
+                roles = settle(query.where, row).unknown_fields & (ROLE_EDGES.keys() - {COMMENTER})
+                waiting.update(role for role in roles if not edge_may_be_untold(row, role_edges(role)))
+    return waiting
 
 
 def _partly_written_roles(context: EntityAccessContext, query: RecordQuery, connector_ids: list[str]) -> list[str]:
