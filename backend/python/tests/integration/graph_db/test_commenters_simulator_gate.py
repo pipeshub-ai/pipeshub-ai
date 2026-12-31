@@ -338,6 +338,18 @@ class Org:
         return result.total, COMMENTERS_NOT_ALL_READ in result.not_exact, rows
 
 
+def _accounts(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The people among truth entries: every account but an app, which is nobody."""
+    return [e for e in entries if e["account_type"] != "app"]
+
+
+def _matches(got: set[str], entries: list[dict[str, Any]]) -> bool:
+    """Whether the edges name exactly these people: the members by email, and one more edge for each account with no
+    address (a deleted account, a customer), which links to a person node."""
+    people = _accounts(entries)
+    return {g for g in got if "@" in g} == _people_in(people) and len(got) == len(people)
+
+
 def _people_in(entries: list[dict[str, Any]]) -> set[str]:
     """Emails of the people among truth entries (an app is nobody)."""
     return {e["email"].lower() for e in entries if e["account_type"] != "app" and e["email"]}
@@ -444,16 +456,17 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         records = {d["externalRecordId"]: d for d in await org.records(jira_id) if d.get("recordType") == "TICKET"}
         partial = []
         for issue in issues:
-            want = _people_in(truth[issue["key"]]["open"])
+            entries = truth[issue["key"]]["open"]
+            want = _accounts(entries)
             doc = records[str(issue["id"])]
             got = await org.commenters(doc["id"])
             stored_doc = await org.doc(doc["id"])
-            assert stored_doc.get(COMMENTER_COUNT_FIELD) == len(want), (stage, issue["key"])
+            assert stored_doc.get(COMMENTER_COUNT_FIELD) == len(want), (stage, issue["key"], want, sorted(got))
             if len(want) <= MAX_COMMENTERS_PER_RECORD:
-                assert got == want, (stage, issue["key"], sorted(got ^ want))
+                assert _matches(got, entries), (stage, issue["key"], want, sorted(got))
                 assert stored_doc.get(COMMENTERS_PARTIAL_FIELD) is False, (stage, issue["key"])
             else:
-                assert len(got) == MAX_COMMENTERS_PER_RECORD and got <= want, (stage, issue["key"])
+                assert len(got) == MAX_COMMENTERS_PER_RECORD and {g for g in got if "@" in g} <= _people_in(want)
                 assert stored_doc.get(COMMENTERS_PARTIAL_FIELD) is True, (stage, issue["key"])
                 partial.append(issue["key"])
         assert partial == [capped["key"]], (stage, partial)
@@ -472,7 +485,8 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         assert email in _people_in(hushed_truth["restricted_only"]) and email not in _people_in(hushed_truth["open"])
         assert email not in await org.commenters(hushed_doc["id"])
     assert app in {e["account_id"] for e in hushed_truth["open"]}
-    assert (await org.doc(hushed_doc["id"]))[COMMENTER_COUNT_FIELD] == len(_people_in(hushed_truth["open"]))
+    assert (await org.doc(hushed_doc["id"]))[COMMENTER_COUNT_FIELD] == len(_accounts(hushed_truth["open"]))
+    assert _matches(await org.commenters(hushed_doc["id"]), hushed_truth["open"])
     text = await org.stream(jira, str(hushed["id"]))
     for person in (restricted_person, internal_person):
         assert person["display_name"] not in text, person["account_id"]
@@ -541,9 +555,10 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         if d["id"] == held_back["id"]:
             assert stored_doc.get(COMMENTER_COUNT_FIELD) is None and stored_doc.get(COMMENTERS_PARTIAL_FIELD) is True
             continue
-        want = _people_in(ctruth[d["externalRecordId"]]["commenters"])
-        assert stored_doc.get(COMMENTER_COUNT_FIELD) == len(want), d["externalRecordId"]
-        assert await org.commenters(d["id"]) == want, d["externalRecordId"]
+        entries = ctruth[d["externalRecordId"]]["commenters"]
+        got = await org.commenters(d["id"])
+        assert stored_doc.get(COMMENTER_COUNT_FIELD) == len(_accounts(entries)), (d["externalRecordId"], entries, got)
+        assert _matches(got, entries), (d["externalRecordId"], entries, sorted(got))
         assert stored_doc.get(COMMENTERS_PARTIAL_FIELD) is False, d["externalRecordId"]
     assert conf_app in {e["account_id"] for e in ctruth[app_page["externalRecordId"]]["commenters"]}
     assert gone_person["email"].lower() in await org.commenters(app_page["id"])
@@ -552,8 +567,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     assert (await org.ask(asker, [conf_id], {"person": {"ids": [anyone]}}))[1] is True, "a page not streamed yet"
     assert (await org.ask(asker, [jira_id], _commenter(uk), in_b))[1] is False, "Jira alone"
     await org.stream(confluence, held_back["externalRecordId"])
-    want = _people_in(ctruth[held_back["externalRecordId"]]["commenters"])
-    assert await org.commenters(held_back["id"]) == want
+    assert _matches(await org.commenters(held_back["id"]), ctruth[held_back["externalRecordId"]]["commenters"])
     assert (await org.ask(asker, [conf_id], {"person": {"ids": [anyone]}}))[1] is False, "every page streamed"
 
     # A comment removed at the source: the next stream takes its author out.
