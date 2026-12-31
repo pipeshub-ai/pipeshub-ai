@@ -1,5 +1,5 @@
-"""The commenter probe's scan on Neo4j and ArangoDB: it starts from the org's marked records by the store's index of them,
-and every record it keeps is marked. PostgreSQL's is pinned in ``test_postgres_record_query.py``."""
+"""The commenter probe's scan on Neo4j and ArangoDB: the question's own scan, keeping the records whose mark is true or
+absent. PostgreSQL's is pinned in ``test_postgres_record_query.py``."""
 from __future__ import annotations
 
 from unittest.mock import MagicMock
