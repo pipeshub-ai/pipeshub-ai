@@ -240,6 +240,13 @@ def test_a_thread_is_unknown_without_its_mailbox_and_its_key_keeps_case() -> Non
     assert _verdict({"field": "thread", "in": ["mbx-1:AAQkThRead"]}, _mail("m4", mailboxId="mbx-2")) is False
 
 
+@pytest.mark.parametrize(("name", "prop"), [("sender_address", "fromAddress"), ("sender_domain", "fromDomain"),
+                                             ("thread", "threadId"), ("thread", "mailboxId")])
+def test_a_blank_stored_text_is_not_stored_so_unknown(name: str, prop: str) -> None:
+    assert field_value(_mail("m", **{prop: ""}), name) is None
+    assert _verdict({"field": name, "in": [ASKED[name]]}, _mail("m", **{prop: ""})) is None
+
+
 def test_a_thread_key_splits_on_its_first_separator() -> None:
     key = record_fields.thread_key("mbx", "a:b")
     assert key == "mbx:a:b" and record_fields.split_thread_key(key) == ("mbx", "a:b")
@@ -273,6 +280,19 @@ def test_grouping_by_a_recipient_domain_puts_a_mail_not_read_with_the_unknown() 
     assert [(g.key, g.count) for g in result.groups] == [("partner.example", 1)]
     assert sorted((g.label, g.count) for g in result.unassigned) == [
         ("(no recipient_domain)", 1), ("unknown (recipient_domain not read)", 1)]
+
+
+@pytest.mark.parametrize("name", ["recipient_address", "recipient_domain"])
+@pytest.mark.parametrize(("size", "more"), [(MAIL_LIST_CUT_AT - 1, False), (MAIL_LIST_CUT_AT, True)])
+def test_a_grouping_by_recipients_says_more_groups_may_exist_only_past_a_cut_list(name: str, size: int,
+                                                                                  more: bool) -> None:
+    prop = "recipientDomains" if name == "recipient_domain" else "toAddresses"
+    # One value written over and over: one group shown, so only the cut can say another may exist.
+    many = [BOB if prop == "toAddresses" else "partner.example"] * size
+    rows = [_mail("m1", **{prop: many})]
+    result = engine._result(q(group_by={"field": name}), rows, approximate=False, app_names={})
+    assert len(result.groups) == 1
+    assert result.other_groups_at_least is more
 
 
 # ---------------------------------------------------------------- content_state for mail
@@ -428,6 +448,37 @@ def test_the_neo4j_and_arangodb_prunes_name_only_closed_properties() -> None:
     assert "IS_ARRAY(m.toAddresses)" in aql and "LENGTH(m.toAddresses) >= @mail_cut" in aql
 
 
+def test_every_store_holds_a_blank_text_property_as_not_stored() -> None:
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+    entry = {"properties": ["threadId"], "values": ["t1"]}
+    assert "m.threadId <> ''" in Neo4jProvider._record_query_mail_miss(entry, "mail_0_0", {})
+    assert "m.threadId != \"\"" in ArangoHTTPProvider._record_query_mail_miss(entry, "mail_0_0", {})
+    assert "m.doc->'threadId' <> '\"\"'" in pg._mail_miss(Params(["org"]), entry)
+    # A boolean is never blank text.
+    flag = {"properties": ["hasAttachments"], "values": [True]}
+    assert "<> ''" not in Neo4jProvider._record_query_mail_miss(flag, "mail_0_0", {})
+    assert '!= ""' not in ArangoHTTPProvider._record_query_mail_miss(flag, "mail_0_0", {})
+    assert "'\"\"'" not in pg._mail_miss(Params(["org"]), flag)
+
+
+@pytest.mark.parametrize("entry", [{"properties": ["fromDomain"], "values": ["acme.com"]},
+                                   {"properties": ["hasAttachments"], "values": [True]}])
+def test_the_cut_is_bound_only_where_a_list_is_read(entry: dict[str, Any]) -> None:
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+    for build, mark in ((ArangoHTTPProvider._record_query_mail_miss, "@"), (Neo4jProvider._record_query_mail_miss, "$")):
+        bound: dict[str, Any] = {}
+        text = build(entry, "mail_0_0", bound)
+        # ArangoDB refuses a query that binds a name it does not read.
+        assert {n for n in bound} == set(re.findall(rf"\{mark}(\w+)", text)), text
+    listed: dict[str, Any] = {}
+    ArangoHTTPProvider._record_query_mail_miss({"properties": ["toAddresses"], "values": ["a@b.c"]}, "mail_0_0", listed)
+    assert listed["mail_cut"] == MAIL_LIST_CUT_AT
+
+
 def test_every_store_reads_the_same_mail_part() -> None:
     from app.services.graph_db.arango import arango_http_provider
     from app.services.graph_db.neo4j import neo4j_provider
@@ -450,9 +501,15 @@ def test_the_base_text_lists_no_lazy_field_and_points_to_describe_mail() -> None
         assert not re.search(rf"\b{name}\b", base), name
         assert not re.search(rf"\b{name}\b", work_guide()), name
     assert LAZY_FIELDS_POINTER == ('Fields that only one record type has are not listed: pass describe=["MAIL"] (a record '
-                                   "type) for mail's sender, recipient, subject, attachment, read, flag, importance and "
-                                   "thread fields.")
+                                   "type) for mail's sender, recipient, subject, attachment and thread fields.")
     assert LAZY_TYPES == MAIL_TYPES
+
+
+def test_the_pointer_promises_only_fields_describe_mail_lists() -> None:
+    named = re.search(r"for mail's (.+) fields\.$", LAZY_FIELDS_POINTER).group(1).replace(" and ", ", ").split(", ")
+    lazy = [n for n, f in FIELDS.items() if f.lazy]
+    assert all(any(word in n.split("_") for n in lazy) for word in named), named
+    assert all(any(word in n.split("_") for word in named) for n in lazy), lazy
 
 
 def test_describe_mail_lists_the_mail_fields_and_the_recipes_from_the_registry() -> None:
