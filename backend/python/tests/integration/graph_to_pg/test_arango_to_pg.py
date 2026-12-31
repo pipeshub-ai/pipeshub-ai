@@ -510,6 +510,25 @@ async def test_pages_read_every_key_once_where_byte_and_language_order_differ(ri
     assert await client.delete_collection(coll)
 
 
+async def test_links_to_categories_are_copied_after_them_and_one_to_a_lost_category_is_refused_alone(rig: Rig, capsys) -> None:
+    records = await rig.aql("FOR r IN records SORT r._key LIMIT 5 RETURN r._id")
+    now = 1_700_000_000_000
+    for coll, edges in (("topics", "belongsToTopic"), ("languages", "belongsToLanguage")):      # both links sort before their nodes
+        await rig.aql("INSERT {_key: 'kept', name: 'Kept'} INTO @@c", {"@c": coll})
+        await rig.aql("FOR r IN @r INSERT {_from: r, _to: @t, createdAtTimestamp: @n} INTO @@e",
+                      {"r": records, "t": f"{coll}/kept", "n": now, "@e": edges})
+    await rig.aql("INSERT {_from: @r, _to: 'topics/lost', createdAtTimestamp: @n} INTO belongsToTopic", {"r": records[0], "n": now})
+    await rig.mode("readonly")
+    code, report = await rig.run(capsys, "bulk", "--offline")
+    assert code == 3 and report["refused"] == report["unaccepted"] == 1, report
+    [row] = report["refused_rows"]
+    assert "topics" in row["row"] and "lost" in row["row"] and "not in PostgreSQL" in row["refused_because"]
+    code, report = await rig.run(capsys, "verify")
+    assert code == 3 and [(json.loads(d["row"])[1], d["diff"]) for d in report["diffs"]] == [("belongsToTopic", "missing")], report
+    assert report["collections"]["edge:belongsToLanguage"] == {"source": 5, "target": 5}
+    assert report["collections"]["edge:belongsToTopic"] == {"source": 6, "target": 5}
+
+
 async def test_a_row_postgres_refuses_stops_the_copy_unless_accepted(rig: Rig, capsys, tmp_path) -> None:
     user = (await rig.aql("FOR u IN users SORT u._key LIMIT 1 RETURN u._id"))[0]
     app = (await rig.aql("FOR a IN apps SORT a._key LIMIT 1 RETURN a._id"))[0]

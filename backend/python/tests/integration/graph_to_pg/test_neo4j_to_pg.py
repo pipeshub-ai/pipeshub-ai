@@ -283,7 +283,7 @@ async def test_a_link_reference_without_a_key_is_refused_before_anything_is_copi
 async def _first_hub_page(rig: Neo4jRig) -> tuple[int, str, str]:
     """Where a one-worker copy first stops inside a start node: the pages with rows up to it, its stream and its cursor."""
     reader, pages = rig.reader(), 0
-    for s in await reader.streams():
+    for s in sorted(await reader.streams(), key=lambda s: s.kind != NODE):      # nodes first, as bulk copies them
         after = None
         while True:
             p = await reader.page(s, after, stage.PAGE[s.kind])
@@ -305,7 +305,7 @@ async def test_a_copy_stopped_after_a_batch_goes_on_from_its_checkpoints_to_the_
         stop, workers = 1, "2"
     else:
         stop, stream, cursor = await _first_hub_page(rig)
-        workers, hub = "1", (stream, cursor)                                   # one worker reads the streams in order, so the stop is known
+        workers, hub = "1", (stream, cursor)                                   # one worker reads the streams one by one, so the stop is known
     code, report = await rig.run(capsys, "bulk", "--offline", "--workers", workers, "--stop-after-batches", str(stop))
     assert (code, report["stopped_after"]) == (1, stop)
     _, status = await rig.run(capsys, "status")

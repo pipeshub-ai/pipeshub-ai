@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 JOB = "graph-to-pg"
+_NO_TARGET = "{}: the node it links to is not in PostgreSQL: the source does not have it (delete the link there and copy again), or it was refused too"
 
 _CENSUS_NODES = "/* pipeshub:graph_to_pg.census_nodes */ SELECT n.coll, count(*) AS n FROM graph.nodes n WHERE n.org_id = $1 GROUP BY n.coll"
 _CENSUS_EDGES = "/* pipeshub:graph_to_pg.census_edges */ SELECT e.coll, count(*) AS n FROM graph.edges e WHERE e.org_id = $1 GROUP BY e.coll"
@@ -85,14 +86,15 @@ class PgGraphWriter:
             return refused + await self._write_edges(edges, coll)
 
     async def _write_edges(self, edges: list[tuple[str, dict[str, Any]]], coll: str) -> list[tuple[str, str]]:
-        """The provider refuses a whole batch for one link to a category, topic or language that does not exist: halve it down to that link."""
+        """The provider refuses a whole batch for a link to a category, topic or language that does not exist: those links are left out."""
         try:
             await self._p.batch_create_edges([e for _, e in edges], coll)
-        except TaxonomyNodeGoneError:
-            if len(edges) == 1:
-                return [(edges[0][0], f"{coll}: the node it links to is not in PostgreSQL (the source does not have it, or it was refused)")]
-            half = len(edges) // 2
-            return await self._write_edges(edges[:half], coll) + await self._write_edges(edges[half:], coll)
+        except TaxonomyNodeGoneError as e:
+            lost = {ident for ident, d in edges if (d["to_collection"], d["to_id"]) in e.nodes}
+            if not lost:
+                raise
+            await self._p.batch_create_edges([d for ident, d in edges if ident not in lost], coll)
+            return [(ident, _NO_TARGET.format(coll)) for ident, _ in edges if ident in lost]
         return []
 
 

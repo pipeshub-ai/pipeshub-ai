@@ -1,6 +1,7 @@
 """The copy's row shape, fold, command line and bulk bookkeeping, without a store."""
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import json
@@ -96,8 +97,8 @@ async def test_a_link_to_a_category_the_source_lost_is_refused_alone() -> None:
     kept: list[str] = []
 
     async def create(edges: list[dict], _coll: str) -> None:
-        if any(e["to_id"] == "gone" for e in edges):
-            raise TaxonomyNodeGoneError("1 of the taxonomy nodes to link are gone")
+        if gone := {(e["to_collection"], e["to_id"]) for e in edges if e["to_id"] == "gone"}:
+            raise TaxonomyNodeGoneError("1 of the taxonomy nodes to link are gone", frozenset(gone))
         kept.extend(e["from_id"] for e in edges)
 
     rows = [edge_row("belongsToTopic", {"_from": f"records/r{i}", "_to": f"topics/{'gone' if i == 3 else 't'}", "createdAtTimestamp": 1}) for i in range(7)]
@@ -334,8 +335,9 @@ async def test_every_node_is_written_before_the_first_edge(monkeypatch: pytest.M
         return []
 
     async def page(stream: Stream, after: str | None, limit: int) -> Page:
-        if stream.kind == NODE:
-            return Page([node_row(stream.coll, {"_key": "k"})], None)
+        if stream.kind == NODE:      # two pages, and a turn for the other streams: an edge must wait for the last node, not the first
+            await asyncio.sleep(0)
+            return Page([node_row(stream.coll, {"_key": after or "a"})], None if after else "b")
         return Page([edge_row(stream.coll, {"_from": "records/r", "_to": "topics/k"})], None)
     monkeypatch.setattr(stage_mod.PgGraphWriter, "write", write)
     monkeypatch.setattr(stage.s.reader, "streams", AsyncMock(return_value=[
@@ -343,7 +345,7 @@ async def test_every_node_is_written_before_the_first_edge(monkeypatch: pytest.M
     monkeypatch.setattr(stage.s.reader, "page", page)
     monkeypatch.setattr(stage.s.jobs, "save", AsyncMock())
     await stage.bulk(workers=4)
-    assert order == [NODE, NODE, EDGE, EDGE]
+    assert order == [NODE] * 4 + [EDGE] * 2
 
 
 async def test_a_job_whose_refusals_have_no_reason_yet_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
