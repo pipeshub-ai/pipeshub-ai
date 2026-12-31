@@ -129,7 +129,18 @@ CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
 CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
 FLAG_VALUES = ("TRUE", "FALSE")
 
-FIELDS: dict[str, RecordField] = {f.name: f for f in (
+def by_name(fields: tuple[RecordField, ...]) -> dict[str, RecordField]:
+    """The registry, keyed by name. A taken name raises: a dict built from the tuple would keep the later field and
+    drop the earlier one unseen."""
+    out: dict[str, RecordField] = {}
+    for f in fields:
+        if f.name in out:
+            raise ValueError(f"record field {f.name!r} is registered twice")
+        out[f.name] = f
+    return out
+
+
+FIELDS: dict[str, RecordField] = by_name((
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
                 description="the system the record came from, e.g. JIRA, ZENDESK, SALESFORCE"),
     RecordField("record_type", FieldKind.VALUE, Store.RECORD, "recordType", None,
@@ -284,15 +295,17 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="the record directly above this one in its source's hierarchy (a story's epic, a "
                             'sub-task\'s story, a page\'s parent page): "in": [record ids] is their direct children '
                             '(as inside at depth 1), "missing": true is records with no parent you can open'),
-)}
+))
 
 # Fields only an extension's resolution names, never offered to the model. They
 # are kept out of FIELDS, so the find_records description, describe, the record
 # index and domain-pack aliases never list them; only their exact name reaches them.
-INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
+INTERNAL_FIELDS: dict[str, RecordField] = by_name((
     RecordField("iteration_id", FieldKind.VALUE, Store.TICKET, "iterationIds", TICKET_TYPES, multi=True,
                 description="the external record ids of the ITERATION records a ticket's iterations name"),
-)}
+))
+if _shared := set(FIELDS) & set(INTERNAL_FIELDS):
+    raise ValueError(f"record fields {sorted(_shared)!r} are both offered and internal")
 
 # A file's own facts: a question on one is about files, so it scans FILE records only (``pushdown``).
 FILE_FIELDS: frozenset[str] = frozenset({"extension", "size_bytes", "mime_type"})
