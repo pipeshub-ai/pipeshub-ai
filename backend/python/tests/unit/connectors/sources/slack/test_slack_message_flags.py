@@ -55,3 +55,29 @@ def test_the_record_document_holds_the_flags_only_when_decided() -> None:
     unsaid = MessageRecord(**base).to_arango_record()
     # Never a null: every store merges a record update, so a writer that did not decide them keeps what was stored.
     assert not {"hasAttachments", "hasLinks", "hasEdits"} & set(unsaid)
+
+
+_RICH_LINK = {"type": "rich_text", "elements": [{"type": "rich_text_list", "elements": [
+    {"type": "rich_text_section", "elements": [{"type": "link", "url": "https://example.com/a", "text": "a"}]}]}]}
+
+
+@pytest.mark.parametrize("message", [
+    # An app's message can carry its link only in blocks (a rich_text link element, at any depth, or mrkdwn text).
+    {"text": "", "blocks": [_RICH_LINK]},
+    {"text": "see below", "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "<https://example.com|x>"}}]},
+    # Or only in a legacy attachment: its title link, or a web address in its text.
+    {"text": "", "attachments": [{"title": "Build 7", "title_link": "https://ci.example.com/7"}]},
+    {"text": "", "attachments": [{"text": "log at <https://ci.example.com/7/log>"}]},
+])
+def test_a_link_held_in_blocks_or_a_legacy_attachment_counts(message: dict) -> None:
+    assert has_links([message]) is True
+
+
+@pytest.mark.parametrize("message", [
+    {"text": "hi", "blocks": [{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [
+        {"type": "user", "user_id": "U1"}, {"type": "text", "text": "example.com"}]}]}]},
+    {"text": "", "attachments": [{"title": "no link", "text": "<@U1> and <mailto:a@example.com|a>"}]},
+    {"text": "", "blocks": [{"type": "section", "text": {"type": "plain_text", "text": "https://example.com"}}]},
+])
+def test_blocks_and_attachments_without_a_web_address_hold_no_link(message: dict) -> None:
+    assert has_links([message]) is False
