@@ -146,10 +146,10 @@ def _walking(connector: Any, points: _Points) -> list[dict[str, Any]]:  # noqa: 
 
     async def fetch(_key: str, _pid: str, _users: object, last_sync_time: object = None,
                     resume_from_timestamp: object = None, **kw: object) -> AsyncIterator:
-        if kw.get("issue_ids") or kw.get("parent_ids") or kw.get("stored_only"):
+        if kw.get("issue_ids") or kw.get("parent_ids") or (kw.get("stored_only") and not kw.get("rebuild_unchanged")):
             return
         asked.append({"since": resume_from_timestamp, "last_sync_time": last_sync_time,
-                      "every_issue": kw.get("is_new_project")})
+                      "every_issue": bool(kw.get("rebuild_unchanged")), "stored_too": bool(kw.get("stored_only"))})
         yield [], False, 1_700_000_100_000
 
     connector._fetch_issues_batched = fetch
@@ -167,7 +167,7 @@ async def test_the_next_sync_lists_an_owed_project_whole_and_clears_it_only_afte
     project = MagicMock(short_name="PROJ", external_group_id="P1")
 
     stats = await connector._sync_project_issues(project, [], 1)
-    assert asked[-1] == {"since": None, "last_sync_time": None, "every_issue": True}
+    assert asked[-1] == {"since": None, "last_sync_time": None, "every_issue": True, "stored_too": True}
     assert stats["listed_whole"] and not stats["is_new_project"]
     assert points.saved["project_PROJ"]["attributes_reread"] == "t1"
 
@@ -185,7 +185,7 @@ async def test_a_listing_that_does_not_complete_leaves_the_project_owed() -> Non
     _walking(connector, points)
 
     async def stops(*_a: object, **kw: object) -> AsyncIterator:
-        if kw.get("issue_ids") or kw.get("parent_ids") or kw.get("stored_only"):
+        if kw.get("issue_ids") or kw.get("parent_ids") or (kw.get("stored_only") and not kw.get("rebuild_unchanged")):
             return
         raise ConnectionError("Jira down")
         yield  # pragma: no cover
@@ -342,3 +342,57 @@ async def test_listings_split_over_two_runs_index_chunk_one_but_not_the_values_p
         "listed_whole_project_ids": {"P2"}, "reread_covered_project_ids": {"P1", "P2"}, "failed_project_keys": []})
     assert recorded == [False, True]
     assert (first, second) == (False, False), "the passes read only this run's issues"
+
+
+def _ticket(issue_id: str, *, changed: bool) -> tuple[Any, list, bool]:
+    ticket = MagicMock(spec=jira.TicketRecord)
+    ticket.external_record_id = issue_id
+    return ticket, [], changed
+
+
+@pytest.mark.asyncio
+async def test_a_retype_listing_reads_every_stored_issue_and_settles_the_children_of_changed_parents() -> None:
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    points = _with_points(connector)
+    _owed_project(points)
+    _walking(connector, points)
+    listing: list[dict[str, Any]] = []
+
+    async def fetch(*_a: object, **kw: Any) -> AsyncIterator:  # noqa: ANN401
+        if kw.get("issue_ids") or kw.get("parent_ids") or (kw.get("stored_only") and not kw.get("rebuild_unchanged")):
+            return
+        listing.append(kw)
+        connector._subtask_ids.add("30")  # a sub-task names no children
+        yield [_ticket("10", changed=True), _ticket("20", changed=False), _ticket("30", changed=True)], False, 5
+
+    connector._fetch_issues_batched = fetch
+    await connector._sync_project_issues(MagicMock(short_name="PROJ", external_group_id="P1"), [], 1)
+
+    (kw,) = listing
+    assert kw["stored_only"] and kw["rebuild_unchanged"] and not kw["is_new_project"]
+    settled = [c.args[4] for c in connector._settle_subtasks.await_args_list]
+    assert settled == [["10"]], "the changed parent's children, never the unchanged one's or a sub-task's"
+
+
+@pytest.mark.asyncio
+async def test_a_stored_issue_the_date_filters_now_leave_out_is_built_in_the_retype_listing() -> None:
+    from tests.unit.connectors.sources.test_jira_cloud_connector import (
+        _make_connector,
+        _make_issue,
+    )
+
+    connector = _make_connector()
+    connector.site_url = "https://company.atlassian.net"
+    connector.indexing_filters = None
+    connector._date_filters_admit = MagicMock(return_value=False)
+    existing = MagicMock(id="rec-1", version=1, is_placeholder=False, source_updated_at=1705401045000)
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
+    connector._handle_attachment_deletions_from_changelog = AsyncMock(return_value=[])
+    connector._fetch_issue_attachments = AsyncMock(return_value=[])
+    issue = _make_issue(updated="2024-01-16T10:30:45.000+0000")
+
+    built, _ = await connector._build_issue_records([issue], "proj-1", [], stored_only=True, rebuild_unchanged=True)
+    assert built and built[0][2] is False
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+    unstored, _ = await connector._build_issue_records([issue], "proj-1", [], stored_only=True, rebuild_unchanged=True)
+    assert unstored == [], "an issue never stored still waits for the filters to let it in"

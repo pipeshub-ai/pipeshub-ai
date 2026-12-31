@@ -134,7 +134,8 @@ def _query_answer(rows: list[dict[str, Any]], *, more: str | None = None) -> Sim
     return SimpleNamespace(success=True, status_code=200, error=None, data=SimpleNamespace(json=lambda: body))
 
 
-DEAL_ROW = world.ROWS[3]
+ANSWERED_EDIT = "2023-11-14T22:13:00.000Z"
+DEAL_ROW = {**copy.deepcopy(world.ROWS[3]), "last_edited_time": ANSWERED_EDIT}
 SECOND_DEAL = {**copy.deepcopy(DEAL_ROW), "id": "row-deal-2"}
 
 
@@ -220,4 +221,29 @@ async def test_a_refused_token_reaches_the_sync_to_be_refreshed() -> None:
     connector, points = await _owing_deals([refused])
     with pytest.raises(connector_module.ApiCallError):
         await connector._reread_owed_data_sources()
+    assert _owed(connector, points) == [world.DS_DEALS]
+
+
+@pytest.mark.usefixtures("writing", "floor")
+async def test_the_values_are_stamped_with_the_answer_s_version_not_the_stored_row_s() -> None:
+    newer = connector_module._row_read_version(1_700_000_040_000, 1_700_000_045_000)
+    connector, points = await _owing_deals([_answer([DEAL_ROW])])
+    stored = _row_record(DEAL_ROW)
+    stored.source_version = newer  # a reindex stored a later read between the query and the lookup
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
+
+    await connector._reread_owed_data_sources()
+
+    (read,) = connector.data_entities_processor.data_store_provider.write_claim_chunk.await_args.args[3]
+    edited = connector_module.parse_timestamp(ANSWERED_EDIT)
+    assert edited <= read.read_at < edited + 60_000 < newer
+    assert _owed(connector, points) == []
+
+
+@pytest.mark.usefixtures("writing", "floor")
+async def test_a_row_answered_without_its_edit_time_leaves_the_data_source_owed() -> None:
+    bare = {k: v for k, v in DEAL_ROW.items() if k != "last_edited_time"}
+    connector, points = await _owing_deals([_answer([bare])])
+    await connector._reread_owed_data_sources()
+    assert not connector.data_entities_processor.data_store_provider.write_claim_chunk.await_count
     assert _owed(connector, points) == [world.DS_DEALS]

@@ -224,3 +224,33 @@ async def test_a_repository_listed_whole_in_an_earlier_run_counts_toward_coverag
     await labels.record_coverage()
     stored = await cov.CoverageStore(c.config_service).load(ORG, CONNECTOR)
     assert set(stored.values()) == {cov.INDEXED}
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_another_repository_s_failed_claim_write_does_not_keep_this_one_from_being_listed_whole() -> None:
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": None})
+    labels = c.label_attributes
+    labels.claims_unwritten, labels.claim_write_failures = True, 1  # an earlier repository's write failed this run
+
+    assert await sync.fetch_issues_batched(repo) is True
+
+    assert store.data[API][la.LISTED_WHOLE] is True
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_sweep_whose_own_claim_write_failed_is_not_marked_listed_whole() -> None:
+    c = _connector()
+    repo, sync, store = _owing_sweep(c, {"last_sync_time": None})
+    write = c.label_attributes.write_claims
+
+    async def failing(records: Any) -> bool:  # noqa: ANN401
+        await write(records)
+        c.label_attributes.claims_unwritten = True
+        c.label_attributes.claim_write_failures += 1
+        return True  # the sweep goes on, as when only part of a batch's claims failed
+
+    c.label_attributes.write_claims = failing
+    await sync.fetch_issues_batched(repo)
+
+    assert not store.data[API].get(la.LISTED_WHOLE)
