@@ -451,11 +451,12 @@ def _owner_view(state: Mapping[str, Any]) -> dict[str, Any]:
     label = label_from_wire(state.get("history_label"))
     given = {s.record_id for s in label.sources if s.record_id} if label is not None else set()
     used, may_lack = _answers_used(state), _answers_used(state, "mayLack")
-    given |= used & may_lack
+    # What only a query's figures rest on is no source its owner, who asked for them, has to keep access to.
+    tallied = _answers_used(state, "tallied")
+    given = (given - tallied) | (used & may_lack)
     session = state.get(_SESSION_KEY)
     as_agent = knowledge_user_id_of(state) != str(artifact_owner_id(state) or "")
-    # What only a query's figures rest on is no source its owner, who asked for them, has to keep access to.
-    not_theirs = may_lack | _answers_used(state, "tallied")
+    not_theirs = may_lack | tallied
     opened = [rid for rid in _ids_given(state, "recordIds") if rid not in not_theirs]
     if as_agent:
         # What came with this turn's question: any other run reads that as the person, and so names it itself.

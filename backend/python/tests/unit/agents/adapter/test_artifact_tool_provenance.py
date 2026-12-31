@@ -138,7 +138,7 @@ async def test_an_update_with_unknown_sources_is_hidden_and_the_version_before_s
     assert await _open_versions(graph, READER, artifact) == [1]
 
 
-@pytest.mark.parametrize("told", ["in this turn", "in an earlier one"])
+@pytest.mark.parametrize("told", ["in this turn", "in an earlier one", "in an earlier one, with its label"])
 async def test_a_file_a_figure_went_into_is_shown_to_who_opens_all_it_rests_on_and_stays_its_maker_s(told: str) -> None:
     graph, blobs, access = _world({"reader": {"rec-A", "rec-R"}, "outsider": {"rec-A"}})
     query = {"tool_name": "knowledgegraph__find_records", "status": "success"}
@@ -147,6 +147,8 @@ async def test_a_file_a_figure_went_into_is_shown_to_who_opens_all_it_rests_on_a
         remember_tallied(state, ["rec-R"])
     else:
         state["sources_given"] = {"recordIds": ["rec-R"], "tallied": ["rec-R"], "complete": True}
+        if told.endswith("label"):
+            state["history_label"] = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-R"}]}
     artifact = await _save(state)
     owner = Actor(org_id=ORG, user_id="owner")
     assert await _status(access, READER, artifact) == await _status(access, owner, artifact) == "readable"

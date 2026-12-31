@@ -2938,9 +2938,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // An answer that says nothing of where it came from. A bare error is the product's own words.
   const namesNoSource = (m: M): boolean =>
     (m.citations ?? []).length === 0 &&
-    readByAsker(
-      parseSourcesRead((withReads(m) as { sourcesRead?: unknown }).sourcesRead),
-    ).length === 0 &&
+    (parseSourcesRead((withReads(m) as { sourcesRead?: unknown }).sourcesRead)
+      ?.recordIds.length ?? 0) === 0 &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
   // What the viewer brought themselves. A row that names nobody does not say so in another person's chat, nor when copied.
   const broughtByViewer = broughtByAsker(
