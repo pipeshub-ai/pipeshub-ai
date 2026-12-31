@@ -107,6 +107,8 @@ describe('dashboards API: what is counted', () => {
       [{ status: 503, body: { detail: 'secret host' } }, 'unavailable'],
       [{ status: 500, body: { detail: 'secret host' } }, 'unavailable'],
       [{ status: 404, body: { detail: 'Not Found' } }, 'unavailable'],
+      [{ status: 204 }, 'unavailable'],
+      [{ status: 202, body: { tiles: [] } }, 'unavailable'],
       [{ body: 'text' }, 'unavailable'],
       [{ body: new RawBody('<html>secret host</html>') }, 'unavailable'],
       [{ body: new RawBody('{"tiles": [') }, 'unavailable'],
@@ -191,7 +193,7 @@ describe('dashboards API: what is counted', () => {
     });
 
     it('its failure, its own switch and an answer that is none are "try again", never "no such dashboard"', async () => {
-      const answers: Array<[number, unknown]> = [[503, { detail: 'secret host', details: { reasonCode: 'unavailable' } }], [404, { detail: 'Not Found' }], [200, 'text'], [200, null], [200, {}], [200, { tiles: 'x' }], [200, new RawBody('<html>secret host</html>')]];
+      const answers: Array<[number, unknown]> = [[503, { detail: 'secret host', details: { reasonCode: 'unavailable' } }], [404, { detail: 'Not Found' }], [204, undefined], [202, { tiles: [] }], [200, 'text'], [200, null], [200, {}], [200, { tiles: 'x' }], [200, new RawBody('<html>secret host</html>')]];
       for (const [status, body] of answers) {
         api.answer = () => ({ status, body });
         const got = await results();
@@ -251,6 +253,15 @@ describe('dashboards API: what is counted', () => {
       for (const { method, path, body } of [...calls, { method: 'GET', path: '/nobody?timezone=UTC', body: undefined }, { method: 'POST', path: `/${DASHBOARD}/results`, body: {} }]) {
         const got = await api.call(method, path, headers, body);
         expect(got.headers['cache-control'], `${method} ${path} ${String(got.status)}`).to.equal('no-store');
+      }
+  });
+
+  it('nor the refusal of a body that cannot be read, which comes before the routes', async () => {
+    const [malformed, tooLarge] = [new RawBody('{"definition":'), new RawBody(JSON.stringify({ definition: 'x'.repeat(10 * 1024 * 1024) }))];
+    for (const { method, path } of OPERATIONS(DASHBOARD, twoTiles()).filter(({ body }) => body !== undefined))
+      for (const [body, status] of [[malformed, 400], [tooLarge, 413]] as const) {
+        const got = await api.call(method, path, as(), body);
+        expect([got.status, got.headers['cache-control']], `${method} ${path}`).to.deep.equal([status, 'no-store']);
       }
   });
 

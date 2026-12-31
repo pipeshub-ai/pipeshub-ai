@@ -1,5 +1,5 @@
-import type { RequestHandler, Router } from 'express';
-import { servingRouter } from '../../libs/http/serving-router';
+import type { ErrorRequestHandler, RequestHandler, Router } from 'express';
+import { servesNoRoute, servingRouter } from '../../libs/http/serving-router';
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { Logger } from '../../libs/services/logger.service';
 import { claimedOrgId } from '../agent-harness/transport/harness-switch';
@@ -70,3 +70,21 @@ export const whenDashboardsAreOn = (
       else next();
     }, next);
   }, router);
+
+/**
+ * For straight after the app's body parsers: a body they cannot read is refused before the router, and where dashboards are served
+ * that answer is no more to be kept than the router's own. Anywhere else it stays as for an unknown address.
+ */
+export const noStoreForRefusedBodies = (
+  available: boolean = DASHBOARDS_AVAILABLE,
+): ErrorRequestHandler =>
+  servesNoRoute<ErrorRequestHandler>((error, req, res, next) => {
+    if (!available) {
+      next(error);
+      return;
+    }
+    void DashboardsFeature.isOn(claimedOrgId(req)).then((on) => {
+      if (on) res.setHeader('Cache-Control', 'no-store');
+      next(error);
+    });
+  }, 'sets Cache-Control: no-store on the refusal of a body and passes it on');

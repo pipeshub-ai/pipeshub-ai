@@ -78,6 +78,7 @@ import { KnowledgeBaseContainer } from '../src/modules/knowledge_base/container/
 import { MailServiceContainer } from '../src/modules/mail/container/mailService.container';
 import { CONVERSATION_TYPES } from '../src/modules/enterprise_search/services/conversation/conversation.types';
 import { conversationEdition } from '../src/config';
+import * as availability from '../src/modules/dashboards/availability';
 import { DASHBOARDS_AVAILABLE } from '../src/modules/dashboards/availability';
 import { DashboardsFeature } from '../src/modules/dashboards/feature';
 import { NotificationContainer } from '../src/modules/notification/container/notification.container';
@@ -1102,6 +1103,43 @@ describe('Application', () => {
       } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it('keeps no refusal of a body it cannot read where dashboards are served, and changes nothing where they are not', async () => {
+      const post = async (served: express.Express, path: string, body: string): Promise<[number, string | undefined, string]> => {
+        const server = http.createServer((req, res) => void served(req, res));
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        try {
+          return await new Promise((resolve, reject) => {
+            const req = http.request(
+              { host: '127.0.0.1', port: (server.address() as AddressInfo).port, method: 'POST', path, agent: false, headers: { 'content-type': 'application/json', 'x-request-id': 'same' } },
+              (res) => {
+                const chunks: Buffer[] = [];
+                res.on('data', (c: Buffer) => chunks.push(c));
+                res.on('end', () => resolve([res.statusCode ?? 0, res.headers['cache-control'], Buffer.concat(chunks).toString()]));
+              },
+            );
+            req.on('error', reject);
+            req.end(body);
+          });
+        } finally {
+          server.closeAllConnections();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      };
+      sandbox.stub(availability, 'DASHBOARDS_AVAILABLE').value(true);
+      const flag = sandbox.stub(DashboardsFeature, 'isOn');
+      const serving = new Application();
+      await serving.initialize();
+      const bodies = [['{"a":', 400], [JSON.stringify('x'.repeat(10 * 1024 * 1024)), 413]] as const;
+      for (const [body, status] of bodies) {
+        const unknown = await post((serving as any).app, '/api/v1/dashboardz', body);
+        expect(unknown[0]).to.equal(status);
+        flag.resolves(true);
+        expect(await post((serving as any).app, '/api/v1/dashboards', body)).to.deep.equal([status, 'no-store', unknown[2]]);
+        flag.resolves(false);
+        expect(await post((serving as any).app, '/api/v1/dashboards', body), 'switched off').to.deep.equal(unknown);
       }
     });
 

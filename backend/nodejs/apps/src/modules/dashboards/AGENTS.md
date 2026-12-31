@@ -31,10 +31,10 @@ flowchart LR
 ## Rules
 
 **A dashboard holds what to count, never what was counted.**
-No result is stored, cached or logged. Every answer, a refusal too, carries `Cache-Control: no-store`, and each question goes to the query service again. Pinned by `results.test.ts` ("keeps no answer itself", "no answer may be kept").
+No result is stored, cached or logged. Every answer, a refusal too, carries `Cache-Control: no-store`, and each question goes to the query service again. A body the app cannot read is refused before the router, so `noStoreForRefusedBodies` stands behind the app's body parsers. Pinned by `results.test.ts` ("keeps no answer itself", "no answer may be kept") and `app.test.ts`.
 
 **Everything is counted as the person who asks.**
-`TileService` passes the request's own token on and nothing else says who is asking. Never call the tile routes with a token Node signed, and never take a definition, a person or an organisation from the body of `/results`.
+`TileService` passes the request's own token on and nothing else says who is asking. For a session of the app, `AIServiceCommand` sends the run's copy of it: the same person, organisation and lifetime, signed by Node. That copy is the only token of Node's that the tile routes get. Never call them with a service's token or one made for somebody else, and never take a definition, a person or an organisation from the body of `/results`.
 
 **Only a person in the app writes.**
 A route that changes something stored takes `requireAppSession` straight after `authenticate`. `POST /preview` and `POST /:dashboardId/results` are reads that are posted; a new posted route is a write unless it joins `READS` in `openapi-parity.test.ts`. Pinned by `dashboard-routes.contract.ts` for every kind of token and state of the account, on both stores.
@@ -43,10 +43,10 @@ A route that changes something stored takes `requireAppSession` straight after `
 A dashboard of another person, of another organisation, a missing one and an id that is no id get the same 404. The repository takes the person with every call; do not read first and check after. Do not validate the id in the address: a 400 would tell the two apart.
 
 **Off means an unknown address.**
-`whenDashboardsAreOn` is the only place that asks whether dashboards are served: the constant of the build and the organisation's flag, and a flag that cannot be read is off. The router itself always holds every route, so the scans of routes see them. `app.test.ts` asks the whole app: it fails when the router is mounted without the switch. A build that keeps settings per organisation calls `setDashboardsSettingsSource`.
+`feature.ts` is the only place that asks whether dashboards are served, for the router (`whenDashboardsAreOn`) and for a body refused before it: the constant of the build and the organisation's flag, and a flag that cannot be read is off. The router itself always holds every route, so the scans of routes see them. `app.test.ts` asks the whole app: it fails when the router is mounted without the switch. A build that keeps settings per organisation calls `setDashboardsSettingsSource`.
 
 **What a person kept can be opened without the query service.**
-`GET /:dashboardId` answers with the definition while the service is away or refuses for the number of questions (`notNow`): `description` is null and `descriptionReason` says why. Every other route that counts passes the failure on, and a refusal of the person or of the question is never hidden. Pinned by `results.test.ts` ("opens a dashboard while nothing can be counted").
+`GET /:dashboardId` answers with the definition while the service is away, gives an answer without tiles, or refuses for the number of questions (`notNow`): `description` is null and `descriptionReason` says why. Every other route that counts passes the failure on, and a refusal of the person or of the question is never hidden. Pinned by `results.test.ts` ("opens a dashboard while nothing can be counted").
 
 **The wait for an answer is not shortened, and its time is not logged where a key decides it.**
 Tiles that name a person, a container or a parent are answered at a time the query service chooses, so that nobody can tell "hidden" from "none". So `TILE_WAIT_MS` and `DESCRIBE_WAIT_MS` are each longer than its longest answer to that question (20 s and 3 s), a client that leaves aborts nothing, and `leaveTimeOutOfLogs` keeps `duration_ms` off the request's lines.
@@ -77,7 +77,7 @@ A limit of 0, a version of 1.5 or a key with a control character gets one answer
 ### Turning dashboards on
 
 - [ ] The constant here and in the query service, the scope and its texts, and the tests that say that nobody serves them.
-- [ ] `availability.test.ts` stays green: the routes stay off until every program's token is refused here.
+- [ ] `availability.test.ts` stays green: it sends a token handed to a program through every route, and the routes stay off until none that changes something takes it. Such a token may read.
 
 ## Tests
 

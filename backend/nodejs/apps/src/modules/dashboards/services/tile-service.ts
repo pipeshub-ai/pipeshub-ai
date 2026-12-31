@@ -100,7 +100,7 @@ export function notNow(
 
 /**
  * The refusal in the form `handleBackendError` reads: this service puts its code and details beside its sentence, not in it.
- * An unknown address there means that its own switch is off, which is no word about the dashboard; an answer without tiles is none.
+ * An unknown address there means that its own switch is off, which is no word about the dashboard; a success without tiles is no answer.
  */
 function refused(answer: {
   statusCode: number;
@@ -108,7 +108,7 @@ function refused(answer: {
   msg?: string;
   headers?: unknown;
 }): unknown {
-  if (answer.statusCode === 404 || answer.statusCode === 200)
+  if (answer.statusCode === 404 || answer.statusCode < 400)
     return { statusCode: 503, data: { reasonCode: 'unavailable' } };
   const { detail, details } = isObject(answer.data) ? answer.data : {};
   return isObject(details)

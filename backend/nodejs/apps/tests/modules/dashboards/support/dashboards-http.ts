@@ -13,7 +13,7 @@ import { accessLog } from '../../../../src/libs/middlewares/access-log.middlewar
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware';
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context';
 import { xssSanitizationMiddleware } from '../../../../src/libs/middlewares/xss-sanitization.middleware';
-import { whenDashboardsAreOn } from '../../../../src/modules/dashboards/feature';
+import { noStoreForRefusedBodies, whenDashboardsAreOn } from '../../../../src/modules/dashboards/feature';
 import { createDashboardsRouter, DASHBOARDS_API_PREFIX } from '../../../../src/modules/dashboards/routes/dashboards.routes';
 
 export type Json = Record<string, any>;
@@ -91,6 +91,7 @@ export class DashboardsHttp {
     app.use(requestContextMiddleware);
     app.use(accessLog());
     app.use(express.json({ limit: '10mb' }));
+    app.use(DASHBOARDS_API_PREFIX, noStoreForRefusedBodies(available));
     app.use((req, res, next) => xssSanitizationMiddleware(req, res, next, available));
     app.use(DASHBOARDS_API_PREFIX, whenDashboardsAreOn(createDashboardsRouter(container), available));
     // as the app answers an address it does not know

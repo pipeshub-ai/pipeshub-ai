@@ -1,4 +1,5 @@
 import type {
+  ErrorRequestHandler,
   NextFunction,
   Request,
   RequestHandler,
@@ -25,7 +26,7 @@ export function servingRouter<T extends RequestHandler>(
  * build accepts it; any other path-mounted function that is not a router fails
  * that build. `why` says which it does.
  */
-export function servesNoRoute<T extends RequestHandler>(
+export function servesNoRoute<T extends RequestHandler | ErrorRequestHandler>(
   handler: T,
   why: string,
 ): T & { servesNoRoute: string } {
