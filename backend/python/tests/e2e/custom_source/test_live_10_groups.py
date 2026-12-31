@@ -35,6 +35,12 @@ def members(world: World, *names: str) -> dict:
     return world.source.client.push("/groups", "groups", [group])[0]
 
 
+def refuses(world: World) -> None:
+    error = members(world, "bob")["error"]
+    assert (error["code"], error["retryable"]) == ("groups_not_supported", False)
+    assert world.source.client.status([TEAM], "groups")[0]["state"] == "unknown", "it was stored anyway"
+
+
 def team_note(world: World, *names: str) -> Entry:
     """A note shared with the group alone. The CRM lists who is in it, so the answers are compared as for people."""
     note = world.crm.entry("note", "Plan", only=names)
@@ -56,8 +62,7 @@ def test_the_install_says_what_it_cannot_do(world: World) -> None:
 
 def test_a_group_counts_for_its_members_or_is_refused(world: World) -> None:
     if not takes_groups(world):
-        result = members(world, "omar")
-        assert (result["error"]["code"], result["error"]["retryable"]) == ("groups_not_supported", False)
+        refuses(world)
         return
     assert "error" not in (result := members(world, "omar", "bob")), result
     note = team_note(world, "omar", "bob")
@@ -73,7 +78,7 @@ def test_the_same_group_id_in_another_org_gives_nothing(world: World, install: I
     try:
         refusing = [side for side in (world, other) if not takes_groups(side)]  # the two may be separate installations
         for side in refusing:
-            assert members(side, "bob")["error"]["code"] == "groups_not_supported"
+            refuses(side)
         if refusing:
             return
         for side, name in ((world, "omar"), (other, "bob")):
