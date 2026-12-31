@@ -71,8 +71,10 @@ def test_a_group_counts_for_its_members_or_is_refused(world: World) -> None:
 def test_the_same_group_id_in_another_org_gives_nothing(world: World, install: Install) -> None:
     other = make_world(install, install.second.new_source("the same group"))
     try:
-        if not takes_groups(world):
-            assert members(other, "bob")["error"]["code"] == "groups_not_supported"
+        refusing = [side for side in (world, other) if not takes_groups(side)]  # the two may be separate installations
+        for side in refusing:
+            assert members(side, "bob")["error"]["code"] == "groups_not_supported"
+        if refusing:
             return
         for side, name in ((world, "omar"), (other, "bob")):
             assert "error" not in (result := members(side, name)), result
