@@ -318,6 +318,13 @@ def test_a_chart_says_that_more_groups_were_met_than_can_be_held() -> None:
     assert (got.status, got.groups_capped, got.other_groups) == ("ok", True, None)
 
 
+def test_a_line_whose_months_could_not_all_be_held_shows_none_of_them() -> None:
+    """The month left out may be the latest there is, and then the line would call it older."""
+    said = {"total": 12, "value": 12, "groups": _groups(m2026_02=5), "groups_capped": True}
+    got = tile_result(_finished(**said), TILES["line"], PLAIN)
+    assert (got.status, got.reason, got.groups, got.older, got.lower_bound) == ("partial", "unfinished", (), 0, 12)
+
+
 def test_a_line_has_every_month_in_a_row_and_says_what_is_older() -> None:
     line = TILES["line"]
     got = tile_result(_finished(total=8, value=8, groups=_groups(m2025_11=2, m2026_02=3),
