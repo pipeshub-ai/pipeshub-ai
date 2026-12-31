@@ -28,14 +28,14 @@ vi.mock('react-i18next', () => {
 vi.mock('@/config', async (importOriginal) => {
   const { create } = await import('zustand');
   const React = await import('react');
-  const fakeTags = create(() => ({ chosen: [] as string[], status: 'ready' as 'ready' | 'loading', locked: false, none: false }));
+  const fakeTags = create(() => ({ chosen: [] as string[], status: 'ready' as 'ready' | 'loading' | 'error', locked: false, none: false }));
   const ALL = ['roadmap', 'incident', 'q4-planning'];
   const useComposerFilterGroups = ({ query }: { query: string }) => {
     const s = fakeTags();
     const groups = React.useMemo(() => {
       if (s.none) return [];
       const needle = query.trim().toLowerCase();
-      const shown = s.locked || s.status === 'loading' ? [] : ALL.filter((n) => !needle || n.includes(needle));
+      const shown = s.locked || s.status !== 'ready' ? [] : ALL.filter((n) => !needle || n.includes(needle));
       return [
         {
           key: 'tags',
@@ -47,7 +47,8 @@ vi.mock('@/config', async (importOriginal) => {
           clear: () => fakeTags.setState({ chosen: [] }),
           status: s.status,
           disabled: s.locked,
-          message: s.locked ? 'Clear the files you picked to filter by tag.' : shown.length === 0 && s.status === 'ready' ? 'No tags match your search' : undefined,
+          onRetry: () => fakeTags.setState({ status: 'ready' }),
+          message: s.status === 'error' ? "Couldn't load tags." : s.locked ? 'Clear the files you picked to filter by tag.' : shown.length === 0 && s.status === 'ready' ? 'No tags match your search' : undefined,
           rows: shown.map((n) => ({ id: n, label: n, checked: s.chosen.includes(n) })),
           onToggle: (id: string) => fakeTags.setState((st) => ({ chosen: st.chosen.includes(id) ? st.chosen.filter((x) => x !== id) : [...st.chosen, id] })),
         },
@@ -208,6 +209,27 @@ describe('An extra kind from the extension point (Tags)', () => {
     expect(kindRow('Tags').getAttribute('aria-label')).toBe('Tags: Loading...');
     openKind('Tags');
     expect(screen.getByText('Loading...')).toBeTruthy();
+  });
+
+  it('a list that failed is said on home in place of its row, and Try again asks for it', () => {
+    fakeTags.setState({ status: 'error' });
+    wrap(<ComposerFiltersPanel />);
+    expect(kindRowIds()).toHaveLength(3);
+    expect(screen.getByText("Couldn't load tags.")).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.queryByText("Couldn't load tags.")).toBeNull();
+    expect(kindRow('Tags')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('a list that failed is said among the hits too, and a kind with a value chosen keeps its row', () => {
+    fakeTags.setState({ status: 'error', chosen: ['roadmap'] });
+    wrap(<ComposerFiltersPanel />);
+    expect(kindRow('Tags').getAttribute('aria-label')).toBe('Tags: roadmap');
+    type('r');
+    const tags = screen.getByRole('group', { name: 'Tags' });
+    expect(within(tags).getByText("Couldn't load tags.")).toBeTruthy();
+    expect(within(tags).getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
 
   it('fail closed: with no usable tag the kind has no row at all', () => {
