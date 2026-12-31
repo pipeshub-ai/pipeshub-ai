@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.claims import UNREADABLE_NEEDLE
 from app.modules.attributes.definition import ClaimMethod
-from app.modules.retrieval.record_fields import field, role_edges
+from app.modules.retrieval.record_fields import FILE_FIELDS, field, role_edges
 from app.modules.retrieval.record_query.model import (
     AnyOf,
     EntityCondition,
@@ -38,6 +38,7 @@ from app.modules.retrieval.record_query.model import (
     PersonCondition,
     walk_conditions,
 )
+from app.modules.retrieval.record_types import FILE_TYPES
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -57,7 +58,7 @@ class PushedLinks(TypedDict):
 
 
 class PushedList(TypedDict):
-    property: str  # the Ticket node's list property, from the registry
+    property: str  # the Ticket (or pull request) node's list property, from the registry
     values: list[str]  # upper case; any of them
 
 
@@ -115,9 +116,9 @@ class Pushdown(TypedDict, total=False):
     - ``state_categories``: each entry is a list of state categories; a record whose Ticket or
       Project node stores a ``stateCategory`` outside it is dropped, every
       other record (none stored, no such node) passes.
-    - ``lists``: a record whose Ticket node stores ``property`` with none of
-      ``values`` (an empty list too) is dropped, every other record (property
-      absent, no Ticket node) passes. A stored value is compared trimmed and
+    - ``lists``: a record whose Ticket or pull request node stores ``property``
+      with none of ``values`` (an empty list too) is dropped, every other record
+      (property absent, no such node) passes. A stored value is compared trimmed and
       upper case; one outside printable ASCII always passes, as a store cannot
       put it in the evaluator's canonical form (NFC, Unicode case mapping).
     - ``walk``: only the records walked from ``ids`` (``extensions.Walk``)
@@ -168,8 +169,9 @@ _WINDOW_FIELDS = ("created", "updated")
 
 
 def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, holders_only: bool = False) -> Pushdown:
-    """``attributes`` binds the query's attribute keys; a key it does not bind, or binds without the stored claims
-    deciding it (``AttributeBinding.answers``), prunes nothing: every record could be unknown for it.
+    """``attributes`` binds the query's attribute keys; a key it does not bind, binds without the stored claims
+    deciding it (``AttributeBinding.answers``), or binds after a change of its type (``type_gen``), prunes nothing:
+    every record could be unknown for it.
 
     ``holders_only``: the caller counts a record only as a holder of a key, by a value or by its claims naming the key
     (``attributes.NAMED``), never by an unknown value. Both need the key in the record's stored claim text, so every
@@ -177,11 +179,26 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
     out: dict[str, Any] = {}
     for cond in query.where:
         _push(cond, out, attributes, holders_only=holders_only)
+    if "record_types" not in out and _about_files(query):
+        # No other record can match, lack or be grouped by a file's own facts; without this, mail would use up the scan.
+        out["record_types"] = sorted(FILE_TYPES)
     _hold_to_turn(out, query.turn_window)
     facts = _facts(query)
     if facts:
         out["facts"] = facts
     return Pushdown(**out)
+
+
+def _about_files(query: RecordQuery) -> bool:
+    """Whether a condition every match must hold, the grouping or the aggregate reads a file's own facts."""
+    if any(isinstance(c, FieldCondition) and c.field == "record_type" for c in walk_conditions(query.where)):
+        # A record type named anywhere, an any_of branch too, is the asker's choice of types.
+        return False
+    named = {c.field for c in query.where if isinstance(c, FieldCondition) and not c.attribute}
+    if query.group_by is not None:
+        named.add(query.group_by.field)
+    named.add(query.aggregate.field)
+    return bool(named & FILE_FIELDS)
 
 
 _TURN_WINDOWS = (
@@ -224,6 +241,10 @@ def _push_attribute(
     if attributes is None or not attributes.answers(cond.field):
         return
     d = attributes.definitions[cond.field]
+    if d.type_gen > 0:
+        # Retyped: a record read under the old type may hold, or lack, any value of the new one until it is read again,
+        # which only the evaluator can tell (``values_pass.connector_stale``). Its stored text proves no miss.
+        return
     out.setdefault("attributes", []).append(PushedAttribute(
         needle=f'"{cond.field}":', values=_value_needles(cond.in_) if cond.in_ is not None else [],
         chunk=attributes.chunk(cond.field) if ClaimMethod.CONNECTOR in d.claim_methods else None,

@@ -7,6 +7,10 @@ from what their type documents and record groups already hold, with no
 connector re-sync. With ``--apply`` it first stamps the org on CRM
 accounts written before accounts recorded one. A dry run unless
 ``--apply``; re-running is safe, since each record's edges are replaced.
+A role the stored fields cannot rebuild keeps its edges (``stored_people``):
+the people fields are not stored on the node, so the sync, which read them,
+wrote better edges than a rebuild could. Pull request roles kept that way
+are counted in ``roles_kept``.
 
     python -m app.scripts.kg_record_people backfill --org ORG [--apply]
 
@@ -28,7 +32,10 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.data_processor.record_organizations import (
     link_record_organization,
 )
-from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.connectors.core.base.data_processor.record_people import (
+    link_record_people,
+    stored_people,
+)
 from app.modules.entity_resolution.organizations import organization_key
 from app.modules.indexing.entity_index_rebuild import EntityIndexState
 
@@ -123,7 +130,7 @@ async def backfill(
     a failed read of the next page's ids is reported and ends the run, since
     there is no cursor to carry on from."""
     after: str | None = None
-    totals = {"records": 0, "edges": 0, "skipped": 0, "failed_pages": 0}
+    totals = {"records": 0, "edges": 0, "roles_kept": 0, "skipped": 0, "failed_pages": 0}
     stamped: int | None = None
     if apply:
         try:
@@ -154,14 +161,14 @@ async def backfill(
         try:
             records = list((await graph.get_typed_records_batch(ids, raise_on_error=True)).values())
             if apply:
-                async def _write(tx_store: object, page: list = records) -> int:
-                    return sum([await _link(r, tx_store, logger) for r in page])
+                async def _write(tx_store: object, page: list = records) -> tuple[int, int]:
+                    linked = [await _link(r, tx_store, logger) for r in page]
+                    return sum(e for e, _ in linked), sum(k for _, k in linked)
 
-                edges = await data_store.execute_idempotent_in_transaction(_write)
+                edges, kept = await data_store.execute_idempotent_in_transaction(_write)
             else:
                 dry = _DryRunStore(graph)
-                for record in records:
-                    await _link(record, dry, logger)
+                kept = sum([(await _link(record, dry, logger))[1] for record in records])
                 edges = dry.edges
         except Exception as exc:  # a page that fails is reported; the rest carry on
             logger.exception("record-people backfill page failed (after=%s)", after)
@@ -173,9 +180,11 @@ async def backfill(
         skipped = len(ids) - len(records)
         totals["records"] += len(records)
         totals["edges"] += edges
+        totals["roles_kept"] += kept
         totals["skipped"] += skipped
         out.write(json.dumps({
-            "after": after, "records": len(records), "skipped": skipped, "edges": edges, "applied": apply,
+            "after": after, "records": len(records), "skipped": skipped, "edges": edges, "roles_kept": kept,
+            "applied": apply,
         }) + "\n")
     reprojected = None
     if apply:
@@ -218,11 +227,14 @@ async def stamp_organization_keys(graph: IGraphDBProvider, org_id: str, *, page_
         after = rows[-1].get("_key")
 
 
-async def _link(record: Record, store: object, logger: Logger) -> int:
-    return (
-        await link_record_people(record, store, logger, _fail_the_page)
+async def _link(record: Record, store: object, logger: Logger) -> tuple[int, int]:
+    """(edges written, pull request roles kept because the stored fields cannot rebuild them)."""
+    rebuilt, kept = stored_people(record)
+    edges = (
+        await link_record_people(rebuilt, store, logger, _fail_the_page)
         + await link_record_organization(record, store, logger, _fail_the_page)
     )
+    return edges, len(kept)
 
 
 def build_parser() -> argparse.ArgumentParser:

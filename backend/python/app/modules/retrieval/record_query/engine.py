@@ -33,7 +33,12 @@ from app.connectors.core.base.data_processor.commenters import (
     comment_record_types,
     writes_commenters,
 )
+from app.connectors.core.base.data_processor.record_people import (
+    PARTIAL_ROLE_NOTES,
+    PARTIAL_ROLE_WRITERS,
+)
 from app.models.content_state import ContentState
+from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     AttributeDefinition,
@@ -54,11 +59,18 @@ from app.modules.retrieval.entity_permissions import (
     admitted_node_ids,
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
-from app.modules.retrieval.record_fields import FIELDS, Store, role_edges
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    ROLE_EDGES,
+    FieldKind,
+    Store,
+    role_edges,
+)
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.evaluate import (
+    COMMENTER,
     CONTENT_STATE,
     NOT_CLASSIFIED,
     ROLE_CARRIERS,
@@ -73,10 +85,13 @@ from app.modules.retrieval.record_query.evaluate import (
     may_be_in_another_group,
     other_group,
     raw_status,
+    record_type,
+    settle,
     state_category,
     stored_value,
     tally,
     unassigned,
+    without_group,
 )
 from app.modules.retrieval.record_query.extensions import (
     MAX_WALK_NODES,
@@ -174,6 +189,23 @@ def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str
     return sorted(connectors)
 
 
+def _without_apps(query: RecordQuery, context: EntityAccessContext) -> tuple[RecordQuery, set[str] | None]:
+    """``query`` without the container conditions that name whole apps of the asker, and the apps that meet them all (None without
+    one). A record names its group, never its app, and an upload into a knowledge base names no group: asked of the store, such
+    a condition matched nothing. The apps narrow the connectors read instead."""
+    kept: list[Condition] = []
+    apps: set[str] | None = None
+    for cond in query.where:
+        named = set(cond.in_ or ()) if isinstance(cond, FieldCondition) and cond.field == "container" else set()
+        if not named & context.app_ids:
+            kept.append(cond)
+        elif named <= context.app_ids:
+            apps = named if apps is None else apps & named
+        else:
+            raise QueryNotRunnable(policy.SOURCES_AMONG_CONTAINERS)
+    return (query if apps is None else query.model_copy(update={"where": kept})), apps
+
+
 def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | None) -> set[str] | None:
     """The connectors a top-level attribute condition that must hold leaves: only records of the key's connector can
     hold its value. None when no such condition narrows (none, ``missing``, or a key every source carries)."""
@@ -231,8 +263,10 @@ async def run_record_query(
     request's policy: without it a row carries no person or organisation."""
     qid = correlation_id or uuid.uuid4().hex[:12]
     query.anchor_time(anchor or TimeAnchor.current())
+    query, apps_read = _without_apps(query, context)
     connector_ids = _connector_ids(context, query)
-    apps_read = None if apps is None else set(apps)
+    if apps is not None:
+        apps_read = set(apps) if apps_read is None else apps_read & set(apps)
     if apps_read is not None:
         connector_ids = [c for c in connector_ids if c in apps_read]
     if (holding := _attribute_connectors(query, attributes)) is not None:
@@ -369,7 +403,9 @@ async def run_record_query(
     admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume,
-                     not_exact=[*_qualifiers(query, walk), *commenters_note], stopped=stopped is not None)
+                     not_exact=[*_qualifiers(query, walk), *_roles_still_checked(query, admitted_rows, carriers), *commenters_note,
+                                *_partly_written_roles(context, query, connector_ids)],
+                     stopped=stopped is not None)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
         found.capped or (walk is not None and walk.approximate) or (not timed and (stopped_early or undecided))
     ):
@@ -613,6 +649,43 @@ async def _role_carriers(
     if not any(isinstance(c, PersonCondition) and c.asks_missing for c in walk_conditions(query.where)):
         return None
     return await known_role_carriers(graph_provider, context.org_id, connector_ids)
+
+
+def _roles_still_checked(
+    query: RecordQuery, rows: list[Row], carriers: Mapping[str, frozenset[str]] | None,
+) -> list[str]:
+    """The line that withholds "exact" while the roles of a connector are not known yet (``_role_carriers``) and one of its
+    records the user can open is undecided for that reason. Not for the commenter role: its carriers never decide it, so
+    asking again would not help, and ``_commenters_not_all_read`` speaks for it."""
+    if carriers is None:
+        return []
+    undecided = (settle(query.where, row).unknown_fields for row in rows if ROLE_CARRIERS not in row)
+    return [policy.ROLES_STILL_CHECKED] if any(not fields.isdisjoint(ROLE_EDGES.keys() - {COMMENTER}) for fields in undecided) else []
+
+
+def _partly_written_roles(context: EntityAccessContext, query: RecordQuery, connector_ids: list[str]) -> list[str]:
+    """The fixed line of each source in scope that tells a role on some records only (``PARTIAL_ROLE_WRITERS``), for a
+    question that names a person in that role: a record of such a source with no edge may be that person's, so the total
+    is not exact. Its rows are not unknown: nothing on them says which ones the source did not tell."""
+    asked = {edge for cond in walk_conditions(query.where)
+             if isinstance(cond, PersonCondition) and not cond.asks_missing and cond.person.role is not None
+             for edge in role_edges(cond.person.role)}
+    if not asked:
+        return []
+    # The sources and record types every record must have, as the scan applies them: the top-level conditions. One
+    # under any_of or not narrows nothing here, so its line stays.
+    pushed = pushdown(query)
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    in_scope = {context.app_types.get(app) for app in connector_ids}
+    partial = {connector for connector, kind, edge in PARTIAL_ROLE_WRITERS
+               if edge.value in asked and connector in in_scope and _admits(sources, connector) and _admits(kinds, kind)}
+    return [PARTIAL_ROLE_NOTES[c] for c in sorted(partial) if c in PARTIAL_ROLE_NOTES]
+
+
+def _admits(asked: list[str] | None, value: str) -> bool:
+    """Whether a pushed list of keywords (``Pushdown.sources``, ``record_types``) lets ``value`` through; none asked
+    lets everything through."""
+    return asked is None or not {k.upper() for k in keyword_set([value], Case.UPPER)}.isdisjoint(asked)
 
 
 def _commenter_question(query: RecordQuery) -> tuple[bool, bool, bool]:
@@ -1180,6 +1253,9 @@ def _result(
     grouped_by_state_category = query.group_by is not None and query.group_by.field == STATE_CATEGORY
     to_group = _grouped_rows(query, matched, binding)
     grouped = bounded_groups(query, to_group, key_cap=group_key_cap, app_names=app_names)
+    lacking_group = unassigned(query, to_group)
+    kinds = {**found.kinds, **{("unassigned", why): Counter(map(record_type, lacking))
+                               for why, lacking in without_group(query, to_group).items()}}
     if STATE_CATEGORY in query.describe and not grouped_by_state_category:
         # A grouping by state category lists these as its unassigned groups already.
         no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
@@ -1194,11 +1270,11 @@ def _result(
             grouped.capped or approximate or stopped or bool(not_exact) or bool(found.unknown)
             or any(may_be_in_another_group(query, r) for r in matched)),
         other=other_group(query, to_group, grouped.shown) if _reconciles(query) else None,
-        unassigned=unassigned(query, to_group), not_exact=list(not_exact),
+        unassigned=lacking_group, not_exact=list(not_exact), kinds=kinds,
         unknown=dict(found.unknown), unjudged=found.unjudged, lacking=dict(found.lacking),
         never_carried=dict(sorted(found.never_carried.items())), included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
-        rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
+        rows=[row_view(r, app_names, query) for r in shown], offset=start, next_cursor=next_cursor, page_stopped=page_stopped,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
         matched_rows=list(matched) if query.text is not None else [],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
@@ -1293,9 +1369,17 @@ def _percent(share: float | None) -> str | None:
     return None if share is None else f"{round(float(share) * 100)}%"
 
 
-def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, Any]:
+def _read_by(query: RecordQuery) -> list[str]:
+    """The date and number fields ``query`` filters or sorts by."""
+    names = [c.field for c in walk_conditions(query.where) if isinstance(c, FieldCondition)]
+    names.append(query.sort.partition(" ")[0])
+    return [n for n in names if n in FIELDS and FIELDS[n].kind in (FieldKind.DATE, FieldKind.NUMBER)]
+
+
+def row_view(row: Row, app_names: Mapping[str, str] | None = None, query: RecordQuery | None = None) -> dict[str, Any]:
     """A row as the agent reads it: names, not ids, first; empty values left
-    out. ``app_names`` (connector id to the app's name) names the source in a state category."""
+    out. ``app_names`` (connector id to the app's name) names the source in a state category. ``query``: the row also
+    states each date and number that query reads it by, so the answer need not open the record for it."""
     project = row.get("project") or {}
     people: dict[str, list[str]] = {}
     for p in row.get("people") or []:
@@ -1305,21 +1389,27 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
     def stored(name: str) -> Any:  # noqa: ANN401 - as the provider returned it
         return stored_value(row, FIELDS[name])
 
+    read_by = {n: field_value(row, n) for n in (_read_by(query) if query is not None else ())}
     view = {
         "title": row.get("recordName"), "type": stored("record_type"), "item_type": stored("item_type"),
         "source": stored("source"),
         "status": stored("source_status") or stored("status") or stored("project_status"),
         # A project's priority and lead are shown but are not fields a query filters on.
         "state_category": _state_category_view(row, app_names or {}), "priority": stored("priority") or project.get("priority"),
+        # One the view holds anyway is overwritten below by the view's own form of it.
+        **{n: _day(v) if FIELDS[n].kind is FieldKind.DATE else v for n, v in read_by.items()},
         "created": _day(stored("created")), "updated": _day(stored("updated")),
-        "resolved": _day(stored("resolved")),
-        "releases": stored("release"), "milestone": stored("milestone"),
+        # Read as a condition reads them, so a pull request shows the labels, milestone and date it matched on.
+        "resolved": _day(field_value(row, "resolved")),
+        "releases": stored("release"), "milestone": field_value(row, "milestone"),
         "iterations": stored("iteration"), "components": stored("component"),
-        "labels": stored("labels"), "points": stored("points"),
+        "labels": field_value(row, "labels"), "points": stored("points"),
         "health": stored("health"), "progress": _percent(stored("progress")),
         "lead": project.get("leadName"), "start_date": _day(stored("start_date")),
         "target_date": _day(stored("target_date")), "completed": _day(stored("completed")),
         "amount": stored("amount"),
+        "extension": field_value(row, "extension"), "size_bytes": field_value(row, "size_bytes"),
+        "mime_type": field_value(row, "mime_type"),
         "outcome": field_value(row, "deal_outcome"), "close_date": stored("close_date"),
         # Bound attribute keys' stored values (an enum's option id); the tool shows keys and options by label.
         "attributes": dict(row.get(attr.VALUES) or {}) or None,

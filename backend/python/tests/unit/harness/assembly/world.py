@@ -225,7 +225,7 @@ def pinned_spec(
                 "maxTokens": 1_000_000,
                 "maxCostUsd": 5,
                 "activeTimeS": 3600,
-                "calendarDeadline": "2027-01-01T00:00:00Z",
+                "calendarDeadline": "2099-01-01T00:00:00Z",
                 "maxChildren": max_children,
             },
             "capabilitiesDigest": DIGEST,

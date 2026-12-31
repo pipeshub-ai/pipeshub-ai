@@ -48,6 +48,12 @@ from app.connectors.core.base.connector.source_user_listing import (
     SourceUserListing,
 )
 from app.connectors.core.base.content_cache.types import StoredRow
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
+    COMMENTERS_BACKFILL_VERSION,
+    COMMENTERS_BACKFILLED_FIELD,
+    writes_commenters,
+)
 from app.connectors.core.base.data_processor.indexing_off_deindex import (
     DeindexScope,
     load_deindex_scope,
@@ -73,7 +79,10 @@ from app.connectors.core.base.data_processor.pr_links import Linked, write_modif
 from app.connectors.core.base.data_processor.record_organizations import (
     link_record_organization,
 )
-from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.connectors.core.base.data_processor.record_people import (
+    commenters_only,
+    link_record_people,
+)
 from app.connectors.core.base.data_processor.source_accounts import (
     ACCOUNTS,
     AUTHENTICATOR,
@@ -160,6 +169,7 @@ from app.models.entities import (
     AppRole,
     AppUser,
     AppUserGroup,
+    Commenter,
     CommentRecord,
     FileRecord,
     LinkPublicStatus,
@@ -4018,6 +4028,49 @@ class DataSourceEntitiesProcessor:
             self._log_failure(f"Failed to update permissions for record {record.id}: {e}", e, exc_info=True)
             raise
 
+    async def link_record_commenters(self, record: Record, commenters: list[Commenter], *, unlinked: int = 0) -> None:
+        """Write ``record``'s commenters and ``commenterCount`` from comments read outside its sync (the indexing
+        stream, a commenter backfill). Its other person edges stay as the sync wrote them. Nothing is written for a
+        connector that is not a commenter writer. A failure is raised; the caller decides whether its work fails."""
+        if not writes_commenters(record.connector_name):
+            return
+        only = commenters_only(record, commenters, unlinked=unlinked)
+        # The edges and the count commit together even where transactions are off by default
+        # (NEO4J_EXPLICIT_TRANSACTIONS=false): new edges beside an old equal count would read as complete.
+        async with self._sync_transaction(explicit=True) as tx_store:
+            await link_record_people(only, tx_store, self.logger, lambda e: self._must_propagate(e, tx_store))
+
+    async def records_with_commenter_count(self, record_ids: list[str]) -> set[str]:
+        """Those of ``record_ids`` whose node stores a ``commenterCount``: their commenters were written, so a
+        commenter backfill owes them nothing. A failed read raises."""
+        if not record_ids:
+            return set()
+        docs = await self.data_store_provider.graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "_key", record_ids, return_fields=["_key", COMMENTER_COUNT_FIELD],
+            raise_on_error=True,
+        )
+        return {
+            str(doc.get("_key") or doc.get("id")) for doc in docs
+            if isinstance(doc.get(COMMENTER_COUNT_FIELD), int) and not isinstance(doc.get(COMMENTER_COUNT_FIELD), bool)
+        }
+
+    async def commenters_backfilled(self, connector_id: str) -> bool:
+        """Whether the connector's commenter backfill has passed every record it had stored. A failed read raises."""
+        app = await self.data_store_provider.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, raise_on_error=True,
+        )
+        return (app or {}).get(COMMENTERS_BACKFILLED_FIELD) == COMMENTERS_BACKFILL_VERSION
+
+    async def mark_commenters_backfilled(self, connector_id: str) -> None:
+        """Stamp the connector node: every record it had stored has its commenters read, or was written by a sync that
+        reads them. A failed write raises."""
+        ensure_written(
+            await self.data_store_provider.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value, {COMMENTERS_BACKFILLED_FIELD: COMMENTERS_BACKFILL_VERSION},
+            ),
+            f"the commenter backfill stamp of connector {connector_id}",
+        )
+
     async def _relink_people_after_share_change(self, record: Record) -> None:
         """A share or unshare reaches a connector as a permission change only, so the people the record names are
         rewritten after its grants. In a transaction of their own, so a failure cannot roll the grant change back,
@@ -7003,6 +7056,19 @@ class DataSourceEntitiesProcessor:
         if group is not None:
             self._note_full_sync_seen(connector_id, CollectionNames.RECORD_GROUPS.value, group.id)
 
+    async def principal_is_stored(self, entity: str, connector_id: str, external_id: str) -> bool:
+        """Whether this connector's ``user_group`` or ``role`` ``external_id`` has a node, with members or without: what a
+        grant to it needs. Read only, so unlike ``has_stored_permissions(keep=True)`` it never shields a principal the source
+        no longer lists from the unlink after a full sync. A read that fails raises."""
+        async with self.data_store_provider.transaction() as tx_store:
+            if entity == "user_group":
+                node = await tx_store.get_user_group_by_external_id(connector_id, external_id, raise_on_error=True)
+            elif entity == "role":
+                node = await tx_store.get_app_role_by_external_id(connector_id, external_id, raise_on_error=True)
+            else:
+                raise ValueError(f"Unknown entity {entity!r}")
+        return node is not None
+
     async def has_stored_permissions(
         self, entity: str, connector_id: str, external_id: str, *, keep: bool = False
     ) -> bool:
@@ -9940,6 +10006,23 @@ class DataSourceEntitiesProcessor:
             inherited = await self._drop_inherit_edges(tx_store, record_id)
         if inherited:
             await self._access_changed([connector_id])
+
+    @retry_on_deadlock()
+    async def hide_placeholder(self, stub: Record, name: str) -> None:
+        """Give a placeholder ``name`` and stop it inheriting, so it shows nobody what it was made from. The inherit
+        edge stays where permission writes are skipped; the name is written either way. A failure raises."""
+        skip = await self.skips_permission_writes(stub.connector_id)
+        # True until the edges are read: on Neo4j without explicit transactions a delete commits on its own, so a
+        # later failure leaves it done and the retry finds no edge to report.
+        dropped = not skip
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                dropped = False if skip else await self._drop_inherit_edges(tx_store, stub.id)
+                if stub.record_name != name:
+                    await tx_store.batch_update_nodes([{"id": stub.id, "recordName": name}], CollectionNames.RECORDS.value)
+        finally:
+            if dropped:
+                await self._access_changed([stub.connector_id])
 
     @retry_on_deadlock()
     async def forget_record_place(self, record: Record) -> bool:

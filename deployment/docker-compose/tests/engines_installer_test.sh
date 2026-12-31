@@ -2041,7 +2041,9 @@ lacks "without running the app image" "$(cat "$DOCKER_LOG")" "--entrypoint pytho
 new_install arm-launch-gvisor repo
 upgrade_ready
 printf '#!/bin/sh\ncase "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac\n' >"$BIN/uname"
-chmod +x "$BIN/uname"
+# A sudo that grants the probe and nothing else: gVisor could be installed here, whoever runs the test.
+printf '#!/bin/sh\necho "sudo $*" >>"$DOCKER_LOG"\n[ "$*" = "-n true" ]\n' >"$BIN/sudo"
+chmod +x "$BIN/uname" "$BIN/sudo"
 RUN_ENV=(DOCKER_ARCH=aarch64 'RUNTIMES_JSON={"runc":{"path":"runc"}}')
 run_install --upgrade --enable-engines --no-pull --yes
 eq "an upgrade on arm64 without gVisor goes on" "$RC" "0"
