@@ -7402,6 +7402,23 @@ async function rowViews<M extends object>(
       viewed[i] = out[n];
     });
   }
+  // A row whose text its label decides still shows each reader only the card options they can open: read over the
+  // whole page, so a reply finds the card it answers.
+  if (through.length < rows.length) {
+    const present = rows
+      .map((m, i) => ({ m, i }))
+      .filter(({ m }) => !isAbsentFor(m as unknown as ReaderRow));
+    const carded = (await redactMessagesFor(
+      appConfig as AppConfig,
+      viewer,
+      present.map(({ m }) => m) as unknown as ViewerMessage[],
+      (m) => rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
+      { known, cardsOnly: true },
+    )) as unknown as M[];
+    present.forEach(({ i }, n) => {
+      viewed[i] ??= carded[n];
+    });
+  }
   /** A share with no text, or of a run that waits on its card, shows nobody anything. */
   const sharesNothing = (row: ReaderRow & Plain, shared: Plain): boolean =>
     shared.content === '' || waitsForApproval(row, now);

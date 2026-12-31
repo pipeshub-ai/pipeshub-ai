@@ -65,6 +65,16 @@ export const slackCard = (
 };
 
 /**
+ * Posted when the conversation the turn ended with says card choices were hidden because access to their documents
+ * could not be checked (`recordAccessUnchecked`): the same fixed line the web chat shows, and nothing about which.
+ */
+export const CARD_ACCESS_UNCHECKED_TEXT =
+  "Some choices are hidden because access can't be checked right now";
+
+const accessUnchecked = (conversation: unknown): boolean =>
+  isObj(conversation) && conversation.recordAccessUnchecked === true;
+
+/**
  * The shown card as it is kept to read the reply by: the same options in the same order, each record option under its
  * neutral name from the live card, so no record's name is kept.
  */
@@ -160,8 +170,16 @@ export const createCardTurn = (
       if (live?.toolData === undefined) return 'none';
       const card = slackCard(live, conversation);
       const shown = card?.toolData === undefined ? null : text(card);
-      if (card?.toolData === undefined || shown === null) return 'withheld';
-      show(shown, withoutRecordNames(card.toolData, live.toolData));
+      const unchecked = accessUnchecked(conversation);
+      if (card?.toolData === undefined || shown === null) {
+        // An outage is said, not read as a card with nothing to offer; a refusal says nothing.
+        if (unchecked) show(CARD_ACCESS_UNCHECKED_TEXT, undefined);
+        return 'withheld';
+      }
+      show(
+        unchecked ? `${shown}\n\n_${CARD_ACCESS_UNCHECKED_TEXT}_` : shown,
+        withoutRecordNames(card.toolData, live.toolData),
+      );
       return 'shown';
     },
   };

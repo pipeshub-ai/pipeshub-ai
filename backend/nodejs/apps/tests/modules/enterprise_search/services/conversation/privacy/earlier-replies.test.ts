@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
+import { NO_RECORD_OPTIONS } from '../../../../../../src/libs/utils/card-options-access'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 import {
   configureVisibility,
@@ -109,7 +110,7 @@ const told = async (who: string, row: Row, asked: Asked & { labelRule?: boolean 
     // In a chat where the label rule holds, another person's answer goes only when it is replied to or restricts nobody.
     replyTargetId: String(row._id),
   })
-  return formatPreviousConversations(rows as never).map((turn) => [turn.role, turn.content])
+  return formatPreviousConversations(rows as never, NO_RECORD_OPTIONS).map((turn) => [turn.role, turn.content])
 }
 
 const read = async (who: string, row: Row, asked: Asked = {}): Promise<Record<string, unknown>> => {

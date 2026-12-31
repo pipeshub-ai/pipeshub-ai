@@ -8,6 +8,10 @@ import {
   sealedHistoryTurns,
 } from '../../../../modules/enterprise_search/utils/utils';
 import {
+  type CardOptionAccess,
+  NO_RECORD_OPTIONS,
+} from '../../../utils/card-options-access';
+import {
   resultsUnlisted,
   withoutToolResults,
 } from '../../../../modules/enterprise_search/utils/viewer-redaction';
@@ -37,14 +41,18 @@ import {
  * A message as history: its `previousConversations` entries as they travel
  * (JSON), each sealed with its row and version as the legacy stream seals it,
  * so the ledger digests what a model is sent. An answer that can't say what its steps returned goes as its text
- * (`resultsUnlisted`).
+ * (`resultsUnlisted`). No reader check runs here (the import is read in a transaction, journaled, and read again by
+ * later runs, after any check would be stale), so no card option that names a record is imported: it fails closed.
+ * Another `access` is passed only to check a card reply's ids against the card as stored (`STORED_CARD_OPTIONS`),
+ * never for a history that is imported or sent.
  */
 export const asHistory = (
   message: IMessage & { seq: number },
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
 ): HistoryMessage => {
   const unlisted = resultsUnlisted(message);
   return {
-    ...asStored(unlisted ? withoutToolResults(message) : message),
+    ...asStored(unlisted ? withoutToolResults(message) : message, access),
     // As the message is: what its label says does not change with what is given of it.
     provenance: messageProvenance(message),
     ...(unlisted && { unlisted: true as const }),
@@ -52,11 +60,14 @@ export const asHistory = (
 };
 
 /** A message as the run that wrote it left it in the session's journal: with everything its steps returned. */
-const asStored = (message: IMessage & { seq: number }): HistoryMessage => ({
+const asStored = (
+  message: IMessage & { seq: number },
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
+): HistoryMessage => ({
   seq: message.seq,
   // As stored (`asStored`); its own saved card is its turn's (the default ask results).
   turns: JSON.parse(
-    JSON.stringify(sealedHistoryTurns(message, undefined, true)),
+    JSON.stringify(sealedHistoryTurns(message, access, undefined, true)),
   ) as Array<Record<string, unknown>>,
   provenance: messageProvenance(message),
 });
@@ -71,8 +82,9 @@ const asStored = (message: IMessage & { seq: number }): HistoryMessage => ({
 export const asStoredHistory = (
   message: IMessage & { seq: number },
   ownerId: string | undefined,
+  access?: CardOptionAccess,
 ): HistoryMessage => {
-  const history = asHistory(message);
+  const history = asHistory(message, access);
   const row = message as unknown as ReaderRow;
   const writer =
     idOf(row.senderId) ??
@@ -114,7 +126,7 @@ export function messageProvenance(message: IMessage): TurnLabel | null {
 export const historyLabel = (messages: IMessage[]): TurnLabel =>
   joinLabels(
     messages
-      .filter((message) => historyTurns(message).length > 0)
+      .filter((message) => historyTurns(message, NO_RECORD_OPTIONS).length > 0)
       .map(messageProvenance),
   );
 
@@ -165,6 +177,7 @@ export class HarnessHistorySource implements HistorySource<Tx> {
     ref: ConversationRef & { ownerId?: string; neverHandedOver?: boolean },
     txHandle: Tx | ClientSession,
     accounted?: AccountedConversation,
+    access?: CardOptionAccess,
   ): Promise<ConversationHistory> {
     const tx = asMongoTx(txHandle);
     const row = accounted === undefined ? await ledgerRow(ref, tx) : null;
@@ -182,7 +195,9 @@ export class HarnessHistorySource implements HistorySource<Tx> {
       tx,
     )) as Array<IMessage & { seq: number }>;
     return {
-      messages: messages.map((message) => asStoredHistory(message, ownerId)),
+      messages: messages.map((message) =>
+        asStoredHistory(message, ownerId, access),
+      ),
       lastSeq: known.lastSeq,
       ledger: known.ledger,
     };
@@ -215,7 +230,7 @@ export const harnessLedgerAfter = (
   rows: ReadonlyArray<IMessage & { seq: number }>,
 ): HistoryLedger | null =>
   // As stored: an answer whose results are not to be given again then differs from what the next admission reads, which
-  // replaces the journal's history once.
+  // replaces the journal's history once. Not `.map(asStored)`: the index would be taken as `access`.
   accountedLedger(
     ledger,
     nextSeq,

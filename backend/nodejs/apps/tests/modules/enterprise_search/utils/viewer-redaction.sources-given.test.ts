@@ -1032,7 +1032,11 @@ describe('an answer is judged by the sources of the answers it was given', () =>
   describe('what a model is told of the chat', () => {
     const FOUND = 'What the search returned.'
     const search = { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed', resultPreview: FOUND }
-    const card = { type: 'tool_call', toolCallId: 't2', toolName: 'internaltools__ask_user_question', status: 'completed', resultPreview: 'EU' }
+    // A whole card that names no record: a model is told it as it is.
+    const card = {
+      type: 'tool_call', toolCallId: 't2', toolName: 'internaltools__ask_user_question', status: 'completed',
+      resultPreview: JSON.stringify({ questions: [{ uuid: 'q1', question: 'Which region?', options: [{ id: 'eu', label: 'EU' }] }] }),
+    }
     const steps = [search, card, { type: 'text', content: 'It is so.' }]
     const told = (known: Readable, ...rows: Row[]) => historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })
     const cut = { content: '', parts: [], referenceData: [], citations: [], answerHidden: LOST }

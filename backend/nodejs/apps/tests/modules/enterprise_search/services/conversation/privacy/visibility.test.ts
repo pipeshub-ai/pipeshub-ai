@@ -33,6 +33,7 @@ import type { EpochSource } from '../../../../../../src/modules/enterprise_searc
 import { newReadable, type Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation'
 import { settlesAt } from '../../../../../helpers/settles-at'
+import { NO_RECORD_OPTIONS } from '../../../../../../src/libs/utils/card-options-access'
 import { answersWithoutLabels } from '../../../helpers/unlabelled-store'
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
@@ -1545,7 +1546,7 @@ describe('the reader check: who may see an answer', () => {
           const alone = await given(stopped(LINE))
           expect(alone.content).to.equal('')
           // Nothing of it was given, so it is no parent of the new answer.
-          expect(formatPreviousConversations([alone] as never)[0]).to.not.have.any.keys('_ref', '_ver', '_pub')
+          expect(formatPreviousConversations([alone] as never, NO_RECORD_OPTIONS)[0]).to.not.have.any.keys('_ref', '_ver', '_pub')
           const replied = stopped(LINE, {}, [waiting()])
           expect((await given(replied, CAROL, { replyTargetId: String(replied._id) })).content).to.equal('')
           const shared = (row: Row): Row => ({ ...row, consent: { by: DANA, at: T1, ver: row.labelVer, scope: 'everyone' } })
@@ -1931,6 +1932,27 @@ describe('the reader check: who may see an answer', () => {
     const view = async (who: string, rows: Row[], w: World) =>
       (await readerView(reader(who), session, rows, { deps: w.deps, member: true, perRecordView })).rows as Row[]
     const byId = (rows: Row[], id: unknown) => rows.find((r) => String(r._id) === String(id)) as Row
+
+    it("the structured answers Dana's reply carries (a non-record option, her own words) reach only her, labels on or off", async () => {
+      const t = cardTurn()
+      const answers = [{ questionUuid: 'q-1', optionIds: ['__something_else__'], text: 'CANARY-R-TYPED the private figure' }]
+      const reply: Row = { ...t.reply, answers }
+      const rows = t.rows.map((r) => (r === t.reply ? reply : r))
+      for (const labelled of [true, false]) {
+        const w = world(rows)
+        const deps = labelled ? w.deps : { ...w.deps, labelRule: async () => false }
+        // Labels off, the legacy turn read finds no store here and waits out the read's deadline: keep that short.
+        const read = async (who: string) =>
+          (await readerView(reader(who), session, rows, { deps, member: true, perRecordView, timeoutMs: 50 })).rows as Row[]
+        for (const who of [BOB, CAROL]) {
+          const got = byId(await read(who), reply._id)
+          expect(got.content, `${who} labelled=${labelled}`).to.equal(PICKS_WITHHELD)
+          expect(got, `${who} labelled=${labelled}`).to.not.have.property('answers')
+          expect(JSON.stringify(got)).to.not.include('CANARY-R')
+        }
+        expect(byId(await read(DANA), reply._id).answers, `labelled=${labelled}`).to.deep.equal(answers)
+      }
+    })
 
     it("Bob, who can't read the card, and Carol, who can, get only that Dana answered it, in the form that joins her question's turn; Dana gets it whole", async () => {
       const t = cardTurn()
@@ -3210,7 +3232,7 @@ describe('the reader check: who may see an answer', () => {
       const w = bobsWorld([q, b])
 
       const rows = await includableRows(reader(DANA), session, [q, b], { deps: w.deps })
-      const sent = formatPreviousConversations(rows as never)
+      const sent = formatPreviousConversations(rows as never, NO_RECORD_OPTIONS)
 
       expect(rows[1]).to.include({ content: '', _withheld: true })
       expect(rows[1]).to.not.have.any.keys('_ref', '_ver', '_pub')
@@ -3224,7 +3246,7 @@ describe('the reader check: who may see an answer', () => {
       const d = answer('R says revenue grew.', {}, { direct: { records: [R] } }, DANA)
       const w = bobsWorld([qb, b, qd, d])
 
-      const sent = formatPreviousConversations((await includableRows(reader(DANA), session, [qb, b, qd, d], { deps: w.deps })) as never)
+      const sent = formatPreviousConversations((await includableRows(reader(DANA), session, [qb, b, qd, d], { deps: w.deps })) as never, NO_RECORD_OPTIONS)
 
       expect(sealedAnswers(sent)).to.deep.equal([[String(d._id), d.labelVer]])
       expect(JSON.stringify(sent)).to.not.include("Bob's file")
@@ -3234,9 +3256,9 @@ describe('the reader check: who may see an answer', () => {
       const copy = answer("Bob's file says the launch moved.", { messageType: 'shared_answer', authorUserId: BOB, removedAt: T2 }, { direct: { records: [BOBS_FILE] } }, BOB)
       const w = bobsWorld([copy])
 
-      expect(formatPreviousConversations((await includableRows(reader(DANA), session, [copy], { deps: w.deps })) as never)).to.deep.equal([])
+      expect(formatPreviousConversations((await includableRows(reader(DANA), session, [copy], { deps: w.deps })) as never, NO_RECORD_OPTIONS)).to.deep.equal([])
 
-      const [sent] = formatPreviousConversations((await includableRows(reader(BOB), session, [copy], { deps: w.deps })) as never)
+      const [sent] = formatPreviousConversations((await includableRows(reader(BOB), session, [copy], { deps: w.deps })) as never, NO_RECORD_OPTIONS)
       expect(sent).to.include({ role: 'shared_answer', content: '', _withheld: true })
       expect(sent).to.not.have.any.keys('_ref', '_ver', '_pub')
     })
@@ -3244,7 +3266,7 @@ describe('the reader check: who may see an answer', () => {
     it("a row the history filter emptied is not sealed either, whatever the label check said", async () => {
       const a = answer('', { answerHidden: { redacted: true, reason: 'no_longer_accessible' } }, { pub: true })
       expect(sealedRef(a, true)).to.not.have.any.keys('_ref', '_ver', '_pub')
-      const [sent] = formatPreviousConversations([a] as never)
+      const [sent] = formatPreviousConversations([a] as never, NO_RECORD_OPTIONS)
       expect(sent).to.include({ content: '', _withheld: true })
       expect(sent).to.not.have.any.keys('_ref', '_ver', '_pub')
     })

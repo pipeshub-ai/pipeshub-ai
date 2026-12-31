@@ -110,15 +110,21 @@ import {
   readerView,
   rowAuthorOf,
   unlabelledAnswers,
+  withheldCardAnswer,
   withoutAbsent,
   withoutWaitingLine,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
 import {
   answersACard,
+  type CardOptionAccess,
+  cardOptionRecordIds,
   hiddenCardReply,
   isCardReply,
+  recordOptionsReadableBy,
   rowsBefore,
+  readableCardReply,
+  withReadableCardOptions,
 } from '../../../libs/utils/card-options-access';
 
 const logger = Logger.getInstance({ service: 'Viewer Redaction' });
@@ -377,7 +383,33 @@ export interface Readable {
   othersThreads?: Set<string>;
   /** Put to the query service in this read and not answered yet: a check running beside it waits for that answer. */
   pending?: Map<string, Promise<Readable>>;
+  /**
+   * Records a card option shown to the reader names that this read's check got no answer for: their options are
+   * hidden, and the response says some could not be checked (`recordAccessUnchecked`). Never sent anywhere.
+   */
+  uncheckedCardRecords?: Set<string>;
 }
+
+/**
+ * Whether a read hid card options because the access check got no answer for them, and if so the one log line of its
+ * response. The response then carries `recordAccessUnchecked: true` and nothing else about them: a refused option
+ * looks the same as one never shown.
+ */
+export const cardAccessUnchecked = (
+  known: Readable,
+  ids: { requestId?: string; conversationId?: string } = {},
+): boolean => {
+  const count = known.uncheckedCardRecords?.size ?? 0;
+  if (count === 0) return false;
+  logger.warn('card_options.access_unchecked', {
+    unchecked_count: count,
+    ...(ids.requestId !== undefined && { request_id: ids.requestId }),
+    ...(ids.conversationId !== undefined && {
+      conversation_id: ids.conversationId,
+    }),
+  });
+  return true;
+};
 
 /** What a result's metadata gains when it is read: worked out per viewer, never stored. */
 export type Provenance = Record<string, unknown>;
@@ -1094,6 +1126,13 @@ export interface RedactOptions<M> {
   citationsDecided?: (message: M) => boolean;
   /** The harness's check could not be made: another person's answers are unconfirmed, as when this one's cannot. */
   checkFailed?: boolean;
+  /** Show no record's name on a card (model history): every option keeps its neutral name. */
+  noNames?: boolean;
+  /**
+   * Only each reader's own options of every card (and the owner's reply to a card of
+   * records): for rows whose text another rule decided, which still must not show an option the reader cannot open.
+   */
+  cardsOnly?: boolean;
   /**
    * Add display provenance to each shown citation of a record the viewer can read, in the response only (a
    * conversation being read). Never for the history sent to the model.
@@ -2357,13 +2396,19 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const isOthers = (m: M): boolean => ownerOf(m) !== viewer.userId;
   // The user's own files and filters (the question's, and a card reply's) are used by the turn's
   // answer too; a stopped answer stores none.
-  const checked = messages.filter(
-    (m) => isOthers(m) || isAnswer(m) || m.messageType === 'user_query',
-  );
+  const checked =
+    opts.cardsOnly === true
+      ? []
+      : messages.filter(
+          (m) => isOthers(m) || isAnswer(m) || m.messageType === 'user_query',
+        );
+  // Card options that name a record, on any row: each reader sees only the ones they can read.
+  const cardRecordIds = messages.flatMap(cardOptionRecordIds);
   // Another person's answer to a card is withheld below even when nothing is asked of the access service.
   const othersReplies = messages.some((m) => isOthers(m) && answersACard(m));
   if (
     checked.length === 0 &&
+    cardRecordIds.length === 0 &&
     !othersReplies &&
     !opts.leadUnknown &&
     !opts.trailUnknown
@@ -2561,6 +2606,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ? readBy(withReads(m))
       : { ids: [], unknown: false };
 
+  // Card options whose record a memo settled before this render: that answer may predate a revocation, so this
+  // render asks them again and shows and names them only from that answer. Model history (`noNames`) does not.
+  const staleCardIds =
+    opts.noNames === true || known === undefined
+      ? []
+      : [...new Set(cardRecordIds)].filter(
+          (id) =>
+            known.asked.has(`i:${id}`) &&
+            known.pending?.has(`i:${id}`) !== true,
+        );
   // A model's history is judged as if every row were its sender's own: a row that names someone else is still theirs.
   // Not by `askedBy`: that judges a row itself, this also says whose hidden answer a later one may repeat, and there a
   // row that is nobody's counts as the viewer's.
@@ -2706,6 +2761,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         }),
         ...sourceIdsOf(m.appliedFilters),
       ]),
+      ...cardRecordIds,
     ] as string[],
     checked.flatMap((m) => [
       ...(m.referenceData ?? []).map((e) => e?.webUrl ?? ''),
@@ -2720,6 +2776,42 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     messages.map((m, i) => [m, lostToAgents.get(saidReads[i] as M)]),
   );
   const ok = (id?: string): boolean => id !== undefined && readable.ids.has(id);
+  // A failed call leaves them unreadable here, and the rest of the card follows this render's own answer.
+  const recheck =
+    staleCardIds.length === 0
+      ? undefined
+      : await readableRecordIds(
+          appConfig,
+          viewer,
+          staleCardIds,
+          [],
+          {
+            ...newReadable(),
+            // Within the read's own bounds: its one deadline, and no one asked when its reader is no one.
+            ...(known?.askNoOne === true && { askNoOne: true as const }),
+            ...(known?.deadline !== undefined && { deadline: known.deadline }),
+          },
+          timeoutMs,
+        );
+  const answerOf = (id: string): Readable =>
+    recheck !== undefined && staleCardIds.includes(id) ? recheck : readable;
+  const cardOk = (id?: string): boolean =>
+    id !== undefined && answerOf(id).ids.has(id);
+  // Neither readable nor settled: the check failed or ran out of time. Model history is told nothing of it.
+  const cardUnchecked = (id: string): boolean =>
+    opts.noNames !== true &&
+    !answerOf(id).ids.has(id) &&
+    !answerOf(id).asked.has(`i:${id}`);
+  for (const id of new Set(cardRecordIds)) {
+    if (id !== '' && cardUnchecked(id))
+      (known.uncheckedCardRecords ??= new Set()).add(id);
+  }
+  // A card option shows its record's current name, read by this reader's check; blank or model history: none.
+  const nameOf = (id: string): string | undefined => {
+    if (opts.noNames === true || !cardOk(id)) return undefined;
+    const name = answerOf(id).names.get(id)?.trim();
+    return name === undefined || name === '' ? undefined : name;
+  };
   const shownProvenance =
     opts.provenance === true && viewer.connectionLimit !== undefined
       ? readable.provenance
@@ -3308,8 +3400,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)
     ) as M;
   };
-  const shown = messages.map((m, i) => {
+  const shown = messages.map((stored, i) => {
     const t = turnOf[i] ?? 0;
+    const m: M = withReadableCardOptions(stored, cardOk, nameOf, cardUnchecked);
+    if (opts.cardsOnly === true) {
+      // Another reader's answer to a card, in any stored form, reads only as answered: no picks, no ids.
+      if (isOthers(m)) return answersACard(m) ? withheldCardAnswer(m) : m;
+      if (m.messageType !== 'user_query') return m;
+      const reply = readableCardReply(messages, i, cardOk);
+      return reply === undefined || reply.content === m.content
+        ? m
+        : { ...m, content: reply.content };
+    }
     if (isAnswer(m)) {
       const v = answerVerdict[i] ?? null;
       if (v !== null) return hiddenFor(m, v, t);
@@ -3319,15 +3421,26 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         return { ...hiddenFor(m, v, t), content: OWN_STEP_UNNAMED_TEXT };
       if (v !== undefined) return hiddenFor(m, v, t);
     }
+    // The owner's own reply to a card of records reads as its ids say, for this reader.
     if (!isOthers(m)) {
+      const reply =
+        m.messageType === 'user_query'
+          ? readableCardReply(messages, i, cardOk)
+          : undefined;
+      const own =
+        reply === undefined || reply.content === m.content
+          ? m
+          : { ...m, content: reply.content };
       const kept = keptVerdict(m);
       if (kept !== null)
         return {
-          ...m,
-          parts: (m.parts ?? []).map((p) => withheldPart(p, kept)),
+          ...own,
+          parts: (own.parts ?? []).map((p) => withheldPart(p, kept)),
         };
-      if (!m.citations) return m;
-      return Object.assign({}, m, { citations: addProvenance(m.citations) });
+      if (!own.citations) return own;
+      return Object.assign({}, own, {
+        citations: addProvenance(own.citations),
+      });
     }
     // A card reply, known by the turn it follows, loses its text and ids. A question whose turn begins off the page
     // and could not be read may be one, and goes the same way. Either way, the records it names are redacted below
@@ -3572,6 +3685,8 @@ async function builtOnHidden(
             ...(opts.agentChat === true && { agentChat: true }),
             ...(opts.agentKey !== undefined && { agentKey: opts.agentKey }),
             whole: true,
+            // Only whether each answer is hidden is read here: no card option is named, so none is asked again.
+            noNames: true,
           },
         ).finally(() => {
           known.deadline = callersDeadline;
@@ -4578,6 +4693,7 @@ export const historyForModel = async <M extends ViewerMessage>(
     {
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
+      noNames: true,
       agentReadsCount: true,
       askedBy,
       whole: true,
@@ -5791,6 +5907,19 @@ export const readAsAgentBy = (
 };
 
 /**
+ * The card options a reader may see in model history, from the access check `historyForModel` ran for them with
+ * `known`: only records that check found readable. A record it did not ask about, or could not decide, is not.
+ */
+export const historyCardAccess = (known: Readable): CardOptionAccess =>
+  recordOptionsReadableBy((recordId) =>
+    known.ids.has(recordId)
+      ? 'readable'
+      : known.asked.has(`i:${recordId}`)
+        ? 'refused'
+        : 'unchecked',
+  );
+
+/**
  * A conversation about to leave in a response or an event (the final conversation
  * of a turn, the one an error event carries), as the viewer may see it: each answer
  * judged by its label for them (`readerView`), another person's steps left out, and
@@ -5877,6 +6006,10 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
       withoutAbsent(rows),
       settled,
     ),
+    ...(cardAccessUnchecked(
+      settled,
+      sessionId !== undefined ? { conversationId: sessionId } : {},
+    ) && { recordAccessUnchecked: true }),
   };
 };
 
