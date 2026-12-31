@@ -975,6 +975,13 @@ mail_record_schema = {
     "message": "Document does not match the mail record schema.",
 }
 
+# Raised by one with every change to ``mail_record_schema``'s rule (``MAIL_RECIPIENTS_STORED_MAX`` is part of it); applied as
+# ``RECORD_SCHEMA_GENERATION`` is (a row of ``TYPED_SCHEMA_GUARDS`` in the ArangoDB provider). The rule is strict and ArangoDB checks
+# the whole document on an update, so a narrow rule an older start put back refuses every later write of a mail that holds a newer
+# field. Generation 1 is the first rule with the address fields. tests/unit/schema/test_record_schema_generation.py pins its hash.
+MAIL_SCHEMA_GENERATION = 1
+mail_record_schema["rule"]["$comment"] = f"pipeshub-mail-schema gen={MAIL_SCHEMA_GENERATION}"
+
 webpage_record_schema = {
     "rule": {
         "type": "object",

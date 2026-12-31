@@ -154,12 +154,23 @@ Asked with `PIPESHUB_STORES` for stores one of these does not keep, the
 installer stops and changes nothing.
 
 The difference between slim and full is the bundled embedding model and the message broker
-(Redis Streams for slim, Kafka for full). ArangoDB and etcd are opt-in — choose
-them at the prompts or via `PIPESHUB_GRAPH_DB` / `PIPESHUB_KV_STORE`.
+(Redis Streams for slim, Kafka for full). etcd is opt-in: choose it at the prompts or
+with `PIPESHUB_KV_STORE`.
 
 **Slim** uses no extra broker or KV-store containers (Redis handles both).  
 **Full** pre-bakes the [BAAI/bge-large-en-v1.5](https://huggingface.co/BAAI/bge-large-en-v1.5) embedding model so the first query does not stall waiting for a download.
 **Eval** is slim without the sandbox image pull and without the Slack bot process.
+
+### ArangoDB is being retired
+
+PipesHub plans to remove ArangoDB as a graph database in 3.0. PostgreSQL holds the graph of a new install.
+
+| | |
+|---|---|
+| **A new install** | The installer no longer offers ArangoDB. `PIPESHUB_GRAPH_DB=arango` still works for scripts that set it, and prints this notice. |
+| **An install on ArangoDB** | Keeps working on every 2.x release. It gets fixes for security, permissions and data loss, and no new features. |
+| **What to do now** | Nothing. Do not switch `DATA_STORE` or delete the `arango_data` volume: the graph holds your records and who may see them, and changing the setting copies nothing. |
+| **Kubernetes** | The Helm chart cannot put the graph on PostgreSQL yet, so a release on ArangoDB has nowhere to move until it can. |
 
 ---
 
@@ -170,8 +181,8 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | Variable | Values | Default |
 |----------|--------|---------|
 | `PIPESHUB_DEPLOY_TYPE` | `full` \| `slim` \| `eval` | interactive |
-| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j or ArangoDB) | `postgres` for a new install, `classic` for eval, offline bundles and releases before 2.0 ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
-| `PIPESHUB_GRAPH_DB` | `arango` \| `neo4j` (setting it picks `classic`) | per deploy type |
+| `PIPESHUB_STORES` | `postgres` (documents and graph on PostgreSQL, Qdrant, Redis) \| `classic` (MongoDB and Neo4j) | `postgres` for a new install, `classic` for eval, offline bundles and releases before 2.0 ([details](#deployment-types-slim-vs-full-vs-eval)); an existing `.env` keeps its stores |
+| `PIPESHUB_GRAPH_DB` | `neo4j` \| `arango` (setting it picks `classic`; `arango` is [being retired](#arangodb-is-being-retired)) | per deploy type |
 | `PIPESHUB_BROKER` | `kafka` \| `redis` | per deploy type |
 | `PIPESHUB_KV_STORE` | `etcd` \| `redis` | per deploy type |
 | `PIPESHUB_VERSION` | image tag, e.g. `latest`, `slim`, `0.7.0` | `latest` / `local` |
@@ -714,6 +725,8 @@ docker compose -p pipeshub-ai up -d --build
 
 ### Full (ArangoDB, Kafka, etcd)
 
+For an install that already runs ArangoDB, which is [being retired](#arangodb-is-being-retired).
+
 ```bash
 DATA_STORE=arangodb KV_STORE_TYPE=etcd MESSAGE_BROKER=kafka \
 COMPOSE_PROFILES=graph-arango,kv-etcd,broker-kafka,sandbox,sandbox-broker \
@@ -743,7 +756,7 @@ docker compose -p pipeshub-ai exec -T pipeshub-ai bash
 
 | Profile | Service started | When to use |
 |---------|----------------|-------------|
-| `graph-arango` | ArangoDB | `DATA_STORE=arangodb` |
+| `graph-arango` | ArangoDB ([being retired](#arangodb-is-being-retired)) | `DATA_STORE=arangodb` |
 | `graph-neo4j` | Neo4j | `DATA_STORE=neo4j` |
 | `kv-etcd` | etcd | `KV_STORE_TYPE=etcd` |
 | `broker-kafka` | Kafka + Zookeeper | `MESSAGE_BROKER=kafka` |
@@ -1400,6 +1413,16 @@ may make `MAX_REQUESTS_PER_MINUTE` requests a minute to `/mcp`; the API calls a
 tool makes on its behalf are not counted again. An address is limited only on
 requests with an invalid or expired token, so many users behind one address
 (an office, or a hosted AI client) do not share a limit.
+
+A code tool (`/api/v1/code-graph/*`) whose graph store stops answering (a hung,
+not a failed, Neo4j, ArangoDB or PostgreSQL) answers 503 with `Retry-After: 5`
+after `CODE_GRAPH_DEADLINE_SECONDS` (45 by default, `0` turns it off). On a
+hung PostgreSQL the answer can come up to about 5 s later, while the cancelled
+statement is rolled back. Keep the setting under 55 s, so the 503 reaches the
+MCP server and the web app's code tools before they stop waiting at 60 s. The
+web app's repository list (`/repos`) stops waiting at 15 s, so with a setting above
+that (the default included) it shows its own timeout error instead of the 503.
+Compose does not pass it on: set it in the query service's `environment:`.
 
 `/mcp` accepts OAuth access tokens and personal access tokens, not web session
 tokens. A client that sends the RFC 8707 `resource` parameter (this instance's

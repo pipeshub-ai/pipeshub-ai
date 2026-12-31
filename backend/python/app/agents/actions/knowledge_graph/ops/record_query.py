@@ -109,6 +109,7 @@ from app.modules.retrieval.record_query.model import (
     PersonCondition,
     RecordQuery,
     RecordQueryResult,
+    is_attribute_key,
     walk_conditions,
     walks_to_parent,
 )
@@ -287,12 +288,16 @@ NO_STATE_CATEGORY_NOTE = (
 _NOT_DONE = (StateCategory.NOT_STARTED.value, StateCategory.IN_PROGRESS.value, StateCategory.OPEN.value)
 
 
+# A field matched whole whose name invites a word of it: sent as the field, that word is an exact zero that is wrong.
+_MATCHED_WHOLE = {"subject": "subject (a mail's whole subject line, never one word of it)"}
+
+
 def field_guide() -> str:
     """Field names only, for the tool description: values come from ``describe``."""
     by_kind: dict[str, list[str]] = {}
     for f in FIELDS.values():
         if f.store is not Store.EDGE:  # people, organisations and links have their own conditions
-            by_kind.setdefault(f.kind.value, []).append(f.name)
+            by_kind.setdefault(f.kind.value, []).append(_MATCHED_WHOLE.get(f.name, f.name))
     return "; ".join(f"{kind}: {', '.join(names)}" for kind, names in by_kind.items())
 
 
@@ -1192,6 +1197,8 @@ STILL_BEING_READ = "the source's values for it are still being read"
 
 def _not_known(attributes: attr.AttributeBinding | None, key: str) -> str:
     """"not known (why)". Only a key whose values pass has not finished is "not known yet": that pass will answer it."""
+    if not is_attribute_key(key):
+        return "not known"
     if attributes is None or attributes.answers(key):
         return f"not known ({UNKNOWN_ATTRIBUTE_VALUE})"
     return f"not known yet ({STILL_BEING_READ})"

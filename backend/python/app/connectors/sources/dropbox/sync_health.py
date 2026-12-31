@@ -30,6 +30,8 @@ class DropboxFilesOwed(DropboxSyncIncomplete, IncompleteSyncError):
 class DropboxAuthFailed(Exception):
     """Dropbox refused the connector's credentials: nothing can be read until someone reconnects it."""
 
+    log_error_class = "auth_expired"
+
 
 @dataclass
 class SyncHealth:

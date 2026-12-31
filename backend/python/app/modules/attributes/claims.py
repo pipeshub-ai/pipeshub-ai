@@ -4,7 +4,8 @@ On the node:
 
 - ``sourceAttributes``: the connector's claims, ``{key: value}``;
 - ``extractedAttributes``: extractors' claims, ``{extractor: {key: [claim]}}``;
-- ``valuesAsOf``: ``{chunk: sourceVersion}``, the source version at which each values chunk was read;
+- ``valuesAsOf``: ``{chunk: sourceVersion, "g<chunk>": type generation}``, the source version at which each values
+  chunk was read and the catalog's type generation it was read under (``values_pass.connector_stale``);
 - ``sourceVersion``: the source's own version stamp, written by the connector's upsert with the core fields;
 - ``attrRev`` and ``changedAt``: set by the store on every write of a record, in the statement that writes (a computed
   value on ArangoDB, a trigger on PostgreSQL, the statement itself on Neo4j). No caller writes them.

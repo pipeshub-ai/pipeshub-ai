@@ -285,6 +285,8 @@ class SyncFilterKey(str, Enum):
     CONTENT_STATUS = "content_status"
     FILE_EXTENSIONS = "file_extensions"
     MAX_FILE_SIZE = "max_file_size"
+    # SharePoint: also what readers there see nothing of, as it was never published
+    INCLUDE_UNPUBLISHED = "include_unpublished"
     PAGE_IDS = "page_ids"
     DRIVE_IDS = "drive_ids"
     PAGE_NAMES = "page_names"

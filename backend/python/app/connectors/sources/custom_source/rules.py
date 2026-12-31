@@ -420,11 +420,54 @@ def additions_must_wait(
     return wider or any(names_wait or g.type != "user" for g in added)
 
 
+# ---------------------------------------------------------------- what only takes access away
+
+
+def _access_gives_nothing(row: LedgerRow, after: LedgerRow, write: AccessWrite | None, facts: Facts) -> bool:
+    """Nobody can read more after this access write, now or once a waiting link is made."""
+    if write is None:
+        return True
+    if write.add or not _grants(write.grants or ()) <= _grants(facts.stored_grants):
+        return False
+    # From "any" to "all" whoever is on the new list was on the old one, whatever it is linked to.
+    if row.combine == "any" and write.combine == "all":
+        return True
+    links = write.inherit_from in (None, facts.stored_inherit_from) or (
+        row.combine == "any" and write.inherit_from == "none")  # under "all" a cut link opens
+    return write.combine == row.combine and links and after.inherit_from in ("none", row.inherit_from)
+
+
+def _takes_only(row: LedgerRow, decision: Decision, facts: Facts) -> bool:
+    writes = decision.writes
+    # An organization grant that this write newly notes as owed is an addition too.
+    if writes is not None and writes.row.last_error == "org_grant_not_allowed" != row.last_error \
+            and Grant("org") not in _grants(facts.stored_grants):
+        return False
+    return writes is None or (
+        not (writes.content or writes.body or writes.cut_children or writes.needs_job)
+        and _access_gives_nothing(row, writes.row, writes.access, facts))
+
+
+def _paused(current: int | None) -> Problem:
+    return _refuse("source_paused", **({} if current is None else {"currentAccessVersion": current}))
+
+
 # ---------------------------------------------------------------- push and pull
 
 
 def decide(row: LedgerRow, change: Change, facts: Facts, now_ms: int) -> Decision:
     """``row`` is the row the writer claimed for this id."""
+    decision = _decide(row, change, facts, now_ms)
+    # A folder or parent that is missing may be one refused just before: say what the sender can act on.
+    missing = decision.error is not None and decision.error.code == "container_not_found"
+    if facts.paused and (missing or not _takes_only(row, decision, facts)):
+        # Nothing of it is saved, not even the seen marker.
+        sent = change.access not in (UNSET, None)
+        return Decision(error=_paused(row.access_version if sent else None))
+    return decision
+
+
+def _decide(row: LedgerRow, change: Change, facts: Facts, now_ms: int) -> Decision:
     if problem := _check_request(change, facts, now_ms):
         return _refused(row, change, facts, now_ms, problem)
     access = change.access
@@ -843,12 +886,8 @@ def _decide_update(row: LedgerRow, change: Change, facts: Facts, now_ms: int) ->
         problem = replace(problem, details={**problem.details, "message": ALL_ONLY_LOSES})
         # From "any" whoever is on the new list was on the old one. Under "all" the link counts too, also the one
         # asked for: it may be made later.
-        only_takes = not (moved or on_job or check_only) and (write is None or (
-            _grants(write.grants or ()) <= _grants(facts.stored_grants)
-            and write.combine == "all"
-            and (row.combine == "any" or (
-                write.inherit_from in ("none", facts.stored_inherit_from) and after.inherit_from == row.inherit_from))
-        ))
+        only_takes = not (moved or on_job or check_only) and (
+            write is None or (write.combine == "all" and _access_gives_nothing(row, after, write, facts)))
         if not only_takes:
             return _refused(row, change, facts, now_ms, problem)
 
@@ -1024,6 +1063,8 @@ def decide_access_change(
     digest = change_digest(change)
     if digest == row.last_change_digest and change.version == row.access_version:
         return Decision(access="unchanged", warnings=warnings)
+    if facts.paused and add:
+        return refuse(_paused(row.access_version))
     if row.list_job in ("removing", "adding"):
         return refuse(_refuse("access_applying", retryable=True, removalsLeft=facts.removals_left))
     current = {"currentAccessVersion": row.access_version}

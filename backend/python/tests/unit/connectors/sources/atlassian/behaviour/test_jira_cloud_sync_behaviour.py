@@ -82,6 +82,8 @@ def issue(num: int, updated: str, project: str = "ENG", attachments: Optional[li
         "created": "2024-05-01T09:00:00.000+0000",
         "updated": updated,
         "project": {"id": "10000", "key": project},
+        # The search asks for ``comment`` (ISSUE_SEARCH_FIELDS), so Jira always answers a list, empty or not.
+        "comment": {"comments": [], "maxResults": 0, "total": 0, "startAt": 0},
     }
     if attachments:
         fields["attachment"] = attachments

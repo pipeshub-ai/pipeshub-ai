@@ -20,6 +20,7 @@ from fastapi import HTTPException
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.record_links import mentions_in
+from app.connectors.core.base.data_processor.record_people import person_links
 from app.connectors.core.registry.filters import Filter, FilterCollection, SyncFilterKey
 from app.connectors.sources.github_teams.common.utils import epoch_ms_or_now
 from app.connectors.sources.github_teams.constants import REINDEX_SKIP
@@ -1012,6 +1013,47 @@ class TestProcessIssueToTicket:
             make_repo(repo_id=42), _issue(number=7, state=state, state_reason=reason),
         )
         assert ru.record.state_category == expected
+
+    @pytest.mark.parametrize(("state", "reason", "expected_status", "expected_source"), [
+        ("open", None, "OPEN", "Open"),
+        # GitHub's states are only open and closed: a reopened issue is open with the reason "reopened".
+        ("open", "reopened", "REOPENED", "Reopened"),
+        ("closed", "completed", "DONE", "Closed as completed"),
+        ("closed", "not_planned", "CANCELLED", "Closed as not planned"),
+        ("closed", "duplicate", "CANCELLED", "Closed as duplicate"),
+        ("closed", None, "DONE", "Closed"),
+        ("closed", "some_future_reason", "DONE", "Closed as some future reason"),
+    ])
+    async def test_the_close_reason_is_kept_in_githubs_words(
+        self, state: str, reason: str | None, expected_status: str, expected_source: str,
+    ) -> None:
+        """The normalised status folds not planned and duplicate into CANCELLED; source_status keeps which one, so
+        a question about duplicates can be answered."""
+        c = make_mock_connector()
+        ru = await IssuesSync(c)._process_issue_to_ticket(
+            make_repo(repo_id=42), _issue(number=7, state=state, state_reason=reason),
+        )
+        assert ru.record.status == expected_status
+        assert ru.record.source_status == expected_source
+        assert ru.record.to_arango_record()["sourceStatus"] == expected_source
+
+    async def test_the_issue_author_is_its_author_by_github_id(self) -> None:
+        """GitHub calls whoever opened an issue its author; a question about issues someone authored must find it."""
+        c = make_mock_connector()
+        ru = await IssuesSync(c)._process_issue_to_ticket(make_repo(repo_id=42), _issue(number=7))
+
+        links = {(link.edge_type.value, link.source_id) for link in person_links(ru.record)}
+        assert ("AUTHORED_BY", "901") in links
+        assert ("REPORTED_BY", "901") in links
+        assert ("ASSIGNED_TO", "801") in links
+
+    async def test_a_bot_that_opened_an_issue_is_not_its_author(self) -> None:
+        c = make_mock_connector()
+        issue = _issue(number=7)
+        issue.user = SimpleNamespace(login="dependabot[bot]", id=49699333, type="Bot")
+        ru = await IssuesSync(c)._process_issue_to_ticket(make_repo(repo_id=42), issue)
+
+        assert not [link for link in person_links(ru.record) if link.edge_type.value == "AUTHORED_BY"]
 
     async def test_a_closed_issue_without_a_reason_is_stored_as_done(self) -> None:
         c = make_mock_connector()

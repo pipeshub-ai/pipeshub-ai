@@ -111,8 +111,8 @@ export function SchemaFormField({
   if (!visible) return null;
 
   const fieldType = field.fieldType || 'TEXT';
-  const isOptional = 'required' in field && !field.required;
-  const isRequired = !isOptional;
+  const isRequired = !('required' in field) || Boolean(field.required);
+  const isOptional = !isRequired && !('hideOptional' in field && field.hideOptional);
   const invalid = Boolean(error);
   const labelId = `${toggleIds}-label`;
   const helpId = field.description ? `${toggleIds}-help` : undefined;

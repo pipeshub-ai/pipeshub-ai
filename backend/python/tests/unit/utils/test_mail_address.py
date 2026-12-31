@@ -17,6 +17,7 @@ from app.utils.mail_address import (
     MAIL_ADDRESS_FORM_VERSION,
     MAIL_RECIPIENTS_STORED_MAX,
     mail_address_domain,
+    mail_address_entries,
     mail_addresses,
     mail_domains,
     normalise_mail_address,
@@ -72,6 +73,8 @@ ADDRESS_CORPUS = [
     # An angle bracket left open is not an address, though the parser would repair it.
     ("<a@x.com", None),
     ("Ann <a@x.com", None),
+    # A comment left open is not an address either.
+    ("bad@example.com (", None),
     # Whitespace in an unquoted local part is not folding; inside quotes it is part of the address.
     ("a b@x.com", None),
     ('"a b"@x.com', '"a b"@x.com'),
@@ -84,6 +87,47 @@ ADDRESS_CORPUS = [
 @pytest.mark.parametrize(("raw", "expected"), ADDRESS_CORPUS)
 def test_the_stored_form_of_an_address(raw, expected) -> None:
     assert normalise_mail_address(raw) == expected
+
+
+# (structured entries, stored addresses): a source that gives one mailbox per entry (Graph's recipients), so no
+# entry's syntax reaches its neighbours. Each entry gets the same stored form as the header path above.
+ENTRY_CORPUS = [
+    # An open comment, quote or angle bracket drops only its own entry.
+    (["bad@example.com (", "good@example.com"], ["good@example.com"]),
+    (['"bad@example.com', "good@example.com"], ["good@example.com"]),
+    (["<bad@example.com", "good@example.com"], ["good@example.com"]),
+    (["bad@example.com )", "good@example.com"], ["good@example.com"]),
+    # An entry is one mailbox: a comma inside it is not a separator, so two addresses in one entry are none.
+    (["a@x.com, b@y.com"], []),
+    (['"Doe, John" <John.Doe@Example.com>'], ["john.doe@example.com"]),
+    (["Ops@Bücher.de", LEGACY_DN, "ops@bücher.de", "", None, "nobody"], ["ops@xn--bcher-kva.de"]),
+    ([], []),
+]
+
+
+@pytest.mark.parametrize(("entries", "expected"), ENTRY_CORPUS)
+def test_the_stored_form_of_structured_entries(entries, expected) -> None:
+    assert mail_address_entries(entries) == expected
+
+
+def test_an_entry_and_a_header_holding_only_it_give_the_same_address() -> None:
+    # One normal form: the entry path and the header path differ only in where entries begin and end.
+    for raw, expected in ADDRESS_CORPUS:
+        if raw is not None and "," not in raw and ";" not in raw:
+            assert mail_address_entries([raw]) == ([expected] if expected else []), raw
+
+
+def test_a_header_is_still_read_as_one_header() -> None:
+    # A raw header (Gmail) has no entry boundaries but its own syntax: an open comment runs to its end.
+    assert mail_addresses("bad@example.com (, good@example.com") == []
+
+
+def test_structured_entries_are_deduplicated_and_cut_at_the_stored_maximum() -> None:
+    entries = [f"u{i}@x.com" for i in range(MAIL_RECIPIENTS_STORED_MAX + 20)]
+    found = mail_address_entries(["U0@X.com", *entries])
+    assert len(found) == MAIL_RECIPIENTS_STORED_MAX
+    assert found[-1] == f"u{MAIL_RECIPIENTS_STORED_MAX - 1}@x.com"
+    assert len(mail_address_entries(entries, limit=None)) == MAIL_RECIPIENTS_STORED_MAX + 20
 
 
 def test_the_form_version_is_one() -> None:

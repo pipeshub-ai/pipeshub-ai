@@ -28,6 +28,7 @@ from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import PasswordProtectedError
 from app.models.blocks import BlocksContainer
 from app.modules.parsers.pptx.pptx_parser import mark_slides_of_deck
+from app.modules.parsers.unread_pictures import unread_pictures_metadata
 from app.modules.pipeline.fingerprint import content_revision
 from app.services.base_client import (
     BaseServiceClient,
@@ -227,6 +228,7 @@ class ParsingClient(BaseServiceClient):
         record_id: str | None = None,
         allow_remote_fetch: bool = True,  # noqa: FBT001, FBT002
         language: str | None = None,
+        redact_secrets: bool = False,  # noqa: FBT001, FBT002
     ) -> ParseResult:
         """Parse *file_content* by calling the Parsing Service. A 410 (``RECORD_GONE``: the service saw the record's delete
         marker change) is never taken at its word: the record is read first (``orphan.DeliveryGuard.confirm_gone``). Gone:
@@ -243,7 +245,7 @@ class ParsingClient(BaseServiceClient):
                 return await self._parse_once(
                     file_content, record_name, mime_type, extension, org_id, provider,
                     skip_table_enrichment=skip_table_enrichment, file_path=file_path, record_id=record_id,
-                    allow_remote_fetch=allow_remote_fetch, language=language,
+                    allow_remote_fetch=allow_remote_fetch, language=language, redact_secrets=redact_secrets,
                     extra_fields={**(guard.request_fields() if guard is not None else {}), "request_key": request_key},
                     earlier_delivered=earlier_delivered,
                 )
@@ -283,6 +285,7 @@ class ParsingClient(BaseServiceClient):
         record_id: str | None = None,
         earlier_delivered: bool = False,
         language: str | None = None,
+        redact_secrets: bool = False,
     ) -> ParseResult:
         """One request to the Parsing Service.
 
@@ -313,6 +316,8 @@ class ParsingClient(BaseServiceClient):
             form_data["record_id"] = record_id
         if not allow_remote_fetch:
             form_data["allow_remote_fetch"] = "false"
+        if redact_secrets:
+            form_data["redact_secrets"] = "true"
         form_data.update(extra_fields)
         # The record budget this call waits under: the service bounds its stage (and its late writes) by it.
         form_data["record_budget_s"] = str(messaging_env.record_processing_timeout_for(extension, mime_type))
@@ -458,6 +463,7 @@ class ParsingClient(BaseServiceClient):
             caption_map = metadata.get("caption_map")
             if isinstance(caption_map, dict) and caption_map:
                 apply_caption_map(block_container, caption_map, logger)
+            metadata = {**unread_pictures_metadata(doc, block_container), **metadata}
         else:
             block_container = BlocksContainer(**(payload.block_container or {}))
 
