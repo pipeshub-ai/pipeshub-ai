@@ -197,6 +197,7 @@ class TestTypes:
                 raise RuntimeError("no")
 
         assert EC.classify_error(Odd()) == "internal"
+        assert EC.google_sign_in_class(Odd()) is None      # the end of a sync calls it before the cleanup
 
 
 class TestOAuth:
