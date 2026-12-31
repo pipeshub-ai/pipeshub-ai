@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hashlib
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -283,6 +284,7 @@ def _should_retry(exc: BaseException) -> bool:
 async def make_api_call(
     route: str, token: str, *, max_bytes: int | None = None, spool_body: bool = False, size_hint: int | None = None,
     raw_body: bool = False, first_answer_s: Callable[[], float] | None = None,
+    wait_longer: Callable[[], bool] | None = None,
 ) -> dict:
     """
     Make an API call with the JWT token.
@@ -299,6 +301,7 @@ async def make_api_call(
         first_answer_s: with ``spool_body``, how long the response headers may take, for an upstream that prepares the
             whole body before it answers: asked at each attempt, since an earlier one used some of the caller's time. The
             limits on the body then count from the headers. None: the read limit.
+        wait_longer: with ``first_answer_s``, asked once the read limit has passed with no headers: False ends the call there.
 
     Returns:
         dict: The response from the API
@@ -309,7 +312,7 @@ async def make_api_call(
     try:
         return await _call_once(
             route, token, max_bytes, spool_body=spool_body, size_hint=size_hint, held=held, raw_body=raw_body,
-            first_answer_s=first_answer_s,
+            first_answer_s=first_answer_s, wait_longer=wait_longer,
         )
     except BaseException:
         for handle in held:
@@ -317,9 +320,34 @@ async def make_api_call(
         raise
 
 
+@contextlib.asynccontextmanager
+async def _first_answer_limit(
+    wait_s: float | None, wait_longer: Callable[[], bool] | None,
+) -> AsyncIterator[Callable[[], None]]:
+    """Hold the block to *wait_s*, or to the read limit when *wait_longer* refuses there, until the function it gives is
+    called (the headers are here). No *wait_s*: no limit of its own."""
+    loop = asyncio.get_running_loop()
+    async with asyncio.timeout(wait_s) as limit:
+        asked = None
+        if wait_s is not None and wait_longer is not None:
+            asked = loop.call_later(_CALL_SOCK_READ_S, lambda: wait_longer() or limit.reschedule(loop.time()))
+
+        def answered() -> None:
+            limit.reschedule(None)
+            if asked is not None:
+                asked.cancel()
+
+        try:
+            yield answered
+        finally:
+            if asked is not None:
+                asked.cancel()
+
+
 async def _call_once(
     route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
     raw_body: bool = False, first_answer_s: Callable[[], float] | None = None,
+    wait_longer: Callable[[], bool] | None = None,
 ) -> dict:
     # A body read into memory is held to the overall limit from the call's start even when the session has none (a
     # download to the spool): an error body, a JSON body, or a body the spool could not take.
@@ -329,7 +357,7 @@ async def _call_once(
         timeout = aiohttp.ClientTimeout(
             total=None if spool_body else _CALL_TOTAL_S,
             connect=_CALL_CONNECT_S, sock_connect=_CALL_SOCK_CONNECT_S,
-            # Never below the body's own limit: a short wait for the headers has a timer of its own (``answer``).
+            # Never below the body's own limit: a short wait for the headers has a timer of its own (``_first_answer_limit``).
             sock_read=_CALL_SOCK_READ_S if first_wait_s is None else max(first_wait_s, _CALL_SOCK_READ_S),
         )
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -342,8 +370,8 @@ async def _call_once(
 
             # Make the request
             with http_client_events.request(_UPSTREAM, "GET", library="aiohttp") as call:
-                async with asyncio.timeout(first_wait_s) as answer, session.get(url, headers=headers) as response:
-                    answer.reschedule(None)  # the headers are here
+                async with _first_answer_limit(first_wait_s, wait_longer) as answered, session.get(url, headers=headers) as response:
+                    answered()
                     call.status = response.status
                     stall_s = None  # the session's own read limit
                     if first_wait_s is not None:
