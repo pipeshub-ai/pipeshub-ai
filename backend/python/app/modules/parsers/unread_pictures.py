@@ -1,9 +1,9 @@
-"""The note for a Word file with pictures Docling found but could not read.
+"""The note for a Word file with pictures or charts Docling found but could not read.
 
 Docling keeps such a picture (an unsupported or damaged image) without its image, and a picture block without an image is
 left out of the index. Only Word files are noted: a deck's charts reach the blocks the same way, and their text is indexed
-beside them (``pptx/chart_smartart.py``). A Word file's native chart is a picture without an image as well, and is not
-damaged, so it is not noted.
+beside them (``pptx/chart_smartart.py``). A Word file's native chart is a picture without an image as well: the blocks
+converter indexes its values as text beside it, and it is noted only when there were no values to index.
 """
 from __future__ import annotations
 
@@ -18,12 +18,12 @@ if TYPE_CHECKING:
     from app.models.blocks import BlocksContainer
 
 
-def note_for_unread_pictures(container: BlocksContainer, doc: DoclingDocument) -> str | None:
-    """The note to put on a Word file's record, or None when every picture block but the charts has its image."""
-    # Docling's Word reader classifies only native charts, and keeps their numbers in ``tabular_chart``.
-    charts = {p.self_ref for p in doc.pictures if p.meta and (p.meta.classification or p.meta.tabular_chart)}
+def note_for_unread_pictures(container: BlocksContainer) -> str | None:
+    """The note to put on a Word file's record, or None when every picture block has its image or its chart's text."""
+    # A chart's text blocks carry the ref of its picture.
+    with_text = {block.source_id for block in container.blocks if block.type == BlockType.TEXT}
     for block in container.blocks:
-        if (block.type == BlockType.IMAGE and block.source_id not in charts
+        if (block.type == BlockType.IMAGE and block.source_id not in with_text
                 and not (isinstance(block.data, dict) and block.data.get("uri"))):
             return unread_pictures_note()
     return None
@@ -35,5 +35,5 @@ def unread_pictures_metadata(doc: DoclingDocument, container: BlocksContainer) -
     from app.services.parsing.text_fallback import INDEXING_NOTE_KEY
 
     mimetype = getattr(getattr(doc, "origin", None), "mimetype", None) or ""
-    note = note_for_unread_pictures(container, doc) if "wordprocessingml" in mimetype else None
+    note = note_for_unread_pictures(container) if "wordprocessingml" in mimetype else None
     return {INDEXING_NOTE_KEY: note} if note else {}

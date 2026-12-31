@@ -18,6 +18,7 @@ from app.models.blocks import (
     TableMetadata,
     summary_with_captions,
 )
+from app.modules.parsers.chart_table_text import docling_chart_text
 from app.modules.parsers.pptx.chat_presentation import SPEAKER_NOTES_PREFIX
 from app.services.paid_calls.accessors import tables_allowed
 from app.utils.error_class import error_text
@@ -390,6 +391,21 @@ class DoclingDocToBlocksConverter():
                 )
             _enrich_metadata(block, item, doc_dict, default_page_number=page_number)
             blocks.append(block)
+            # A Word file's native chart has no image, only its values; a deck's reader adds its charts' text itself.
+            if "wordprocessingml" in ((doc_dict.get("origin") or {}).get("mimetype") or ""):
+                for text in docling_chart_text(item):
+                    text_block = Block(
+                        id=str(uuid.uuid4()),
+                        index=len(blocks),
+                        type=BlockType.TEXT,
+                        format=DataFormat.TXT,
+                        data=text,
+                        comments=[],
+                        # The picture's own ref: it tells ``note_for_unread_pictures`` that this chart was read.
+                        source_id=ref_path,
+                    )
+                    _enrich_metadata(text_block, item, doc_dict, default_page_number=page_number)
+                    blocks.append(text_block)
             children = item.get("children", [])
             for child in children:
                 await _process_item(child, doc, level + 1)

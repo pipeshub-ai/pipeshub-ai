@@ -1,4 +1,5 @@
-"""A Word file with a picture Docling could not read says so on its record, on both indexing paths."""
+"""A Word file with a picture or chart Docling could not read says so on its record, on both indexing paths; a chart it
+could read is indexed as text."""
 from __future__ import annotations
 
 import logging
@@ -14,11 +15,14 @@ from docling_core.types.doc.document import (
     PictureClassificationMetaField,
     PictureClassificationPrediction,
     PictureMeta,
+    TableCell,
     TableData,
     TabularChartMetaField,
 )
 from docling_core.types.doc.labels import DocItemLabel, PictureClassificationLabel
 
+from app.models.blocks import BlockType
+from app.modules.parsers.chart_table_text import CHART_BLOCK_CHARS, MAX_CHART_ROWS
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
 from app.modules.parsers.unread_pictures import unread_pictures_metadata
 from app.services.parsing.client import ParsingClient
@@ -50,12 +54,23 @@ def _document(mimetype: str, *, pictures: list[bool]) -> DoclingDocument:
     return doc
 
 
-def _add_chart(doc: DoclingDocument, *, with_data: bool) -> None:
+def _table(rows: list[list[str]]) -> TableData:
+    cells = [
+        TableCell(text=text, start_row_offset_idx=r, end_row_offset_idx=r + 1, start_col_offset_idx=c, end_col_offset_idx=c + 1)
+        for r, row in enumerate(rows) for c, text in enumerate(row)
+    ]
+    return TableData(num_rows=len(rows), num_cols=len(rows[0]) if rows else 0, table_cells=cells)
+
+
+CHART_ROWS = [["", "Sales"], ["Q1", "4.3"], ["Q2", "2.5"]]
+
+
+def _add_chart(doc: DoclingDocument, rows: list[list[str]] | None, *, title: str | None = None) -> None:
     """A native chart as Docling's Word reader hands it over: classified, with its numbers when it could read them."""
     prediction = PictureClassificationPrediction(class_name=PictureClassificationLabel.BAR_CHART)
     doc.add_picture(image=None).meta = PictureMeta(
         classification=PictureClassificationMetaField(predictions=[prediction]),
-        tabular_chart=TabularChartMetaField(chart_data=TableData()) if with_data else None,
+        tabular_chart=TabularChartMetaField(title=title, chart_data=_table(rows)) if rows is not None else None,
     )
 
 
@@ -63,13 +78,48 @@ def _docling() -> DoclingProcessor:
     return DoclingProcessor(logging.getLogger(__name__), None)
 
 
-@pytest.mark.parametrize("with_data", [True, False])
-@pytest.mark.parametrize(("pictures", "noted"), [([], False), ([False], True)])
-async def test_a_chart_is_not_an_unread_picture(with_data: bool, pictures: list[bool], noted: bool) -> None:
+@pytest.mark.parametrize(("rows", "pictures", "noted"), [
+    (CHART_ROWS, [], False),
+    (CHART_ROWS, [False], True),  # the chart was read, the picture beside it was not
+    (None, [], True),
+    ([], [], True),
+    ([["", "Sales"], ["Q1", ""]], [], True),  # names, and no value
+])
+async def test_a_chart_is_noted_only_without_values(rows: list[list[str]] | None, pictures: list[bool], noted: bool) -> None:
     doc = _document(WORD_MIME, pictures=pictures)
-    _add_chart(doc, with_data=with_data)
+    _add_chart(doc, rows)
     container = await _docling().create_blocks(doc)
     assert unread_pictures_metadata(doc, container) == ({INDEXING_NOTE_KEY: NOTE} if noted else {})
+
+
+async def test_a_word_charts_values_are_indexed_as_text() -> None:
+    doc = _document(WORD_MIME, pictures=[])
+    _add_chart(doc, CHART_ROWS, title="Sales by quarter")
+    doc.add_text(label=DocItemLabel.TEXT, text="After the chart.")
+    blocks = (await _docling().create_blocks(doc)).blocks
+
+    assert [block.index for block in blocks] == [0, 1, 2, 3]
+    assert [block.type for block in blocks] == [BlockType.TEXT, BlockType.IMAGE, BlockType.TEXT, BlockType.TEXT]
+    assert blocks[2].data == (
+        "Chart: Sales by quarter (bar chart)\n| Category | Sales |\n| --- | --- |\n| Q1 | 4.3 |\n| Q2 | 2.5 |"
+    )
+    assert blocks[3].data == "After the chart."
+
+
+async def test_a_long_word_chart_says_how_many_rows_are_indexed() -> None:
+    doc = _document(WORD_MIME, pictures=[])
+    _add_chart(doc, [["", "Sales"], *([str(i), "1"] for i in range(MAX_CHART_ROWS + 5))])
+    blocks = (await _docling().create_blocks(doc)).blocks
+
+    assert all(len(block.data) <= CHART_BLOCK_CHARS for block in blocks if block.type == BlockType.TEXT)
+    assert blocks[-1].data.endswith(f"Only the first {MAX_CHART_ROWS} of this chart's {MAX_CHART_ROWS + 5} rows are indexed.")
+
+
+async def test_a_decks_chart_gets_no_second_text() -> None:
+    doc = _document(DECK_MIME, pictures=[])
+    _add_chart(doc, CHART_ROWS)
+    blocks = (await _docling().create_blocks(doc)).blocks
+    assert [block.type for block in blocks] == [BlockType.TEXT, BlockType.IMAGE]
 
 
 def test_a_later_parse_may_clear_the_note() -> None:
