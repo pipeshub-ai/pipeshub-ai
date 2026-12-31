@@ -58,6 +58,14 @@ def test_every_request_method_is_covered() -> None:
     assert len(_requests()) >= 30
 
 
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``send_file_upload`` posts multipart through httpx itself, not the HTTP client: it must not reach the network."""
+    from app.sources.external.notion import notion as data_source_module
+
+    monkeypatch.setattr(data_source_module.httpx, "AsyncClient", MagicMock(side_effect=RuntimeError(_RAISED)))
+
+
 @pytest.mark.parametrize("name", _requests())
 def test_a_request_that_raised_answers_its_class_and_keeps_the_exception(name: str) -> None:
     method = getattr(_data_source(), name)
