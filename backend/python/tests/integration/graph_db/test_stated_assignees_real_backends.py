@@ -27,16 +27,18 @@ from app.models.entities import (
     RecordType,
     TicketRecord,
 )
-from tests.integration.graph_db.test_role_checks_real_backends import (  # noqa: F401 - world and work are fixtures
+from tests.integration.graph_db.test_role_checks_real_backends import (  # noqa: F401 - work is a fixture
     NOBODY,
     _of_org,
     _pass,
     _settled,
     work,
-    world,
+    world_on,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from tests.integration.graph_db.test_find_records_tracker_real_backends import World
     from tests.integration.graph_db.test_role_checks_real_backends import _Work
 
@@ -45,6 +47,13 @@ RECORDS, USERS = C.RECORDS.value, C.USERS.value
 ISSUES, FREE = [f"issue{n}" for n in range(10)], ["free0", "free1"]
 OF_SAM = ["issue1", "issue4", "issue7", "free1"]
 TICKETS, PULLS = ({"field": "record_type", "in": [kind]} for kind in ("TICKET", "PULL_REQUEST"))
+
+
+# Here and not taken from the file above: a file's PostgreSQL cases are found by its own fixture (scripts/pg_shared_graph_files.py).
+@pytest.fixture(params=["neo4j", "arango", "postgres"])
+async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+    async with world_on(request.param, monkeypatch) as w:
+        yield w
 
 
 def _base(w: World, name: str, connector: Connectors) -> dict[str, Any]:
@@ -103,13 +112,13 @@ async def test_ten_issues_and_nobody_assigned_are_ten(world: World, work: _Work,
         assert ok and f"- (no assignee): {count} (exact)" in text and "- (assignee named, not linked): 1 (exact)" in text, text
 
 
-async def test_a_source_that_is_not_listed_answers_as_before(world: World) -> None:  # noqa: F811
+async def test_a_source_that_is_not_listed_answers_as_before(world: World) -> None:
     await _repository(world, Connectors.ZENDESK)
     total, text = await _said(world)
     assert total.startswith("Total: 0 ") and "Not counted: 14 records" in text, text
 
 
-async def test_an_issue_that_is_assigned_and_taken_back_counts_again(world: World) -> None:  # noqa: F811
+async def test_an_issue_that_is_assigned_and_taken_back_counts_again(world: World) -> None:
     await _repository(world)
     link = {"_from": f"{RECORDS}/{world.key('issue3')}", "_to": f"{USERS}/{world.key('sam')}", "edgeType": "ASSIGNED_TO", "origin": EntityOrigin.INFERRED.value, "createdAtTimestamp": 1}
     for assignee, edges, left in (("sam", [link], 9), (None, [], 10)):

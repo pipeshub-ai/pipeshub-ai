@@ -69,14 +69,20 @@ async def work(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Work]:
 
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
+    async with world_on(request.param, monkeypatch) as w:
+        yield w
+
+
+@contextlib.asynccontextmanager
+async def world_on(store: str, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     async with contextlib.AsyncExitStack() as stack:
-        if request.param == "postgres":
+        if store == "postgres":
             graph, _, org = await stack.enter_async_context(connect_postgres(logger))
         else:
             try:
-                graph = await (connect_neo4j(logger, monkeypatch) if request.param == "neo4j" else connect_arango(logger, ARANGO_DB))
+                graph = await (connect_neo4j(logger, monkeypatch) if store == "neo4j" else connect_arango(logger, ARANGO_DB))
             except Exception as exc:
-                backend_unavailable(request.param, exc)
+                backend_unavailable(store, exc)
             if (disconnect := getattr(graph, "disconnect", None)) is not None:
                 stack.push_async_callback(disconnect)
             org = f"org-rc-{uuid.uuid4().hex[:10]}"

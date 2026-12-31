@@ -18,6 +18,7 @@ from app.modules.retrieval.record_query.role_carriers import (
     known_role_carriers,
     stop_role_carrier_backfills,
 )
+from harness_core.testing.virtual_time import on_virtual_time
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -84,12 +85,51 @@ async def test_a_backfill_another_process_ends_is_waited_for_too(monkeypatch: py
     assert await asyncio.wait_for(known_role_carriers(graph, "org", ["gm"], wait_seconds=60), 5)
 
 
+@on_virtual_time
 async def test_a_question_gives_up_after_its_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(role_carriers, "WAIT_STEP_SECONDS", 0.01)
+    monkeypatch.setattr(role_carriers, "PAGE_PAUSE_SECONDS", 0.5)
+    graph, clock = _Ending(pages=1_000_000), asyncio.get_running_loop().time
+    began = clock()
+    assert await known_role_carriers(graph, "org", ["gm"], wait_seconds=2) == {}
+    assert clock() - began == pytest.approx(2) and graph.reads > 1
+
+
+@on_virtual_time
+async def test_a_read_that_hangs_does_not_outlast_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(role_carriers, "PAGE_PAUSE_SECONDS", 0.5)
+    graph, clock = _Ending(pages=1_000_000), asyncio.get_running_loop().time
+    read, cut = graph.get_role_carriers, 0
+
+    async def get_role_carriers(org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        nonlocal cut
+        if getattr(graph, "reads", 0) < 3:
+            return await read(org_id, app_ids)
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cut += 1
+            raise
+        raise AssertionError("read on")
+
+    graph.get_role_carriers = get_role_carriers  # type: ignore[method-assign]
+    began = clock()
+    assert await known_role_carriers(graph, "org", ["gm"], wait_seconds=2) == {}
+    assert clock() - began == pytest.approx(2) and cut == 1
+
+
+@on_virtual_time
+async def test_a_backfill_that_ends_with_the_wait_is_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(role_carriers, "PAGE_PAUSE_SECONDS", 0.5)
     graph = _Ending(pages=1_000_000)
-    began = time.monotonic()
-    assert await known_role_carriers(graph, "org", ["gm"], wait_seconds=0.1) == {}
-    assert 0.1 <= time.monotonic() - began < 2 and graph.reads > 1
+    read = graph.get_role_carriers
+
+    async def get_role_carriers(org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        await asyncio.sleep(0.05)  # as a store answers
+        return await read(org_id, app_ids)
+
+    graph.get_role_carriers = get_role_carriers  # type: ignore[method-assign]
+    asyncio.get_running_loop().call_later(1.99, setattr, graph, "pages", 0)
+    assert await known_role_carriers(graph, "org", ["gm"], wait_seconds=1.95) == {"gm": frozenset({"TICKET:ASSIGNED_TO"})}
 
 
 async def test_a_backfill_that_just_failed_is_not_waited_for(_fresh_worker: _Work, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -99,6 +139,11 @@ async def test_a_backfill_that_just_failed_is_not_waited_for(_fresh_worker: _Wor
     reads = graph.reads
     assert await asyncio.wait_for(known_role_carriers(graph, "org", ["gm"], wait_seconds=60), 5) == {}
     assert graph.reads == reads + 1 and graph.calls == 1
+    # Nor in the last seconds before it may be tried again.
+    now = time.monotonic()
+    _fresh_worker.retry_at[KEY] = now + role_carriers.HELD_ELSEWHERE_RETRY_SECONDS / 2
+    assert await asyncio.wait_for(known_role_carriers(graph, "org", ["gm"], wait_seconds=60), 5) == {}
+    assert graph.reads == reads + 2 and graph.calls == 1
 
 
 async def _drained(work: _Work) -> None:

@@ -1768,6 +1768,14 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
         except Exception as e:
             logger.warning(f"Error waiting for sync finalizers at shutdown: {error_text(e)}")
 
+        # After the syncs: one that ends, cut short or not, starts the check of its connector's roles.
+        try:
+            from app.connectors.core.sync.role_checks import stop_role_checks
+
+            await stop_role_checks()
+        except Exception as e:
+            error_class.log_failure(logger, "role_checks.stop_failed", e, level=logging.WARNING, include_error_text=False)
+
         # The claim closes after the syncs are cut short: what they stamp (the interruption's finish time) is on the store's clock,
         # which is only known while the store is open. Each licence still held is given back with one bounded attempt (what is left
         # is recovered by the takeover rule), then the store closes.
@@ -2546,12 +2554,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
-    from app.modules.retrieval.record_query.role_carriers import (
-        stop_role_carrier_backfills,
-    )
-
-    # The checks the pass above and the ended syncs queued.
-    await stop_role_carrier_backfills()
     await plugin_host.stop()
     try:
         accessible_records_cache = getattr(app.state, "accessible_records_cache", None)

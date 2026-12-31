@@ -23,6 +23,7 @@ from app.modules.retrieval.record_query.role_carriers import (
     known_role_carriers,
     queue_backfill,
     room_in_queue,
+    stop_role_carrier_backfills,
 )
 from app.services.graph_db.common.utils import role_carriers_known
 from app.utils.error_class import log_failure
@@ -52,6 +53,18 @@ def check_roles_after_sync(graph_provider: IGraphDBProvider, org_id: str | None,
     task = spawn_detached(check(), name=_JOB)
     _started.add(task)
     task.add_done_callback(_started.discard)
+
+
+async def stop_role_checks() -> None:
+    """Ends the checks that ended syncs started, and what they queued: the service's shutdown, once no sync can end any
+    more. What is left is checked after the next start."""
+    here = asyncio.get_running_loop()
+    ending = {task for task in _started if task.get_loop() is here}
+    for task in ending:
+        task.cancel()
+    if ending:
+        await asyncio.wait(ending, timeout=10)
+    await stop_role_carrier_backfills()
 
 
 async def check_unchecked_connectors(graph_provider: IGraphDBProvider, logger: logging.Logger) -> dict[str, Exception]:
@@ -95,4 +108,4 @@ async def check_unchecked_connectors_forever(graph_provider: IGraphDBProvider, l
         failing = error is not None
 
 
-__all__ = ["check_roles_after_sync", "check_unchecked_connectors", "check_unchecked_connectors_forever"]
+__all__ = ["check_roles_after_sync", "check_unchecked_connectors", "check_unchecked_connectors_forever", "stop_role_checks"]

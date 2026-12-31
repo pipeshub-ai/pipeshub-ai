@@ -21,11 +21,13 @@ from app.connectors.core.sync.role_checks import (
     check_roles_after_sync,
     check_unchecked_connectors,
     check_unchecked_connectors_forever,
+    stop_role_checks,
 )
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.core.org_context import current_org_id
 from app.modules.retrieval.record_query import role_carriers
 from app.services.graph_db.common.utils import role_carriers_version
+from tests.support.log_capture import assert_text_free, failure_line, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
@@ -79,7 +81,7 @@ class _Store:
         self.asked.append(("page", org_id, app_id))
         self.orgs_bound.add((org_id, current_org_id()))
         if app_id in self.failing:
-            raise ConnectionError("page failed")
+            raise ConnectionError("bolt closed by 10.0.0.7")
         if app_id not in self.apps[org_id]:
             return True  # no such connector any more
         self.apps[org_id][app_id] = max(0, self.apps[org_id][app_id] - 1)
@@ -230,7 +232,8 @@ async def test_a_check_that_keeps_failing_waits_longer_each_time_and_logs_one_li
             now += role_checks.CHECK_INTERVAL_S
     waits = [round((b - a) / 60) for a, b in zip(tries, tries[1:], strict=False)]
     assert waits[:5] == [5, 10, 20, 40, 60] and set(waits[5:]) == {60}
-    assert len([r for r in caplog.records if "backfill page failed" in r.message]) == 1
+    logged_line(caplog.records, logging.WARNING, "backfill page failed app=jira", "ConnectionError")
+    assert_text_free(caplog.records, "10.0.0.7")
     # It works again: checked at the next try, and a later failure is told anew.
     store.failing.clear()
     now += role_carriers.MAX_RETRY_AFTER_SECONDS
@@ -287,7 +290,8 @@ async def test_an_organization_that_cannot_be_read_does_not_hold_the_others_up_a
     with caplog.at_level(logging.WARNING), pytest.raises(asyncio.CancelledError):
         await check_unchecked_connectors_forever(store, _LOG)  # type: ignore[arg-type]
     assert store.apps == {"a": {"jira": 0}, "b": {"linear": 0}}
-    assert [r.message for r in caplog.records] == ["role_checks.failed"]
+    failure_line(caplog.records, "role_checks.failed", "unavailable", logging.WARNING, "store down")
+    assert len(caplog.records) == 1
 
 
 async def test_the_pass_ends_when_it_is_cancelled_while_it_waits_for_room(work: _Work, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,6 +303,25 @@ async def test_the_pass_ends_when_it_is_cancelled_while_it_waits_for_room(work: 
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 2)
     await role_carriers.stop_role_carrier_backfills()
-    asked = len(store.asked)
-    await asyncio.sleep(0.05)
-    assert len(store.asked) == asked and work.worker is not None and work.worker.done()
+    assert work.worker is not None and work.worker.done()
+
+
+async def test_nothing_runs_on_after_the_checks_are_stopped(work: _Work) -> None:
+    """One check still reads whether its connector is checked, another one's pages are read: both end before the stop returns."""
+    store = _Store({"org": {"jira": 1_000_000, "slow": 1}})
+    reading, read = asyncio.Event(), store.get_role_carriers
+
+    async def get_role_carriers(org_id: str, app_ids: list[str]) -> dict[str, frozenset[str] | None]:
+        if app_ids == ["slow"]:
+            reading.set()
+            await asyncio.Event().wait()
+        return await read(org_id, app_ids)
+
+    store.get_role_carriers = get_role_carriers  # type: ignore[method-assign]
+    for app in ("jira", "slow"):
+        check_roles_after_sync(store, "org", app)  # type: ignore[arg-type]
+    await asyncio.wait_for(reading.wait(), 5)
+    await _until(lambda: len(store.pages()) > 2)
+    await asyncio.wait_for(stop_role_checks(), 5)
+    assert not role_checks._started  # pyright: ignore[reportPrivateUsage]
+    assert work.worker is not None and work.worker.done()
