@@ -658,7 +658,12 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         entries = ctruth[d["externalRecordId"]]["commenters"]
         got = await org.commenters(d["id"])
         assert stored_doc.get(COMMENTER_COUNT_FIELD) == len(_accounts(entries)), (d["externalRecordId"], entries, got)
-        assert _matches(got, entries), (d["externalRecordId"], entries, sorted(got))
+        if not _matches(got, entries):
+            others = [await org.p.get_document(g.split("/", 1)[1], CollectionNames.PEOPLE.value) for g in got if "@" not in g]
+            raise AssertionError((d["externalRecordId"], sorted(_people_in(_accounts(entries)) - got),
+                                  sorted(g for g in got if "@" in g and g not in _people_in(entries)),
+                                  [{k: o.get(k) for k in ("email", "fullName", "sourceUserId", "externalId")} for o in others if o],
+                                  [(e["account_type"], e["locations"], bool(e["email"])) for e in entries]))
         assert stored_doc.get(COMMENTERS_PARTIAL_FIELD) is False, d["externalRecordId"]
     assert conf_app in {e["account_id"] for e in ctruth[app_page["externalRecordId"]]["commenters"]}
     assert gone_person["email"].lower() in await org.commenters(app_page["id"])
