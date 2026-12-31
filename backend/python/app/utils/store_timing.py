@@ -1,8 +1,12 @@
-"""Announce how long each storage port call took: ``db.query.completed`` with ``store`` and ``operation``.
+"""Announce how long each storage port call took: ``db.query.completed`` with ``store``, ``operation`` and, when the
+store failed during it, ``error_class``.
 
 ``announce_store_calls`` is applied once per store in its factory (graph, vector,
 kv), so provider code needs no per-method edits. ``operation`` is the port
 method name, a set fixed by the interface.
+
+``error_class`` is the class of what the call raised. A provider that answers a default when its database fails raises
+nothing, so the database clients also say it here (:func:`note_store_failure`): such a call is a failed one too.
 """
 
 import asyncio
@@ -19,6 +23,10 @@ from app import platform_events
 # another port method on the same store is timed once, as the outer operation; a
 # call to a different store, or from a task it spawned, is timed on its own.
 _in_call: ContextVar[frozenset] = ContextVar("pipeshub_db_in_call", default=frozenset())
+
+# The classes of the failures the database client met during the call being timed. A holder, not a value: the client may
+# run in a task whose context is a copy.
+_failures: ContextVar[list[str] | None] = ContextVar("pipeshub_db_failures", default=None)
 
 # Lifecycle and long-wait operations (connect, listeners, watches) would skew a percentile.
 _UNTIMED_OPS = frozenset({"connect", "disconnect", "close", "wait_for_connection", "watch_key"})
@@ -45,6 +53,20 @@ def announce_store_calls(store: T, name: str) -> T:
     return store
 
 
+def note_store_failure(error_class: str) -> None:
+    """Called by a database client whose call failed, with the class of the failure (``app.utils.error_class``)."""
+    holder = _failures.get()
+    if holder is not None:
+        holder.append(error_class)
+
+
+def _class_of(exc: BaseException) -> str:
+    # Only a failed call pays for the import.
+    from app.utils.error_class import classify_error
+
+    return classify_error(exc)
+
+
 def _timed(fn: Callable[..., Coroutine[Any, Any, Any]], store: str, op: str) -> Callable[..., Coroutine[Any, Any, Any]]:
     @wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
@@ -53,11 +75,21 @@ def _timed(fn: Callable[..., Coroutine[Any, Any, Any]], store: str, op: str) -> 
         if key in active:
             return await fn(*args, **kwargs)
         token = _in_call.set(active | {key})
+        failures: list[str] = []
+        noted = _failures.set(failures)
+        raised: BaseException | None = None
         start = time.perf_counter()
         try:
             return await fn(*args, **kwargs)
+        except BaseException as exc:
+            raised = exc
+            raise
         finally:
+            seconds = time.perf_counter() - start
+            _failures.reset(noted)
             _in_call.reset(token)
-            platform_events.emit("db.query.completed", store=store, operation=op, duration_seconds=time.perf_counter() - start)
+            error_class = _class_of(raised) if raised is not None else failures[-1] if failures else None
+            raised = None  # no cycle through this frame's traceback
+            platform_events.emit("db.query.completed", store=store, operation=op, duration_seconds=seconds, error_class=error_class)
 
     return wrapper

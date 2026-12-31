@@ -23,6 +23,7 @@ from typing import Any, TypeVar
 
 from app.utils.error_class import is_stamped, level_for, mark_error
 from app.utils.logging_fields import event_fields
+from app.utils.store_timing import note_store_failure
 
 DEFAULT_SLOW_QUERY_MS = 500
 Describe = Callable[[Exception], tuple[str | int | None, str, Mapping[str, object], bool]]
@@ -253,7 +254,10 @@ def query_ended(
             code, cls, extra, hide_text = _described(describe, exc)
             mark_error(exc, cls, hide_text=hide_text)
             event = "db.query.failed"
-            level = logging.DEBUG if code is not None and code in EXPECTED_CODES.get() else level_for(cls)
+            expected = code is not None and code in EXPECTED_CODES.get()
+            if not expected:
+                note_store_failure(cls)
+            level = logging.DEBUG if expected else level_for(cls)
             fields.update(extra)
             fields.update(code=code, error_class=cls, error_type=type(exc).__name__, outcome="failure")
         if not logger.isEnabledFor(level):

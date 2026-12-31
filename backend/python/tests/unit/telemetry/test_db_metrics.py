@@ -1,6 +1,8 @@
 """pipeshub_db_query_seconds{store,op} at the storage port boundary."""
 
 import asyncio
+import contextlib
+import logging
 import sys
 from typing import Never
 
@@ -69,6 +71,75 @@ def test_error_is_observed_and_propagates(hist) -> None:
     with pytest.raises(RuntimeError):
         asyncio.run(s.boom())
     assert _count(hist, "boom") == 1
+
+
+def _announced(monkeypatch: pytest.MonkeyPatch, store: object, op: str) -> list[dict[str, object]]:
+    """What ``db.query.completed`` carried for one call of ``store.op``, whether it raised or not."""
+    seen: list[dict[str, object]] = []
+    monkeypatch.setattr(platform_events, "_listeners", {"db.query.completed": (lambda _name, payload: seen.append(dict(payload)),)})
+    with contextlib.suppress(Exception, asyncio.CancelledError):
+        asyncio.run(getattr(store_timing.announce_store_calls(store, "graph"), op)())
+    return seen
+
+
+def test_a_call_says_why_it_failed_and_a_good_one_says_nothing(monkeypatch) -> None:
+    class S:
+        async def good(self) -> int:
+            return 1
+
+        async def refused(self) -> None:
+            raise ConnectionRefusedError("no route")
+
+        async def late(self) -> None:
+            raise TimeoutError
+
+        async def stopped(self) -> None:
+            raise asyncio.CancelledError
+
+    got = {op: [e["error_class"] for e in _announced(monkeypatch, S(), op)] for op in ("good", "refused", "late", "stopped")}
+    assert got == {"good": [None], "refused": ["unavailable"], "late": ["timeout"], "stopped": ["cancelled"]}
+
+
+@pytest.mark.parametrize("in_task", [False, True])
+def test_a_failure_the_provider_answers_with_a_default_is_still_a_failed_call(monkeypatch, in_task) -> None:
+    """The graph client records its failure and the provider returns an empty list: the event says the store failed."""
+    from app.utils.db_query_log import query_logged
+
+    class Client:
+        logger = logging.getLogger("t")
+
+        @query_logged("neo4j", "execute_query", describe=lambda _e: ("X", "unavailable", {}, True), skip=())
+        async def run(self) -> None:
+            raise OSError("down")
+
+    class S:
+        async def listed(self) -> list:
+            try:
+                await (asyncio.create_task(Client().run()) if in_task else Client().run())
+            except OSError:
+                return []
+            return [1]
+
+    assert [e["error_class"] for e in _announced(monkeypatch, S(), "listed")] == ["unavailable"]
+
+
+def test_a_failure_the_caller_expects_is_no_failed_call(monkeypatch) -> None:
+    from app.utils.db_query_log import expecting, query_logged
+
+    class Client:
+        logger = logging.getLogger("t")
+
+        @query_logged("neo4j", "execute_query", describe=lambda _e: ("exists", "conflict", {}, True), skip=())
+        async def run(self) -> None:
+            raise OSError("there already")
+
+    class S:
+        async def created(self) -> bool:
+            with expecting("exists"), contextlib.suppress(OSError):
+                await Client().run()
+            return False
+
+    assert [e["error_class"] for e in _announced(monkeypatch, S(), "created")] == [None]
 
 
 def test_labels_bounded_by_method_names(hist) -> None:
@@ -162,8 +233,6 @@ class _Fake:
 
 @pytest.mark.parametrize("on", [True, False])
 def test_factories_instrument_when_telemetry_on(monkeypatch, hist, on) -> None:
-    import logging
-
     from app.config.constants.store_type import StoreType
     from app.config.key_value_store_factory import KeyValueStoreFactory, StoreConfig
     from app.services.graph_db.graph_db_provider_factory import GraphDBProviderFactory
