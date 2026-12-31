@@ -520,7 +520,8 @@ def test_the_postgresql_prune_binds_every_value_and_reads_lists_as_lists() -> No
     # fence (``_edge_exists``), not an order of the answer.
     assert not re.search(r"\b(count|sum|max|min)\s*\(|GROUP BY", sql, re.IGNORECASE)
     assert re.findall(r"ORDER BY [^)]*", sql) == ["ORDER BY e.from_id OFFSET 0"] * sql.count("ORDER BY")
-    assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(5, len(p.values) + 1))
+    # Its own values from $5 on; $1 is the query's org, which the edge check scopes the joined node to.
+    assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == {1, *range(5, len(p.values) + 1)}
 
 
 def test_the_neo4j_and_arangodb_prunes_name_only_closed_properties() -> None:
