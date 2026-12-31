@@ -32,6 +32,7 @@ from app.modules.pipeline.runtime import build_pipeline_runtime, register_extra_
 from app.modules.pipeline.stage_spec import StageResources, StageSpec, enabled_check
 from app.modules.pipeline.worker import StageJobHandler
 from app.services.messaging.config import StreamMessage
+from app.services.messaging.consumer_concurrency import StageAdmission
 from tests.support.stage_worker_harness import make_job
 from tests.unit.modules.pipeline.fakes import (
     Clock,
@@ -181,6 +182,34 @@ class TestRegistration:
 
     def test_the_workload_is_the_stages(self) -> None:
         assert _spec().workload is Workload.LLM
+
+
+class _WideWindow:
+    """A model window wider than the added stage's limit."""
+
+    mode = "on"
+    cap = 16
+
+    async def widest(self) -> int:
+        return 8
+
+
+class TestModelWindow:
+    async def test_an_added_stage_keeps_its_limit_when_the_model_window_is_wider(self) -> None:
+        runtime = _runtime((_spec(limit=1),))
+        slots = runtime.window_stage_slots(_WideWindow())  # type: ignore[arg-type]
+        for slot in slots.values():
+            await slot.refresh()
+        assert set(slots) == {"classify", "entities"}
+        assert slots["classify"]() == 8
+        added = StageAdmission(
+            stage="added", limit=runtime.stage_limits["added"], workers=2, live_limit=slots.get("added"),
+        )
+        assert added.permits == 1
+        assert added.lease_limit == 2
+
+    def test_without_added_stages_every_built_in_stage_follows_the_window(self) -> None:
+        assert set(_runtime().window_stage_slots(_WideWindow())) == {"classify", "entities"}  # type: ignore[arg-type]
 
 
 class TestOffForAnOrg:
