@@ -21,6 +21,7 @@ Covers:
 """
 
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -40,7 +41,6 @@ from app.agents.actions.jira_data_center.jira_data_center import (
     UpdateIssueInput,
 )
 from app.sources.client.http.exception.exception import HttpStatusCode
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1629,7 +1629,7 @@ class TestUpdateIssue:
         ok, payload = await jira.update_issue("P-1", status="Done")
         assert ok is False and says in json.loads(payload)["error"]
         assert ("Nothing was changed" in payload) is (status < 500)
-        assert "Resolution is required" not in caplog.text
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING], "Data Center does not log a refusal"
 
     @pytest.mark.asyncio
     async def test_an_update_that_never_reached_jira_says_so(self) -> None:

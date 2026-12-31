@@ -23,8 +23,8 @@ from app.agents.actions.jira.jira import (
     AddCommentInput,
     ConvertTextToAdfInput,
     CreateIssueInput,
-    GetCreateIssueFieldsInput,
     GetCommentsInput,
+    GetCreateIssueFieldsInput,
     GetIssueInput,
     GetIssuesInput,
     GetProjectInput,
@@ -35,7 +35,7 @@ from app.agents.actions.jira.jira import (
     UpdateIssueInput,
 )
 from app.sources.client.http.exception.exception import HttpStatusCode
-
+from tests.support.log_capture import assert_not_logged
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1167,7 +1167,7 @@ class TestUpdateIssue:
         ok, payload = await jira.update_issue("P-1", status="Done")
         assert ok is False and says in json.loads(payload)["error"]
         assert ("Nothing was changed" in payload) is (status < 500)
-        assert "Resolution is required" not in caplog.text
+        assert_not_logged(caplog.records, "Resolution is required")
 
     @pytest.mark.asyncio
     async def test_an_update_that_never_reached_jira_says_so(self) -> None:
