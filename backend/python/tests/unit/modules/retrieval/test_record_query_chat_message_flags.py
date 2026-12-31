@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from app.modules.retrieval.record_fields import FIELDS, Store
-from app.modules.retrieval.record_query.evaluate import evaluate_all, field_value
+from app.modules.retrieval.record_query.evaluate import VALUE_UNKNOWN, evaluate_all, field_value, unassigned
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 
@@ -48,3 +48,10 @@ def test_an_older_record_with_an_attached_file_has_an_attachment() -> None:
 
 def test_the_stored_edited_flag_is_not_offered() -> None:
     assert "is_edited" not in FIELDS
+
+
+@pytest.mark.parametrize("name", FLAGS)
+def test_a_record_saved_before_its_flags_is_grouped_as_not_known_never_as_none(name: str) -> None:
+    rows = [{**_message({FLAGS[name]: True}), "_key": "a"}, {**_message(None), "_key": "b"}, {**_message({}), "_key": "c"}]
+    lines = [(g.key, g.label, g.count) for g in unassigned(q(group_by={"field": name}), rows)]
+    assert lines == [(VALUE_UNKNOWN, f"unknown ({name} not stored)", 2)]
