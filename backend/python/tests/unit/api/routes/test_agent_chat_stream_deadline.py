@@ -19,7 +19,8 @@ from app.agents.chat_modes.private_mode import CLOUD_PROFILE
 from app.api.routes.agent import chat_stream
 from app.utils import store_deadline as sd
 from app.utils.user_messages import DATABASE_UNREACHABLE
-from tests.support.log_capture import failure_line
+from tests.support.eventually import until
+from tests.support.log_capture import assert_event_absent, failure_line
 
 ORG = "o1"
 LOG = logging.getLogger("chat-stream-deadline-test")
@@ -131,7 +132,7 @@ async def test_store_own_timeout_is_not_the_deadline(caplog: pytest.LogCaptureFi
     with pytest.raises(HTTPException) as err:
         await _call("agentIdPlaceholder", **{"app.api.routes.agent._get_user_document": {"new": store_timeout}})
     assert not err.value.headers  # the route's own mapping (classify_exception), not this bound's 503
-    assert EVENT not in [r.getMessage() for r in caplog.records]
+    assert_event_absent(caplog.records, EVENT)
 
 
 def _graph_hang_counter() -> tuple[list[int], object]:
@@ -161,8 +162,7 @@ async def test_named_agent_hung_later_step_permission_answers_503_and_leaves_no_
         })
     assert err.value.status_code == 503 and err.value.headers == {"Retry-After": "5"}
     assert cancelled == [1]
-    await asyncio.sleep(0)
-    assert _left_tasks() - before == set()
+    assert await until(lambda: not _left_tasks() - before), _left_tasks() - before
 
 
 async def test_named_agent_hung_agent_for_chat_answers_503() -> None:
@@ -186,8 +186,7 @@ async def test_assistant_hung_read_inside_gather_cancels_siblings() -> None:
         })
     assert err.value.status_code == 503
     assert cancelled == [2]
-    await asyncio.sleep(0)
-    assert _left_tasks() - before == set()
+    assert await until(lambda: not _left_tasks() - before), _left_tasks() - before
 
 
 async def test_quick_path_hung_user_read_answers_503() -> None:
@@ -226,7 +225,7 @@ async def test_a_timeout_escaping_the_body_is_not_the_bound(caplog: pytest.LogCa
 
     with patch("app.api.routes.agent._chat_stream", new=body), pytest.raises(TimeoutError):
         await _call("agentIdPlaceholder")
-    assert EVENT not in [r.getMessage() for r in caplog.records]
+    assert_event_absent(caplog.records, EVENT)
 
 
 async def test_hang_waits_at_least_the_bound() -> None:
