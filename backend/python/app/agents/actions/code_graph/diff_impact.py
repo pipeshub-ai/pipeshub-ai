@@ -221,7 +221,7 @@ async def _untested_callers(
     callers = list(dict.fromkeys((f["file_path"], s, w.get("repo"))
                                  for w in direct for f in w.get("impacted_files") or () for s in f.get("symbols", ())))
     checked = callers[:_MAX_UNTESTED_CHECKS]
-    several = len({r for *_, r in callers}) > 1  # one repo is the call's: said once, not per row (A-8)
+    several = len({r for *_, r in callers}) > 1  # one repo is the call's: said once, not per row
 
     async def check(p: str, q: str, r: str | None) -> dict[str, Any]:
         try:
