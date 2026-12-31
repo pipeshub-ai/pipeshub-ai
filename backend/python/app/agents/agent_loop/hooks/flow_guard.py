@@ -164,7 +164,7 @@ def request_label(context: Any) -> dict[str, JsonValue] | None:  # noqa: ANN401
         return label_wire(unknown_label())
     if "records" not in kinds:
         return {"complete": True, "sources": []}
-    return label_wire(citation_sources(CitationJournal(context).delta() or {}))
+    return label_wire(citation_sources(CitationJournal(context).view()))
 
 
 def _refusal(effect: ToolEffect, context: Any) -> str:  # noqa: ANN401

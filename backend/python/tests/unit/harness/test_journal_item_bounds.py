@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import random
 import re
 from pathlib import Path
@@ -11,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from app.agents.agent_loop.artifact_provenance import request_provenance
+from app.agents.agent_loop.hooks.flow_guard import _KINDS, _WATCHED, request_label
 from app.harness.citations import (
     DELTA_MAX_BYTES,
     DELTA_MAX_ITEMS,
@@ -20,7 +23,7 @@ from app.harness.citations import (
     bound_delta,
 )
 from app.harness.knowledge.provenance import untrusted_in
-from app.harness.labels import citation_sources
+from app.harness.labels import citation_sources, own_record_ids
 from app.modules.parsers.code_parser.code_file_parser import CodeFileParser
 from app.utils.chat_helpers import CitationRefMapper
 from harness_core.contracts import canonical_json
@@ -37,6 +40,7 @@ from harness_core.journal.commit_parts import (
 )
 from harness_core.journal.types import NewEvent
 from harness_core.logs import HarnessLog
+from tests.support.log_capture import assert_not_logged, logged_line
 
 GUARD_TS = Path(__file__).resolve().parents[5] / "backend/nodejs/apps/src/libs/utils/array-length-guard.ts"
 LOG = HarnessLog.named("test")
@@ -119,6 +123,41 @@ async def test_a_record_still_too_large_is_named_and_its_hits_keep_their_text(ro
     assert json_items(delta)[0] <= DELTA_MAX_ITEMS
     assert delta["records"] == {"vr-t": {"id": "rec-t", "record_name": "Table", TRIMMED_KEY: True}, "vr-s": small}
     assert delta["finalResults"] == hits, "what the search answered keeps the text an answer cites"
+
+
+def test_only_what_is_saved_is_trimmed_and_reported(caplog: pytest.LogCaptureFixture) -> None:
+    """Naming the sources of a file or an answer saves nothing, so nothing is trimmed for it and no line says so."""
+    state = {
+        "virtual_record_id_to_result": {"vr-t": _table_record(6000, 20)},
+        "all_tool_results": [{"tool_name": "knowledgegraph__search", "status": "success"}],
+        _WATCHED: True, _KINDS: {"records"},
+    }
+    caplog.set_level(logging.INFO)
+    made = request_provenance(state, task_id="t")
+    label = request_label(SimpleNamespace(tool_state=state))
+    assert (made.source_record_ids, made.named_record_ids) == (["rec-t"], ["rec-t"])
+    assert label == {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-t"}]}
+    assert_not_logged(caplog.records, "citations.delta_items_bounded", "citations.delta_bounded")
+
+    delta = _journal(**state).delta("call-1")
+    assert delta is not None and json_items(delta)[0] <= DELTA_MAX_ITEMS
+    _ = logged_line(caplog.records, logging.WARNING, "citations.delta_items_bounded")
+
+
+@pytest.mark.parametrize("state", [
+    {"known_record_ids": {"rec-1", "rec-\ud800"}},
+    {"known_record_ids": {"rec-1"}, "virtual_record_id_to_result": {"vr-\ud800": {"id": "rec-2"}}},
+], ids=["id", "record-key"])
+def test_a_view_of_what_cannot_be_saved_is_as_incomplete_as_the_delta(state: dict[str, Any]) -> None:
+    view, delta = _journal(**state).view(), _journal(**state).delta()
+    assert delta is not None
+    assert citation_sources(view) == citation_sources(delta)
+    assert not citation_sources(view).complete
+    assert own_record_ids(view) == own_record_ids(delta)
+
+
+def test_a_view_of_nothing_is_empty() -> None:
+    assert _journal().view() == {}
 
 
 @pytest.mark.parametrize("field", ["refs", "webRecords", "finalResults", "records"])
