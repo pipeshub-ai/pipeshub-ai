@@ -51,12 +51,13 @@ from app.modules.retrieval.record_fields import (
     ROLE_EDGES,
     ROLE_OF_EDGE,
     ROW_SECTIONS,
-    SINGLE_PERSON_ROLES,
     FieldKind,
     RecordField,
     Store,
     answers_mail_fields,
+    holds_one_person_in_role,
     subject_or_none,
+    writers_may_lack_edges,
 )
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
@@ -475,7 +476,7 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         if cond.asks_missing:
             return _role_held(row, edges, str(cond.person.role), missing=bool(cond.person.missing))
         return _person(row, edges, set(cond.person.ids or ()), recall=recall,
-                       one_person_role=cond.person.role in SINGLE_PERSON_ROLES, nobody_is_known=cond.person.role == ASSIGNEE)
+                       one_person_role=holds_one_person_in_role(cond.person.role, row.get("recordType")), nobody_is_known=cond.person.role == ASSIGNEE)
     if isinstance(cond, MentionCondition):
         if cond.record_ids is not None and row.get("_key") in cond.record_ids:
             return Verdict(True)
@@ -637,7 +638,9 @@ def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdic
         held = {p["role"] for p in row.get("people") or []}
     if edges & set(held):
         return Verdict(not missing)
-    if partly_written(row, edges):
+    if writers_may_lack_edges(edges, row.get("recordType")) or partly_written(row, edges):
+        # A writer can lack an edge (an app, a user of another organization, one whose person node failed to write), and
+        # a connector may tell a role on some records only: no edge here is not "nobody".
         return Verdict(None, frozenset({role}))
     carried = row.get(ROLE_CARRIERS)
     if carried is None or not any(f"{row.get('recordType')}:{edge}" in carried for edge in edges):
@@ -926,19 +929,21 @@ UNASSIGNED_LABELS = {
 
 def without_group(query: RecordQuery, rows: list[Row]) -> dict[str, list[Row]]:
     """The rows a field, month or person grouping puts in no group, by why: ``NO_VALUE``, and also
-    ``VALUE_UNKNOWN``: by commenter, those whose commenters were not all read; by a field, those whose value is unknown
-    (an attribute not read yet or not read whole, a field of a type node the row does not carry), which may hold any.
-    Empty for a grouping that tells its reasons itself."""
+    ``VALUE_UNKNOWN``: by a person role, those that may be in another group (commenters not all read, a chat record with
+    no author edge); by a field, those whose value is not known (an attribute not read yet or not read whole, a field
+    that can be not known, ``_value_not_known``), which may hold any. Empty for a grouping that tells its reasons
+    itself."""
     by = query.group_by
     if by is None or by.organization or by.field == STATE_CATEGORY or by.field in LIST_FIELDS:
         return {}
-    by_commenter = by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
     name = by.field or by.month
     out: dict[str, list[Row]] = {NO_VALUE: [], VALUE_UNKNOWN: []}
     for row in rows:
         if not _group_keys(query, row):
+            # A record whose value is not known (a chat record with no author edge, commenters not all read) is not one
+            # that has none, so "(no X)" is never shown as exact for it.
             unknown = (attr.is_unknown(row, str(by.field)) if is_attribute_key(by.field)
-                       else by_commenter and may_be_in_another_group(query, row)
+                       else by.person_role is not None and may_be_in_another_group(query, row)
                        or name is not None and _value_not_known(row, name))
             out[VALUE_UNKNOWN if unknown else NO_VALUE].append(row)
     return {why: lacking for why, lacking in out.items() if lacking}
@@ -952,7 +957,7 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
     state category, under that raw status. By state category or a list field: records
     that carry none, those of a type we keep none for (a file), and those not known
     to (unknown). By another field, a month or people in a role: those that do
-    not carry it."""
+    not carry it, and apart from them those whose value is not known."""
     by = query.group_by
     if by is None:
         return []
@@ -966,7 +971,8 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
                  and field_spec(by.field).store is Store.PARENT else f"(no {name})")
         # A mail field is stored and not answered (a Gmail record, a row without its mail part): not read, not absent.
         unread = (f"unknown ({name} not read)" if is_attribute_key(by.field) or _mail_field(by.field)
-                  else COMMENTERS_UNREAD_LABEL if by.person_role is not None else f"unknown ({name} not stored)")
+                  else COMMENTERS_UNREAD_LABEL if by.person_role is not None and _role_edges(by.person_role) == {COMMENTED_BY}
+                  else f"unknown ({name} not known)" if by.person_role is not None else f"unknown ({name} not stored)")
         labels = {NO_VALUE: label, VALUE_UNKNOWN: unread}
         return [_group(query, why, labels[why], lacking) for why, lacking in without_group(query, rows).items()]
     members: dict[str, list[Row]] = defaultdict(list)
