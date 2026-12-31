@@ -471,10 +471,43 @@ class TestDueDateRetry:
         assert states[SYNC_POINT_KEY]["dueDatesBeyondRetry"] is True
 
 
-def test_the_declaration_names_the_due_date() -> None:
-    ZENDESK_DECLARATION.validate()
-    field = ZENDESK_DECLARATION.record_types[0].field("due")
-    assert field is not None and field.since == ZENDESK_DECLARATION.version == 2
+@pytest.mark.usefixtures("values_on")
+async def test_tickets_the_group_cleanup_saved_without_their_day_are_kept_for_a_retry(
+        zendesk_connector, mock_tx_store) -> None:
+    """The cleanup re-reads a deleted group's tickets after the ticket stage wrote the sync point."""
+    states = _stateful_sync_points(zendesk_connector, {
+        SYNC_POINT_KEY: {"lastEndTime": 100, "dueDatePendingIds": ["5"], "dueDatesBeyondRetry": False},
+        "zendesk_ticket_groups": {"groupIds": ["group_7", "group_8"]},
+    })
+    zendesk_connector._current_ticket_group_ids = ["group_7"]
+    zendesk_connector._delete_empty_record_groups = AsyncMock(side_effect=[["group_8"], []])
+    zendesk_connector._ticket_ids_in_groups = AsyncMock(return_value=["1"])
+
+    async def reread(ticket_ids: list[str]) -> set[str]:
+        zendesk_connector._due_dates_unread.update(ticket_ids)
+        return set()
+
+    zendesk_connector._retry_pending_tickets = AsyncMock(side_effect=reread)
+
+    await zendesk_connector._delete_removed_ticket_group_folders()
+
+    assert states[SYNC_POINT_KEY]["dueDatePendingIds"] == ["1", "5"]
+    assert states[SYNC_POINT_KEY]["lastEndTime"] == 100
+
+
+def test_the_due_date_is_declared_only_while_it_is_written(zendesk_connector,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """A declaration names only what the connector writes, and the due date is written only with the values."""
+    off = zendesk_connector.connector_declaration()
+    off.validate()
+    assert off.record_types[0].field("due") is None and off.version == 1
+    assert custom_fields.SOURCE.declaration() is off
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    on = zendesk_connector.connector_declaration()
+    on.validate()
+    field = on.record_types[0].field("due")
+    assert field is not None and field.since == on.version == 2
+    assert custom_fields.SOURCE.declaration() is on
 
 
 def test_the_declaration_names_no_staff_only_builtin() -> None:
