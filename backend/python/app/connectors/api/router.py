@@ -172,6 +172,10 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     read_oauth_config,
 )
+from app.connectors.core.base.user_access import (
+    forget_workspace_name,
+    save_workspace_name,
+)
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
     AuthFieldKeys,
@@ -7649,6 +7653,7 @@ async def update_connector_instance_auth_config(
                 detail=action_failed("save this connector's sign-in details"),
             )
         config_saved = True
+        await forget_workspace_name(config_service, connector_id)
         logger.info(f"Updated auth config for instance {connector_id}")
         await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
@@ -8302,6 +8307,8 @@ async def update_connector_instance_config(
                 detail=action_failed("save this connector's settings")
             )
         logger.info(f"Updated config for instance {connector_id}")
+        if auth_credentials_changed:
+            await forget_workspace_name(config_service, connector_id)
         # An unreadable config may have held either mode, so naming the workspace over it is announced.
         if opened_to_workspace(existing_config, new_config) or replaced_mode == ACCESS_MODE_WORKSPACE:
             await tell_of_workspace_access(container, instance, connector_id=connector_id, actor_id=user_id, org_id=org_id)
@@ -9462,6 +9469,10 @@ async def handle_oauth_callback(
         # The provider's token fields (scopes, uid, account_id, team_id) stay off the logs: this route serves every
         # connector and can't tell an opaque id from a login.
         add_request_log_fields(request, has_refresh_token=bool(token.refresh_token))
+        # Kept for people who later connect their own account and must pick this workspace (Notion only names it here).
+        await save_workspace_name(
+            config_service, connector_id, getattr(token, "workspace_id", None), getattr(token, "workspace_name", None)
+        )
 
         # ============================================================
         # 6. Post-Processing: Cache, Token Refresh, Status Update

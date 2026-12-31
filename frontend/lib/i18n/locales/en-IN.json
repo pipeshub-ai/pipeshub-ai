@@ -5672,6 +5672,18 @@
           "cancelled": "You cancelled the sign-in.",
           "signInFailed": "The sign-in did not finish. Try again."
         },
+        "workspace": {
+          "noun": "workspace",
+          "connectorNoun": "connector",
+          "chooseNamed": "Choose {{workspace}} when {{source}} asks.",
+          "askNamed": "{{source}} may ask which workspace to choose. Your admin can tell you which one {{name}} uses.",
+          "tokenChooseNamed": "Create the token in {{workspace}}.",
+          "tokenAskNamed": "Your admin can tell you which {{source}} workspace {{name}} uses.",
+          "choose": "Choose the {{workspace}} workspace when {{source}} asks.",
+          "ask": "{{source}} may ask which workspace to choose. Your admin can tell you which one the {{name}} connector uses.",
+          "tokenChoose": "Create the token in the {{workspace}} workspace.",
+          "tokenAsk": "Your admin can tell you which {{source}} workspace the {{name}} connector uses."
+        },
         "mine": {
           "title": "Connectors that need your account",
           "description": "Connect your account to see what you can open there in search and chat.",
