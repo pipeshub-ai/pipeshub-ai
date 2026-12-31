@@ -25,4 +25,7 @@ export type PersonRole = (typeof PERSON_ROLES)[number];
  * query service's `OFFERED_ROLE_NAMES`; the same contract test pins it. A role
  * no connector writes yet is left out here by name (`role !== '...'`).
  */
-export const OFFERED_PERSON_ROLES = [...PERSON_ROLES] as [PersonRole, ...PersonRole[]];
+export const OFFERED_PERSON_ROLES = [...PERSON_ROLES] as [
+  PersonRole,
+  ...PersonRole[],
+];
