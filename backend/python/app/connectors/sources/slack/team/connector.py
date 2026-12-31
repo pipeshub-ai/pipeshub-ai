@@ -61,9 +61,6 @@ from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
 )
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
-from app.connectors.core.base.data_processor.data_source_entities_processor import (
-    DataSourceEntitiesProcessor,
-)
 from app.connectors.core.base.data_processor.record_links import (
     canonical_address,
     related_for_urls,
@@ -183,6 +180,9 @@ if TYPE_CHECKING:
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
     from app.connectors.core.base.data_store.data_store import DataStoreProvider
     from app.connectors.core.thread_pool import ThreadPoolLease
     from app.services.rate_budget import AccountBudget

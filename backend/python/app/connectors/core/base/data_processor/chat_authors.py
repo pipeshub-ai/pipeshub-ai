@@ -4,6 +4,11 @@ A chat record is a run of messages; its connector now links each writer that res
 stored before that hold the writers only as ``INVOLVED_IN`` (member -> record). ``backfill_chat_authors`` copies those
 members to ``AUTHORED_BY`` (record -> member) on every record that has no author edge yet, page by page, and stamps the
 connector when it has passed every record. Until the stamp is there an author count over the connector is a lower bound.
+
+Only people are copied: a member node that is a service account stays involved, as the connector's writer links no app as
+an author. The copy reads edges, not the messages, so it cannot tell a writer it could not link from no writer at all: a
+per-record mark of authors that may lack an edge belongs to the linker, which has the writers in hand, and the copy leaves
+it unwritten (unknown) on every record it touches.
 """
 
 from __future__ import annotations

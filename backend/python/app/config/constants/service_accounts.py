@@ -54,6 +54,17 @@ def cypher_not_a_service_account(variable: str) -> str:
     )
 
 
+def sql_not_a_service_account(doc: str) -> str:
+    """The same, as a PostgreSQL predicate on a user node's `doc` column (`doc` is that column, e.g. `u.doc`).
+
+    `coalesce` on both halves, for the reason the Cypher form gives: a missing key is null and would drop the row.
+    """
+    return (
+        f"(coalesce({doc}->>'kind', '') <> 'service' "
+        f"AND right(lower(coalesce({doc}->>'email', '')), {len(_SUFFIX)}) <> '{_SUFFIX}')"
+    )
+
+
 def is_a_service_account(doc: dict) -> bool:
     """The same test on a user document read into Python: its ``kind``, or the reserved address."""
     return doc.get("kind") == "service" or str(doc.get("email") or "").lower().endswith(_SUFFIX)

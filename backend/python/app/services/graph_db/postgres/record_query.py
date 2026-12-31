@@ -22,6 +22,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.config.constants.service_accounts import sql_not_a_service_account
 from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
@@ -494,12 +495,20 @@ _CLAIM_CHAT_AUTHORS = f"""/* pipeshub:graph.claim_chat_authors */ WITH a AS (SEL
 # statement reads the author edges a save that waited for them committed.
 _LOCK_CHAT_RECORDS = """/* pipeshub:graph.lock_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
     AND n.doc->>'recordType' = $3 ORDER BY n.id FOR NO KEY UPDATE"""
+
+
+def _a_person(edge: str) -> str:
+    """The user node at ``edge``'s from end is in the org and is no service account: the connector's writer links only people as authors."""
+    return (f"EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = {edge}.from_coll AND u.id = {edge}.from_id "
+            f"AND {sql_not_a_service_account('u.doc')})")
+
+
 # Of those, the ones with no author edge to a user or person and at least one member involved in them.
 _BARE_CHAT_RECORDS = f"""/* pipeshub:graph.bare_chat_records */ SELECT r.id FROM unnest($2::text[]) AS q(id)
     CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
     WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3
       AND NOT EXISTS (SELECT 1 {sql_edges_at('x', 'from', 'r.id', f"x.coll = 'entityRelations' AND x.to_coll IN {_PEOPLE} AND x.ekey = $4")})
-      AND EXISTS (SELECT 1 {sql_edges_at('i', 'to', 'r.id', f"i.coll = 'entityRelations' AND i.from_coll = '{CollectionNames.USERS.value}' AND i.ekey = $5")})
+      AND EXISTS (SELECT 1 {sql_edges_at('i', 'to', 'r.id', f"i.coll = 'entityRelations' AND i.from_coll = '{CollectionNames.USERS.value}' AND i.ekey = $5 AND {_a_person('i')}")})
     ORDER BY r.id"""
 # Each member involved in a bare record becomes its author, with the edge the connector's writer would write.
 _COPY_CHAT_AUTHORS = f"""/* pipeshub:graph.copy_chat_authors */ WITH c AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
@@ -509,7 +518,7 @@ _COPY_CHAT_AUTHORS = f"""/* pipeshub:graph.copy_chat_authors */ WITH c AS (INSER
     CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
     CROSS JOIN LATERAL (SELECT ie.from_coll, ie.from_id {sql_edges_at('ie', 'to', 'r.id', f"ie.coll = 'entityRelations' AND ie.from_coll = '{CollectionNames.USERS.value}' AND ie.ekey = $5")}) i
     WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3
-      AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = i.from_coll AND u.id = i.from_id)
+      AND {_a_person('i')}
     ORDER BY r.id, i.from_id
     ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING RETURNING 1)
     SELECT count(*) AS added FROM c"""
