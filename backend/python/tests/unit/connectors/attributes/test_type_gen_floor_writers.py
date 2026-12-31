@@ -12,6 +12,8 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.attributes.kit import AttributeKit
 from app.models.entities import CLAIM_WRITING_CONNECTORS
@@ -65,6 +67,49 @@ def test_register_raises_the_floor_and_a_lost_history_demotes_every_key_and_numb
         stored = await GenerationalCatalogStore(config).load_scope(ORG, CONNECTOR)  # type: ignore[arg-type]
         assert all(d.type_gen > held for d in stored)
         assert set((await CoverageStore(config).load(ORG, CONNECTOR)).values()) == {BUILDING}  # type: ignore[arg-type]
+
+    asyncio.run(run())
+
+
+def test_a_pointer_an_older_build_saved_over_the_floor_demotes_every_key_and_owes_first() -> None:
+    """A build from before the floor drops every number from the pointer and the rows: the next register reads that as
+    a lost history, and a caller's ``before_retype`` runs before the save, so a run cut off after it still owes them."""
+
+    async def run() -> None:
+        config, floor = InMemoryConfigService(), _Floor()
+        kit = AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+        found = await kit.register(config, ORG, _fields(1, 2), floor=floor)  # type: ignore[arg-type]
+        keys = {d.key for d in found.definitions}
+        await CoverageStore(config).update(ORG, CONNECTOR, lambda _: dict.fromkeys(keys, INDEXED))  # type: ignore[arg-type]
+        key = f"{cs.V2_ROOT}/{ORG}/{CONNECTOR}/pointer"
+        pointer = await config.get_config(key)
+        await config.set_config(key, {k: v for k, v in pointer.items() if k != cs.TYPE_GEN})
+        owed: list[tuple[frozenset[str], int]] = []
+
+        async def owe(retyped: frozenset[str]) -> None:
+            owed.append((retyped, await GenerationalCatalogStore(config).type_gen(ORG, CONNECTOR)))  # type: ignore[arg-type]
+
+        again = await kit.register(config, ORG, _fields(1, 2), floor=floor, before_retype=owe)  # type: ignore[arg-type]
+        assert again.retyped == frozenset(keys) and again.read_gen > found.read_gen
+        assert owed == [(frozenset(keys), 0)], "owed before the save published a count"
+        assert set((await CoverageStore(config).load(ORG, CONNECTOR)).values()) == {BUILDING}  # type: ignore[arg-type]
+
+    asyncio.run(run())
+
+
+def test_a_before_retype_that_fails_saves_nothing() -> None:
+    async def run() -> None:
+        config, floor = InMemoryConfigService(), _Floor()
+        kit = AttributeKit(FakeTicketsSource(), CONNECTOR, "FAKE")
+        await kit.register(config, ORG, _fields(1), floor=floor)  # type: ignore[arg-type]
+        await config.delete_config(f"{cs.V2_ROOT}/{ORG}/{CONNECTOR}/pointer")
+
+        async def down(_: frozenset[str]) -> None:
+            raise ConnectionError("sync points down")
+
+        with pytest.raises(ConnectionError):
+            await kit.register(config, ORG, _fields(1), floor=floor, before_retype=down)  # type: ignore[arg-type]
+        assert await GenerationalCatalogStore(config).generation(ORG, CONNECTOR) == cs.NO_GENERATION  # type: ignore[arg-type]
 
     asyncio.run(run())
 

@@ -20,7 +20,8 @@ from app.connectors.core.attributes.type_gen_floor import (
 from app.modules.attributes import catalog_store as cs
 from app.modules.attributes import values_pass as vp
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
-from app.modules.attributes.definition import AttributeDefinition, AttributeType
+from app.modules.attributes.definition import AttributeDefinition, AttributeType, Visibility
+from app.modules.record_index.projector import _moved_keys
 from app.modules.retrieval.record_query import attributes as rq
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
@@ -183,6 +184,91 @@ def test_v_a_floor_the_store_did_not_serve_fails_the_save_and_publishes_nothing(
         assert await store.generation(ORG, CONN) == before
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("older_build", [False, True], ids=["counted-pointer", "pointer-without-a-count"])
+def test_a_save_that_keeps_the_count_is_published_though_the_floor_cannot_be_read(older_build: bool) -> None:
+    """A field made staff-only must not stay open while the graph store is down: the restriction keeps the pointer's
+    count, so it needs no floor. Over a pointer with no count the save would seed one, which needs the floor."""
+
+    async def run() -> None:
+        config, floor = InMemoryConfigService(), _Floor()
+        store = _store(config)
+        await _save(store, floor, _def("team"))
+        if older_build:
+            await _drop_count(config)
+        count = await store.type_gen(ORG, CONN)
+        floor.down = True
+        restricted = [_def("team", visibility=Visibility.RESTRICTED)]
+        if older_build:
+            before = await store.generation(ORG, CONN)
+            with pytest.raises(ConnectionError):
+                await store.save_scope(ORG, CONN, restricted, floor=floor)
+            assert await store.generation(ORG, CONN) == before
+            return
+        saved = await _save(store, floor, *restricted)
+        assert saved[f"{CONN}/team"].visibility is Visibility.RESTRICTED
+        assert await store.type_gen(ORG, CONN) == count == floor.value
+
+    asyncio.run(run())
+
+
+def test_an_unchanged_save_still_fails_while_the_floor_cannot_be_read() -> None:
+    async def run() -> None:
+        config, floor = InMemoryConfigService(), _Floor()
+        store = _store(config)
+        await _save(store, floor, _def("team"))
+        floor.down = True
+        with pytest.raises(ConnectionError):
+            await store.save_scope(ORG, CONN, [_def("team")], floor=floor)
+
+    asyncio.run(run())
+
+
+async def _drop_count(config: InMemoryConfigService) -> None:
+    """The pointer as a build from before the floor leaves it: with no count."""
+    key = f"{cs.V2_ROOT}/{ORG}/{CONN}/{cs._POINTER}"
+    pointer = await config.get_config(key)
+    await config.set_config(key, {k: v for k, v in pointer.items() if k != cs.TYPE_GEN})
+
+
+def test_a_scope_an_older_build_saved_over_the_floor_gives_every_key_a_number_above_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> tuple[int, dict[str, AttributeDefinition], dict[str, AttributeDefinition]]:
+        config, floor = InMemoryConfigService(), _Floor()
+        store = _store(config)
+        await _save(store, floor, _def("points", AttributeType.TEXT), _def("team"))
+        await _save(store, floor, _def("points", AttributeType.NUMBER), _def("team"))
+        number_gen = await store.type_gen(ORG, CONN)
+        # The older build keeps no number on a row or the pointer, and knows nothing of the floor.
+        page_row = cs._page_row
+        with monkeypatch.context() as m:
+            m.setattr(cs, "_page_row", lambda row, epoch, _type_gen: page_row(row, epoch, 0))
+            older = await _save(store, None, _def("points", AttributeType.NUMBER, description="Points"), _def("team"))
+        await _drop_count(config)
+        rebuilt = await _save(store, floor, _def("points", AttributeType.NUMBER, description="Points"), _def("team"))
+        return number_gen, older, rebuilt
+
+    number_gen, older, rebuilt = asyncio.run(run())
+    assert {d.type_gen for d in older.values()} == {0}, "the guard is off for every key as the older build left it"
+    assert all(d.type_gen > number_gen for d in rebuilt.values()), rebuilt
+    points = rebuilt[f"{CONN}/points"]
+    # A record read under the text type, before the older build saved, is not taken for a number.
+    assert _graph_state(_node({points.key: "3"}, {"1": 100, "g1": number_gen - 1}), points) == "unknown"
+
+
+def test_a_lost_pointer_moves_every_key_s_epoch_so_the_projector_re_projects_its_documents() -> None:
+    async def run() -> tuple[dict[str, AttributeDefinition], dict[str, AttributeDefinition]]:
+        config, floor = InMemoryConfigService(), _Floor()
+        store = _store(config)
+        before = await _save(store, floor, _def("points", AttributeType.NUMBER), _def("team"))
+        await _wipe(config)
+        return before, await _save(store, floor, _def("points", AttributeType.NUMBER), _def("team"))
+
+    before, after = asyncio.run(run())
+    held = {k: d.key_epoch for k, d in before.items()}
+    assert _moved_keys(held, {k: d.key_epoch for k, d in after.items()}) == sorted(held)
 
 
 # ---- (vi): a truly new scope -----------------------------------------------------------------------------------------

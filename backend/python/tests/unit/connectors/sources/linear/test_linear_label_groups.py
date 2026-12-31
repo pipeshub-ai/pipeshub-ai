@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,6 +19,7 @@ from app.connectors.sources.linear.api_gateway import (
 )
 from app.connectors.sources.linear.connector import LABEL_GROUPS_UNRETIRED
 from app.models import entities
+from app.modules.attributes import catalog_store as cs
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import SOURCE_VERSION, VALUES_AS_OF
 from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
@@ -399,6 +401,47 @@ async def test_an_issue_read_before_the_labels_were_read_again_keeps_the_generat
     stamps = {issue: (keys, gen) for issue, keys, gen in store.stamps}
     assert stamps["a"] == (frozenset(d.key for d in before.fetched.values()), before.read_gen)
     assert stamps["b"] == (frozenset(d.key for d in after.fetched.values()), after.read_gen)
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_groups_a_lost_catalog_retyped_are_read_again_from_every_issue_before_they_answer() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    first_gen = connector._label_groups.read_gen
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
+    # The config store loses the catalog; the graph store keeps the records, their stamps and the floor.
+    config = connector.config_service
+    for key in await config.list_keys_in_directory(f"{cs.V2_ROOT}/org-1/"):
+        await config.delete_config(key)
+    linear.since.clear()
+    store.stamps.clear()
+
+    await _sync(connector)
+
+    rebuilt_gen = connector._label_groups.read_gen
+    assert rebuilt_gen > first_gen
+    # Nothing changed in Linear, so only a listing of every issue reads a's values under the new generation again.
+    assert linear.since and linear.since[0] is None
+    assert [(issue, gen) for issue, _, gen in store.stamps] == [("a", rebuilt_gen)]
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_the_whole_read_mark_names_the_type_generation() -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    await connector._load_label_groups(["team-1"])
+    read_as = connector._label_groups_read_as()
+    connector._label_groups = replace(connector._label_groups, read_gen=connector._label_groups.read_gen + 1)
+    assert connector._label_groups_read_as() != read_as
+
+
+async def test_values_parsed_without_the_claim_writer_keep_no_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)
+    connector, _ = _world(_Linear(_workspace(), a=["s1"], b=["web"]))
+    await _sync(connector)
+    assert connector._values_read_under == {}
 
 
 @pytest.mark.usefixtures("claims_on")
