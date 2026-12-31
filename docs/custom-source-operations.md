@@ -58,8 +58,10 @@ access lists again.
 
 ## Pausing one source
 
-Turn the source off in its connector settings. Pushes are answered `source_paused`; clients keep trying later. What is indexed
-stays readable to those who could read it. To shut out one client only, delete its credential on the source's page.
+Turn the source off in its connector settings. It then takes only what takes access away (removals and deletes); every other
+entry is answered `source_paused`, and uploads are refused; clients keep what was refused and, after the source is
+turned on again, send it as it is then (never an old list under a new number). What is indexed
+stays readable to those who could still read it. To shut out one client only, delete its credential on the source's page.
 If two administrators create a credential for one source at the same moment, the later one replaces the earlier without
 asking: check that the client ID on the page is the one your program uses.
 

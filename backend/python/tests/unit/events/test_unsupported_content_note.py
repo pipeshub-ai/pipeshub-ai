@@ -77,6 +77,12 @@ async def test_the_service_parser_hands_over_the_note(source: str | None) -> Non
     assert result.block_container.unsupported_content_source is None
 
 
+def test_a_dump_carries_the_marker_only_when_it_is_set() -> None:
+    assert BlocksContainer().model_dump_json() == '{"block_groups":[],"blocks":[],"code_facts_version":null}'
+    marked = BlocksContainer(unsupported_content_source="Notion").model_dump_json()
+    assert BlocksContainer.model_validate_json(marked).unsupported_content_source == "Notion"
+
+
 def test_the_note_names_the_source_and_a_later_parse_may_clear_it() -> None:
     assert NOTE == (
         "Some content on this page is of a type Notion's API does not provide, so it is missing from search and chat. "

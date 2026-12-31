@@ -31787,7 +31787,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   }}),
                   message: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
-                    RETURN {{isReply: mg.isReply, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
+                    RETURN {{inThread: mg.inThread, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
                             hasEdits: mg.hasEdits}} LIMIT 1
                   }}),
                   attachedFile: EXISTS {{

@@ -89,3 +89,18 @@ async def test_a_source_that_never_answers_ends_with_the_stall_reason_on_kafka_a
     assert abandon.await_args.kwargs["user_reason"] == DownloadStalledRequeue.give_up_user_reason
     consumer._requeue_message.assert_not_awaited()
     manager.increment_and_check.assert_not_awaited()
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+async def test_padding_is_asked_for_only_when_no_reader_waits(waiting: bool) -> None:
+    """A padded download may take 20 minutes: a waiting reader keeps the short limit."""
+    from tests.unit.services.messaging.test_record_handler_parse_now import (
+        Harness,
+        _payload,
+        _record,
+    )
+
+    harness = Harness(_record())
+    await harness.run(_payload() if waiting else _payload(parseNow=False, forceReindex=True))
+    route = harness.download.await_args.kwargs["route"]
+    assert route.endswith("/api/v1/internal/stream/record/rec-1" + ("" if waiting else "?allowPadding=true"))

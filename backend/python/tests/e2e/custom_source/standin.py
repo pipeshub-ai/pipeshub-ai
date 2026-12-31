@@ -496,7 +496,7 @@ class Standin:
                 if path not in reads:
                     raise Stop(404, "not_found")
                 return 200, reads[path](source, query), {}
-            if source["state"] == "paused" and path != "/status":
+            if source["state"] == "paused" and (path.startswith("/uploads") or path == "/schema"):
                 raise Stop(409, "source_paused", "This source is paused")
             limit = "urgentRequestBytes" if path in URGENT else "requestBytes"
             if len(raw) > self.limits[limit]:
@@ -585,6 +585,9 @@ class Standin:
                     raise Bad("duplicate_id", field="id")
                 if path in ENTRIES:
                     self.shape(path, entry)
+                # shortcut: PipesHub also takes a whole list that only got shorter; no journey sends one while paused.
+                if source["state"] == "paused" and path != "/delete" and (path != "/access/changes" or entry.get("add")):
+                    raise Bad("source_paused", "This source is paused")
                 result |= work(source_id, source, entry)
             except Bad as e:
                 result |= {**e.parts, "error": e.error}

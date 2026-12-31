@@ -122,7 +122,7 @@ ENTRY_CODES: dict[str, bool] = {
             "invalid_entry", "duplicate_id", "version_out_of_range", "item_deleted",
             "stale_version", "stale_access_version", "version_conflict", "access_conflict",
             "base_version_mismatch", "kind_conflict", "has_children", "too_many_grants",
-            "too_many_items", "groups_not_supported", "group_id_retired", "org_grants_not_supported",
+            "too_many_items", "groups_not_supported", "group_id_retired", "source_paused", "org_grants_not_supported",
             "access_required", "restore_incomplete", "nothing_to_remove", "attribute_invalid",
             "content_ref_invalid", "content_missing", "upload_not_found", "size_mismatch",
             "type_not_allowed", "file_too_large", "not_uploaded", "not_supported_yet", "text_too_large",

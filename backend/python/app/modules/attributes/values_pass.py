@@ -9,6 +9,12 @@ Each chunk's write is read-merge-CAS per record (``write_chunk``): the keys of t
 left empty is removed), every other key is kept, and ``valuesAsOf[chunk]`` records the source version the values were
 read at. The connector's upsert writes ``sourceVersion`` with the core fields, so a chunk read at an older version is
 stale (``chunk_is_current`` false) until it is read again: its keys are unknown, never answered from old values.
+
+Beside each chunk's version, ``valuesAsOf`` holds ``"g<chunk>"``: the scope's type generation (``catalog_store``) the
+writer took before the source call that returned the values (``ChunkRead.read_gen``). A key whose type or cardinality
+changed since (``AttributeDefinition.type_gen`` above the stamp) holds a value read under the old type, which may parse
+under the new one as another value: it is unknown until read again (``connector_stale``). A writer that does not know
+the entry keeps it as it was, never raised, so what it writes after a type change reads unknown too.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from app.modules.attributes.claims import (
     SOURCE_ATTRIBUTES,
     SOURCE_VERSION,
     VALUES_AS_OF,
+    ClaimsUnreadable,
     ClaimWriteOutcome,
     decode_map,
     encode_map,
@@ -86,6 +93,39 @@ def chunk_is_current(node: Mapping[str, Any], chunk: int) -> bool:
     return not isinstance(version, (int, float)) or as_of >= version
 
 
+def gen_entry(chunk: int) -> str:
+    """The ``valuesAsOf`` entry holding the type generation ``chunk``'s values were read under. Not a number, so no
+    reader takes it for a chunk, and a store's stamp text (``"<chunk>":``) never matches it."""
+    return f"g{chunk}"
+
+
+def _number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def connector_stale(node: Mapping[str, Any], definition: AttributeDefinition) -> bool:
+    """Whether the source's value of ``definition``'s key on ``node`` cannot be trusted now: the one test every reader
+    of claims uses (the record query, the projector), handed to ``resolver.resolve``.
+
+    Stale when the key was retyped since the value was read (``definition.type_gen`` above the chunk's ``g`` entry, or
+    no entry), or when the chunk was read at an older source version than the record holds. A key with no stored chunk
+    is read in chunk 1, the only chunk a pass marks ``indexed`` without one. A record whose map was written with the
+    record itself (no source version, no stamps) holds the values of that write, so only a type change makes it stale.
+    A ``valuesAsOf`` that cannot be read says nothing current."""
+    chunk = definition.values_chunk or 1
+    try:
+        as_of = decode_map(node, VALUES_AS_OF)
+    except ClaimsUnreadable:
+        return True
+    if definition.type_gen > 0:
+        read_gen = as_of.get(gen_entry(chunk))
+        if not _number(read_gen) or read_gen < definition.type_gen:
+            return True
+    if node.get(SOURCE_VERSION) is None and not as_of:
+        return False
+    return not chunk_is_current(node, chunk)
+
+
 def chunk_token(chunk: int) -> str:
     """A stale chunk's entry in a record's unknown list (``attr_unknown``, ``rv_unknown``): every key of the chunk the
     record holds no claim on is unknown there, not absent. Listing those keys would cost up to ``CHUNK_SIZE`` entries per
@@ -107,24 +147,37 @@ def key_is_unknown(unknown: Iterable[str], definition: AttributeDefinition, *, p
             and chunk_token(chunk) in held and definition.key not in set(present))
 
 
+def _older(as_of: Mapping[str, Any], chunk: int, read_at: int, read_gen: int) -> bool:
+    """Whether the node holds ``chunk`` read at a later source version, or at the same one under a later type
+    generation: either way the held read is the newer one."""
+    held = as_of.get(str(chunk))
+    if not _number(held) or held < read_at:
+        return False
+    if held > read_at:
+        return True
+    held_gen = as_of.get(gen_entry(chunk))
+    return _number(held_gen) and held_gen > read_gen
+
+
 def merge_chunk(
     node: Mapping[str, Any], chunk: int, chunk_keys: Sequence[str], values: Mapping[str, Any], read_at: int,
+    read_gen: int,
 ) -> dict[str, Any] | None:
-    """The claim fields after writing ``values`` (read at source version ``read_at``) as ``chunk``: the chunk's keys are
-    replaced, the other keys kept. ``None`` when the node already holds the chunk read at a later version, so an older
-    read never replaces a newer one."""
+    """The claim fields after writing ``values`` (read at source version ``read_at``, under type generation
+    ``read_gen``) as ``chunk``: the chunk's keys are replaced, the other keys kept. ``None`` when the node already holds
+    a newer read of the chunk (``_older``), so an older read never replaces it."""
     as_of = decode_map(node, VALUES_AS_OF)
-    held = as_of.get(str(chunk))
-    if isinstance(held, (int, float)) and held > read_at:
+    if _older(as_of, chunk, read_at, read_gen):
         return None
     keys = set(chunk_keys)
     attrs = {k: v for k, v in decode_map(node, SOURCE_ATTRIBUTES).items() if k not in keys}
     attrs.update({k: v for k, v in values.items() if k in keys})
     as_of[str(chunk)] = read_at
+    as_of[gen_entry(chunk)] = read_gen
     return {SOURCE_ATTRIBUTES: encode_map(attrs), VALUES_AS_OF: encode_map(as_of)}
 
 
-def clear_claims(node: Mapping[str, Any], chunk: int, read_at: int) -> dict[str, Any] | None:
+def clear_claims(node: Mapping[str, Any], chunk: int, read_at: int, read_gen: int) -> dict[str, Any] | None:
     """The claim fields of a record read at ``read_at`` as no longer a subject of the connector's claims (a row moved
     out of its table): every claim is removed and ``chunk`` is stamped, so its keys read as absent, not as current
     values of what the record was. A move need not change the source's version, so the upsert's version alone may leave
@@ -132,23 +185,27 @@ def clear_claims(node: Mapping[str, Any], chunk: int, read_at: int) -> dict[str,
     each save) or the node holds the chunk read at a later version."""
     attrs = decode_map(node, SOURCE_ATTRIBUTES)
     as_of = decode_map(node, VALUES_AS_OF)
-    held = as_of.get(str(chunk))
-    if isinstance(held, (int, float)) and held > read_at:
+    if _older(as_of, chunk, read_at, read_gen):
         return None
-    if not attrs and (held is None or held == read_at):
+    held = as_of.get(str(chunk))
+    if not attrs and (held is None or (held == read_at and as_of.get(gen_entry(chunk)) == read_gen)):
         return None
     as_of[str(chunk)] = read_at
+    as_of[gen_entry(chunk)] = read_gen
     return {SOURCE_ATTRIBUTES: None, VALUES_AS_OF: encode_map(as_of)}
 
 
 @dataclass(frozen=True)
 class ChunkRead:
-    """One record's values of one chunk, as the source returned them, and the source version they were read at.
-    ``clears``: the read found the record holds no claims of the connector at all (``clear_claims``)."""
+    """One record's values of one chunk, as the source returned them, the source version they were read at, and the
+    scope's type generation taken before the source call (``DefinitionsPass.read_gen``): required, so no writer stamps
+    values with a number it took after reading them. ``clears``: the read found the record holds no claims of the
+    connector at all (``clear_claims``)."""
 
     record_id: str
     values: Mapping[str, Any]
     read_at: int
+    read_gen: int
     clears: bool = False
 
 
@@ -169,8 +226,8 @@ async def write_chunk(
     def mutate(key: str, node: Mapping[str, Any]) -> dict[str, Any] | None:
         read = by_record[key]
         if read.clears:
-            return clear_claims(node, chunk, read.read_at)
-        return merge_chunk(node, chunk, chunk_keys, read.values, read.read_at)
+            return clear_claims(node, chunk, read.read_at, read.read_gen)
+        return merge_chunk(node, chunk, chunk_keys, read.values, read.read_at, read.read_gen)
 
     outcome = await write_claims(graph, collection, by_record, mutate, writer=f"values_pass.{chunk}")
     log_event(logger, "values_pass.chunk.end", connector_id=connector_id, chunk=chunk, records=len(outcome.written),

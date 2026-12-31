@@ -28448,7 +28448,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         }},
                         "mail": ml == null ? null : {{subject: ml.subject}},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
-                        "message": mg == null ? null : {{isReply: mg.isReply, hasAttachments: mg.hasAttachments,
+                        "message": mg == null ? null : {{inThread: mg.inThread, hasAttachments: mg.hasAttachments,
                                                          hasLinks: mg.hasLinks, hasEdits: mg.hasEdits}},
                         "attachedFile": LENGTH(FOR af, ae IN 1..1 OUTBOUND r {CollectionNames.NODE_RELATIONS.value}
                             FILTER ae.relationshipType IN @attached_relations AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", af)

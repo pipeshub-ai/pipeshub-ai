@@ -44,7 +44,7 @@ class Rows:
         client = self.sources.get((org_id, connector_id))
         if client is None:
             return None
-        return SourceState(status=self.status, mode="push", credentials=(client,))
+        return SourceState(status=self.status, mode="push", paused=False, credentials=(client,))
 
     async def add_uploads(self, tx, org_id, rows) -> None:
         for row in rows:

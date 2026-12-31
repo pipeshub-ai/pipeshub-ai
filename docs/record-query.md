@@ -62,7 +62,7 @@ graph providers, or the `find_records` agent tool.
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
 | `channel_type` | value: PUBLIC, PRIVATE, DM, GROUP_DM | chat message | `RecordGroup.channelType` of the record's root group (`Record.rootRecordGroupId`, its channel); absent is unknown |
 | `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
-| `in_thread` | value: TRUE, FALSE | chat message | `Message.isReply`; absent is unknown. There is no `has_replies`: the channel record that holds a thread's parent is not saved again when the first reply comes, so its stored `hasReplies` can stay false |
+| `in_thread` | value: TRUE, FALSE | chat message | `Message.inThread`, written on each save that read the messages (a thread's records, and a channel message or run of them that are all thread replies, are TRUE); absent is unknown, so a record saved before the field existed reads not known until it is read again. `isReply` is not read: older records hold it false without having read it. There is no `has_replies`: the channel record that holds a thread's parent is not saved again when the first reply comes, so its stored `hasReplies` can stay false |
 | `has_attachment`, `has_link`, `edited` | value: TRUE, FALSE | chat message | `Message.hasAttachments`, `.hasLinks`, `.hasEdits`: any message the record holds carries a file, links a web address (`<https://...>` in Slack's text; mentions, channels and mail addresses do not count), or was edited (`slack/common/message_flags.py`). Written true or false on every save, never null; a record saved before they existed holds none and is unknown, except that one with a live file stored as its `ATTACHMENT` has an attachment. The stored `isEdited` is not offered. A save that only adds them leaves the revision, so it publishes no indexing event |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`); else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
@@ -915,7 +915,13 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   was read at the record's current source version (`valuesAsOf`,
   `sourceVersion`); a map written with the record holds both at once. A
   stale or never-read value is unknown: counted apart, never a match and
-  never missing. A record of another connector is outside the key: never
+  never missing. So is a value read before its key's type or cardinality
+  changed: each chunk's write stamps the catalog's type generation it read
+  before the source call (`"g<chunk>"` in `valuesAsOf`), and a key the
+  catalog retyped since (`type_gen` above the stamp, or no stamp) is
+  unknown on that record until it is read again
+  (`values_pass.connector_stale`, the one test the record query and the
+  projector share). A retyped key prunes nothing in the scan. A record of another connector is outside the key: never
   missing. A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.
