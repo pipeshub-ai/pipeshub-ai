@@ -12,6 +12,7 @@ import { DATE_ONLY_FIELDS, dateOnlyApiName, isoDay } from './date-only-fields';
  */
 export const INTERNAL_RECORD_FIELDS: ReadonlySet<string> = new Set([
   'commenterCount',
+  'commentersPartial',
   'deferralPending',
   'waitingMarker',
   'strandRepublish',
