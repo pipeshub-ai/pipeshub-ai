@@ -117,6 +117,8 @@ _hierarchy = hierarchy_fragments_for(Dialect.SQL)
 _PEOPLE = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
 # As the predicate of the index graph_0059 builds spells it, so that the planner reads the index.
 _UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".join(f"'{s}'" for s in CLASSIFICATION_UNDECIDED) + ")"
+# As the predicate of the index graph_0061 builds spells it, so that the planner reads the index.
+_COMMENTERS_PARTIAL = "r.doc->'commentersPartial' = 'true'::jsonb"
 # The type nodes that store a state category.
 _CATEGORISED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PROJECTS.value}', '{CollectionNames.PULLREQUESTS.value}')"
 
@@ -147,6 +149,10 @@ _LINK_SEED = f"""/* pipeshub:graph.record_query_seed_links */ SELECT e.id FROM u
 # then reads every record of the organisation to find the few that wait: ucs_basic order is the index's alone.
 _UNDECIDED_SEED = f"""/* pipeshub:graph.record_query_seed_undecided */ SELECT r.id FROM graph.nodes r
     WHERE r.org_id = $1 AND r.coll = 'records' AND {_UNDECIDED} ORDER BY r.id COLLATE ucs_basic LIMIT $2"""
+# The records whose commenters may be a lower bound (index nodes_record_commenters_partial, graph_0061), in the index's own ucs_basic order, which the primary key does not
+# give: in id order a plan could read every record of the organisation by it.
+_COMMENTERS_PARTIAL_SEED = f"""/* pipeshub:graph.record_query_seed_commenters_partial */ SELECT r.id FROM graph.nodes r
+    WHERE r.org_id = $1 AND r.coll = 'records' AND {_COMMENTERS_PARTIAL} ORDER BY r.id COLLATE ucs_basic LIMIT $2"""
 # The next page of each container group, by the vetted read: row-level security keeps a plain statement from the index on the group.
 _GROUP_SEED = """/* pipeshub:graph.record_query_seed_groups */ SELECT g.id AS gid, p.node_id AS id FROM unnest($1::text[], $2::text[]) AS g(id, after)
     CROSS JOIN LATERAL graph.records_page_by_group(g.id, g.after, $3) p LIMIT $4"""
@@ -287,6 +293,8 @@ def _conditions(pushed: Pushdown, p: Params, connector_ids: list[str], within: l
     where += [_has_person(p, person["ids"], person["edges"]) for person in pushed.get("people", [])]
     if role_types := sorted({t for types in pushed.get("role_missing", []) for t in types}):
         where.append(_sql.role_missing("r", p.add(role_types), "$1"))
+    if pushed.get("commenters_partial"):
+        where.append(_COMMENTERS_PARTIAL)
     where += [f"({_UNDECIDED} OR {_has_organization(p, ids, ORGANIZATION_EDGES)})" for ids in pushed.get("organizations", [])]
     where += [_has_link(p, link["ids"], link.get("relation")) for link in pushed.get("links", [])]
     for entity in pushed.get("entities", []):
@@ -583,6 +591,8 @@ class RecordQueryMixin(PgBase):
             rows = await _read(tx, _LINK_SEED, org, list(seed.entry["ids"]), most)
         elif seed.key == "containers":
             return await self._group_ids(tx, groups or [], stop_at)
+        elif seed.key == "commenters_partial":
+            rows = await _read(tx, _COMMENTERS_PARTIAL_SEED, org, most)
         if rows is None:
             return None
         if seed.with_pending and len(rows) < most:

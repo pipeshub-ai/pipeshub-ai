@@ -28520,6 +28520,9 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{records}", rec)"""
         if seed.key == "containers":
             return f"FOR rec IN {records} FILTER rec.orgId == @org_id AND rec.recordGroupId IN container_groups"
+        if seed.key == "commenters_partial":
+            return (f'FOR rec IN {records} OPTIONS {{indexHint: "{RECORDS_COMMENTERS_PARTIAL_INDEX}"}} '
+                    "FILTER rec.orgId == @org_id AND rec.commentersPartial == true")
         return f"FOR rec IN {records} FILTER rec.orgId == @org_id"
 
     _RECORD_QUERY_UNDECIDED = "(rec.extractionStatus == null OR rec.extractionStatus IN @undecided_extraction)"
@@ -28587,6 +28590,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         for i, edges in enumerate(pushed.get("role_missing", [])):
             bind_vars[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.AQL).role_missing("rec", f"role_missing_{i}", "org_id"))
+        if pushed.get("commenters_partial"):
+            where.append("rec.commentersPartial == true")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             bind_vars[f"orgs_{i}"], bind_vars["org_edges"] = list(org_ids), list(ORGANIZATION_EDGES)
             bind_vars["undecided_extraction"] = list(CLASSIFICATION_UNDECIDED)

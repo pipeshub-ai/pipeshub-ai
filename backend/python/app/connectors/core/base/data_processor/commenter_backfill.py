@@ -8,7 +8,9 @@ again. It is paced, bounded per run, and resumes from a cursor the connector kee
 stamps the node; a pass that had to leave any record unread starts again from the first record, so the stamp never
 covers a record without its commenters. A connector with no stored record when it first runs as a writer is stamped at
 once: everything it stores from then on is written with its commenters, and that first sync makes no extra call.
-A record that stores a ``commenterCount`` owes nothing and is not read; one whose write fails is left unread.
+A record that stores a ``commenterCount`` owes nothing and is not read: its ``commentersPartial`` is settled from the stored
+count and its commenter edges. Every other record is marked partial before it is read, so one whose read or write fails, or
+that the source changed since, stays marked until a write settles it.
 """
 from __future__ import annotations
 
@@ -178,7 +180,9 @@ class CommenterBackfill:
             # A stored count is the proof its commenters were written, whatever wrote it; the revision's shape is not
             # (a connector may write the newer revision without commenters). It also makes a restarted pass cheap.
             counted = await self._processor.records_with_commenter_count([r.id for r in wanted]) if wanted else set()
+            await self._processor.settle_commenters_partial(sorted(counted))
             owed = [r for r in wanted if r.id not in counted]
+            await self._processor.mark_commenters_partial([r.id for r in owed])
             for start in range(0, len(owed), self._chunk):
                 # Not before the run's first chunk, so every run moves the cursor however slow one chunk is.
                 if (outcome.chunks or start) and self._clock() >= deadline:

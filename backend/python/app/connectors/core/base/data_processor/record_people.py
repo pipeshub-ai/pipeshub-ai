@@ -31,7 +31,9 @@ from app.config.constants.arangodb import (
 )
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
+    COMMENTERS_PARTIAL_FIELD,
     MAX_COMMENTERS_PER_RECORD,
+    comment_record_types,
     writes_commenters,
 )
 from app.connectors.core.interfaces.connector.identity import (
@@ -377,6 +379,8 @@ class _PersonResolver:
         self._resolved: dict[tuple[str, str], tuple[str, str] | None] = {}
         self._members: dict[str, User] = {}
         self.failed = 0
+        # Identities that are another org's members: nobody here, so no person of this org is missing an edge for them.
+        self.elsewhere: set[tuple[str, str]] = set()
 
     @staticmethod
     def identity(link: PersonLink) -> tuple[str, str]:
@@ -405,6 +409,8 @@ class _PersonResolver:
             # rolls back and is retried: read as "nobody", it would commit the
             # record without the edge, or with a stand-in person for a member.
             member = await self._member(*identity)
+            if member is _ANOTHER_ORG:
+                self.elsewhere.add(identity)
             self._resolved[identity] = (
                 None if member is _ANOTHER_ORG else member or await self._person(link, *identity)
             )
@@ -532,6 +538,12 @@ async def link_record_people(
     # the connector could not tell.
     # Commenters not written this time keep theirs the same way, and so does the record's commenterCount.
     commenters = None if EntityRelations.COMMENTED_BY.value in record.people_unknown else commenters_read(record)
+    propagate = must_propagate or (lambda _exc: False)
+    # Before the edges change, so a write that stops between the edges and the count leaves the record marked, never
+    # read as whole. A record created without its commenters (read later, at indexing or by the backfill) has none of
+    # their edges yet.
+    if commenters is not None or (not may_have_edges and _bears_comments(record)):
+        await _mark_commenters_partial(record, store, logger, propagate)
     keep = list(dict.fromkeys([
         *record.people_unknown, *([EntityRelations.SHARED_WITH.value] if record.shared_with is None else []),
         *([EntityRelations.COMMENTED_BY.value] if commenters is None else []),
@@ -540,7 +552,6 @@ async def link_record_people(
     links = [link for link in person_links(record) if link.edge_type.value not in keep]
     if not links and not may_have_edges and not isinstance(record, LINKED_RECORD_TYPES) and commenters is None:
         return 0
-    propagate = must_propagate or (lambda _exc: False)
     resolver = _PersonResolver(record, store, propagate)
     if links:
         await resolver.prefetch(links)
@@ -615,10 +626,11 @@ async def link_record_people(
             )
         if commenters is not None:
             await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets,
-                                         written=established)
+                                         written=established, elsewhere=resolver.elsewhere)
         return len(established)
     if commenters is not None:
-        await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets, written=edges)
+        await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets, written=edges,
+                                     elsewhere=resolver.elsewhere)
     return len(edges)
 
 
@@ -670,18 +682,56 @@ def commenter_count(
     return len(people) + missed + unlinked
 
 
+def commenters_partial(
+    commenters: list[Commenter], linked: dict[tuple[str, str], tuple[str, str]], *, unlinked: int = 0,
+    elsewhere: Collection[tuple[str, str]] = (),
+) -> bool:
+    """``commentersPartial``: whether a commenter the source named is left without an edge (past the cap, shown without
+    a name, a person that could not be written, an edge the store refused). Another org's member is nobody here and
+    leaves nothing out, as in every other role: a person of this org asked about is not them."""
+    if unlinked:
+        return True
+    return any(identity not in linked and identity not in elsewhere for identity in map(_identity_of, commenters))
+
+
+def _bears_comments(record: Record) -> bool:
+    """A record of a commenter writer whose type shows comments: its commenters may exist before they are read."""
+    if not writes_commenters(record.connector_name):
+        return False
+    kind = getattr(record.record_type, "value", record.record_type)
+    return kind in (comment_record_types(getattr(record.connector_name, "value", record.connector_name)) or ())
+
+
+async def _mark_commenters_partial(
+    record: Record, store: PeopleStore, logger: Logger, propagate: Callable[[Exception], bool],
+) -> None:
+    """Mark the record's commenters a lower bound until a write settles them. A store that refuses the field (an older
+    pod's schema during a rolling deploy) leaves the record as it was, as for the count."""
+    try:
+        await store.batch_update_nodes([{"id": record.id, COMMENTERS_PARTIAL_FIELD: True}], CollectionNames.RECORDS.value)
+    except Exception as exc:
+        if propagate(exc) or is_programming_error(exc) or store.is_transient_error(exc) is True or not _rejects_edge_type(exc):
+            raise
+        log_failure(logger, "record_people.commenters_partial_not_written", exc, level=logging.WARNING,
+                    include_error_text=False, record_id=record.id)
+
+
 async def _write_commenter_count(
     record: Record, store: PeopleStore, logger: Logger, propagate: Callable[[Exception], bool],
     commenters: list[Commenter], targets: dict[tuple[str, str], tuple[str, str]], *, written: list[dict],
+    elsewhere: Collection[tuple[str, str]] = (),
 ) -> None:
-    """Store ``commenterCount`` beside the edges just written. A store that refuses the field (an older pod's
-    schema during a rolling deploy) leaves the stored count as it was: the next write repairs it."""
+    """Store ``commenterCount`` and ``commentersPartial`` beside the edges just written, in one write. A store that
+    refuses the fields (an older pod's schema during a rolling deploy) leaves them as they were: the mark written
+    before the edges stays, and the next write repairs both."""
     kept = {tuple(str(e["_to"]).split("/", 1)) for e in written if e["edgeType"] == EntityRelations.COMMENTED_BY.value}
     linked = {identity: target for identity, target in targets.items() if target in kept}
     count = commenter_count(commenters, linked, unlinked=record.commenters_unlinked)
+    partial = commenters_partial(commenters, linked, unlinked=record.commenters_unlinked, elsewhere=elsewhere)
     try:
         await store.batch_update_nodes(
-            [{"id": record.id, COMMENTER_COUNT_FIELD: count}], CollectionNames.RECORDS.value,
+            [{"id": record.id, COMMENTER_COUNT_FIELD: count, COMMENTERS_PARTIAL_FIELD: partial}],
+            CollectionNames.RECORDS.value,
         )
     except Exception as exc:
         if propagate(exc) or is_programming_error(exc) or store.is_transient_error(exc) is True or not _rejects_edge_type(exc):

@@ -1421,7 +1421,15 @@ record never read (no `commenterCount`).
   run can pass 5 minutes by one chunk and always keeps what it finished: Jira
   reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
   one page or blog post per chunk.
-  It writes edges and the count only; no record is indexed again. A record
+  It writes edges, the count and the mark only; no record is indexed again.
+  `COMMENTERS_BACKFILL_VERSION` is 2: the pass also settles every record's
+  mark, so a connector stamped at 1 is passed again. A record that stores a
+  count has its mark set from what is stored, with no source call
+  (`settle_commenters_partial`: partial when the count differs from its
+  commenter edges, which may also read another org's member as partial: a
+  lower bound said too often, never too rarely); every other record is marked
+  before it is read (`mark_commenters_partial`), so one the source changed
+  since, or that fails, stays marked until a write settles it. A record
   that stores a `commenterCount` owes nothing and is not read
   (`DataSourceEntitiesProcessor.records_with_commenter_count`): the stored
   count, not the shape of the revision, is the proof, since a connector can
@@ -1440,7 +1448,25 @@ record never read (no `commenterCount`).
   again, so the stamp never covers a record without its commenters.
 - **Cap.** At most `MAX_COMMENTERS_PER_RECORD` (50) commenter edges per
   record; `commenterCount` counts every person read, linked or not, and is set
-  (0 included) whenever the comments were read.
+  (0 included) whenever the comments were read. A record past the cap is
+  marked `commentersPartial`, so a question that names a person counts it as
+  a lower bound only while such a record is in its scope and readable.
+- **The mark.** `commentersPartial` (a boolean on the record, never null,
+  record schema generation 28) is true while the record may have a commenter
+  every reader can see whom no edge names. `link_record_people` is its one
+  writer: true when a writer creates a record of a comment-bearing type
+  (its commenters are read later: at indexing for Confluence, by the
+  backfill); true before a commenters write replaces the edges, then written
+  with the count: true exactly when a commenter the source named got no edge
+  (past the cap, shown without a name and counted in `commenters_unlinked`, a
+  person that could not be written, an edge the store refused). Another
+  org's member is nobody here and leaves nothing out, as in every other role:
+  the person asked about is this org's, so not them. A write with
+  `commenters=None` leaves the mark as stored, and so does an upsert from a
+  build that does not know it. Each store indexes the org's marked records:
+  Neo4j `record_org_commenters_partial` (orgId, commentersPartial), ArangoDB
+  the sparse `records_commenters_partial`, PostgreSQL
+  `nodes_record_commenters_partial` (`graph_0061`).
 - **The count.** `record_people.link_record_people` writes
   `commenterCount` after the edges: distinct people linked, plus identities
   read that resolve to nobody in the org, plus `commenters_unlinked` (people
@@ -1473,12 +1499,21 @@ record never read (no `commenterCount`).
   carry comments and is not a writer, or a writer whose backfill has not set
   `commentersBackfilled` on its connector node to
   `COMMENTERS_BACKFILL_VERSION`, gets `COMMENTERS_NOT_ALL_READ` and is never
-  exact. A question that names a commenter gets it over a writer too, even
-  after its backfill: a record keeps at most `MAX_COMMENTERS_PER_RECORD`
-  edges, and the store's filter drops a record without the person's edge
-  before its count is read. A question that names a person in no role says
-  it whenever a writer is in scope, for the same reason: the person may be a
-  record's commenter past the cap and hold no other role on it. A question
+  exact. A question that names a person, in the commenter role or in no
+  role, over stamped writers, gets it only when a record it could count is
+  marked and readable: the store's filter drops a record without the
+  person's edge before its count is read, so the mark, not the row, says
+  the person may be missing. One probe decides it
+  (`engine._marked_commenters_readable`): the question's own scan
+  (`get_record_query_candidates`, the same top-level pushdown with the
+  people and the walk dropped, which only widens it), restricted to the
+  writers' comment-bearing types and to `commenters_partial`, through the
+  access check every row goes through, stopping at the first record
+  admitted. A marked record the asker cannot open changes nothing. Its
+  scans start at `PROBE_SCAN_CAP` (500) candidates and grow to
+  `PROBE_CANDIDATE_CEILING` (8,000); a probe that reaches it, or the
+  question's deadline, without admitting one, or that fails, says the line:
+  an outage is never an absence. A question
   that names a person in another role (`assignee`, say) says nothing: the
   commenter edges play no part in it. Over sources
   that do not write commenters it says nothing, so every answer that ignored
@@ -1496,8 +1531,16 @@ record never read (no `commenterCount`).
   may not see it; a full sync does, and then indexes the text again.
 - **Known limit: a Confluence page has no count until it is indexed.** Its
   commenters are read when indexing streams it, so a page not yet indexed,
-  or never indexed (filtered out, or failed), has no `commenterCount` and
-  reads as unknown for the role, even after the connector's first-sync stamp.
+  or never indexed (filtered out, or failed, or "Index comments" off), has no
+  `commenterCount` and reads as unknown for the role, even after the
+  connector's first-sync stamp. It is marked from its creation, so a
+  question that names a person says "at least" while such a page is in its
+  scope and readable.
+- **Rollback.** A process of a release before the mark keeps it on an upsert
+  and never reads it. A record it creates after the stamp reaches 2 has
+  neither a count nor a mark, and the probe does not see it: below this
+  release, exactness for a named person holds only once the connector's
+  `commentersBackfilled` stamp is cleared and the pass runs again.
 - **Known limit: turning comment indexing off leaves stale edges.** With
   "Index page/blog post comments" turned off, nothing reads a page's comments
   any more, so the `COMMENTED_BY` edges and `commenterCount` stored before

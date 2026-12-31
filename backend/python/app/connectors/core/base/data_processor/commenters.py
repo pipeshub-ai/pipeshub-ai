@@ -40,7 +40,9 @@ COMMENTER_EDGES_ROW_KEY = "commenterEdges"
 # The connector node property a connector's commenter backfill writes when it has passed every stored record, and the
 # version it holds. Until it is there, records stored before the connector wrote commenters may lack theirs.
 COMMENTERS_BACKFILLED_FIELD = "commentersBackfilled"
-COMMENTERS_BACKFILL_VERSION = 1
+# 2: the pass also settles each record's ``commentersPartial``, so a stamp at 2 says every record stored at the pass has
+# its mark.
+COMMENTERS_BACKFILL_VERSION = 2
 
 _TICKET = frozenset({RecordType.TICKET.value})
 _PAGES = frozenset({RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value})

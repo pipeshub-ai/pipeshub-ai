@@ -52,6 +52,7 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     COMMENTERS_BACKFILL_VERSION,
     COMMENTERS_BACKFILLED_FIELD,
+    COMMENTERS_PARTIAL_FIELD,
     writes_commenters,
 )
 from app.connectors.core.base.data_processor.indexing_off_deindex import (
@@ -307,6 +308,8 @@ _PENDING_RECORD_CHANGES: contextvars.ContextVar[list[tuple[Record, RecordOutcome
     "pending_record_changes", default=None
 )
 _REPORTED_OUTCOMES = (RecordOutcome.NEW, RecordOutcome.UPDATED)
+# The collections a commenter edge ends in: a member, or a person node of the org.
+_PERSON_COLLECTIONS = frozenset({CollectionNames.USERS.value, CollectionNames.PEOPLE.value})
 
 
 def _collect_record_change(record: Record, outcome: RecordOutcome | None) -> None:
@@ -4053,6 +4056,47 @@ class DataSourceEntitiesProcessor:
             str(doc.get("_key") or doc.get("id")) for doc in docs
             if isinstance(doc.get(COMMENTER_COUNT_FIELD), int) and not isinstance(doc.get(COMMENTER_COUNT_FIELD), bool)
         }
+
+    async def settle_commenters_partial(self, record_ids: list[str]) -> None:
+        """Set ``commentersPartial`` on those of ``record_ids`` that store a ``commenterCount``, from what is stored: a
+        count that differs from the record's commenter edges leaves a commenter without an edge. No source is read. It
+        may also count another org's member, which reads as partial here: a lower bound said too often, never too
+        rarely. A failed read or write raises."""
+        if not record_ids:
+            return
+        graph = self.data_store_provider.graph_provider
+        docs = await graph.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "_key", record_ids, return_fields=["_key", COMMENTER_COUNT_FIELD],
+            raise_on_error=True,
+        )
+        marks = []
+        for doc in docs:
+            count = doc.get(COMMENTER_COUNT_FIELD)
+            if not isinstance(count, int) or isinstance(count, bool):
+                continue
+            key = str(doc.get("_key") or doc.get("id"))
+            edges = await graph.get_edges_from_node(
+                f"{CollectionNames.RECORDS.value}/{key}", CollectionNames.ENTITY_RELATIONS.value, raise_on_error=True,
+            )
+            linked = sum(1 for e in edges or [] if e.get("edgeType") == EntityRelations.COMMENTED_BY.value
+                         and str(e.get("_to") or "").split("/", 1)[0] in _PERSON_COLLECTIONS)
+            marks.append({"id": key, COMMENTERS_PARTIAL_FIELD: count != linked})
+        if marks:
+            ensure_written(
+                await graph.batch_update_nodes(marks, CollectionNames.RECORDS.value),
+                "the commenter marks of a backfill page",
+            )
+
+    async def mark_commenters_partial(self, record_ids: list[str]) -> None:
+        """Mark ``record_ids``' commenters a lower bound before the backfill reads them: one it cannot read, or that the
+        source has changed since, stays marked until a write settles it. A failed write raises."""
+        if record_ids:
+            ensure_written(
+                await self.data_store_provider.graph_provider.batch_update_nodes(
+                    [{"id": i, COMMENTERS_PARTIAL_FIELD: True} for i in record_ids], CollectionNames.RECORDS.value,
+                ),
+                "the commenter marks of a backfill page",
+            )
 
     async def commenters_backfilled(self, connector_id: str) -> bool:
         """Whether the connector's commenter backfill has passed every record it had stored. A failed read raises."""

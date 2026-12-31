@@ -185,6 +185,9 @@ def record_query_seed(pushed: Pushdown) -> Seed:
     if pushed.get("records"):
         # Ids a text mention resolved to: an id seek, the narrowest start there is.
         return Seed("records", pushed["records"][0])
+    if pushed.get("commenters_partial"):
+        # The marked records, by each store's index of them: few, since a write that links every commenter clears the mark.
+        return Seed("commenters_partial")
     exact = [e for e in pushed.get("entities", []) if e.get("type") not in CLASSIFIED_ENTITY_TYPES]
     if exact:
         return Seed("entities", exact[0])

@@ -1449,6 +1449,8 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_UNDECIDED_INDEX = "record_org_extraction_status"
 _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
 _RECORD_COMMENTERS_PARTIAL_INDEX = "record_org_commenters_partial"
+# SEEK, as for the undecided records: a plain hint lets the planner scan every org's entries and filter.
+_RECORD_COMMENTERS_PARTIAL_HINT = "USING INDEX SEEK rec:Record(orgId, commentersPartial)"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The unique id index of records (``_unique_id_constraint``): a by-id read of a page names it so the org tested beside the id cannot move the seek to (orgId, id).
 _RECORD_ID_INDEX = "record_id_unique"
@@ -31801,6 +31803,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         for i, edges in enumerate(pushed.get("role_missing", [])):
             params[f"role_missing_{i}"] = list(edges)
             where.append(fragments_for(Dialect.CYPHER).role_missing("rec", f"role_missing_{i}", "org_id"))
+        if pushed.get("commenters_partial"):
+            where.append("rec.commentersPartial = true")
         for i, org_ids in enumerate(pushed.get("organizations", [])):
             params[f"orgs_{i}"] = list(org_ids)
             # A record not classified yet lacks the MENTIONS edges classification
@@ -31896,6 +31900,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             WITH DISTINCT {carry} WHERE"""
         elif seed.key == "containers":
             scan = "MATCH (rec:Record) WHERE rec.recordGroupId IN container_groups AND"
+        elif seed.key == "commenters_partial":
+            scan = (f"MATCH (rec:Record) {_RECORD_COMMENTERS_PARTIAL_HINT if hinted else ''} "
+                    "WHERE rec.orgId = $org_id AND rec.commentersPartial = true AND")
         else:
             scan = "MATCH (rec:Record) WHERE"
         filters = "\n                AND ".join(where)
@@ -31965,8 +31972,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}
         unhinted = self._record_query_cypher(pushdown, hinted=False)
         if unhinted is not None and unhinted[0] != query:
+            hinted_index = (_RECORD_COMMENTERS_PARTIAL_INDEX if record_query_seed(pushdown).key == "commenters_partial"
+                            else _RECORD_UNDECIDED_INDEX)
             rows = await self._execute_hinted(
-                query, unhinted[0], parameters, None, index=_RECORD_UNDECIDED_INDEX,
+                query, unhinted[0], parameters, None, index=hinted_index,
                 **options,
             )
         else:
