@@ -205,7 +205,7 @@ class VectorMembershipBackfillLeaderLock:
             ))
         except Exception as e:
             self.logger.warning(
-                "Vector membership backfill leader refresh failed: %s", error_text(e)
+                "Leader lock %s refresh failed: %s", self.key, error_text(e)
             )
             return False
 
@@ -222,7 +222,7 @@ class VectorMembershipBackfillLeaderLock:
             await client.eval(_RELEASE_IF_OWNER_LUA, 1, self.key, self.owner)
         except Exception as e:
             self.logger.warning(
-                "Vector membership backfill leader release failed: %s", error_text(e)
+                "Leader lock %s release failed: %s", self.key, error_text(e)
             )
 
     async def close(self) -> None:

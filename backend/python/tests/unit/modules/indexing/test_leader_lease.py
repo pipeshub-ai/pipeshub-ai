@@ -144,6 +144,18 @@ async def test_any_other_lease_error_is_not_held_and_drops_the_connection() -> N
     assert client.closed and lock._redis is None
 
 
+async def test_a_failed_refresh_or_release_names_its_own_lease(caplog: pytest.LogCaptureFixture) -> None:
+    """Many background loops share this lock: the line has to say which one's lease it was."""
+    lock = _lock("a")
+    lock._redis = _Refusing(ConnectionError("reset"))  # type: ignore[assignment]
+    with caplog.at_level(logging.WARNING):
+        assert not await lock.refresh()
+        logged_line(caplog.records, logging.WARNING, f"Leader lock {KEY} refresh failed", "reset")
+        caplog.clear()
+        await lock.release()
+        logged_line(caplog.records, logging.WARNING, f"Leader lock {KEY} release failed", "reset")
+
+
 async def test_outcomes_for_a_free_a_held_and_a_taken_lease(provider: FakeRedisConnectionProvider) -> None:
     a, b = _lock("a"), _lock("b")
     assert await a.acquire() is LeaseOutcome.HELD
