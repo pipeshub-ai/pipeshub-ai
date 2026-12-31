@@ -72,7 +72,7 @@ async def test_copies_of_a_record_that_waited_for_first_use_are_reconciled() -> 
     with patch("app.modules.pipeline.duplicates.DuplicateReconciler") as reconciler:
         reconciler.return_value.reconcile = AsyncMock(return_value=True)
         await QueuedCopies(graph, None, logging.getLogger("t")).release(["rec-1"])
-    reconciler.return_value.reconcile.assert_awaited_once_with("rec-1", "vr-1")
+    reconciler.return_value.reconcile.assert_awaited_once_with("rec-1", "vr-1", only=None, budget_s=duplicates.RECONCILE_SLICE_S)
     # Pending before the copies change, so the recovery sweep finishes a failed reconcile.
     key, _collection, fields, _expected = graph.update_node_fields_if_match.await_args_list[0].args
     assert key == "rec-1" and fields["duplicateReconcilePending"] is True and fields["duplicateReconcileToken"] == 1

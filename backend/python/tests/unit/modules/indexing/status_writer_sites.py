@@ -41,7 +41,7 @@ SITES: dict[tuple[str, str, str], str] = {
     ("indexing_main.py", "_republish_stranded_records", "update_node"): NO_RUN_FIELDS,
     ("indexing_main.py", "_republish_refresh_intents", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("indexing_main.py", "recover_in_progress_records", "update_node"): QUEUE_NO_FILL,
-    ("modules/indexing/duplicate_reconcile.py", "DuplicateReconciler.reconcile", "update_node_fields_if_match"): NO_RUN_FIELDS,
+    ("modules/indexing/duplicate_reconcile.py", "DuplicateReconciler._reconcile_copy", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("events/events.py", "EventProcessor._put_back_kept_record", "update_node_fields_if_match"): NO_RUN_FIELDS,
     ("modules/indexing/run_copy.py", "write_while_held", "update_node"): DELEGATE,
     ("modules/indexing/page_limit.py", "_write_if_same_revision", "update_node_fields_if_match"): NO_RUN_FIELDS,
