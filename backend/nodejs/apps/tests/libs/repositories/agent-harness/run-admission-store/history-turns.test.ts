@@ -8,7 +8,9 @@ import {
 } from '../../../../../src/libs/utils/card-options-access'
 import { asHistory } from '../../../../../src/libs/repositories/agent-harness/history-source/mongo'
 import {
+  admittedOpenCardReply,
   runHistoryTurns,
+  storedHistoryTurns,
   withCheckedCardAnswers,
 } from '../../../../../src/libs/repositories/agent-harness/run-admission-store/history-turns'
 import { historySender } from '../../../../../src/modules/agent-harness/domain/session-audience'
@@ -75,6 +77,23 @@ describe('a durable reply to a card of records', () => {
     expect(checkedHistoryCardAnswers(theirs, PICK)).to.equal(undefined)
     const own = runHistoryTurns(read(conversation(OWNER)), audience, false)
     expect(checkedHistoryCardAnswers(own, PICK)).to.deep.equal(PICK)
+  })
+
+  it("text typed after a card another person's turn showed is a request of its own, stored as one", () => {
+    const audience = { senderRef: historySender(OWNER), ownerRef: historySender(OWNER) }
+    const history = read(conversation(OTHER))
+    const theirs = runHistoryTurns(history, audience, false)
+    const now = Date.parse('2026-01-01T00:00:00.000Z')
+    expect(admittedOpenCardReply(theirs, 'And the budget?', now, undefined, storedHistoryTurns(history))).to.equal(false)
+    // A tapped reply and an approval are not typed text; nothing to decide.
+    expect(admittedOpenCardReply(theirs, REPLY, now, undefined, storedHistoryTurns(history))).to.equal(undefined)
+    // Their own card, still open: the text answers it.
+    const ownHistory = read(conversation(OWNER))
+    const own = runHistoryTurns(ownHistory, audience, false)
+    expect(admittedOpenCardReply(own, 'the second one', now, undefined, storedHistoryTurns(ownHistory))).to.equal(true)
+    // No card anywhere: nothing to decide, and no field is stored.
+    const plain = read([conversation()[0], { seq: 2, messageType: 'bot_response', content: 'Ten days.' }])
+    expect(admittedOpenCardReply(runHistoryTurns(plain, audience, false), 'Thanks', now, undefined, storedHistoryTurns(plain))).to.equal(undefined)
   })
 
   it('in a chat others read, the card the person answered still checks', () => {

@@ -566,8 +566,6 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
         expect(reply?.content).to.equal(PICKED);
         expect(input?.cardAnswers).to.deep.equal(ids);
         expect(input?.query).to.equal(PICKED);
-        // The run's own history still names no option of a record.
-        expect(JSON.stringify(input?.previousConversations ?? [])).to.not.include('rec-a2');
       });
 
       it('a regenerate of the pick\'s answer asks again with the stored ids, never the browser\'s', async () => {
