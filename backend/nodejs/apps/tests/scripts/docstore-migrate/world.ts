@@ -5,7 +5,7 @@ import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime'
 import { TestMongo, startMongo } from './mongo-harness';
 
 /** Schemas the copy fills; the three tables here belong to the install and are kept. */
-const TABLE_SCHEMAS = ['identity', 'conversation', 'content', 'oauth', 'platform', 'integrations'];
+const TABLE_SCHEMAS = ['identity', 'conversation', 'content', 'dashboards', 'oauth', 'platform', 'integrations'];
 const KEEP = new Set(['platform.store_epoch', 'platform.deployment_profile', 'platform.consumer_inbox']);
 
 /** MongoDB refuses U+0000 in a key, so fixture keys that have one are written without it. */
@@ -30,6 +30,7 @@ export interface World {
 }
 
 export async function startWorld(bin: string, pgDb: string, mongoDb: string, extraEnv: NodeJS.ProcessEnv = {}, replSet = true): Promise<World> {
+  const storeBefore = process.env.DOC_STORE;
   process.env.DOC_STORE = 'postgres';
   const stack = await startPgStack(bin, pgDb, { importer: true });
   const mongo = await startMongo(process.env.PG_TEST_WORK ?? '/tmp', replSet);
@@ -72,9 +73,14 @@ export async function startWorld(bin: string, pgDb: string, mongoDb: string, ext
       });
     },
     async stop() {
-      await this.rt.close(); // the current one: a suite that ran a command reopened it
-      await mongo.stop();
-      await stack.stop();
+      try {
+        await this.rt.close(); // the current one: a suite that ran a command reopened it
+        await mongo.stop();
+        await stack.stop();
+      } finally {
+        if (storeBefore === undefined) delete process.env.DOC_STORE;
+        else process.env.DOC_STORE = storeBefore;
+      }
     },
   };
 }

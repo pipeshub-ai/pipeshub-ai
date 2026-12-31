@@ -34,6 +34,8 @@ from app.services.graph_db.taxonomy import TAXONOMY_ENTITY_TYPE_BY_COLLECTION
 from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 # Connectors whose record groups are scoped by their root instead of by the full
@@ -461,6 +463,12 @@ def superseded_role_carriers_version() -> str:
     """The version a connector's pairs were exact for before ``ROLE_CARRIERS_ADDED_EDGE_TYPES`` joined the set."""
     added = set(ROLE_CARRIERS_ADDED_EDGE_TYPES)
     return _role_carriers_version_of([t for t in role_carrier_edge_types() if t not in added])
+
+
+def role_carriers_known(app: "Mapping[str, Any]") -> bool:
+    """Whether a connector's own document says ``get_role_carriers`` answers for it: a listing of connectors tells it without a
+    read of its own."""
+    return app.get("roleCarriersVersion") == role_carriers_version()
 
 
 def person_edge_directions(edge_types: "Sequence[str]") -> tuple[list[str], list[str]]:
@@ -918,6 +926,7 @@ def record_insert_doc(doc: dict[str, Any]) -> dict[str, Any]:
 # `deletedByUserId` predates the trash and is documented, so it stays in.
 INTERNAL_RECORD_FIELDS = frozenset({
     "commenterCount",       # the record query compares it with the commenter edges; no client reads it
+    "commentersPartial",    # whether the record query reads the record's commenters as a lower bound; no client reads it
     "linkKeysDigest",       # link keys: what the record lives at and refers to, and a probe still joining its referrers
     "linkRefsDigest",
     "linksJoinPending",

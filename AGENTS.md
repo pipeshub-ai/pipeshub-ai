@@ -41,6 +41,7 @@ Some folders have their own `AGENTS.md`: what the code does, the rules it must k
 | [`backend/python/app/api/middlewares/`](./backend/python/app/api/middlewares/AGENTS.md) | Python request logging and auth middleware |
 | [`backend/python/app/config/`](./backend/python/app/config/AGENTS.md) | Config reads and writes, KV providers, the file-type table |
 | [`backend/python/app/connectors/api/`](./backend/python/app/connectors/api/AGENTS.md) | The connectors service HTTP API: OAuth, connector create and config |
+| [`backend/python/app/modules/dashboards/`](./backend/python/app/modules/dashboards/AGENTS.md) | What a dashboard tile may claim, for whom, and when its answer is sent; the record query's result |
 | [`backend/python/app/services/docling/`](./backend/python/app/services/docling/AGENTS.md) | The Docling client and service, and what counts as an outage |
 | [`backend/python/app/services/embeddings/`](./backend/python/app/services/embeddings/AGENTS.md) | Image embedding providers: adding one, threads, errors |
 | [`backend/python/app/services/graph_db/`](./backend/python/app/services/graph_db/AGENTS.md) | Graph queries and providers, and any job that reads the graph without a request |

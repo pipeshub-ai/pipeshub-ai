@@ -87,8 +87,11 @@ def _app_id(app: dict[str, Any]) -> str:
     return str(app.get("_key") or app.get("id") or "")
 
 
-async def demo_connector_ids(graph_provider: IGraphDBProvider, org_id: str) -> tuple[str, ...]:
-    """Ids of the org's Demo connector instances, enabled or not (their records stay searchable)."""
+async def demo_connector_ids(
+    graph_provider: IGraphDBProvider, org_id: str, *, raise_on_error: bool = False,
+) -> tuple[str, ...]:
+    """Ids of the org's Demo connector instances, enabled or not (their records stay searchable). None are listed when the
+    listing fails, unless ``raise_on_error``."""
     cached = _demo_ids_cache.get(org_id)
     if cached and time.monotonic() - cached[0] < _DEMO_IDS_TTL_S:
         return cached[1]
@@ -99,6 +102,8 @@ async def demo_connector_ids(graph_provider: IGraphDBProvider, org_id: str) -> t
             org_id, active_only=False, app_type=DEMO_CONNECTOR_TYPE, raise_on_error=True,
         )
     except Exception as exc:
+        if raise_on_error:
+            raise
         # A failed listing says nothing about the demo: not remembered, asked again.
         log_failure(_logger, "demo_data.list_failed", exc, include_error_text=False)
         return ()
@@ -107,12 +112,15 @@ async def demo_connector_ids(graph_provider: IGraphDBProvider, org_id: str) -> t
     return ids
 
 
-async def org_has_real_data(graph_provider: IGraphDBProvider, org_id: str) -> bool:
-    """Whether any source other than the demo has an indexed record: a connector or a Collection."""
-    return bool(await org_real_data_state(graph_provider, org_id))
+async def org_has_real_data(graph_provider: IGraphDBProvider, org_id: str, *, raise_on_error: bool = False) -> bool:
+    """Whether any source other than the demo has an indexed record: a connector or a Collection. A listing of the apps
+    that fails reads as none, unless ``raise_on_error``."""
+    return bool(await org_real_data_state(graph_provider, org_id, raise_on_error=raise_on_error))
 
 
-async def org_real_data_state(graph_provider: IGraphDBProvider, org_id: str) -> bool | None:
+async def org_real_data_state(
+    graph_provider: IGraphDBProvider, org_id: str, *, raise_on_error: bool = False,
+) -> bool | None:
     """``org_has_real_data``, but None when the app listing failed and nothing is known."""
     cached = _cached_real_data(org_id)
     if cached is not None:
@@ -122,7 +130,8 @@ async def org_real_data_state(graph_provider: IGraphDBProvider, org_id: str) -> 
         cached = _cached_real_data(org_id)
         if cached is not None:
             return cached
-        apps = await graph_provider.get_org_apps(org_id, active_only=False)
+        # Passed only when asked for, so every other caller keeps the call it made before.
+        apps = await graph_provider.get_org_apps(org_id, active_only=False, **({"raise_on_error": True} if raise_on_error else {}))
         if not apps:
             # A failed listing also answers []; "no real data" would be cached.
             return None
@@ -161,10 +170,13 @@ async def _any_indexed(graph_provider: IGraphDBProvider, org_id: str, app_ids: l
     return False
 
 
-async def read_preference(config_service: ConfigurationService, org_id: str, user_id: str) -> bool | None:
+async def read_preference(
+    config_service: ConfigurationService, org_id: str, user_id: str, *, raise_on_error: bool = False,
+) -> bool | None:
     # Uncached: the setting is written by another service, and a stale read
     # would show answers the person just switched off.
-    value = await config_service.get_config(preference_key(org_id, user_id), use_cache=False)
+    value = await config_service.get_config(
+        preference_key(org_id, user_id), use_cache=False, **({"raise_on_error": True} if raise_on_error else {}))
     if isinstance(value, dict) and isinstance(value.get("include"), bool):
         return value["include"]
     return None
@@ -219,8 +231,9 @@ async def _status_for(
     ids: tuple[str, ...],
     *,
     off_for_everyone: bool,
+    raise_on_error: bool = False,
 ) -> DemoDataStatus:
-    chosen = await read_preference(config_service, org_id, user_id)
+    chosen = await read_preference(config_service, org_id, user_id, raise_on_error=raise_on_error)
     if off_for_everyone:
         # The admin's "off" decides; a failed probe must not take that away.
         try:
@@ -228,7 +241,7 @@ async def _status_for(
         except Exception:
             real_data = False
     else:
-        real_data = await org_has_real_data(graph_provider, org_id)
+        real_data = await org_has_real_data(graph_provider, org_id, raise_on_error=raise_on_error)
     return DemoDataStatus(
         demo_connector_ids=ids, chosen=chosen, real_data=real_data, off_for_everyone=off_for_everyone
     )
@@ -239,21 +252,29 @@ async def excluded_demo_connector_ids(
     config_service: ConfigurationService,
     org_id: str,
     user_id: str,
+    *,
+    raise_on_error: bool = False,
 ) -> frozenset[str]:
-    """Demo connector ids to leave out of what this person sees; empty when the demo is on for them."""
+    """Demo connector ids to leave out of what this person sees; empty when the demo is on for them.
+
+    A listing or a choice that cannot be read reads as none: a search then may show demo records, which are named as such.
+    ``raise_on_error`` is for a caller that gives a number and no records, where nothing would tell: every read that fails
+    is raised."""
     if not org_id or not user_id:
         return frozenset()
-    ids = await demo_connector_ids(graph_provider, org_id)
+    ids = await demo_connector_ids(graph_provider, org_id, raise_on_error=raise_on_error)
     if not ids:
         return frozenset()
     try:
         enabled = await read_workspace_enabled(config_service, org_id)
     except Exception:
+        if raise_on_error:
+            raise
         # Callers treat a raise as "exclude nothing"; an unreadable admin "off" must stay off.
         return frozenset(ids)
     if not enabled:
         return frozenset(ids)
-    status = await _status_for(graph_provider, config_service, org_id, user_id, ids, off_for_everyone=False)
+    status = await _status_for(graph_provider, config_service, org_id, user_id, ids, off_for_everyone=False, raise_on_error=raise_on_error)
     return frozenset() if status.include else frozenset(status.demo_connector_ids)
 
 

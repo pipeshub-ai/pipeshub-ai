@@ -386,9 +386,23 @@ describe('OverviewTab: record status', () => {
     expect(screen.queryByText(/published in SharePoint/)).toBeNull();
   });
 
-  it('counts what is not published apart from the filters while a sync runs', async () => {
+  it('names the filter that left files out, for each full sync', async () => {
+    const counts = { found: 111, new: 111, changed: 0, unchanged: 0, removedCounted: 0, filtered: 162000, containers: 1 };
+    const full = { ...finishedRun(2), full: true, counts, filteredByReason: { date: 6589, folder: 155000, extension: 0, unpublished: 7, later: 3 } };
+    const quick = { ...finishedRun(1), full: false, filteredByReason: { date: 2 } };
+    const huge = { ...finishedRun(3), full: true, counts, approximate: true, filteredByReason: { created_by: 12 } };
+    getConnectorProgress.mockResolvedValue(idleProgress({ lastRun: quick as SyncRun, recentRuns: [quick, full, huge] as SyncRun[] }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 111 })} />);
+    const line = await screen.findByText(/left out by a date filter/);
+    expect(line.textContent).toBe(
+      '155,000 left out by the folder filter · 6,589 left out by a date filter · 7 not published · 3 left out by filters',
+    );
+    expect(screen.queryByText(/“Created by”/), 'a run too large to count each file once').toBeNull();
+  });
+
+  it.each([true, false])('counts what is not published apart from the filters while a sync runs (full: %s)', async (full) => {
     const run = {
-      ...finishedRun(1), phase: 'content', outcome: undefined, finishedAt: undefined, filteredByReason: { unpublished: 40, date: 2 },
+      ...finishedRun(1), full, phase: 'content', outcome: undefined, finishedAt: undefined, filteredByReason: { unpublished: 40, date: 2 },
       counts: { found: 3, new: 3, changed: 0, unchanged: 0, removedCounted: 0, filtered: 42, containers: 1 },
     } as unknown as SyncRun;
     getConnectorProgress.mockResolvedValue({ ...idleProgress({ lastRun: null, recentRuns: [] }), status: 'SYNCING', run });
@@ -397,6 +411,8 @@ describe('OverviewTab: record status', () => {
     );
     expect((await screen.findByText('Not published')).parentElement?.textContent).toContain('40');
     expect(screen.getByText('Left out by filters').parentElement?.textContent).toContain('2');
+    expect(screen.queryAllByText(/left out by a date filter/).map((line) => line.textContent), 'a quick sync sees only what changed')
+      .toEqual(full ? ['40 not published · 2 left out by a date filter'] : []);
     expect(screen.queryByText(/aren't published in SharePoint/), 'the count of the sync before').toBeNull();
   });
 

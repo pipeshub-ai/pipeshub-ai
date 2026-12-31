@@ -235,6 +235,28 @@ class TestSlow:
         (record,) = records
         assert log_record_fields(record)["server_ms"] == 3 and log_record_fields(record)["duration_ms"] == 900
 
+    def test_no_slow_call_is_told_of_where_the_caller_says_so(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Also not from a task begun there; a failure is, and so is a slow call after the block."""
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        _clock(monkeypatch, 0.0, 0.9, 0.9, 1.0, 1.9, 1.9, 2.0, 2.9, 3.0, 3.9, 3.9)
+
+        async def calls() -> None:
+            with dql.slow_queries_untold():
+                await provider_method(fake.FakeClient(logger, _behaviour()))
+                await asyncio.create_task(provider_method(fake.FakeClient(logger, _behaviour())))
+                with pytest.raises(DriverError):
+                    await provider_method(fake.FakeClient(logger, _behaviour(DriverError("conflict"))))
+            assert [r.getMessage() for r in records] == ["db.query.failed"]
+            # What failed and how is said, and not after how long.
+            fields = log_record_fields(records[0])
+            assert (fields["error_class"], fields["code"], "duration_ms" in fields) == ("conflict", 1210, False)
+            await provider_method(fake.FakeClient(logger, _behaviour()))
+
+        asyncio.run(calls())
+        assert [r.getMessage() for r in records] == ["db.query.failed", "db.query.slow"]
+        assert "duration_ms" in log_record_fields(records[1])
+
     def test_a_call_that_reported_no_server_time_has_no_server_ms(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture
         monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")

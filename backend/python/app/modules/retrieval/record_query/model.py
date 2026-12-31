@@ -30,6 +30,9 @@ from app.modules.attributes.keys import KEY_SEPARATOR, is_well_formed
 from app.modules.retrieval.record_fields import (
     FIELDS,
     HIERARCHY_WORDS,
+    LAZY_TYPES,
+    MAIL_ADDRESS_FIELDS,
+    MAIL_EXACT_FIELDS,
     VALUE_ALIASES,
     FieldKind,
     Store,
@@ -37,6 +40,7 @@ from app.modules.retrieval.record_fields import (
     canonical_record_type,
     canonical_role,
     field,
+    mail_query_value,
 )
 from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
 from app.modules.retrieval.record_query.relative_time import (
@@ -44,6 +48,7 @@ from app.modules.retrieval.record_query.relative_time import (
     TimeAnchor,
     is_relative,
 )
+from app.utils.hide_email import emails_hidden
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -194,6 +199,8 @@ class FieldCondition(_Strict):
                 self.in_ = [declared[_value_key(v)] for v in self.in_]
             elif self.field == "record_type":
                 self.in_ = [canonical_record_type(v) for v in self.in_]
+            elif self.field in MAIL_EXACT_FIELDS:
+                self.in_ = _mail_values(self.field, self.in_)
         elif spec.kind in _RANGE_KINDS:
             if self.in_ is not None or (self.from_ is None and self.to is None):
                 raise ValueError(f"{self.field} takes \"from\" and/or \"to\"")
@@ -240,6 +247,31 @@ class FieldCondition(_Strict):
         start = self._bound_ms(self.from_, end=False, calendar=calendar) if self.from_ is not None else None
         end = self._bound_ms(self.to, end=True, calendar=calendar) if self.to is not None else None
         return start, end
+
+
+# What a mail field takes, said when a value is not of that form: a guessed form would be an exact zero that is wrong.
+_MAIL_VALUE_FORMS = {
+    "sender_address": "a whole address (name@domain); for a domain use sender_domain",
+    "recipient_address": "whole addresses (name@domain); for a domain use recipient_domain",
+    "sender_domain": "a domain (acme.com); for an address use sender_address",
+    "recipient_domain": "domains (acme.com); for an address use recipient_address",
+    "thread": "the thread key a result shows (<mailbox>:<thread>), passed back as it is",
+}
+
+
+def _mail_values(name: str, values: list[str]) -> list[str]:
+    """``values`` in the form the mail field ``name`` stores (``record_fields.mail_query_value``), echoed and
+    evaluated as stored; a ValueError for one that is not of that form. The value itself is never repeated: it may be
+    a person's address."""
+    if name not in _MAIL_VALUE_FORMS:
+        return values
+    out: list[str] = []
+    for value in values:
+        stored = mail_query_value(name, str(value))
+        if stored is None:
+            raise ValueError(f"{name} takes {_MAIL_VALUE_FORMS[name]}")
+        out.append(stored)
+    return list(dict.fromkeys(out))
 
 
 class _People(_Strict):
@@ -777,6 +809,11 @@ class RecordQuery(_Strict):
             if name.lower() in HIERARCHY_WORDS:
                 # Answered with how to ask for the hierarchy, never looked up as an attribute.
                 name = HIERARCHY_DESCRIBED
+            elif name.upper() in LAZY_TYPES:
+                # A record type: answered with the fields only it has, from the registry.
+                if name.upper() not in kept:
+                    kept.append(name.upper())
+                continue
             try:
                 name = canonical_field(name)
             except ValueError:
@@ -804,9 +841,24 @@ class RecordQuery(_Strict):
         return any(not is_attribute_key(n) and field(n).store is Store.PARENT for n in named)
 
     @property
+    def described_types(self) -> list[str]:
+        """``describe`` names that are record types: answered with the fields only that type has."""
+        return [n for n in self.describe if n in LAZY_TYPES]
+
+    @property
     def attribute_lookups(self) -> list[str]:
         """``describe`` names that are not declared fields: attributes to find in the catalog."""
-        return [n for n in self.describe if n not in FIELDS and not is_attribute_key(n)]
+        return [n for n in self.describe if n not in FIELDS and not is_attribute_key(n) and n not in LAZY_TYPES]
+
+    @model_validator(mode="after")
+    def _addresses_not_listed(self) -> RecordQuery:
+        """With members' emails hidden, no answer lists addresses: a typed address still filters, but a grouping or a
+        describe of an address field would show every address among the matches."""
+        listed = [*self.describe, *([self.group_by.field] if self.group_by is not None and self.group_by.field else [])]
+        if emails_hidden() and (named := sorted(set(listed) & MAIL_ADDRESS_FIELDS)):
+            domain = named[0].replace("_address", "_domain")
+            raise ValueError(f"addresses are not listed on this install; group or describe by {domain} instead")
+        return self
 
 
 class Group(BaseModel):
@@ -867,6 +919,8 @@ class RecordQueryResult(BaseModel):
     unassigned: list[Group] = Field(default_factory=list)
     # Admitted records the conditions could not judge, by reason: one that two conditions could not judge is in two.
     unknown: dict[str, int] = Field(default_factory=dict)
+    # Of those a role condition could not judge, how many wait for the check which roles their connector writes, by role.
+    roles_unchecked: dict[str, int] = Field(default_factory=dict)
     # How many records those are in all, each counted once. For code that calls the engine; never rendered.
     unjudged: int = 0
     # Records ruled out only because they hold no value for a field the query asks about, by field: misses.

@@ -39,6 +39,8 @@ import * as auditService from '../../../../src/libs/services/audit';
 import { setOAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { setActivityRepository } from '../../../../src/libs/repositories/activity';
 import type { ActivityRepository } from '../../../../src/libs/repositories/activity';
+import { setDashboardRepository, type DashboardRepository } from '../../../../src/libs/repositories/dashboard';
+import { noDashboards } from '../../../helpers/no-dashboards';
 import { setDelegationRepository } from '../../../../src/libs/repositories/delegation';
 import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
 import { InMemorySessionFamilies } from '../../../support/auth/in-memory-session-families';
@@ -164,6 +166,7 @@ describe('UserController', () => {
     };
     setOAuthTokenRepository(tokenRepo as unknown as OAuthTokenRepository);
     setDelegationRepository({ revokeAllForSubject: sinon.stub().resolves(0) } as never);
+    setDashboardRepository(noDashboards());
     setSessionFamilyRepository(new InMemorySessionFamilies());
     setProjectRepository({
       transferOwner: sinon.stub().resolves([]),
@@ -257,6 +260,7 @@ describe('UserController', () => {
     setUserRepository();
     setOAuthTokenRepository();
     setDelegationRepository();
+    setDashboardRepository();
     setSessionFamilyRepository();
     setProjectRepository();
     setConversationRepository();
@@ -3910,9 +3914,16 @@ describe('UserController', () => {
       });
 
       it('gives everything back first, then hands it over', async () => {
+        setDashboardRepository(
+          noDashboards({
+            giveBack: async () => (order.includes('dashboards back') ? 0 : order.push('dashboards back') && 1),
+            list: async () => ({ rows: [], total: 1 }),
+            handOver: async () => (order.includes('dashboards away') ? 0 : order.push('dashboards away') && 1),
+          }),
+        );
         await deleting(null).deleteUser(req, res, next);
         expect(next.called).to.be.false;
-        expect(order).to.deep.equal(['back', 'userAdded', 'away', 'userDeleted']);
+        expect(order).to.deep.equal(['back', 'dashboards back', 'userAdded', 'away', 'dashboards away', 'userDeleted']);
       });
 
       it('fails, to be tried again, when that cannot be given back', async () => {
@@ -3969,6 +3980,36 @@ describe('UserController', () => {
       expect(next.called).to.be.false;
       expect(transferOwner.args.map((a) => a.slice(1, 4))).to.deep.equal([[userId, other, ['p1']]]);
       expect(stored.firstCall.args[3]).to.include({ heirUserId: other });
+    });
+
+    describe('the dashboards of the account', () => {
+      const heir = '507f1f77bcf86cd7994390aa';
+      let handOver: sinon.SinonStub<Parameters<DashboardRepository['handOver']>, Promise<number>>;
+
+      beforeEach(() => {
+        req.user._id = req.user.userId = heir;
+        (MongoUserRepository.prototype.listAdminIds as sinon.SinonStub).resolves([heir]);
+        handOver = sinon.stub<Parameters<DashboardRepository['handOver']>, Promise<number>>().resolves(0);
+        handOver.onFirstCall().resolves(2);
+        setDashboardRepository(noDashboards({ list: async () => ({ rows: [], total: 2 }), handOver }));
+      });
+
+      it('go to the admin who removes it, also when no project does', async () => {
+        await deleting(null).deleteUser(req, res, next);
+        expect(next.called).to.be.false;
+        const step = [String(mockUser.orgId), userId, heir, 'all'];
+        expect(handOver.args.map((a) => a.slice(0, 4)), 'until none is left').to.deep.equal([step, step]);
+      });
+
+      it('are handed over by a second delete when the first could not, which holds up no other step', async () => {
+        handOver.onFirstCall().rejects(new Error('store down'));
+        await deleting(null).deleteUser(req, res, next);
+        expect(next.firstCall.args[0].message).to.equal(REMOVAL_NOT_FINISHED);
+        expect(groups.called, 'the steps after it ran').to.be.true;
+        await deleting(null).deleteUser(req, res, next);
+        expect(next.calledOnce).to.be.true;
+        expect(handOver.callCount).to.equal(2);
+      });
     });
 
     describe('a project that comes back to the account between the plan and the removal', () => {
@@ -5244,6 +5285,23 @@ describe('UserController', () => {
         expect(logged()).to.deep.equal([{ userId: 'one', heirUserId: heir, projectIds: ['one'], error: 'Error' }]);
       });
 
+      it('one person whose dashboards cannot be given back is announced too, and their restore stays open', async () => {
+        projects(async (_o, _f, _t, ids) => ids);
+        const giveBack = sinon.stub<Parameters<DashboardRepository['giveBack']>, Promise<number>>().resolves(0);
+        giveBack.withArgs(req.user.orgId, 'two').onFirstCall().resolves(1);
+        giveBack.withArgs(req.user.orgId, 'one').rejects(new Error('store down'));
+        setDashboardRepository(noDashboards({ giveBack }));
+
+        await controller.addManyUsers(req, res, next);
+
+        expect(giveBack.args.map((a) => a[1])).to.deep.equal(['one', 'two', 'two']);
+        expect(payloads().one).to.deep.include({ restored: true, ...back('one') });
+        expect(payloads().two).to.deep.include({ restored: true, ...back('two') });
+        expect(finished()).to.deep.equal(['two']);
+        expect(next.firstCall.args[0].message).to.equal('store down');
+        expect(logged()).to.deep.equal([{ userId: 'one', heirUserId: heir, projectIds: ['one'], error: 'Error' }]);
+      });
+
       it('one event that cannot be stored keeps nobody else back, and is reported', async () => {
         projects(async (_o, _f, _t, ids) => ids);
         mockEventService.publishEvent.onFirstCall().rejects(new Error('outbox down'));
@@ -5313,11 +5371,11 @@ describe('UserController', () => {
         expect(hold.alwaysCalledWith(req.user.orgId, id, 7)).to.be.true;
       });
 
-      for (const when of ['before the projects', 'before the event'] as const) {
+      for (const [n, when] of ['before the projects', 'before the dashboards', 'before the event'].entries()) {
         it(`announces nothing once another run finished it (${when}): the person may be removed again`, async () => {
           req.params.id = id;
           sinon.stub(Users, 'findOne').resolves(open as any);
-          hold.onCall(when === 'before the projects' ? 0 : 1).resolves(false);
+          hold.onCall(n).resolves(false);
           await controller.resendInvite(req, res, next);
           expect(mockEventService.publishEvent.called).to.be.false;
           expect(clear.called).to.be.false;
