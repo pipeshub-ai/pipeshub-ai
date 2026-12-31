@@ -29,6 +29,7 @@ export const DOC_SCHEMAS = [
   'oauth',
   'content',
   'conversation',
+  'dashboards',
   'integrations',
   'harness',
   'platform',
@@ -51,6 +52,10 @@ export const ORG_TABLES: Readonly<Record<string, 'erase' | { keep: string }>> =
     ...erased(
       'conversation',
       'answer_closures chat_messages chat_session_members chat_sessions citation_verifications citations redacted_records semantic_search_members semantic_searches',
+    ),
+    ...erased(
+      'dashboards',
+      'dashboard_hand_overs dashboard_shares dashboard_versions dashboards',
     ),
     ...erased(
       'harness',

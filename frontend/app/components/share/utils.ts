@@ -11,6 +11,7 @@ export function toShareUsers(users?: User[]): ShareUser[] {
     avatarUrl: u.profilePicture,
     isInOrg: true,
     isActive: u.isActive,
+    isServiceAccount: u.kind === 'service',
   }));
 }
 
@@ -18,6 +19,8 @@ export interface ShareUsersPaginatedParams {
   page: number;
   limit: number;
   search?: string;
+  /** Also list service accounts. The server returns them to administrators only. */
+  includeServiceAccounts?: boolean;
 }
 
 /** Paginated org user list via GET /api/v1/users (Mongo-backed). */
@@ -28,6 +31,7 @@ export async function fetchShareUsersPaginated(
     page: params.page,
     limit: params.limit,
     search: params.search,
+    includeServiceAccounts: params.includeServiceAccounts ? 'true' : undefined,
   });
   return {
     users: toShareUsers(result.users),

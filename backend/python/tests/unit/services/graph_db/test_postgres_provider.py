@@ -91,7 +91,8 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
 
 
 # The record query, its role-carrier note and the commenter backfill stamps it reads: the knowledge-graph policy offers find_records only where a store serves all of them.
-RECORD_QUERY_METHODS = ("get_record_query_candidates", "get_record_query_rows", "count_record_query_rows", "get_role_carriers", "backfill_role_carriers", "get_commenter_backfill_stamps")
+RECORD_QUERY_METHODS = ("get_record_query_candidates", "get_record_query_rows", "count_record_query_rows", "get_role_carriers", "backfill_role_carriers", "get_commenter_backfill_stamps",
+                        "backfill_chat_authors", "get_chat_author_stamps")
 
 
 def test_the_record_query_is_served_as_a_whole() -> None:
@@ -116,6 +117,8 @@ async def test_a_record_query_call_with_no_org_bound_raises_and_one_for_another_
         "get_role_carriers": lambda org: p.get_role_carriers(org, []),
         "backfill_role_carriers": lambda org: p.backfill_role_carriers(org, "app-1"),
         "get_commenter_backfill_stamps": lambda org: p.get_commenter_backfill_stamps(org, []),
+        "backfill_chat_authors": lambda org: p.backfill_chat_authors(org, "app-1"),
+        "get_chat_author_stamps": lambda org: p.get_chat_author_stamps(org, []),
     }
     assert set(calls) == set(RECORD_QUERY_METHODS)
     for name, call in calls.items():

@@ -381,7 +381,7 @@ class TestSendConnectRequest:
         assert sent["recipient_user_ids"] == ["u1"]
         assert "redirect_link" not in sent
         assert sent["payload"] == {"connectorId": "c1", "action": "connect_account"}
-        assert sent["title"] == "Connect your Notion account"
+        assert sent["title"] == "Connect your Notion account for the Team Notion connector"
         data = send_email.await_args.kwargs["template_data"]
         link = data["link"]
         assert link.startswith("https://ph.example/connect-account?token=")
@@ -397,7 +397,7 @@ class TestSendConnectRequest:
 
     async def test_a_reconnect_says_so(self) -> None:
         _, publish, send_email, _ = await self._send(reconnect=True)
-        assert publish.await_args.kwargs["title"] == "Reconnect your Notion account"
+        assert publish.await_args.kwargs["title"] == "Reconnect your Notion account for the Team Notion connector"
         assert send_email.await_args.kwargs["template_data"]["reconnect"] is True
 
 
@@ -630,7 +630,7 @@ class TestRoster:
 
 class TestInvitesRoute:
     async def _invite(self, *, user_ids=None, all_people=False, roster_people=(), connections=(), users=None,
-                      invites=None, sent=(True, True), limited_to=None) -> tuple[dict, AsyncMock, list]:
+                      invites=None, sent=(True, True), limited_to=None, auth=None) -> tuple[dict, AsyncMock, list]:
         routes = _routes()
         users = users or {}
         saved: list[Invite] = []
@@ -655,7 +655,7 @@ class TestInvitesRoute:
 
         graph = AsyncMock()
         graph.get_user_connector_instances.side_effect = shown
-        app = {"type": "Notion", "name": "Team Notion", "config": {}}
+        app = {"type": "Notion", "name": "Team Notion", "config": {"auth": auth or {}}}
         if limited_to is not None:
             app["accessLimit"] = {"users": list(limited_to)}
 
@@ -748,6 +748,11 @@ class TestInvitesRoute:
         with pytest.raises(HTTPException) as e:
             await self._invite(user_ids=user_ids, all_people=all_people)
         assert e.value.status_code == 400
+
+    async def test_the_invite_says_whether_notion_will_ask_which_workspace(self) -> None:
+        for auth, sign_in in (({"authType": "OAUTH"}, True), ({"authType": "API_TOKEN"}, False)):
+            _, send, _ = await self._invite(user_ids=["a"], users={"a": _user("a")}, auth=auth)
+            assert send.await_args.args[0].sign_in is sign_in
 
     async def test_only_admins_invite(self) -> None:
         routes = _routes()

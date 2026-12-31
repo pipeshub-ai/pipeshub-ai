@@ -26,6 +26,7 @@ from app.modules.retrieval.record_query.engine import (
 )
 from app.modules.retrieval.record_query.evaluate import ROW_SECTIONS, field_value
 from app.modules.retrieval.record_query.extensions import ConditionNotRunnable
+from app.modules.retrieval.record_query.folded import log_not_asked
 from app.modules.retrieval.record_query.model import (
     PersonCondition,
     RecordQuery,
@@ -139,6 +140,8 @@ class RecordsSource:
         except Exception as exc:
             log_failure(logger, "dashboards.role_question_failed", exc, include_error_text=False)
             return "unknown"
+        if held.not_asked is not None:
+            log_not_asked(logger, held.not_asked)
         if held.total or held.archived_not_counted:
             return "yes"
         return "no" if held.checked_all and not held.unjudged else "unknown"

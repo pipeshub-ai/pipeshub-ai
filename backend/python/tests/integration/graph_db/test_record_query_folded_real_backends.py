@@ -8,12 +8,22 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
+from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
+from app.models.entities import (
+    FileRecord,
+    MessageRecord,
+    PullRequestRecord,
+    RecordType,
+    TicketRecord,
+)
 from app.modules.retrieval.entity_permissions import _MINT, AdmittedIds
+from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.folded import (
     RowFields,
@@ -26,11 +36,14 @@ from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import Pushdown, pushdown
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.graph_db.test_record_query_real_backends import (
+    _MAIL_FIELDS,
     SPECS,
+    WORK_SPECS,
     Graph,
     _commenter_edges,
     _context,
     _operators,
+    _seed_mail_fields,
     seeded,  # noqa: F401 - the fixture
 )
 from tests.unit.modules.retrieval.test_record_query_folded import (
@@ -62,12 +75,41 @@ async def counted(g: Graph, query: RecordQuery, fields: RowFields, ids: list[str
     return await g.graph.count_record_query_rows(g.org, admitted=admitted(g, ids), pushdown=pushdown(query), fields=fields)
 
 
+DAY = 86_400_000
+# A pull request of each source as a row shows it: no two of its values alike, so that one read in the place of another is seen.
+PULLS: dict[str, tuple[Connectors, dict[str, Any]]] = {
+    "pull-merged": (Connectors.GITHUB_TEAMS, {"status": "MERGED", "stateCategory": "done", "labels": ["Bug", "web"], "milestone": "v2.0", "closedAt": 40 * DAY, "mergedAt": 75 * DAY}),
+    "pull-open": (Connectors.GITHUB_TEAMS, {"status": "OPEN", "stateCategory": "open", "labels": [], "milestone": None, "closedAt": None, "mergedAt": None}),
+    "request-merged": (Connectors.GITLAB, {"status": "merged", "stateCategory": "done", "labels": ["bug"], "milestone": None, "closedAt": None, "mergedAt": 100 * DAY}),
+    "request-closed": (Connectors.GITLAB, {"status": "closed", "stateCategory": "cancelled", "labels": [], "milestone": None, "closedAt": 130 * DAY, "mergedAt": None}),
+}
+
+
+async def _seed_pulls_and_a_folder(g: Graph) -> list[str]:
+    def base(name: str, connector: Connectors) -> dict[str, Any]:
+        return {"id": g.rid(name), "org_id": g.org, "external_record_id": name, "record_name": name, "origin": OriginTypes.CONNECTOR, "connector_name": connector,
+                "connector_id": g.app(Connectors.JIRA), "version": 1, "source_created_at": DAY, "source_updated_at": DAY, "indexing_status": ProgressStatus.COMPLETED.value}
+
+    made = [PullRequestRecord(**base(name, connector), record_type=RecordType.PULL_REQUEST, status=held["status"], state_category=held["stateCategory"], labels=held["labels"],
+                              milestone=held["milestone"], closed_at=held["closedAt"], merged_at=held["mergedAt"]) for name, (connector, held) in PULLS.items()]
+    await g.graph.batch_upsert_records([*made, FileRecord(**base("folder", Connectors.GOOGLE_DRIVE), record_type=RecordType.FILE, is_file=False, extension="pdf", size_in_bytes=5)])
+    return [*PULLS, "folder"]
+
+
 @every_store
 async def test_the_counts_say_what_the_rows_say_for_every_field(seeded: Graph) -> None:  # noqa: F811
     g = seeded
-    ids = [g.rid(name) for name in SPECS]
+    await _seed_mail_fields(g)  # drafts, a list as long as a writer keeps, a mail without its fields, and one of a source that answers none
+    ids = [g.rid(name) for name in [*SPECS, *WORK_SPECS, *_MAIL_FIELDS, *await _seed_pulls_and_a_folder(g)]]
     rows = await g.graph.get_record_query_rows(g.org, admitted=admitted(g, ids), pushdown=Pushdown())
     assert 5 < len(rows) < len(ids)  # a deleted one and one of another organization are named too, and counted nowhere
+    # The rows and their count take the names of the properties from one table: that these are the right ones is said here.
+    by_id = {str(row["_key"]).removeprefix(f"{g.org}-"): row for row in rows}
+    assert {name: by_id[name]["pullRequest"] for name in PULLS} == {name: held for name, (_, held) in PULLS.items()}
+    assert by_id["p1"]["project"] == WORK_SPECS["p1"].project
+    assert by_id["w1"]["ticket"] == WORK_SPECS["w1"].ticket
+    assert by_id["d1"]["deal"] == SPECS["d1"].deal
+    assert (by_id["m-ann"]["mail"]["subject"], by_id["folder"]["file"]["isFile"]) == ("About m-ann", False)
     for name in STORED:
         for query in queries(name):
             fields = row_fields(query)
@@ -99,6 +141,94 @@ async def test_a_whole_question_gets_one_answer_folded_and_not(seeded: Graph, as
         said.append(ordered(result.model_dump(exclude={"not_classified"})))
     assert said[0] == said[1]
     assert said[0]["total"]
+
+
+NOT_BY_ME = {"not": {"person": {"role": "commenter", "ids": ["me"]}}}
+
+
+@every_store
+@pytest.mark.parametrize("asked", [
+    {"where": [NOT_BY_ME]}, {"group_by": {"person_role": "commenter"}},
+    {"where": [NOT_BY_ME], "group_by": {"person_role": "assignee"}}, {"where": [NOT_BY_ME], "group_by": {"by_person": True}},
+])
+async def test_a_commenter_of_another_organization_is_not_one_that_is_known(seeded: Graph, asked: dict[str, Any]) -> None:  # noqa: F811
+    """Three people commented on one ticket and two of them are known, so nobody can say that I did not. On the other both are known.
+
+    With the assignee asked for too, a count holds both facts, and one read in the place of the other is seen: the two tickets differ in them."""
+    g = seeded
+    for name, people in (("t3", ("bob", "pete", "zed")), ("t4", ("bob", "pete"))):
+        await g.graph.batch_create_entity_relations(_commenter_edges(g, name, *people))
+        await g.graph.batch_update_nodes([{"id": g.rid(name), "commenterCount": len(people)}], C.RECORDS.value)
+    query = RecordQuery.model_validate({**asked, "limit": 0})
+    rows = await g.graph.get_record_query_rows(g.org, admitted=admitted(g, [g.rid("t3"), g.rid("t4")]), pushdown=pushdown(query))
+    assert {r["_key"]: r["commenterEdges"] for r in rows} == {g.rid("t3"): 2, g.rid("t4"): 2}
+    said = [ordered((await run_record_query(g.graph, _context(g), query, people_and_companies=True, folded=folded, window=4))
+                    .model_dump(exclude={"not_classified"})) for folded in (True, False)]
+    assert said[0] == said[1]
+    assert said[0]["total"]
+
+
+@every_store
+async def test_the_counts_say_as_the_rows_whether_an_assignee_is_named(seeded: Graph) -> None:  # noqa: F811
+    """A ticket and a pull request that name one, by a name, an address or a source id, one that names nobody, and records that cannot."""
+    g = seeded
+    ticket = {"login": {"assignee": "Lee"}, "mail": {"assignee_email": "lee@example.test"}, "source": {"assignee_source_id": ["7"]}, "none": {}, "blank": {"assignee": ""}}
+    pull = {"login": {"assignee": ["lee"]}, "mail": {"assignee_email": ["lee@example.test"]}, "none": {}, "blank": {"assignee": []}}
+    base = {"org_id": g.org, "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.JIRA, "connector_id": g.app(Connectors.JIRA), "version": 1}
+    made = [TicketRecord(**base, id=g.rid(f"named-{k}"), external_record_id=f"t-{k}", record_name=k, record_type=RecordType.TICKET, **who) for k, who in ticket.items()]
+    made += [PullRequestRecord(**base, id=g.rid(f"pulled-{k}"), external_record_id=f"p-{k}", record_name=k, record_type=RecordType.PULL_REQUEST, **who) for k, who in pull.items()]
+    await g.graph.batch_upsert_records(made)
+    ids = [*(r.id for r in made), *(g.rid(name) for name in SPECS)]
+    for by in ({"person_role": "assignee"}, {"by_person": True}):
+        query = RecordQuery.model_validate({"group_by": by, "limit": 0})
+        fields = row_fields(query)
+        rows = await g.graph.get_record_query_rows(g.org, admitted=admitted(g, ids), pushdown=pushdown(query))
+        assert Counter(r["assigneeStated"] for r in rows if r["_key"] in {m.id for m in made}) == {True: 5, False: 4}
+        assert None in {r["assigneeStated"] for r in rows}
+        found = await counted(g, query, fields, ids)
+        assert sum((Counter({row["assigneeStated"]: n}) for row, n in found), Counter()) == Counter(r["assigneeStated"] for r in rows)
+        said = [ordered(answered(query, read, named=named)) for read, named in (([fields.asked_row(row, n) for row, n in found], False), (rows, True))]
+        assert said[0] == said[1]
+        assert next(u["count"] for u in said[0]["unassigned"] if u["key"] == "named_only") == 5
+
+
+@every_store
+async def test_a_question_about_authors_says_the_same_folded_before_and_after_the_older_chats_are_read(seeded: Graph) -> None:  # noqa: F811
+    """Until the authors of a source's older chats are copied, both ways of counting say so; after it, neither does, and both count the authors."""
+    g = seeded
+    app, ann = g.rid("app-chat"), g.nid("ann")
+    await g.graph.batch_upsert_nodes([{"id": app, "orgId": g.org, "name": "Chat", "type": Connectors.SLACK_WORKSPACE.value, "appGroup": "Slack", "scope": "team", "isActive": True,
+                                       "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], C.APPS.value)
+    await g.graph.batch_create_edges([{"from_id": ann, "from_collection": C.USERS.value, "to_id": app, "to_collection": C.APPS.value, "createdAtTimestamp": 1, "syncState": "COMPLETED",
+                                       "lastSyncUpdate": 1}], C.USER_APP_RELATION.value)
+    chats = [MessageRecord(id=g.rid(n), org_id=g.org, record_name=n, record_type=RecordType.MESSAGE, external_record_id=n, version=1, origin=OriginTypes.CONNECTOR,
+                           connector_name=Connectors.SLACK_WORKSPACE, connector_id=app, indexing_status=ProgressStatus.COMPLETED.value) for n in ("chat-old", "chat-new", "chat-nobody")]
+    await g.graph.batch_upsert_records(chats)
+    await g.graph.batch_create_edges([{"from_id": ann, "from_collection": C.USERS.value, "to_id": r.id, "to_collection": C.RECORDS.value, "createdAtTimestamp": 1, "type": "USER",
+                                       "role": "READER"} for r in chats], C.PERMISSION.value)
+    user = f"{C.USERS.value}/{ann}"
+    await g.graph.batch_create_entity_relations([
+        {"_from": user, "_to": f"{C.RECORDS.value}/{g.rid('chat-old')}", "edgeType": "INVOLVED_IN", "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
+        {"_from": f"{C.RECORDS.value}/{g.rid('chat-new')}", "_to": user, "edgeType": "AUTHORED_BY", "createdAtTimestamp": 1, "updatedAtTimestamp": 1}])
+    context = replace(_context(g), record_level_app_ids=frozenset([app]), app_types={app: Connectors.SLACK_WORKSPACE.value})
+    by_ann = {"person": {"role": "author", "ids": ["me"]}}
+    at_least, no_bound = [policy.CHAT_AUTHORS_NOT_ALL_READ], [policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND]
+
+    async def told(asked: dict[str, Any]) -> tuple[int, list[str]]:
+        query = RecordQuery.model_validate({**asked, "limit": 0})
+        assert folds(query)
+        each = [await run_record_query(g.graph, context, query, people_and_companies=True, folded=folded, window=2) for folded in (True, False)]
+        assert each[0].matched_ids is None
+        assert each[1].matched_ids is not None
+        folded, whole = (ordered(r.model_dump(exclude={"not_classified"})) for r in each)
+        assert folded == whole
+        return each[0].total, each[0].not_exact
+
+    asked = ({"where": [by_ann]}, {"where": [{"not": by_ann}]}, {"group_by": {"person_role": "author"}}, {"where": [{"person": {"role": "involved", "ids": ["me"]}}]})
+    assert [await told(a) for a in asked] == [(1, at_least), (2, no_bound), (3, at_least), (1, [])]
+    while not await g.graph.backfill_chat_authors(g.org, app):
+        pass
+    assert [await told(a) for a in asked] == [(2, []), (1, []), (3, []), (1, [])]
 
 
 # What a source can hold, two by two: letter case, blanks, composed and decomposed letters, a ligature, characters nobody sees.
@@ -179,5 +309,6 @@ async def test_the_plan_seeks_each_record_by_its_id_and_groups_by_hash(seeded: G
 def test_questions_about_the_same_nodes_are_one_text_to_a_store() -> None:
     """A store plans each new text once, which takes longer than reading: Neo4j half a second to one and a half."""
     provider = object.__new__(Neo4jProvider)
-    texts = {provider._count_record_query_cypher(row_fields(q)) for name in STORED for q in queries(name)}
-    assert len(texts) <= 8  # the record alone, and one for each set of nodes that a field is told by
+    asked = [row_fields(q) for name in STORED for q in queries(name)]
+    texts = {provider._count_record_query_cypher(fields) for fields in asked}
+    assert len(texts) == len({tuple(fields.sections) for fields in asked}) <= 9  # the record alone, and one for each set of nodes that a field is told by

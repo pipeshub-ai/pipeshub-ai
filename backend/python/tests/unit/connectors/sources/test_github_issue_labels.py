@@ -871,7 +871,9 @@ async def test_a_claim_write_that_fails_reads_the_batch_again(claims_on: None) -
     ({}, cov.INDEXED),
     # A sweep from a watermark reads only the issues changed since: the older ones' values were never read.
     ({"last_sync_time": 1}, cov.BUILDING),
-    ({"listing_resume_page": 3}, cov.BUILDING),
+    ({"last_sync_time": 1, "listing_resume_page": 3}, cov.BUILDING),
+    # Reading on from a place a sweep with no watermark saved still lists every issue.
+    ({"listing_resume_page": 3}, cov.INDEXED),
 ])
 async def test_the_keys_are_indexed_only_after_every_fetched_repository_was_listed_whole(
     claims_on: None, monkeypatch: pytest.MonkeyPatch, checkpoint: dict, state: str,

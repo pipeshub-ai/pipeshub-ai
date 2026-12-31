@@ -21,19 +21,35 @@ import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames, EntityRelations
+from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.config.constants.service_accounts import sql_not_a_service_account
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_CLAIM_FIELD,
+    CHAT_AUTHORS_CLAIM_TTL_MS,
+    CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_CURSOR_FIELD,
+    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_VERSION_FIELD,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILLED_FIELD,
 )
 from app.core.org_context import current_org_id
-from app.models.entities import EntityType
+from app.models.entities import EntityType, RecordType
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     upload_times_undated,
 )
-from app.modules.retrieval.record_fields import ORGANIZATION_EDGES, PERSON_EDGES
+from app.modules.retrieval.record_fields import (
+    MAIL_FIELDS_NOT_ANSWERED,
+    MAIL_LIST_CUT_AT,
+    ORGANIZATION_EDGES,
+    PERSON_EDGES,
+    ROW_NODES,
+    recipients_partial_stored,
+)
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.services.graph_db.common.containment import containment_param, walk_containment
 from app.services.graph_db.common.record_query_fragments import (
@@ -49,14 +65,18 @@ from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     CLASSIFIED_ENTITY_TYPES,
     LINKED_PER_ROW,
+    PUSHED_MAIL_TEXT,
     WALK_EDGES_PER_NODE,
     CandidateKey,
     RecordCandidates,
     WalkEdge,
     bounded_walk,
     classified_entities,
+    mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
+    pushed_mail_held,
+    pushed_mail_properties,
     record_query_seed,
     walk_levels,
     with_walked_records,
@@ -96,6 +116,7 @@ if TYPE_CHECKING:
         Pushdown,
         PushedAttribute,
         PushedFacts,
+        PushedMail,
         PushedWalk,
     )
     from app.services.graph_db.common.record_query_rows import Seed
@@ -266,6 +287,42 @@ def _typed_misses(pushed: Pushdown, p: Params) -> str | None:
     return _edge_exists("from", "'isOfType'", f"e.to_coll IN {_CATEGORISED} AND ({' OR '.join(f'({m})' for m in misses)})", "w")
 
 
+def _mail_miss(p: Params, entry: PushedMail) -> str:
+    """Whether the Mail node ``m`` is a known miss for one pushed ``mail`` entry: every property stored, none holding a
+    wanted value (compared as JSON, so a boolean is never a string), no list among them at the writers' cut."""
+    wanted = p.add(_j(list(entry["values"])))
+    props = pushed_mail_properties(dict(entry))
+    lists = mail_lists_guarded(props)
+    arms: list[str] = []
+    hits: list[str] = []
+    for prop, is_list in props:
+        stored = f"m.doc->'{prop}'"
+        if is_list:
+            hits.append(f"EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof({stored}) = 'array' THEN {stored} "
+                        f"ELSE '[]' END) AS v WHERE {wanted}::jsonb @> jsonb_build_array(v))")
+        else:
+            arms.append(f"coalesce({stored}, 'null') <> 'null'" + (f" AND {stored} <> '\"\"'" if prop in PUSHED_MAIL_TEXT else ""))
+            hits.append(f"{wanted}::jsonb @> jsonb_build_array({stored})")
+    arms += [f"coalesce(m.doc->'{prop}', 'null') <> 'null' AND m.doc->'{prop}' <> '\"\"'"
+             for prop in pushed_mail_held(dict(entry))]
+    arms += [f"jsonb_typeof(m.doc->'{prop}') = 'array'" for prop in lists]
+    if lists and recipients_partial_stored():
+        arms.append("m.doc->'recipientsPartial' = 'false'::jsonb")
+    cut = [f"jsonb_array_length(CASE WHEN jsonb_typeof(m.doc->'{prop}') = 'array' THEN m.doc->'{prop}' ELSE '[]' END) "
+           f">= {int(MAIL_LIST_CUT_AT)}" for prop in lists]
+    miss = f"{' AND '.join(arms)} AND NOT ({' OR '.join(hits)})"
+    return f"({miss} AND NOT ({' OR '.join(cut)}))" if cut else f"({miss})"
+
+
+def _mail_kept(p: Params, entries: Sequence[PushedMail]) -> str:
+    """Record ``r`` stays unless its Mail node is a known miss for every one of ``entries`` (one entry, or the branches
+    of an ``any_of``); a record of a connector that answers no mail field always stays."""
+    misses = " AND ".join(_mail_miss(p, entry) for entry in entries)
+    unanswered = p.add(sorted(MAIL_FIELDS_NOT_ANSWERED))
+    held = _edge_exists("from", "'isOfType'", f"e.to_coll = '{CollectionNames.MAILS.value}' AND {misses}", "m")
+    return f"(r.doc->>'connectorName' = ANY({unanswered}::text[]) OR NOT {held})"
+
+
 def _conditions(pushed: Pushdown, p: Params, connector_ids: list[str], within: list[dict[str, list[str]]] | None, groups: list[str] | None) -> str | None:
     """Every condition of ``pushed`` on the record ``r``, as SQL; None when it names an entity type no record can be connected to. ``$1`` is the org. ``records`` is not
     one: a scan with it starts from those ids and no other."""
@@ -298,6 +355,8 @@ def _conditions(pushed: Pushdown, p: Params, connector_ids: list[str], within: l
         where.append(f"({_UNDECIDED} OR {held})" if entity_type in CLASSIFIED_ENTITY_TYPES else held)
     if (misses := _typed_misses(pushed, p)) is not None:
         where.append(f"NOT {misses}")
+    where += [_mail_kept(p, [entry]) for entry in pushed.get("mail", [])]
+    where += [_mail_kept(p, branches) for branches in pushed.get("any_mail", [])]
     where += [_attribute_kept(p, entry) for entry in pushed.get("attributes", [])]
     where += [f"({' OR '.join(_attribute_kept(p, entry) for entry in branches)})" for branches in pushed.get("any_attributes", [])]
     return "\n      AND ".join(where)
@@ -320,18 +379,10 @@ def _walk_level(spec: PushedWalk, frontier: list[str], limit: int, *, first: boo
 
 
 # ---- the rows ---------------------------------------------------------------------------------------------------------------------------------------------
-_TICKET = {"status": "status", "sourceStatus": "sourceStatus", "priority": "priority", "resolvedAt": "resolvedAtTimestamp", "dueAt": "dueDateTimestamp",
-           "stateCategory": "stateCategory", "type": "type", "labels": "labels", "milestone": "milestone", "fixVersions": "fixVersions", "components": "components",
-           "iterations": "iterations", "iterationIds": "iterationIds", "storyPoints": "storyPoints"}
-_PROJECT = {"status": "status", "priority": "priority", "leadName": "leadName", "health": "health", "progress": "progress", "startAt": "startDateTimestamp",
-            "targetAt": "targetDateTimestamp", "completedAt": "completedAtTimestamp", "stateCategory": "stateCategory"}
-_PULL_REQUEST = {"status": "status", "stateCategory": "stateCategory", "labels": "labels", "milestone": "milestone", "closedAt": "closedAtTimestamp",
-                 "mergedAt": "mergedAtTimestamp"}
 # The part of a row each type node fills: (collection, row key -> stored property).
-_TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, _PULL_REQUEST),
-          "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"}),
-          "file": (CollectionNames.FILES.value, {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"}),
-          "mail": (CollectionNames.MAILS.value, {"subject": "subject"})}
+_TYPED = {section: (collection.value, ROW_NODES[section]) for section, collection in {
+    "ticket": CollectionNames.TICKETS, "project": CollectionNames.PROJECTS, "pullRequest": CollectionNames.PULLREQUESTS,
+    "deal": CollectionNames.DEALS, "file": CollectionNames.FILES, "mail": CollectionNames.MAILS}.items()}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
@@ -398,6 +449,19 @@ def _commenter_edges_of_row(p: Params) -> str:
     return f"(SELECT count(*) FROM (SELECT 1 {edges}) c)"
 
 
+# What names an assignee on a ticket or a pull request, and the json values that name nobody.
+_ASSIGNEE = ("assignee", "assigneeEmail", "assignee_source_id")
+_NAMES_NOBODY = """ARRAY['null', '""', '[]', '{}', 'false', '0']::jsonb[]"""
+
+
+def _assignee_stated_of_row() -> str:
+    """``assigneeStated`` as ``_row`` tells it: of the record's ticket, else of its pull request; null when it has neither."""
+    ticket, pull = CollectionNames.TICKETS.value, CollectionNames.PULLREQUESTS.value
+    named = " OR ".join(f"coalesce(w.doc->'{name}', 'null') <> ALL({_NAMES_NOBODY})" for name in _ASSIGNEE)
+    edges = sql_edges_at("e", "from", "r.id", f"e.coll = 'isOfType' AND e.to_coll IN ('{ticket}', '{pull}')", joined=f" CROSS JOIN {sql_node('w', 'e.to_coll', 'e.to_id')}")
+    return f"(SELECT s.named FROM (SELECT w.coll, {named} AS named {edges}) s ORDER BY s.coll = '{ticket}' DESC LIMIT 1)"
+
+
 def _combination(p: Params, facts: PushedFacts, fields: RowFields) -> tuple[str, str]:
     """The values of ``fields`` the record ``r`` holds, as one json array in the order ``RowFields.named`` reads, and the ``FROM`` item its type nodes come from."""
     def values(doc: str, properties: Sequence[str]) -> str:
@@ -413,6 +477,8 @@ def _combination(p: Params, facts: PushedFacts, fields: RowFields) -> tuple[str,
         held += [f"typed.nodes->'{collection}'" for collection in nodes.values()]
     if fields.commenter_edges:
         held.append(_commenter_edges_of_row(p))
+    if fields.assignee_stated:
+        held.append(_assignee_stated_of_row())
     if fields.person:
         decides = f"y.id = ANY({p.add(list(facts.get('people') or ()))}::text[]) OR y.role = ANY({p.add(list(facts.get('person_edges') or ()))}::text[])"
         person = ", ".join(f"y.{name}" for name in fields.person)
@@ -426,7 +492,7 @@ def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str
         node = typed.get(collection)
         row[part] = None if node is None else {key: node.get(prop) for key, prop in properties.items()}
     work = typed.get(CollectionNames.TICKETS.value) or typed.get(CollectionNames.PULLREQUESTS.value)
-    row["assigneeStated"] = None if work is None else any(work.get(prop) for prop in ("assignee", "assigneeEmail", "assignee_source_id"))
+    row["assigneeStated"] = None if work is None else any(work.get(prop) for prop in _ASSIGNEE)
     return row
 
 
@@ -493,6 +559,64 @@ _CARRY_CARRIERS = f"""/* pipeshub:graph.carry_role_carriers */ WITH a AS (SELECT
       FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.mine RETURNING 1)
     SELECT s.mine FROM s"""
 _STAMPS = f"""/* pipeshub:graph.get_commenter_backfill_stamps */ SELECT a.id, a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = ANY($2::text[]) AND {app_of_org('a', '$1')}"""
+
+_CHAT_STAMPS = f"""/* pipeshub:graph.get_chat_author_stamps */ SELECT a.id, a.doc FROM graph.nodes a
+    WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = ANY($2::text[]) AND {app_of_org('a', '$1')}"""
+# The app's row is locked before its claim is read, so two processes that claim at once do not both read it as free.
+_CLAIM_CHAT_AUTHORS = f"""/* pipeshub:graph.claim_chat_authors */ WITH a AS (SELECT n.id, n.doc FROM graph.nodes n
+      WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND {app_of_org('n', '$1')} FOR UPDATE),
+    s AS (SELECT a.id, coalesce(a.doc->>'{CHAT_AUTHORS_VERSION_FIELD}' = $4::text, false) AS done,
+        (a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' IS NULL OR a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' = $3
+          OR coalesce((a.doc->>'{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}')::numeric, 0) <= {_NOW_MS}) AS free,
+        a.doc->>'{CHAT_AUTHORS_CURSOR_FIELD}' AS after FROM a),
+    w AS (UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('{CHAT_AUTHORS_CLAIM_FIELD}', $3::text, '{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}', {_NOW_MS} + $5::bigint)
+      FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.free AND NOT s.done RETURNING 1)
+    SELECT s.done, s.free, s.after FROM s"""
+# The page's chat records, locked in id order in a statement of their own (as the connector's writer locks a record before its edges), so the next
+# statement reads the author edges a save that waited for them committed.
+_LOCK_CHAT_RECORDS = """/* pipeshub:graph.lock_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
+    AND n.doc->>'recordType' = $3 ORDER BY n.id FOR NO KEY UPDATE"""
+
+
+def _a_person(edge: str) -> str:
+    """The user node at ``edge``'s from end is in the org and is no service account: the connector's writer links only people as authors."""
+    return (f"EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = {edge}.from_coll AND u.id = {edge}.from_id "
+            f"AND {sql_not_a_service_account('u.doc')})")
+
+
+# Of those, the ones with no author edge to a user or person and at least one member involved in them.
+_BARE_CHAT_RECORDS = f"""/* pipeshub:graph.bare_chat_records */ SELECT r.id FROM unnest($2::text[]) AS q(id)
+    CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
+    WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3
+      AND NOT EXISTS (SELECT 1 {sql_edges_at('x', 'from', 'r.id', f"x.coll = 'entityRelations' AND x.to_coll IN {_PEOPLE} AND x.ekey = $4")})
+      AND EXISTS (SELECT 1 {sql_edges_at('i', 'to', 'r.id', f"i.coll = 'entityRelations' AND i.from_coll = '{CollectionNames.USERS.value}' AND i.ekey = $5 AND {_a_person('i')}")})
+    ORDER BY r.id"""
+# Each member involved in a bare record becomes its author, with the edge the connector's writer would write.
+_COPY_CHAT_AUTHORS = f"""/* pipeshub:graph.copy_chat_authors */ WITH c AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+    SELECT $1, 'entityRelations', 'records', r.id, i.from_coll, i.from_id, $4, jsonb_strip_nulls(jsonb_build_object('edgeType', $4::text, 'origin', $6::text,
+        'source', r.doc->'connectorId', 'createdAtTimestamp', {_NOW_MS}, 'updatedAtTimestamp', {_NOW_MS}, 'sourceTimestamp', r.doc->'sourceCreatedAtTimestamp'))
+    FROM unnest($2::text[]) AS q(id)
+    CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
+    CROSS JOIN LATERAL (SELECT ie.from_coll, ie.from_id {sql_edges_at('ie', 'to', 'r.id', f"ie.coll = 'entityRelations' AND ie.from_coll = '{CollectionNames.USERS.value}' AND ie.ekey = $5")}) i
+    WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3
+      AND {_a_person('i')}
+    ORDER BY r.id, i.from_id
+    ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING RETURNING 1)
+    SELECT count(*) AS added FROM c"""
+# Only while this process holds the claim: the cursor moves to the page's last record, or on a short page the version is stamped and the claim let go.
+_ADVANCE_CHAT_AUTHORS = f"""/* pipeshub:graph.advance_chat_authors */ WITH a AS (SELECT n.id, n.doc FROM graph.nodes n
+      WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND {app_of_org('n', '$1')} FOR UPDATE),
+    s AS (SELECT a.id, coalesce(a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' = $3 AND (a.doc->>'{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}')::numeric > {_NOW_MS}, false) AS mine FROM a),
+    w AS (UPDATE graph.nodes n SET doc = CASE WHEN $6::boolean
+          THEN (n.doc || jsonb_build_object('{CHAT_AUTHORS_VERSION_FIELD}', $4::int))
+            - ARRAY['{CHAT_AUTHORS_CURSOR_FIELD}', '{CHAT_AUTHORS_CLAIM_FIELD}', '{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}']
+          ELSE n.doc || jsonb_build_object('{CHAT_AUTHORS_CURSOR_FIELD}', $7::text, '{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}', {_NOW_MS} + $5::bigint) END
+      FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.mine RETURNING 1)
+    SELECT s.mine FROM s"""
+
+
+class _ClaimLost(Exception):
+    """The chat-author page's claim ran out before its last statement: the unit rolls back, so nothing of the page is kept."""
 
 
 async def _read(tx: Tx, statement: str, *args: Any) -> list[Any]:  # noqa: ANN401
@@ -789,6 +913,47 @@ class RecordQueryMixin(PgBase):
         written = await self._q(lambda tx: _first(tx, _CARRY_CARRIERS, org, app_id, self._role_carrier_owner, version, superseded_role_carriers_version(),
                                                   sorted({r["pair"] for r in probed})), None, write=True)
         return True if written is not None and written["mine"] else None
+
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
+        org = _bound(org_id)
+        if not app_ids:
+            return {}
+        return {r["id"]: _doc(r["doc"]).get(CHAT_AUTHORS_VERSION_FIELD) for r in await self._q(lambda tx: _read(tx, _CHAT_STAMPS, org, list(app_ids)), None)}
+
+    async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """See :meth:`IGraphDBProvider.backfill_chat_authors`. The claim is a unit of its own; the page is one unit: its records are locked before their
+        author edges are read, then the pair is noted, the edges are copied and the cursor moves (the app's row last, as a connector save locks a record before
+        it notes a pair on its app). A claim lost meanwhile rolls the page back."""
+        org, owner = _bound(org_id), self._role_carrier_owner
+        size = min(max(1, int(limit)), PAGE)
+        message, authored, involved = RecordType.MESSAGE.value, EntityRelations.AUTHORED_BY.value, EntityRelations.INVOLVED_IN.value
+        claimed = await self._q(lambda tx: _first(tx, _CLAIM_CHAT_AUTHORS, org, app_id, owner, str(CHAT_AUTHORS_VERSION), CHAT_AUTHORS_CLAIM_TTL_MS),
+                                None, write=True)
+        if claimed is None or claimed["done"]:
+            return True
+        if not claimed["free"]:
+            return None
+
+        async def page(tx: Tx) -> int:
+            ids = await records_after(tx, org, app_id, claimed["after"] or "", size)
+            locked = [r["id"] for r in await _read(tx, _LOCK_CHAT_RECORDS, org, ids, message)] if ids else []
+            bare = [r["id"] for r in await _read(tx, _BARE_CHAT_RECORDS, org, locked, message, authored, involved)] if locked else []
+            if bare:
+                await _note_role_carriers(tx, org, [{"rid": rid, "edge": authored} for rid in bare])
+                await _read(tx, _COPY_CHAT_AUTHORS, org, bare, message, authored, involved, EntityOrigin.INFERRED.value)
+            done = len(ids) < size
+            moved = await _first(tx, _ADVANCE_CHAT_AUTHORS, org, app_id, owner, CHAT_AUTHORS_VERSION, CHAT_AUTHORS_CLAIM_TTL_MS, done,
+                                 ids[-1] if ids else None)
+            if moved is None or not moved["mine"]:
+                raise _ClaimLost
+            return len(ids)
+
+        try:
+            read = await self._q(page, None, write=True, settings=_BY_KEY)   # sql_edges_at keeps its lookups on the index only under these
+        except _ClaimLost:
+            return None
+        return read < size
 
     async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_commenter_backfill_stamps`."""

@@ -141,6 +141,13 @@ from app.config.constants.neo4j import (
 )
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import cypher_not_a_service_account
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_CLAIM_FIELD,
+    CHAT_AUTHORS_CLAIM_TTL_MS,
+    CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_VERSION_FIELD,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
@@ -186,6 +193,7 @@ from app.models.entities import (
     PullRequestRecord,
     Record,
     RecordGroup,
+    RecordType,
     SQLColumnRecord,
     SQLTableRecord,
     SQLViewRecord,
@@ -224,6 +232,12 @@ from app.modules.named_entities.graph_ops import (
     named_entity_neo4j_indexes,
 )
 from app.modules.pipeline import parser_identity
+from app.modules.retrieval.record_fields import (
+    MAIL_FIELDS_NOT_ANSWERED,
+    MAIL_LIST_CUT_AT,
+    recipients_partial_stored,
+    row_node_values,
+)
 from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.node_schema_registry import (
     JSON_ENCODED_FIELDS,
@@ -283,14 +297,18 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    PUSHED_MAIL_TEXT,
     WALK_EDGES_PER_NODE,
     CandidateKey,
     RecordCandidates,
     WalkEdge,
     bounded_walk,
     classified_entities,
+    mail_lists_guarded,
     matches_nothing,
     pushed_list_property,
+    pushed_mail_held,
+    pushed_mail_properties,
     record_query_seed,
     walk_levels,
     with_walked_records,
@@ -2750,6 +2768,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             "CREATE INDEX record_org_extraction_status IF NOT EXISTS "
             "FOR (n:Record) ON (n.orgId, n.extractionStatus)"
         )
+
 
         # SINGLE: parsingStatus. The indexing service's stale-record recovery
         # pages on it every tick; unindexed, each tick scans every Record.
@@ -19955,12 +19974,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         run = run or self.client.execute_query
         extra = {"notices": notices} if notices is not None else {}
 
-        async def ran(statement: str, **more: Any) -> list[dict[str, Any]]:  # noqa: ANN401 - passed through
+        async def _run_one_of_hinted(statement: str, **more: Any) -> list[dict[str, Any]]:  # noqa: ANN401 - passed through
             with self._planned_behind(statement, parameters) if plan_behind else contextlib.nullcontext():
                 return await run(statement, parameters=parameters, txn_id=transaction, **more, **options)
 
         try:
-            rows = await ran(hinted, **extra)
+            rows = await _run_one_of_hinted(hinted, **extra)
         except ClientError as exc:
             # Raised only where the server sets dbms.cypher.hints_error; elsewhere a
             # missing or building index is a notification and the plan goes without it.
@@ -19970,7 +19989,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             self._note_hint_missing(index, exc, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass") from exc
-            return await ran(unhinted)
+            return await _run_one_of_hinted(unhinted)
         if notices and any(code == _HINTED_INDEX_NOT_FOUND for code in notices):
             # The server ran the statement without the hint (the index is missing or still populating): the answer is right, but its
             # plan is not the one this read was written for. Said once per index.
@@ -19978,7 +19997,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             self._note_hint_missing(index, None, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass")
-            return await ran(unhinted)
+            return await _run_one_of_hinted(unhinted)
         self._hint_indexes_missing.discard(index)
         return rows
 
@@ -31661,6 +31680,100 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         return done and bool(written[0]["forward"])
 
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
+        if not app_ids:
+            return {}
+        rows = await self.client.execute_query(
+            f"MATCH (a:App) WHERE a.id IN $app_ids AND {self._APP_OF_ORG} "
+            f"RETURN a.id AS id, a.{CHAT_AUTHORS_VERSION_FIELD} AS stamp",
+            parameters={"app_ids": list(app_ids), "org_id": org_id},
+        )
+        return {r["id"]: r["stamp"] for r in rows or []}
+
+    async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """See :meth:`IGraphDBProvider.backfill_chat_authors`. The claim is a statement of its own; the page is one
+        statement, so it is one transaction whatever the client's transaction setting."""
+        limit = max(1, int(limit))
+        params = {"app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
+                  "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
+        # The node's write lock first, so two processes claiming at once cannot both read the claim as free.
+        claim = f"""
+            MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
+            SET a._LOCK_ = true
+            REMOVE a._LOCK_
+            WITH a, timestamp() AS now
+            WITH a, now, coalesce(a.{CHAT_AUTHORS_VERSION_FIELD} = $version, false) AS done,
+                 (a.{CHAT_AUTHORS_CLAIM_FIELD} IS NULL OR a.{CHAT_AUTHORS_CLAIM_FIELD} = $owner
+                  OR coalesce(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) <= now) AS free
+            FOREACH (_ IN CASE WHEN free AND NOT done THEN [1] ELSE [] END |
+                SET a.{CHAT_AUTHORS_CLAIM_FIELD} = $owner, a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD} = now + $ttl)
+            RETURN done, free
+            """
+        # The page seeks the connector's (connectorId, id) index by name: left alone the planner may take Record(orgId, id) and read and sort
+        # the whole org on every page. A write cannot go through _execute_hinted; with the index missing the server plans without the hint.
+        # The page's records are locked before their author edges are read, so a connector save that wrote authors meanwhile is
+        # seen and its record left alone; then the connector node (records before the app, as the connector's writer locks them).
+        # The pair is set before the edges. Only the claim's owner writes anything.
+        # The one role-carrier property the page notes, named in the statement: no map from the caller is written to the node.
+        carrier = f"{_ROLE_CARRIER_PREFIX}{RecordType.MESSAGE.value}:{EntityRelations.AUTHORED_BY.value}"
+        page = """
+            MATCH (a:App {{id: $app_id}}) WHERE {app_of_org}
+            WITH a, coalesce(a.chatAuthorsClaim = $owner AND a.chatAuthorsClaimUntil > timestamp(), false) AS mine,
+                 coalesce(a.chatAuthorsCursor, '') AS after
+            CALL {{
+                WITH mine, after
+                MATCH (r:Record) {hint}
+                WHERE mine AND r.connectorId = $app_id AND r.id > after AND r.orgId = $org_id
+                WITH r ORDER BY r.connectorId, r.id LIMIT $limit
+                RETURN collect(r) AS page
+            }}
+            FOREACH (r IN [x IN page WHERE x.recordType = $message] | SET r.orgId = r.orgId)
+            WITH a, mine, page,
+                 [r IN page WHERE r.recordType = $message
+                    AND NOT EXISTS {{ MATCH (r)-[x:{rel}]->(:User|Person) WHERE x.edgeType = $authored }}
+                    AND EXISTS {{ MATCH (m:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_m} }}] AS bare
+            SET a._LOCK_ = true
+            REMOVE a._LOCK_
+            WITH a, page, bare, timestamp() AS now,
+                 mine AND coalesce(a.chatAuthorsClaim = $owner AND a.chatAuthorsClaimUntil > timestamp(), false) AS mine
+            FOREACH (_ IN CASE WHEN mine AND size(bare) > 0 THEN [1] ELSE [] END | SET a.`{carrier}` = true)
+            WITH a, page, bare, now, mine
+            CALL {{
+                WITH bare, now, mine
+                UNWIND CASE WHEN mine THEN bare ELSE [] END AS r
+                MATCH (u:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_u}
+                MERGE (r)-[e:{rel} {{edgeType: $authored}}]->(u)
+                ON CREATE SET e.origin = $inferred, e.source = r.connectorId, e.createdAtTimestamp = now,
+                              e.updatedAtTimestamp = now, e.sourceTimestamp = r.sourceCreatedAtTimestamp
+                RETURN count(e) AS added
+            }}
+            WITH a, page, now, mine, size(page) < $limit AS done
+            FOREACH (_ IN CASE WHEN mine THEN [1] ELSE [] END |
+                SET a.chatAuthorsCursor = CASE WHEN done THEN null ELSE last([r IN page | r.id]) END,
+                    a.chatAuthorsVersion = CASE WHEN done THEN $version ELSE a.chatAuthorsVersion END,
+                    a.chatAuthorsClaim = CASE WHEN done THEN null ELSE $owner END,
+                    a.chatAuthorsClaimUntil = CASE WHEN done THEN null ELSE now + $ttl END)
+            RETURN mine, size(page) AS size
+            """
+        claimed = await self.client.execute_query(claim, parameters=params)
+        if not claimed or claimed[0]["done"]:
+            return True
+        if not claimed[0]["free"]:
+            return None
+        rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        rows = await self.client.execute_query(
+            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier, hint=_CONNECTOR_KEY_HINT,
+                        person_m=cypher_not_a_service_account("m"), person_u=cypher_not_a_service_account("u")),
+            parameters={**params, "limit": limit, "message": RecordType.MESSAGE.value,
+                        "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
+                        "inferred": EntityOrigin.INFERRED.value},
+        )
+        if not rows or not rows[0]["mine"]:
+            return None
+        return int(rows[0]["size"] or 0) < limit
+
+
     async def _carry_role_carriers_forward(self, org_id: str, app_id: str, version: str) -> bool | None:
         """A connector exact under the set before ``ROLE_CARRIERS_ADDED_EDGE_TYPES``, made exact for ``version`` by one
         bounded probe of the added types' edges on its records. True when carried; None when the probe did not finish
@@ -31757,36 +31870,27 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   sourceVersion: rec.sourceVersion, contentState: rec.contentState,
                   ticket: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket)
-                    RETURN {{status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
-                            resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
-                            stateCategory: t.stateCategory, type: t.type, labels: t.labels,
-                            milestone: t.milestone, fixVersions: t.fixVersions, components: t.components,
-                            iterations: t.iterations, iterationIds: t.iterationIds, storyPoints: t.storyPoints}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["ticket"]}}} LIMIT 1
                   }}),
                   project: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pj:Project)
-                    RETURN {{status: pj.status, priority: pj.priority, leadName: pj.leadName, health: pj.health,
-                            progress: pj.progress, startAt: pj.startDateTimestamp,
-                            targetAt: pj.targetDateTimestamp, completedAt: pj.completedAtTimestamp,
-                            stateCategory: pj.stateCategory}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["project"]}}} LIMIT 1
                   }}),
                   pullRequest: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(pr:Prs)
-                    RETURN {{status: pr.status, stateCategory: pr.stateCategory, labels: pr.labels,
-                            milestone: pr.milestone, closedAt: pr.closedAtTimestamp,
-                            mergedAt: pr.mergedAtTimestamp}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["pullRequest"]}}} LIMIT 1
                   }}),
                   deal: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)
-                    RETURN {{amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["deal"]}}} LIMIT 1
                   }}),
                   mail: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(ml:Mail)
-                    RETURN {{subject: ml.subject}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["mail"]}}} LIMIT 1
                   }}),
                   file: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
-                    RETURN {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}} LIMIT 1
+                    RETURN {{{self._RECORD_QUERY_VALUES["file"]}}} LIMIT 1
                   }}),
                   people: {people},
                   organizations: {organizations},
@@ -31796,13 +31900,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
                   sizeInBytes: rec.sizeInBytes,
                   commenterCount: rec.commenterCount,
-                  assigneeStated: head(COLLECT {{
-                    MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
-                    RETURN CASE WHEN at:Prs
-                        THEN size(coalesce(at.assignee, [])) > 0 OR size(coalesce(at.assigneeEmail, [])) > 0
-                        ELSE coalesce(at.assignee, '') <> '' OR coalesce(at.assigneeEmail, '') <> ''
-                             OR size(coalesce(at.assignee_source_id, [])) > 0 END LIMIT 1
-                  }}),
+                  assigneeStated: {self._RECORD_QUERY_ASSIGNEE_STATED},
                   commenterEdges: COUNT {{
                     MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)
                     WHERE ce.edgeType = '{EntityRelations.COMMENTED_BY.value}' AND cp.orgId = $org_id
@@ -31943,6 +32041,16 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
             )
+        # Known misses only (``Pushdown.mail``): a mail goes only when its Mail node stores every property read with
+        # none of the wanted values; ``any_mail`` drops one only when that holds for every branch.
+        mail_groups = [[entry] for entry in pushed.get("mail", [])] + list(pushed.get("any_mail", []))
+        if mail_groups:
+            params["mail_unanswered"] = sorted(MAIL_FIELDS_NOT_ANSWERED)
+        for i, entries in enumerate(mail_groups):
+            misses = " AND ".join(self._record_query_mail_miss(entry, f"mail_{i}_{j}", params)
+                                  for j, entry in enumerate(entries))
+            where.append(f"(rec.connectorName IN $mail_unanswered OR NOT EXISTS {{ "
+                         f"MATCH (rec)-[:IS_OF_TYPE]->(m:Mail) WHERE {misses} }})")
         # Known misses only (``Pushdown.attributes``): a record goes only when its source claims lack the key or every
         # wanted value, its extracted claims do not name the key, and its stamp of the key's chunk is shown current.
         for i, entry in enumerate(pushed.get("attributes", [])):
@@ -32006,6 +32114,25 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             RETURN collect([rec.id, sort_ts]) AS keys
             """
         return query, params
+
+    @staticmethod
+    def _record_query_mail_miss(entry: dict[str, Any], name: str, params: dict[str, Any]) -> str:
+        """Whether the Mail node ``m`` is a known miss for one pushed ``mail`` entry: every property stored, none holding
+        a wanted value, no list among them at the writers' cut."""
+        params[name] = list(entry["values"])
+        props = pushed_mail_properties(entry)
+        lists = mail_lists_guarded(props)
+        held = " AND ".join([*(f"m.{p} IS NOT NULL" + (f" AND m.{p} <> ''" if p in PUSHED_MAIL_TEXT else "")
+                               for p, is_list in props if not is_list),
+                             *(f"m.{p} IS NOT NULL AND m.{p} <> ''" for p in pushed_mail_held(entry)),
+                             *(f"m.{p} IS NOT NULL" for p in lists),
+                             *(["m.recipientsPartial = false"] if lists and recipients_partial_stored() else [])])
+        hits = " OR ".join(f"any(v IN m.{p} WHERE v IN ${name})" if is_list else f"m.{p} IN ${name}"
+                           for p, is_list in props)
+        cut = [f"size(m.{p}) >= $mail_cut" for p in lists]
+        if cut:
+            params["mail_cut"] = MAIL_LIST_CUT_AT
+        return f"({held} AND NOT ({hits})" + (f" AND NOT ({' OR '.join(cut)})" if cut else "") + ")"
 
     @staticmethod
     def _record_query_attribute_kept(entry: Mapping[str, Any], name: str, params: dict[str, Any]) -> str:
@@ -32231,32 +32358,52 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             plain=True,
             **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
         )
-        return [row for r in rows or [] for row in r["found"]]
+        return [found for r in rows or [] for found in r["found"]]
 
+    # What the row read takes from each type node, by the variable it is bound to there.
+    _RECORD_QUERY_VALUES: ClassVar[dict[str, str]] = {
+        "ticket": row_node_values("ticket", "t"), "project": row_node_values("project", "pj"),
+        "pullRequest": row_node_values("pullRequest", "pr"), "deal": row_node_values("deal", "d"),
+        "mail": row_node_values("mail", "ml"), "file": row_node_values("file", "fl"),
+    }
     _RECORD_QUERY_NODES: ClassVar[dict[str, str]] = {"ticket": "Ticket", "project": "Project", "pullRequest": "Prs", "deal": "Deals",
                                                "file": "File", "mail": "Mail"}
+
+    # Whether the record's own node names an assignee, linked or not; null for a record with neither node.
+    _RECORD_QUERY_ASSIGNEE_STATED: ClassVar[str] = """head(COLLECT {
+                    MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
+                    RETURN CASE WHEN at:Prs
+                        THEN size(coalesce(at.assignee, [])) > 0 OR size(coalesce(at.assigneeEmail, [])) > 0
+                        ELSE coalesce(at.assignee, '') <> '' OR coalesce(at.assigneeEmail, '') <> ''
+                             OR size(coalesce(at.assignee_source_id, [])) > 0 END LIMIT 1
+                  })"""
 
     def _count_record_query_cypher(self, fields: RowFields, *, hinted: bool = True) -> str:
         """Each combination of ``fields`` with its count. The names of the properties are parameters, so that the text, and with it the
         plan, is one for all questions about the same nodes."""
         held = ["[p IN $record_fields | rec[p]]"]
+        # vocabulary: closed (a section is a key of _RECORD_QUERY_NODES, any other raises KeyError here)
         held += [f"head(COLLECT {{ MATCH (rec)-[:IS_OF_TYPE]->(n:{self._RECORD_QUERY_NODES[name]}) RETURN [p IN $fields_of_{name} | n[p]] LIMIT 1 }})"
                  for name in fields.sections]
         if fields.commenter_edges:
             held.append(f"""COUNT {{ MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)
                 WHERE ce.edgeType = '{EntityRelations.COMMENTED_BY.value}' AND cp.orgId = $org_id }}""")
+        if fields.assignee_stated:
+            held.append(self._RECORD_QUERY_ASSIGNEE_STATED)
         if fields.person:
             person = {"role": "pr.edgeType", "id": "p.id", "collection": "CASE WHEN p:Person THEN 'person' ELSE 'users' END",
                       "name": "p.fullName", "email": "p.email"}
             held.append(f"""COLLECT {{
                 MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person)
                 WHERE p.orgId = $org_id AND pr.edgeType IN $person_edges AND (p.id IN $fact_people OR pr.edgeType IN $fact_person_edges)
-                RETURN [{', '.join(person[name] for name in fields.person)}] ORDER BY pr.edgeType, p.id }}""")
+                RETURN [{', '.join(person[name] for name in fields.person)  # vocabulary: closed (values of the literal above, any other name raises KeyError)
+                         }] ORDER BY pr.edgeType, p.id }}""")
         return f"""
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}}) {_RECORD_ID_SEEK_HINT if hinted else ""}
             WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
-            WITH [{', '.join(held)}] AS held, count(*) AS n
+            WITH [{', '.join(held)  # vocabulary: closed (the texts above: one for each set of nodes, with or without people, commenters and the assignee)
+                   }] AS held, count(*) AS n
             RETURN collect([held, n]) AS found
             """
 

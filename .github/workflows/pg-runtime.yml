@@ -208,6 +208,8 @@ on:
       - 'backend/python/app/connectors/services/trash_purge.py'
       - 'backend/python/app/connectors/services/ungranted_records.py'
       - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      # The check of the person roles after a sync graph_db/test_role_checks_real_backends.py runs on the stores
+      - 'backend/python/app/connectors/core/sync/role_checks.py'
       - 'backend/python/app/services/janitor/**'
       - 'backend/python/app/services/principal_lifecycle/**'
       - 'backend/python/tests/integration/graph_db/test_code_graph_real_backends.py'
@@ -221,6 +223,8 @@ on:
       - 'scripts/pg_shared_graph_files.py'
       # The record query on PostgreSQL: the engine and the tool its suites run (shard 8), and the reference worlds graph_db/postgres/test_record_query_reference_pg.py writes to the store.
       - 'backend/python/app/modules/retrieval/record_query/**'
+      # Which property each value of its rows is read from.
+      - 'backend/python/app/modules/retrieval/record_fields.py'
       - 'backend/python/app/agents/actions/knowledge_graph/ops/record_query.py'
       - 'backend/python/app/agents/agent_loop/knowledge_graph_policy.py'
       # The tiles of dashboards, which the record query answers (graph_db/test_dashboard_tiles_real_backends.py, shard 8 too).

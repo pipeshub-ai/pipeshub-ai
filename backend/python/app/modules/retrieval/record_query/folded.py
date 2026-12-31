@@ -4,11 +4,13 @@ judges a row. See ``docs/record-query.md``.
 
 A value nobody asked for must not read as "no value": that would be a wrong number, said with confidence. So a combination
 is an ``AskedRow``, which raises for a name it was not made with, and only a query made of the kinds listed in ``folds`` is
-read this way; a kind added later is read record by record until somebody adds it here.
+read this way; a kind added later is read record by record until somebody adds it here. A question that meets such a name is
+read record by record too, with a line in the log: a field that ``row_fields`` does not know yet costs time and no answer.
 """
 
 from __future__ import annotations
 
+import logging
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -20,11 +22,19 @@ from app.connectors.core.base.data_processor.commenters import (
 from app.modules.retrieval.record_fields import (
     FIELDS,
     FILE_FIELDS,
+    MAIL_CUT_LISTS,
+    MAIL_RECIPIENT_LISTS,
+    RECIPIENTS_PARTIAL_PROPERTY,
+    ROW_NODES,
     ROW_SECTIONS,
     Store,
+    recipients_partial_stored,
+    role_edges,
 )
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
+    ASSIGNED_TO,
+    ASSIGNEE_STATED_ROW_KEY,
     COMMENTER,
     CONTENT_STATE,
     ROLE_CARRIERS,
@@ -40,6 +50,7 @@ from app.modules.retrieval.record_query.model import (
     is_attribute_key,
     walk_conditions,
 )
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -53,29 +64,38 @@ _IN_A_ROLE = ("role", "id")
 _BY_NAME = (*_IN_A_ROLE, "collection", "name", "email")
 # The record's own properties that every answer is made from, whatever was asked: its type decides which fields it can hold.
 _ALWAYS = (("recordType", "recordType"), ("indexingStatus", "indexingStatus"), ("hasIndexedCopy", "hasIndexedCopy"))
+# Of a type node only the names in the row stand here: which property each is read from, ``ROW_NODES`` says to every read of rows.
 # The nodes a state category is read from: a ticket's or a pull request's status stands in for a category never stored.
-_WORK = {
-    "ticket": (("status", "status"), ("sourceStatus", "sourceStatus"), ("stateCategory", "stateCategory")),
-    "project": (("status", "status"), ("stateCategory", "stateCategory")),
-    "pullRequest": (("status", "status"), ("stateCategory", "stateCategory")),
-}
+_WORK = {"ticket": ("status", "sourceStatus", "stateCategory"), "project": ("status", "stateCategory"), "pullRequest": ("status", "stateCategory")}
 # What a field that a pull request holds too is read from there: its own value, or what the resolved date is worked out from.
-_OF_A_PULL_REQUEST = {
-    "labels": (("labels", "labels"),), "milestone": (("milestone", "milestone"),),
-    "resolved": (("closedAt", "closedAtTimestamp"), ("mergedAt", "mergedAtTimestamp"), *_WORK["pullRequest"]),
+_OF_A_PULL_REQUEST = {"labels": ("labels",), "milestone": ("milestone",), "resolved": ("closedAt", "mergedAt", *_WORK["pullRequest"])}
+# What a mail field is read from beside the property it names: the other half of a thread's key, and for a recipient every list
+# that may be cut, since one that is leaves it open who else there was.
+_OF_A_MAIL = {
+    "thread": ("mailboxId", "threadId"),
+    "recipient_address": MAIL_RECIPIENT_LISTS, "recipient_domain": MAIL_RECIPIENT_LISTS,
 }
-_IS_A_FOLDER, _SIZE_OF_THE_FILE = ("isFile", "isFile"), ("sizeInBytes", "sizeInBytes")
 # Which source a record is from decides whether a value it lacks is none or not known: of a mail, of a pull request's milestone,
-# and of who holds a role.
+# and of who holds a role, and whether several people can.
 _SOURCE = ("connectorName", "connectorName")
 _DERIVED = {
     "resolution_days": ("resolved", "created"),
-    "deal_outcome": (("deal", ("isClosed", "isClosed")), ("deal", ("isWon", "isWon"))),
+    "deal_outcome": (("deal", "isClosed"), ("deal", "isWon")),
 }
 
 
 class NotAsked(RuntimeError):
-    """A combination was asked for a value it was not read with. The answer cannot be counted; it is never "no value"."""
+    """A combination was asked for a value it was not read with. The answer cannot be counted; it is never "no value".
+    ``name``: what the value is called in a row, which code alone says."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.name = name
+
+
+def log_not_asked(logger: logging.Logger, name: str, **fields: object) -> None:
+    """Says that a question was read record by record because ``row_fields`` does not ask for ``name``: add it there."""
+    log_event(logger, "record_query.counted_one_by_one", level=logging.WARNING, field=name, **fields)
 
 
 class AskedRow:
@@ -108,7 +128,8 @@ class AskedRow:
 class RowFields:
     """The values a query decides on, as (name in the row, property on the node), in one fixed order so that equal
     questions are one text to a store. A section with no name asks only whether the record has that node.
-    ``commenter_edges``: also how many of its commenter edges reach a person of the organization, which no property holds."""
+    ``commenter_edges``: also how many of its commenter edges reach a person of the organization, which no property holds.
+    ``assignee_stated``: also whether its own node names an assignee, linked or not (``assigneeStated`` of a row): never whom."""
 
     record: tuple[tuple[str, str], ...]
     sections: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
@@ -116,6 +137,7 @@ class RowFields:
     #: Whether the request may see people: without it a row holds none, as one read in full.
     people_known: bool = True
     commenter_edges: bool = False
+    assignee_stated: bool = False
 
     @property
     def record_properties(self) -> list[str]:
@@ -126,7 +148,7 @@ class RowFields:
 
     def named(self, held: Sequence[Any]) -> dict[str, Any]:
         """The row of one combination as a store sends it: the values alone, the record's own first, then a list for each section
-        (None: the record has no such node), then the number of commenter edges, then the people."""
+        (None: the record has no such node), then the number of commenter edges, whether an assignee is named, and the people."""
         own, *rest = held
         row: dict[str, Any] = dict(zip((name for name, _ in self.record), own, strict=True))
         for section, names in self.sections.items():
@@ -134,6 +156,8 @@ class RowFields:
             row[section] = None if node is None else dict(zip((name for name, _ in names), node, strict=True))
         if self.commenter_edges:
             row[COMMENTER_EDGES_ROW_KEY] = rest.pop(0)
+        if self.assignee_stated:
+            row[ASSIGNEE_STATED_ROW_KEY] = rest.pop(0)
         if self.person:
             row["people"] = [dict(zip(self.person, person, strict=True)) for person in rest.pop(0)]
         return row
@@ -146,6 +170,8 @@ class RowFields:
             held[section] = None if node is None else AskedRow({name: node[name] for name, _ in names})
         if self.commenter_edges:
             held[COMMENTER_EDGES_ROW_KEY] = row[COMMENTER_EDGES_ROW_KEY]
+        if self.assignee_stated:
+            held[ASSIGNEE_STATED_ROW_KEY] = row[ASSIGNEE_STATED_ROW_KEY]
         absent = _SET_BY_THE_ENGINE
         if self.person:
             held["people"] = [AskedRow({name: p[name] for name in self.person}) for p in row["people"]]
@@ -161,6 +187,8 @@ class RowFields:
             out[section] = {name: node.get(name) for name, _ in names} if node else None
         if self.commenter_edges:
             out[COMMENTER_EDGES_ROW_KEY] = row.get(COMMENTER_EDGES_ROW_KEY)
+        if self.assignee_stated:
+            out[ASSIGNEE_STATED_ROW_KEY] = row.get(ASSIGNEE_STATED_ROW_KEY)
         if self.person:
             people = [{name: p.get(name) for name in self.person} for p in row.get("people") or []]
             out["people"] = sorted(people, key=lambda p: [str(p[name]) for name in self.person])
@@ -201,6 +229,9 @@ def row_fields(query: RecordQuery, *, people_known: bool = True) -> RowFields:
     record: set[tuple[str, str]] = {*_ALWAYS}
     sections: dict[str, set[tuple[str, str]]] = {}
 
+    def on_its(section: str, *parts: str) -> None:
+        sections.setdefault(section, set()).update((part, ROW_NODES[section][part]) for part in parts)
+
     def stored(name: str) -> None:
         """Where the field itself is kept."""
         spec = FIELDS[name]
@@ -209,40 +240,51 @@ def row_fields(query: RecordQuery, *, people_known: bool = True) -> RowFields:
                 if isinstance(part, str):
                     stored(part)
                 else:
-                    sections.setdefault(part[0], set()).add(part[1])
+                    on_its(*part)
         elif spec.store is Store.WORK:
             for section, held in _WORK.items():
-                sections.setdefault(section, set()).update(held)
+                on_its(section, *held)
         elif spec.store is Store.RECORD:
             record.add((str(spec.row_name), str(spec.property)))
         else:
-            sections.setdefault(ROW_SECTIONS[spec.store], set()).add((str(spec.row_name), str(spec.property)))
+            on_its(ROW_SECTIONS[spec.store], str(spec.row_name))
 
     for name in dict.fromkeys((CONTENT_STATE, *names)):
         stored(name)
         spec = FIELDS[name]
         # ... and what else tells its value, or that a value it lacks is not known.
         if spec.pull_requests:
-            sections.setdefault("pullRequest", set()).update(_OF_A_PULL_REQUEST[name])
-        if name in FILE_FIELDS:
-            sections.setdefault(ROW_SECTIONS[Store.FILE], set()).add(_IS_A_FOLDER)
+            on_its("pullRequest", *_OF_A_PULL_REQUEST[name])
+        if name in FILE_FIELDS or spec.missing_is_unknown:
+            on_its(ROW_SECTIONS[Store.FILE], "isFile")
         if name == "size_bytes":
-            sections[ROW_SECTIONS[Store.FILE]].add(_SIZE_OF_THE_FILE)
+            on_its(ROW_SECTIONS[Store.FILE], "sizeInBytes")
+        if name == CONTENT_STATE and name in names:
+            # A mail that stores no state is a draft or not, by its own flag.
+            on_its(ROW_SECTIONS[Store.MAIL], "isDraft")
+            record.add(_SOURCE)
+        if name in _OF_A_MAIL:
+            on_its(ROW_SECTIONS[Store.MAIL], *_OF_A_MAIL[name])
+        if name in MAIL_CUT_LISTS and recipients_partial_stored():
+            sections[ROW_SECTIONS[Store.MAIL]].add((RECIPIENTS_PARTIAL_PROPERTY, RECIPIENTS_PARTIAL_PROPERTY))
         if spec.store is Store.MAIL or name == "milestone":
             record.add(_SOURCE)
     grouped_by_person = by is not None and (by.by_person or by.person_role is not None)
     commenters = COMMENTER in {by and by.person_role, *(c.person.role for c in conditions if isinstance(c, PersonCondition))}
     if commenters:
         record.add((COMMENTER_COUNT_FIELD, COMMENTER_COUNT_FIELD))
-    if commenters or (people_known and grouped_by_person):
+    in_a_role = any(isinstance(c, PersonCondition) for c in conditions)
+    if in_a_role or commenters or (people_known and grouped_by_person):
         record.add(_SOURCE)
+    # Grouped by who holds a role that an assignee is in: one the record names and nothing links is told apart from nobody.
+    named = grouped_by_person and ASSIGNED_TO in role_edges(by.person_role)
     person: tuple[str, ...] = ()
     if people_known and grouped_by_person:
         person = _BY_NAME
         record.add(("connectorId", "connectorId"))  # the apps that tell namesakes apart
-    elif people_known and any(isinstance(c, PersonCondition) for c in conditions):
+    elif people_known and in_a_role:
         person = _IN_A_ROLE
-    return RowFields(tuple(sorted(record)), {s: tuple(sorted(sections[s])) for s in sorted(sections)}, person, people_known, commenters)
+    return RowFields(tuple(sorted(record)), {s: tuple(sorted(sections[s])) for s in sorted(sections)}, person, people_known, commenters, named)
 
 
 def _typed(value: Any) -> Any:  # noqa: ANN401 - as the store returned it
@@ -266,4 +308,4 @@ def fold_rows(rows: Iterable[Mapping[str, Any]], fields: RowFields) -> list[tupl
     return [(first[key], n) for key, n in counts.items()]
 
 
-__all__ = ["AskedRow", "NotAsked", "RowFields", "fold_rows", "folds", "row_fields"]
+__all__ = ["AskedRow", "NotAsked", "RowFields", "fold_rows", "folds", "log_not_asked", "row_fields"]

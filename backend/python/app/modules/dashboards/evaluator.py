@@ -67,6 +67,7 @@ from app.modules.dashboards.source import RecordsSource, TileSource
 from app.modules.dashboards.words import request_anchor, tile_words
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.listing_cursor import CursorSealer
+from app.modules.retrieval.record_query.folded import log_not_asked
 from app.utils import clock
 from app.utils.db_query_log import slow_queries_untold
 from app.utils.error_class import log_failure
@@ -554,6 +555,8 @@ class _Page:
         for outcome in outcomes:
             if outcome.error is not None:
                 log_failure(logger, "dashboards.run_failed", outcome.error, include_error_text=False)
+            if outcome.result is not None and outcome.result.not_asked is not None:
+                log_not_asked(logger, outcome.result.not_asked)
         keyed = self._asked.keyed is not None
         took = {} if keyed else {"duration_ms": int((clock.monotonic() - self._started) * 1000)}
         log_event(

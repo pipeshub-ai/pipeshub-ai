@@ -6,13 +6,24 @@ from __future__ import annotations
 import contextlib
 import itertools
 import json
+import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic import ValidationError
 
 from app.config.constants.arangodb import Connectors
-from app.modules.retrieval.record_fields import FIELDS, FieldKind, Store
+from app.modules.retrieval import record_fields
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    MAIL_CUT_LISTS,
+    MAIL_LIST_CUT_AT,
+    ROW_NODES,
+    ROW_SECTIONS,
+    FieldKind,
+    Store,
+)
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.folded import (
@@ -28,6 +39,9 @@ from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
 )
+from app.services.graph_db.postgres import record_query as postgres
+from app.utils import clock
+from app.utils.logger import log_record_fields
 from tests.unit.modules.retrieval.record_query_reference import world as w
 from tests.unit.modules.retrieval.record_query_reference.memory_store import (
     GrantsProvider,
@@ -48,7 +62,8 @@ NODES = {
     "pullRequest": {"status": "DONE", "stateCategory": None, "labels": ["a", "c"], "milestone": "M1", "closedAt": None, "mergedAt": 21 * DAY},
     "deal": {"amount": 12.5, "closeDate": "2026-05-01", "isWon": True, "isClosed": True},
     "file": {"extension": "PDF", "isFile": True, "sizeInBytes": 700},
-    "mail": {"subject": "Report"},
+    "mail": {"subject": "Report", "fromAddress": "ada@example.com", "fromDomain": "example.com", "toAddresses": ["bob@example.org", "ada@example.com"],
+             "ccAddresses": [], "recipientDomains": ["example.org", "example.com"], "hasAttachments": True, "isDraft": True, "mailboxId": "m1", "threadId": "t1"},
 }
 PEOPLE = [{"role": "ASSIGNED_TO", "id": "u1", "collection": "users", "name": "Ada", "email": "ada@example.com"},
           {"role": "REPORTED_BY", "id": "u2", "collection": "users", "name": "Bob", "email": None},
@@ -57,11 +72,14 @@ PEOPLE = [{"role": "ASSIGNED_TO", "id": "u1", "collection": "users", "name": "Ad
 SOURCES = {"pullRequest": (Connectors.GITHUB, Connectors.GITLAB), "mail": (Connectors.OUTLOOK, Connectors.GOOGLE_MAIL),
            "ticket": (Connectors.JIRA, Connectors.SERVICENOW)}
 WANTED = {FieldKind.DATE: {"from": "1970-01-05"}, FieldKind.NUMBER: {"from": 1}}
+# Of a field that takes a value of one form only.
+OF_ITS_FORM = {"sender_address": ["ada@example.com"], "sender_domain": ["example.com"], "recipient_address": ["ada@example.com"],
+               "recipient_domain": ["example.com"], "thread": ["m1:t1"]}
 STORED = [name for name, spec in FIELDS.items() if spec.store not in (Store.EDGE, Store.PARENT)]
 
 
 def records() -> list[Row]:
-    """A record of each type with each node, without it, and with a node that holds nothing; a folder; and chat messages."""
+    """A record of each type with each node, without it, and with a node that holds nothing; a folder; chat messages; and mails."""
     out = []
     of_type = {"ticket": "TICKET", "project": "PROJECT", "pullRequest": "PULL_REQUEST", "deal": "DEAL", "file": "FILE",
                "mail": "MAIL"}
@@ -75,19 +93,27 @@ def records() -> list[Row]:
             "_key": f"r{n}", "recordName": f"Record {n}", "recordType": of_type[node], "connectorName": sources[n % len(sources)].value,
             "connectorId": "app", "mimeType": "application/pdf" if held == "full" else None, "sizeInBytes": 900 if held == "full" and n % 2 else 0,
             "commenterCount": (None, 1, 2)[n % 3] if node == "ticket" else None, "commenterEdges": n % 2,
+            "assigneeStated": n % 4 != 0 if node in ("ticket", "pullRequest") and held != "none" else None,
             "recordGroupId": "c", "createdAt": 2 * DAY if held == "full" else None, "updatedAt": 3 * DAY, "contentState": state[2],
             "indexingStatus": state[0], "hasIndexedCopy": state[1], "extractionStatus": "COMPLETED", **nodes,
             "people": PEOPLE if n % 2 else [], "organizations": [], "links": []})
     folder = next(r for r in out if r["file"])
     bare = {**folder, **dict.fromkeys(NODES), "recordType": "MESSAGE", "connectorName": Connectors.SLACK.value}
-    return [*out, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
+    mail = {**next(r for r in out if r["mail"] and r["connectorName"] == Connectors.OUTLOOK.value), "contentState": None}
+    # One whose list is as long as a writer keeps, one whose list was not read, one with nobody to name, a draft whose flag is not
+    # stored, and one that has a file too.
+    long = [f"p{i}@example.com" for i in range(MAIL_LIST_CUT_AT)]
+    held = {"cut": {"toAddresses": long}, "unread": {"ccAddresses": None}, "to nobody": {"toAddresses": [], "recipientDomains": []}, "unflagged": {"isDraft": None},
+            "sent": {"isDraft": False, "threadId": ""}}
+    mails = [{**mail, "_key": k, "mail": {**NODES["mail"], **said}} for k, said in held.items()] + [{**mail, "_key": "both", "mail": dict.fromkeys(NODES["mail"]), "file": NODES["file"]}]
+    return [*out, *mails, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
             {**bare, "_key": "written", "people": [{**PEOPLE[0], "role": "AUTHORED_BY"}]}, {**bare, "_key": "unwritten", "people": []}]
 
 
 def queries(name: str) -> list[RecordQuery]:
     """The ways a question can use the field ``name``."""
     spec = FIELDS[name]
-    wanted = {"field": name, **WANTED.get(spec.kind, {"in": list(spec.values[:2]) or ["BUG", "a", "1.0", "S1", "core", "M1", "In review", "c", "TICKET"]})}
+    wanted = {"field": name, **WANTED.get(spec.kind, {"in": OF_ITS_FORM.get(name) or list(spec.values[:2]) or ["BUG", "a", "1.0", "S1", "core", "M1", "In review", "c", "TICKET"]})}
     out: list[dict[str, Any]] = [{"where": [c]} for c in (
         wanted, {"not": wanted}, {"any_of": [wanted, {"field": "source", "in": ["nothing"]}]}, {"field": name, "missing": True})]
     if spec.kind is FieldKind.DATE:
@@ -151,6 +177,23 @@ def test_a_value_left_out_of_the_question_to_the_store_is_an_error(name: str) ->
     assert not untold
 
 
+def test_the_table_of_the_row_reads_and_the_registry_of_fields_name_one_property() -> None:
+    """The conditions a store prunes by take it from the registry, the rows and their count from the table."""
+    for spec in FIELDS.values():
+        if spec.store in ROW_SECTIONS:
+            assert ROW_NODES[ROW_SECTIONS[spec.store]].get(spec.row_name) == spec.property or spec.property is None, spec.name
+        elif spec.store is Store.RECORD:
+            assert postgres._RECORD[spec.row_name] == spec.property, spec.name
+
+
+@pytest.mark.parametrize("name", sorted(MAIL_CUT_LISTS))
+def test_the_mark_of_an_unread_recipient_is_read_once_it_is_stored(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(record_fields, "RECIPIENTS_PARTIAL_STORED", True)
+    rows = [{**r, "mail": {**r["mail"], "recipientsPartial": n % 2 == 0}} if r["mail"] else r for n, r in enumerate(records())]
+    for query in queries(name):
+        assert ordered(answered(query, combined(row_fields(query), rows), named=False)) == ordered(answered(query, rows, named=True)), query
+
+
 def test_a_name_that_was_not_asked_for_raises_however_it_is_read() -> None:
     whole = AskedRow({"recordType": "TICKET", "ticket": AskedRow({"status": None})}, absent=frozenset({"links"}))
     assert whole["ticket"].get("status", "none") is None
@@ -190,6 +233,26 @@ def test_a_commenter_is_judged_by_the_number_of_edges_and_not_by_the_people_list
             without = RowFields(fields.record, fields.sections, fields.person, known)
             with pytest.raises(NotAsked):
                 answered(query, combined(without, read), named=False)
+
+
+@pytest.mark.parametrize("by", [{"person_role": "assignee"}, {"by_person": True}])
+def test_an_assignee_that_is_named_and_not_linked_is_told_apart_from_nobody(by: dict[str, Any]) -> None:
+    rows = records()
+    query = RecordQuery.model_validate({"group_by": by, "limit": 0})
+    for known in (True, False):
+        read = rows if known else [engine.without_people(r) for r in rows]
+        fields = row_fields(query, people_known=known)
+        said = answered(query, combined(fields, read), named=False)
+        assert ordered(said) == ordered(answered(query, read, named=True))
+        assert "named_only" in {g["key"] for g in said["unassigned"]}
+        with pytest.raises(NotAsked):
+            answered(query, combined(replace(fields, assignee_stated=False), read), named=False)
+
+
+def test_whether_an_assignee_is_named_is_asked_only_where_it_is_told() -> None:
+    for asked in ({"group_by": {"person_role": "author"}}, {"group_by": {"field": "priority"}},
+                  {"where": [{"person": {"role": "assignee", "ids": ["u1"]}}]}):
+        assert not row_fields(RecordQuery.model_validate({**asked, "limit": 0})).assignee_stated
 
 
 def test_values_that_python_calls_equal_stay_apart() -> None:
@@ -247,6 +310,41 @@ async def test_many_records_come_back_as_few_rows_and_each_is_checked_once() -> 
     assert folded.counters.combinations == [2, 2, 2]
 
 
+class Assigned(Many):
+    """Each ticket has somebody, who holds it."""
+
+    async def get_record_query_rows(self, org_id: str, **asked: Any) -> list[Row]:  # noqa: ANN401
+        return [{**r, "indexingStatus": "COMPLETED", "people": PEOPLE[:1], "assigneeStated": True} for r in await super().get_record_query_rows(org_id, **asked)]
+
+
+@pytest.mark.parametrize("asked", [{"group_by": {"person_role": "assignee"}}, {"where": [{"person": {"role": "assignee", "ids": ["u1"]}}]}])
+async def test_a_request_that_may_not_see_people_is_told_of_none_either_way(asked: dict[str, Any]) -> None:
+    query = RecordQuery.model_validate({**asked, "limit": 0})
+    hidden, seen = [[await run_record_query(Assigned(3), context(w.ADMIN), query, people_and_companies=known, folded=folded) for folded in (True, False)]
+                    for known in (False, True)]
+    for folded, whole in (hidden, seen):
+        assert (folded.matched_ids is None, whole.matched_ids is None) == (True, False)
+        assert ordered(folded.model_dump(mode="json")) == ordered(whole.model_dump(mode="json"))
+    assert "Ada" not in hidden[0].model_dump_json()
+    assert ("Ada" in seen[0].model_dump_json()) == ("group_by" in asked)
+    assert hidden[0].model_dump_json() != seen[0].model_dump_json()
+
+
+async def test_the_store_has_the_time_that_is_left_to_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    now, given = [100.0], []
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+
+    class Slow(Many):
+        async def count_record_query_rows(self, *args: Any, timeout_seconds: float | None = None, **kw: Any) -> Any:  # noqa: ANN401
+            given.append(timeout_seconds)
+            now[0] += 3
+            return await super().count_record_query_rows(*args, **kw)
+
+    result = await counted(Slow(1300), deadline_seconds=5.0)
+    assert given == [5.0 + engine._SERVER_GRACE_SECONDS, 2.0 + engine._SERVER_GRACE_SECONDS]  # and no third window
+    assert (result.total, result.stopped, result.checked_all) == (1000, "incomplete", False)
+
+
 async def test_the_closing_line_says_how_many_records_there_were(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level("INFO"):
         await counted(Many(1300))
@@ -289,3 +387,78 @@ def _none_of_the_first(store: Many, hidden: int) -> Any:  # noqa: ANN401
 async def test_a_store_that_counts_a_record_twice_is_an_error_and_no_number() -> None:
     with pytest.raises(engine.EntityAccessError):
         await counted(Many(10, twice=1))
+
+
+# --- a value that the store was not asked for ---------------------------------------------------------------------------------
+
+@pytest.fixture
+def forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``row_fields`` as if nobody had told it that a ticket's priority is judged."""
+    def without(query: RecordQuery, **known: bool) -> RowFields:
+        fields = row_fields(query, **known)
+        return replace(fields, sections={**fields.sections, "ticket": tuple(p for p in fields.sections["ticket"] if p[0] != "priority")})
+    monkeypatch.setattr(engine, "row_fields", without)
+
+
+def one_by_one(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage() == "record_query.counted_one_by_one"]
+
+
+@pytest.mark.usefixtures("forgotten")
+async def test_a_question_that_meets_a_value_not_asked_for_is_read_record_by_record(caplog: pytest.LogCaptureFixture) -> None:
+    store = Many(1300)
+    result = await counted(store)
+    assert (result.total, [(g.key, g.count) for g in result.groups], result.checked_all) == (1300, [("HIGH", 650), ("LOW", 650)], True)
+    assert len(result.matched_ids) == 1300  # and says that these are known
+    assert result.not_asked is None
+    line, = one_by_one(caplog)
+    assert line.levelno == logging.WARNING
+    said = log_record_fields(line)
+    assert said["field"] == "priority"
+    assert not {"HIGH", "LOW", "r0"} & {str(v) for v in said.values()}
+
+
+@pytest.mark.usefixtures("forgotten")
+async def test_where_no_line_may_tell_how_much_was_read_the_caller_is_told_what_was_not_asked_for(caplog: pytest.LogCaptureFixture) -> None:
+    result = await counted(Many(3), closing_line=False)
+    assert (result.total, result.not_asked) == (3, "priority")
+    assert not one_by_one(caplog)
+
+
+async def test_a_question_that_asked_for_all_it_needs_is_counted_once(caplog: pytest.LogCaptureFixture) -> None:
+    result = await counted(Many(3), closing_line=False)
+    assert (result.matched_ids, result.not_asked) == (None, None)
+    assert not one_by_one(caplog)
+
+
+async def test_the_second_reading_has_the_time_that_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    now, asked = [100.0], []
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+
+    async def run(*, folded: bool, deadline_seconds: float) -> engine.RecordQueryResult:
+        asked.append((folded, deadline_seconds))
+        now[0] += 3
+        if folded:
+            raise NotAsked("priority")
+        return engine.RecordQueryResult(total=1)
+
+    either = engine._else_record_by_record(run)
+    for given, left in ((5.0, 2.0), (2.0, 0.0)):
+        asked.clear()
+        await either(folded=True, deadline_seconds=given)
+        assert asked == [(True, given), (False, left)]
+
+
+async def test_a_second_reading_that_fails_too_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Many(3)
+
+    async def down(*_: Any, **__: Any) -> list[Row]:  # noqa: ANN401
+        raise ConnectionError
+
+    async def odd(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise NotAsked("priority")
+
+    monkeypatch.setattr(engine, "_counted", odd)
+    monkeypatch.setattr(store, "get_record_query_rows", down)
+    with pytest.raises(engine.EntityAccessError):
+        await counted(store)

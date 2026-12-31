@@ -279,7 +279,7 @@ def roles_are_known(case: t.Case) -> bool:
     return all((a, role) in held for a in apps for role in (w.ASSIGNEE, w.REPORTER))
 
 
-async def test_every_person_is_shown_what_the_reference_says(store: IGraphDBProvider) -> None:
+async def test_every_person_is_shown_what_the_reference_says(store: IGraphDBProvider, caplog: pytest.LogCaptureFixture) -> None:
     """And gets one answer whether the store counts the records by what they have in common, as for the page, or hands over each."""
     cases = [c for c in said_by_a_dashboard(SEED, WORLDS + WORLDS // 5 + 1) if roles_are_known(c[0])][:WORLDS]
     assert len(cases) == WORLDS
@@ -314,6 +314,8 @@ async def test_every_person_is_shown_what_the_reference_says(store: IGraphDBProv
         found += [f for some in await asyncio.gather(*(wrong(*c) for c in cases[start:start + AT_ONCE])) for f in some]
     assert not found, f"{len(found)} wrong; the first, of seed {found[0][0]}: {found[0][1:]}"
     assert WORLDS < 20 or len(seen) >= 4, seen
+    # No tile met a value that the store was not asked for: its number would be right, and read the slow way.
+    assert "record_query.counted_one_by_one" not in {r.getMessage() for r in caplog.records}
 
 
 async def test_a_container_that_is_not_shown_adds_nothing_beside_one_that_is(store: IGraphDBProvider) -> None:
