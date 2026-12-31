@@ -43,6 +43,7 @@ from app.modules.pipeline.stages.record_io import RecordFromDocument
 from app.modules.pipeline.state import GraphHeadlineStatusWriter, GraphStageStateStore
 from app.modules.pipeline.worker import StageJobHandler
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.llm_gateway.llm_window import LLMWindow, StageSlots
 from app.utils.concurrency import MAX_CONCURRENT_INDEXING_LLM_CALLS
 
 if TYPE_CHECKING:
@@ -83,10 +84,21 @@ class PipelineRuntime:
     follower_publisher: FollowerPublisher
     follower_sweep: FollowerSweep
     follower_enrichment: FollowerEnrichment
+    # The stages ``edition_services.extra_pipeline_stages()`` added; each keeps its declared ``concurrency_limit``.
+    added_stages: frozenset[str] = frozenset()
 
     @property
     def follower_topic(self) -> str:
         return FOLLOWER_TOPIC
+
+    def window_stage_slots(self, window: LLMWindow) -> dict[str, StageSlots]:
+        """Live permits for the built-in stages, whose jobs wait on the model, so they follow its widest window. An added
+        stage is left out: it promises at most ``concurrency_limit`` jobs per consumer, and it may never call a model."""
+        return {
+            name: StageSlots(limit, window)
+            for name, limit in self.stage_limits.items()
+            if name not in self.added_stages
+        }
 
     def stats(self) -> PipelineHealth:
         """The ``stages`` block of the indexing service's /health."""
@@ -280,6 +292,7 @@ def build_pipeline_runtime(
         follower_publisher=follower_publisher,
         follower_sweep=follower_sweep,
         follower_enrichment=follower_enrichment,
+        added_stages=frozenset(extra),
     )
 
 
