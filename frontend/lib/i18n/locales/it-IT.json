@@ -5466,7 +5466,9 @@
         "stopped": "Ultima sincronizzazione interrotta prima del termine",
         "partial": "Ultima sincronizzazione terminata, ma non ha coperto tutto",
         "stoppedAfterFailure": "Ultima sincronizzazione interrotta. Quella precedente non è riuscita: {{reason}}",
-        "unpublished": "All'ultima lettura completa, {{n, number}} file e pagine sono stati esclusi perché non sono pubblicati in SharePoint. Per aggiungerli, pubblicali lì oppure attiva “Include unpublished files” nei filtri.",
+        "unpublished_one": "All'ultima lettura completa, {{count, number}} file o pagina è stato escluso perché non è pubblicato in SharePoint. Per aggiungerlo, pubblicalo lì oppure attiva “Include unpublished files” nei filtri.",
+        "unpublished_many": "All'ultima lettura completa, {{count, number}} file e pagine sono stati esclusi perché non sono pubblicati in SharePoint. Per aggiungerli, pubblicali lì oppure attiva “Include unpublished files” nei filtri.",
+        "unpublished_other": "All'ultima lettura completa, {{count, number}} file e pagine sono stati esclusi perché non sono pubblicati in SharePoint. Per aggiungerli, pubblicali lì oppure attiva “Include unpublished files” nei filtri.",
         "approximate": "Questa sincronizzazione è troppo grande per contare con esattezza ogni elemento, quindi i conteggi non vengono mostrati.",
         "viewRecords": "Visualizza record",
         "run": {

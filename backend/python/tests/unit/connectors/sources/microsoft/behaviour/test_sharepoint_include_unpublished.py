@@ -10,9 +10,10 @@ import contextlib
 
 import pytest
 from fastapi import HTTPException
-from ms_graph_fakes import page
+from ms_graph_fakes import graph_error, page
 from sharepoint_behaviour_fakes import (
     GRAPH,
+    SITE_ID,
     delta_path,
     rest_results,
     site_payload,
@@ -39,6 +40,7 @@ from app.connectors.core.sync.sync_progress import (
     reset_current_sync_progress,
     set_current_sync_progress,
 )
+from app.connectors.sources.microsoft.sharepoint_online import connector as sharepoint
 
 __all__ = ["make_world"]
 KINDS = pytest.mark.parametrize("kind", ["file", "page"])
@@ -57,17 +59,28 @@ async def _library(make_world, *, published: int, never: int, pages: int = 0) ->
     return h
 
 
+def _whole_run(h: Harness) -> None:
+    """What run_sync asks for before it comes to the site."""
+    rest = rest_results()
+    for path, answer in {
+        "/v1.0/users": page([{"id": "u1", "displayName": "Ana", "mail": "ana@contoso.com", "accountEnabled": True}], count=1),
+        "/v1.0/groups/delta": page([], delta_link=f"{GRAPH}/groups/delta?token=g1"), "/v1.0/groups": page([]),
+        "/v1.0/sites": page([site_payload()]), f"{WEB_REST}/sitegroups": rest, f"{WEB_REST}/roleassignments": rest,
+    }.items():
+        h.world.on("GET", path, answer)
+
+
 async def _counted(h: Harness) -> tuple[dict[str, int], int]:
     """A run's own count, and what its card says."""
-    h.connector._unpublished = {}  # as run_sync does at its start
+    _whole_run(h)
     progress = SyncProgress(connector_id=h.connector.connector_id, run_id="r", full=False)
     token = set_current_sync_progress(progress)
     try:
-        await h.run()
+        await h.connector.run_sync()
     finally:
         reset_current_sync_progress(token)
     assert h.connector._health.complete
-    return progress.filtered_by_reason, sum(h.connector._unpublished.values())
+    return progress.filtered_by_reason, h.connector.last_sync_summary["unpublished"]
 
 
 async def test_what_is_left_out_is_counted(make_world) -> None:
@@ -81,13 +94,7 @@ async def test_what_is_left_out_is_counted(make_world) -> None:
 async def test_a_run_that_leaves_them_out_ends_well_and_its_card_says_so(make_world) -> None:
     """Everything was read, so the run is a success: without the count nobody learns why the files are missing."""
     h = await _library(make_world, published=3, never=7, pages=2)
-    rest = rest_results()
-    for path, answer in {
-        "/v1.0/users": page([{"id": "u1", "displayName": "Ana", "mail": "ana@contoso.com", "accountEnabled": True}], count=1),
-        "/v1.0/groups/delta": page([], delta_link=f"{GRAPH}/groups/delta?token=g1"), "/v1.0/groups": page([]),
-        "/v1.0/sites": page([site_payload()]), f"{WEB_REST}/sitegroups": rest, f"{WEB_REST}/roleassignments": rest,
-    }.items():
-        h.world.on("GET", path, answer)
+    _whole_run(h)
     for _ in range(2):  # nothing changes before the second
         await h.connector.run_sync()
         assert not h.connector.full_sync_coverage().read_failed
@@ -96,6 +103,137 @@ async def test_a_run_that_leaves_them_out_ends_well_and_its_card_says_so(make_wo
     include_unpublished(h, True)
     await h.connector.run_sync()
     assert h.connector.last_sync_summary["unpublished"] == 0 and len(h.db.records) == 12
+
+
+@pytest.mark.parametrize("unread", ["_list_site_pages", "_list_site_drives"])
+async def test_what_a_run_cannot_list_keeps_its_count(make_world, monkeypatch, unread) -> None:
+    """The files are left out as before: SharePoint did not answer, nobody published them."""
+    h = await _library(make_world, published=3, never=7, pages=2)
+    _whole_run(h)
+    await h.connector.run_sync()
+
+    async def no_answer(*_: object) -> None:
+        return None
+
+    with monkeypatch.context() as away:
+        away.setattr(h.connector, unread, no_answer)
+        await h.connector.run_sync()
+    assert h.connector.full_sync_coverage().read_failed
+    assert h.connector.last_sync_summary["unpublished"] == 9
+
+    for item in h.world.pages.values():
+        item.publish()
+        h.world.touch(item)
+    await h.connector.run_sync()
+    assert h.connector.last_sync_summary["unpublished"] == 7, "once it is listed, what was published since is off the count"
+
+
+async def test_a_full_read_that_is_cut_keeps_the_count(make_world, monkeypatch) -> None:
+    """A full sync forgets how far the library was read, not how much of it is left out."""
+    h = await _library(make_world, published=3, never=7)
+    _whole_run(h)
+    await h.connector.run_sync()
+
+    async def cut(*_: object, **__: object) -> None:
+        raise ConnectionError("no answer")
+
+    with monkeypatch.context() as away:
+        away.setattr(h.connector.msgraph_client, "get_delta_response_sharepoint", cut)
+        _forget_checkpoints(h)
+        await h.connector.run_sync()
+    assert h.connector.full_sync_coverage().read_failed
+    assert h.connector.last_sync_summary["unpublished"] == 7
+
+
+def _forget_checkpoints(h: Harness) -> None:
+    """What a full sync does first."""
+    for key in [k for k, v in h.checkpoints.sync_points.items() if not v.get("keepOnFullSync")]:
+        del h.checkpoints.sync_points[key]
+
+
+async def test_an_item_that_cannot_be_checked_is_not_taken_for_published(make_world, monkeypatch) -> None:
+    """SharePoint does not say which version of an item readers see, though Graph lists it."""
+    h = await _library(make_world, published=3, never=7, pages=2)
+    _whole_run(h)
+    await h.connector.run_sync()
+
+    async def no_answer(*_: object, **__: object) -> None:
+        raise ConnectionError("no answer")
+
+    with monkeypatch.context() as away:
+        away.setattr(sharepoint, "published_as_listed", lambda _state: None)
+        away.setattr(h.connector, "_shown_page_version", no_answer)
+        away.setattr(h.connector, "_shown_file_version", no_answer)
+        _forget_checkpoints(h)
+        await h.connector.run_sync()
+    assert h.connector.full_sync_coverage().read_failed
+    assert h.connector.last_sync_summary["unpublished"] == 9
+
+
+@pytest.mark.parametrize(("refused", "count"), [("the permissions of a published file", 0), ("the version of a file and of a page", 2)])
+async def test_what_is_refused_in_every_run_does_not_hold_the_count(make_world, monkeypatch, refused, count) -> None:
+    """The others were published. Of what cannot be checked, no more is counted than there is of it."""
+    h = await _library(make_world, published=3, never=7, pages=2)
+    _whole_run(h)
+    await h.connector.run_sync()
+
+    first_file, first_page = next(iter(h.world.files.values())), next(iter(h.world.pages.values()))
+    for item in [*h.world.files.values(), *h.world.pages.values()]:
+        item.publish()
+        h.world.touch(item)
+    if count:
+        checked_file, checked_page = h.connector._process_drive_item, h.connector._shown_page_version
+
+        async def file_refused(item: object, *args: object, **kwargs: object) -> object:
+            if item.id == first_file.key:
+                raise ConnectionError("no answer")
+            return await checked_file(item, *args, **kwargs)
+
+        async def page_refused(web: str, page_id: str, **kwargs: object) -> object:
+            if page_id == first_page.uid:
+                raise ConnectionError("no answer")
+            return await checked_page(web, page_id, **kwargs)
+
+        monkeypatch.setattr(sharepoint, "published_as_listed", lambda _state: None)
+        monkeypatch.setattr(h.connector, "_process_drive_item", file_refused)
+        monkeypatch.setattr(h.connector, "_shown_page_version", page_refused)
+    else:
+        async def unreadable(*_: object, **__: object) -> None:
+            return None
+
+        monkeypatch.setattr(h.connector, "_drive_item_access", unreadable)
+    for _ in range(2):
+        _forget_checkpoints(h)
+        await h.connector.run_sync()
+        assert h.connector.full_sync_coverage().read_failed
+        assert h.connector.last_sync_summary["unpublished"] == count
+
+
+async def test_a_library_that_is_filtered_out_leaves_the_count(make_world, monkeypatch) -> None:
+    """Also in a run that cannot read another part of its site."""
+    h = await _library(make_world, published=3, never=7, pages=2)
+    _whole_run(h)
+    await h.connector.run_sync()
+
+    async def no_answer(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(h.connector, "_pass_drive_key_filters", lambda _url: False)
+    monkeypatch.setattr(h.connector, "_list_site_pages", no_answer)
+    await h.connector.run_sync()
+    assert h.connector.last_sync_summary["unpublished"] == 2
+
+
+@pytest.mark.parametrize(("answer", "count"), [(503, 9), (404, 0)])
+async def test_a_site_leaves_the_count_only_when_it_is_gone(make_world, answer, count) -> None:
+    h = await _library(make_world, published=3, never=7, pages=2)
+    _whole_run(h)
+    await h.connector.run_sync()
+
+    root = site_payload("root-site", "https://contoso.sharepoint.com", "root")
+    h.world.on("GET", "/v1.0/sites/root", root).on("GET", "/v1.0/sites", page([])).on("GET", f"/v1.0/sites/{SITE_ID}", graph_error(answer, "error"))
+    await h.connector.run_sync()
+    assert h.connector.last_sync_summary["unpublished"] == count
 
 
 async def test_a_file_that_is_gone_is_not_counted(make_world, monkeypatch) -> None:

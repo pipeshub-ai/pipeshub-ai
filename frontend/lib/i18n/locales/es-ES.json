@@ -5337,7 +5337,9 @@
         "stopped": "La última sincronización se detuvo antes de terminar",
         "partial": "La última sincronización terminó, pero no lo cubrió todo",
         "stoppedAfterFailure": "La última sincronización se detuvo. La anterior falló: {{reason}}",
-        "unpublished": "En la última lectura completa se omitieron {{n, number}} archivos y páginas porque no están publicados en SharePoint. Para añadirlos, publíquelos allí o active «Include unpublished files» en los filtros.",
+        "unpublished_one": "En la última lectura completa se omitió {{count, number}} archivo o página porque no está publicado en SharePoint. Para añadirlo, publíquelo allí o active «Include unpublished files» en los filtros.",
+        "unpublished_many": "En la última lectura completa se omitieron {{count, number}} archivos y páginas porque no están publicados en SharePoint. Para añadirlos, publíquelos allí o active «Include unpublished files» en los filtros.",
+        "unpublished_other": "En la última lectura completa se omitieron {{count, number}} archivos y páginas porque no están publicados en SharePoint. Para añadirlos, publíquelos allí o active «Include unpublished files» en los filtros.",
         "approximate": "Esta sincronización es demasiado grande para contar cada elemento con exactitud, así que no se muestran las cifras.",
         "viewRecords": "Ver registros",
         "run": {

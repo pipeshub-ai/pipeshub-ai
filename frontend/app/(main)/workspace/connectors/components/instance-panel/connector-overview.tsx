@@ -334,7 +334,7 @@ export function ConnectorOverview({
             </Flex>
           </Box>
         ) : null}
-        {unpublished > 0 ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.unpublished`, { n: unpublished })}</Text> : null}
+        {unpublished > 0 ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.unpublished`, { count: unpublished })}</Text> : null}
         {/* Nothing to break down until something is found: the line says what the sync is doing. */}
         {liveRun && (liveRun.approximate || liveRun.counts.found > 0 || liveRun.counts.filtered > 0 || (liveRun.counts.removedCounted ?? 0) > 0) ? (
           <Flex direction="column" gap="2">

@@ -5354,7 +5354,8 @@
         "stopped": "上次同步在完成前已停止",
         "partial": "上次同步已完成，但未涵盖全部内容",
         "stoppedAfterFailure": "上次同步已停止。再上一次同步失败：{{reason}}",
-        "unpublished": "上次完整读取时，有 {{n, number}} 个文件和页面因未在 SharePoint 中发布而被排除。要添加它们，请在 SharePoint 中发布，或在筛选器中开启“Include unpublished files”。",
+        "unpublished_one": "上次完整读取时，有 {{count, number}} 个文件和页面因未在 SharePoint 中发布而被排除。要添加它们，请在 SharePoint 中发布，或在筛选器中开启“Include unpublished files”。",
+        "unpublished_other": "上次完整读取时，有 {{count, number}} 个文件和页面因未在 SharePoint 中发布而被排除。要添加它们，请在 SharePoint 中发布，或在筛选器中开启“Include unpublished files”。",
         "approximate": "此次同步规模过大，无法准确统计每个项目，因此不显示数量。",
         "viewRecords": "查看记录",
         "run": {

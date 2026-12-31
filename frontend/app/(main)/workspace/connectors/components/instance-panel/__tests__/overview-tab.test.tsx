@@ -376,8 +376,14 @@ describe('OverviewTab: record status', () => {
     expect(line.textContent).toContain('“Include unpublished files”');
     unmount();
 
+    const { unmount: unmountOne } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 1 } })} stats={stats({ COMPLETED: 111 })} />
+    );
+    await screen.findByText(/1 file or page was left out because it isn't published in SharePoint/);
+    unmountOne();
+
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true, lastSyncSummary: { unpublished: 0 } })} stats={stats({ COMPLETED: 111 })} />);
-    expect(screen.queryByText(/aren't published in SharePoint/)).toBeNull();
+    expect(screen.queryByText(/published in SharePoint/)).toBeNull();
   });
 
   it('counts what is not published apart from the filters while a sync runs', async () => {

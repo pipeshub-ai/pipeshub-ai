@@ -13288,6 +13288,9 @@ components:
         filteredByReason:
           type: object
           additionalProperties: { type: integer }
+          description: >-
+            `counts.filtered` by reason. A SharePoint connector counts under `unpublished` what this run came across that is
+            not published there; how many are left out in all is `lastSyncSummary.unpublished` of the connector.
         unit:
           type: object
           nullable: true
@@ -24531,8 +24534,9 @@ components:
             next sync tries again. For a Web connector: pagesSaved (written this run),
             pagesStored (kept after it, which Maximum pages caps), pagesVisited, failed, failedByStatus, robotsSkipped, noindexSkipped, skippedMaxPages,
             deferred, pruned, sitemapUrls, stopReason (max_pages, time_limit, stalled, rate_limited or null) and resumed.
-            For a SharePoint connector: unpublished, the files (at the last complete read of their library) and pages
-            left out because they are not published in SharePoint.
+            For a SharePoint connector: unpublished, how many files (at the last complete read of their library) and pages
+            are left out because they are not published in SharePoint. The lists of connectors leave this number out for
+            someone who may not see the connector's stats.
         actionItems:
           type: array
           description: >-
@@ -58580,7 +58584,8 @@ paths:
             usually 5); retry after that long.
 
             Also answered, without `Retry-After`, when the connector service gave no answer
-            (unreachable or the connection dropped): `{"error": "Failed to retrieve record data"}`.
+            (unreachable or the connection dropped): `{"error": "Failed to retrieve record data"}`, or when
+            the connector's saved filters, which decide whether a SharePoint draft may be read, could not be read.
 
             With `convertTo=application/pdf`, also answered when document conversion is not installed
             on the server (`error.reasonCode` is `converter_unavailable`): retrying does not help.

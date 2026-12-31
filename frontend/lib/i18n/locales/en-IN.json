@@ -5266,7 +5266,8 @@
         "stopped": "Last sync was stopped before it finished",
         "partial": "Last sync finished, but didn't cover everything",
         "stoppedAfterFailure": "Last sync was stopped. The one before it failed: {{reason}}",
-        "unpublished": "At the last complete read, {{n, number}} files and pages were left out because they aren't published in SharePoint. To add them, publish them there or turn on “Include unpublished files” in the filters.",
+        "unpublished_one": "At the last complete read, {{count, number}} file or page was left out because it isn't published in SharePoint. To add it, publish it there or turn on “Include unpublished files” in the filters.",
+        "unpublished_other": "At the last complete read, {{count, number}} files and pages were left out because they aren't published in SharePoint. To add them, publish them there or turn on “Include unpublished files” in the filters.",
         "approximate": "This sync is too large to count every item exactly, so its counts are not shown.",
         "viewRecords": "View records",
         "run": {

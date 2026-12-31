@@ -5532,7 +5532,10 @@
         "stopped": "Poslední synchronizace byla zastavena před dokončením",
         "partial": "Poslední synchronizace doběhla, ale nepokryla vše",
         "stoppedAfterFailure": "Poslední synchronizace byla zastavena. Ta předchozí selhala: {{reason}}",
-        "unpublished": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{n, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_one": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_few": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_many": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
+        "unpublished_other": "Při posledním úplném čtení byly vynechány soubory a stránky, které nejsou v SharePointu publikované ({{count, number}}). Chcete-li je přidat, publikujte je tam, nebo ve filtrech zapněte „Include unpublished files“.",
         "approximate": "Tato synchronizace je příliš rozsáhlá na to, aby bylo možné každou položku přesně započítat, proto se počty nezobrazují.",
         "viewRecords": "Zobrazit záznamy",
         "run": {
