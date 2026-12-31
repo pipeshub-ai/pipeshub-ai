@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.models.blocks import BlockType, GroupType
-from app.models.entities import answered_link
+from app.models.entities import USER_EMAIL_PLACEHOLDER, answered_link
 from app.utils.chat_helpers import (
     IMAGE_PLACEHOLDER_TEXT,
     as_blob_record,
@@ -1063,6 +1063,18 @@ def _record_page_text(record: dict[str, Any]) -> tuple[str, str]:
     return snippet, kind
 
 
+def _source_address(record: dict[str, Any]) -> str | None:
+    """Where ``record`` (in the blob's shape) opens at its source, as stored. None when the record or its source hides
+    the link, when it is no web address, or when a shared mailbox's link still waits for the reader's email."""
+    address = answered_link(
+        record.get("weburl"), record.get("hide_weburl"), record.get("connector_name"), None,
+        connector_id=record.get("connector_id"),
+    )
+    if not address or not address.startswith(("https://", "http://")) or USER_EMAIL_PLACEHOLDER in address:
+        return None
+    return address
+
+
 def _append_record_page_citation(
     record: dict[str, Any],
     url: str,
@@ -1070,13 +1082,16 @@ def _append_record_page_citation(
     url_to_citation_num: dict[str, int],
     citation_num: int,
 ) -> int:
-    """Build citation metadata for /record/{id} (header / landing page), not a specific block."""
+    """Build citation metadata for /record/{id} (header / landing page), not a specific block.
+
+    Like a block's citation it opens the record at its source; the record's page is for one that gives no address there.
+    """
     record = as_blob_record(record)
     display_content, text_kind = _record_page_text(record)
     meta = get_enhanced_metadata(
         record,
         None,
-        {"webUrl": url.removesuffix(_LISTING_URL_SUFFIX), "blockText": display_content, },
+        {"webUrl": _source_address(record) or url.removesuffix(_LISTING_URL_SUFFIX), "blockText": display_content, },
     )
     # Set after the metadata is built, so the citation's link is made exactly
     # as before: a caller can tell the record's own words from a summary.
@@ -1089,6 +1104,29 @@ def _append_record_page_citation(
     })
     url_to_citation_num[url] = citation_num
     return citation_num + 1
+
+
+def _cite_linked_sources(
+    urls: list[str],
+    records: list[dict[str, Any]],
+    virtual_record_id_to_result: dict[str, dict[str, Any]] | None,
+    new_citations: list[dict[str, Any]],
+    citation_num: int,
+) -> None:
+    """Cite each held record the answer links at its source and cites nowhere: after the numbered citations and with no
+    number in the text, whose link stays as written. The address a citation carries is the stored one: a link that
+    differs from it in anything cites nothing."""
+    cited = {_page_of(c["metadata"].get("webUrl") or "") for c in new_citations}
+    linked = [u for u in dict.fromkeys(urls) if _page_of(u) not in cited and _extract_record_id_from_url(u) is None]
+    if not linked:
+        return
+    held: dict[str, dict[str, Any]] = {}
+    for record in (*(virtual_record_id_to_result or {}).values(), *records):
+        if record and (address := _source_address(as_blob_record(record))):
+            held.setdefault(address, record)
+    for url in linked:
+        if url in held:
+            citation_num = _append_record_page_citation(held[url], url, new_citations, {}, citation_num)
 
 
 def _page_of(url: str) -> str:
@@ -1678,6 +1716,7 @@ def _normalize_markdown_link_citations(
         citations=new_citations,
     )
 
+    _cite_linked_sources(unique_urls, records, virtual_record_id_to_result, new_citations, new_citation_num)
     return answer_text, new_citations
 
 
