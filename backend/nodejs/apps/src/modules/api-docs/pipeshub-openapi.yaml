@@ -25470,7 +25470,8 @@ components:
           description: |
             Per-task switches by task name (camelCase, matching `^[a-z][A-Za-z0-9]{1,63}$`); a task with no stored
             switches uses its own defaults. A save merges by task name: a task not sent keeps its stored switches,
-            so send `{}` for each task to put back on its defaults
+            so send `{}` for each task to put back on its defaults. A `JANITOR_<TASK>_DRY_RUN` environment
+            variable still wins over both the stored switch and the default
           additionalProperties:
             type: object
             additionalProperties: false
