@@ -461,6 +461,36 @@ async def test_agents_side_by_side_go_on_from_their_own_reply() -> None:
     assert len(_rows_in("".join((await _read(two, [UserMessage(content="x"), other]))[0]))) == 300
 
 
+async def test_a_reply_cut_off_before_its_first_word_hands_its_rows_to_no_other_reply() -> None:
+    run = _Run()
+    run.offer([_row(i) for i in range(12)])
+    marker = f"[[list {run.handle()} | key=Key]]"
+    one = ServerListTransport(_Model([f"One:\n\n{marker}\n\nAnd"], [""], [marker], truncated=(0, 1)), run.lists, None)
+    messages: list[Any] = [UserMessage(content="x")]
+    for shown in (12, 0):
+        deltas, response = await _read(one, messages)
+        assert len(_rows_in("".join(deltas))) == shown
+        messages = [*messages, response.message]
+    fresh = ServerListTransport(_Model([marker]), run.lists, None)
+    assert len(_rows_in("".join((await _read(fresh))[0]))) == 12
+    assert _rows_in("".join((await _read(one, messages))[0])) == []
+
+
+async def test_agents_that_go_on_with_the_same_words_keep_their_own_rows() -> None:
+    run = _Run()
+    run.offer([_row(i) for i in range(12)])
+    run.offer([_row(i) for i in range(1000, 1012)])
+    both = "".join(f"[[list {run.handle(n)} | key=Key]]" for n in (1, 2))
+    agents = [ServerListTransport(_Model([f"[[list {run.handle(n)} | key=Key]]\n\nAnd"], [" so"], [both], truncated=(0, 1)), run.lists, None)
+              for n in (1, 2)]
+    asked: list[list[Any]] = [[UserMessage(content="x")], [UserMessage(content="x")]]
+    for _ in range(2):
+        for agent, messages in zip(agents, asked, strict=True):
+            messages.append((await _read(agent, messages))[1].message)
+    rows = [{int(n) for n in _rows_in("".join((await _read(a, m))[0]))} for a, m in zip(agents, asked, strict=True)]
+    assert rows == [set(range(1000, 1012)), set(range(12))]
+
+
 async def test_a_reply_that_goes_on_and_is_taken_back_leaves_the_first_part_as_it_was() -> None:
     run = _Run()
     run.offer([_row(i) for i in range(12)])

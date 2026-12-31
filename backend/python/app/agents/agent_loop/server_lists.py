@@ -23,6 +23,7 @@ import re
 import secrets
 import unicodedata
 from dataclasses import dataclass, field
+from itertools import takewhile
 from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.core.messages import AssistantMessage, TextPart
@@ -192,9 +193,10 @@ class ServerLists:
     def __init__(self, cited_records: Callable[[str], set[str]] = lambda _: set()) -> None:
         self.token = secrets.token_hex(2)
         self.kept: dict[str, KeptList] = {}
-        # Of each reply cut off at the output limit, by its text, for the one that goes on from it. Agents of one run
-        # reply side by side, so the last one is not always the one that goes on.
-        self.cut_off: dict[str, Written] = {}
+        # Of each reply cut off at the output limit, by its text and those of the cut off ones it goes on from, for the one
+        # that goes on from it. Agents of one run reply side by side, so the last one is not always the one that goes on, and
+        # its text alone does not tell whose it is: one cut off before its first word has none.
+        self.cut_off: dict[tuple[str, ...], Written] = {}
         self.cited_records = cited_records
 
     def next_handle(self) -> str:
@@ -270,10 +272,10 @@ def _numbers_in(text: str) -> set[int]:
 class _AnswerText:
     """One reply's text on its way to its readers: markers replaced, everything else as it came."""
 
-    def __init__(self, lists: ServerLists, before: str, cancelled: Callable[[], bool]) -> None:
+    def __init__(self, lists: ServerLists, before: tuple[str, ...], cancelled: Callable[[], bool]) -> None:
         self._lists = lists
         self._cancelled = cancelled
-        self._before = before  # what the reply goes on from, when the one before was cut off
+        self.before = before  # what the reply goes on from, when the ones before were cut off
         # A copy: a reply that is taken back leaves the one it goes on from as it was.
         self.written = copy.deepcopy(lists.cut_off.get(before)) or Written()
         self._held = ""
@@ -344,7 +346,7 @@ class _AnswerText:
         shown = self.written.rows.setdefault(kept.handle, set())
         room = MAX_ROWS_IN_ANSWER - self.written.count
         wanted = [i for i in range(asked.first - 1, len(kept.rows)) if i not in shown][:max(room, 0)]
-        said = self._before + self.sent
+        said = "".join(self.before) + self.sent
         if not wanted and shown:
             return  # the list stands in the answer already
         again = bool(shown)
@@ -400,12 +402,10 @@ class _AnswerText:
             return {}
 
 
-def _text_before(messages: Sequence[Message]) -> str:
-    """The reply this call goes on from, when the one before it was cut off at the output limit."""
-    for message in reversed(messages):
-        if isinstance(message, AssistantMessage):
-            return message.text if message.truncated and not message.tool_calls else ""
-    return ""
+def _texts_before(messages: Sequence[Message]) -> tuple[str, ...]:
+    """The replies this call goes on from, the first one first: each was cut off at the output limit."""
+    replies = (m for m in reversed(messages) if isinstance(m, AssistantMessage))
+    return tuple(m.text for m in takewhile(lambda m: m.truncated and not m.tool_calls, replies))[::-1]
 
 
 def _with_text(message: AssistantMessage, text: str) -> AssistantMessage:
@@ -462,7 +462,7 @@ class ServerListTransport(LLMTransport):
         )
         if not self._writes():
             return response
-        text = _AnswerText(self._lists, _text_before(messages), self._cancelled)
+        text = _AnswerText(self._lists, _texts_before(messages), self._cancelled)
         async for _ in text.add(response.message.text):
             pass
         async for _ in text.end(cut_off=response.message.truncated):
@@ -504,7 +504,7 @@ class ServerListTransport(LLMTransport):
             async for event in events:
                 yield event
             return
-        text = _AnswerText(self._lists, _text_before(messages), self._cancelled)
+        text = _AnswerText(self._lists, _texts_before(messages), self._cancelled)
         async for event in events:
             if isinstance(event, TextDeltaEvent):
                 async for piece in text.add(event.delta):
@@ -536,7 +536,7 @@ class ServerListTransport(LLMTransport):
 
     def _ended(self, text: _AnswerText, message: AssistantMessage) -> None:
         if message.truncated:
-            self._lists.cut_off[text.sent if text.changed else message.text] = text.written
+            self._lists.cut_off[*text.before, text.sent if text.changed else message.text] = text.written
         elif not message.tool_calls and text.sent.strip():
             self._log(text)
 
