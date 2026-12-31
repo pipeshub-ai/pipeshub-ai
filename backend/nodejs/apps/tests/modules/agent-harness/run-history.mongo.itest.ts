@@ -58,6 +58,7 @@ import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { testCipher } from './support/data-protection';
 import { WorkerFeatureAvailability } from '../../../src/modules/agent-harness/application/worker-feature-availability';
+import type { WorkerFeature } from '../../../src/modules/agent-harness/contracts/generated/ext/pipeshub/enums';
 import { InMemoryWorkerFeatureSightings } from '../../../src/modules/agent-harness/adapters/in-memory-worker-feature-sightings';
 import { enqueue, eraseFully, seed, world } from './support/session-erasure-world';
 import { CHOICE_MADE, RECORD_CHOICE_QUESTION } from '../../../src/libs/utils/card-options-access';
@@ -444,9 +445,11 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
       answers: Array<{ questionUuid: string; optionIds: string[] }> | undefined,
       card: unknown = CARD,
       query = REPLY,
+      /** What the live workers read: by default, a card reply's ids. */
+      features: readonly WorkerFeature[] = ['card_answers'],
     ) => {
       const h = harness();
-      await (h as ContractHarness & { availability: WorkerFeatureAvailability }).availability.observe(['card_answers']);
+      await (h as ContractHarness & { availability: WorkerFeatureAvailability }).availability.observe(features);
       const first = await h.admit(ask('Which policy applies to travel?'));
       const claimed = await h.claim(first.run);
       await h.service.commit({
@@ -566,6 +569,22 @@ describe('PERF-B: a run history by reference on a MongoDB replica set', function
         expect(reply?.content).to.equal(PICKED);
         expect(input?.cardAnswers).to.deep.equal(ids);
         expect(input?.query).to.equal(PICKED);
+      });
+
+      it('with no worker that reads ids, the run gets none, and the reply still says the pick and keeps its id', async () => {
+        const ids = [{ questionUuid: 'q-pick', optionIds: ['rec-a2'] }];
+        const { reply, input } = await replied(ids, RECORD_CARD, REPLY, []);
+        expect(input).to.not.have.property('cardAnswers');
+        expect(input?.query).to.equal(PICKED);
+        expect(reply?.content).to.equal(PICKED);
+        expect(reply?.answers).to.deep.equal(ids);
+      });
+
+      it('with no worker that reads ids, an id the card did not offer is kept nowhere', async () => {
+        const { reply, input } = await replied([{ questionUuid: 'q-pick', optionIds: ['rec-other'] }], RECORD_CARD, REPLY, []);
+        expect(input).to.not.have.property('cardAnswers');
+        expect(reply?.answers).to.equal(undefined);
+        expect(reply?.content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → ${CHOICE_MADE}`);
       });
 
       it('a regenerate of the pick\'s answer asks again with the stored ids, never the browser\'s', async () => {

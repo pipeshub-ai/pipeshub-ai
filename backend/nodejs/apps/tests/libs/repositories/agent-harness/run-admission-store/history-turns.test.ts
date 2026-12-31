@@ -132,6 +132,18 @@ describe('a card reply admitted: the ids the run and the saved turn keep', () =>
     expect(out.turn).to.not.have.property('answers')
   })
 
+  it('ids sent while no worker reads them stay off the run, and the turn keeps those that check', () => {
+    const reply: { query: string; cardAnswers?: typeof PICK } = { query: REPLY }
+    const out = withCheckedCardAnswers(reply, turn(), stored(), true, PICK)
+    expect(out.input).to.not.have.property('cardAnswers')
+    expect(out.turn.answers).to.deep.equal(PICK)
+    expect(storedHistoryCardReply(stored(), REPLY, out.turn.answers)).to.equal(
+      `User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 2`,
+    )
+    const forged = withCheckedCardAnswers(reply, turn(), stored(), true, [{ questionUuid: 'q-pick', optionIds: ['rec-gone'] }])
+    expect(forged.turn).to.not.have.property('answers')
+  })
+
   it('a reply with no ids leaves the turn as it is', () => {
     const reply: { query: string; cardAnswers?: undefined } = { query: REPLY }
     const out = withCheckedCardAnswers(reply, turn(), stored(), true)
