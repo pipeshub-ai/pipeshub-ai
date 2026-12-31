@@ -1,6 +1,7 @@
 """Who may read, change or announce "Who can see synced pages" on a Notion team connector: only an admin of its own
 organisation. Someone of another organisation, a guessed id, a request that names no organisation and a person who is no
-admin change nothing, are told nothing, and send no notice.
+admin change nothing, are told nothing, and send no notice. One exception, for reading only: the person who created the
+connector still sees its settings, without its secrets, when they are no longer an admin.
 
 The routes, their own guard (``get_validated_connector_instance``), ConnectorRegistry and ConfigurationService are real,
 on an in-memory graph and key-value store. Both organisations share one settings store here, so the routes are the only
@@ -190,6 +191,20 @@ async def test_a_creator_who_is_no_longer_an_admin_cannot_open_the_pages(
     answer = await _call(action, CID, user, _body(action), config, container, registry)
     assert isinstance(answer, HTTPException) and answer.status_code == 403
     assert await config.get_config(PATH, use_cache=False) == STORED
+    notices.assert_not_awaited()
+
+
+async def test_a_creator_who_is_no_longer_an_admin_still_sees_the_settings_without_the_secret(
+    config: ConfigurationService, container: MagicMock, registry: ConnectorRegistry, notices: AsyncMock,  # noqa: F811
+) -> None:
+    """The registry shows a team connector to its creator as well as to admins."""
+    stored = copy.deepcopy(STORED)
+    stored["auth"]["apiToken"] = "secret-of-the-connector"
+    await config.set_config(PATH, stored)
+    user = {"userId": CREATOR, "orgId": ORG, "role": "member"}
+    answer = await _call("read", CID, user, {}, config, container, registry)
+    assert isinstance(answer, dict)
+    assert "per_user" in str(answer) and "secret-of-the-connector" not in str(answer)
     notices.assert_not_awaited()
 
 
