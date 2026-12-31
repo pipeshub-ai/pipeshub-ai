@@ -52,6 +52,7 @@ from app.connectors.core.base.connector.stream_purpose import streaming_for_inde
 from app.connectors.core.base.data_processor import commenters as commenters_module
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
+    COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILL_VERSION,
     COMMENTERS_PARTIAL_FIELD,
     MAX_COMMENTERS_PER_RECORD,
@@ -76,7 +77,7 @@ from app.modules.retrieval.entity_permissions import (
     get_entity_access_context,
 )
 from app.modules.retrieval.person_identity import people_of
-from app.modules.retrieval.record_query import engine
+from app.modules.retrieval.record_query import engine, evaluate
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
@@ -311,7 +312,16 @@ class Org:
         found = await self.p.get_record_query_candidates(self.org, connector_ids=sorted(apps), pushdown=pushed,
                                                          scan_cap=engine.PROBE_SCAN_CAP,
                                                          within=engine.candidate_filters(context.row_scopes))
-        return {"notes": result.notes, "not_exact": result.not_exact, "unknown": result.unknown,
+        rows = []
+        if found.keys:
+            proof = await engine.admit(self.p, context, [k.id for k in found.keys][:5])
+            rows = [{"id": r.get("_key"), "people": r.get("people"), "count": r.get(COMMENTER_COUNT_FIELD),
+                     "edges": r.get(COMMENTER_EDGES_ROW_KEY), "type": r.get("recordType"),
+                     "connector": r.get("connectorName"),
+                     "verdict": evaluate._commenter(r, set(resolved.where[0].person.ids), missing=None).value}
+                    for r in (await self.p.get_record_query_rows(self.org, admitted=proof, pushdown=pushed)
+                              if proof.ids else [])]
+        return {"notes": result.notes, "not_exact": result.not_exact, "unknown": result.unknown, "rows": rows,
                 "roles_unchecked": result.roles_unchecked, "unjudged": result.unjudged, "stopped": result.stopped,
                 "pushed": dict(pushed), "candidates": [k.id for k in found.keys][:5], "row_scopes": context.row_scopes}
 
