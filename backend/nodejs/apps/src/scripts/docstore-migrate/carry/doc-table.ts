@@ -75,6 +75,8 @@ export interface DocTableSpec {
   /** The documents carry `region` (their model is a `harnessModel`) and the table has neither a `doc` nor a column of its own for it:
    * the `region` column, or without one the region this tool runs in, is the document's. */
   regionStamped?: true;
+  /** Document paths no column gets, because the application works them out again after the move (listed). */
+  notKept?: string[];
   /** Read in `_id` order (an identity column of the table numbers rows in the order they are inserted, as MongoDB's ids did). */
   ordered?: true;
   /** The key columns after `org_id`, in primary-key order. */
@@ -250,6 +252,11 @@ export class DocTable {
         );
       }
     const { collection, regionStamped, noRegion } = this.spec;
+    for (const path of this.spec.notKept ?? [])
+      if (hasPath(d, path)) {
+        deletePath(d, path);
+        note(`${collection}: ${path} is not carried`);
+      }
     if (regionStamped && (noRegion || !hasPath(d, REGION_PATH))) {
       const region = JSON.stringify(rowRegion());
       if (!hasPath(d, REGION_PATH))

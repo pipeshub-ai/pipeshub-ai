@@ -114,7 +114,11 @@ export const DURABLE_RUN_TABLES: DocTableSpec[] = [
     columns: [
       { col: 'last_seq', path: 'lastSeq', kind: 'int' },
       { col: 'ts', path: 'ts', kind: 'date' },
+      // set by the first redaction in the stream
+      { col: 'rev', path: 'rev', kind: 'int', nullable: true },
     ],
+    // the record index is not copied (`agentJournalRecordRefs`): a stream without the mark is indexed again
+    notKept: ['refsIndexed'],
   },
   {
     collection: 'agentJournalPayloads',

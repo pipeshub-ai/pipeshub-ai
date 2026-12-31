@@ -181,6 +181,20 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       }
     });
 
+    it('a stream counter keeps its redaction count and leaves the index mark behind, listed, so the stream is indexed again', () => {
+      const t = new DocTable(DURABLE_RUN_TABLES.find((s) => s.collection === 'sessionStreamCounters')!);
+      const counter = { _id: new ObjectId(), orgId: fx.ORG, streamId: 's1', lastSeq: 2, ts: new Date(0), region: 'default', refsIndexed: true };
+      for (const extra of [{}, { rev: 4 }]) {
+        const src = sourceDoc({ ...counter, ...extra }, 'sessionStreamCounters');
+        const notes: string[] = [];
+        const back = t.docOf(asStored(t.rowOf(src)));
+        expect(canonicalText(back)).to.equal(canonicalText(t.expectedDoc(src, (n) => notes.push(n))));
+        expect(back).to.not.have.property('refsIndexed');
+        expect(back.rev).to.equal((extra as { rev?: number }).rev);
+        expect(notes).to.deep.equal(['sessionStreamCounters: refsIndexed is not carried']);
+      }
+    });
+
     it('a control-plane document, which MongoDB never stamps, comes back without a region', () => {
       const t = new DocTable(CONTROL_PLANE_TABLES.find((s) => s.collection === 'cpGrants')!);
       const src = sourceDoc({ _id: `${fx.ORG}:agent:a1`, orgId: fx.ORG, subject: 'agent:a1', entries: [], revision: 1 }, 'cpGrants');
@@ -190,13 +204,14 @@ describe('docstore-migrate carriers without a database (R45-CARRY)', () => {
       expect(notes).to.deep.equal([]);
     });
 
-    it('a table says its documents carry a region exactly when their model stamps one and no doc or column of its own holds it', () => {
+    it('a table says its documents may carry a region when their model stamps one and no doc or column of its own holds it', () => {
       const stamped = new Map(Object.values(mongoose.models).map((m) => [m.collection.name, m.schema.pathType('region') === 'real']));
       const specs = [AUDIT_TABLES, CONTROL_PLANE_TABLES, DATA_KEY_AND_WORKSPACE_TABLES, DURABLE_RUN_TABLES, ERASURE_TABLES, LEDGER_TABLES, PEOPLE_TABLES].flat();
       const bare = specs.filter((s) => !s.doc && !(s.columns ?? []).some((c) => c.path === 'region'));
       expect(bare.filter((s) => s.regionStamped)).to.have.length(14);
       expect(bare.filter((s) => !stamped.has(s.collection))).to.deep.equal([]);
-      // the audit linker creates the heads through the driver, past the model that would stamp them
+      // A marked table takes a document with or without a region, an unmarked one only without. The audit linker, the only writer of the
+      // heads, goes past the model that would stamp them. So do the stream counters, Inbox settings and admission quotas; they stay marked.
       stamped.set('agentAuditHeads', false);
       for (const s of bare) expect(s.regionStamped ?? false, s.collection).to.equal(stamped.get(s.collection));
       expect(specs.filter((s) => !bare.includes(s) && s.regionStamped)).to.deep.equal([]);

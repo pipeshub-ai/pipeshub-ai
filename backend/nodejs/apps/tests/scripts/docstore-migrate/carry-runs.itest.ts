@@ -219,6 +219,8 @@ function seed(): Record<string, Doc[]> {
         streamId: STREAM,
         lastSeq: 2,
         ts: new Date('2026-11-01T10:00:01.000Z'),
+        refsIndexed: true,
+        rev: 4,
       },
     ],
     agentJournalPayloads: [
@@ -486,6 +488,12 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           'agentEventCounters: absent journalFeatures read as []': 1,
           'agentEventCounters: absent actors read as []': 1,
           'agentEventCounters: absent region read as "default"': 2,
+        });
+        expect(
+          v.find((x) => x.collection === 'sessionStreamCounters')?.transforms,
+        ).to.deep.equal({
+          'sessionStreamCounters: refsIndexed is not carried': 1,
+          'sessionStreamCounters: absent region read as "default"': 1,
         });
         expect(
           v.find((x) => x.collection === 'agentAdmissionQuotas')?.transforms,
