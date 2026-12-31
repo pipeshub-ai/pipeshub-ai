@@ -686,6 +686,9 @@ async def upload_records_to_folder(
         )
 
         if not result or result.get("success") is False:
+            if (result or {}).get("code") in (403, 404):
+                # These reasons name the collection, which the calling app's limit may leave out.
+                await refuse_outside_connection(request, request.app.state.graph_provider, org_id, user_id, kb_id)
             _raise_refusal(result)
 
         # Publish batch events

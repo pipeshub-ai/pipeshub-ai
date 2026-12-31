@@ -59617,8 +59617,9 @@ paths:
           required: false
           description: |
             Target folder ID. Omit to upload to the KB root. A folder that is not in this
-            knowledge base is answered `404`; a token limited to certain knowledge gets `403`
-            there instead.
+            knowledge base is answered `404`. A token limited to certain knowledge gets `403`
+            instead when its limit does not cover the folder (or, with no folder, the
+            knowledge base).
           schema:
             type: string
             minLength: 1

@@ -17,14 +17,20 @@ from fastapi import HTTPException
 from app.api.connection_limit import (
     ids_outside_connection_on_restore,
     keep_path_inside_connection,
+    refuse_new_version_outside_connection,
 )
+from app.connectors.sources.localKB.api import kb_router
 from app.connectors.sources.localKB.api.kb_router import move_record, update_record
+from app.core import org_context
 from app.modules.retrieval import selection_scope
 from app.modules.retrieval.selection_scope import (
     CONNECTION_OUTSIDE_MESSAGE,
     SelectionScope,
 )
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
 LIMIT = {"apps": [], "recordGroups": [], "records": ["picked"]}
 NODES = ("picked", "sub", "other")
@@ -227,3 +233,68 @@ async def test_a_rename_alone_is_not_asked_where_the_file_is() -> None:
         await _new_version(graph, body={"updates": {"recordName": "New"}}, service=service)
     graph.get_record_parent_info.assert_not_awaited()
     service.update_record.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["get_record_parent_info", "get_document"])
+async def test_a_folder_that_cannot_be_read_is_unavailable_not_outside(failing: str) -> None:
+    graph = _tree({"F"}, None)
+    getattr(graph, failing).side_effect = RuntimeError("graph down")
+    with pytest.raises(HTTPException) as refused:
+        await refuse_new_version_outside_connection(
+            _request(graph, "PUT", record_id="F"), graph, "org-1", "user-1", "F",
+        )
+    assert refused.value.status_code == 503 and refused.value.headers["Retry-After"] == "5"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "read"), [
+    (Neo4jProvider, "client.execute_query"),
+    (ArangoHTTPProvider, "http_client.execute_aql"),
+    (PostgresGraphProvider, "_rows"),
+])
+async def test_a_strict_parent_lookup_raises(provider: type, read: str) -> None:
+    graph = provider.__new__(provider)
+    graph.logger = MagicMock()
+    holder, _, name = read.rpartition(".")
+    if holder:
+        setattr(graph, holder, MagicMock())
+    setattr(getattr(graph, holder) if holder else graph, name, AsyncMock(side_effect=RuntimeError("down")))
+    with org_context.for_org("org-1", job="test"):
+        assert await graph.get_record_parent_info("F") is None
+        with pytest.raises(RuntimeError):
+            await graph.get_record_parent_info("F", raise_on_error=True)
+
+
+# The final upload into a folder refuses with the collection's name, which a limit may not include.
+NAMED = "The folder was not found in knowledge base 'Secret' (kb-1)."
+
+
+async def _upload_refused(monkeypatch: pytest.MonkeyPatch, code: int, limit: dict | None) -> HTTPException:
+    monkeypatch.setattr(kb_router, "_granted_documents", AsyncMock(return_value={}))
+    request = _request(_graph({"picked", "sub"}), "POST", **FOLDER)
+    request.state.user["knowledgeLimit"] = limit
+    body = {"files": [{"record": {}, "fileRecord": {}}]}
+    request.body = AsyncMock(return_value=json.dumps(body).encode())
+    request.json = AsyncMock(return_value=body)
+    service = AsyncMock()
+    service.upload_records_to_folder.return_value = {"success": False, "code": code, "reason": NAMED}
+    with pytest.raises(HTTPException) as refused:
+        await kb_router.upload_records_to_folder("kb-1", "sub", request, kb_service=service, kafka_service=AsyncMock())
+    return refused.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [403, 404])
+async def test_a_refused_upload_does_not_name_a_collection_outside_the_limit(
+    monkeypatch: pytest.MonkeyPatch, code: int,
+) -> None:
+    refused = await _upload_refused(monkeypatch, code, LIMIT)
+    assert refused.status_code == 403 and refused.detail == CONNECTION_OUTSIDE_MESSAGE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [None, {"apps": ["kb-1"], "recordGroups": [], "records": []}])
+async def test_a_refused_upload_keeps_its_words_for_others(monkeypatch: pytest.MonkeyPatch, limit: dict | None) -> None:
+    refused = await _upload_refused(monkeypatch, 404, limit)
+    assert refused.status_code == 404 and refused.detail == NAMED

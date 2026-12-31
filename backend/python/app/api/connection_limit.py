@@ -152,11 +152,18 @@ async def refuse_new_version_outside_connection(
     app's limit: a limit that only names a file reads it and adds no version to it."""
     if connection_limit(request.state.user) is None:
         return
-    # None at the root, and when the graph could not say: the collection decides, which admits no more.
-    parent = await graph_provider.get_record_parent_info(record_id)
-    parent_id = (parent or {}).get("id") or (
-        await graph_provider.get_document(record_id, CollectionNames.RECORDS.value) or {}
-    ).get("connectorId")
+
+    async def folder_now() -> str | None:
+        try:
+            parent = await graph_provider.get_record_parent_info(record_id, raise_on_error=True)
+            if parent:
+                return parent.get("id")
+            record = await graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+            return (record or {}).get("connectorId")  # at the root, the collection decides
+        except Exception as exc:
+            raise PermissionVerificationUnavailableError from exc
+
+    parent_id = await _resolved(folder_now())
     if not parent_id:
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
     await refuse_outside_connection(request, graph_provider, org_id, user_id, parent_id, fresh=True)
