@@ -50,6 +50,7 @@ async def test_a_directory_listing_keeps_to_the_repo_it_is_pinned_to() -> None:
     result = await query_code_graph_impl(graph_provider=graph, org_id=ORG, user_id=USER, connector_id=CONN,
                                          select="web/", repo="repo-1")
     listed = {d["select"] for d in result.get("directories") or []} | {f["path"] for f in result.get("files") or []}
+    assert "web/ui/" in listed, f"repo-1's own directory missing: {result}"
     assert "web/api/" not in listed, f"repo-2's directory listed under repo=repo-1: {result}"
 
 
