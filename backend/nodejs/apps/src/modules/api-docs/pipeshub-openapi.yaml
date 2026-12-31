@@ -98143,6 +98143,20 @@ paths:
                         enum: [error]
                       message:
                         type: string
+        '500':
+          description: The check of a model with the service key for background work failed in the AI service (`model_check_failed`), so the key was neither accepted nor refused. Nothing was saved; try again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    enum: [error]
+                  message:
+                    type: string
         '502':
           description: The provider failed while answering the check of a model with the service key for background work, so the key was neither accepted nor refused. Nothing was saved; try again.
           content:
