@@ -663,6 +663,7 @@ class EventProcessor:
         skip_table_enrichment: bool = False,
         allow_remote_fetch: bool = True,
         language: str | None = None,
+        redact_secrets: bool = False,
     ) -> ParseResult:
         """Parse through the parsing service. A parse the service cut by stopping, which the client could not send again,
         is handed back without an attempt while the revision's limit allows (``_drained_handback``); any other error, and
@@ -681,6 +682,7 @@ class EventProcessor:
                 **({"skip_table_enrichment": True} if skip_table_enrichment else {}),
                 **({} if allow_remote_fetch else {"allow_remote_fetch": False}),
                 **({"language": language} if language else {}),
+                **({"redact_secrets": True} if redact_secrets else {}),
             )
         except Exception as exc:
             if is_drained(exc) and not isinstance(exc, RequeueWithoutAttempt):
@@ -1665,6 +1667,7 @@ class EventProcessor:
         leave_old_copy: Callable[[], Awaitable[None]] | None = None,
         allow_remote_fetch: bool = True,
         symbols_only: bool = False,
+        redact_secrets: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """New orchestration path: parse → index → enrich via standalone services.
 
@@ -1716,6 +1719,7 @@ class EventProcessor:
                 skip_table_enrichment=plain_tables,
                 allow_remote_fetch=allow_remote_fetch,
                 language=language,
+                redact_secrets=redact_secrets,
             )
         except BaseException:
             # Only wait for a pending wait-reason write: the failure path writes the record's reason next, and a late
@@ -2620,6 +2624,7 @@ class EventProcessor:
         *,
         content_rev: str | None = None,
         scans_for_secrets: bool = False,
+        mail: bool = False,
         force_index: bool = False,
         md5: str | None = None,
         skip_over_limit_twins: bool = False,
@@ -2642,6 +2647,8 @@ class EventProcessor:
 
         ``scans_for_secrets`` records are not attached to a finished twin
         that was never scanned: its vectors and blob hold the raw content.
+        Nor, for a mail file (``mail``), to any finished twin: one indexed before
+        its decoded text was masked is marked scanned all the same.
 
         ``force_index`` (a user's Force reindex) never attaches to a twin or waits for one: nothing of the twin's
         identity is copied onto the record, which is indexed itself (a shared VRID it already holds is rebuilt, as
@@ -2774,7 +2781,7 @@ class EventProcessor:
 
         while match is not None and match.is_processed:
             decision = await self._reuse_finished_duplicate(
-                doc, match, before_reusing_status, content_rev=content_rev, scans_for_secrets=scans_for_secrets
+                doc, match, before_reusing_status, content_rev=content_rev, scans_for_secrets=scans_for_secrets, mail=mail,
             )
             if decision is not None:
                 return decision
@@ -2796,6 +2803,10 @@ class EventProcessor:
             # In flight, but for a different collection — waiting would buy
             # this record nothing, since that work leaves its own collection
             # empty.
+            return DedupDecision()
+
+        if scans_for_secrets and mail:
+            # Parked, it would take the twin's copy when the twin completes, and that copy is not known to be masked.
             return DedupDecision()
 
         if not await self._twin_shares_parser(doc, match.record):
@@ -2865,6 +2876,7 @@ class EventProcessor:
                 before_reusing_status,
                 content_rev=content_rev,
                 scans_for_secrets=scans_for_secrets,
+                mail=mail,
             ) or DedupDecision()
         if will_promote_queued_copies(twin, enrichment_live_after_ms):
             return DedupDecision(skip_indexing=True)
@@ -2943,17 +2955,19 @@ class EventProcessor:
         *,
         content_rev: str | None = None,
         scans_for_secrets: bool = False,
+        mail: bool = False,
     ) -> DedupDecision | None:
         """None when the stored copy of the duplicate is not known to be of this record's content."""
         attached_vrid = match.record.get("virtualRecordId")
         keeps_old_copy = False
 
-        if scans_for_secrets and match.record.get("secretsRedacted") is None:
+        if scans_for_secrets and (mail or match.record.get("secretsRedacted") is None):
             # Indexed before redaction existed: reusing it would keep the
             # secrets searchable for good. Rebuilding a shared VRID redacts
-            # the twin's copy too.
+            # the twin's copy too. A mail's copy may predate the masking of its
+            # decoded text, and nothing on the record says which.
             self.logger.info(
-                "Duplicate %s was never scanned for secrets; indexing %s instead of reusing it",
+                "Duplicate %s is not known to be scanned for secrets; indexing %s instead of reusing it",
                 _record_key(match.record), _record_key(doc),
             )
             return DedupDecision(
@@ -3713,6 +3727,7 @@ class EventProcessor:
                 dedup_decision = DedupDecision() if store_only or judged.symbols_only else await within_dedup_budget(self._check_duplicate_by_md5(
                     file_content, doc, before_reusing_status=before_reusing_status,
                     content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5 or envelope_md5,
+                    mail=dispatch is not None and dispatch.route in (Route.MSG, Route.EML),
                     skip_over_limit_twins=skip_over_limit_twins, spool=spool,
                     # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
                     # identity is never copied onto it before the decision is made.
@@ -4310,6 +4325,8 @@ class EventProcessor:
                     leave_old_copy=leave_old_copy,
                     allow_remote_fetch=not record_is_push_origin(doc),
                     symbols_only=reads_as_code_file and plan.symbols_only,
+                    # A mail's text is decoded by the service's reader, where the scan of the bytes above cannot see it.
+                    redact_secrets=scans_for_secrets and route in (Route.MSG, Route.EML),
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None
@@ -4763,6 +4780,7 @@ class EventProcessor:
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
                     extension=route.value,
+                    redact_secrets=scans_for_secrets,
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

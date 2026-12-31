@@ -510,6 +510,22 @@ async def test_parse_forwards_file_path_when_given() -> None:
 
 
 @pytest.mark.asyncio
+async def test_parse_asks_for_masked_mail_text_only_when_told() -> None:
+    client = ParsingClient(service_url="http://fake-parsing:8092", max_retries=1)
+
+    with patch.object(
+        client,
+        "_post_multipart",
+        new=AsyncMock(return_value=_make_response(200, _success_response())),
+    ) as post:
+        await client.parse(file_content=b"mail", record_name="a.eml", extension="eml", redact_secrets=True)
+        assert post.await_args.kwargs["data"]["redact_secrets"] == "true"
+
+        await client.parse(file_content=b"mail", record_name="a.eml", extension="eml")
+        assert "redact_secrets" not in post.await_args.kwargs["data"]
+
+
+@pytest.mark.asyncio
 async def test_a_pdf_gets_a_read_timeout_from_its_own_budget() -> None:
     """The client-wide read timeout is sized from the generic record budget
     and capped at one Docling batch, so a long filing died there whatever its

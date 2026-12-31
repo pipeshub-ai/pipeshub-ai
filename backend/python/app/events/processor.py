@@ -2234,15 +2234,16 @@ class Processor:
     async def process_msg_document(
         self, recordName: str, recordId: str, version: int, source: str, orgId: str, msg_binary: bytes | str,
         virtual_record_id: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
-        extension: str = "msg",
+        extension: str = "msg", *, redact_secrets: bool = False,
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list."""
+        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list. ``redact_secrets``
+        masks secrets in the decoded text, which the scan of the file's bytes cannot see."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
         note_parse(extension)
         try:
             # A damaged file raises UnreadableFileError, which comes back from the worker intact.
             html = await asyncio.to_thread(
-                parse_pool.run_blocking, MAIL_TO_HTML[extension], content,
+                parse_pool.run_blocking, MAIL_TO_HTML[extension], content, redact_secrets,
                 label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
             )
         except UnreadableFileError as unreadable:

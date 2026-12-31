@@ -81,6 +81,16 @@ describe('describeConnectorProgress', () => {
     expect(describeIt(view({ status: 'SYNCING', run: run({ unit: { kind: 'site', done: 1, total: 3 } }) })).text).not.toContain('leftOut');
   });
 
+  it('tells what is not published apart from what the filters leave out', () => {
+    const text = (filtered: number, unpublished: number) => describeIt(view({
+      status: 'SYNCING', run: run({ counts: { ...counts, filtered }, filteredByReason: { unpublished } }),
+    })).text;
+    expect(text(40, 40)).toContain('run.unpublished {"n":40}');
+    expect(text(40, 40)).not.toContain('leftOut');
+    expect(text(42, 40)).toContain('run.leftOut {"n":2}');
+    expect(text(42, 40)).toContain('run.unpublished {"n":40}');
+  });
+
   it('never claims 100% while a sync is still running', () => {
     const line = describeIt(view({ status: 'SYNCING', run: run({ expectedTotal: 10, counts: { ...counts, found: 10 } }) }));
     expect(line.percent).toBe(99);
