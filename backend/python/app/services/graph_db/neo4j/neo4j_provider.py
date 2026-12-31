@@ -11189,28 +11189,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     async def get_user_apps(self, user_id: str, transaction: str | None = None) -> list:
         """The Apps this user (by graph key) passes the connector gate for, in
         their own org. Callers pass no org, so it is the user's."""
-        try:
-            query = f"""
-            MATCH (u:User {{id: $user_id}})
-            WITH u, u.orgId AS gateOrg
-            {self._kh_gate_cypher(org="gateOrg", carry="gateOrg")}
-            UNWIND gatedApps AS appId
-            MATCH (app:App {{id: appId}})
-            WITH DISTINCT app
-            RETURN properties(app) AS app
-            """
-            # Seconds to plan, over one user: through `_kh_query` a request keeps the cached plan and requests that meet share the planning.
-            results = await self._kh_query(query, parameters={"user_id": user_id}, txn_id=transaction)
-
-            apps = []
-            for r in results:
-                if r.get("app"):
-                    app_dict = dict(r["app"])
-                    apps.append(self._neo4j_to_arango_node(app_dict, CollectionNames.APPS.value))
-
-            return apps
-        except Exception:
-            raise
+        org_id = await self._kh_org_of_user(user_id, transaction)
+        return await self._kh_gated_apps(user_id, org_id, transaction) if org_id else []
 
     async def _get_user_app_ids(self, user_id: str, org_id: str | None = None) -> list[str]:
         try:
@@ -25585,15 +25565,28 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         RETURN granteeIds AS grantees, gatedApps
         """
 
+    async def _kh_org_of_user(self, user_key: str, transaction: str | None) -> str | None:
+        """The ``orgId`` of the user node, for a gate that is asked without an org."""
+        rows = await self._kh_query(
+            "MATCH (u:User {id: $user_key}) RETURN u.orgId AS org_id", parameters={"user_key": user_key}, txn_id=transaction)
+        return rows[0].get("org_id") if rows else None
+
+    async def _kh_gated_app_ids(self, user_key: str, org_id: str, transaction: str | None) -> list[str]:
+        """The ids of the Apps of ``org_id`` this user passes the connector gate for, each once, by the gate's shared statement: read with
+        the Apps in one statement, the gate would need a long plan of its own."""
+        gate = await self._kh_query(
+            self._kh_gate_statement(), parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        )
+        return list(dict.fromkeys(a for a in (gate[0].get("gatedApps") or [] if gate else []) if a))
+
     async def get_gated_apps(
         self, user_key: str, org_id: str, transaction: str | None = None,
     ) -> list[dict]:
         """The App nodes of ``org_id`` this user passes the connector gate for."""
-        # The gate by its shared statement, then the Apps by id: read in one statement, they would need a long plan of their own.
-        gate = await self._kh_query(
-            self._kh_gate_statement(), parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
-        )
-        app_ids = list(dict.fromkeys(a for a in (gate[0].get("gatedApps") or [] if gate else []) if a))
+        return await self._kh_gated_apps(user_key, org_id, transaction)
+
+    async def _kh_gated_apps(self, user_key: str, org_id: str, transaction: str | None) -> list[dict]:
+        app_ids = await self._kh_gated_app_ids(user_key, org_id, transaction)
         if not app_ids:
             return []
         rows = await self._kh_query(
@@ -27078,21 +27071,36 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 f" AND ({self._kh_inherits(c, p, state=state)} OR ({rule} = 'OPEN' AND {c}.id IN $grantedIds))")
 
     @staticmethod
+    def _kh_v3_reach_step(child: str, parent: str, rel: str, *, hop: str, hierarchy: str) -> str:
+        """The test of one step of the reach `_kh_v3_reach_pattern` defines, from ``child`` up to ``parent`` over ``rel``: a hierarchy edge that
+        passes ``hop`` and whose upper end is no declared group of this App. ``app`` must be in scope."""
+        return (f"{rel}.relationshipType {hierarchy} AND {hop}"
+                f" AND NOT ({parent}:RecordGroup AND coalesce({parent}.permissionModel, '') = 'RECORD_GROUP_LEVEL'"
+                f" AND coalesce({parent}.connectorId, '') = app.id)")
+
+    @staticmethod
     def _kh_v3_reach_pattern(
         v: str, *, hop: str, hierarchy: str, child: str = "kh_oc", parent: str = "kh_op", rel: str = "kh_ou", top: str = "kh_ot",
     ) -> str:
         """The one definition of the reach a browse of ``v`` starts with (`fromApp`): the routes up the hierarchy from ``v``, each hop of which passes
         ``hop`` (written over ``child`` and ``parent``) and none of which crosses a declared group of this App. The pattern alone: a route reaches the
         App where ``top`` is ``app``. ``app`` must be in scope."""
-        return (f"({v}) (({child})<-[{rel}:NODE_RELATION]-({parent}) WHERE {rel}.relationshipType {hierarchy} AND {hop}"
-                f" AND NOT ({parent}:RecordGroup AND coalesce({parent}.permissionModel, '') = 'RECORD_GROUP_LEVEL'"
-                f" AND coalesce({parent}.connectorId, '') = app.id)){{1,50}} ({top})")
+        step = Neo4jProvider._kh_v3_reach_step(child, parent, rel, hop=hop, hierarchy=hierarchy)
+        return f"({v}) (({child})<-[{rel}:NODE_RELATION]-({parent}) WHERE {step}){{1,50}} ({top})"
 
     @staticmethod
     def _kh_v3_row_from_app(v: str, *, hop: str, hierarchy: str) -> str:
         """Whether a browse of ``v`` starts from the App (`_kh_v3_reach_pattern`, ``hop`` written over ``kh_oc`` child and ``kh_op`` parent): what a
         row's arrow, a stub's way below it and the listing of a stub read, so that each lists what opening the node lists."""
         return f"EXISTS {{ MATCH {Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)} WHERE kh_ot = app }}"
+
+    @staticmethod
+    def _kh_v3_row_from_app_by_level(v: str, *, hop: str, hierarchy: str) -> str:
+        """`_kh_v3_row_from_app`, with the nodes that pattern ends in read a level at a time (`_kh_v3_reached`): matched as a path, the planner may
+        start at the App and expand all that lies below it, and two parents at many levels make the routes exponential. For the flat listing, whose
+        rows lie at any depth; the text is longer, so a browse, whose page statement names this many times, keeps the pattern."""
+        step = Neo4jProvider._kh_v3_reach_step("kh_oc", "kh_op", "kh_ou", hop=hop, hierarchy=hierarchy)
+        return f"coalesce(app IN {Neo4jProvider._kh_v3_reached(v, step, 'o', child='kh_oc', parent='kh_op', rel='kh_ou')}, false)"
 
     def _kh_v3_child_rule(
         self, c: str, p: str, *, from_app: str, opens: str, state: bool, grant_once: bool = False, parent_reached: str = "false",
@@ -28354,7 +28362,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         def walked_from_app(v: str) -> str:
             """What a browse of ``v`` itself would start from (`fromApp`): a row below two parents may be reached from the App by one and not the
             other, so it is the row's own, not that of the folder it is listed under."""
-            return self._kh_v3_row_from_app(
+            row_from_app = self._kh_v3_row_from_app_by_level if flatten else self._kh_v3_row_from_app
+            return row_from_app(
                 v, hop=self._kh_v3_granted_hop("kh_oc", "kh_op", state=state, grant_once=grant_once, opens=app_opens), hierarchy=hierarchy)
         deleted, hides = self._kh_deleted, self._kh_hides
         hop = self._kh_v3_granted_hop("ca", "pa", state=state, grant_once=probe is not None and listing_by_probe)
@@ -28559,15 +28568,18 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             RETURN collect(DISTINCT mb) AS belowDeclared
         }}
 
+        // From the viewer's grants, each found by id, not from every node of the App. A seed is a node of this App, so the grants
+        // in the other connectors (`$kh_cross`) hold none.
         CALL (app, regionA, declaredScope, belowDeclared) {{
-            MATCH (sd:Record|RecordGroup)
+            UNWIND $grantedIds AS kh_gid
+            {_cypher_by_id("sd", "Record|RecordGroup", "kh_gid")}
+            WITH app, regionA, declaredScope, belowDeclared, sd
             WHERE sd.connectorId = app.id
               AND NOT {deleted("sd", state=state)}
               AND coalesce(sd.accessRule, 'OPEN') = 'OPEN'
               AND NOT sd IN regionA
               AND NOT sd IN belowDeclared
               AND NOT sd IN declaredScope
-              AND sd.id IN $grantedIds
               AND NOT {self._kh_v3_hidden_above("sd", "s")}
               AND NOT {self._kh_v3_in_hidden_group("sd", "sm")}
             RETURN collect(DISTINCT sd) AS seeds

@@ -51,6 +51,25 @@ def _listing(statements: list[tuple[str, dict]]) -> tuple[str, dict]:
 
 
 @pytest.mark.asyncio
+async def test_neo4j_the_full_listing_finds_its_seeds_from_the_grants_not_from_every_node() -> None:
+    """The seeds are among the viewer's grants: read from the connector, each of its nodes was read and compared."""
+    query, params = _listing(await _statements(_neo4j([]), None))
+    seeds = query[query.index("AS belowDeclared"):query.index("AS seeds")]
+    assert params["kh_lists"]["grantedIds"] == ["g1"]
+    assert "UNWIND $kh_lists.grantedIds AS kh_gid" in seeds and "MATCH (sd:Record|RecordGroup {id: kh_gid})" in seeds
+    assert "MATCH (sd:Record|RecordGroup)" not in seeds and "sd.connectorId = app.id" in seeds
+
+
+@pytest.mark.asyncio
+async def test_neo4j_a_flat_page_reads_the_reach_of_its_rows_a_level_at_a_time() -> None:
+    provider = _neo4j([])
+    provider.client.execute_query.side_effect = None
+    provider.client.execute_query.return_value = [{"rows": [{"id": "r1"}], "total": 1, "nRecord": 1, "nFolder": 0, "nGroup": 0, "ids": [], "found": []}]
+    arrows = next(q for q, _ in await _statements(provider, None) if "AS kh_row_from_app" in q and "AS has" in q)
+    assert "coalesce(app IN reduce(kh_wo = {f: [node], s: []}" in arrows and "(kh_ot) WHERE kh_ot = app" not in arrows
+
+
+@pytest.mark.asyncio
 async def test_neo4j_a_name_search_matches_names_before_it_lists() -> None:
     provider = _neo4j(["r1", "r2"])
     statements = await _statements(provider, {"search_query": "Shipping"})

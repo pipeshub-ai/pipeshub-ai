@@ -372,11 +372,16 @@ async def test_a_granted_node_whose_route_ends_at_a_node_with_no_id_is_still_a_s
     assert await w.g._kh_v3_app_seeds(w.app, [f"x-noid-{w.run}"], [], state=False, transaction=None, cross=None) == []     # now the App reaches it, through a node with no id
 
 
+def _reached_by_a_path(v: str, *, hop: str) -> str:
+    """Whether a path of 1 to 50 steps up from ``v`` ends at the App: the reference for the level-by-level reads."""
+    return Neo4jProvider._kh_v3_row_from_app(v, hop=hop, hierarchy="IN ['PARENT_CHILD', 'ATTACHMENT']")
+
+
 async def _seeds_by_the_per_node_walk(w, app: str, granted: list[str], *, state: bool = False) -> set[str]:
     """What the seeds read answered before it read the hierarchy a level at a time: for each granted node that no cheap test admits, an `EXISTS` walk of 1 to
-    50 steps from it to the App (`_kh_v3_row_from_app`), built from the provider's own pieces. The reference for the level-by-level read."""
+    50 steps from it to the App (`_reached_by_a_path`), built from the provider's own pieces. The reference for the level-by-level read."""
     hop = w.g._kh_v3_granted_hop("kh_oc", "kh_op", state=state, navigation=False, opens=_CYPHER_APP_OPENS)
-    row = Neo4jProvider._kh_v3_row_from_app("s", hop=hop, hierarchy="IN ['PARENT_CHILD', 'ATTACHMENT']")
+    row = _reached_by_a_path("s", hop=hop)
     query = f"""
     MATCH (app:App {{id: $app_id}})
     CALL (app) {{
@@ -469,6 +474,43 @@ async def test_the_level_by_level_read_gives_the_per_node_walks_answer_in_genera
         finally:
             await w.g.client.execute_query("MATCH (n) WHERE n.id STARTS WITH $p OR n.id = $a DETACH DELETE n", parameters={"p": f"{app}-", "a": app})
     assert not differing, differing
+
+
+@pytest.mark.parametrize("state", [False, True], ids=["derived", "listing-state"])
+async def test_a_rows_own_reach_read_a_level_at_a_time_is_the_path_matchs_in_generated_worlds(fresh_w, state: bool) -> None:
+    """Every node of the worlds above, for the hop a flat page's row reads, against the path match it replaced."""
+    w = fresh_w
+    hop = w.g._kh_v3_granted_hop("kh_oc", "kh_op", state=state, opens=_CYPHER_APP_OPENS)
+    row = Neo4jProvider._kh_v3_row_from_app_by_level("n", hop=hop, hierarchy="IN ['PARENT_CHILD', 'ATTACHMENT']")
+    seen = {True: 0, False: 0}
+    for seed in range(88_000, 88_030):
+        app = f"dapp-{w.run}-{seed}"
+        nodes, edges, inherits, granted = _world(seed, app)
+        await _load_world(w, seed, app, nodes, edges, inherits)
+        try:
+            rows = await w.g._kh_query(
+                f"MATCH (app:App {{id: $app_id}}) UNWIND $ids AS id MATCH (n:Record {{id: id}}) "
+                f"RETURN id, {row} AS got, {_reached_by_a_path('n', hop=hop)} AS want",
+                parameters={"app_id": app, "ids": [n["id"] for n in nodes], "grantedIds": granted, "kh_cross": None})
+            assert len(rows) == len(nodes) and [r["id"] for r in rows if r["got"] is not r["want"]] == [], seed
+            for r in rows:
+                seen[r["want"]] += 1
+        finally:
+            await w.g.client.execute_query("MATCH (n) WHERE n.id STARTS WITH $p OR n.id = $a DETACH DELETE n", parameters={"p": f"{app}-", "a": app})
+    assert min(seen.values()) > 50, seen
+
+
+async def test_a_rows_own_reach_costs_the_edges_above_it_not_its_routes(fresh_w) -> None:
+    """A row below 24 levels of two parents each, under an App whose top level the viewer may not pass: 2^24 routes, none of which ends at the App."""
+    w = fresh_w
+    flat = await _ladder(w, 2, 24)
+    await w.g.client.execute_query("MATCH (n:Record) WHERE n.id IN $top SET n.accessRule = 'STRICT'", parameters={"top": flat[:2]})
+    await w.g.client.execute_query(
+        "MATCH (p:Record)-[:NODE_RELATION]->(c:Record) WHERE p.id IN $ids AND c.id IN $ids CREATE (c)-[:INHERIT_PERMISSIONS]->(p)", parameters={"ids": flat})
+    hop = w.g._kh_v3_granted_hop("kh_oc", "kh_op", state=False, opens=_CYPHER_APP_OPENS).replace("$grantedIds", "[]")
+    row = Neo4jProvider._kh_v3_row_from_app_by_level("n", hop=hop, hierarchy="IN ['PARENT_CHILD', 'ATTACHMENT']")
+    hits = await _hits_of([(f"MATCH (app:App {{id: $a}}) MATCH (n:Record {{id: $n}}) RETURN {row} AS reached", {"a": w.app, "n": flat[-1]})])
+    assert hits < 5000, hits
 
 
 async def test_a_node_deeper_than_the_bound_stays_a_seed_when_another_granted_node_is_near_the_app(fresh_w) -> None:

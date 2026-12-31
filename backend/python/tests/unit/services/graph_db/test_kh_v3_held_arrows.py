@@ -382,6 +382,10 @@ def test_every_listing_reads_the_reach_browse_start_reads() -> None:
     assert _aql_reach_walk("kh_n", "kh_o") in slim and _aql_reach_walk("kh_sc", "kh_o") in slim and "OUTBOUND @kh_start" in slim
     pattern = Neo4jProvider._kh_v3_reach_pattern("node", hop="HOP", hierarchy="IN ['PARENT_CHILD']")
     assert pattern in Neo4jProvider._kh_v3_row_from_app("node", hop="HOP", hierarchy="IN ['PARENT_CHILD']")
+    # The flat listing asks the same step a level at a time, never a path match that ends at the App: that one follows every route.
+    step = Neo4jProvider._kh_v3_reach_step("kh_oc", "kh_op", "kh_ou", hop="HOP", hierarchy="IN ['PARENT_CHILD']")
+    own = Neo4jProvider._kh_v3_row_from_app_by_level("node", hop="HOP", hierarchy="IN ['PARENT_CHILD']")
+    assert step in pattern and step in own and "EXISTS" not in own and "kh_ot" not in own and "range(1, 50)" in own
 
 
 def test_arangodb_stub_way_below_reads_the_reach_of_the_browse_and_a_filed_stub_stays_strict() -> None:
