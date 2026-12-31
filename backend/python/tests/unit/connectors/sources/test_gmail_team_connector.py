@@ -1394,7 +1394,7 @@ class TestExtractBodyFromPayload:
             "mimeType": "text/html",
             "body": {"data": base64.urlsafe_b64encode(b"<p>Hello</p>").decode()},
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == base64.urlsafe_b64encode(b"<p>Hello</p>").decode()
 
     def test_direct_text_plain(self, connector):
@@ -1402,7 +1402,7 @@ class TestExtractBodyFromPayload:
             "mimeType": "text/plain",
             "body": {"data": base64.urlsafe_b64encode(b"Hello plain").decode()},
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result != ""
 
     def test_nested_parts_prefers_html(self, connector):
@@ -1416,7 +1416,7 @@ class TestExtractBodyFromPayload:
                 {"mimeType": "text/html", "body": {"data": html_data}},
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == html_data
 
     def test_nested_parts_fallback_to_plain(self, connector):
@@ -1428,12 +1428,12 @@ class TestExtractBodyFromPayload:
                 {"mimeType": "text/plain", "body": {"data": plain_data}},
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == plain_data
 
     def test_empty_payload(self, connector):
         payload = {"mimeType": "multipart/mixed", "body": {}}
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == ""
 
     def test_deeply_nested(self, connector):
@@ -1451,12 +1451,12 @@ class TestExtractBodyFromPayload:
                 },
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == data
 
     def test_no_body_data(self, connector):
         payload = {"mimeType": "text/html", "body": {}}
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == ""
 
 

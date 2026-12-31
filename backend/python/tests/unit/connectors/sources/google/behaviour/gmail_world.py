@@ -53,10 +53,11 @@ class Message:
     attachments: list[dict[str, Any]] = field(default_factory=list)
     deleted: bool = False
     history_id: int = 0
+    body_mime: str = "text/html"
 
     def resource(self) -> dict[str, Any]:
         parts: list[dict[str, Any]] = [
-            {"partId": "0", "mimeType": "text/html", "filename": "", "body": {"size": len(self.body_html), "data": b64(self.body_html.encode())}}
+            {"partId": "0", "mimeType": self.body_mime, "filename": "", "body": {"size": len(self.body_html), "data": b64(self.body_html.encode())}}
         ]
         for n, att in enumerate(self.attachments, start=1):
             parts.append({
@@ -128,6 +129,7 @@ class GmailWorld:
         labels: Optional[list[str]] = None,
         date_ms: int = 1_700_000_000_000,
         body: str = "<p>hi</p>",
+        body_mime: str = "text/html",
         attachments: Optional[list[tuple[str, str, bytes]]] = None,
     ) -> Message:
         """Put a message in ``owner``'s mailbox; ``labels`` default to INBOX, or SENT when ``owner`` sent it."""
@@ -139,6 +141,7 @@ class GmailWorld:
             internal_date=date_ms,
             headers={"Subject": subject, "From": sender, "To": to or owner, "Message-ID": f"<{message_id}@mail>"},
             body_html=body,
+            body_mime=body_mime,
             attachments=[
                 {"filename": name, "mime": mime, "data": data, "attachment_id": f"att-{next(self._attachment_ids)}"}
                 for name, mime, data in (attachments or [])

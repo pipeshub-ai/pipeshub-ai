@@ -238,7 +238,7 @@ class TestProcessAttachment:
 class TestExtractBody:
     def test_html(self, connector):
         payload = {"mimeType": "text/html", "body": {"data": "SEVMTE8="}}
-        assert connector._extract_body_from_payload(payload) == "SEVMTE8="
+        assert connector._extract_body_from_payload(payload)[0] == "SEVMTE8="
 
     def test_parts_html_first(self, connector):
         payload = {
@@ -248,10 +248,10 @@ class TestExtractBody:
                 {"mimeType": "text/html", "body": {"data": "h"}},
             ],
         }
-        assert connector._extract_body_from_payload(payload) == "h"
+        assert connector._extract_body_from_payload(payload)[0] == "h"
 
     def test_empty(self, connector):
-        assert connector._extract_body_from_payload({"mimeType": "text/html", "body": {}}) == ""
+        assert connector._extract_body_from_payload({"mimeType": "text/html", "body": {}}) == ("", "")
 
 
 class TestNotImplementedMethods:

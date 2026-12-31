@@ -133,7 +133,7 @@ def _make_gmail_message(
 class TestExtractBodyFromPayloadExtended:
     def test_no_parts_no_body(self):
         connector = _make_connector()
-        assert connector._extract_body_from_payload({}) == ""
+        assert connector._extract_body_from_payload({}) == ("", "")
 
     def test_nested_multipart(self):
         connector = _make_connector()
@@ -155,7 +155,7 @@ class TestExtractBodyFromPayloadExtended:
                 },
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         # Should prefer HTML
         assert result == base64.urlsafe_b64encode(b"<b>HTML</b>").decode()
 
@@ -166,7 +166,7 @@ class TestExtractBodyFromPayloadExtended:
             "mimeType": "text/plain",
             "body": {"data": encoded},
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == encoded
 
 

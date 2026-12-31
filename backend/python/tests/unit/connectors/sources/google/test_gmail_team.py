@@ -1666,12 +1666,12 @@ class TestExtractBodyFromPayload:
     def test_html_body(self, connector_fullcov):
         body_data = base64.urlsafe_b64encode(b"<p>Hello</p>").decode()
         payload = {"mimeType": "text/html", "body": {"data": body_data}}
-        assert connector_fullcov._extract_body_from_payload(payload) == body_data
+        assert connector_fullcov._extract_body_from_payload(payload)[0] == body_data
 
     def test_plain_body(self, connector_fullcov):
         body_data = base64.urlsafe_b64encode(b"Hello").decode()
         payload = {"mimeType": "text/plain", "body": {"data": body_data}}
-        assert connector_fullcov._extract_body_from_payload(payload) == body_data
+        assert connector_fullcov._extract_body_from_payload(payload)[0] == body_data
 
     def test_nested_parts_html_preferred(self, connector_fullcov):
         html_data = base64.urlsafe_b64encode(b"<p>Hi</p>").decode()
@@ -1684,10 +1684,10 @@ class TestExtractBodyFromPayload:
                 {"mimeType": "text/html", "body": {"data": html_data}},
             ]
         }
-        assert connector_fullcov._extract_body_from_payload(payload) == html_data
+        assert connector_fullcov._extract_body_from_payload(payload)[0] == html_data
 
     def test_empty_payload(self, connector_fullcov):
-        assert connector_fullcov._extract_body_from_payload({"mimeType": "multipart/mixed", "body": {}}) == ""
+        assert connector_fullcov._extract_body_from_payload({"mimeType": "multipart/mixed", "body": {}}) == ("", "")
 
 
 class TestTestConnectionAndAccess:

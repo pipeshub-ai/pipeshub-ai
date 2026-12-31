@@ -1326,7 +1326,7 @@ class TestExtractBodyFromPayloadBranches:
                 {"mimeType": "text/plain", "body": {"data": "plain-data"}},
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "plain-data"
 
     def test_multipart_html_empty_data_returns_plain(self):
@@ -1339,7 +1339,7 @@ class TestExtractBodyFromPayloadBranches:
                 {"mimeType": "text/plain", "body": {"data": "plain-fallback"}},
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "plain-fallback"
 
     def test_deeply_nested_html(self):
@@ -1366,7 +1366,7 @@ class TestExtractBodyFromPayloadBranches:
                 }
             ],
         }
-        result = connector._extract_body_from_payload(payload)
+        result = connector._extract_body_from_payload(payload)[0]
         assert result == "deep-html"
 
 

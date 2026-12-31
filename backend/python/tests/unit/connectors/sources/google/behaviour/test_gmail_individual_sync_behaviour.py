@@ -446,6 +446,21 @@ async def test_streaming_a_mail_returns_its_html_and_an_attachment_its_bytes(mai
     assert attachment == b"a,b\n1,2\n"
 
 
+async def test_streaming_a_plain_text_mail_keeps_its_whole_text(mail: Harness) -> None:
+    mail.gmail.deliver(ME, "m1", sender=FRIEND, body_mime="text/plain",
+                       body="Ask Dana <dana@example.com> & co.\r\nDate: Friday\r\n\r\nSee <https://example.com/a>\r\n")
+    await mail.sync()
+    connector = await mail.connector_()
+
+    response = await connector.stream_record(mail.records.records["m1"])
+
+    assert response.media_type == "text/html"
+    assert (await _body(response)).decode() == (
+        "<p>Ask Dana &lt;dana@example.com&gt; &amp; co.<br/>Date: Friday</p>"
+        "<p>See &lt;https://example.com/a&gt;<br/></p>"
+    )
+
+
 async def test_streaming_a_drive_linked_attachment_downloads_it_from_drive(mail: Harness) -> None:
     mail.drive.add_item("drive-file-1", "deck.pdf", parent="root-me", owner=ME, content=b"%PDF-deck")
     link = "https://drive.google.com/file/d/drive-file-1/view?usp=drive_web"

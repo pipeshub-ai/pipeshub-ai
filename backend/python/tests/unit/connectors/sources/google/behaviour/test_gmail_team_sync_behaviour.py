@@ -1144,6 +1144,21 @@ async def test_streaming_reads_as_a_user_who_has_the_mail(ws: Harness) -> None:
     assert {r.identity for r in ws.http.requests} == {BOB}
 
 
+async def test_streaming_a_plain_text_mail_keeps_its_whole_text(ws: Harness) -> None:
+    ws.gmail.deliver(BOB, "b-1", sender=OUTSIDER, body_mime="text/plain",
+                     body="Ask Dana <dana@example.com> & co.\r\nDate: Friday\r\n\r\nSee <https://example.com/a>\r\n")
+    await ws.sync()
+    connector = await ws.connector_()
+
+    response = await connector.stream_record(ws.records.records["b-1"])
+
+    assert response.media_type == "text/html"
+    assert (await _body(response)).decode() == (
+        "<p>Ask Dana &lt;dana@example.com&gt; &amp; co.<br/>Date: Friday</p>"
+        "<p>See &lt;https://example.com/a&gt;<br/></p>"
+    )
+
+
 async def test_streaming_for_an_unknown_user_is_refused(ws: Harness) -> None:
     ws.gmail.deliver(BOB, "b-1", sender=OUTSIDER)
     await ws.sync()
