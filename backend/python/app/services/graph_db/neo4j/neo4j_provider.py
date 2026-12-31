@@ -31895,7 +31895,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     RETURN {{subject: ml.subject, fromAddress: ml.fromAddress, fromDomain: ml.fromDomain,
                              toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
                              recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
-                             isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId}} LIMIT 1
+                             isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
+                             recipientsPartial: ml.recipientsPartial}} LIMIT 1
                   }}),
                   file: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
