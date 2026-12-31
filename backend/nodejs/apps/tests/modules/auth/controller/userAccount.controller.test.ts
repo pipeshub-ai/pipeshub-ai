@@ -1312,6 +1312,7 @@ describe('UserAccountController', () => {
       expect(next.called).to.be.false;
       expect(mockMailService.sendMail.calledOnce).to.be.true;
       expect(mockMailService.sendMail.firstCall?.args[0]?.usersMails).to.deep.equal(['test@test.com']);
+      expect(mockMailService.sendMail.firstCall?.args[0]?.subject).to.include('Set your password');
       expect(res.status.calledWith(200)).to.be.true;
     });
 
@@ -1848,6 +1849,22 @@ describe('UserAccountController', () => {
           process.env.PASSWORD_RESET_LINK_EXPIRY = original;
         }
       }
+    });
+
+    it('says set, not reset, only when asked for a first password', async () => {
+      const user = { _id: 'u1', email: 'user@example.com', orgId: 'o1', fullName: 'Test User' };
+      sinon.stub(Org, 'findOne').resolves({ shortName: 'TestOrg' } as any);
+      mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+
+      await controller.sendForgotPasswordEmail(user);
+      await controller.sendForgotPasswordEmail(user, true);
+
+      const reset = mockMailService.sendMail.firstCall.args[0];
+      const setup = mockMailService.sendMail.secondCall.args[0];
+      expect(reset.subject).to.include('Reset your password');
+      expect(reset.templateData.setup).to.equal(false);
+      expect(setup.subject).to.include('Set your password');
+      expect(setup.templateData.setup).to.equal(true);
     });
 
     it('should send email and return status 200', async () => {

@@ -665,6 +665,7 @@ export class UserAccountController {
       }
       await this.sendForgotPasswordEmail(
         userFindResult.data as Record<string, unknown>,
+        true,
       );
       audit('auth.password_setup.request', { outcome: 'success' });
       res.status(200).send({ data: 'mail sent' });
@@ -816,7 +817,8 @@ export class UserAccountController {
     }
   }
 
-  async sendForgotPasswordEmail(user: Record<string, any>) {
+  // `setup`: the person has no password yet, so the mail says set, not reset.
+  async sendForgotPasswordEmail(user: Record<string, any>, setup = false) {
     try {
       const { passwordResetToken, mailAuthToken } =
         jwtGeneratorForForgotPasswordLink(
@@ -839,11 +841,12 @@ export class UserAccountController {
           orgId: user.orgId?.toString(),
         },
         usersMails: [user.email],
-        subject: `${getBrandConfig().productName} | Reset your password!`,
+        subject: `${getBrandConfig().productName} | ${setup ? 'Set your password' : 'Reset your password!'}`,
         templateData: {
           orgName: org?.shortName || org?.registeredName,
           name: user.fullName,
           link: resetPasswordLink,
+          setup,
           linkLifetime: passwordResetLinkLifetime().description,
         },
       });
