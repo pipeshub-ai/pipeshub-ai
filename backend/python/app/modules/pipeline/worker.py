@@ -128,6 +128,15 @@ class StageHeldForDelete(StagePaused):
     pauses_consumer = False
 
 
+class StageTurnNotReached(StagePaused):
+    """The job waited ``TURN_WAIT_MAX_S`` for its turn among the stage's jobs: hand it back, having written nothing.
+
+    The consumer's own time limit counts that wait, so a job must leave before it is cut off, which would count as an attempt.
+    """
+
+    pauses_consumer = False
+
+
 class StageWaitsForPrecision(StagePaused):
     """A write of the stage met an index that holds another weight precision than the server serves.
 
@@ -149,6 +158,8 @@ class StageInBackoff(StagePaused):
 
 # How long a job held for a delete waits before it is delivered again.
 HELD_FOR_DELETE_DELAY_S = 60.0
+TURN_WAIT_MAX_S = 600.0
+TURN_RETRY_DELAY_S = 15.0
 
 
 class StageRetry(Exception):
@@ -316,11 +327,27 @@ class StageJobHandler:
             raise StageFailed(f"no stage named {job.stage!r} runs here", record_id=job.job_id)
         return job, self._registry.get(job.stage)
 
+    @contextlib.asynccontextmanager
+    async def _turn(self, job: StageJob, stage: Stage[Any]) -> AsyncGenerator[None, None]:
+        """The job's turn among those the stage lets work at once (``turn``, for a stage that has it)."""
+        limit = getattr(stage, "turn", None)
+        if limit is None:
+            yield
+            return
+        async with contextlib.AsyncExitStack() as held:
+            try:
+                async with asyncio.timeout(TURN_WAIT_MAX_S):
+                    await held.enter_async_context(limit())
+            except TimeoutError:
+                self._count(job.stage, "paused")
+                note(stage_outcome="paused")
+                raise StageTurnNotReached(f"stage job {job.job_id} waited for its turn", delay_s=TURN_RETRY_DELAY_S) from None
+            yield
+
     async def _handle(self, job: StageJob, stage: Stage[Any]) -> None:
-        turn = getattr(stage, "turn", None)
         try:
             # Before the claim and the stage's deadline: a job that waits for its turn is still queued and uses no time of its own.
-            async with turn() if turn is not None else contextlib.nullcontext():
+            async with self._turn(job, stage):
                 await self._handle_job(job, stage)
         except ConnectorBeingDeleted:
             # Nothing more is written: the delete removes the records and their stage states,

@@ -350,10 +350,12 @@ async def indexing(args: argparse.Namespace) -> None:
 
 def run(args: argparse.Namespace) -> None:
     args.out.mkdir(parents=True, exist_ok=True)
-    if any(args.out.iterdir()) and not (args.out / "run.json").exists():
+    ours = args.out / ".benchmark-run"  # an interrupted run leaves it too
+    if any(args.out.iterdir()) and not ours.exists():
         raise SystemExit(f"{args.out} holds files that are not an earlier run's")
     for old in args.out.iterdir():
         old.unlink()
+    ours.touch()
     replicas = 1 if args.situation == "backlog" else 2
     base = _REAL[0]()
     start = base + 14 * args.scale  # the processes import the product first

@@ -2492,29 +2492,68 @@ async def test_a_pause_with_no_output_leaves_the_one_on_the_state_while_the_stor
     assert h.state(job).paused_output == "kept-classification"
 
 
-async def test_a_job_that_waits_for_its_turn_is_still_queued_and_keeps_its_whole_time_budget() -> None:
+class _OneTurn:
+    """A stage that lets one job work at a time, and says who asked for a turn and who works."""
+
+    def __init__(self, h: _harness.WorkerHarness) -> None:
+        turns, self.asked, self.working, self.go_on = asyncio.Semaphore(1), asyncio.Semaphore(0), [], asyncio.Event()
+        self.began = asyncio.Event()
+        outer, run = self, h.stage.run
+
+        class Turn:
+            async def __aenter__(self) -> None:
+                outer.asked.release()
+                await turns.acquire()
+
+            async def __aexit__(self, *_: object) -> None:
+                turns.release()
+
+        async def first_waits(job: StageJob, io: object) -> StageResult:
+            self.working.append(job.virtual_record_id)
+            self.began.set()
+            await self.go_on.wait()
+            return await run(job, io)
+
+        h.stage.turn = Turn
+        h.stage.run = first_waits
+
+
+def _two_jobs(h: _harness.WorkerHarness) -> tuple[StageJob, StageJob]:
+    jobs = _job(virtual_record_id="vr-1"), _job(virtual_record_id="vr-2", record_ids=("rec-2",))
+    for job in jobs:
+        h.seed(job)
+    return jobs
+
+
+async def test_a_job_that_waits_for_its_turn_is_still_queued() -> None:
     """As many classify jobs are admitted as the model call cap may grow to, and fewer work: waiting for them is no run."""
     h = _Harness()
-    turns, seen = asyncio.Semaphore(1), []
-    first, second = _job(virtual_record_id="vr-1"), _job(virtual_record_id="vr-2", record_ids=("rec-2",))
-    h.seed(first)
-    h.seed(second)
-
-    class OneAtATime(type(h.stage)):  # type: ignore[misc]
-        budget_s = 0.3
-
-        def turn(self) -> asyncio.Semaphore:
-            return turns
-
-        async def run(self, job: StageJob, io: object) -> StageResult:
-            seen.append((job.virtual_record_id, h.state(second).status))
-            await asyncio.sleep(0.2)
-            return await super().run(job, io)
-
-    h.stage.__class__ = OneAtATime
-    await asyncio.gather(h.deliver(first), h.deliver(second))
-    assert seen[0] == ("vr-1", ProgressStatus.QUEUED)
+    stage, (first, second) = _OneTurn(h), _two_jobs(h)
+    deliveries = [asyncio.create_task(h.deliver(j)) for j in (first, second)]
+    await stage.asked.acquire()
+    await stage.asked.acquire()
+    await stage.began.wait()
+    assert stage.working == ["vr-1"]
+    assert (h.state(second).status, h.state(second).attempt) == (ProgressStatus.QUEUED, 0)
+    stage.go_on.set()
+    await asyncio.gather(*deliveries)
     assert [h.state(j).status for j in (first, second)] == [ProgressStatus.COMPLETED] * 2
+
+
+async def test_a_job_that_never_gets_its_turn_is_handed_back_without_an_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.pipeline import worker
+
+    h = _Harness()
+    stage, (first, second) = _OneTurn(h), _two_jobs(h)
+    working = asyncio.create_task(h.deliver(first))
+    await stage.began.wait()
+    monkeypatch.setattr(worker, "TURN_WAIT_MAX_S", 0.0)
+    with pytest.raises(worker.StageTurnNotReached) as handed_back:
+        await h.deliver(second)
+    assert isinstance(handed_back.value, RequeueWithoutAttempt)
+    assert (h.state(second).status, h.state(second).attempt) == (ProgressStatus.QUEUED, 0)
+    stage.go_on.set()
+    await working
 
 
 def test_classify_takes_its_turn_from_the_cap_on_model_calls() -> None:
