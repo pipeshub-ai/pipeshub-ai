@@ -140,7 +140,8 @@ def tile_result(outcome: RunOutcome, tile: Mapping[str, Any], facts: ViewerFacts
         return replace(said, status="partial", reason=why, lower_bound=result.total)
     if tile["type"] == "line" and result.groups_capped:
         # The months shown are the latest of those that were held: one that was not may be later than all of them.
-        return replace(said, status="partial", reason="unfinished", lower_bound=result.total)
+        # What was found is a least number only while no source is read again: then it can also be too high.
+        return replace(said, status="partial", reason="unfinished", lower_bound=None if result.not_exact else result.total)
     if result.not_exact:
         if not counts and result.value is None:  # a count shares its run with a sum, whose value this is
             return replace(said, status="partial", reason="undecided")

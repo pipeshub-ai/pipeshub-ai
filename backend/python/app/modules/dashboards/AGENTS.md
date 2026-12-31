@@ -50,6 +50,7 @@ A request carries the definition. It says what to count and nothing about who co
 | found some, not all decided or judged, or a source does not tell everybody who holds the role: a line | partial, `unfinished` | none, a lower bound |
 | the same: a count, bars, rows | partial, `at_least` | what was found |
 | the same: a sum, average, smallest, largest | partial, `unfinished` or `undecided` | none, a lower bound |
+| a line that met more months than can be held, so the latest may be missing | partial, `unfinished` | none, a lower bound; not even that while the source is read again |
 | all decided, the source being read again | partial, `source_unsettled`; `undecided` when no match holds the number | yes; none |
 | all decided | ok | yes; none where no match holds the number |
 
