@@ -526,12 +526,28 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     named = beyond[0]
     uk = org.user_key[named]
 
+    # Who opens what in PipesHub, by its own access check: the commenter line and the counts are judged over that.
+    # Jira's own answer (the simulator's access oracle) is compared too, and a difference is reported, not judged:
+    # access parity has its own harness.
+    record_of = {str(i["id"]): records[str(i["id"])]["id"] for i in issues}
+    issue_of = {rid: ext for ext, rid in record_of.items()}
+    opens: dict[str, set[str]] = {}
+    for email in readers:
+        user_id = f"user-{org.user_key[email]}"
+        admitted = await org.p.filter_accessible_record_ids(sorted(record_of.values()), user_id, org.org)
+        opens[email] = {issue_of[r] for r in admitted}
+    differ = {e: len((opens[e] ^ readers[e]) & set(record_of)) for e in readers if (opens[e] ^ readers[e]) & set(record_of)}
+    logger.warning("gate.jira_access_differs people=%d issues=%d", len(differ), sum(differ.values()))
+
     def truth_count(email: str, project: str, reader: str) -> int:
         return sum(1 for i in by_project[project] if email in _people_in(truth[i["key"]]["open"])
-                   and str(i["id"]) in readers[reader])
+                   and str(i["id"]) in opens[reader])
 
+    reader = next((e for e in opens if str(capped["id"]) in opens[e]
+                   and any(str(i["id"]) in opens[e] for i in by_project[b_key])), None)
+    assert reader, "the gate needs a member who opens the capped issue and an issue of the other project"
     # A named commenter of the capped issue also on an issue of B the reader opens, so B's answer is not a trivial zero.
-    b_target = next(i for i in by_project[b_key] if str(i["id"]) in readers[reader])
+    b_target = next(i for i in by_project[b_key] if str(i["id"]) in opens[reader])
     await sim.mutate({"op": "comment", "issue": b_target["key"], "author": by_email[named]["account_id"]})
     await org.full_sync(jira)
     truth = (await check_jira("after one more comment"))["truth"]
@@ -543,8 +559,8 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     assert said is True
     total, said, _ = await org.ask(reader, [jira_id], {"person": {"role": "assignee", "ids": [uk]}}, in_a)
     assert said is False, "the assignee role carries the commenter line"
-    outsider = next((e for e, ids in readers.items() if str(capped["id"]) not in ids and e in org.user_key), None)
-    assert outsider, "the gate needs a person who cannot open the capped issue"
+    outsider = next((e for e in opens if str(capped["id"]) not in opens[e]), None)
+    assert outsider, "the gate needs a member who cannot open the capped issue"
     total, said, _ = await org.ask(outsider, [jira_id], _commenter(uk), in_a)
     assert said is False and total == truth_count(named, a_key, outsider), (outsider, total, said)
 
