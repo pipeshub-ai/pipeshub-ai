@@ -215,8 +215,12 @@ describe('RunInputSeal: a card reply\'s answers', () => {
 
   it('sealed answers moved to another run do not open', async () => {
     const seal = new RunInputSeal(dataKeyRing().cipher);
-    const sealed = await seal.seal(run(REPLIED));
-    expect(await rejection(seal.open({ ...sealed, runId: 'run-2' }))).to.be.instanceOf(JournalPayloadMissingError);
+    const first = await seal.seal(run(REPLIED));
+    const second = await seal.seal({ ...run(REPLIED), runId: 'run-2' });
+    // Only the answers move, so the second run's query still opens and a refusal is the answers' own run binding.
+    expect(await seal.open(second)).to.deep.equal({ ...run(REPLIED), runId: 'run-2' });
+    const moved = { ...second, input: { ...second.input, answersSealed: first.input!.answersSealed } };
+    expect(await rejection(seal.open(moved as never))).to.be.instanceOf(JournalPayloadMissingError);
   });
 
   it('a stored input still holding them in plaintext is one the boot migration seals', () => {

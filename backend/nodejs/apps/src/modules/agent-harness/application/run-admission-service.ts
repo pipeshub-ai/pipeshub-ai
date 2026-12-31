@@ -230,6 +230,11 @@ function recordDecisions(
     'notices',
     decided.notices?.length ? decided.notices : undefined,
   );
+  setOrClear(
+    command,
+    'cardAnswersRead',
+    decided.cardAnswers === true ? true : undefined,
+  );
   command.input = withoutGuardedFields(
     withOutputLocale(command.input, decided.outputLocale),
     (feature) =>

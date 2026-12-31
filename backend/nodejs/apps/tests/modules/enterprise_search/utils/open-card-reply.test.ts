@@ -3,7 +3,10 @@ import sinon from 'sinon'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
 import {
   historyOpenCardReply,
+  isCardReply,
+  NO_RECORD_OPTIONS,
   openCardReply,
+  readableHistoryToolResults,
 } from '../../../../src/libs/utils/card-options-access'
 import { buildAiChatRequest } from '../../../../src/modules/enterprise_search/utils/ai-chat-payload'
 import { buildUserQueryMessage, formatPreviousConversations, keptCardReply } from '../../../../src/modules/enterprise_search/utils/utils'
@@ -47,6 +50,21 @@ describe('text typed after a card', () => {
     expect(openCardReply(rows, 'Europe', AFTER)).to.equal(false)
   })
 
+  it('reads no card from a question call that never ran: failed, blocked or waiting for approval', () => {
+    const rows = (status?: string) => [{ messageType: 'bot_response', parts: [
+      { type: 'tool_call', toolName: 'ask_user_question', ...(status ? { status } : {}), resultPreview: 'Asking…' },
+    ] }]
+    for (const status of ['failed', 'blocked', 'awaiting_approval']) {
+      expect(openCardReply(rows(status), 'Summarise the travel policy', AFTER), status).to.equal(undefined)
+      expect(isCardReply({ messageType: 'user_query', content: 'Summarise the travel policy' }, rows(status)), status)
+        .to.equal(false)
+    }
+    for (const status of [undefined, 'completed']) {
+      expect(openCardReply(rows(status), 'Europe', AFTER), String(status)).to.equal(true)
+      expect(isCardReply({ messageType: 'user_query', content: 'Europe' }, rows(status)), String(status)).to.equal(true)
+    }
+  })
+
   it('reads a card saved whole by that, not by a preview of it cut too short to read', () => {
     const rows = [{
       messageType: 'bot_response',
@@ -55,6 +73,23 @@ describe('text typed after a card', () => {
     }]
     expect(openCardReply(rows, 'Summarise the travel policy', AFTER)).to.equal(false)
     expect(openCardReply(rows, 'Europe', BEFORE)).to.equal(true)
+  })
+
+  it('reads a card of records the run history withholds by the expiry it keeps', () => {
+    const records = {
+      ...card(EXPIRES),
+      questions: [{ uuid: 'q-1', question: 'Which one?', options: [{ id: 'r1', label: 'Option 1', recordId: 'rec-1' }] }],
+    }
+    for (const result of [records, JSON.stringify(records)]) {
+      const rows = readableHistoryToolResults(
+        [{ tool_name: 'internaltools__ask_user_question', status: 'success', result }],
+        NO_RECORD_OPTIONS,
+      )
+      expect(JSON.stringify(rows)).to.not.include('rec-1')
+      const turns = [{ role: 'user_query', content: 'Find the plan' }, { role: 'bot_response', content: '', tool_results: rows }]
+      expect(historyOpenCardReply(turns, 'Summarise the travel policy', AFTER)).to.equal(false)
+      expect(historyOpenCardReply(turns, 'the second one', BEFORE)).to.equal(true)
+    }
   })
 
   it('decides nothing for a tapped reply, an approval answer, empty text, or a turn without a card', () => {

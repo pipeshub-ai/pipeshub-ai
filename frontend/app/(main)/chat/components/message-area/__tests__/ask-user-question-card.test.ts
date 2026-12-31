@@ -154,6 +154,22 @@ describe('parseAnswerMessage', () => {
     );
     expect(answers.q1.selectedOptionIds).toEqual(['eu']);
   });
+
+  it('gives a question worded like another only the answer its ids name', () => {
+    const payload = {
+      name: 'ask_user_question' as const,
+      questions: [
+        { uuid: 'q1', question: 'Which region?', options: [{ id: 'eu', label: 'EU' }, { id: 'us', label: 'US' }] },
+        { uuid: 'q2', question: 'Which region?', options: [{ id: 'eu2', label: 'EU' }, { id: 'us2', label: 'US' }] },
+      ],
+    } as AskUserQuestionPayload;
+
+    const answers = parseAnswerMessage('User selections:\n1. "Which region?" → US', payload, [
+      { questionUuid: 'q2', optionIds: ['us2'] },
+    ]);
+    expect(answers.q2.selectedOptionIds).toEqual(['us2']);
+    expect(answers.q1).toBeUndefined();
+  });
 });
 
 describe('mergeAskUserQuestionPayloads', () => {
@@ -790,5 +806,30 @@ describe('the reply to a card whose options are records', () => {
   it('keeps each option\'s record id through normalizing, so the reply can tell a record option apart', () => {
     const normalized = normalizeAskUserQuestionPayload(card());
     expect(normalized.questions[0].options.map((o) => o.recordId)).toEqual(['rec-a', 'rec-b']);
+  });
+});
+
+describe('parseAnswerMessage with the ids the reply was saved with', () => {
+  const payload: AskUserQuestionPayload = {
+    questions: [{
+      uuid: 'q-1',
+      question: 'Which file?',
+      multiSelect: false,
+      options: [
+        { id: 'a', label: 'Report', isUserInput: false },
+        { id: 'b', label: 'Report', isUserInput: false },
+      ],
+    }],
+  } as AskUserQuestionPayload;
+  const text = 'User selections:\n1. "Which file?" → Report';
+
+  it('reads the option picked by its id, though its label reads like another', () => {
+    expect(parseAnswerMessage(text, payload)['q-1'].selectedOptionIds).toEqual(['a']);
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-1', optionIds: ['b'] }])['q-1'].selectedOptionIds).toEqual(['b']);
+  });
+
+  it('reads the text when the saved ids are not the card\'s', () => {
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-1', optionIds: ['forged'] }])['q-1'].selectedOptionIds).toEqual(['a']);
+    expect(parseAnswerMessage(text, payload, [{ questionUuid: 'q-other', optionIds: ['b'] }])['q-1'].selectedOptionIds).toEqual(['a']);
   });
 });

@@ -1,8 +1,10 @@
 import { answerChoicesOf } from '../../../libs/utils/answer-choices';
 import {
+  callDidNotRun,
   type CardOptionAccess,
   checkedCardAnswers,
   idsMayAnswerACard,
+  NO_RECORD_OPTIONS,
   openCardReply,
   readableCardReply,
   readableHistoryToolResults,
@@ -1634,12 +1636,9 @@ const toolResultsFromParts = (parts?: IMessagePart[]): PreviousToolResult[] => {
         ...(part.resultSummary && { result_summary: part.resultSummary }),
         // A blocked call, or one still waiting for approval, never ran: replaying it as a
         // success would tell the next turn it had.
-        status:
-          part.status === 'failed' ||
-          part.status === 'blocked' ||
-          part.status === 'awaiting_approval'
-            ? ('error' as const)
-            : ('success' as const),
+        status: callDidNotRun(part.status)
+          ? ('error' as const)
+          : ('success' as const),
         ...(part.artifactId && { artifact_id: part.artifactId }),
       };
     });
@@ -1715,8 +1714,9 @@ const withSavedCard = (
   const card = saved[saved.length - 1];
   if (card === undefined) return own;
   let last = -1;
+  // A question call that failed showed no card: the saved card belongs to one that ran.
   own.forEach((row, index) => {
-    if (isAskToolName(row.tool_name)) last = index;
+    if (isAskToolName(row.tool_name) && row.status !== 'error') last = index;
   });
   if (last < 0) return [...own, ...saved];
   return own.map((row, index) =>
@@ -1862,7 +1862,7 @@ const segmentAnswer = (segment: IMessagePart[]): string => {
  */
 export const historyTurns = (
   msg: IMessage,
-  access: CardOptionAccess,
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   // Read alone (a durable import), a message's own saved card is its turn's.
   askResults: PreviousToolResult[] = askToolResults(msg),
   asStored = false,
@@ -1979,7 +1979,7 @@ const sealOf = (
  */
 export const sealedHistoryTurns = (
   msg: IMessage,
-  access: CardOptionAccess,
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   askResults: PreviousToolResult[] = askToolResults(msg),
   asStored = false,
 ): HistoryTurn[] =>
@@ -2065,11 +2065,12 @@ const withoutChoiceAnswers = (
  * The AI service renders each as a short marker.
  *
  * `access`: the card options the reader may see, from the check `historyForModel`
- * ran for them (`historyCardAccess`).
+ * ran for them (`historyCardAccess`). Left out, no option that names a record is shown: a caller that did not check
+ * the reader can only withhold, never leak.
  */
 export const formatPreviousConversations = (
   messages: IMessage[],
-  access: CardOptionAccess,
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
   annotate?: PreviousTurnAnnotator,
 ): HistoryTurn[] => {
   const turns: HistoryTurn[] = [];

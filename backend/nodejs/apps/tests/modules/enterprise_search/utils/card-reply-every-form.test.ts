@@ -191,8 +191,10 @@ const othersViews = async (rows: Row[], reply: Row): Promise<Array<[string, Row]
     out.push([`model history, labels ${labelRule ? 'on' : 'off'}`, byId(history as Row[], reply._id)])
   }
   const owner = (m: Row): string => String(m.authorUserId)
-  const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any)
-  out.push(['per-record view', byId(redacted as Row[], reply._id)])
+  for (const cardsOnly of [true, false]) {
+    const redacted = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, rows as any, owner as any, { cardsOnly })
+    out.push([`per-record view${cardsOnly ? ', cards only' : ''}`, byId(redacted as Row[], reply._id)])
+  }
   return out
 }
 
@@ -235,7 +237,7 @@ describe('a reply to a card or a block of answer choices, in every stored form',
       const own = byId(view.rows as Row[], reply._id)
       expect(own.content).to.equal(reply.content)
       if (reply.answers !== undefined) expect(own.answers).to.deep.equal(reply.answers)
-      const redacted = await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, rows as any, ((m: Row) => String(m.authorUserId)) as any)
+      const redacted = await redactMessagesFor(appConfig, { userId: OWNER, orgId: ORG }, rows as any, ((m: Row) => String(m.authorUserId)) as any, { cardsOnly: true })
       if (reply.answers !== undefined) expect(byId(redacted as Row[], reply._id).answers).to.deep.equal(reply.answers)
     })
   }
@@ -250,6 +252,21 @@ describe('a reply to a card or a block of answer choices, in every stored form',
     for (const [where, got] of await othersViews([row({ messageType: 'user_query', content: 'Plan it' }), card, reply], reply)) {
       expect(got.content, where).to.equal(typed)
     }
+  })
+
+  it('a question at a page whose earlier turn could not be read is hidden, unless it was stored as a request of its own', async function () {
+    this.timeout(60_000)
+    stubAccess()
+    const typed = 'And what about the budget?'
+    const view = async (over: Record<string, unknown>) => {
+      const first = row({ messageType: 'user_query', content: typed, ...over })
+      const [seen] = await redactMessagesFor(appConfig, { userId: OTHER, orgId: ORG }, [first] as any,
+        ((m: Row) => String(m.authorUserId)) as any, { leadUnknown: true })
+      return (seen as Row).content
+    }
+    expect(await view({ openCardReply: false }), 'stored as a request').to.equal(typed)
+    expect(await view({}), 'undecided: may be a reply').to.equal('')
+    expect(await view({ openCardReply: true }), 'the card\'s reply').to.equal('')
   })
 
   describe('the fields a writer sets on a card answer are the ones the test reads', () => {

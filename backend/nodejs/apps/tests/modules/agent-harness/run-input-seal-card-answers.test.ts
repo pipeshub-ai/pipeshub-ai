@@ -36,13 +36,22 @@ describe('a run input that carries a card reply', () => {
     expect(
       await seal.openInput('org-1', { runId: 'run-1' }, stored),
     ).to.deep.equal(input);
+  });
+
+  it("refuses the reply moved onto another run's input, though that input's own fields open", async () => {
+    const seal = new RunInputSeal(testCipher());
+    const first = await seal.sealInput('org-1', { runId: 'run-1' }, input);
+    const second = await seal.sealInput('org-1', { runId: 'run-2' }, input);
+    // Only the answers move: the second run's query still opens, so a refusal can only be the answers' run binding.
+    expect(await seal.openInput('org-1', { runId: 'run-2' }, second)).to.deep.equal(input);
+    const moved = { ...second, answersSealed: first.answersSealed };
     let refused = false;
     try {
-      await seal.openInput('org-1', { runId: 'run-2' }, stored);
+      await seal.openInput('org-1', { runId: 'run-2' }, moved);
     } catch {
       refused = true;
     }
-    expect(refused, 'opened under another run').to.equal(true);
+    expect(refused, 'answers sealed for another run opened').to.equal(true);
   });
 
   it('is one of the fields the boot migration looks for in plaintext', () => {

@@ -15,6 +15,7 @@ import {
   reopenCardAfterFailedReply,
   resolveCardReply,
   saveOpenCard,
+  showThenSaveCard,
 } from '../../../src/integrations/slack-bot/src/utils/ask-user-reply';
 import { AxiosError } from 'axios';
 
@@ -411,5 +412,35 @@ describe('Slack question cards: the chat request fields for a reply', () => {
   it('are the reply as it came when the reply fits nothing on the card', () => {
     const fields = cardReplyRequestFields(single(REGIONS), 'Somewhere warm', 'Somewhere warm');
     expect(fields).to.deep.equal({ query: 'Somewhere warm' });
+  });
+});
+
+describe('a card is saved for a numbered reply only once Slack showed it', () => {
+  const run = async (update: (() => Promise<boolean>) | undefined, post: () => Promise<void>) => {
+    const calls: string[] = [];
+    let saved = false;
+    const outcome = await showThenSaveCard(
+      'card text',
+      update && (async () => { calls.push('update'); return update(); }),
+      async () => { calls.push('post'); await post(); },
+      () => { saved = true; },
+    ).then(() => 'shown', () => 'refused');
+    return { calls, saved, outcome };
+  };
+  const ok = async (): Promise<void> => undefined;
+  const refused = async (): Promise<void> => { throw new Error('channel_not_found'); };
+
+  it('replaces the activity message, and saves the card', async () => {
+    expect(await run(async () => true, ok)).to.deep.equal({ calls: ['update'], saved: true, outcome: 'shown' });
+  });
+
+  it('posts the card when the update did not land, and saves it once posted', async () => {
+    expect(await run(async () => false, ok)).to.deep.equal({ calls: ['update', 'post'], saved: true, outcome: 'shown' });
+    expect(await run(undefined, ok)).to.deep.equal({ calls: ['post'], saved: true, outcome: 'shown' });
+  });
+
+  it('saves nothing when Slack showed the card nowhere', async () => {
+    expect(await run(async () => false, refused)).to.deep.equal({ calls: ['update', 'post'], saved: false, outcome: 'refused' });
+    expect(await run(undefined, refused)).to.deep.equal({ calls: ['post'], saved: false, outcome: 'refused' });
   });
 });
