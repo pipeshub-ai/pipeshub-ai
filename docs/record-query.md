@@ -314,7 +314,11 @@ their writers only as involved. `backfill_chat_authors` copies those members to
 author, page by page and with no call to the source, on every chat record that has
 no author edge yet, and stamps the connector (`chatAuthorsVersion`) with its last
 page. The Slack connectors start it beside each sync. Until the stamp is there, an
-author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`). No role means any of them. A
+author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`), except one the copy can
+make false: "nobody wrote it" or an author condition under `not` counts records a copied author takes out, so it says
+"not exact" and is no lower bound (`policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND`); a count of it that also stops early
+is never shown as "at least" either (`policy.NO_LOWER_BOUND`). The stamps are read in a share of the question's
+deadline, and one not read in time is read as not stamped. No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
