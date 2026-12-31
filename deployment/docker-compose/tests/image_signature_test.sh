@@ -27,7 +27,7 @@ lacks() { if [[ "$2" != *"$3"* ]]; then pass "$1"; else fail "$1"; printf "     
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 # The constants and helpers the functions read.
 eval "$(grep -E '^(DEFAULT_MIGRATE_IMAGE_REPO|PIPESHUB_COSIGN_IMAGE|PIPESHUB_SIGNER_IDENTITY|PIPESHUB_SIGNER_ISSUER|IMAGE_VERIFY_DEFAULT|FIRST_SIGNED_RELEASE)=' "$INSTALLER")"
-for fn in semver_gte image_verify_mode image_ref_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image check_pg_images env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
+for fn in semver_gte image_verify_mode image_ref_verify_mode image_pinned_ref cosign_run signer_identity verify_image_signature refuse_image pin_release_image check_pg_images drop_refused_app_image check_kept_app_image env_assignments env_copy_left env_line_value write_env_file persist_env_var pin_release_images persist_requested_image_source; do
   eval "$(extract_fn "$fn" "$INSTALLER")"
 done
 eval "$(grep -E '^(migrate_image|runs_migration_job|pg_docstore_override|pg_only_override)\(\) \{.*\}$' "$INSTALLER")"
@@ -267,8 +267,32 @@ is "an image of another name has its own versions" "$(unset_run registry.example
 is "an image loaded here, with no registry digest, runs by tag" "$(unset_run "$hub:2.5.0" false)" "0 "
 is "a mode that is set wins over the release" "$(image_ref_verify_mode off "$hub:2.0.0") $(image_ref_verify_mode require "$hub:1.3.0")" "off require"
 is "a cached release runs unchecked with --no-pull" "$(PULLED=false unset_run "$hub:2.10.0-slim" false)" "0 $hub:2.10.0-slim@$D2"
+: >"$STUB_LOG"
 is "one that --no-pull had to fetch is checked" "$(PULLED=false _APP_PULLED=true unset_run "$hub:2.10.0-slim" false)" "refused"
+check "and removed, so the next run does not find it cached" "$(cat "$STUB_LOG")" "docker image rm $hub:2.10.0-slim"
 is "and its cached sandbox is not" "$(PULLED=false _APP_PULLED=true unset_run "$hub:2.0.0" true)" "0 $hub:2.0.0@$D1"
+# A plain restart keeps the saved pin. args: saved pin, PIPESHUB_IMAGE_VERIFY (none: unset) -> runs|refused
+kept_run() {
+  : >"$STUB_LOG"
+  (
+    unset PIPESHUB_IMAGE_VERIFY
+    [[ -z "${2:-}" ]] || PIPESHUB_IMAGE_VERIFY="$2"
+    check_kept_app_image "$1" >"$TMP_ROOT/kept.out" 2>&1
+    printf 'runs'
+  ) || printf 'refused'
+}
+is "a restart runs its cached pin" "$(kept_run "$hub:2.10.0-slim@$D2")" "runs"
+is "without a check" "$(cat "$STUB_LOG")" ""
+is "a kept release that had to be fetched must verify" "$(_APP_PULLED=true kept_run "$hub:2.10.0-slim@$D2")" "refused"
+check "the refusal names it" "$(cat "$TMP_ROOT/kept.out")" "Refusing to start PipesHub: the app image $hub:2.10.0-slim@$D2"
+check "and it is removed by its digest" "$(cat "$STUB_LOG")" "docker image rm $hub@$D2"
+is "a signed one runs" "$(_APP_PULLED=true kept_run "$hub:2.0.0@$D1")" "runs"
+check "once its signature is checked" "$(cat "$TMP_ROOT/kept.out")" "Signature verified: app image $D1"
+is "a fetched release from before signing runs" "$(_APP_PULLED=true kept_run "$hub:1.3.0@$D2")" "runs"
+check "with the warning" "$(cat "$TMP_ROOT/kept.out")" "has no valid PipesHub release signature"
+is "warn lets a fetched release run" "$(_APP_PULLED=true kept_run "$hub:2.10.0-slim@$D2" warn)" "runs"
+is "require checks a cached pin too" "$(kept_run "$hub:2.10.0-slim@$D2" require)" "refused"
+lacks "and leaves that image here" "$(cat "$STUB_LOG")" "image rm"
 # Its migration image is tagged with the release too, so it must verify. PostgreSQL's own tag names no release.
 printf '%s\n' "$rel/pipeshub-migrate:2.0.0 $rel/pipeshub-migrate@$P1" >>"$STUB_DIGESTS"
 pg_run() { (IMAGE_TAG=2.0.0 PIPESHUB_MIGRATE_IMAGE="$rel/pipeshub-migrate" PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; app_service_config() { [[ "$*" == "image postgres" ]] && echo $rel/postgres:17-9; }; unset_run "$hub:2.0.0" "$1"); }

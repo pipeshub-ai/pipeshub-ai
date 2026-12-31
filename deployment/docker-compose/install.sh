@@ -9514,6 +9514,27 @@ check_pg_images() { # args: mode check(true|false)
   [[ -z "$image" ]] || pin_release_image PostgreSQL "$image" "$1" "$2" >/dev/null
 }
 
+# A refused app image that this run had to fetch is removed again: left here, the next run would find it cached and start
+# it unchecked.
+drop_refused_app_image() { # args: image ref
+  ${_APP_PULLED:-false} || return 0
+  local ref="$1" repo="${1%@*}"
+  if [[ "$ref" == *@* ]]; then
+    [[ "${repo##*/}" == *:* ]] && repo="${repo%:*}"
+    ref="${repo}@${ref##*@}"
+  fi
+  docker image rm "$ref" >/dev/null 2>&1 || true
+}
+
+# A start that keeps its saved pins checks the app image under require, and in that image's own mode when it was absent
+# and had to be fetched: the saved digest may never have been checked. A cached one runs as it is.
+check_kept_app_image() { # args: saved pin
+  [[ "$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")" == require ]] || ${_APP_PULLED:-false} || return 0
+  # In a subshell: refuse_image exits, and the fetched image must go first.
+  (pin_release_image app "$1" "$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$1")" true) >/dev/null \
+    || { drop_refused_app_image "$1"; exit 1; }
+}
+
 # Check the pulled images and pin their digests in .env. A run that did not
 # pull (--no-pull, air-gapped) pins what is cached; with --offline-bundle the
 # bundle's signature and image IDs were checked before the load. A local build
@@ -9526,7 +9547,8 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
   _COSIGN_ERR="$(mktemp)"
   ref_mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$_APP_IMAGE")"
   # An app image that was absent is fetched on a --no-pull run too, and then checked.
-  app="$(pin_release_image app "$_APP_IMAGE" "$ref_mode" "$(${_APP_PULLED:-false} && echo true || echo "$check")")" || exit 1
+  app="$(pin_release_image app "$_APP_IMAGE" "$ref_mode" "$(${_APP_PULLED:-false} && echo true || echo "$check")")" \
+    || { drop_refused_app_image "$_APP_IMAGE"; exit 1; }
   if [[ "$2" == true ]]; then
     ref_mode="$(image_ref_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}" "$_SANDBOX_IMAGE")"
     sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$ref_mode" "$check")" || exit 1
@@ -9922,7 +9944,7 @@ else
     pin_release_images "$_DO_PULL" "$([[ ",${COMPOSE_PROFILES:-}," == *",sandbox,"* ]] && echo true || echo false)"
   else
     _verify_mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"
-    [[ "$_verify_mode" != require ]] || pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1
+    check_kept_app_image "$_app_pin_before"
     if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]]; }; then
       _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1
       _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")

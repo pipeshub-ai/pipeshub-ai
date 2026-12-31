@@ -3218,8 +3218,9 @@ check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f
 forced="$(grep -c -- 'up -d --force-recreate --no-deps pipeshub-ai; then' <<<"$inner")"
 [[ "$forced" == 1 && "$inner" != *_CA_CHANGED* ]] && pass "only rotated signing secrets force a recreate" \
   || fail "only rotated signing secrets force a recreate (${forced})"
-check "a start that keeps its images checks the app's signature under require" "$inner" 'pin_release_image app "$_app_pin_before" require true >/dev/null || exit 1'
-check "bundle is built after the signature check, before the prebuilt start" "$inner" $'require true >/dev/null || exit 1\n    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]]; }; then\n      _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1\n      _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")\n      export_requested_image_source\n    fi\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
+# What the check does under each mode: image_signature_test.sh.
+check "a start that keeps its images checks the app's signature" "$inner" $'    _verify_mode="$(image_verify_mode "${PIPESHUB_IMAGE_VERIFY:-}")"\n    check_kept_app_image "$_app_pin_before"\n'
+check "bundle is built after the signature check, before the prebuilt start" "$inner" $'check_kept_app_image "$_app_pin_before"\n    if runs_migration_job && { $_PG_PULLED || [[ "$_verify_mode" == require ]]; }; then\n      _migrate_pin="$(check_pg_images "$_verify_mode" true)" || exit 1\n      _REQUESTED_SOURCE_VARS+=("PIPESHUB_MIGRATE_PINNED=$_migrate_pin")\n      export_requested_image_source\n    fi\n  fi\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "${PIPESHUB_APP_PINNED:-$_APP_IMAGE}"\n  # After the images are verified'
 (
   # The installer's own call, run with and without a pin.
   call="$TMP_ROOT/ca-bundle-call.sh"
