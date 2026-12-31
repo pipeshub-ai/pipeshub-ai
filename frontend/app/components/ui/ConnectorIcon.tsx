@@ -124,6 +124,7 @@ export type ConnectorType =
   | 'clay'
   | 'attio'
   // Generic / Fallback
+  | 'custom-source'
   | 'web'
   | 'api'
   | 'generic';
@@ -251,6 +252,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'clay': { svg: `${CONNECTOR_ICONS_BASE_PATH}/clay.png`, fallback: 'hub' },
   'attio': { svg: `${CONNECTOR_ICONS_BASE_PATH}/attio.png`, fallback: 'contacts', needDarkModeInvert: true },
   // Generic / Fallback
+  'custom-source': { svg: svg('customsource'), fallback: 'code' },
   'web': { svg: svg('web'), fallback: 'language' },
   // API toolsets (admin-uploaded OpenAPI specs)
   'api': { svg: null, fallback: 'api' },

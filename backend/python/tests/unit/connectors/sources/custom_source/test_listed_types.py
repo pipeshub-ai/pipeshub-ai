@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
@@ -107,3 +108,10 @@ def test_it_is_not_a_personal_connector(client: TestClient) -> None:
 def test_it_is_not_listed_on_a_store_it_is_not_offered_on(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATA_STORE", "arangodb")
     assert _listed(client, ON, scope="team") == ([], {"personal": 0, "team": 0})
+
+
+def test_its_icon_is_a_picture_the_dashboard_has(client: TestClient) -> None:
+    answer = client.get("/api/v1/connectors/registry", params={"scope": "team"}, headers={"x-org": ON})
+    path = answer.json()["connectors"][0]["iconPath"]
+    assert path == "/icons/connectors/customsource.svg"
+    assert (Path(__file__).parents[7] / "frontend" / "public" / path.lstrip("/")).is_file()
