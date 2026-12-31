@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import nodemailer from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
+import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { CONFIG_SECRET_PLACEHOLDER } from '../../configuration_manager/utils/maskConfigSecrets';
 import { SmtpConfig } from '../middlewares/types';
 import { SmtpProblem, smtpProblemOf } from '../types/mail-event.types';
@@ -12,6 +13,15 @@ const SMTP_GREETING_TIMEOUT_MS = 30_000;
 const SMTP_SOCKET_TIMEOUT_MS = 60_000;
 // An admin is waiting on the settings form; a server this slow fails sends too.
 const SMTP_CHECK_TIMEOUT_MS = 10_000;
+
+/**
+ * Whether the stored choice keeps the login and mail off an unencrypted connection. Settings saved before the choice
+ * existed follow the security profile (ADR-OPS-07): an upgrade must not stop the mail of a relay without TLS.
+ */
+function tlsRequired(allowUnencrypted: unknown): boolean {
+  if (allowUnencrypted === true) return false;
+  return allowUnencrypted === false || hardenedProfile();
+}
 
 /** How PipesHub connects to an SMTP server, for sending and for checking settings alike. */
 export function smtpTransportOptions(
@@ -25,10 +35,10 @@ export function smtpTransportOptions(
     // Connected by address, the certificate still has to name the host.
     ...(connectAddress && isIP(host) === 0 && { tls: { servername: host } }),
     port,
-    // 465 is TLS from the first byte; the others upgrade with STARTTLS: always when the setting asks for it, else
-    // when the server offers it.
+    // 465 is TLS from the first byte; the others upgrade with STARTTLS: always when TLS is required, else when the
+    // server offers it.
     secure: port === 465,
-    requireTLS: port !== 465 && smtpConfig.allowUnencrypted === false,
+    requireTLS: port !== 465 && tlsRequired(smtpConfig.allowUnencrypted),
     dnsTimeout: SMTP_DNS_TIMEOUT_MS,
     connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
     greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
@@ -59,7 +69,8 @@ export function savedLoginNewlyUnencrypted(
 ): boolean {
   return (
     submitted['allowUnencrypted'] === true &&
-    existing?.['allowUnencrypted'] === false &&
+    !!existing &&
+    tlsRequired(existing['allowUnencrypted']) &&
     (submitted['username'] === CONFIG_SECRET_PLACEHOLDER ||
       submitted['password'] === CONFIG_SECRET_PLACEHOLDER)
   );

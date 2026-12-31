@@ -10,6 +10,7 @@ import { forOrg, getCurrentOrgId } from '../../../libs/context/orgContext';
 import { inInstallOrg } from '../../../libs/repositories/identity/install-org';
 import { getEmailContent, getEmailText } from '../utils/email-content';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
+import { hardenedProfile } from '../../../libs/utils/security-profile';
 import {
   smtpEncryptionNeverChosen,
   smtpTransportOptions,
@@ -225,7 +226,9 @@ export class MailSenderService {
     ) {
       this.encryptionReminderLogged = true;
       this.logger.warn(
-        'The SMTP settings do not say whether mail must be encrypted; it is sent unencrypted if the server does not offer STARTTLS. Save them again in Workspace settings > Mail to require it',
+        hardenedProfile()
+          ? 'The SMTP settings do not say whether mail must be encrypted; nothing is sent if the server does not offer STARTTLS, because PIPESHUB_HARDENED is on. Save them again in Workspace settings > Mail, allowing an unencrypted connection only for a relay on a trusted network'
+          : 'The SMTP settings do not say whether mail must be encrypted; it is sent unencrypted if the server does not offer STARTTLS. Save them again in Workspace settings > Mail to require it, or set PIPESHUB_HARDENED=true',
       );
     }
     const transporter = nodemailer.createTransport({

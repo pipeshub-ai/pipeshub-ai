@@ -6,12 +6,17 @@ import {
   smtpSettingsProblem,
   smtpTransportOptions,
 } from '../../../../src/modules/mail/utils/smtp-transport'
+import { envGuard } from '../../../helpers/env-guard'
 import { startFakeSmtpServer, FakeSmtpServer } from '../../../helpers/fake-smtp-server'
 import { REFUSED_PORT } from '../../../helpers/refused-port'
 
 // Against a real SMTP conversation on a loopback port, so what is checked is
 // what nodemailer does with these settings, not a stub of it.
 describe('mail/utils/smtp-transport', () => {
+  const env = envGuard()
+  beforeEach(() => env.snapshot())
+  afterEach(() => env.restore())
+
   describe('smtpSettingsProblem', () => {
     let server: FakeSmtpServer | undefined
 
@@ -34,10 +39,19 @@ describe('mail/utils/smtp-transport', () => {
       expect(server.logins).to.deep.equal([])
     })
 
-    it('still signs in to a server without STARTTLS with settings saved before the choice existed', async () => {
+    it('does not sign in without STARTTLS with settings saved before the choice existed, when hardened', async () => {
+      process.env.PIPESHUB_HARDENED = 'true'
       server = await startFakeSmtpServer({ user: 'mailer', pass: 'right' })
-      const stored: Record<string, unknown> = settings(server.port, 'mailer', 'right')
-      delete stored['allowUnencrypted']
+      const { allowUnencrypted: _unset, ...stored } = settings(server.port, 'mailer', 'right')
+
+      expect(await smtpSettingsProblem(stored)).to.equal('tls')
+      expect(server.logins).to.deep.equal([])
+    })
+
+    it('still signs in with such settings on the compatibility profile, so an upgrade does not stop mail', async () => {
+      delete process.env.PIPESHUB_HARDENED
+      server = await startFakeSmtpServer({ user: 'mailer', pass: 'right' })
+      const { allowUnencrypted: _unset, ...stored } = settings(server.port, 'mailer', 'right')
 
       expect(await smtpSettingsProblem(stored)).to.equal(null)
       expect(server.logins).to.deep.equal(['mailer:right'])
@@ -105,10 +119,23 @@ describe('mail/utils/smtp-transport', () => {
       for (const port of [25, 587, 2525, 0]) {
         expect(required(port, false), String(port)).to.equal(true)
         expect(required(port, true), String(port)).to.equal(false)
-        // Saved before the choice existed: used when offered, as before.
-        expect(required(port), String(port)).to.equal(false)
       }
       expect(required(465, false)).to.equal(false)
+    })
+
+    it('follows the security profile for settings saved before the choice existed', () => {
+      const required = (port: number, allowUnencrypted?: boolean) =>
+        smtpTransportOptions({ host: 'h', port, fromEmail: 'a@b.c', allowUnencrypted }).requireTLS
+      for (const hardened of [true, false]) {
+        process.env.PIPESHUB_HARDENED = String(hardened)
+        for (const port of [25, 587, 2525, 0]) {
+          expect(required(port), `${port} ${hardened}`).to.equal(hardened)
+          // A choice that was made holds on either profile.
+          expect(required(port, false), `${port} ${hardened}`).to.equal(true)
+          expect(required(port, true), `${port} ${hardened}`).to.equal(false)
+        }
+        expect(required(465), String(hardened)).to.equal(false)
+      }
     })
 
     it('asks for the saved login again only when it would newly go unencrypted', () => {
@@ -120,8 +147,12 @@ describe('mail/utils/smtp-transport', () => {
       expect(savedLoginNewlyUnencrypted({ ...allow, host: M, username: 'u', password: 'p' }, saved)).to.equal(false)
       expect(savedLoginNewlyUnencrypted({ ...allow, username: M, password: M }, { ...saved, ...allow })).to.equal(false)
       expect(savedLoginNewlyUnencrypted({ allowUnencrypted: false, username: M, password: M }, saved)).to.equal(false)
-      // Such settings could already be used unencrypted.
+      // Settings without the choice needed TLS so far only on the hardened profile.
+      process.env.PIPESHUB_HARDENED = 'true'
+      expect(savedLoginNewlyUnencrypted({ ...allow, username: M, password: M }, { host: 'h' })).to.equal(true)
+      process.env.PIPESHUB_HARDENED = 'false'
       expect(savedLoginNewlyUnencrypted({ ...allow, username: M, password: M }, { host: 'h' })).to.equal(false)
+      process.env.PIPESHUB_HARDENED = 'true'
       expect(savedLoginNewlyUnencrypted({ ...allow, username: M, password: M }, null)).to.equal(false)
     })
 

@@ -107,7 +107,7 @@ export function SmtpConfigurePanel({
   const [showPassword, setShowPassword] = useState(false);
   const [touched, setTouched] = useState<Set<keyof SmtpFormData>>(new Set());
   const isInherited = !!initialConfig?.inherited;
-  // Saved before the choice existed: such mail still goes out unencrypted when the server has no TLS.
+  // Saved before the choice existed: without TLS on the server, the security profile decides whether mail is sent.
   const encryptionNeverChosen =
     !!initialConfig?.host &&
     !isInherited &&

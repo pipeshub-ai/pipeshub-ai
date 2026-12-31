@@ -6595,7 +6595,7 @@
         "passwordHint": "SMTP 驗證的密碼（如需要）",
         "allowUnencrypted": "允許未加密的連線",
         "allowUnencryptedHint": "僅適用於您信任的網路中不支援 TLS 的郵件伺服器。網路中的其他人可能會讀取您的 SMTP 密碼和所有電子郵件，包括密碼重設連結。",
-        "encryptionNotChosen": "這些設定是在 PipesHub 能夠要求加密之前儲存的，因此如果您的伺服器不支援 TLS，郵件仍會以未加密方式傳送。請重新儲存以要求加密。"
+        "encryptionNotChosen": "這些設定是在 PipesHub 能夠要求加密之前儲存的，因此如果您的伺服器不支援 TLS，郵件會以未加密方式傳送；在啟用安全強化的安裝中則完全不會傳送。請重新儲存以要求加密，或在下方允許未加密的連線。"
       },
       "turnedOff": "已關閉",
       "emailSending": "傳送電子郵件",

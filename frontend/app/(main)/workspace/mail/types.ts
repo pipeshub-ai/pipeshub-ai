@@ -10,7 +10,8 @@ export interface SmtpConfig {
   password?: string;
   /**
    * `true` accepts a server without STARTTLS; `false` refuses to send without TLS. Absent: saved before
-   * this setting existed, so STARTTLS is only used when the server offers it.
+   * this setting existed: as `false` on the hardened security profile, else STARTTLS is only used when the
+   * server offers it.
    */
   allowUnencrypted?: boolean;
   inherited?: boolean;
