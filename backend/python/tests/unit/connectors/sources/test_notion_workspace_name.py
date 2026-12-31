@@ -22,12 +22,12 @@ from app.connectors.core.base.user_access_invites import (
     ConnectRequest,
     send_connect_request,
 )
+from app.connectors.core.sync.run_context import SyncRunStats, bind_run_stats
 from app.connectors.sources.notion.per_user import (
     NotionAccessError,
     check_token_workspace,
     verify_token,
 )
-from app.connectors.core.sync.run_context import SyncRunStats, bind_run_stats
 from tests.unit.connectors.sources.test_notion_connect_invites import (
     CONFIG_C1,
     _connection,
@@ -61,6 +61,12 @@ def test_a_name_is_one_short_line_without_control_characters(given: object, show
 
 
 class TestStoredName:
+    async def test_a_name_saved_while_the_connector_is_deleted_is_not_left_behind(self) -> None:
+        store = _Store()
+        store.connector_deleted = True
+        await save_workspace_name(store, "c1", "ws-1", "Acme")
+        assert workspace_path("c1") not in store.data
+
     async def test_kept_until_the_source_names_the_workspace_again(self) -> None:
         store = _Store()
         await save_workspace_name(store, "c1", "ws-1", "Acme")
@@ -304,6 +310,7 @@ class TestTheSync:
     async def _pass(self, workspace_id: str) -> tuple:
         connector = _connector()
         connector.config_service = _Store()
+        connector.config_service.data["/services/connectors/notion-1/config"] = {"sync": {"accessMode": "per_user"}}
         await save_workspace_name(connector.config_service, "notion-1", "ws-1", "Acme")
         response = SimpleNamespace(status_code=200, success=True,
                                    data=SimpleNamespace(json=lambda: _bot(workspace_id)))

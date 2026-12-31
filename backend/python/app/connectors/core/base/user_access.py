@@ -151,6 +151,9 @@ async def save_workspace_name(
 
     try:
         await config_service.update_config(workspace_path(connector_id), keep, keep_in_cache=False)
+        # As in save_connection: a write that raced the connector's delete must not outlive it.
+        if await _connector_gone(config_service, connector_id):
+            await forget_workspace_name(config_service, connector_id)
     except Exception as e:
         _logger.warning("Could not store the workspace name of connector %s: %s", connector_id, type(e).__name__)
 
