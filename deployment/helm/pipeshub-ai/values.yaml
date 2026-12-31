@@ -1526,6 +1526,7 @@ redis:
   networkPolicy:
     enabled: false
 
+# Planned to be removed in PipesHub 3.0: for a release that already runs ArangoDB, not for a new one.
 arango:
   enabled: false
   image:

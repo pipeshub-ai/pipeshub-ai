@@ -213,14 +213,20 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 unknown_values=(MimeTypes.UNKNOWN.value,), missing_is_unknown=True,
                 description="a file's media type as its source reports it, lower case: application/pdf, image/png, "
                             "...; a source's own document types keep their own (application/vnd.google-apps.document)"),
+    # Every channel has a kind and a sharing at its source: a channel group stored before they were read holds none, and
+    # that is not known, never "none".
     RecordField("channel_type", FieldKind.VALUE, Store.CHANNEL, "channelType", CHAT_TYPES, CHANNEL_TYPES,
+                missing_is_unknown=True,
                 description="the kind of chat conversation a message is in: PUBLIC or PRIVATE channel, DM (two people) "
                             "or GROUP_DM; not known for a channel stored before it was read"),
     RecordField("shared_channel", FieldKind.VALUE, Store.CHANNEL, "channelSharing", CHAT_TYPES, CHANNEL_SHARINGS,
+                missing_is_unknown=True,
                 description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
                             "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
                             "it was read"),
+    # Every chat record is in a thread or not at its source: a message node stored before that was read is not known.
     RecordField("in_thread", FieldKind.VALUE, Store.MESSAGE, "isReply", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
                 description="TRUE for a chat record that is part of a thread (its replies, and the thread's copy of "
                             "the message that started it), FALSE for one posted in the channel itself"),
     RecordField("has_attachment", FieldKind.VALUE, Store.MESSAGE, "hasAttachments", CHAT_TYPES, FLAG_VALUES, flag=True,
@@ -395,11 +401,12 @@ def role_edges(role: str | None) -> tuple[str, ...]:
 
 
 
-def subject_or_none(value: object) -> str | None:
-    """A stored mail subject as the record query and the record index read it: None for none or a placeholder for none."""
+def subject_or_none(value: object) -> object:
+    """A stored mail subject as the record query and the record index read it, as stored: None for none or a
+    placeholder for none."""
     if value is None or str(value).strip().casefold() in NO_SUBJECT:
         return None
-    return str(value)
+    return value
 
 
 def answers_mail_fields(connector_name: object) -> bool:

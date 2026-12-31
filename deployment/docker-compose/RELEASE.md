@@ -65,7 +65,7 @@ request runs. Its stages are defined once, in `scripts/security_gate.py`:
 | `canary` | A QA14 canary planted in a run reaching a log, trace, the activity stream or a stored key name |
 | `c13` | A sandbox reaching anything but the two gateways |
 | `docker-lane` | A failed Docker-marked case (real sandboxes, egress proxy, broker) |
-| `engines` | A failed engine lane or tools-layer licence scan, or one skipped for want of its built image |
+| `engines-1` to `engines-4` | A failed engine lane or tools-layer licence scan, or one skipped for want of its built image. Four parts, so that four machines share an hour of tests |
 
 A stage also fails when a case skips that may not, when fewer cases ran than it
 holds, or when pytest wrote no report. A skip is how a gate reads green without
@@ -170,11 +170,30 @@ warns.
 | Helm chart | `oci://ghcr.io/pipeshub-ai/charts/pipeshub-ai`, chart version and `appVersion` both `<version>`. A published version is never replaced: a chart change ships as a new release. It is published only when signing is on |
 | Offline bundle, per architecture | Release assets: every image of a default install, the Compose files with `install.sh`, `SHA256SUMS` and the signed manifest |
 
+A release waits for one approval, the `approve` job (environment
+`release-signing`). It is asked for as soon as the preflight has passed, and the
+builds do not wait for it, so give it whenever you like. It means: sign and
+publish if every check passes. Once approved, signing, the release tags, the
+chart, the GHCR copies and the offline bundles follow on their own
+(`release-build`, which has no reviewer and accepts only `v*` tags). To stop an
+approved release, cancel its run before "Publish release tags".
+
+The approval counts for the first attempt only. When a run is re-run, whole or in
+part, `sign` (`release-signing`) and `promote` (`dockerhub-publish`) each ask
+again; the chart, the GHCR copies and the offline bundles do not, because they publish only
+what `promote` has published. A run started with "Run workflow" also waits before it
+builds and before it publishes (`dockerhub-publish`). A fork that signs with a key
+(kept in `release-signing`) approves the signing and the offline bundles too.
+
+Tag only commits on `main` or `release/*`: a tagged commit runs its own copy of
+the workflow, with the Docker Hub token. Once a tag is moved, the run it
+started before signs and publishes nothing more.
+
 A stable release is refused before anything is built unless it runs from its
 own tag, `RELEASE_SIGNING` is set, the `release-signing` environment has a
 required reviewer, and the release notes have their Deployment changes section.
 Every run that signs, pre-releases included, must run from the tag
-`v<version>` and needs a tag ruleset restricting `v*` tags
+`v<version>`, and every run from a tag needs a tag ruleset restricting `v*` tags
 (`docs/agent-harness-v2/RELEASE-CHECKLIST.md`). A manual run without
 **promote** of a stable version leaves the release's assets alone.
 
@@ -370,7 +389,7 @@ PROBE_URL=https://pipeshub.example.com bash deployment/docker-compose/tests/heal
 | Setting | Where | Why |
 |---------|-------|-----|
 | `DOCKERHUB_USERNAME` | Secrets | Pushing images |
-| `DOCKERHUB_TOKEN` | Secrets of the `dockerhub-publish` and `release-signing` environments only | Pushing images, after a reviewer's approval |
+| `DOCKERHUB_TOKEN` | Secrets of the `release-build`, `dockerhub-publish` and `release-signing` environments only | Pushing images. The copy in `release-build` is given to any job of a `v*` tag that names it, without an approval |
 | `PIPESHUB_PROBE_URL` | Variables | The deployment to probe; the probe skips if unset |
 | `PIPESHUB_PROBE_TOKEN` | Secrets | Only if health needs auth |
 

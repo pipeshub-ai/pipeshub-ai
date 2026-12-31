@@ -657,7 +657,7 @@ there are.
   known are apart, never merged: for a role (a chat record with no author edge,
   a role its connector is not known to write) `unknown (<name> not known)`, and
   for the commenter role `unknown (commenters not read)`; for a field or a month
-  (a field of a type node the row does not carry) `unknown (<name> not stored)`;
+  (a field that can be not known and is not: a stored placeholder, a value every record has at its source) `unknown (<name> not stored)`;
   for a source's attribute or a mail field not answered `unknown (<name> not read)`. A list field and state
   category add `(no <name> kept)` for a type that keeps none and say
   `unknown (<name> not stored)` (or `not stored or not read`); state category

@@ -35,7 +35,7 @@ from app.modules.record_index.projection import core_row, type_row_of
 from app.modules.record_index.projector import RecordIndexProjector, project_all_orgs
 from app.modules.record_index.projector_state import InMemoryProjectorState
 from app.modules.retrieval.entity_permissions import AdmittedIds
-from app.modules.retrieval.record_query.evaluate import field_value
+from app.modules.retrieval.record_query.evaluate import field_value, reads_pull_request
 from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.services.vector_db.record_index import WriterCapabilities
 from tests.integration.graph_db.test_claim_writes_real_backends import store_with_claims
@@ -161,4 +161,6 @@ async def test_the_core_fields_the_projector_reads_are_those_of_the_record_query
         org, admitted=AdmittedIds.for_system_job(org, [key]), pushdown=Pushdown(),
     ))[0]
     for f in CORE_FIELDS:
+        if reads_pull_request(theirs, f.name):
+            continue  # answered from the graph only, never from the index (docs/record-query.md, "Pull requests")
         assert field_value(ours, f.name) == field_value(theirs, f.name), f.name
