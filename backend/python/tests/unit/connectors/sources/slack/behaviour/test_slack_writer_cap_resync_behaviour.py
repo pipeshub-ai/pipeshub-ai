@@ -41,13 +41,14 @@ class TestWriterCapResync:
             workspace.add_user(uid, f"writer{i}@example.com", f"Writer {i}")
             workspace.members[GENERAL].append(uid)
             workspace.post(GENERAL, ts, uid, f"note {i}")
-        # The layout before the cap: every writer joined the burst.
-        monkeypatch.setattr(team_connector, "joins_burst", lambda writers, msg: True)
         connector, _ = await workspace_connector(store, checkpoints)
-        await connector.run_sync()
+        # The layout before the cap: every writer joined the burst. A scoped patch: undo() would also drop the fake
+        # workspace's own.
+        with monkeypatch.context() as before_the_cap:
+            before_the_cap.setattr(team_connector, "joins_burst", lambda writers, msg: True)
+            await connector.run_sync()
         (old,) = _channel_records(store)
         assert _held(old) == stamps
-        monkeypatch.undo()
 
         result = await full_sync(connector, store, checkpoints)
 
