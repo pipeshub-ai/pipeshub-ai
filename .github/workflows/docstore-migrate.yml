@@ -219,6 +219,8 @@ jobs:
                 --expect-suite 'docstore-migrate: conversation collections=6' \
                 --expect-suite 'docstore-migrate: content mappings=2' \
                 --expect-suite 'docstore-migrate: content, OAuth and platform data=18' \
+                --expect-suite 'docstore-migrate: unique values written back=12' \
+                --expect-suite 'docstore-migrate: the way back after unique values changed hands=8' \
                 --expect-suite 'docstore-migrate: carriers on PostgreSQL=11' \
                 --expect-suite 'docstore-migrate: carriers in a whole move=4' \
                 --expect-suite 'docstore-migrate: carriers let go after a rollback=11' \

@@ -23,6 +23,7 @@ from app.models.entities import (
     ItemType,
     LinkPublicStatus,
     LinkRecord,
+    Priority,
     ProjectRecord,
     RecordGroup,
     RecordGroupType,
@@ -111,14 +112,13 @@ class LinearExpected:
             record_name = issue_id
 
         priority_num = issue.get("priority")
-        if priority_num is None:
-            priority_str = None
-        elif priority_num == 0:
-            priority_str = "none"
+        if priority_num is None or priority_num == 0:
+            # Linear's 0 is "No priority", stored as no value so the record query counts it as missing.
+            priority = None
         else:
+            # A number Linear does not document is UNKNOWN.
             priority_map = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
-            priority_str = priority_map.get(priority_num)
-        priority = vm.map_priority(priority_str)
+            priority = vm.map_priority(priority_map[priority_num]) if priority_num in priority_map else Priority.UNKNOWN
 
         state = issue.get("state", {})
         state_name = state.get("name") if state else None
@@ -245,13 +245,12 @@ class LinearExpected:
             record_name = issue_id
 
         priority_num = issue.get("priority")
-        if priority_num is None:
-            priority_str = None
-        elif priority_num == 0:
-            priority_str = "none"
+        if priority_num is None or priority_num == 0:
+            # Linear's 0 is "No priority", stored as no value.
+            priority = None
         else:
-            priority_str = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}.get(priority_num)
-        priority = vm.map_priority(priority_str)
+            priority_map = {1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
+            priority = vm.map_priority(priority_map[priority_num]) if priority_num in priority_map else Priority.UNKNOWN
 
         state = issue.get("state") or {}
         status = vm.map_status(state.get("name"))

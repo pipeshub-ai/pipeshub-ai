@@ -127,6 +127,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     graph_stream_error,
     iter_graph_stream,
     mail_author,
+    mail_core_fields,
     mail_sender,
     mail_sent_at,
     mail_thread_ref,
@@ -1760,6 +1761,9 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 is_parent=False,
                 internet_message_id=message.internet_message_id or '',
                 conversation_index=normalize_conversation_index(message.conversation_index),
+                # The sync does not read the mailbox's Graph object id (it reads through /me, and a shared mailbox by
+                # its address), and an address is never a mailbox id, so the mailbox stays unknown here.
+                **mail_core_fields(message, None),
             )
 
             held = held_metadata(existing_record)

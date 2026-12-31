@@ -184,7 +184,7 @@ _GRAPH_PROVIDERS = "app.services.graph_db."
 # hub's plan, time and deadline wrappers): a call is named after whoever called them. Matched on module and name, so a same-named
 # method elsewhere (a connector's execute_query) is a caller.
 FORWARDERS = frozenset({
-    "execute_query", "_execute_hinted", "execute_aql", "_run_under_app_lock",
+    "execute_query", "_execute_hinted", "_run_one_of_hinted", "execute_aql", "_run_under_app_lock",
     "_kh_query", "_kh_run", "_kh_timed", "_kh_until_deadline",
     "_retry_write_conflicts", "_retry_clashes", "_run_idempotent_write", "_retry_idempotent_write",
 })

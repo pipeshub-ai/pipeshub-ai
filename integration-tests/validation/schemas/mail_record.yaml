@@ -31,3 +31,32 @@ fields:
   label_ids:
     required: false
     type: array
+  # The shared mail fields. Absent means unknown: the store never holds them as null, and a mail outside the
+  # writer gate holds none of them, so each reads back as None.
+  from_address:
+    required: false
+    type: string
+  from_domain:
+    required: false
+    type: string
+  to_addresses:
+    required: false
+    type: array
+  cc_addresses:
+    required: false
+    type: array
+  recipient_domains:
+    required: false
+    type: array
+  has_attachments:
+    required: false
+    type: boolean
+  is_draft:
+    required: false
+    type: boolean
+  received_at_timestamp:
+    required: false
+    type: integer
+  mailbox_id:
+    required: false
+    type: string

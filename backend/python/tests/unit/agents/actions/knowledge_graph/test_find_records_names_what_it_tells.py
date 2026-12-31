@@ -165,6 +165,19 @@ async def test_a_none_with_no_figure_beside_it_rests_on_nothing(ask: Asker) -> N
     assert op.NO_MATCHES_MSG in text and read == {"recordIds": [], "complete": True}
 
 
+async def test_a_none_beside_records_nobody_could_judge_names_them(ask: Asker) -> None:
+    def files() -> Graph:
+        g = tracker()
+        g.carriers = {node.connector_id: frozenset({f"TICKET:{ASSIGNED}"}) for node in g.nodes.values()}
+        return g
+
+    args = {"where": [{"person": {"role": "assignee", "missing": True}}, field("record_type", "FILE")]}
+    _, text, read = await told(ask, files(), args)
+    assert text.startswith(f"Total: 0 matching records you can open ({policy.ROLES_NOT_JUDGED})")
+    changed = {i for i in files().nodes if (await told(ask, closed(files(), i), args))[1] != text}
+    assert changed == {uid("f0"), uid("f1")} == set(read["recordIds"]) and read["complete"] is True
+
+
 async def test_a_record_that_is_in_no_figure_is_not_named(ask: Asker) -> None:
     _, _, read = await told(ask, tracker(), {"where": [HIGH, field("item_type", "BUG")]})
     assert uid("t0") not in read["recordIds"] and uid("t1") in read["recordIds"]
@@ -189,14 +202,14 @@ async def test_a_count_that_stopped_early_is_not_whole(ask: Asker, monkeypatch: 
 
 
 @pytest.mark.parametrize(("line", "whole"), [
-    (policy.COMMENTERS_NOT_ALL_READ, True), (policy.ROLES_STILL_CHECKED, True), (policy.UNDECLARED_ZERO, False), ("a new line", False),
+    (policy.COMMENTERS_NOT_ALL_READ, True), (policy.ROLES_STILL_CHECKED, True), (policy.ROLES_NOT_JUDGED, True), (policy.UNDECLARED_ZERO, False), ("a new line", False),
 ])
 async def test_what_withholds_exact_must_say_what_it_rests_on(
     ask: Asker, monkeypatch: pytest.MonkeyPatch, line: str, whole: bool,
 ) -> None:
     from app.modules.retrieval.record_query import engine
 
-    monkeypatch.setattr(engine, "_roles_still_checked", lambda *_, **__: [line])
+    monkeypatch.setattr(engine, "_partly_written_roles", lambda *_, **__: [line])
     _, text, read = await told(ask, tracker(), {"where": [HIGH], "limit": 0})
     assert line in text and read["complete"] is whole
 
