@@ -28,6 +28,7 @@ from app.modules.pipeline.leases import RecordBusy, RevisionSuperseded
 from app.modules.pipeline.models import (
     HeadlineField,
     RecordView,
+    StageFailure,
     StageFingerprint,
     StageJob,
     StageOutcome,
@@ -259,7 +260,11 @@ class ClassifyStage:
                 return StageResult(outcome=StageOutcome.PAUSED, reason=reason, sent=True, requests=1)
             return StageResult(outcome=StageOutcome.PAUSED, reason=reason, sent=False)
         except (ExtractionContentFilteredError, ExtractionTooLargeError) as exc:
-            return StageResult(outcome=StageOutcome.FAILED, reason=str(exc))
+            too_large = isinstance(exc, ExtractionTooLargeError)
+            return StageResult(
+                outcome=StageOutcome.FAILED, reason=str(exc),
+                failure=StageFailure.TOO_LARGE if too_large else StageFailure.CONTENT_FILTERED,
+            )
         except (ExtractionLLMError, ExtractionClientError) as exc:
             if is_budget_refusal(exc):
                 # The gateway refused the model call for budget: no retry count helps. The job waits for the budget.
@@ -268,7 +273,10 @@ class ClassifyStage:
         except ServiceCallError as exc:
             if exc.status_code is None or exc.status_code in TRANSIENT_STATUS_CODES:
                 return StageResult(outcome=StageOutcome.RETRY, reason=f"Extraction service failed: {exc}")
-            return StageResult(outcome=StageOutcome.FAILED, reason=f"Extraction service rejected the document: {exc}")
+            return StageResult(
+                outcome=StageOutcome.FAILED, reason=f"Extraction service rejected the document: {exc}",
+                failure=StageFailure.EXTRACTION_SERVICE_REFUSED,
+            )
         if metadata is None:
             return StageResult(outcome=StageOutcome.SKIPPED, reason="nothing to classify", record_view=job.view)
         return await self._save(job, io, record_ids, metadata)

@@ -6,7 +6,12 @@ import pytest
 
 from app.exceptions.indexing_exceptions import EntityLookupStoreUnavailableError
 from app.models.blocks import BlocksContainer, SemanticMetadata
-from app.modules.pipeline.models import Priority, StageJob, StageOutcome
+from app.modules.pipeline.models import (
+    Priority,
+    StageFailure,
+    StageJob,
+    StageOutcome,
+)
 from app.modules.pipeline.policy import DEFAULT_POLICY, PipelinePolicy
 from app.modules.pipeline.stage import Deadline
 from app.modules.pipeline.stages.classify import ClassifyStage
@@ -191,6 +196,21 @@ async def test_extractor_failures_map_to_outcomes(error: BaseException, outcome:
     result = await ClassifyStage().run(_job(), io)
     assert result.outcome is outcome
     assert io.saved == []
+
+
+@pytest.mark.parametrize(
+    ("error", "failure"),
+    [
+        (ExtractionContentFilteredError(), StageFailure.CONTENT_FILTERED),
+        (ExtractionTooLargeError(), StageFailure.TOO_LARGE),
+        (ServiceCallError("422 invalid", status_code=422), StageFailure.EXTRACTION_SERVICE_REFUSED),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_final_failure_names_its_cause(error: BaseException, failure: StageFailure) -> None:
+    io = _IO()
+    io.outcome = error
+    assert (await ClassifyStage().run(_job(), io)).failure is failure
 
 
 @pytest.mark.asyncio
