@@ -114,6 +114,7 @@ if TYPE_CHECKING:
         Awaitable,
         Callable,
         Collection,
+        Coroutine,
         Iterable,
         Iterator,
         Mapping,
@@ -26060,14 +26061,17 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     # too, and a kept plan (`replan=skip`) is never made again on its own: one made on very different data would stay.
     # So a statement in use whose plan has gone this many refresh ages without being renewed is renewed by its next use.
     _KH_PLAN_UNKEPT_AGES = 3
+    # After hours in which nobody asked, every statement's plan is that old at its next use. So many are renewed at a time.
+    _KH_RENEWED_AT_ONCE = 2
 
     def _kh_renew_if_unkept(self, entry: list[Any]) -> None:
         """Plan ``entry``'s statement again in the background when no plan keeper does. The caller runs on the plan it has."""
         now = time.monotonic()
         if self._KH_PLAN_REFRESH_S <= 0 or now - entry[2] < self._KH_PLAN_UNKEPT_AGES * self._KH_PLAN_REFRESH_S:
             return
-        entry[2] = now  # taken before the planning starts, so that one use renews it
-        spawn_detached(untold_as_here(self._kh_renew(entry)), name="kh-plan-renew")
+        # Taken before the planning starts, so that one use renews it. Without room for it the next use tries again.
+        if self._begin_behind(lambda: self._kh_renew(entry), name="kh-plan-renew", at_once=self._KH_RENEWED_AT_ONCE):
+            entry[2] = now
 
     async def _kh_renew(self, entry: list[Any]) -> None:
         if not await self._kh_plan_again(entry):
@@ -26211,19 +26215,37 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     # The plans of limited statements a process remembers, the last used: an access check has three statements and the
     # reading of who somebody is two, each with one plan per size class of the ids it is asked with.
     _KH_BEHIND_STATEMENTS = 12
+    # As many of those plannings are out at a time: the five at once, and once more past a hung one.
+    _KH_BEHIND_AT_ONCE = 10
+
+    def _begin_behind(self, work: Callable[[], Coroutine[Any, Any, None]], *, name: str, at_once: int) -> asyncio.Task | None:
+        """Begin ``work``, which no caller waits for, unless ``at_once`` of the same ``name`` are out: then None. Each holds a
+        connection of the pool that every request shares, for minutes on a store that does not answer. The room is counted by
+        ``name``, so that no kind keeps another from its own: an access check is planned however many reads are out."""
+        begun: dict[str, list[asyncio.Task]] = vars(self).setdefault("_begun_behind", {})
+        out = begun[name] = [task for task in begun.get(name, ()) if not task.done()]
+        if len(out) >= at_once:
+            return None
+        out.append(spawn_detached(untold_as_here(work()), name=name))
+        return out[-1]
 
     def _kh_limited(self) -> dict[str, list[Any]]:
         """The statements run under a caller's own limit: ``_kh_plan_key -> [text, invented parameters, last planned behind, its task]``."""
         return vars(self).setdefault("_kh_limited_statements", {})
 
     def _kh_plan_behind_refusal(self) -> None:
-        """A store that dropped one plan has dropped them all, so each limited statement is planned, side by side."""
+        """A store that dropped one plan has dropped them all, so each limited statement is planned, side by side, the last used
+        first. One there is no room for stays due: a later refusal plans it."""
         now = time.monotonic()
-        for entry in self._kh_limited().values():
+        for entry in reversed(self._kh_limited().values()):
             out = entry[3] is not None and not entry[3].done()
-            if now - entry[2] >= (self._KH_BEHIND_HUNG_S if out else self._KH_BEHIND_EVERY_S):
-                entry[2] = now
-                entry[3] = spawn_detached(untold_as_here(self._kh_plan_behind(entry[0], entry[1])), name="kh-plan-behind")
+            if now - entry[2] < (self._KH_BEHIND_HUNG_S if out else self._KH_BEHIND_EVERY_S):
+                continue
+            task = self._begin_behind(
+                functools.partial(self._kh_plan_behind, entry[0], entry[1]), name="kh-plan-behind", at_once=self._KH_BEHIND_AT_ONCE)
+            if task is None:
+                return
+            entry[2:] = now, task
 
     async def _kh_plan_behind(self, query: str, parameters: dict[str, Any]) -> None:
         """Plan ``query`` and run it once, so that the checks that follow find a plan that is ready. Both calls take
@@ -26261,8 +26283,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
     # the same way, for good. So it is run once more behind the caller, who does not wait for it, under a limit long enough to
     # plan it. As many as this are remembered, the last planned.
     _READS_BEHIND = 32
-    # As many as this run at the same time, whatever is remembered: each holds a connection of the pool that all requests
-    # share, for up to `_KH_BEHIND_PLAN_S` on a store that does not answer. A question about records has four statements.
+    # As many as this run at the same time, whatever is remembered. A question about records has four statements.
     _READS_BEHIND_AT_ONCE = 4
 
     @staticmethod
@@ -26282,15 +26303,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             yield
         except BaseException:
             behind: dict[str, list[Any]] = vars(self).setdefault("_reads_behind", {})
-            running: set[asyncio.Task] = vars(self).setdefault("_reads_running", set())
             key, now = self._kh_plan_key(query, parameters), time.monotonic()
             last, task = behind.get(key, (-math.inf, None))
             due = now - last >= (self._KH_BEHIND_EVERY_S if task is None or task.done() else self._KH_BEHIND_HUNG_S)
-            if due and len(running) < self._READS_BEHIND_AT_ONCE:
-                task = spawn_detached(
-                    untold_as_here(self._read_behind(query, self._nobodys_values(parameters))), name="read-behind")
-                running.add(task)
-                task.add_done_callback(running.discard)
+            if due and (task := self._begin_behind(
+                    lambda: self._read_behind(query, self._nobodys_values(parameters)), name="read-behind",
+                    at_once=self._READS_BEHIND_AT_ONCE)) is not None:
                 behind.pop(key, None)
                 behind[key] = [now, task]
                 if len(behind) > self._READS_BEHIND:
