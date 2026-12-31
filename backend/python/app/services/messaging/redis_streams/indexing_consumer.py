@@ -167,6 +167,8 @@ _QUEUE_AGE_REFRESH_SECONDS = 15.0
 # How many unread entries each refresh looks at. A hand-back keeps the time it first queued, so an old one can sit
 # behind newer ids; the scan is bounded, so one further back than this is not seen until it is read.
 _QUEUE_AGE_UNREAD_SCAN = 100
+# The same bound for the entries a stopped consumer left pending, per consumer and stream.
+_QUEUE_AGE_PENDING_SCAN = 100
 _QUEUE_AGE_WARN_SECONDS = 300.0
 _QUEUE_AGE_WARN_EVERY_SECONDS = 60.0
 _PENDING_SCAN_MAX_PAGES = 20
@@ -3952,17 +3954,37 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
         return _QUEUE_AGE_WARN_SECONDS
 
+    async def __left_by_stopped_owner(self, stream: str, owner: str) -> list[tuple[str, dict[str, Any]]]:
+        """The first entries a stopped consumer left pending on ``stream``, with their payloads, for the queue age.
+
+        Read-only: nothing is claimed and no delivery is counted. An entry touched within ``stopped_consumer_after_ms`` is left
+        out, as the reclaim refuses it, and so is one whose body was trimmed: nothing of it is left to run. Two commands
+        whatever the list's length, so an entry far behind the head is not seen until those before it are taken.
+        """
+        listed = await self.redis.xpending_range(  # type: ignore[union-attr]
+            stream, self.config.group_id, min="-", max="+", count=_QUEUE_AGE_PENDING_SCAN, consumername=owner,
+        )
+        bound = self.stopped_consumer_after_ms()
+        ids = [_text(entry["message_id"]) for entry in listed or [] if int(entry["time_since_delivered"]) >= bound]
+        if not ids:
+            return []
+        wanted = set(ids)
+        # The range also holds other consumers' entries, and finished ones not trimmed yet.
+        entries = await self.redis.xrange(stream, min=ids[0], max=ids[-1], count=_QUEUE_AGE_PENDING_SCAN)  # type: ignore[union-attr]
+        return [(_text(entry_id), _payload_of(fields)) for entry_id, fields in entries if _text(entry_id) in wanted]
+
     async def __refresh_queue_age(self) -> None:
         """Read, at most every ``_QUEUE_AGE_REFRESH_SECONDS``, how long the oldest event that has not started has waited.
 
         Not started means published and either unread by the group, held in this process's buffer, queued at
-        the index gate, or waiting for its record; an event that is running is not counted, and one handed back keeps the time it first
+        the index gate, waiting for its record, or left pending by a consumer that stopped (it has to start again, and waits for
+        room to be reclaimed); an event that is running is not counted, and one handed back keeps the time it first
         queued. A lane with none is absent. Over ``INDEXING_QUEUE_AGE_WARN_SECONDS`` (300) it logs one WARNING
         (``indexing.queue_age_high``) a minute; ``oldest_in_retry_delay=yes`` says that event waits for its own next
         attempt, not for room. ``oldest_waits_in`` says where that event is: ``unread`` (in the stream, not delivered to
         the group), ``buffered`` (in this process's scheduler), ``dispatched`` (its task has not been admitted at the index
-        gate), ``parked`` (delivered, no room in the buffer) or ``record_wait`` (its record is held by another run or
-        has older events waiting). Never raises.
+        gate), ``parked`` (delivered, no room in the buffer), ``record_wait`` (its record is held by another run or
+        has older events waiting) or ``stopped_consumer`` (pending under a consumer that stopped, not reclaimed yet). Never raises.
         """
         now = time.monotonic()
         if self.redis is None or now - self._queue_age_read_at < _QUEUE_AGE_REFRESH_SECONDS:
@@ -4015,6 +4037,11 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 for entry_id, fields in await self.redis.xrange(stream, min=f"({last}", max="+", count=_QUEUE_AGE_UNREAD_SCAN):
                     payload = _payload_of(fields)
                     note(stream, "unread", self._enqueued_ms(_text(entry_id), payload), payload.get("_retry_not_before"))
+                for owner, pending in await self.__stopped_owners(stream):
+                    if pending == 0:
+                        continue
+                    for message_id, payload in await self.__left_by_stopped_owner(stream, owner):
+                        note(stream, "stopped_consumer", self._enqueued_ms(message_id, payload), payload.get("_retry_not_before"))
             self._queue_age_by_lane = ages
         except asyncio.CancelledError:
             raise
