@@ -99,6 +99,7 @@ from app.modules.retrieval.record_query.engine import (
 )
 from app.modules.retrieval.record_query.evaluate import (
     CLASSIFICATION_FAILED,
+    COMMENTER,
     CONTENT_STATE,
     NO_TEXT,
     NOT_CLASSIFIED,
@@ -128,11 +129,13 @@ from app.modules.retrieval.record_query.number_class import NumberClass
 from app.modules.retrieval.record_query.number_class import label as number_label
 from app.modules.retrieval.record_query.paging import NEWEST
 from app.modules.retrieval.record_query.policy import (
+    COMMENTERS_NOT_READ,
     CONTAINER_NOT_A_RECORD,
     CONTAINER_TAKES_IDS,
     HIERARCHY_GUIDE,
     OPEN_LEFT_OUT,
     RECORDS_TAKE_IDS,
+    ROLE_NOT_CHECKED,
     ROLE_NOT_WRITTEN,
     SOURCE_NOT_A_RECORD,
     STOPPED_BEFORE_ANY_MSG,
@@ -1384,7 +1387,11 @@ def render(
     not_known = {name: n for name, n in result.unknown.items()
                  if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound
                  and name not in roles}
-    lines += [ROLE_NOT_WRITTEN.format(n=n, role=name) for name, n in roles.items()]
+    for name, n in sorted(roles.items()):
+        if waiting := result.roles_unchecked.get(name, 0):
+            lines.append(ROLE_NOT_CHECKED.format(n=waiting, role=name))
+        if n > waiting:
+            lines.append((COMMENTERS_NOT_READ if name == COMMENTER else ROLE_NOT_WRITTEN).format(n=n - waiting, role=name))
     # Those whose status maps to no state category are said by status below; the rest are as unknown as any other field.
     if state_unknown := result.unknown.get(STATE_CATEGORY, 0) - result.no_state_category_unjudged:
         not_known[STATE_CATEGORY] = state_unknown

@@ -28,7 +28,7 @@ from app.agents.agent_loop.knowledge_graph_policy import (
 from app.connectors.utils.value_mapper import ValueMapper
 from app.models.content_state import ContentState
 from app.modules.retrieval.record_fields import FIELDS, VALUE_ALIASES
-from app.modules.retrieval.record_query import policy
+from app.modules.retrieval.record_query import engine, policy
 from app.modules.retrieval.record_query.model import day_start_ms
 from app.utils.chat_helpers import RecordIdShortener
 from tests.unit.modules.retrieval.record_query_conformance.graph import (
@@ -381,8 +381,9 @@ class TestARoleStillBeingChecked:
         return g
 
     @pytest.fixture(autouse=True)
-    def _both_sources(self, ask: Asker) -> None:
+    def _both_sources(self, ask: Asker, monkeypatch: pytest.MonkeyPatch) -> None:
         ask.access.return_value = context("tracker", "other")
+        monkeypatch.setattr(engine, "ROLE_CHECK_WAIT_SECONDS", 0.0)  # what is said when the wait was not enough
 
     @pytest.mark.parametrize(("known", "total", "label"), [
         ((), 0, policy.ROLES_STILL_CHECKED), (("tracker",), 1, policy.ROLES_STILL_CHECKED), (("tracker", "other"), 2, "exact"),
@@ -393,6 +394,16 @@ class TestARoleStillBeingChecked:
         text = await ask(self.tracker(*known), self.NOBODY)
         assert f"Total: {total} matching records you can open ({label})" in text.splitlines()
         assert ("(exact)" in text) is (label == "exact")
+
+    async def test_the_number_not_checked_yet_is_of_the_records_the_asker_can_open(self, ask: Asker) -> None:
+        g = self.tracker("tracker")
+        for n in range(3, 8):
+            g.add(Node(f"other-{n}", "Unassigned", connector_id="other"), readable=n < 5)
+        g.add(Node("file-1", "Of a kind with no assignee", connector_id="tracker", record_type="FILE"))
+        lines = (await ask(g, self.NOBODY)).splitlines()
+        # Three wait for the check and one is of a source checked already, with no assignee for files: each said for itself.
+        assert policy.ROLE_NOT_CHECKED.format(n=3, role="assignee") in lines
+        assert policy.ROLE_NOT_WRITTEN.format(n=1, role="assignee") in lines
 
     async def test_a_source_with_no_record_that_waits_for_it_does_not_hold_the_answer_back(self, ask: Asker) -> None:
         g = self.tracker("tracker")
@@ -406,11 +417,16 @@ class TestARoleStillBeingChecked:
 
     async def test_it_does_not_speak_for_commenters_whom_no_such_check_decides(self, ask: Asker) -> None:
         nobody_commented = {"person": {"role": "commenter", "missing": True}}
-        text = await ask(self.tracker(), nobody_commented)
+        g = self.tracker()
+        text = await ask(g, nobody_commented)
+        assert "carriers" not in g.calls, "nor is the check read, or waited for"
+        assert policy.COMMENTERS_NOT_READ.format(n=4) in text.splitlines() and "Not checked yet" not in text
         assert f"Total: 0 matching records you can open ({policy.COMMENTERS_NOT_ALL_READ})" in text.splitlines()
         # Asked about both, each is said for itself.
         text = await ask(self.tracker(), {"any_of": [self.NOBODY, nobody_commented]})
         assert f"Total: 0 matching records you can open ({policy.ROLES_STILL_CHECKED}; {policy.COMMENTERS_NOT_ALL_READ})" in text.splitlines()
+        assert policy.ROLE_NOT_CHECKED.format(n=2, role="assignee") in text.splitlines()
+        assert policy.COMMENTERS_NOT_READ.format(n=4) in text.splitlines()
         # Checked for its assignees, a source is still not read for its commenters.
         text = await ask(self.tracker("tracker", "other"), {"any_of": [self.NOBODY, nobody_commented]})
         assert f"Total: 2 matching records you can open ({policy.COMMENTERS_NOT_ALL_READ})" in text.splitlines()
