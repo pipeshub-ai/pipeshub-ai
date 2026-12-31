@@ -519,7 +519,7 @@ class Standin:
                            "failed": states.count("FAILED"), "at": _now()}}
 
     def problems(self, source: Json, query: dict[str, list[str]]) -> Json:
-        found = [{"entity": "item", "id": r["id"], "code": "indexing_failed" if r["unread"] else "hash_mismatch", "message": r["broken"], "at": _now()}
+        found = [{"entity": "item", "id": r["id"], "code": "indexing_failed", "message": r["broken"], "at": _now()}
                  for r in source["items"].values() if r["deleted"] is None and r["broken"] and not (r["unread"] and "not listed" in self.leak)]
         found += [{"entity": kind, "id": key, "code": "resend_needed", "message": "Send it again.", "at": _now()} for kind, key in sorted(self.to_send_again(source))]
         start, size = int(query.get("cursor", ["0"])[0]), int(query.get("limit", ["100"])[0])

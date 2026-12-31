@@ -583,7 +583,6 @@ tags:
       | `parent_not_defined` | Send the parent item; the link to it forms then. |
       | `group_not_defined` | Send the group. A deleted group needs a new id, and the access that named it has to be sent again. |
       | `email_pending` | Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`. |
-      | `repeated_large_list` | Put the list on a container and let the items inherit it. |
   - name: Custom Source Admin
     description: 'Credentials, settings and checks of a custom source, for organization admins who are signed in.
       A source itself is created and removed with the connector routes, and is active at once. Pause it with `POST
@@ -35562,7 +35561,6 @@ components:
           - parent_not_defined
           - group_not_defined
           - email_pending
-          - repeated_large_list
         ref:
           type: string
           description: Your own id or address that the warning is about.
@@ -35583,8 +35581,7 @@ components:
           - group
         id:
           type: string
-          description: Your id. Left out when the entry had none that could be read, and by `/uploads/complete` and
-            `/uploads/abort`, which name an upload by `uploadId` only.
+          description: Your id. Left out when the entry had none that could be read.
         warnings:
           type: array
           items:
@@ -35664,7 +35661,8 @@ components:
           - group
         id:
           type: string
-          description: Your id. Left out when the entry had none that could be read.
+          description: Your id. Left out when the entry had none that could be read, and by `/uploads/complete` and
+            `/uploads/abort`, which name an upload by `uploadId` only.
         warnings:
           type: array
           items:
@@ -36244,54 +36242,14 @@ components:
         code:
           type: string
           description: '`indexing_failed`: it cannot be found in search, and `message` says why, as `indexingReason` of `/status`
-            does. `hash_mismatch`: the file received does not have the `sha256` you sent; upload it again. `resend_needed`:
-            send the entry again with its whole `access`, at the version it has.'
+            does. `unresolved`: its access could not be applied in full. `parent_in_other_container`: its parent
+            is in another container. `resend_needed`: send the entry again with its whole `access`, at the version
+            it has.'
           x-extensible-enum:
           - indexing_failed
-          - hash_mismatch
           - unresolved
           - resend_needed
-          - parent_not_defined
-          - group_not_defined
-          - repeated_large_list
-          - invalid_entry
-          - duplicate_id
-          - version_out_of_range
-          - item_deleted
-          - stale_version
-          - stale_access_version
-          - version_conflict
-          - access_conflict
-          - base_version_mismatch
-          - kind_conflict
-          - has_children
-          - too_many_grants
-          - too_many_items
-          - groups_not_supported
-          - group_id_retired
-          - source_paused
-          - org_grants_not_supported
-          - access_required
-          - restore_incomplete
-          - nothing_to_remove
-          - attribute_invalid
-          - content_ref_invalid
-          - content_missing
-          - upload_not_found
-          - size_mismatch
-          - type_not_allowed
-          - file_too_large
-          - not_uploaded
-          - not_supported_yet
-          - text_too_large
-          - container_not_found
           - parent_in_other_container
-          - parent_cycle
-          - too_deep
-          - not_processed
-          - access_applying
-          - entity_deleting
-          - too_many_uploads
         message:
           type: string
         at:
@@ -37639,8 +37597,6 @@ x-ingest-codes:
       action: Send the group. A deleted group needs a new id, and the access that named it has to be sent again.
     email_pending:
       action: 'Nothing to do now: the person has no access yet. If you need to send the entry again, it will appear as `resend_needed`.'
-    repeated_large_list:
-      action: Put the list on a container and let the items inherit it.
 x-ingest-reserved-fields:
 - count
 - deleteHold
@@ -75598,6 +75554,7 @@ paths:
 
         Counts are worked out in the background when somebody asks, at most once a minute; `counts.at` says when.
       operationId: getIngestSource
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -75675,6 +75632,7 @@ paths:
         Where `capabilities.groups` of `GET /ingest` is false, each entry is refused with `groups_not_supported` and nothing
         is stored: name people in each grant instead.'
       operationId: upsertIngestGroups
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -75749,6 +75707,7 @@ paths:
         with `entity: container` to `/access/changes`, with `baseVersion` the `accessVersion` that `/status` answers;
         or send the container again in full. A large move that cannot be done at once is refused with `not_supported_yet`.'
       operationId: upsertIngestContainers
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -75841,6 +75800,7 @@ paths:
 
         On a live item the content is compared first, then the version. The same content answers `unchanged`; other content with a higher version is `applied`, with the same version `version_conflict`, with a lower one `stale_version`. A conflict in either part stops the whole entry.
       operationId: upsertIngestItems
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76145,6 +76105,7 @@ paths:
       summary: Replace the permissions of items
       description: Changes permissions only; nothing is indexed again. A request body is at most 1 MB.
       operationId: setIngestItemAccess
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76214,6 +76175,7 @@ paths:
         finds nothing is refused with `nothing_to_remove`. If one reader in `remove` is not stored, the whole entry is
         refused and nothing of it is saved, not even what is in `add`. A request body is at most 1 MB.
       operationId: changeIngestAccess
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76290,6 +76252,7 @@ paths:
         there and readable. A delete too large to finish at once is refused with `not_supported_yet` and nothing changes.
         A request body is at most 1 MB.'
       operationId: deleteIngestEntries
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76381,6 +76344,7 @@ paths:
 
         The file name must end in a type that can be indexed (`x-ingest-file-types`), otherwise `type_not_allowed`. Of a mail file (`eml`, `msg`) the headers and the body are read; its attachments are listed by name, type and size, not read, so send each one you want found as an item of its own. `/uploads/complete` compares the file with its `sha256` and answers `not_uploaded` if they differ.
       operationId: createIngestUploads
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76479,6 +76443,7 @@ paths:
       description: Checks each stored file and returns its `contentRef`. Calling it again gives the same answer. An
         unused upload is removed after 24 hours. A request body is at most 1 MB.
       operationId: completeIngestUploads
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76543,6 +76508,7 @@ paths:
       description: Nobody has to call this; unfinished uploads are removed by themselves. A request body is at most
         1 MB.
       operationId: abortIngestUploads
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76607,6 +76573,7 @@ paths:
         A client that loads many items does better with the counts of `GET /ingest` and with `GET /ingest/problems`.
         A request body is at most 1 MB.
       operationId: getIngestStatus
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76701,6 +76668,7 @@ paths:
         stored, so it is not here: the refusal is in the answer to the push. A page may hold fewer than `limit`, even
         none, while `hasMore` is true: follow `nextCursor` until it is null.
       operationId: listIngestProblems
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76738,17 +76706,6 @@ paths:
                       id: file-501
                       code: indexing_failed
                       message: The file could not be read.
-                      at: '2026-12-23T10:14:00Z'
-                    nextCursor: null
-                    hasMore: false
-                wrong-hash:
-                  summary: A file that does not match its sha256
-                  value:
-                    problems:
-                    - entity: item
-                      id: file-501
-                      code: hash_mismatch
-                      message: The file does not match its sha256.
                       at: '2026-12-23T10:14:00Z'
                     nextCursor: null
                     hasMore: false
@@ -76802,6 +76759,7 @@ paths:
         assistant uses them yet: `capabilities.attributeFilters` of the source says when they do. `filterable` and
         `facetable` will then apply to items already stored, without sending them again.
       operationId: setIngestSchema
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
@@ -76890,6 +76848,7 @@ paths:
       summary: Get the declared attributes
       description: The set registered last, or the one `schemaVersion` names.
       operationId: getIngestSchema
+      x-pipeshub-sdk: true
       security:
       - ingestCredential:
         - connector:ingest
