@@ -56,6 +56,9 @@
 #                                         E2E_DOC_STORE=postgres and engine runs on, then pg_world.py (the rows in
 #                                         PostgreSQL, erasure, the org's deletion), torn down; `pg-world RUN` runs
 #                                         the last against a stack left up
+#   bash deployment/e2e/run.sh pg-graph   the dashboards journeys on a stack with documents and graph on one PostgreSQL
+#                                         (E2E_STACK=ST-PG, docker-compose.pg-graph.yml: no MongoDB, Neo4j or ArangoDB;
+#                                         needs E2E_PG_MIGRATE_SITE as above), torn down
 #   E2E_SANDBOX_RUNTIME=auto|runsc|runc bash deployment/e2e/run.sh <any command that brings a stack up>
 #                                         R31-GVISO: engine sandboxes on the strongest runtime the daemon offers under
 #                                         the dev override (auto, the default), on gVisor at the production floor with
@@ -65,6 +68,11 @@
 #                                         rebuild) and the services verify them, as a release install does; auto and
 #                                         runc read them unsigned (the dev setting) unless E2E_ACP_PROFILES=signed.
 #                                         `rebuild` takes a new E2E_SANDBOX_RUNTIME or E2E_ACP_PROFILES from the caller
+#   E2E_DASHBOARDS=1 bash deployment/e2e/run.sh <any command that brings a stack up>
+#                                         dashboards on in that stack alone (the harness lane's default): the constant
+#                                         that keeps them off is changed in its processes, and so is the one that keeps
+#                                         the chat's tools for them from everybody; their switches are set, and
+#                                         seed_dashboards.py writes and checks the tickets of two people
 #   bash deployment/e2e/run.sh airgap      C15.04: the same projects on a stack with E2E_AIRGAP=1, torn down
 #   E2E_AIRGAP=1 bash deployment/e2e/run.sh <any command that brings a stack up>
 #                                         C15.04: the stack on Docker networks with no route out
@@ -120,6 +128,8 @@ AIRGAP_OVERLAY="$HERE/docker-compose.airgap.yml"
 # R32-REPO: a public git host answering as github.com on the stack's network (E2E_FAKE_GIT=1; human-up's default).
 FAKEGIT_OVERLAY="$HERE/docker-compose.fakegit.yml"
 PG_IMAGE="pgvector/pgvector:pg17"
+# E2E_STACK=ST-PG: the graph on that PostgreSQL too, and no MongoDB, Neo4j or ArangoDB in the project.
+PG_GRAPH_OVERLAY="$HERE/docker-compose.pg-graph.yml"
 PGBOUNCER_DOCKERFILE="$HERE/Dockerfile.pgbouncer"
 export E2E_PGBOUNCER_IMAGE="${E2E_PGBOUNCER_IMAGE:-pxh-e2e-pgbouncer:$(sha256sum "$PGBOUNCER_DOCKERFILE" | cut -c1-12)}"
 HUMAN_ENGINE_KINDS=(opencode codex claude_code)
@@ -239,6 +249,7 @@ compose() {
   [[ "$(envv E2E_MONGO)" == "own" ]] && files+=(-f "$DEV_OVERLAY")
   [[ "$(envv E2E_ENGINE_SIGNIN)" == "1" ]] && files+=(-f "$TUNNELS_OVERLAY")
   [[ "$(envv E2E_DOC_STORE)" == "postgres" ]] && files+=(-f "$PG_OVERLAY")
+  [[ "$(envv DATA_STORE)" == "postgres" ]] && files+=(-f "$PG_GRAPH_OVERLAY")
   [[ "$(envv E2E_AIRGAP)" == "1" ]] && files+=(-f "$AIRGAP_OVERLAY")
   [[ "$(envv E2E_FAKE_GIT)" == "1" ]] && files+=(-f "$FAKEGIT_OVERLAY")
   # A compose call before a run has its folder (a test, `clean`) has no networks.yml yet.
@@ -333,9 +344,12 @@ stack_profile_env() {
     ST-3) printf 'COMPOSE_PROFILES=sandbox,graph-neo4j,broker-kafka,sandbox-broker\nDATA_STORE=neo4j\nKV_STORE_TYPE=redis\nMESSAGE_BROKER=kafka\nE2E_MONGO=replset\n' ;;
     ST-4) printf 'COMPOSE_PROFILES=sandbox,graph-neo4j,kv-etcd,mongo-standalone,sandbox-broker\nDATA_STORE=neo4j\nKV_STORE_TYPE=etcd\nMESSAGE_BROKER=redis\nE2E_MONGO=standalone\n' ;;
     ST-5) printf 'COMPOSE_PROFILES=sandbox,graph-arango,sandbox-broker\nDATA_STORE=arangodb\nKV_STORE_TYPE=redis\nMESSAGE_BROKER=redis\nE2E_MONGO=replset\n' ;;
+    # Documents and graph on one PostgreSQL, as docker-compose.postgres-graph.yml installs it: Redis stays the broker, the
+    # key-value store and the cache, Qdrant the vector store.
+    ST-PG) printf 'COMPOSE_PROFILES=sandbox,sandbox-broker\nDATA_STORE=postgres\nKV_STORE_TYPE=redis\nMESSAGE_BROKER=redis\nE2E_MONGO=none\n' ;;
     # G-50: ST-1's stores, with the stack's own MongoDB replica set and Redis (docker-compose.dev-harness.yml).
     dev-harness) printf 'COMPOSE_PROFILES=sandbox,graph-neo4j,dev-harness,sandbox-broker\nDATA_STORE=neo4j\nKV_STORE_TYPE=redis\nMESSAGE_BROKER=redis\nE2E_MONGO=own\n' ;;
-    *) die "E2E_STACK=${E2E_STACK} is not a Compose stack profile (ST-1, ST-3, ST-4, ST-5, dev-harness)" ;;
+    *) die "E2E_STACK=${E2E_STACK} is not a Compose stack profile (ST-1, ST-3, ST-4, ST-5, ST-PG, dev-harness)" ;;
   esac
 }
 
@@ -357,7 +371,8 @@ set_envv() {
 BACKFILLED_KEYS=(E2E_LLM_CONTROL:16 EGRESS_PROXY_COMPONENT_KEY:32 SANDBOX_BROKER_COMPONENT_KEY:32 DOCKER_PROXY_TOKEN:32
   DOCKER_PROXY_BROKER_TOKEN:32 PIPESHUB_SETUP_TOKEN:16 JWT_SECRET:32 SCOPED_JWT_SECRET:32 COOKIE_SECRET:32 REDIS_PASSWORD:32 KAFKA_PASSWORD:24)
 NOT_BACKFILLED_KEYS=(E2E_LLM_KEY E2E_ADMIN_PASSWORD NEO4J_PASSWORD ARANGO_PASSWORD QDRANT_API_KEY E2E_JIRA_TOKEN
-  PG_ADMIN_PASSWORD PG_MIGRATE_PASSWORD PG_NODE_PASSWORD PG_JOBS_PASSWORD MONGO_PASSWORD)
+  PG_ADMIN_PASSWORD PG_MIGRATE_PASSWORD PG_NODE_PASSWORD PG_JOBS_PASSWORD PG_CONNECTORS_PASSWORD PG_QUERY_PASSWORD
+  PG_INDEXING_PASSWORD PG_KV_PASSWORD MONGO_PASSWORD)
 backfill_env() {
   local spec name
   for spec in "${BACKFILLED_KEYS[@]}"; do
@@ -525,6 +540,13 @@ prepare() {
   local images=(python:3.12-slim neo4j:5.26.0 qdrant/qdrant:v1.20.2 "$SANDBOX_IMAGE" "$PW_IMAGE")
   # A laptop's stack runs no Playwright and pulls the public images it lacks; the lanes pull nothing.
   [[ "${E2E_DEV:-}" == "1" ]] && images=(python:3.12-slim neo4j:5.26.0 qdrant/qdrant:v1.20.2 mongo:8.0.17 redis:7.4.12-bookworm "$SANDBOX_IMAGE")
+  # Where the graph is on PostgreSQL too, that is the document store as well, and neither Neo4j nor MongoDB is needed.
+  local shared=("$MONGO_CONTAINER" "$REDIS_CONTAINER")
+  if [[ "${E2E_STACK:-ST-1}" == "ST-PG" ]]; then
+    export E2E_DOC_STORE=postgres
+    images=(python:3.12-slim qdrant/qdrant:v1.20.2 "$SANDBOX_IMAGE" "$PW_IMAGE")
+    shared=("$REDIS_CONTAINER")
+  fi
   # Only a lane that runs engines starts their run image; the PR lane's worker has engine runs off and never builds it.
   if [[ "${E2E_DURABLE:-}" == "1" && "${E2E_ENGINE_RUNS:-false}" == "true" ]]; then
     local engine_image
@@ -557,7 +579,7 @@ prepare() {
   done
   [[ "${E2E_DOC_STORE:-mongo}" == "postgres" ]] && ensure_pgbouncer_image
   if [[ "${E2E_DEV:-}" != "1" ]]; then
-    for c in "$MONGO_CONTAINER" "$REDIS_CONTAINER"; do
+    for c in "${shared[@]}"; do
       [[ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" == "true" ]] || die "$c is not running"
     done
   fi
@@ -579,7 +601,7 @@ prepare() {
     redis_db="$(pick_redis_db)" || die "no free Redis DB index (8-15) in $REDIS_CONTAINER"
     echo "$redis_db" >"$WORK/redis-db"
   fi
-  if [[ "${E2E_DEV:-}" != "1" ]]; then
+  if [[ "${E2E_DEV:-}" != "1" && "${E2E_STACK:-ST-1}" != "ST-PG" ]]; then
     mongo_port="$(container_port "$MONGO_CONTAINER" 27017)"
     [[ -n "$mongo_port" ]] || mongo_port=27017
   fi
@@ -595,6 +617,9 @@ prepare() {
     # The stack's own standalone MongoDB (docker-compose.matrix.yml), removed with the project.
     mongo_uri="mongodb://mongodb:27017/"
     replica_set=false
+  elif grep -qx 'E2E_MONGO=none' <<<"$profile_env"; then
+    # No MongoDB: a service that still reached for one finds no such host.
+    mongo_uri="mongodb://mongodb:27017/"
   else
     if docker exec "$MONGO_CONTAINER" mongosh --quiet --port "$mongo_port" --eval 'db.getMongo().getDBNames().join("\n")' | grep -x "$mongo_db" >/dev/null; then
       die "Mongo database $mongo_db already exists"
@@ -626,6 +651,7 @@ E2E_LLM_KEY=sk-e2e-$(rand 16)
 E2E_LLM_CONTROL=$(rand 16)
 E2E_EGRESS_SUBNETS=${E2E_EGRESS_SUBNETS:-10.231.0.0/16}
 E2E_FAULT=${E2E_FAULT:-}
+E2E_DASHBOARDS=${E2E_DASHBOARDS:-}
 E2E_ADMIN_EMAIL=${E2E_ADMIN_EMAIL_WANT:-e2e-admin-$RUN@e2etest.pipeshub.local}
 E2E_ADMIN_PASSWORD=E2e-$(rand 10)!1a
 PIPESHUB_SETUP_TOKEN=$(rand 16)
@@ -729,6 +755,11 @@ PG_ADMIN_PASSWORD=$(rand 16)
 PG_MIGRATE_PASSWORD=$(rand 16)
 PG_NODE_PASSWORD=$(rand 16)
 PG_JOBS_PASSWORD=$(rand 16)
+# The Python services' own logins, used where the graph is on PostgreSQL (docker-compose.pg-graph.yml).
+PG_CONNECTORS_PASSWORD=$(rand 16)
+PG_QUERY_PASSWORD=$(rand 16)
+PG_INDEXING_PASSWORD=$(rand 16)
+PG_KV_PASSWORD=$(rand 16)
 EOF
   write_public_url
   chmod 600 "$ENV_FILE"
@@ -762,6 +793,13 @@ build_node_ui() {
   say "building Node (tsc) from this tree"
   (cd "$ROOT/backend/nodejs/apps" && npx tsc -p tsconfig.json --outDir "$dist") >"$WORK/logs/tsc.log" 2>&1 \
     || { tail -20 "$WORK/logs/tsc.log"; die "Node did not build"; }
+  # A rebuild reads the stack's own choice; a new stack has no env file yet.
+  if [[ "${E2E_DASHBOARDS:-$(envv E2E_DASHBOARDS 2>/dev/null || true)}" == "1" ]]; then
+    # As pyrun.py does for the Python services: a constant no setting changes, changed in this stack's own build.
+    local constant="$dist/modules/dashboards/availability.js"
+    sed -i 's/^exports.DASHBOARDS_AVAILABLE = false;$/exports.DASHBOARDS_AVAILABLE = true;/' "$constant"
+    grep -qx 'exports.DASHBOARDS_AVAILABLE = true;' "$constant" || die "could not switch dashboards on in $constant"
+  fi
   mkdir -p "$dist/node_modules" "$dist/public"
   build_ui "$dist"
 }
@@ -987,7 +1025,10 @@ wait_app() {
 # dependency etcd-tls"); tests/cohesion/test_r46_lane_scripts.py holds every profile's list to the Compose file.
 stack_stores() {
   local profiles=",$(envv COMPOSE_PROFILES),"
-  case "$profiles" in *,graph-arango,*) echo "store arango" ;; *) echo "store neo4j" ;; esac
+  case "$profiles" in
+    *,graph-arango,*) echo "store arango" ;;
+    *) [[ "$(envv DATA_STORE)" == "postgres" ]] || echo "store neo4j" ;;
+  esac
   case "$profiles" in *,broker-kafka,*) echo "store kafka-1" ;; esac
   case "$profiles" in *,kv-etcd,*) echo "job etcd-tls"; echo "store etcd" ;; esac
   case "$profiles" in *,mongo-standalone,*) echo "store pxh-mongo-standalone" ;; esac
@@ -1096,8 +1137,33 @@ seed() {
   E2E_LLM_KEY="$(envv E2E_LLM_KEY)" E2E_STATE="$SEED_STATE" E2E_MONGO="$(envv E2E_MONGO)" \
   PIPESHUB_SETUP_TOKEN="$(envv PIPESHUB_SETUP_TOKEN)" \
   E2E_ENGINE="$(envv E2E_ENGINE)" \
+  E2E_MEMBER_FILE="$WORK/member.json" \
   E2E_SEED_EMBEDDING="$([[ "$(envv E2E_HUMAN)" == "1" ]] && echo 0 || echo 1)" \
     python3 "$HERE/seed.py" "$@"
+}
+
+# The second person and the tickets of both (seed_dashboards.py), then the check of what was written: a broken seed is
+# named here, and is not met as a dashboard that shows a wrong number.
+seed_dashboards() {
+  seed dashboards || return 1
+  local ids app; app="$(compose ps -q pipeshub-ai)"
+  ids="$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["orgId"], s["adminId"], s["memberId"])' "$SEED_STATE")"
+  # shellcheck disable=SC2086
+  docker exec "$app" python /e2e/pyrun.py /e2e/seed_dashboards.py seed $ids | grep '^{"definition"' >"$WORK/dashboards.json" || return 1
+  python3 -c 'import json,sys; json.load(open(sys.argv[1]))["expected"]' "$WORK/dashboards.json" || return 1
+  # shellcheck disable=SC2086
+  docker exec "$app" python /e2e/pyrun.py /e2e/seed_dashboards.py check $ids
+}
+
+# The lane is everybody's: a seed of the dashboards that breaks costs the dashboards specs, which fail without its files (and
+# the lane with them), and no other spec.
+seed_dashboards_or_say() {
+  local log="$WORK/logs/seed-dashboards.log"
+  if seed_dashboards >"$log" 2>&1; then return 0; fi
+  cat "$log" >&2
+  touch "$WORK/failed"
+  rm -f "$WORK/dashboards.json" "$WORK/member.json"
+  say "seeding the dashboards failed: the dashboards specs will fail, the others run"
 }
 
 # --- specs ------------------------------------------------------------------------
@@ -1157,6 +1223,8 @@ playwright() {
     -e E2E_DISPOSABLE_STACK="$([[ "$(envv E2E_HUMAN)" == "1" ]] && echo 0 || echo 1)" \
     -e E2E_LLM_MODEL_KEY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("llmKey",""))' "$SEED_STATE")" \
     -v "$WORK/control:/work/control" \
+    -e E2E_DASHBOARDS_SEED="$(cat "$WORK/dashboards.json" 2>/dev/null || true)" \
+    -e E2E_DASHBOARDS_MEMBER="$(cat "$WORK/member.json" 2>/dev/null || true)" \
     -e PLAYWRIGHT_HTML_REPORT="/work/pw/report-${E2E_PW_TAG:-flag-on}" -e PLAYWRIGHT_JUNIT_OUTPUT_NAME="/work/pw/junit-${E2E_PW_TAG:-flag-on}.xml" \
     -e PLAYWRIGHT_JSON_OUTPUT_NAME="/work/pw/results-${E2E_PW_TAG:-flag-on}.json" \
     -v "$WORK/pw:/work/pw" \
@@ -1171,8 +1239,10 @@ fake_llm_log() {
 # A real-service lane that skips reads green while testing nothing (test plan 00 Q10): a skip, or no test, fails it.
 # `check_junit TAG listed` (the authenticated project, WP-71) lets a spec skip itself for a stated reason about the
 # stack (no SMTP, no indexing, an enterprise build), and lists each skip with its reason; a failure still fails it.
+# Any further words are spec files the report must hold a test of that ran: a file that a pattern stopped matching, or
+# that somebody renamed, would else be missed by nobody.
 check_junit() {
-  python3 - "$WORK/pw/junit-$1.xml" "${2:-none}" <<'PY'
+  python3 - "$WORK/pw/junit-$1.xml" "${2:-none}" "${@:3}" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 try:
@@ -1192,6 +1262,9 @@ skips = [(c.get("name"), reason(c)) for c in root.iter("testcase") if c.find("sk
 if tests == 0 or (skipped and sys.argv[2] != "listed"):
     sys.exit(f"E2E: {tests} tests, {skipped} skipped on a real-service lane: {[n for n, _ in skips]}")
 unstated = [n for n, why in skips if not why]
+ran = {str(s.get("name")) for s in root.iter("testsuite") if int(s.get("tests", 0)) > int(s.get("skipped", 0))}
+if missing := [file for file in sys.argv[3:] if file not in ran]:
+    sys.exit(f"E2E: no test of {missing} in the report")
 for test, why in skips:
     print(f"E2E: skipped: {test}: {why or 'NO REASON GIVEN'}")
 if unstated:
@@ -1213,13 +1286,18 @@ run_durable_specs() {
   return $status
 }
 
+DASHBOARD_SPECS=(harness/dashboards-two-people.spec.ts harness/dashboards-from-chat.spec.ts)
+
 # One worker: the specs share one org, its approval policy and its Labs flags, so they run one at a time.
 run_harness_specs() {
   local status=0
   say "specs: the harness project (QA-5 Es-PR)"
   E2E_PW_TAG=harness playwright --project harness --workers 1 --reporter list,junit "$@" 2>&1 \
     | tee "$WORK/logs/specs-harness.log" || status=1
-  check_junit harness || status=1
+  # The whole project, not some files somebody named, must hold the dashboards journeys where they are on.
+  local must=()
+  [[ $# -eq 0 && "$(envv E2E_DASHBOARDS)" == "1" ]] && must=("${DASHBOARD_SPECS[@]}")
+  check_junit harness none "${must[@]}" || status=1
   fake_llm_log harness '?all=1'
   curl -sf -H "X-E2E-Control: $(envv E2E_LLM_CONTROL)" "http://127.0.0.1:$(envv E2E_SAAS_PORT)/__control/effects" \
     >"$WORK/logs/fake-saas.json" || echo '{"effects": []}' >"$WORK/logs/fake-saas.json"
@@ -1320,6 +1398,9 @@ cmd_up() {
   if [[ "$(envv E2E_HUMAN)" == "1" ]]; then
     seed_human >>"$WORK/logs/seed.log" 2>&1 || { cat "$WORK/logs/seed.log" >&2; touch "$WORK/failed"; die "seeding the human stack failed"; }
   fi
+  if [[ "$(envv E2E_DASHBOARDS)" == "1" ]]; then
+    seed_dashboards_or_say
+  fi
   echo $(( SECONDS - started )) >"$WORK/ready-seconds"
 }
 
@@ -1383,7 +1464,10 @@ rebuild() {
   rm -rf "$WORK/logs/before-rebuild" && mkdir -p "$WORK/logs/before-rebuild"
   find "$WORK/logs" -maxdepth 1 -type f \( -name '*.log' -o -name '*.exited' -o -name '*.pid' \) \
     -exec mv {} "$WORK/logs/before-rebuild/" \;
-  case ",$(envv COMPOSE_PROFILES)," in *,graph-arango,*) services+=(arango) ;; *) services+=(neo4j) ;; esac
+  case ",$(envv COMPOSE_PROFILES)," in
+    *,graph-arango,*) services+=(arango) ;;
+    *) [[ "$(envv DATA_STORE)" == "postgres" ]] || services+=(neo4j) ;;
+  esac
   [[ "$(envv E2E_MCP_HUB)" == "1" ]] && services+=(pxh-fake-mcp)
   [[ "$(envv E2E_OWN_REDIS)" == "1" ]] && services+=(redis)
   [[ "$(envv E2E_DOC_STORE)" == "postgres" ]] && services+=(postgres)
@@ -1577,7 +1661,7 @@ case "${1:-harness}" in
     # Indexing as on the durable lane: run_flow_specs runs the same durable specs, and the answer contract's found and
     # near-miss cases (AC-E4, AC-E5) wait for records the specs upload to be indexed (ANSWER-CONTRACT-FU-1). The
     # embeddings come from the lane's scripted model (E2E_SEED_EMBEDDING), so the air gap needs no route out.
-    export E2E_DURABLE=1 E2E_ENGINE_RUNS=true E2E_LANE=harness E2E_INDEXING="${E2E_INDEXING:-1}"
+    export E2E_DURABLE=1 E2E_ENGINE_RUNS=true E2E_LANE=harness E2E_INDEXING="${E2E_INDEXING:-1}" E2E_DASHBOARDS="${E2E_DASHBOARDS:-1}"
     started=$SECONDS
     trap 'status=$?; if [[ -n "${WORK:-}" ]]; then [[ $status -ne 0 ]] && touch "$WORK/failed"; down_run "$RUN"; fi; exit $status' EXIT
     trap 'exit 143' TERM INT
@@ -1589,6 +1673,20 @@ case "${1:-harness}" in
       python3 "$HERE/pg_world.py" "$WORK" | tee "$WORK/logs/pg-world.log"
       [[ "${PIPESTATUS[0]}" == 0 ]] || status=1
     fi
+    [[ $status == 0 ]] || { touch "$WORK/failed"; say "FAILED (stack up in $(cat "$WORK/up-seconds") s, total $(( SECONDS - started )) s)"; exit 1; }
+    say "passed (stack up in $(cat "$WORK/up-seconds") s, seeded at $(cat "$WORK/ready-seconds") s, total $(( SECONDS - started )) s)"
+    ;;
+  pg-graph)
+    # The dashboards journeys where documents and graph are both on PostgreSQL (E2E_STACK=ST-PG).
+    export E2E_STACK=ST-PG E2E_DURABLE=1 E2E_ENGINE_RUNS=false E2E_LANE=harness E2E_DASHBOARDS=1
+    started=$SECONDS
+    trap 'status=$?; if [[ -n "${WORK:-}" ]]; then [[ $status -ne 0 ]] && touch "$WORK/failed"; down_run "$RUN"; fi; exit $status' EXIT
+    trap 'exit 143' TERM INT
+    cmd_up
+    status=0
+    run_harness_specs "${DASHBOARD_SPECS[@]}" || status=1
+    # A file that was named and did not run is a failure here too.
+    check_junit harness none "${DASHBOARD_SPECS[@]}" || status=1
     [[ $status == 0 ]] || { touch "$WORK/failed"; say "FAILED (stack up in $(cat "$WORK/up-seconds") s, total $(( SECONDS - started )) s)"; exit 1; }
     say "passed (stack up in $(cat "$WORK/up-seconds") s, seeded at $(cat "$WORK/ready-seconds") s, total $(( SECONDS - started )) s)"
     ;;
@@ -1607,7 +1705,7 @@ case "${1:-harness}" in
     ;;
   all|harness)
     # QA-5 Es-PR (ST-1): the durable worker for loop runs and the scripted SaaS, no engine runs; the harness project.
-    export E2E_DURABLE=1 E2E_ENGINE_RUNS=false E2E_LANE=harness
+    export E2E_DURABLE=1 E2E_ENGINE_RUNS=false E2E_LANE=harness E2E_DASHBOARDS="${E2E_DASHBOARDS:-1}"
     started=$SECONDS
     trap 'status=$?; if [[ -n "${WORK:-}" ]]; then [[ $status -ne 0 ]] && touch "$WORK/failed"; down_run "$RUN"; fi; exit $status' EXIT
     cmd_up
@@ -1617,7 +1715,7 @@ case "${1:-harness}" in
   browser)
     # WP-71: the browser lane of the verification gate (PXH_VERIFY_E2E=1): a stack made for the run, the harness and the
     # authenticated Playwright projects on the scripted model, then torn down, pass or fail.
-    export E2E_DURABLE=1 E2E_ENGINE_RUNS=false E2E_LANE=harness
+    export E2E_DURABLE=1 E2E_ENGINE_RUNS=false E2E_LANE=harness E2E_DASHBOARDS="${E2E_DASHBOARDS:-1}"
     started=$SECONDS
     trap 'status=$?; if [[ -n "${WORK:-}" ]]; then [[ $status -ne 0 ]] && touch "$WORK/failed"; down_run "$RUN"; fi; exit $status' EXIT
     # A gate's timeout sends TERM: exit through the EXIT trap, so the stack is torn down then too.
@@ -1734,7 +1832,7 @@ case "${1:-harness}" in
     say "passed (stack up in $(cat "$WORK/up-seconds") s, total $(( SECONDS - started )) s)"
     ;;
   up|harness-up)
-    export E2E_DURABLE=1 E2E_ENGINE_RUNS=false E2E_LANE=harness
+    export E2E_DURABLE=1 E2E_ENGINE_RUNS=false E2E_LANE=harness E2E_DASHBOARDS="${E2E_DASHBOARDS:-1}"
     trap 'status=$?; if [[ $status -ne 0 && -n "${WORK:-}" ]]; then touch "$WORK/failed"; down_run "$RUN"; fi; exit $status' EXIT
     cmd_up
     rm -f "$WORK/owner.pid"

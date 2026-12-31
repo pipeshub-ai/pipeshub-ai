@@ -96,6 +96,38 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
   return world;
 }
 
+/** The same tiles as nobody has saved them yet: without ids, each told apart by its place. */
+export async function servePreview(page: Page, tiles: ServedTile[]): Promise<{ saved: { key: string | undefined; body: Record<string, unknown> }[] }> {
+  const saved: { key: string | undefined; body: Record<string, unknown> }[] = [];
+  await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
+    json(route, {
+      featureFlags: { ENABLE_DASHBOARDS: true },
+      agentHarness: { useHarness: false, harnessMajor: 2, reason: 'disabled', resumeInFlightRuns: false, harnessOn: false },
+    }),
+  );
+  await page.route('**/api/v1/dashboards/preview', (route) => {
+    const { tiles: asked } = route.request().postDataJSON() as { tiles?: number[] };
+    if (asked === undefined) {
+      return json(route, {
+        tiles: tiles.map((_, place) => ({
+          tile: place, status: 'ok', namesNothingYouCanOpen: false, sentence: [{ text: 'The records where due is before today', kind: 'plain' }],
+        })),
+        requests: [{ tiles: tiles.map((_, place) => place), keyed: false }],
+      });
+    }
+    return json(route, {
+      timezone: 'Europe/Berlin', timezoneOf: 'viewer', narrowed: false,
+      tiles: asked.map((place) => ({ tile: place, type: tiles[place].definition.type, status: 'ok', reason: null, value: 7, total: 7, ...(tiles[place].result as object) })),
+    });
+  });
+  await page.route(/\/api\/v1\/dashboards$/, (route) => {
+    saved.push({ key: route.request().headers()['idempotency-key'], body: route.request().postDataJSON() as Record<string, unknown> });
+    const now = new Date().toISOString();
+    return json(route, { id: 'd-9', version: 1, shareRevision: 0, definition: null, savedAt: now, createdAt: now }, 201);
+  });
+  return { saved };
+}
+
 const number = (title: string, over: Partial<TileDefinition> = {}): Omit<TileDefinition, 'id'> => ({ type: 'number', title, width: 'third', ...over });
 const none = (status: TileResult['status'], reason: TileResult['reason']): Partial<TileResult> => ({ status, reason, value: null, total: undefined });
 

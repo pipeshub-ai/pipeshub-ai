@@ -13274,6 +13274,18 @@
       "switchedOff": "Přesné dotazy na záznamy jsou v Labs vypnuté.",
       "store": "Úložiště znalostního grafu neumí odpovídat na dotazy na záznamy."
     },
+    "card": {
+      "untitled": "Navržený přehled",
+      "show": "Zobrazit čísla",
+      "save": "Uložit přehled",
+      "saved": "Uloženo. Vidíte ho jen vy.",
+      "savedBefore": "Toto jste už uložili dříve.",
+      "open": "Otevřít přehled",
+      "failed": "Přehled se nepodařilo uložit. Zkuste to znovu.",
+      "changed": "Tento návrh už nelze použít. Požádejte o něj znovu.",
+      "tooMany": "Máte tolik přehledů, kolik si jedna osoba může ponechat. Chcete-li uložit další, jeden smažte.",
+      "gone": "Tento návrh byl odebrán, protože něco, co jmenoval, bylo smazáno. Požádejte o něj znovu."
+    },
     "page": {
       "back": "Všechny přehledy",
       "options": "Možnosti tohoto přehledu",

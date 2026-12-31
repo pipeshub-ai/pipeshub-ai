@@ -328,6 +328,8 @@ on:
       - 'backend/python/tests/unit/modules/retrieval/test_record_query_attributes.py'
       - 'backend/python/tests/unit/modules/retrieval/record_query_reference/**'
       - 'backend/python/tests/unit/modules/dashboards/**'
+      # graph_db/test_dashboards_e2e_seed_real_backends.py runs the seed of the dashboards journeys on the stores
+      - 'deployment/e2e/seed_dashboards.py'
       - 'backend/python/tests/permissions/test_explain.py'
       - 'backend/python/tests/permissions/test_record_index_parity.py'
       - 'backend/python/tests/permissions/test_stamp_graph_stores.py'

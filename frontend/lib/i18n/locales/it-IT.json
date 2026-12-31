@@ -13060,6 +13060,18 @@
       "switchedOff": "Le query esatte sui record sono disattivate in Labs.",
       "store": "L'archivio del grafo della conoscenza non può rispondere alle query sui record."
     },
+    "card": {
+      "untitled": "Dashboard suggerita",
+      "show": "Mostra i numeri",
+      "save": "Salva dashboard",
+      "saved": "Salvata. Solo tu puoi vederla.",
+      "savedBefore": "L'hai già salvata in precedenza.",
+      "open": "Apri dashboard",
+      "failed": "Non è stato possibile salvare la dashboard. Riprova.",
+      "changed": "Questo suggerimento non può più essere usato. Chiedilo di nuovo.",
+      "tooMany": "Hai tante dashboard quante ne può conservare una persona. Eliminane una per salvarne un'altra.",
+      "gone": "Questo suggerimento è stato rimosso perché qualcosa che nominava è stato eliminato. Chiedilo di nuovo."
+    },
     "page": {
       "back": "Tutte le dashboard",
       "options": "Opzioni di questa dashboard",

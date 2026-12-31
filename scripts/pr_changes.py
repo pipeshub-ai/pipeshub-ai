@@ -266,6 +266,8 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_attributes.py",
     f"{PYTHON}/tests/unit/modules/retrieval/record_query_reference/**",  # the reference worlds a graph store is asked about
     f"{PYTHON}/tests/unit/modules/dashboards/**",
+    # The tickets of the dashboards journeys, which graph_db/test_dashboards_e2e_seed_real_backends.py writes to the stores.
+    "deployment/e2e/seed_dashboards.py",
     # Imported as ``from tests.<package> import <module>``, a form the rule test did not follow.
     f"{PYTHON}/tests/permissions/test_explain.py",
     f"{PYTHON}/tests/permissions/test_record_index_parity.py",

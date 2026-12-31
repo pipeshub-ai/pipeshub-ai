@@ -34,9 +34,12 @@ export interface TileProps {
   timezone: string | undefined;
   onRetry: () => void;
   onShowMore: () => void;
+  /** Always says what is counted, for a tile that nobody has kept yet. */
+  explained?: boolean;
+  heading?: 'h2' | 'h3';
 }
 
-export function Tile({ definition, description, state, timezone, onRetry, onShowMore }: TileProps) {
+export function Tile({ definition, description, state, timezone, onRetry, onShowMore, explained = false, heading: Heading = 'h2' }: TileProps) {
   const { t } = useTranslation();
   const headingId = useId();
   const [asTable, setAsTable] = useState(false);
@@ -66,13 +69,13 @@ export function Tile({ definition, description, state, timezone, onRetry, onShow
     >
       <Flex align="start" justify="between" gap="2">
         <Text asChild size="2" weight="medium" style={{ color: 'var(--text-primary)', overflowWrap: 'anywhere' }}>
-          <h2 id={headingId} dir="auto" style={{ margin: 0 }}>{title}</h2>
+          <Heading id={headingId} dir="auto" style={{ margin: 0 }}>{title}</Heading>
         </Text>
-        {!isText && (sentence.length > 0 || canSwitch) ? (
+        {!isText && ((sentence.length > 0 && !explained) || canSwitch) ? (
           <ItemActionMenu
             triggerLabel={t('dashboards.tile.options', { title })}
             actions={[
-              sentence.length > 0 && {
+              sentence.length > 0 && !explained && {
                 icon: 'filter_alt', label: counts ? t('dashboards.tile.hideCounts') : t('dashboards.tile.counts'), onClick: () => setCounts(!counts),
               },
               canSwitch && {
@@ -124,7 +127,7 @@ export function Tile({ definition, description, state, timezone, onRetry, onShow
       ) : null}
       {description?.namesNothingYouCanOpen ? <Note>{t('dashboards.tile.hiddenPart')}</Note> : null}
       {words?.notes.map((note) => <Note key={note}>{note}</Note>)}
-      {sentence.length > 0 && !isText && (counts || words?.tone === 'good') ? <Sentence parts={sentence} /> : null}
+      {sentence.length > 0 && !isText && (explained || counts || words?.tone === 'good') ? <Sentence parts={sentence} /> : null}
     </section>
   );
 }

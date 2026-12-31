@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Box, Button, Flex, Grid, IconButton, Select, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Button, Flex, IconButton, Select, Text, VisuallyHidden } from '@radix-ui/themes';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useNow } from '@/app/(main)/jobs/use-now';
@@ -13,15 +13,13 @@ import { ItemActionMenu } from '@/knowledge-base/components/item-action-menu';
 import { formatRelativeTime } from '@/lib/utils/formatters';
 import { formatNumber } from '../format';
 import type { RefresherState, Tiles } from '../refresh';
-import type { Dashboard, TileWidth } from '../types';
+import type { Dashboard } from '../types';
 import { useOpenDashboard } from '../use-open-dashboard';
 import { DeleteDialog, type ToDelete } from './delete-dialog';
 import { Page, PageHeader } from './page-header';
 import { PageMessage } from './page-message';
-import { Tile } from './tile';
+import { TileGrid } from './tile-grid';
 
-/** Of six columns; on a phone every tile takes the whole width. */
-const SPANS: Record<TileWidth, string> = { third: 'span 2', half: 'span 3', full: '1 / -1' };
 const INTERVALS = [300, 900, 1800, 3600];
 const OFF = 'off';
 
@@ -73,7 +71,6 @@ function OpenDashboard({ dashboard, refresher }: { dashboard: Dashboard; refresh
   }, [state.refreshing, state.tiles, t]);
 
   const intervals = [...new Set([...(interval ? [interval] : []), ...(definition.refreshSeconds ? [definition.refreshSeconds] : []), ...INTERVALS])].sort((a, b) => a - b);
-  const said = new Map(dashboard.description?.tiles.map((d) => [d.tile, d]));
 
   return (
     <Page>
@@ -122,20 +119,13 @@ function OpenDashboard({ dashboard, refresher }: { dashboard: Dashboard; refresh
         <Flex gap="3" wrap="wrap" mb="3">
           {aboutLines(state, t).map((line) => <Text key={line} size="1" style={{ color: 'var(--text-secondary)' }}>{line}</Text>)}
         </Flex>
-        <Grid columns={{ initial: '1', md: '6' }} gap="3">
-          {definition.tiles.map((tile) => (
-            <Box key={tile.id} gridColumn={{ initial: '1 / -1', md: SPANS[tile.width ?? 'full'] ?? SPANS.full }} minWidth="0">
-              <Tile
-                definition={tile}
-                description={said.get(tile.id)}
-                state={state.tiles.get(tile.id)}
-                timezone={state.fixedTimezone ?? undefined}
-                onRetry={refresh}
-                onShowMore={() => refresher.showMore(tile.id)}
-              />
-            </Box>
-          ))}
-        </Grid>
+        <TileGrid
+          tiles={definition.tiles}
+          descriptions={dashboard.description?.tiles ?? []}
+          state={state}
+          onRetry={refresh}
+          onShowMore={(id) => refresher.showMore(id)}
+        />
       </div>
       <DeleteDialog dashboard={toDelete} onClose={() => setToDelete(null)} onDeleted={() => router.replace('/dashboards/')} />
     </Page>

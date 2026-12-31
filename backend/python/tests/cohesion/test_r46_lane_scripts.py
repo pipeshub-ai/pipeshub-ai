@@ -152,7 +152,7 @@ def _stack_stores(tmp_path: Path, lines: dict[str, str]) -> list[tuple[str, str]
     return [tuple(line.split(" ", 1)) for line in done.stdout.splitlines()]  # type: ignore[misc]
 
 
-@pytest.mark.parametrize("stack", ["ST-1", "ST-3", "ST-4", "ST-5", "dev-harness"])
+@pytest.mark.parametrize("stack", ["ST-1", "ST-3", "ST-4", "ST-5", "ST-PG", "dev-harness"])
 def test_r46lane_st4_every_job_a_store_waits_for_is_run_before_it(tmp_path: Path, stack: str) -> None:
     listed = _stack_stores(tmp_path, _stack_profile(stack))
     jobs = [name for kind, name in listed if kind == "job"]
@@ -175,7 +175,7 @@ def _profiles_of(service: str) -> list[str]:
     return given[-1] or [] if given else []
 
 
-@pytest.mark.parametrize("stack", ["ST-1", "ST-3", "ST-4", "ST-5", "dev-harness"])
+@pytest.mark.parametrize("stack", ["ST-1", "ST-3", "ST-4", "ST-5", "ST-PG", "dev-harness"])
 def test_every_service_a_stack_enables_depends_only_on_services_it_enables(stack: str) -> None:
     """Else Compose refuses the whole project ("depends on undefined service") and no row of the stack runs."""
     profiles = {*_stack_profile(stack)["COMPOSE_PROFILES"].split(",")}
