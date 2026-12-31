@@ -3320,9 +3320,11 @@ _MAIL_FIELDS: dict[str, dict[str, Any]] = {
                  "ccAddresses": [], "recipientDomains": ["acme.com"], "hasAttachments": True, "isDraft": True,
                  "mailboxId": "mbx-1", "threadId": "T1"},
 }
+# A writer of the lists writes the partial mark beside them; m-bare, stored before its connector wrote any field, has none.
+_MAIL_FIELDS = {name: {**fields, "recipientsPartial": False} if fields else fields for name, fields in _MAIL_FIELDS.items()}
 
 
-async def _seed_mail_fields(g: Graph) -> None:
+async def _seed_mail_fields(g: Graph, fields_by_name: dict[str, dict[str, Any]] = _MAIL_FIELDS) -> None:
     def mail(name: str) -> MailRecord:
         connector = Connectors.GOOGLE_MAIL if name == "m-gmail" else JIRA
         return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
@@ -3331,8 +3333,8 @@ async def _seed_mail_fields(g: Graph) -> None:
                           indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
                           record_type=RecordType.MAIL, subject=f"About {name}")
 
-    await _add_to_jira(g, [mail(n) for n in _MAIL_FIELDS], {n for n in _MAIL_FIELDS if n != "m-hidden"})
-    for name, fields in _MAIL_FIELDS.items():
+    await _add_to_jira(g, [mail(n) for n in fields_by_name], {n for n in fields_by_name if n != "m-hidden"})
+    for name, fields in fields_by_name.items():
         if fields:
             assert await g.graph.update_node(g.rid(name), C.MAILS.value, dict(fields)) is not False
 
@@ -3394,6 +3396,39 @@ async def test_the_mail_fields_are_read_from_the_mail_node_and_pruned_as_the_eva
     assert _names(g, told) == ["m-bob"]
 
 
+_LISTED = {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
+           "recipientDomains": ["partner.example"], "hasAttachments": False, "isDraft": False, "mailboxId": "mbx-1",
+           "threadId": "T7"}
+# To or Cc named an entry that is not an address (marked), every entry parsed (clean), or the lists with no mark.
+_PARTIAL_MAILS: dict[str, dict[str, Any]] = {
+    "p-marked": {**_LISTED, "recipientsPartial": True},
+    "p-clean": {**_LISTED, "recipientsPartial": False},
+    "p-unmarked": dict(_LISTED),
+}
+
+
+@every_start
+async def test_a_mail_whose_recipients_were_partly_parsed_is_unknown_for_a_recipient_it_lacks_on_every_backend(
+        seeded: Graph) -> None:
+    g = seeded
+    await _seed_mail_fields(g, _PARTIAL_MAILS)
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [g.rid(n) for n in _PARTIAL_MAILS]), pushdown=Pushdown())
+    marks = {r["_key"].removeprefix(f"{g.org}-"): r["mail"].get("recipientsPartial") for r in rows}
+    assert marks == {"p-marked": True, "p-clean": False, "p-unmarked": None}
+
+    for asked in ({"field": "recipient_address", "in": ["zed@unlisted.example"]},
+                  {"field": "recipient_domain", "in": ["nowhere.example"]}):
+        keys, _ = await _scan(g, pushdown(RecordQuery.model_validate({"where": [asked]})))
+        kept = {k.id.removeprefix(f"{g.org}-") for k in keys}
+        # Only the clean mail is a known miss; an unmarked list is read as partial, as a writer always writes the mark.
+        assert {"p-marked", "p-unmarked"} <= kept and "p-clean" not in kept, asked
+        told = await _told(g, asked)
+        assert told.total == 0 and told.unknown == {asked["field"]: 2}, asked
+    told = await _told(g, {"field": "recipient_address", "in": [_BOB_MAIL]})
+    assert (told.total, _names(g, told), told.unknown) == (3, sorted(_PARTIAL_MAILS), {})
+
+
 @every_start
 async def test_a_reader_of_a_recipients_copy_never_reaches_the_senders_bcc(seeded: Graph) -> None:
     g = seeded
@@ -3410,7 +3445,7 @@ async def test_a_reader_of_a_recipients_copy_never_reaches_the_senders_bcc(seede
     await _add_to_jira(g, [mail("m-sent", [secret]), mail("m-received", [])], {"m-received"})
     fields = {"fromAddress": _ANN_MAIL, "fromDomain": "acme.com", "toAddresses": [_BOB_MAIL], "ccAddresses": [],
               "recipientDomains": ["partner.example"], "hasAttachments": False, "isDraft": False, "mailboxId": "mbx-1",
-              "threadId": "T9"}
+              "threadId": "T9", "recipientsPartial": False}
     for name in ("m-sent", "m-received"):
         await g.graph.update_node(g.rid(name), C.MAILS.value, dict(fields))
 

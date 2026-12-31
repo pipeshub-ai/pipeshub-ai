@@ -275,8 +275,9 @@ MAIL_LIST_CUT_AT = MAIL_RECIPIENTS_STORED_MAX
 MAIL_RECIPIENT_LISTS: tuple[str, ...] = (*MAIL_RECIPIENT_PROPERTIES, "recipientDomains")
 # True on a mail whose To or Cc named an entry that is not an address; written beside the lists, never for Bcc.
 RECIPIENTS_PARTIAL_PROPERTY = "recipientsPartial"
-# Off until the mail schema stores the mark: read before then, its absence would make every mail partial.
-RECIPIENTS_PARTIAL_STORED = False
+# The mail schema stores the mark, and a writer of the lists writes it beside them, so its absence beside a stored list
+# reads as partial. Kept as one switch so every reader and store prune turn together.
+RECIPIENTS_PARTIAL_STORED = True
 
 
 def recipients_may_be_missing(mail: Mapping[str, Any]) -> bool:
