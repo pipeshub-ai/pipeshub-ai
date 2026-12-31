@@ -1,6 +1,7 @@
 """Unit tests for app.utils.concurrency."""
 
 import asyncio
+import inspect
 
 import pytest
 
@@ -139,6 +140,65 @@ class TestGatherWithConcurrency:
 
         await gather_with_concurrency(1, record("a"), record("b"))
         assert order.index("end-a") < order.index("start-b")
+
+    @pytest.mark.asyncio
+    async def test_cancelled_while_waiting_for_a_slot_closes_the_unstarted(self) -> None:
+        started: list[int] = []
+        first_runs = asyncio.Event()
+
+        async def read(n: int) -> None:
+            started.append(n)
+            first_runs.set()
+            await asyncio.Event().wait()
+
+        reads = [read(n) for n in range(4)]
+        call = asyncio.create_task(gather_with_concurrency(1, *reads))
+        await first_runs.wait()
+        await asyncio.sleep(0)  # the others reach the semaphore
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+        assert started == [0]
+        assert [inspect.getcoroutinestate(r) for r in reads] == [inspect.CORO_CLOSED] * 4
+
+    @pytest.mark.asyncio
+    async def test_cancelled_before_any_task_ran_closes_every_coroutine(self) -> None:
+        started: list[int] = []
+
+        async def read(n: int) -> None:
+            started.append(n)
+
+        reads = [read(n) for n in range(3)]
+        call = asyncio.create_task(gather_with_concurrency(2, *reads))
+        await asyncio.sleep(0)  # the call creates its tasks; none has had its first step
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+        assert started == []
+        assert [inspect.getcoroutinestate(r) for r in reads] == [inspect.CORO_CLOSED] * 3
+
+    @pytest.mark.asyncio
+    async def test_a_failure_leaves_the_waiting_siblings_to_run(self) -> None:
+        sibling_ran = asyncio.Event()
+
+        async def fail() -> None:
+            raise ValueError("boom")
+
+        async def sibling() -> None:
+            await asyncio.sleep(0)
+            sibling_ran.set()
+
+        with pytest.raises(ValueError, match="boom"):
+            await gather_with_concurrency(1, fail(), sibling())
+        await asyncio.wait_for(sibling_ran.wait(), timeout=5)
+
+    @pytest.mark.asyncio
+    async def test_accepts_awaitables_that_are_not_coroutines(self) -> None:
+        future: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+        future.set_result(7)
+        assert await gather_with_concurrency(1, future) == [7]
 
 
 class TestIndexingLlmSemaphore:

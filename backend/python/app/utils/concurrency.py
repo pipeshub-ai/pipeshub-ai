@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Awaitable, List, TypeVar, cast
 
+from app.core.org_context import spawn_in_request
 from app.utils.env_utils import env_int
 
 if TYPE_CHECKING:
@@ -155,6 +156,16 @@ async def indexing_llm_slot(provider: str = "", credential: str = "", est_tokens
         ticket.succeeded = True
 
 
+def _close_if_unstarted(awaitable: Awaitable[object]) -> None:
+    """Close a coroutine whose task has ended, or Python reports one that never started as "never awaited".
+
+    One that ran has finished by now, and closing it does nothing. ``asyncio.iscoroutine`` also
+    knows the coroutines of compiled modules, which ``inspect.iscoroutine`` does not.
+    """
+    if asyncio.iscoroutine(awaitable):
+        awaitable.close()
+
+
 async def gather_with_concurrency(
     limit: int,
     *awaitables: Awaitable[T],
@@ -162,7 +173,8 @@ async def gather_with_concurrency(
 ) -> List[T]:
     """``asyncio.gather`` with at most *limit* awaitables running at once.
 
-    Results are in argument order, matching ``asyncio.gather``.
+    Results are in argument order, matching ``asyncio.gather``. When the call is cancelled,
+    the coroutines still waiting for a slot are closed without running.
     """
     if not awaitables:
         return []
@@ -173,8 +185,14 @@ async def gather_with_concurrency(
         async with semaphore:
             return await awaitable
 
+    def _start(awaitable: Awaitable[T]) -> "asyncio.Task[T]":
+        task = spawn_in_request(_run(awaitable))
+        # A callback, not a ``finally`` in ``_run``: a task cancelled before its first step never enters ``_run``.
+        task.add_done_callback(lambda _: _close_if_unstarted(awaitable))
+        return task
+
     results = await asyncio.gather(
-        *(_run(a) for a in awaitables), return_exceptions=return_exceptions
+        *(_start(a) for a in awaitables), return_exceptions=return_exceptions
     )
     # With return_exceptions=True the caller is expected to narrow the entries itself.
     return cast(List[T], results)
