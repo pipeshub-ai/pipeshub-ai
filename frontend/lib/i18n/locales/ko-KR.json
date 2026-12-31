@@ -10386,6 +10386,7 @@
       "modelSwitched": "평소 사용하는 AI 모델이 응답하지 않아 이 답변은 {{model}}(으)로 작성되었습니다.",
       "engineSwitched": "조직에서 {{off}}이(가) 꺼져 있어 이 작업의 코딩 작업에 {{engine}}을(를) 사용했습니다.",
       "sandboxQueued": "이 작업은 실행 전에 빈 샌드박스를 기다리며 대기열에 있었습니다.",
+      "chosenRecordsUnavailable": "이 답변에 대해 이전 선택 항목을 불러오지 못했습니다.",
       "mcpUnused": {
         "signIn_one": "이 답변에는 {{names}}을(를) 사용하지 않았습니다. 먼저 로그인하세요.",
         "signIn_other": "이 답변에는 {{names}}을(를) 사용하지 않았습니다. 먼저 로그인하세요.",

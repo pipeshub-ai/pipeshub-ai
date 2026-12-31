@@ -32,6 +32,7 @@ import {
 } from './worker-input';
 import {
   ANSWERS_ONLY_HISTORY_FEATURE,
+  CHOSEN_RECORDS_FEATURE,
   CODE_TASK_TOOL_FEATURE,
   DELIVERABLE_PIN_FEATURE,
   DESCRIPTOR_PINS_FEATURE,
@@ -79,6 +80,8 @@ import {
  * `inherited_unnamed_reads` one whose label says whether its sources may leave out what a child run read,
  * `inherited_grants` a child whose spec pins the conversation grants its parent held (FLOWASK),
  * `child_asks` a child whose spec pins whether its parent can ask a person (ANSWER-CONTRACT-FU-3),
+ * `chosen_records` a spec carrying the records chosen for its conversation (`x.pipeshub.chosenRecordIds`), or the
+ * marker that they could not be derived (`x.pipeshub.chosenRecordsUnavailable`), which a run's child runs carry unchanged,
  * `descriptor_pins` a spec whose tool and MCP manifest pins carry
  * `digestVersion: 2`, verified at claim (CPS), `resolved_config` a spec
  * carrying the run's pin (`x.pipeshub.resolved`), which the worker reads its
@@ -95,6 +98,7 @@ import {
  */
 export {
   ANSWERS_ONLY_HISTORY_FEATURE,
+  CHOSEN_RECORDS_FEATURE,
   CODE_TASK_TOOL_FEATURE,
   DELIVERABLE_PIN_FEATURE,
   MCP_CARRIED_PINS_FEATURE,
@@ -206,7 +210,8 @@ export const sightedFeatures = (
  * person's own plan (SIGNIN came long after), and requiring it would strand
  * the run on every server without the sign-in add-on. Not `mcp_first_use`: no such run granted a server whole. Not `mcp_carried_pins`: no such child carried a pin.
  * Not `answers_only_history` or `pinned_history`: no such run pinned how its earlier turns are given. Not
- * `card_answers`: no such run carried a card reply's option ids. Not `inherited_unnamed_reads`: no such child's label
+ * `card_answers`: no such run carried a card reply's option ids. Not `chosen_records`: no such run carried a set of
+ * chosen records. Not `inherited_unnamed_reads`: no such child's label
  * says it. Not `resolved_notes` (a worker fact). Not `memory_unavailable`: no such run pinned memory as unavailable.
  */
 export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
@@ -217,6 +222,7 @@ export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
       feature !== MCP_FIRST_USE_FEATURE &&
       feature !== MCP_CARRIED_PINS_FEATURE &&
       feature !== ANSWERS_ONLY_HISTORY_FEATURE &&
+      feature !== CHOSEN_RECORDS_FEATURE &&
       feature !== ANSWER_CHOICES_FEATURE &&
       feature !== CARD_ANSWERS_FEATURE &&
       feature !== PINNED_HISTORY_FEATURE &&

@@ -310,12 +310,15 @@ if TYPE_CHECKING:
         AnsweredTurn,
     )
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_loop.pre_run_questions import PreRunContext
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+    from app.agents.chat_modes.prefetch import PrefetchResult
     from app.agents.registry.toolset_registry import ToolsetRegistry
     from app.config.configuration_service import ConfigurationService
     from app.connectors.sources.localKB.handlers.kh_listing_ext import (
         KnowledgeHubListing,
     )
+    from app.modules.retrieval.chosen_records import ChosenRecords, ChosenRecordsContext
     from app.modules.retrieval.retrieved_review import RetrievalReview, RetrievedResults
     from app.modules.retrieval.search_admission import SearchAdmission
     from app.modules.retrieval.selection_scope import VectorNarrowing
@@ -383,6 +386,31 @@ async def review_retrieved(
     return None
 
 
+def pre_run_questions_budget(context: "AgentContext") -> float:
+    """Seconds one pre-run question check may take for this request, counted from the moment its inputs are known,
+    and so the time it always takes: an answer, no question, a failure and a late answer all return at that moment
+    plus the budget. ``0`` (OSS): nothing is asked before a turn runs, ``pre_run_questions`` is not called and the
+    check costs nothing."""
+    return 0.0
+
+
+async def pre_run_questions(
+    context: "PreRunContext", prefetch_result: "PrefetchResult | None", deadline: float,
+) -> "tuple[list[dict[str, Any]] | None, float] | None":
+    """Before a turn runs, the one question to put to the person first, or ``None`` to run it. Called only when
+    ``pre_run_questions_budget`` is above zero, for a turn that may show a card, and never for a turn that
+    answers one. ``context.request`` is the request's state, ``context.query`` the person's message,
+    ``context.search`` runs the one knowledge search a check may make (with the message, or a query of its own)
+    under the same admission the knowledge-search tool would use and returns its response, and
+    ``prefetch_result`` is the search already run for the turn, if any. Answers ``(questions, completed_at)``,
+    stamped with ``retrieved_review.review_clock`` once the answer is built; the turn uses it only when stamped by
+    ``deadline`` and cancels a check still running then. A question is
+    ``{"question": str, "options": [{"id": str, "label": str, "kind": str}, ...]}``: at most one, and each
+    option id a record that search or the prefetch admitted. Anything else, an error or a late answer asks nothing
+    and the turn runs as it would have. OSS: nothing to ask."""
+    return None
+
+
 async def answer_choices(
     context: "AnswerChoiceContext", result: "AnsweredTurn",
 ) -> "AnswerChoices | None":
@@ -392,6 +420,16 @@ async def answer_choices(
     decided when a reader opens the message. ``context.chosen`` is the pick that started this turn, if any
     (``app.agents.agent_loop.answer_choices``). Anything that does not hold up, an error or ``None`` offers no
     block. OSS: no block."""
+    return None
+
+
+async def chosen_records(context: "ChosenRecordsContext") -> "ChosenRecords | None":
+    """Called once while a chat request is set up, before any tool runs: the records chosen earlier in this
+    conversation (``ChosenRecords(record_ids=...)``), or ``ChosenRecords(unavailable=True)`` when they could not
+    be derived for this request, or ``None`` for no choice. ``context`` holds the verified org, user and
+    conversation and the request's state. A failure is never silent: an error, a timeout, an answer that does not
+    hold up or ``unavailable`` leaves the request unfiltered and its answer carries a notice
+    (``app.modules.retrieval.chosen_records``). OSS: ``None``, so a request and its answer are unchanged."""
     return None
 
 

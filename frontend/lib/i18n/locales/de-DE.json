@@ -10453,6 +10453,7 @@
       "modelSwitched": "Das übliche KI-Modell hat nicht geantwortet, daher wurde diese Antwort mit {{model}} geschrieben.",
       "engineSwitched": "{{off}} ist für Ihre Organisation ausgeschaltet, daher hat diese Aufgabe für die Programmierarbeit {{engine}} verwendet.",
       "sandboxQueued": "Diese Aufgabe hat in einer Warteschlange auf eine freie Sandbox gewartet, bevor sie lief.",
+      "chosenRecordsUnavailable": "Eine frühere Auswahl konnte für diese Antwort nicht geladen werden.",
       "mcpUnused": {
         "signIn_one": "{{names}} wurde für diese Antwort nicht verwendet: Melden Sie sich zuerst dort an.",
         "signIn_other": "{{names}} wurden für diese Antwort nicht verwendet: Melden Sie sich zuerst dort an.",

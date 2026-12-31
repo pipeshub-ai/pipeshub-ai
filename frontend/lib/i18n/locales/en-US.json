@@ -10517,6 +10517,7 @@
       "modelSwitched": "The usual AI model wasn't responding, so this answer was written with {{model}}.",
       "engineSwitched": "{{off}} is turned off for your organization, so this task's coding work used {{engine}}.",
       "sandboxQueued": "This task waited in a queue for a free sandbox before it ran.",
+      "chosenRecordsUnavailable": "An earlier choice could not be loaded for this answer.",
       "mcpUnused": {
         "signIn_one": "{{names}} wasn't used for this answer: sign in to it first.",
         "signIn_other": "{{names}} weren't used for this answer: sign in to them first.",

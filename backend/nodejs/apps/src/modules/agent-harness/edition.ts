@@ -1,5 +1,6 @@
 import type { ApprovalPolicySection } from './domain/approval-policy-sections';
 import type { OrgApprovalRules } from './domain/approvals';
+import type { ChosenRecordIdsSource } from './domain/chosen-records';
 import type { RecordedRunField } from './domain/recorded-run-fields';
 import type { Express, Router } from 'express';
 import type { Container } from 'inversify';
@@ -160,6 +161,16 @@ export interface HarnessEdition {
    * document as the worker does (Python's `edition_config.org_approval_rules`). Null: the deployment's rules alone.
    */
   readonly orgApprovalRules: OrgApprovalRules | null;
+  /**
+   * The records chosen for a conversation, read from the conversation's own server-side record for the verified
+   * org, actor and conversation, never from a request. A run whose conversation has some, while a live worker reads
+   * them (`chosen_records`), carries them in its spec as `x.pipeshub.chosenRecordIds`, and so does each durable child
+   * run it starts. Null: none, so no spec carries the field. A source that throws, or answers something the contract
+   * refuses (an id of another shape, too many ids, not a list), is not "none": the spec carries
+   * `x.pipeshub.chosenRecordsUnavailable` instead, the run filters nothing by the set, and its answer says that an
+   * earlier choice could not be loaded. A source that answers none or an empty list says nothing.
+   */
+  readonly chosenRecordIds: ChosenRecordIdsSource | null;
 }
 
 export const noopHarnessEdition: HarnessEdition = Object.freeze({
@@ -183,6 +194,7 @@ export const noopHarnessEdition: HarnessEdition = Object.freeze({
   orgPolicyLayers: null,
   rolloutStops: null,
   orgApprovalRules: null,
+  chosenRecordIds: null,
 });
 
 /** The container token `bindAgentHarness` binds the edition to, for the routers. */

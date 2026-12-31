@@ -40,6 +40,10 @@ EXEMPT = {
            "query may have missed, and the text step's only rank records; what is shown is the query's own rows after "
            "their access check, and the passages go to the match judge alone",
     ),
+    "agents/agent_loop/pre_run_questions.py": (
+        1, "the check before a turn runs: its hits only decide whether to ask, a question may offer only records "
+           "its own search or the prefetch admitted, and none of its text reaches the model",
+    ),
 }
 
 DEFINING = {"modules/retrieval/retrieval_service.py"}

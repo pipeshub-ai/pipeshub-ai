@@ -1,8 +1,9 @@
-"""Attempts to get past the review contract.
+"""Attempts to get past the review contract, the carried chosen records and the pre-run question options.
 
 Generated worlds (seed from ``REVIEW_BYPASS_SEED``, else fresh and printed): a review that names a record the request
 does not admit (another org's, an unreadable one, junk) is refused whole, in strict and plain requests; budgets that
-are not a number of seconds; cancellation; and logs that never carry a record's name.
+are not a number of seconds; cancellation; carried chosen-record ids of every malformed shape; chosen-record sources
+that fail; pre-run options that are not admitted; and logs that never carry a record's name.
 """
 
 from __future__ import annotations
@@ -18,6 +19,12 @@ import pytest
 
 from app import edition_services
 from app.modules.retrieval import retrieved_review as rr
+from app.modules.retrieval.chosen_records import (
+    CHOSEN_RECORD_IDS_STATE_KEY,
+    ChosenRecords,
+    apply_carried_chosen_records,
+    apply_chosen_records,
+)
 from app.modules.retrieval.retrieved_review import (
     CallReview,
     RetrievalReview,
@@ -171,6 +178,60 @@ async def test_a_strict_drop_marks_the_answer_for_the_notice(monkeypatch: pytest
     out = await call(state, results(w))
     assert out.dropped
     assert rr.review_notice_due(state)
+
+
+@pytest.mark.parametrize("ids", [
+    [f"r{i}" for i in range(10_000)], ["r1", 2], ["r1", "r1", "r2"], [b"r1"], "r1", {"r1": 1}, None, (),
+    ["x" * 129], ["../etc"], ["r1\n"], ["r1"] * 300, [None], [""],
+])
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_carried_ids_never_crash_and_only_a_usable_set_makes_the_review_strict(ids: Any, unavailable: bool) -> None:  # noqa: ANN401
+    state: dict[str, Any] = {}
+    apply_carried_chosen_records(state, ids, unavailable=unavailable)
+    kept = state.get(CHOSEN_RECORD_IDS_STATE_KEY) or ()
+    assert bool(state.get("review_strict")) is bool(kept)
+    assert len(kept) <= 200 and all(isinstance(i, str) for i in kept)
+    if unavailable:
+        assert not kept
+    if ids == ["r1", "r1", "r2"] and not unavailable:
+        assert kept == ("r1", "r2")
+
+
+async def test_kernel_chosen_records_failures_are_never_strict_and_always_noticed(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers: list[Any] = [
+        RuntimeError("x"), ChosenRecords(record_ids=("r1",), unavailable=True), ChosenRecords(record_ids=("bad id",)),
+        ChosenRecords(record_ids=tuple(f"r{i}" for i in range(201))), "r1", ChosenRecords(unavailable="yes"),  # type: ignore[arg-type]
+    ]
+    for a in answers:
+        async def seam(ctx: Any, a: Any = a) -> Any:  # noqa: ANN401
+            if isinstance(a, BaseException):
+                raise a
+            return a
+
+        monkeypatch.setattr(edition_services, "chosen_records", seam)
+        state: dict[str, Any] = {}
+        await apply_chosen_records(state, org_id="o1", user_id="u1", conversation_id="c1")
+        assert state.get("review_strict") is False and state.get("chosen_records_unavailable") is True, (a, state)
+
+
+def test_pre_run_options_must_be_admitted_and_name_themselves() -> None:
+    from app.agents.agent_loop.pre_run_questions import (
+        InvalidQuestions,
+        validated_questions,
+    )
+
+    def q(*opts: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"question": "Several documents match. Which one should I use?", "options": list(opts)}]
+
+    ok = validated_questions(q({"id": "r1", "label": "Option 1"}, {"id": "r2", "label": "Option 2"}), ["r1", "r2"])
+    assert ok and all(o["recordId"] == o["id"] for o in ok[0]["options"])
+    for raw in (
+        q({"id": "r1", "label": "Option 1"}, {"id": "r-other-org", "label": "Option 2"}),
+        q({"id": "r1", "label": "Option 1", "recordId": "r2"}, {"id": "r2", "label": "Option 2"}),
+        q({"id": "r1", "label": "Option 1", "recordId": "r-other-org"}, {"id": "r2", "label": "Option 2"}),
+    ):
+        with pytest.raises(InvalidQuestions):
+            validated_questions(raw, ["r1", "r2"])
 
 
 async def test_review_logs_carry_no_record_names(monkeypatch: pytest.MonkeyPatch, bound: Any, caplog: pytest.LogCaptureFixture) -> None:  # noqa: ANN401

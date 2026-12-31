@@ -87,6 +87,10 @@ from app.agents.agent_loop.reasoning_persistence import (
 from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
+from app.modules.retrieval.chosen_records import (
+    chosen_records_unavailable,
+    with_chosen_records_notice,
+)
 from app.modules.retrieval.retrieved_review import review_notice_due, with_review_notice
 from app.utils.email_domain import domain_from_email
 from app.utils.citations import normalize_citations_and_chunks
@@ -478,10 +482,14 @@ class AnswerFinalizer:
         ended_on_it = awaiting_approval and clean_output.strip() == str(pending_message).strip()
         if awaiting_approval and not ended_on_it:
             clean_output = f"{clean_output.rstrip()}\n\n{pending_message}"
-        # A strict request whose review failed: the answer says so, once.
-        notice_added = review_notice_due(state)
+        # Chosen records that could not be loaded: nothing was filtered by them, and the answer says so.
+        notice_added = chosen_records_unavailable(state)
         if notice_added:
+            clean_output = with_chosen_records_notice(clean_output, state)
+        # A strict request whose review or pre-run question check failed: the answer says so, once.
+        if review_notice_due(state):
             clean_output = with_review_notice(clean_output, state)
+            notice_added = True
         self._attach_parts(completion_data, final_text=clean_output, append=ended_on_it)
 
         parts = completion_data.get("parts")

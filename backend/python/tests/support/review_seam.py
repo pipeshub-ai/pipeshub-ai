@@ -1,4 +1,4 @@
-"""Stand-ins for ``edition_services.review_retrieved`` in tests, on a clock the test drives.
+"""Stand-ins for ``edition_services.review_retrieved`` and ``pre_run_questions`` in tests, on a clock the test drives.
 
 A review answers ``(answer, completed_at)`` stamped with ``retrieved_review.review_clock``, and the call waits until
 its deadline before it looks. ``ReviewClock`` replaces that clock and that wait: a wait first lets every review that
@@ -69,4 +69,15 @@ def stamped(review: Review, *, read_cited: bool = True) -> Callable[..., Awaitab
     return review_retrieved
 
 
-__all__ = ["ReviewClock", "stamped"]
+def stamped_check(check: Callable[[Any, Any], Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """A pre-run question check written as ``(context, prefetch_result) -> questions`` as the seam answers:
+    ``(questions, completed_at)``, stamped once the answer is built; ``None`` stays ``None``."""
+
+    async def pre_run_questions(context: Any, prefetch_result: Any, deadline: float) -> Any:  # noqa: ANN401
+        questions = await check(context, prefetch_result)
+        return None if questions is None else (questions, rr.review_clock())
+
+    return pre_run_questions
+
+
+__all__ = ["ReviewClock", "stamped", "stamped_check"]

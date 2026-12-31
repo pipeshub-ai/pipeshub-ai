@@ -206,6 +206,13 @@ class RunContext(_Frozen):
     # D-LAZY-5 (R31HOT2): the first-use pins a child's parent carried, per instance: each tool by the server's own name
     # at the digest the parent's listing served. Such a server is the run's at that pin from the start.
     mcp_carried_pins: dict[str, dict[str, str]] = {}
+    # The records chosen for the conversation (``x.pipeshub.chosenRecordIds``), derived by Node on the server and carried
+    # unchanged into every child run's spec; ``()``: none. Read as the ids to re-check through the run's own record
+    # access, never as a grant: nothing here widens what the run may read.
+    chosen_record_ids: tuple[str, ...] = ()
+    # ``x.pipeshub.chosenRecordsUnavailable``: the chosen records could not be derived for this run, so ``chosen_record_ids``
+    # is empty and nothing is filtered by them; the run's answer says so. Carried unchanged into every child run's spec.
+    chosen_records_unavailable: bool = False
     # The version-2 pins a claim verifies before it runs (CPS PN-5/PN-6).
     descriptor_pins: tuple[DescriptorPin, ...] = ()
     skills: tuple[str, ...]
@@ -430,6 +437,8 @@ class RunContext(_Frozen):
                 for server in ext.mcp
                 if server.pins
             },
+            chosen_record_ids=_ids(ext.chosen_record_ids),
+            chosen_records_unavailable=ext.chosen_records_unavailable is True,
             descriptor_pins=pinned_descriptors(spec.grants.tools, ext.mcp),
             skills=tuple(skill.name for skill in ext.skills),
             skill_digests={skill.name: skill.bundle_digest for skill in ext.skills},

@@ -108,6 +108,10 @@ from app.harness.assembly.model_policy import (
     compaction_model,
 )
 from app.harness.assembly.plan import PlanRoutes, plan_tool, step_asks
+from app.harness.assembly.pre_run_questions import (
+    gate_with_questions,
+    pre_run_questions_step,
+)
 from app.harness.assembly.skill_learning import skill_learning_steps
 from app.harness.assembly.steering import PipesHubInputRenderer
 from app.harness.assembly.teardown import close_environment
@@ -944,7 +948,7 @@ class PipesHubRuntimeAssembler:
                 pre_run=() if command else (*built.pre_run, *packet_steps(packet, run, log, self._packet_settings)),
                 post_run=() if command else built.post_run,
                 after_run=() if command else built.after_run,
-                pre_run_gate=None if command else ClarificationGate(),
+                pre_run_gate=None if command else gate_with_questions(ClarificationGate(), built.pre_run),
                 request_observer=packet.observe if packet is not None else None,
                 shaper=_viewed(
                     with_packet_shaper(
@@ -1197,6 +1201,12 @@ class PipesHubRuntimeAssembler:
         )
         if env.unavailable:
             pre_run.append(UnavailableItemsStep(env.unavailable))
+        goal_step = next((step for step in pre_run if isinstance(step, GoalStep)), None)
+        questions = pre_run_questions_step(
+            claim, run, env, (lambda: goal_step.prefetched) if goal_step is not None else (lambda: None),
+        )
+        if questions is not None:
+            pre_run.append(questions)
         return _BuiltParts(
             catalog=composed.catalog,
             hooks=sandbox.hooks,
@@ -1637,6 +1647,8 @@ def _shape(
         report_confidence=run.chat is None,
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
+        # A child run's answer goes to its parent, not to the person: only the root run's answer carries the notice.
+        chosen_records_unavailable=run.chosen_records_unavailable and claim.spec.run_kind != "child",
         history_pinned=run.history_pinned,
         memory_notice=claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE),
         lists_sources=claim.journal_accepts(ANSWER_SOURCES) and claim.journal_accepts(LABEL_UNNAMED_READS),
