@@ -684,7 +684,9 @@ async def test_the_lag_line_shows_what_held_the_loop_in_a_stall_too_short_for_th
 
     warnings = _warnings(caplog)
     assert not any("has not run for" in w for w in warnings)
-    assert any("Event loop worker lagged" in w and "in hold_the_loop" in w for w in warnings)
+    with_stack = [w for w in warnings if "Event loop worker lagged" in w and "in hold_the_loop" in w]
+    assert with_stack
+    assert not any("No stack was taken" in w for w in with_stack)
     assert monitor.stats()["stalls_with_stack"] == 0
 
 
@@ -706,7 +708,43 @@ async def test_a_stack_of_an_earlier_stall_is_not_shown_for_a_later_one(logger, 
 
     lag_lines = [w for w in _warnings(caplog) if "Event loop worker lagged" in w]
     assert lag_lines
-    assert all(w.endswith("not slow I/O.") for w in lag_lines)
+    assert all("not slow I/O. No stack was taken. CPU time in the " in w for w in lag_lines)
+    assert not any("earlier_blocking_call" in w for w in lag_lines)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("thread_used", "process_used"), [(0.0, 0.0), (0.0, 5.8), (5.9, 6.0)])
+async def test_a_lag_line_without_a_stack_gives_the_cpu_time_used(
+    logger, caplog, monkeypatch, thread_used: float, process_used: float,
+) -> None:
+    clock = _Clock()
+    process_cpu = _Clock(10.0)
+    thread_cpu = _Clock(20.0)
+    monkeypatch.setattr(loop_lag_monitor, "_cpu_seconds", lambda _cpu_clock: thread_cpu.now)
+    monitor = LoopLagMonitor(logger, "worker", interval=0.01, stack_after=None, clock=clock, cpu_clock=process_cpu)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            await _yield_to_the_monitor()
+            # Used before the last on-time tick: not part of the lag.
+            process_cpu.now += 3.0
+            thread_cpu.now += 3.0
+            seen = monitor.samples
+            assert await until(lambda: monitor.samples > seen)
+            clock.now += 6.0
+            process_cpu.now += process_used
+            thread_cpu.now += thread_used
+            assert await until(lambda: monitor.lag_events > 0)
+        finally:
+            monitor.stop()
+
+    (line,) = _warnings(caplog)
+    assert line.startswith("Event loop worker lagged 5.99s")
+    assert (
+        "No stack was taken. CPU time in the 6.0s since the loop's last tick: "
+        f"loop thread {thread_used:.1f}s, whole process {process_used:.1f}s. "
+        "If both are near zero, the process may have been paused"
+    ) in line
 
 
 def test_one_stack_is_kept_per_stall_once_it_passes_the_warning_threshold(logger, caplog) -> None:
