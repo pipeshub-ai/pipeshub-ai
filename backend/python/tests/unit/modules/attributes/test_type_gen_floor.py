@@ -237,6 +237,38 @@ def test_an_unchanged_save_goes_on_while_the_floor_cannot_be_read(caplog: pytest
                  "graph store down")
 
 
+class _ReadOnlyFloor(_Floor):
+    """A store that serves the floor's read and refuses its raise."""
+
+    async def read(self) -> int | None:
+        return self.value
+
+    async def raise_to(self, count: int) -> None:
+        if self.down:
+            raise ConnectionError("graph store refused the write")
+        await super().raise_to(count)
+
+
+@pytest.mark.parametrize("visibility", [Visibility.RECORD, Visibility.RESTRICTED], ids=["unchanged", "restricted"])
+def test_a_same_count_save_that_cannot_put_back_a_lost_floor_fails_and_publishes_nothing(
+    visibility: Visibility,
+) -> None:
+    """Only a floor read the store did not serve is excused. A floor read as missing is put back before the save goes on,
+    and a raise the store did not serve fails the save, as the docs say."""
+
+    async def run() -> None:
+        config, floor = InMemoryConfigService(), _ReadOnlyFloor()
+        store = _store(config)
+        await _save(store, floor, _def("team"))
+        before = await store.generation(ORG, CONN)
+        floor.value, floor.down = None, True
+        with pytest.raises(ConnectionError):
+            await store.save_scope(ORG, CONN, [_def("team", visibility=visibility)], floor=floor)
+        assert await store.generation(ORG, CONN) == before
+
+    asyncio.run(run())
+
+
 async def _drop_count(config: InMemoryConfigService) -> None:
     """The pointer as a build from before the floor leaves it: with no count."""
     key = f"{cs.V2_ROOT}/{ORG}/{CONN}/{cs._POINTER}"

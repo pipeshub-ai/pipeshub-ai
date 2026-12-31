@@ -37,11 +37,13 @@ on and every old stamp is below it. Every key's epoch is raised too: with no poi
 epochs the lost pointer named, and under an uncounted pointer the older build's projector, which has no guard, may have
 projected a value read under an old type as current. With no pointer and no floor the save cannot tell a lost scope from a new one and
 starts at the time, as before. A floor read or raise the store did not serve fails the save (an outage is not "no
-floor"), except a save over a pointer that holds a count and publishes that same count, a save that changes
-nothing included: it issues no number, so the floor decides nothing in it. A visibility change is never held back by
-the graph store, and an unchanged run does not fail its register (which would send the connector to restrict every
-field). A floor lost on its own is put back by the next save that can read it, not by one that cannot; that matters
-only if the pointer is lost too before then, and then the clock seed below applies. Residual: a
+floor"), with one exception: a floor read the store did not serve, in a save over a pointer that holds a count that
+publishes that same count, a save that changes nothing included. That save issues no number, so the unread floor
+decides nothing in it: it goes on without raising the floor, so an unreadable floor does not hold back a visibility
+change or fail an unchanged run's register (which would send the connector to restrict every field). A raise the store
+did not serve still fails every save, a same-count save that puts back a missing or lower floor included. A floor lost
+on its own is put back by the next save that can read it, not by one that cannot; that matters only if the pointer is
+lost too before then, and then the clock seed below applies. Residual: a
 scope whose pointer and floor are both lost while its records stay starts again at the time with every key at 0, so its
 old values read as current until each key is retyped; a save with no floor (a scope no connector stamps) keeps that
 clock seed.

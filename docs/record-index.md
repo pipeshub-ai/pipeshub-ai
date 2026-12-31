@@ -321,11 +321,13 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   the older build's projector, which has no guard, projected with a value read under an old type as current. With neither a pointer nor a floor the save cannot tell a lost scope from a new one and treats it as new:
   every key starts at `type_gen` 0, so when both were lost while the records stay (the config store wiped and the floor's
   sync point deleted by hand), old values read as current until their key is retyped. Delete a connector's records with
-  the connector, never its floor alone. A floor read or write the store did not serve fails the save, except a save over
-  a pointer with a count that publishes that same count (a visibility change such as a field made staff-only, or a save
-  that changes nothing): it issues no number, so the floor decides nothing in it. A restriction is never held back by
-  the graph store, and a run whose fields did not change does not fail its register and restrict every field. A floor
-  lost on its own is put back by the next save that can read it. Every connector in `CLAIM_WRITING_CONNECTORS`
+  the connector, never its floor alone. A floor read or write the store did not serve fails the save, with one
+  exception: a read the store did not serve, in a save over a pointer with a count that publishes that same count (a
+  visibility change such as a field made staff-only, or a save that changes nothing). It issues no number, so the unread
+  floor decides nothing in it, and the save goes on without raising the floor: an unreadable floor does not hold back a
+  restriction, nor make a run whose fields did not change fail its register and restrict every field. A write the store
+  did not serve still fails the save, a same-count save that puts back a missing or lower floor included. A floor lost
+  on its own is put back by the next save that can read it. Every connector in `CLAIM_WRITING_CONNECTORS`
   registers and restricts with the floor (`test_type_gen_floor_writers.py`). A listing that remembers what its records
   were read as names the generation too (Linear's whole-read mark), and a connector that only re-reads changed records
   owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`).
@@ -435,9 +437,13 @@ record whose values were read before a retype reads as current for that key, on 
 attribute value writes are on (`SOURCE_ATTRIBUTES_WRITE`). Rolling forward, the next save of a claim-writing connector
 finds its floor under a pointer with no count, gives every key a new number above the floor, raises every key's epoch (the
 older build's projector may have projected a value read under an old type as current, and `type_gen` is not part of
-the shape the projector compares) and demotes every key, so every value read before is unknown, in the graph and in
-the index, until read again. Between the roll forward and that connector's first register the keys still read at 0,
-for at most one sync interval: a reader has no floor to consult. Operator step: do not roll back past the guard while a retyped key
+the shape the projector compares) and demotes every key, so every value read before is unknown until read again. On
+the graph path that holds from the save on (`values_pass.connector_stale` compares stamps with the saved number at
+read time). The save does not rewrite stored projections: the projector sees the moved epochs and projects the scope's
+documents and nodes again later, page by page, and until it reaches a document that document keeps what the older
+build's projector wrote. Between the roll forward and that connector's next save the keys still read at 0: a reader
+has no floor to consult. That lasts until a register of that connector saves, which has no time bound: a connector
+synced only by hand saves when someone starts a sync, and a register that fails saves nothing. Operator step: do not roll back past the guard while a retyped key
 is still `building`, and turn off `SOURCE_ATTRIBUTES_WRITE` and `ATTR_REV_WRITE` before rolling back, as for stored
 chunks, so the older build writes no value it cannot stamp. Values read before the rollback still read as current on the
 older build until the roll forward.
