@@ -3,7 +3,6 @@ pre-read gives up with its 504."""
 import asyncio
 import logging
 import re
-import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,6 +13,8 @@ from app.connectors.api import router as r
 from app.core.db.uow import ABORT_TIMEOUT_S
 from app.utils.store_deadline import store_timeout
 from app.utils.user_messages import DATABASE_UNREACHABLE
+from tests.support.log_capture import failure_line
+from tests.support.loop_clock import virtual_loop_time
 
 ROOT = Path(r.__file__).resolve().parents[5]
 BOUND = 0.3
@@ -58,12 +59,15 @@ def _small(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _call(read: Hang) -> tuple[object, float]:
-    started = time.monotonic()
-    try:
-        out = await asyncio.wait_for(r.get_connector_instance("c1", _request(read)), BOUND * 10)
-    except HTTPException as e:
-        return e, time.monotonic() - started
-    return out, time.monotonic() - started
+    loop = asyncio.get_running_loop()
+    with pytest.MonkeyPatch.context() as mp:
+        virtual_loop_time(mp)  # loop time moves only by the code's own waits, so a busy host cannot move `took`
+        started = loop.time()
+        try:
+            out = await asyncio.wait_for(r.get_connector_instance("c1", _request(read)), BOUND * 10)
+        except HTTPException as e:
+            return e, loop.time() - started
+        return out, loop.time() - started
 
 
 async def test_hung_read_answers_503_retry_after_at_the_bound(caplog: pytest.LogCaptureFixture) -> None:
@@ -72,10 +76,11 @@ async def test_hung_read_answers_503_retry_after_at_the_bound(caplog: pytest.Log
         out, took = await _call(read)
     assert isinstance(out, HTTPException) and out.status_code == 503
     assert out.detail == DATABASE_UNREACHABLE and out.headers == {"Retry-After": "5"}
-    assert BOUND <= took < BOUND * 3
+    assert took == pytest.approx(BOUND)
     assert read.cancelled == 1
-    lines = [x for x in caplog.records if x.getMessage() == "connector.graph_deadline_exceeded"]
-    assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+    fields = failure_line(caplog.records, "connector.graph_deadline_exceeded", "timeout", logging.WARNING,
+                          handler="get_connector_instance")
+    assert fields["deadline_s"] == BOUND
 
 
 async def test_slow_read_inside_the_bound_answers_the_connector() -> None:
