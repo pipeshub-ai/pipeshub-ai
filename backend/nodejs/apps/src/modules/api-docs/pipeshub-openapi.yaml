@@ -77658,6 +77658,8 @@ paths:
         Each entry's `appGroup` (for example Google Workspace or Microsoft 365) and
         `appCategories` say what kind of system it connects to.
 
+        A type that is off until an admin turns it on in Labs, such as `Custom Source`, is listed only while it is on.
+
         **Filtering:**
 
         Use `scope` to filter by team or personal connectors.

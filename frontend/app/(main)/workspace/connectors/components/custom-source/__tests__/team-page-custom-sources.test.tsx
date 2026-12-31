@@ -1,4 +1,4 @@
-/** With the Labs switch off the connectors page shows only the custom sources that exist; with it on, the way in. */
+/** With the Labs switch off the connectors page shows only the custom sources that exist; with it on, a card like any other connector's. */
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, within } from '@testing-library/react';
@@ -63,12 +63,11 @@ const onDeepLink = () => {
 describe('Team connectors page: custom sources switched off, none exist', () => {
   beforeEach(() => api.getActiveConnectors.mockResolvedValue({ connectors: [] }));
 
-  it('has no button and no card', async () => {
+  it('has no card', async () => {
     flags({});
     renderInTheme(<TeamConnectorsPage />);
     expect(await screen.findByTestId('connector-card-Jira')).toBeTruthy();
     expect(screen.queryByTestId('connector-card-Custom Source')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Custom sources' })).toBeNull();
   });
 });
 
@@ -78,7 +77,8 @@ describe('Team connectors page: custom sources switched off, some exist', () => 
     renderInTheme(<TeamConnectorsPage />);
     const card = await screen.findByTestId('connector-card-Custom Source');
     expect(within(card).queryByTestId('connector-add-instance')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Custom sources' })).toBeTruthy();
+    fireEvent.click(card);
+    expect(nav.push).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Custom%20Source');
   });
 
   it('tells their page that the switch is off', async () => {
@@ -106,13 +106,36 @@ describe('Team connectors page: custom sources switched off, some exist', () => 
 describe('Team connectors page: custom sources switched on', () => {
   beforeEach(() => flags({ ENABLE_CUSTOM_SOURCES: true }));
 
-  it('offers the way in, and names the card after the type', async () => {
+  describe('before a first source exists', () => {
+    beforeEach(() => {
+      api.getActiveConnectors.mockResolvedValue({ connectors: [] });
+      api.getRegistryConnectors.mockResolvedValue({
+        connectors: [makeConnector(), makeConnector({ type: 'Custom Source', name: 'Custom Source' })],
+      });
+    });
+
+    it('has a card that opens the form for a new source', async () => {
+      renderInTheme(<TeamConnectorsPage />);
+      const card = await screen.findByTestId('connector-card-Custom Source');
+      expect(card.textContent).toContain('Custom sources');
+      fireEvent.click(within(card).getByRole('button'));
+      expect(await screen.findByRole('dialog', { name: 'New custom source' })).toBeTruthy();
+    });
+
+    it('leads to the page that says so when the switch could not be read here', async () => {
+      flags({}, true);
+      renderInTheme(<TeamConnectorsPage />);
+      fireEvent.click(within(await screen.findByTestId('connector-card-Custom Source')).getByRole('button'));
+      expect(nav.push).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Custom+Source');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
+
+  it('names the card after the type, with a way to add another', async () => {
     renderInTheme(<TeamConnectorsPage />);
     const card = await screen.findByTestId('connector-card-Custom Source');
     expect(card.textContent).toContain('Custom sources');
     expect(within(card).getByTestId('connector-add-instance')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Custom sources' }));
-    expect(nav.push).toHaveBeenCalledWith('/workspace/connectors/team/?connectorType=Custom+Source');
   });
 
   it('shows their own page for their link', async () => {

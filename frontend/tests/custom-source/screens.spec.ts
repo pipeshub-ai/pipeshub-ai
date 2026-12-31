@@ -193,11 +193,28 @@ for (const theme of ['light', 'dark'] as const) {
         await expect(page.getByText('After a restore')).toHaveCount(0);
       });
 
-      test('the connectors page shows the way in only while the switch is on', async ({ page }) => {
+      test('from the connectors page to a first source, through its card', async ({ page }) => {
+        const server = await stub(page, { sources: [] });
+        await page.goto('/workspace/connectors/team/');
+        const card = page.getByTestId('connector-card-Custom Source');
+        await expect(card).toContainText('Custom sources');
+        await shot(page, '9-connectors-first');
+
+        await card.getByRole('button').click();
+        await page.getByLabel('Name').fill('Ticket notes');
+        await page.getByRole('button', { name: 'Create source' }).click();
+        await expect(page.getByRole('button', { name: 'Create credential' })).toBeVisible();
+        expect(server.writes).toContain('POST /api/v1/connectors');
+      });
+
+      test('with sources, the card opens the list of them', async ({ page }) => {
         await stub(page);
         await page.goto('/workspace/connectors/team/');
-        await expect(page.getByRole('button', { name: 'Custom sources' })).toBeVisible();
+        const card = page.getByTestId('connector-card-Custom Source');
+        await expect(card).toBeVisible();
         await shot(page, '9-connectors');
+        await card.getByText('Custom sources').click();
+        await expect(page.getByText('CRM notes')).toBeVisible();
       });
 
       test('nothing of custom sources while the switch is off and none exist', async ({ page }) => {
@@ -205,7 +222,7 @@ for (const theme of ['light', 'dark'] as const) {
         await page.goto(`${SOURCE_PAGE}&sourceId=src-1`);
         await page.waitForURL((url) => url.pathname === '/workspace/connectors/team/' && !url.search);
         await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
-        await expect(page.getByRole('button', { name: 'Custom sources' })).toHaveCount(0);
+        await expect(page.getByTestId('connector-card-Custom Source')).toHaveCount(0);
         expect(server.urls.filter((u) => u.includes('ingest-admin'))).toEqual([]);
       });
 

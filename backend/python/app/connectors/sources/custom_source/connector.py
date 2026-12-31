@@ -68,7 +68,6 @@ class CustomSourceApp(App):
         .with_scheduled_config(False, 0)\
         .with_sync_support(False)
         .with_agent_support(True)
-        .with_hide_connector(True)  # no screens to set it up with yet
     )\
     .build_decorator()
 class CustomSourceConnector(BaseConnector):
