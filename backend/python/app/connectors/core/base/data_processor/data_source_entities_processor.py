@@ -69,8 +69,8 @@ from app.connectors.core.base.data_processor.link_phase2 import (
     collecting_link_work,
     current_link_work,
 )
-from app.connectors.core.base.data_processor.permission_sync_gate import (
 from app.connectors.core.base.data_processor.partial_marks import PARTIAL_MARK_OF
+from app.connectors.core.base.data_processor.permission_sync_gate import (
     AccessLimitOwed,
     note_limited,
     permission_sync_licensed,
