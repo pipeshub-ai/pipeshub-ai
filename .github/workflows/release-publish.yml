@@ -845,16 +845,19 @@ jobs:
             prefix: '17-'
             suffix: ''
     steps:
-      # An early approval may outlive its tag: one deleted and put on a corrected commit starts a run of its own.
+      # An approval, or an earlier part of this run, may outlive the tag: one deleted and put on a corrected commit starts a run
+      # of its own. Also first in every later job that would overwrite what that run publishes.
       - name: The tag still names this commit
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          now="$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$GITHUB_REF_NAME" --jq .sha)" || now="unknown"
+          # ^{commit} follows an annotated tag to its commit.
+          query="{repository(owner:\"${GITHUB_REPOSITORY%/*}\",name:\"${GITHUB_REPOSITORY#*/}\"){object(expression:\"refs/tags/${GITHUB_REF_NAME}^{commit}\"){oid}}}"
+          now="$(gh api graphql -f query="$query" --jq '.data.repository.object.oid // "nothing"')" || now="unreadable"
           if [ "$now" != "$GITHUB_SHA" ]; then
-            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. Nothing is signed or published. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. This job signs and publishes nothing. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
             exit 1
           fi
 
@@ -1018,6 +1021,20 @@ jobs:
       queue: max
       cancel-in-progress: false
     steps:
+      - name: The tag still names this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # ^{commit} follows an annotated tag to its commit.
+          query="{repository(owner:\"${GITHUB_REPOSITORY%/*}\",name:\"${GITHUB_REPOSITORY#*/}\"){object(expression:\"refs/tags/${GITHUB_REF_NAME}^{commit}\"){oid}}}"
+          now="$(gh api graphql -f query="$query" --jq '.data.repository.object.oid // "nothing"')" || now="unreadable"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. This job signs and publishes nothing. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Log in to Docker Hub
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
@@ -1507,6 +1524,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: The tag still names this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # ^{commit} follows an annotated tag to its commit.
+          query="{repository(owner:\"${GITHUB_REPOSITORY%/*}\",name:\"${GITHUB_REPOSITORY#*/}\"){object(expression:\"refs/tags/${GITHUB_REF_NAME}^{commit}\"){oid}}}"
+          now="$(gh api graphql -f query="$query" --jq '.data.repository.object.oid // "nothing"')" || now="unreadable"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. This job signs and publishes nothing. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Collect the digests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1553,6 +1584,20 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
+      - name: The tag still names this commit
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # ^{commit} follows an annotated tag to its commit.
+          query="{repository(owner:\"${GITHUB_REPOSITORY%/*}\",name:\"${GITHUB_REPOSITORY#*/}\"){object(expression:\"refs/tags/${GITHUB_REF_NAME}^{commit}\"){oid}}}"
+          now="$(gh api graphql -f query="$query" --jq '.data.repository.object.oid // "nothing"')" || now="unreadable"
+          if [ "$now" != "$GITHUB_SHA" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not name this run's commit ($GITHUB_SHA) but: $now. This job signs and publishes nothing. If the tag was moved, use the run it started; if GitHub could not be read, re-run the failed jobs."
+            exit 1
+          fi
+
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

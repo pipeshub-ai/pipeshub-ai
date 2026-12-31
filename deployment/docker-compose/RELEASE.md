@@ -186,8 +186,8 @@ builds and before it publishes (`dockerhub-publish`). A fork that signs with a k
 (kept in `release-signing`) approves the signing and the offline bundles too.
 
 Tag only commits on `main` or `release/*`: a tagged commit runs its own copy of
-the workflow, with the Docker Hub token. If a tag is moved, the run it started
-before signs nothing.
+the workflow, with the Docker Hub token. Once a tag is moved, the run it
+started before signs and publishes nothing more.
 
 A stable release is refused before anything is built unless it runs from its
 own tag, `RELEASE_SIGNING` is set, the `release-signing` environment has a

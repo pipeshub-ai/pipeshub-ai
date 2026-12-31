@@ -278,14 +278,18 @@ esac""")
             self.assertIn("needs.promote.outputs.published == 'true'", job["if"], name)
             self.assertNotRegex(job["if"], r"always\(\)|cancelled\(\)|failure\(\)", name)
 
-    def test_a_run_whose_tag_has_moved_signs_nothing(self) -> None:
-        steps = jobs("release-publish.yml")["sign"]["steps"]
-        self.assertEqual((steps[0]["name"], steps[0]["if"]), ("The tag still names this commit", "github.ref_type == 'tag'"))
-        self.assertNotIn("continue-on-error", steps[0])
-        for answer, code in (("echo aaa", 0), ("echo bbb", 1), ("exit 1", 1), ("true", 1)):
+    def test_a_run_whose_tag_has_moved_signs_and_publishes_nothing(self) -> None:
+        release_jobs = jobs("release-publish.yml")
+        step = release_jobs["sign"]["steps"][0]
+        self.assertEqual((step["name"], step["if"]), ("The tag still names this commit", "github.ref_type == 'tag'"))
+        self.assertNotIn("continue-on-error", step)
+        # The chart never replaces a published version, and the GHCR copy reads Docker Hub again before it copies.
+        for name in ("promote", "publish-digests", "offline-bundle"):
+            self.assertEqual(release_jobs[name]["steps"][0], step, name)
+        for answer, code in (("echo aaa", 0), ("echo bbb", 1), ("echo nothing", 1), ("exit 1", 1), ("true", 1)):
             with self.subTest(answer=answer):
-                self.stub("gh", f'[ "$2" = repos/o/r/commits/tags/v1.4.0 ] || exit 9\n{answer}')
-                done = self.bash(steps[0]["run"], GITHUB_REPOSITORY="o/r", GITHUB_REF_NAME="v1.4.0", GITHUB_SHA="aaa")
+                self.stub("gh", f"""case "$4" in *'owner:"o",name:"r"'*'"refs/tags/v1.4.0^{{commit}}"'*) ;; *) exit 9 ;; esac\n{answer}""")
+                done = self.bash(step["run"], GITHUB_REPOSITORY="o/r", GITHUB_REF_NAME="v1.4.0", GITHUB_SHA="aaa")
                 self.assertEqual(done.returncode, code, done.stdout + done.stderr)
 
     def test_the_workflow_step_fails_closed(self) -> None:
