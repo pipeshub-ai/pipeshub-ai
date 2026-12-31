@@ -130,6 +130,7 @@ class TestExecuteQuery:
         (retry,) = [r for r in records if r.getMessage() == "db.query.retry"]
         fields = log_record_fields(retry)
         assert retry.levelno == logging.WARNING and fields["reason"] == "connection_lost"
+        assert fields["outcome"] == "retry"  # left out, the JSON line of a lost connection reads "success"
         assert fields["error_type"] == "ServiceUnavailable" and "10.0.0.1" not in str(vars(retry))
         assert _db(records) == [retry]
 
