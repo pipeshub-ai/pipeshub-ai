@@ -10,8 +10,25 @@ from __future__ import annotations
 import json
 from unittest.mock import AsyncMock, MagicMock
 
-from app.web.errors import Blocked, RateLimited, UpstreamError
-from app.web.models import CallerContext
+import pytest
+from web_behaviour_fakes import FakeWeb, Page
+
+from app.web.chain import Cooldowns
+from app.web.deadline import Deadline
+from app.web.errors import (
+    AuthFailed,
+    Blocked,
+    RateLimited,
+    TimedOut,
+    UpstreamError,
+    WebError,
+)
+from app.web.fetch.builtin import BuiltinFetcher
+from app.web.fetch.http import FetchedBody, check_page_status
+from app.web.gate import DefaultWebAccessGate
+from app.web.models import CallerContext, WebPage
+from app.web.ports import HopCheck
+from app.web.services import WebFetchService
 from app.web.tools.fetch_url import REFUSALS_BEFORE_STOP, create_fetch_url_tool
 
 CALLER = CallerContext(org_id="org-1", user_id="user-1")
@@ -69,3 +86,63 @@ async def test_wp70_403_rate_limits_are_counted_per_host_and_other_failures_are_
     again = await _read(tool, limited)
     assert again["refused_by_host"] == 2 and "is rate limiting this reader" in str(again["hint"])
     assert again["retryable"] is False
+
+
+# The real service wraps every fetcher's failure in one ``ChainFailed``; the tests below go through it.
+
+
+class FailingFetcher:
+    """A reader that fails every page: with the site's own answer (a status) or with a failure of its own."""
+
+    def __init__(self, name: str, failure: int | WebError) -> None:
+        self.id = self.cooldown_key = name
+        self._failure = failure
+
+    async def fetch(self, url: str, deadline: Deadline, *, allow_hop: HopCheck | None = None) -> WebPage:
+        if isinstance(self._failure, WebError):
+            raise self._failure
+        check_page_status(FetchedBody(url, self._failure, None, b""))
+        raise AssertionError("the status given is not a failure")
+
+
+def _service_tool(*fetchers: object) -> object:
+    service = WebFetchService(fetchers, DefaultWebAccessGate(), cooldowns=Cooldowns())  # type: ignore[arg-type]
+    return create_fetch_url_tool(service, CALLER)
+
+
+async def test_a_site_that_refuses_the_real_fetch_service_is_counted(fake_web: FakeWeb) -> None:
+    for path in ("a", "b"):
+        fake_web.add(f"http://site.test/{path}", Page(status=403, body=b"no"))
+    tool = _service_tool(BuiltinFetcher())
+    first = await _read(tool, "http://site.test/a")
+    assert first["error_type"] == "blocked" and first["refused_by_host"] == 1
+    second = await _read(tool, "http://site.test/b")
+    assert second["refused_by_host"] == 2 and second["retryable"] is False
+    assert "site.test refuses this reader: it has refused 2 requests" in str(second["hint"])
+    missing = await _read(tool, "http://site.test/missing")
+    assert missing["error_type"] == "upstream_error" and "refused_by_host" not in missing
+
+
+async def test_a_rate_limit_through_the_service_is_named_as_one() -> None:
+    tool = _service_tool(FailingFetcher("builtin", 429))
+    first = await _read(tool, "https://docs.example.com/a")
+    assert first["refused_by_host"] == 1 and "Do not retry it now" in str(first["hint"])
+    second = await _read(tool, "https://docs.example.com/b")
+    assert second["retryable"] is False and "is rate limiting this reader" in str(second["hint"])
+
+
+@pytest.mark.parametrize(
+    ("builtin", "remote", "counted"),
+    [
+        (403, AuthFailed("the page service rejected the API key (HTTP 401)", status=401), True),
+        (403, 404, False),  # the site's last answer: the page is not there
+        (TimedOut("no answer"), RateLimited("the page service is rate limiting requests", status=429), False),
+        (404, RateLimited("the page service is rate limiting requests", status=429), False),
+    ],
+)
+async def test_only_the_sites_own_last_answer_counts_when_several_readers_fail(
+    builtin: int | WebError, remote: int | WebError, counted: bool,
+) -> None:
+    tool = _service_tool(FailingFetcher("builtin", builtin), FailingFetcher("remote", remote))
+    payload = await _read(tool, "https://docs.example.com/a")
+    assert payload["ok"] is False and payload.get("refused_by_host") == (1 if counted else None)
