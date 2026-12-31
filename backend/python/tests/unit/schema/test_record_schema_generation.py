@@ -272,6 +272,7 @@ def test_the_agent_skills_rule_hashes_are_pinned_to_their_generation(
 # Change mail_record_schema's rule (MAIL_RECIPIENTS_STORED_MAX included) -> bump MAIL_SCHEMA_GENERATION, then pin the new hash here.
 MAILS_PINNED = {
     1: "0c7f7e79bd226b5b37e062303df7d7fe1340323b79ed30c10c851268c0b66fec",  # the address fields, the mailbox id, the attachment flag
+    2: "13e24aeec268938480425f66a7bf1c376636126c04749fde72e296385c5a1747",  # + isRead, flagStatus, importance, attachmentNames, listId, recipientsPartial
 }
 
 

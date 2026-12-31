@@ -27,6 +27,8 @@ export { GuestGuard } from '@/app/components/ui/guest-guard';
 // Sign-in answers and notices a build adds (OSS: none; a refused sign-in shows its ordinary error)
 export { takeSignInRefusal } from '@/lib/auth/sign-in-refusal';
 export { SignInNotices } from '@/app/(public)/components/sign-in-notices';
+// The workspace named on the OAuth consent page
+export { ConsentWorkspace } from '@/app/(public)/oauth/components/consent-workspace';
 export { AgentBuilder } from '@/app/(main)/agents/agent-builder/agent-builder';
 export { CreateAgentDialog } from '@/app/(main)/agents/components/create-agent-dialog';
 export { ChatSidebarFooter } from '@/app/(main)/chat/sidebar/footer';

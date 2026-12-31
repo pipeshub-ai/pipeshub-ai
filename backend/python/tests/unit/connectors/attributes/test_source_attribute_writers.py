@@ -37,6 +37,7 @@ WRITERS: dict[tuple[str, str], str] = {
     ("connectors/sources/notion/connector.py", "NotionConnector._set_row_values"): "kit",
     ("connectors/sources/notion/connector.py", "NotionConnector._write_row_values"): "stored",
     ("connectors/sources/notion/connector.py", "NotionConnector._write_unchanged_row_values"): "kit",
+    ("connectors/sources/notion/connector.py", "NotionConnector._reread_data_source_rows"): "kit",
     ("connectors/sources/salesforce/connector.py", "SalesforceConnector._build_deal_record"): "kit",
     ("connectors/sources/salesforce/connector.py", "SalesforceConnector._build_case_record"): "kit",
     ("connectors/sources/salesforce/connector.py", "SalesforceConnector._build_task_record"): "kit",

@@ -130,6 +130,8 @@ export interface CollectionMapping {
   keepOnReverse?: Record<string, unknown>;
   /** Fields every document gets on the way back, for what the table does not hold because it is true of each of its rows. */
   setOnReverse?: Record<string, unknown>;
+  /** A document the copy left out goes on the way back when a row has its unique value: the row says that what it held is no longer so. */
+  leftOutGivesWay?: true;
   /** The table keeps no document id: rows are keyed through the key map. */
   keyed?: KeyedRows;
   /** Read the whole collection in one batch (a mapping whose importer must see every document at once). */
