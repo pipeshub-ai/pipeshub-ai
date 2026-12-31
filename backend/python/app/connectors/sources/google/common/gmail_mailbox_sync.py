@@ -455,8 +455,17 @@ class GmailMailboxSync:
             changed = [{"_key": rid, "labelIds": list(pending[rid])} for rid in page
                        if rid in stored and sorted(stored[rid]) != sorted(pending[rid])]
             missing += sum(1 for rid in page if rid not in stored)
-            if changed:
-                await self.processor.batch_update_nodes(changed, CollectionNames.MAILS.value)
+            if changed and await self.processor.batch_update_nodes(changed, CollectionNames.MAILS.value) is False:
+                # A mail removed since the read above (deleted or trashed meanwhile) is not written, and the store
+                # does not say which: read again and count only the labels that are now stored.
+                keys = [node["_key"] for node in changed]
+                now = {doc.get("_key") or doc.get("id"): doc.get("labelIds") or []
+                       for doc in await self.processor.get_nodes_by_field_in(
+                           CollectionNames.MAILS.value, "_key", keys, ["_key", "labelIds"], raise_on_error=True)}
+                landed = sum(1 for rid in keys if rid in now and sorted(now[rid]) == sorted(pending[rid]))
+                missing += len(keys) - landed
+                written += landed
+            elif changed:
                 written += len(changed)
         self.stats["relabelled"] += written
         if ids:
