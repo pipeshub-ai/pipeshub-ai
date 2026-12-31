@@ -11688,17 +11688,20 @@ components:
                   description: The thread position Outlook gives a mail.
                 fromAddress:
                   type: string
+                  minLength: 1
                   description: >-
                     The sender's address in stored form (lower-cased; a non-ASCII domain as its A-label).
                     Absent when the sender is not known or is not an address.
                 fromDomain:
                   type: string
+                  minLength: 1
                   description: The domain of `fromAddress`. Absent when that is absent.
                 toAddresses:
                   type: array
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: >-
                     The To addresses in stored form, deduplicated. A list of 500 is cut, so a recipient it
                     does not hold is not known. Absent when not read.
@@ -11707,12 +11710,14 @@ components:
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: The Cc addresses, as `toAddresses`.
                 recipientDomains:
                   type: array
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: The domains of the To and Cc addresses together, deduplicated.
                 hasAttachments:
                   type: boolean
@@ -11726,7 +11731,42 @@ components:
                   description: When the mailbox received the mail, epoch milliseconds. Absent when not known.
                 mailboxId:
                   type: string
+                  minLength: 1
                   description: The source's own id of the mailbox this copy was synced from. Absent when not known.
+                isRead:
+                  type: boolean
+                  description: Whether this mailbox's copy is marked read. Absent when not known.
+                flagStatus:
+                  type: string
+                  enum: [FLAGGED, COMPLETE, NONE]
+                  description: The follow-up flag on this mailbox's copy. Absent when not known.
+                importance:
+                  type: string
+                  enum: [HIGH, NORMAL, LOW]
+                  description: The importance the sender set. Absent when not known.
+                attachmentNames:
+                  type: array
+                  maxItems: 100
+                  uniqueItems: true
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                  description: >-
+                    The file names of the attachments that `hasAttachments` counts, normalised and deduplicated.
+                    A list of 100 is cut, so a name it does not hold is not known. Absent when not read.
+                listId:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: The mailing list identifier (RFC 2919), lower-cased. Absent when not known.
+                recipientsPartial:
+                  type: boolean
+                  description: >-
+                    True when the To or Cc list named an entry that is not an address, so a recipient the lists
+                    do not hold is not known. False only when both lists were read and every entry was an address.
+                    Absent beside a stored `toAddresses` or `ccAddresses` (a mail stored before the mark was) reads
+                    as true.
             ticketRecord:
               type: object
               nullable: true
@@ -77956,6 +77996,8 @@ paths:
         Each entry's `appGroup` (for example Google Workspace or Microsoft 365) and
         `appCategories` say what kind of system it connects to.
 
+        A type that is off until an admin turns it on in Labs, such as `Custom Source`, is listed only while it is on.
+
         **Filtering:**
 
         Use `scope` to filter by team or personal connectors.
@@ -79789,7 +79831,7 @@ paths:
                         description: Virtual records that search reads by the classic check.
                   attention:
                     type: array
-                    description: Codes of what needs a person or hides content.
+                    description: Codes of what needs a person or hides content. `sweep_failing` is listed from the third failure in a row; `not_finishing` when the connector is not up to date and was last seen up to date over a day ago (or, if never, was first seen then).
                     items:
                       type: string
                   warnings:
@@ -79906,6 +79948,12 @@ paths:
                               type: string
                             type:
                               type: string
+                            workspaceName:
+                              type: string
+                              nullable: true
+                              description: |-
+                                The source workspace to choose when connecting, as the source names it. Null when not
+                                known yet.
                             optedOut:
                               type: boolean
                               description: True when the caller asked not to be reminded to connect.
@@ -80462,6 +80510,10 @@ paths:
                     type: boolean
                   signInAvailable:
                     type: boolean
+                  workspaceName:
+                    type: string
+                    nullable: true
+                    description: The source workspace to choose when connecting; null when not known yet.
                   expiresAt:
                     type: integer
                     format: int64

@@ -2924,6 +2924,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         try:
             if isinstance(dt_obj, str):
                 dt = datetime.fromisoformat(dt_obj.replace('Z', '+00:00'))
+                if dt.tzinfo is None:  # a filter's date: UTC, without saying so
+                    dt = dt.replace(tzinfo=timezone.utc)
             else:
                 dt = dt_obj
             return int(dt.timestamp() * 1000)

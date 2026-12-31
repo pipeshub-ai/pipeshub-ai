@@ -15,6 +15,7 @@ import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pagePaddingX } from '@/app/components/ui/responsive';
+import { PermissionLockIcon, useUserPermission } from '@/config';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useSessionGeneration } from '@/lib/hooks/use-session-generation';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -68,6 +69,7 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
   const sourceId = useSearchParams().get('sourceId');
   const isNarrow = useIsBelowDesktop();
   const [creating, setCreating] = useState(false);
+  const canCreate = useUserPermission('createConnector');
   const { data, error, isValidating, mutate } = useSWR(ACTIVE_TEAM_CONNECTORS_KEY, fetchActiveTeamConnectors, {
     ...SWR_POLICY.list60s,
     // The list policy drops a repeat read within a minute, which would also drop the polling below.
@@ -129,7 +131,12 @@ function Screens({ enabled, switchKnown }: { enabled: boolean; switchKnown: bool
                 {t('workspace.customSources.subtitle')}
               </Text>
             </Flex>
-            {enabled ? <Button onClick={() => setCreating(true)}>{t('workspace.customSources.new')}</Button> : null}
+            {enabled ? (
+              <Button disabled={!canCreate} onClick={() => setCreating(true)}>
+                {t('workspace.customSources.new')}
+                {!canCreate && <PermissionLockIcon />}
+              </Button>
+            ) : null}
           </Flex>
           {sources.length === 0 ? (
             <EmptyState

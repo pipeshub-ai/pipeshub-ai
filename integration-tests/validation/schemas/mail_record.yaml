@@ -60,3 +60,21 @@ fields:
   mailbox_id:
     required: false
     type: string
+  is_read:
+    required: false
+    type: boolean
+  flag_status:
+    required: false
+    type: string
+  importance:
+    required: false
+    type: string
+  attachment_names:
+    required: false
+    type: array
+  list_id:
+    required: false
+    type: string
+  recipients_partial:
+    required: false
+    type: boolean
