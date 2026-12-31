@@ -590,17 +590,20 @@ async def test_hidden_holders_newer_than_a_readable_one_never_change_the_answer_
     assert await ask() == alone
 
 
+OLD_PROJECT = "5f2c1a0e-9d43-4b7e-8a61-0c3d2e4f6a7b"
+
+
 @pytest.mark.parametrize("hidden", [30, 1000])
 async def test_narrowing_the_question_finds_a_key_the_whole_scope_check_ran_out_of_time_for(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, hidden: int,
 ) -> None:
     context = EntityAccessContext(
         org_id="org", user_key="u", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({JIRA, "zd"}),
-        record_group_ids=frozenset({"proj", "old"}), app_names={JIRA: "Jira", "zd": "Zendesk"},
+        record_group_ids=frozenset({"proj", OLD_PROJECT}), app_names={JIRA: "Jira", "zd": "Zendesk"},
     )
     monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=context))
     provider, ticks = world["provider"], _Ticks()
-    provider.rows[0] = {**_row(1, {UNHELD.key: "Tier 1"}, due=_day("2026-12-01")), "recordGroupId": "old",
+    provider.rows[0] = {**_row(1, {UNHELD.key: "Tier 1"}, due=_day("2026-12-01")), "recordGroupId": OLD_PROJECT,
                         "updatedAt": NOW - 10**9}
     _hidden_holders(world, hidden)
     scans = provider.get_record_query_candidates
@@ -617,7 +620,7 @@ async def test_narrowing_the_question_finds_a_key_the_whole_scope_check_ran_out_
     missing = {"field": UNHELD.key, "missing": True}
     with use_monotonic(ticks):
         whole = await _find(world, where=[missing], limit=0)
-        narrowed = await _find(world, where=[{"field": "container", "in": ["old"]}, missing], limit=0)
+        narrowed = await _find(world, where=[{"field": "container", "in": [OLD_PROJECT]}, missing], limit=0)
     assert whole == (False, ra.NOT_FOUND_IN_SCOPE_MSG.format(key=UNHELD.key))
     assert narrowed[0] and "Total: 0 matching records you can open (exact)" in narrowed[1].splitlines(), narrowed
 
@@ -1287,6 +1290,23 @@ async def test_a_group_whose_aggregate_leaves_out_an_unreadable_value_is_not_exa
     assert ok and high == "- High: 3, sum 8, 1 with Story points not known (not exact)", high
     [low] = [line for line in text.splitlines() if line.startswith("- Low: ")]
     assert low == "- Low: 1, sum 8 (exact)", low
+
+
+async def test_records_whose_value_is_not_known_are_told_from_those_without_one_by_their_own_types(world: dict[str, Any]) -> None:
+    """Grouped by the key: each line without a group counts, types and values its own records, and the two add up."""
+    rows = world["provider"].rows
+    rows[4]["recordType"] = rows[6]["recordType"] = "FILE"
+    rows[4]["sourceAttributes"] = encode_map({SEVERITY: unreadable(Unreadable.READ_FAILED), POINTS: 13})
+    rows[5]["sourceAttributes"] = encode_map({SEVERITY: unreadable(Unreadable.CUT), POINTS: unreadable(Unreadable.CUT)})
+    rows[6]["sourceAttributes"] = encode_map({POINTS: 2})
+    ok, text = await _find(world, group_by={"field": SEVERITY}, limit=0)
+    lines = text.splitlines()
+    assert ok and f"- (no {SEVERITY}): 1 (exact): 1 FILE" in lines, text
+    assert f"- unknown ({SEVERITY} not read): 2 (exact): 1 FILE, 1 TICKET" in lines
+    ok, text = await _find(world, aggregate={"op": "sum", "field": POINTS}, group_by={"field": SEVERITY}, limit=0)
+    lines = text.splitlines()
+    assert ok and f"- (no {SEVERITY}): 1, sum 2 (exact): 1 FILE" in lines, text
+    assert f"- unknown ({SEVERITY} not read): 2, sum 13, 1 with Story points not known (not exact): 1 FILE, 1 TICKET" in lines
 
 
 async def test_an_unknown_value_of_a_key_that_answers_never_names_one_cause_or_promises_a_later_answer(

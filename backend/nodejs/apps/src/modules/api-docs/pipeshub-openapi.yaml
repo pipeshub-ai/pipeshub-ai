@@ -493,7 +493,9 @@ tags:
 
       An admin creates a source and a credential; your client gets a token with `POST /oauth2/token` and calls these routes. The routes exist only while the install has custom sources switched on.
 
-      **Entries.** A batch call answers `200` with one result for each entry, in the order of the request, and `failed` counts the entries with an `error`. Send again only the entries whose `error.retryable` is `true`: for them waiting is enough. Every other code needs the action in the table below.
+      **Entries.** A batch call answers `200` with one result for each entry, in the order of the request, and `failed` counts the entries with an `error`. Send again only the entries whose `error.retryable` is `true`: for them waiting is enough. Every other code needs the action in the table below. A `200` means that the request was read, not that anything was saved: read the result of every entry.
+
+      **A paused source** takes only what takes access away: a delete, `remove` in `/access/changes`, and a whole list or group that only got shorter. Every entry is answered for itself; one that would add or change anything is refused with `source_paused` and nothing of it is saved, so read every result. While it is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back. After it is resumed, send the list as it is then, without whoever was removed, with a higher version. Do not send an old list again under a new number: it can bring a removed reader back.
 
       **Repeating.** Every call can be sent again after a lost answer. If unsure, send it again. There is no `Idempotency-Key`.
 
@@ -521,7 +523,7 @@ tags:
       | `not_found` | Check the source id and that the credential belongs to it. |
       | `not_offered` | Do not call this route; read `capabilities` of `GET /ingest`. |
       | `body_timeout` | Send the request again; on a slow line, send less at once. |
-      | `source_paused` | Wait until an admin resumes the source, then send again. |
+      | `source_paused` | Uploads and `PUT /schema`: wait until an admin resumes the source, then send again. |
       | `source_deleting` | Stop: the source is being removed. |
       | `not_supported_yet` | Do not repeat it: this is not supported yet. Nothing changed. |
       | `settings_changed` | Read the settings again, then save. |
@@ -543,7 +545,8 @@ tags:
       | `stale_access_version` | Nothing to do if newer permissions are right; otherwise send `access` with a higher `access.version`. |
       | `version_conflict` | Send the entry with a higher version. On a delete: the entry is still there and readable; send the delete again with a higher version. |
       | `access_conflict` | Send the permissions with `/items/access`, or the whole entry with its current place. |
-      | `base_version_mismatch` | Send the whole list instead of a change. |
+      | `base_version_mismatch` | Send the whole list instead of a change. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version and a `version` higher than everything you hold back. |
+      | `source_paused` | After the source is resumed, send the entry as it is then; do not send an old list again under a new number. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back. |
       | `kind_conflict` | Keep the stored `kind`; it cannot change. |
       | `has_children` | Delete what is under it first, or send `cascade: true`. |
       | `too_many_grants` | An item or a group holds at most 1,000, and nothing of a change that would pass it is applied: send its removals on their own. For more readers use groups where `capabilities.groups` is true, several if needed, or grant on a container. |
@@ -585,7 +588,7 @@ tags:
     description: 'Credentials, settings and checks of a custom source, for organization admins who are signed in.
       A source itself is created and removed with the connector routes, and is active at once. Pause it with `POST
       /connectors/{connectorId}/toggle` and `{"type": "sync", "enabled": false}` (`true` resumes); a paused source
-      refuses pushes with `source_paused`.'
+      takes only pushes that take access away.'
 x-pipeshub-nav:
   - name: Identity & Access
     modules:
@@ -11663,6 +11666,47 @@ components:
                   type: string
                   nullable: true
                   description: The thread position Outlook gives a mail.
+                fromAddress:
+                  type: string
+                  description: >-
+                    The sender's address in stored form (lower-cased; a non-ASCII domain as its A-label).
+                    Absent when the sender is not known or is not an address.
+                fromDomain:
+                  type: string
+                  description: The domain of `fromAddress`. Absent when that is absent.
+                toAddresses:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                  description: >-
+                    The To addresses in stored form, deduplicated. A list of 500 is cut, so a recipient it
+                    does not hold is not known. Absent when not read.
+                ccAddresses:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                  description: The Cc addresses, as `toAddresses`.
+                recipientDomains:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: string
+                  description: The domains of the To and Cc addresses together, deduplicated.
+                hasAttachments:
+                  type: boolean
+                  description: Whether the mail has an attachment, inline pictures excluded. Absent when not known.
+                isDraft:
+                  type: boolean
+                  description: Whether the mail is an unsent draft. Absent when not known.
+                receivedAtTimestamp:
+                  type: integer
+                  format: int64
+                  description: When the mailbox received the mail, epoch milliseconds. Absent when not known.
+                mailboxId:
+                  type: string
+                  description: The source's own id of the mailbox this copy was synced from. Absent when not known.
             ticketRecord:
               type: object
               nullable: true
@@ -35224,7 +35268,7 @@ components:
           allOf:
           - $ref: '#/components/schemas/IngestVersion'
           description: The `accessVersion` that `/status` answers. If another one is stored, the entry is refused with
-            `base_version_mismatch`; send the whole list.
+            `base_version_mismatch`; send the whole list. While the source is paused, send `remove` alone with the stored version and a `version` higher than what you hold back.
         add:
           type: array
           items:
@@ -35437,6 +35481,7 @@ components:
           - too_many_items
           - groups_not_supported
           - group_id_retired
+          - source_paused
           - org_grants_not_supported
           - access_required
           - restore_incomplete
@@ -36218,6 +36263,7 @@ components:
           - too_many_items
           - groups_not_supported
           - group_id_retired
+          - source_paused
           - org_grants_not_supported
           - access_required
           - restore_incomplete
@@ -36822,7 +36868,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     IngestSourceUnavailable:
-      description: '`source_paused` or `source_deleting`: the source does not take this now.'
+      description: '`source_deleting`, or for uploads and the schema `source_paused`: the source does not take this now.'
       content:
         application/json:
           schema:
@@ -37108,7 +37154,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     CodeGraphUnavailable:
-      description: The query service could not be reached, or could not check access or read the graph. Never an empty result.
+      description: The query service could not be reached, or could not check access or read the graph. On `/code-graph/*` it is also the answer when the request did not finish within the code-graph deadline (`CODE_GRAPH_DEADLINE_SECONDS`, 45 s by default), which covers the whole request, the retrieval service a semantic search waits on included, so it does not always mean the graph failed to answer; `/graph/*` has no such deadline. Never an empty result.
       headers:
         Retry-After:
           $ref: '#/components/headers/Retry-After'
@@ -37430,7 +37476,7 @@ x-ingest-codes:
     source_paused:
       status: 409
       retryable: false
-      action: Wait until an admin resumes the source, then send again.
+      action: 'Uploads and `PUT /schema`: wait until an admin resumes the source, then send again.'
     source_deleting:
       status: 409
       retryable: false
@@ -37492,7 +37538,7 @@ x-ingest-codes:
       action: Send the permissions with `/items/access`, or the whole entry with its current place.
     base_version_mismatch:
       retryable: false
-      action: Send the whole list instead of a change.
+      action: 'Send the whole list instead of a change. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version and a `version` higher than everything you hold back.'
     kind_conflict:
       retryable: false
       action: Keep the stored `kind`; it cannot change.
@@ -37505,6 +37551,9 @@ x-ingest-codes:
     too_many_items:
       retryable: false
       action: Delete items, or ask an admin to raise the limit.
+    source_paused:
+      retryable: false
+      action: 'After the source is resumed, send the entry as it is then; do not send an old list again under a new number. While the source is paused, take people off with `remove` alone in `/access/changes`, with `baseVersion` set to the current access version (`details.currentAccessVersion`) and a `version` higher than everything you hold back.'
     groups_not_supported:
       retryable: false
       action: Name people in each grant instead of a group.

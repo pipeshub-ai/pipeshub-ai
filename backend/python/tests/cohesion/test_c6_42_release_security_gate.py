@@ -27,6 +27,7 @@ from tests.cohesion.support import REPO_ROOT
 
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 GATE = "./.github/workflows/harness-security-gate.yml"
+ENGINES = tuple(f"engines-{part}" for part in range(1, 5))
 # The one `if` a release job may carry: a guard that runs it only in the repository that owns the registry account.
 # Optional: the release workflow need not carry it.
 REPOSITORY_GUARD = "github.repository == 'pipeshub-ai/pipeshub-ai'"
@@ -83,8 +84,9 @@ def test_c6_42_the_gate_is_callable_and_each_job_runs_the_scripts_stages() -> No
     gate = _load("harness-security-gate.yml")
     assert "workflow_call" in gate[True]  # YAML 1.1 reads the `on` key as true
     called = [
-        step["run"].split("security_gate.py run ", 1)[1].split()
+        step["run"].replace("${{ matrix.part }}", str(part)).split("security_gate.py run ", 1)[1].split()
         for job in gate["jobs"].values()
+        for part in job.get("strategy", {}).get("matrix", {}).get("part", [None])
         for step in _runs(job)
         if "security_gate.py run " in step["run"]
     ]
@@ -96,15 +98,31 @@ def test_c6_42_the_gate_is_callable_and_each_job_runs_the_scripts_stages() -> No
 
 
 def test_c6_42_the_docker_stages_cannot_skip_for_want_of_docker() -> None:
-    for name in ("c13", "docker-lane", "engines"):
+    for name in ("c13", "docker-lane", *ENGINES):
         stage = _stage(name)
         assert stage.docker and stage.env["PXH_REQUIRE_DOCKER"] == "1", f"{name}: no daemon or image must read red"
     assert C13 in _stage("c13").pytest and _stage("c13").allow_skips == (), "C-13 was skipped once; it may not be"
     assert f"--deselect={C13}" in _stage("docker-lane").pytest
-    assert "tests/unit/harness/sandbox_broker/test_engine_tools_image_docker.py" in _stage("engines").pytest, (
-        "the tools-layer licence scans (IT-13) run in the gate"
-    )
-    assert _stage("engines").image_check
+    assert all(_stage(name).image_check for name in ENGINES)
+
+
+def test_c6_42_every_engine_lane_file_runs_in_exactly_one_part(tmp_path: Path) -> None:
+    gate = _gate()
+    in_parts = [arg for name in ENGINES for arg in _stage(name).pytest if arg.endswith(".py")]
+    lanes = {p.relative_to(PYTHON).as_posix() for lane in gate.ENGINE_LANES for p in (PYTHON / lane).rglob("test_*.py")}
+    # The tools-layer licence scans (IT-13) run in the gate too.
+    assert sorted(in_parts) == sorted(lanes | {"tests/unit/harness/sandbox_broker/test_engine_tools_image_docker.py"})
+
+    # A file nobody has timed yet is still run, and the slow ones are spread out.
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / gate.ENGINE_SECONDS).write_text(json.dumps({f"{gate.ENGINE_LANES[0]}/test_{n}.py": 600 for n in range(4)}))
+    lane = tmp_path / "backend/python" / gate.ENGINE_LANES[0]
+    lane.mkdir(parents=True)
+    for name in ("test_0.py", "test_1.py", "test_2.py", "test_3.py", "test_new.py"):
+        (lane / name).touch()
+    parts = gate.engine_parts(tmp_path)
+    assert all(sum(f.rsplit("_", 1)[1][0].isdigit() for f in part) == 1 for part in parts)
+    assert sum(part.count(f"{gate.ENGINE_LANES[0]}/test_new.py") for part in parts) == 1
 
 
 def test_c6_42_the_gvisor_stage_runs_the_security_probes_on_runsc_and_cannot_pass_without_it() -> None:
@@ -144,8 +162,12 @@ def test_c6_42_nothing_in_the_gate_or_the_publish_path_can_pass_by_being_skipped
     release = _load("release-publish.yml")["jobs"]
     for name, job in [*gate.items(), ("security", release["security"]), ("promote", release["promote"])]:
         assert "continue-on-error" not in job, f"{name}: a failing gate job would still let the release through"
+        assert name in release or "if" not in job, f"{name}: a job that does not start reads as passed"
         for step in job.get("steps", []):
+            assert "if" not in step or "security_gate.py run " not in step.get("run", ""), f"{name}: a stage that does not run reads as passed"
             assert not step.get("continue-on-error") or step.get("name") == "Remove candidate tags", (name, step.get("name"))
+    # Nor may the matrix leave a part out (`exclude`).
+    assert gate["engine-images"]["strategy"] == {"fail-fast": False, "matrix": {"part": [1, 2, 3, 4]}}
     # `if: always()` on promote would publish after a failed or skipped security job. The repository guard is the
     # one `if` allowed: it holds no status function, so each job still needs the ones before it to succeed.
     for name in ("promote", "security"):
@@ -156,7 +178,7 @@ def test_c6_42_the_gate_builds_the_engine_images_before_their_lane() -> None:
     steps = _load("harness-security-gate.yml")["jobs"]["engine-images"]["steps"]
     runs = [step.get("run", "") for step in steps]
     build = next(i for i, r in enumerate(runs) if "release_images.py build" in r)
-    lane = next(i for i, r in enumerate(runs) if "security_gate.py run engines" in r)
+    lane = next(i for i, r in enumerate(runs) if "security_gate.py run engines-" in r)
     assert build < lane
 
 
@@ -301,6 +323,8 @@ def test_sg_6_run_all_runs_every_stage_after_a_failure_and_names_what_blocks(tmp
 
 
 def test_sg_7_a_new_canary_scan_joins_the_gate_without_an_edit(tmp_path: Path) -> None:
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / _gate().ENGINE_SECONDS).write_text("{}", encoding="utf-8")
     tests = tmp_path / "backend" / "python" / "tests" / "unit" / "new"
     tests.mkdir(parents=True)
     (tests / "test_qa14_new_surface.py").write_text("", encoding="utf-8")
@@ -311,9 +335,9 @@ def test_sg_7_a_new_canary_scan_joins_the_gate_without_an_edit(tmp_path: Path) -
 def test_sg_8_the_engine_stage_fails_on_a_case_skipped_for_want_of_its_built_image() -> None:
     images = _release_images()
     tag = images.plan(json.loads(ALLOWLIST.read_text(encoding="utf-8")))[0].tag
-    hidden = _verdict("engines", 0, _xml(passed=30, skips=(f"needs Docker, {tag}: ImageNotFound",)))
+    hidden = _verdict("engines-1", 0, _xml(passed=30, skips=(f"needs Docker, {tag}: ImageNotFound",)))
     assert any("FOR WANT OF A BUILT IMAGE" in f for f in hidden.findings)
-    assert _verdict("engines", 0, _xml(passed=30, skips=("live lane: set HARNESS_LIVE_ENV_FILE",))).ok
+    assert _verdict("engines-1", 0, _xml(passed=30, skips=("live lane: set HARNESS_LIVE_ENV_FILE",))).ok
 
 
 def test_sg_9_each_docker_stage_proves_the_write_cap_on_the_device_an_install_finds(tmp_path: Path) -> None:
@@ -398,14 +422,14 @@ def _step_index(steps: list[dict[str, Any]], needle: str) -> int:
     return next(i for i, step in enumerate(steps) if needle in step.get("run", ""))
 
 
-@pytest.mark.parametrize(("job", "stage"), [("docker-lane", "docker-lane"), ("engine-images", "engines")])
+@pytest.mark.parametrize(("job", "stage"), [("docker-lane", "docker-lane"), ("engine-images", "engines-1")])
 def test_c6_42_each_docker_job_builds_the_sandbox_image_its_stage_names(job: str, stage: str) -> None:
     """The tool matrix built its MCP runner FROM a tag no job made (pxh-sandbox:pr1), so every matrix case failed
     at setup: each job builds the image under the gate's one name, and its stage hands that name to the cases."""
     steps = _load("harness-security-gate.yml")["jobs"][job]["steps"]
     build = _step_index(steps, "--profile sandbox build sandbox-image")
     assert steps[build]["env"]["SANDBOX_DOCKER_IMAGE"] == _gate().SANDBOX_IMAGE
-    assert build < _step_index(steps, f"security_gate.py run {stage}")
+    assert build < _step_index(steps, f"security_gate.py run {stage.removesuffix('1')}")
     assert _stage(stage).env["SANDBOX_TEST_IMAGE"] == _gate().SANDBOX_IMAGE
 
 
@@ -417,7 +441,7 @@ def test_c6_42_the_engine_job_installs_the_node_workspace_its_durable_lanes_star
     assert steps[node]["with"]["node-version"] == "22"
     install = next(i for i, s in enumerate(steps) if s.get("working-directory") == "backend/nodejs/apps")
     assert steps[install]["run"].startswith("npm ci")
-    assert node < install < _step_index(steps, "security_gate.py run engines")
+    assert node < install < _step_index(steps, "security_gate.py run engines-")
 
 
 def test_c6_42_an_admin_built_engines_scan_skip_names_its_own_build_script(

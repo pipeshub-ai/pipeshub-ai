@@ -185,7 +185,11 @@ except Exception as e:
   A credential refresh, and the code exchange of the connector and toolset OAuth callbacks, also class a token URL that cannot
   be sent to (no `https://`), a token endpoint that answers 2xx without a token, or a token field that is not a timestamp or a
   number of seconds, as `misconfigured` (see Credential refresh).
-  `auth_expired` is a user's or a connector's grant that expired or was revoked. The first decisive exception in the chain wins,
+  `auth_expired` is a user's or a connector's grant that expired or was revoked. A connector's own error for that carries no HTTP
+  status, so its type declares `log_error_class = "auth_expired"` (`ReconnectRequiredError` does); undeclared, it reads as
+  `internal` and alerts on every sync until the owner reconnects. Google's own
+  `RefreshError` is read that way on `sync_run.end` and `task.failed` only (`google_sign_in_class`): a Vertex AI model raises it for a
+  refused service account key, which can be ours and stays `internal`. The first decisive exception in the chain wins,
   outermost first (`__cause__`, else `__context__` unless `from None`). OAuth error codes are read before the HTTP status, our
   own `HTTPException` 5xx counts as `internal`, and our programming errors (`KeyError`, `TypeError`, …) stop the walk. It never raises.
   A broker or store driver's own connection or timeout error (aiokafka, redis-py, asyncpg; none of them is a builtin

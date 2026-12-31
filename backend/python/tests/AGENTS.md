@@ -25,7 +25,7 @@ flowchart LR
 | Path | What it holds |
 | --- | --- |
 | `conftest.py` | Environment, the guard plugin, mocks for absent packages, autouse resets, `mock_graph_provider`, `mock_vector_db_service`, `mock_config_service`, the `stress` skip, an autouse pin of `SEARCH_CONTAINER_FILTER` to the record-scoped default (whatever the shell exported), and `container_filter_on`/`container_filter_off` (which search route a test means; an integration test whose store serves containers must request one: `support/search_route_guard.py` fails it otherwise; `cohesion/test_search_scope_switch_declared.py` is a fast source-reading hint) |
-| `unit/conftest.py` | Unit-only autouse fixtures (no table-model download, config epoch, the AI mode of a mock config, a shared connector rate budget that always grants without dialing Redis) |
+| `unit/conftest.py` | Unit-only autouse fixtures (no table-model download, config epoch, the AI mode of a mock config, a shared connector rate budget that always grants without dialing Redis, the type generation floor of a connector's catalog scope kept in memory: `support/type_gen_floor.py`) |
 | `support/mock_config_ai_mode.py` | A mock configuration service reads as cloud to the AI-mode resolver; resets the AI mode's process state after each test |
 | `support/ai_mode_world.py`, `support/fake_llama.py` | A configuration service with a settable AI mode, and a fake llama.cpp (per-slot prompt cache) behind `httpx.MockTransport` |
 | `support/sys_modules_guard.py` | Fails a test or a module import that leaves `sys.modules` changed |

@@ -44,8 +44,14 @@ OTHER_ROLE = {"where": [{"person": {"role": "assignee", "ids": ["p1"]}}]}
 ANYONE = {"where": [{"person": {"role": "commenter", "missing": True}}]}
 
 
+@pytest.fixture(autouse=True)
+def no_writers(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Each case names the writers it is about, whatever connectors the build lists.
+    monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset())
+
+
 @pytest.fixture
-def writes_jira(monkeypatch: pytest.MonkeyPatch) -> None:
+def writes_jira(no_writers: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({Connectors.JIRA}))
 
 

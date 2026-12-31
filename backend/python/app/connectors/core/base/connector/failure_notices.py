@@ -49,11 +49,15 @@ class ReconnectRequiredError(Exception):
     ``str(error)`` is shown to the user. Steps that carry on past a failed item must
     re-raise it: no later call in the run can succeed."""
 
+    log_error_class = "auth_expired"
+
 
 class ProductAccessLostError(ReconnectRequiredError):
     """The source still accepts the sign-in, but says the account it signs in as has lost access to the product, so
     every read answers as for an anonymous visitor (lists come back empty, nothing is refused). Not a rejected token:
     it never counts towards switching the connector off, and it is classified as a permission problem."""
+
+    log_error_class = "forbidden"
 
 
 class RenewalUnavailableError(RuntimeError):

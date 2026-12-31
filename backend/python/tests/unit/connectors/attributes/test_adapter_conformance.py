@@ -56,10 +56,21 @@ def test_the_suite_fails_an_adapter_whose_list_is_not_a_list_of_its_declared_typ
         CHECKS["values_readable_as_declared"](fake_case(TypesMultiselectAsNumber(), name="broken-multiselect"))
 
 
+def test_the_suite_fails_an_adapter_whose_number_list_holds_one_text_item() -> None:
+    class MixedNumbers(TypesMultiselectAsNumber):
+        def record_fields(self, record: dict) -> dict:
+            fields = super().record_fields(record)
+            return {**fields, "105": [3, "lots", 5]} if "105" in fields else fields
+
+    with pytest.raises(AssertionError, match="not readable as its declared type"):
+        CHECKS["values_readable_as_declared"](fake_case(MixedNumbers(), name="broken-mixed-numbers"))
+
+
 def test_every_check_has_a_broken_adapter_or_cannot_be_broken_through_the_kit() -> None:
     # Keys, origins, claim methods, coverage, the catalog save and the unreadable marker are written only by the kit: an
     # adapter has no way to get them wrong.
-    unbreakable = {"source_scoped_only", "coverage_for_every_key", "heals_after_a_v1_write", "unreadable_never_reads_empty"}
+    unbreakable = {"source_scoped_only", "coverage_for_every_key", "heals_after_a_v1_write", "unreadable_never_reads_empty",
+                   "retype_reads_unknown_until_read_again"}
     assert set(BROKEN) | unbreakable == set(CHECKS)
 
 

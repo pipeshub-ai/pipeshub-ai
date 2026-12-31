@@ -1532,15 +1532,15 @@ class TestNotionFetchBlockChildrenRecursiveBasic:
 
     @pytest.mark.asyncio
     async def test_fetch_block_children_non_dict_response(self):
-        """Handles non-dict response data gracefully."""
+        """A non-object answer is a failed read."""
         connector = _make_connector()
         mock_ds = MagicMock()
         resp = _make_api_response(success=True, data="not a dict")
         mock_ds.retrieve_block_children = AsyncMock(return_value=resp)
         connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
 
-        result = await connector._fetch_block_children_recursive("page-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await connector._fetch_block_children_recursive("page-1")
 
 
 class TestNotionFetchPageAttachmentsAndComments:
@@ -2239,7 +2239,7 @@ class TestNotionFetchBlockChildrenRecursive:
         assert exc_info.value.status_code == 409
 
     @pytest.mark.asyncio
-    async def test_non_dict_data_returns_empty(self):
+    async def test_non_dict_data_raises(self):
         connector = _make_connector()
         resp = MagicMock()
         resp.success = True
@@ -2249,8 +2249,8 @@ class TestNotionFetchBlockChildrenRecursive:
             return_value=MagicMock(retrieve_block_children=AsyncMock(return_value=resp))
         )
 
-        blocks = await connector._fetch_block_children_recursive("page-1")
-        assert blocks == []
+        with pytest.raises(HTTPException):
+            await connector._fetch_block_children_recursive("page-1")
 
     @pytest.mark.asyncio
     async def test_transport_error_is_not_swallowed(self):
@@ -4282,13 +4282,13 @@ class TestFetchBlockChildrenRecursive:
         assert exc_info.value.status_code == 429
 
     @pytest.mark.asyncio
-    async def test_non_dict_response(self):
+    async def test_non_dict_response_raises(self):
         conn = _make_connector_fullcov()
         ds = MagicMock()
         ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_block_children_recursive("page-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_block_children_recursive("page-1")
 
     @pytest.mark.asyncio
     async def test_pagination(self):
@@ -4388,13 +4388,13 @@ class TestFetchCommentsForBlock:
             await conn._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
-    async def test_non_dict_data_returns_empty(self):
+    async def test_non_dict_data_raises(self):
         conn = _make_connector_fullcov()
         ds = MagicMock()
         ds.retrieve_comments = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        result = await conn._fetch_comments_for_block("block-1")
-        assert result == []
+        with pytest.raises(HTTPException):
+            await conn._fetch_comments_for_block("block-1")
 
     @pytest.mark.asyncio
     async def test_parse_error_on_failure_response(self):
@@ -4526,14 +4526,13 @@ class TestFetchAttachmentBlocksAndBlockIds:
         assert "child-b" in block_ids
 
     @pytest.mark.asyncio
-    async def test_non_dict_data(self):
+    async def test_non_dict_data_raises(self):
         conn = _make_connector_fullcov()
         ds = MagicMock()
         ds.retrieve_block_children = AsyncMock(return_value=_api_resp(True, "not a dict"))
         conn._get_fresh_datasource = AsyncMock(return_value=ds)
-        attachments, block_ids = await conn._fetch_attachment_blocks_and_block_ids_recursive("page-1")
-        assert attachments == []
-        assert block_ids == []
+        with pytest.raises(Exception, match="not an object"):
+            await conn._fetch_attachment_blocks_and_block_ids_recursive("page-1")
 
     @pytest.mark.asyncio
     async def test_image_with_children_recurses(self):

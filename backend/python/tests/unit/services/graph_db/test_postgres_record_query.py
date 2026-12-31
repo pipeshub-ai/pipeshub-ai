@@ -137,6 +137,16 @@ async def test_no_value_of_a_row_read_is_written_into_its_statement() -> None:
     assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(1, len(args) + 1))
 
 
+def test_a_row_read_joins_every_type_node_and_fills_a_pull_requests_and_a_files_part() -> None:
+    assert all(f"'{collection}'" in pg._TYPED_COLLECTIONS for collection, _ in pg._TYPED.values())
+    pull = {"status": "MERGED", "stateCategory": "DONE", "labels": ["bug"], "milestone": "v2", "closedAtTimestamp": 1, "mergedAtTimestamp": 2}
+    file = {"extension": "pdf", "isFile": True, "sizeInBytes": 10}
+    row = pg._row("r1", {"recordType": "PULL_REQUEST"}, {"prs": pull, "files": file})
+    assert row["pullRequest"] == {"status": "MERGED", "stateCategory": "DONE", "labels": ["bug"], "milestone": "v2", "closedAt": 1, "mergedAt": 2}
+    assert row["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": 10}
+    assert row["ticket"] is None
+
+
 def test_the_prune_binds_the_unreadable_marker_as_an_asked_value_and_finds_it_in_the_lower_cased_stored_text() -> None:
     """A record holding the marker stays a candidate for any asked value: the marker's needle is one more bound value,
     matched as the others are, against the stored text in lower case. Checked on a server by the real-store prune test."""

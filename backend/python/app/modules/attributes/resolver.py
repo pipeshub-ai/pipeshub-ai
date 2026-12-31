@@ -9,6 +9,11 @@ overrides the source's; a disagreement is reported (``conflict``), never resolve
 A source value that could not be read whole (``claims.unreadable``, or a list holding an item that is not a value of the
 key's type, or one longer than ``claims.MAX_STORED_VALUES``) is unknown for every type and cardinality: the source has
 a value, so it is never absent, and the part that was read is never the whole.
+
+A key retyped since a claim was made (``AttributeDefinition.type_gen`` above 0) may hold a value that parses under the
+new type as another value. The source's claim is judged by ``values_pass.connector_stale``. An extracted claim or a
+correction counts only when it carries the definition's ``type_gen`` (``tg``): the type it was made against. Otherwise
+an extraction is a draft and a correction is skipped; a rejection, which only removes a value, still holds.
 """
 
 from __future__ import annotations
@@ -61,6 +66,8 @@ class ExtractedClaim:
     content_rev: str
     model: str = ""
     observed_at: int = 0
+    #: The key's ``type_gen`` when the claim was made (``tg``; 0 when it carries none).
+    type_gen: int = 0
 
     @property
     def extractor_version(self) -> int:
@@ -112,14 +119,19 @@ def canonical_claim_value(definition: AttributeDefinition, value: object) -> obj
             return canonical_keyword(value)
 
 
+def _made_against(definition: AttributeDefinition, type_gen: int) -> bool:
+    """Whether a claim or verdict made at ``type_gen`` was made against the key's current type."""
+    return definition.type_gen <= 0 or type_gen == definition.type_gen
+
+
 def _one(definition: AttributeDefinition) -> AttributeDefinition:
     return replace(definition, cardinality=Cardinality.ONE)
 
 
 def parse_extracted_claims(extracted_attributes: object, key: str) -> list[ExtractedClaim]:
     """Every extractor's claims on ``key`` from a subject's ``extractedAttributes``
-    (``{extractor id: {key: [{"v", "c", "x", "m", "r", "cr", "t"}]}}``). A malformed claim is skipped: it cannot win,
-    and the rest still can."""
+    (``{extractor id: {key: [{"v", "c", "x", "m", "r", "cr", "t", "tg"}]}}``). A malformed claim is skipped: it cannot
+    win, and the rest still can."""
     out: list[ExtractedClaim] = []
     if not isinstance(extracted_attributes, Mapping):
         return out
@@ -137,6 +149,7 @@ def parse_extracted_claims(extracted_attributes: object, key: str) -> list[Extra
                     value=claim["v"], confidence=confidence, extractor=str(claim.get("x", "")),
                     review=Review(claim.get("r", Review.DRAFT.value)), content_rev=str(claim.get("cr", "")),
                     model=str(claim.get("m", "")), observed_at=int(claim.get("t", 0)),
+                    type_gen=int(claim.get("tg", 0)),
                 ))
             except (TypeError, ValueError, OverflowError):
                 continue
@@ -167,7 +180,8 @@ def resolve(
                 continue
             if (canon, "") in rejected or (canon, claim.content_rev) in rejected:
                 continue
-            if claim.review is Review.AUTO and claim.content_rev == content_rev:
+            if claim.review is Review.AUTO and claim.content_rev == content_rev and _made_against(definition,
+                                                                                                    claim.type_gen):
                 live.append(claim)
             else:
                 draft = True
@@ -189,7 +203,9 @@ def resolve(
         return Resolution(ResolvedState.VALUE, source, ClaimMethod.CONNECTOR, conflict=conflict, draft=draft)
 
     if ClaimMethod.CORRECTION in methods:
-        correction = next((v for v in reversed(mine) if v.action is VerdictAction.CORRECT), None)
+        # A rejection only ever removes a value, so one made under an older type still holds.
+        correction = next((v for v in reversed(mine)
+                           if v.action is VerdictAction.CORRECT and _made_against(definition, v.type_gen)), None)
         if correction is not None and (value := canonical_claim_value(definition, correction.value)) is not None:
             conflict = any(canonical_claim_value(definition, c.value) != value for c in live)
             return Resolution(ResolvedState.VALUE, value, ClaimMethod.CORRECTION, conflict=conflict, draft=draft)

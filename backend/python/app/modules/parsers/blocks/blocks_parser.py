@@ -10,6 +10,7 @@ from app.modules.parsers.lightweight_group_parsers import lightweight_group_pars
 from app.modules.parsers.loop_offload import html_pass
 from app.modules.parsers.push_origin import assert_images_inline, content_is_push_origin
 from app.services.parsing.interface import ParseErrorCode, ParseError, ParseResult
+from app.services.parsing.text_fallback import INDEXING_NOTE_KEY, take_unsupported_content_note
 from app.utils.cpu_offload import offload_if_large
 from app.utils.table_enrichment import enhance_tables_with_llm
 
@@ -499,6 +500,8 @@ class BlocksParser:
 
         # Convert dict to BlocksContainer
         block_containers = BlocksContainer(**blocks_dict)
+        # Read first: processing the groups can build a new container.
+        unsupported_note = take_unsupported_content_note(block_containers)
 
         # Process BlockGroups with requires_processing=True via markdown/HTML parser
         push_origin = content_is_push_origin(blocks_dict)
@@ -512,7 +515,7 @@ class BlocksParser:
         # Enhance TABLE BlockGroups with LLM summaries and row descriptions
         await enhance_tables_with_llm(block_containers, self.config_service, self.logger)
 
-        return ParseResult(
-            block_container=block_containers,
-            metadata={"record_name": record_name},
-        )
+        metadata: dict[str, Any] = {"record_name": record_name}
+        if unsupported_note:
+            metadata[INDEXING_NOTE_KEY] = unsupported_note
+        return ParseResult(block_container=block_containers, metadata=metadata)

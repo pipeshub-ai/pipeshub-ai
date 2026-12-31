@@ -108,7 +108,8 @@ const entry = (kind: string, journalSeq: number, sessionId: string | null): Audi
   dataDigest: `sha256:${String(journalSeq).padStart(64, '0')}`,
 } as AuditEntry);
 
-/** A linked chain of three records (as the linker writes them: valid hashes and links), its head and an anchor at seq 2. */
+/** A linked chain of three records (as the linker writes them: valid hashes and links), its head and an anchor at seq 2 (stamped with a region, as
+ * `harnessModel` stamps every document it inserts). */
 export const auditChain = (): { records: Doc[]; heads: Doc[]; pending: Doc[]; anchors: Doc[] } => {
   const first = chainAuditRecords(ORG, null, [entry('run.started', 1, SESSION.toHexString()), entry('tool.called', 2, SESSION.toHexString())], '2026-11-01T10:00:00.000Z');
   const second = chainAuditRecords(ORG, first[1]!, [entry('policy.changed', 7, null)], '2026-11-01T10:05:00.000Z');
@@ -128,7 +129,7 @@ export const auditChain = (): { records: Doc[]; heads: Doc[]; pending: Doc[]; an
         digests: ['sha256:pending'],
       },
     ],
-    anchors: [{ _id: `${ORG}:2`, orgId: ORG, seq: 2, hash: records[1]!.hash, anchoredAt: '2026-11-01T10:15:00.000Z' }],
+    anchors: [{ _id: `${ORG}:2`, orgId: ORG, seq: 2, hash: records[1]!.hash, anchoredAt: '2026-11-01T10:15:00.000Z', region: 'eu' }],
   };
 };
 

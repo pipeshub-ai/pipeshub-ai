@@ -714,6 +714,7 @@ class JiraCloudPermissionsMixin:
         # A group this read leaves unread is unknown to level readers, though the graph keeps its stored members.
         self._group_members = {}
         self._groups_complete = False
+        self._principals_stored = {}  # roles are read after groups, and add theirs
         if await self._copies_no_source_access():
             return {}
         try:
@@ -801,6 +802,7 @@ class JiraCloudPermissionsMixin:
             if user_groups_batch:
                 for entry in user_groups_batch:
                     await self.data_entities_processor.on_new_user_groups([entry])
+                    self._principals_stored[("user_group", entry[0].source_user_group_id)] = True
             else:
                 self.logger.info("No groups with valid members to sync")
             # After the writes: the owner is told only what was saved.
@@ -952,7 +954,7 @@ class JiraCloudPermissionsMixin:
                         continue
 
                     role_id = role_url.rstrip('/').split('/')[-1]
-                    self._role_ids[role_name] = role_id
+                    self._role_ids.setdefault(project_key, {})[role_name] = role_id
 
                     role_response = await self._call_with_retry(
                         lambda ds, role_id=role_id: ds.get_project_role(
@@ -1226,6 +1228,7 @@ class JiraCloudPermissionsMixin:
         # Step 4: Sync all roles in batch
         if roles_to_sync:
             await self.data_entities_processor.on_new_app_roles([(role, _listed(m, listed)) for role, m in roles_to_sync])
+            self._principals_stored.update({("role", role.source_role_id): True for role, _ in roles_to_sync})
             self.logger.info(
                 f"Synced {total_roles} project roles with {total_members} direct user members"
             )
@@ -1784,6 +1787,25 @@ class JiraCloudPermissionsMixin:
             return None
         return sorted({str(g["groupId"]) for groups in self._app_roles_mapping.values() for g in groups if g.get("groupId")})
 
+    async def _comment_readers_stored(self, comment: dict[str, Any], grants: list[Permission]) -> bool:
+        """Whether the role or group a restricted comment names, or every group with product access for an internal note, is
+        stored. The write drops a grant to one that is not (a role or group whose members could not be read on a first
+        sync), which would leave the comment without those readers. One not written this sync counts when it is kept from
+        an earlier one. A product access group a complete group read left out (an app's) has no people to miss."""
+        if not comment.get("visibility") and self._groups_complete:
+            grants = [g for g in grants if g.external_id in self._group_members] or grants
+        for grant in grants:
+            key = ("role" if grant.entity_type == EntityType.ROLE else "user_group", str(grant.external_id))
+            if key not in self._principals_stored:
+                try:
+                    self._principals_stored[key] = await self.data_entities_processor.principal_is_stored(
+                        key[0], self.connector_id, key[1])
+                except Exception as e:
+                    raise StoredAccessReadError(f"Could not read whether {key[0]} {key[1]} is stored") from e
+            if not self._principals_stored[key]:
+                return False
+        return bool(grants)
+
     async def _restricted_comment_records(
         self, issue_record: TicketRecord, comments: list[Any], project_key: str, issue_key: str, *, stored: bool,
     ) -> tuple[list[tuple[Record, list[Permission], bool]], list[str], bool]:
@@ -1842,15 +1864,15 @@ class JiraCloudPermissionsMixin:
             )
             record.indexing_status = issue_record.indexing_status
             grants = restricted_comment_grants(
-                comment, project_key=project_key, role_ids=self._role_ids, group_ids_by_name=self._group_ids_by_name,
+                comment, project_key=project_key, role_ids=self._role_ids.get(project_key, {}), group_ids_by_name=self._group_ids_by_name,
                 product_access_groups=product_access_groups,
             )
             # Unlicensed, roles and groups are not read: no grant is expected, and the processor keeps the stored ones.
-            if not grants and not await self._copies_no_source_access():
+            if not await self._copies_no_source_access() and not await self._comment_readers_stored(comment, grants):
                 unresolved = True
                 self.logger.warning(
-                    "Comment %s of issue %s names no role, group or product access that could be read; "
-                    "no one reads it until a sync resolves it", comment["id"], issue_key,
+                    "Comment %s of issue %s names a role, group or product access that could not be read or is not stored; "
+                    "its readers are incomplete until a sync resolves it", comment["id"], issue_key,
                 )
             out.append((record, grants, changed))
         return out, await self._with_their_files(list(stored_by_id.values())), unresolved

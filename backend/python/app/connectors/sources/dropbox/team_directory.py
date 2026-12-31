@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.dropbox.errors import is_auth_error
+from app.models.entities import SourcePerson
 
 if TYPE_CHECKING:
     from app.models.entities import AppUser
@@ -32,6 +33,27 @@ class TeamMembers:
 
     def active_ids(self) -> set[str]:
         return {m.profile.team_member_id for m in self.raw if m.profile.status.is_active()}
+
+    def people_by_account(self) -> dict[str, SourcePerson]:
+        """Each listed member as a person, by account id (``dbid:``): the id a file's ``sharing_info.modified_by``
+        names, while the connector's users are keyed by team member id (``dbmid:``). A member Dropbox lists without
+        an account id (the field is optional in team.stone ``MemberProfile``) is left out."""
+        people: dict[str, SourcePerson] = {}
+        for member in self.raw:
+            profile = member.profile
+            account_id = getattr(profile, "account_id", None)
+            if account_id:
+                name = getattr(getattr(profile, "name", None), "display_name", None)
+                people[account_id] = SourcePerson(source_id=profile.team_member_id, email=profile.email, display_name=name)
+        return people
+
+
+def last_editor(entry: Any, people: dict[str, SourcePerson]) -> SourcePerson | None:  # noqa: ANN401 - a Dropbox SDK entry
+    """The member who last changed a file, or None when Dropbox does not say who it is to us: the file is not in a shared
+    folder (only then is ``sharing_info`` set), the account was deleted (``modified_by`` null), or the account is not a
+    member the team list named (an outsider, or a list read short). files.stone ``FileSharingInfo.modified_by``."""
+    account_id = getattr(getattr(entry, "sharing_info", None), "modified_by", None)
+    return people.get(account_id) if account_id else None
 
 
 async def read_team_members(data_source: DropboxDataSource) -> TeamMembers:
