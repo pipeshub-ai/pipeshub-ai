@@ -305,7 +305,8 @@ everywhere but there (`record_people.holds_one_person`). A writer gets an edge o
 resolve to a person here: an app or bot, a user of another PipesHub organization, a writer past the
 per-record person limits, or one whose person node could not be written gets none, so on a chat record no author edge is
 unknown, never "no author" (`record_fields.writers_may_lack_edges`). A total counts records, and a
-group by author counts a record under each of its writers. No role means any of them. A
+group by author counts a record under each of its linked writers, so a grouping by author or person
+over chat records is a lower bound (`other_groups_at_least`). No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -614,7 +615,8 @@ there are.
   not judge a record (`unknown`), and when a match could be in a group that is not
   known: by organisation, a record whose classification has not succeeded; by
   person, a record with nobody in the role, unless its connector is known to
-  write the role (a chat record with no author edge counts even then: a writer can lack an edge); by either, every match when the request may not see people and
+  write the role (a chat record counts even then, with or without an author edge: a writer can lack an edge, and
+  nothing stored says how many writers it had); by either, every match when the request may not see people and
   companies; by a field or a month, a record whose value is not known (stored
   before the field was, no stored content state, its type's node not written
   yet, a status that maps to
