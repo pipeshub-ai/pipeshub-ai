@@ -21,14 +21,23 @@ import logging
 import uuid
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import CollectionNames, EntityRelations
+from app.config.constants.arangodb import CollectionNames, EntityOrigin, EntityRelations
+from app.config.constants.service_accounts import sql_not_a_service_account
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_CLAIM_FIELD,
+    CHAT_AUTHORS_CLAIM_TTL_MS,
+    CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_CURSOR_FIELD,
+    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_VERSION_FIELD,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILLED_FIELD,
 )
 from app.core.org_context import current_org_id
-from app.models.entities import EntityType
+from app.models.entities import EntityType, RecordType
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     upload_times_undated,
@@ -465,6 +474,64 @@ _CARRY_CARRIERS = f"""/* pipeshub:graph.carry_role_carriers */ WITH a AS (SELECT
     SELECT s.mine FROM s"""
 _STAMPS = f"""/* pipeshub:graph.get_commenter_backfill_stamps */ SELECT a.id, a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = ANY($2::text[]) AND {app_of_org('a', '$1')}"""
 
+_CHAT_STAMPS = f"""/* pipeshub:graph.get_chat_author_stamps */ SELECT a.id, a.doc FROM graph.nodes a
+    WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = ANY($2::text[]) AND {app_of_org('a', '$1')}"""
+# The app's row is locked before its claim is read, so two processes that claim at once do not both read it as free.
+_CLAIM_CHAT_AUTHORS = f"""/* pipeshub:graph.claim_chat_authors */ WITH a AS (SELECT n.id, n.doc FROM graph.nodes n
+      WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND {app_of_org('n', '$1')} FOR UPDATE),
+    s AS (SELECT a.id, coalesce(a.doc->>'{CHAT_AUTHORS_VERSION_FIELD}' = $4::text, false) AS done,
+        (a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' IS NULL OR a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' = $3
+          OR coalesce((a.doc->>'{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}')::numeric, 0) <= {_NOW_MS}) AS free,
+        a.doc->>'{CHAT_AUTHORS_CURSOR_FIELD}' AS after FROM a),
+    w AS (UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('{CHAT_AUTHORS_CLAIM_FIELD}', $3::text, '{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}', {_NOW_MS} + $5::bigint)
+      FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.free AND NOT s.done RETURNING 1)
+    SELECT s.done, s.free, s.after FROM s"""
+# The page's chat records, locked in id order in a statement of their own (as the connector's writer locks a record before its edges), so the next
+# statement reads the author edges a save that waited for them committed.
+_LOCK_CHAT_RECORDS = """/* pipeshub:graph.lock_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
+    AND n.doc->>'recordType' = $3 ORDER BY n.id FOR NO KEY UPDATE"""
+
+
+def _a_person(edge: str) -> str:
+    """The user node at ``edge``'s from end is in the org and is no service account: the connector's writer links only people as authors."""
+    return (f"EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = {edge}.from_coll AND u.id = {edge}.from_id "
+            f"AND {sql_not_a_service_account('u.doc')})")
+
+
+# Of those, the ones with no author edge to a user or person and at least one member involved in them.
+_BARE_CHAT_RECORDS = f"""/* pipeshub:graph.bare_chat_records */ SELECT r.id FROM unnest($2::text[]) AS q(id)
+    CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
+    WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3
+      AND NOT EXISTS (SELECT 1 {sql_edges_at('x', 'from', 'r.id', f"x.coll = 'entityRelations' AND x.to_coll IN {_PEOPLE} AND x.ekey = $4")})
+      AND EXISTS (SELECT 1 {sql_edges_at('i', 'to', 'r.id', f"i.coll = 'entityRelations' AND i.from_coll = '{CollectionNames.USERS.value}' AND i.ekey = $5 AND {_a_person('i')}")})
+    ORDER BY r.id"""
+# Each member involved in a bare record becomes its author, with the edge the connector's writer would write.
+_COPY_CHAT_AUTHORS = f"""/* pipeshub:graph.copy_chat_authors */ WITH c AS (INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+    SELECT $1, 'entityRelations', 'records', r.id, i.from_coll, i.from_id, $4, jsonb_strip_nulls(jsonb_build_object('edgeType', $4::text, 'origin', $6::text,
+        'source', r.doc->'connectorId', 'createdAtTimestamp', {_NOW_MS}, 'updatedAtTimestamp', {_NOW_MS}, 'sourceTimestamp', r.doc->'sourceCreatedAtTimestamp'))
+    FROM unnest($2::text[]) AS q(id)
+    CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
+    CROSS JOIN LATERAL (SELECT ie.from_coll, ie.from_id {sql_edges_at('ie', 'to', 'r.id', f"ie.coll = 'entityRelations' AND ie.from_coll = '{CollectionNames.USERS.value}' AND ie.ekey = $5")}) i
+    WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3
+      AND {_a_person('i')}
+    ORDER BY r.id, i.from_id
+    ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING RETURNING 1)
+    SELECT count(*) AS added FROM c"""
+# Only while this process holds the claim: the cursor moves to the page's last record, or on a short page the version is stamped and the claim let go.
+_ADVANCE_CHAT_AUTHORS = f"""/* pipeshub:graph.advance_chat_authors */ WITH a AS (SELECT n.id, n.doc FROM graph.nodes n
+      WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND {app_of_org('n', '$1')} FOR UPDATE),
+    s AS (SELECT a.id, coalesce(a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' = $3 AND (a.doc->>'{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}')::numeric > {_NOW_MS}, false) AS mine FROM a),
+    w AS (UPDATE graph.nodes n SET doc = CASE WHEN $6::boolean
+          THEN (n.doc || jsonb_build_object('{CHAT_AUTHORS_VERSION_FIELD}', $4::int))
+            - ARRAY['{CHAT_AUTHORS_CURSOR_FIELD}', '{CHAT_AUTHORS_CLAIM_FIELD}', '{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}']
+          ELSE n.doc || jsonb_build_object('{CHAT_AUTHORS_CURSOR_FIELD}', $7::text, '{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}', {_NOW_MS} + $5::bigint) END
+      FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.mine RETURNING 1)
+    SELECT s.mine FROM s"""
+
+
+class _ClaimLost(Exception):
+    """The chat-author page's claim ran out before its last statement: the unit rolls back, so nothing of the page is kept."""
+
 
 async def _read(tx: Tx, statement: str, *args: Any) -> list[Any]:  # noqa: ANN401
     """The rows of a statement put together from this module's texts, whose every value is one of ``args``. A guard that reads the source sees only its pieces: the statements
@@ -744,6 +811,47 @@ class RecordQueryMixin(PgBase):
         written = await self._q(lambda tx: _first(tx, _CARRY_CARRIERS, org, app_id, self._role_carrier_owner, version, superseded_role_carriers_version(),
                                                   sorted({r["pair"] for r in probed})), None, write=True)
         return True if written is not None and written["mine"] else None
+
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
+        org = _bound(org_id)
+        if not app_ids:
+            return {}
+        return {r["id"]: _doc(r["doc"]).get(CHAT_AUTHORS_VERSION_FIELD) for r in await self._q(lambda tx: _read(tx, _CHAT_STAMPS, org, list(app_ids)), None)}
+
+    async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """See :meth:`IGraphDBProvider.backfill_chat_authors`. The claim is a unit of its own; the page is one unit: its records are locked before their
+        author edges are read, then the pair is noted, the edges are copied and the cursor moves (the app's row last, as a connector save locks a record before
+        it notes a pair on its app). A claim lost meanwhile rolls the page back."""
+        org, owner = _bound(org_id), self._role_carrier_owner
+        size = min(max(1, int(limit)), PAGE)
+        message, authored, involved = RecordType.MESSAGE.value, EntityRelations.AUTHORED_BY.value, EntityRelations.INVOLVED_IN.value
+        claimed = await self._q(lambda tx: _first(tx, _CLAIM_CHAT_AUTHORS, org, app_id, owner, str(CHAT_AUTHORS_VERSION), CHAT_AUTHORS_CLAIM_TTL_MS),
+                                None, write=True)
+        if claimed is None or claimed["done"]:
+            return True
+        if not claimed["free"]:
+            return None
+
+        async def page(tx: Tx) -> int:
+            ids = await records_after(tx, org, app_id, claimed["after"] or "", size)
+            locked = [r["id"] for r in await _read(tx, _LOCK_CHAT_RECORDS, org, ids, message)] if ids else []
+            bare = [r["id"] for r in await _read(tx, _BARE_CHAT_RECORDS, org, locked, message, authored, involved)] if locked else []
+            if bare:
+                await _note_role_carriers(tx, org, [{"rid": rid, "edge": authored} for rid in bare])
+                await _read(tx, _COPY_CHAT_AUTHORS, org, bare, message, authored, involved, EntityOrigin.INFERRED.value)
+            done = len(ids) < size
+            moved = await _first(tx, _ADVANCE_CHAT_AUTHORS, org, app_id, owner, CHAT_AUTHORS_VERSION, CHAT_AUTHORS_CLAIM_TTL_MS, done,
+                                 ids[-1] if ids else None)
+            if moved is None or not moved["mine"]:
+                raise _ClaimLost
+            return len(ids)
+
+        try:
+            read = await self._q(page, None, write=True, settings=_BY_KEY)   # sql_edges_at keeps its lookups on the index only under these
+        except _ClaimLost:
+            return None
+        return read < size
 
     async def get_commenter_backfill_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_commenter_backfill_stamps`."""

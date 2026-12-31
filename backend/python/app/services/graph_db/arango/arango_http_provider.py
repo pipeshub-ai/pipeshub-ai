@@ -61,6 +61,14 @@ from app.config.constants.neo4j import EDGE_COLLECTION_TO_RELATIONSHIP
 from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import aql_not_a_service_account
 from app.config.custom_source_stores import CustomSourcesNotSupported, offered_on
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_CLAIM_FIELD,
+    CHAT_AUTHORS_CLAIM_TTL_MS,
+    CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_CURSOR_FIELD,
+    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_VERSION_FIELD,
+)
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
@@ -29133,6 +29141,119 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not rows[0]["mine"]:
             return None
         return bool(rows[0]["done"] and rows[0]["forward"])
+
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
+        if not app_ids:
+            return {}
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR a IN @@apps FILTER a._key IN @app_ids AND {self._APP_OF_ORG}
+                RETURN {{id: a._key, stamp: a.{CHAT_AUTHORS_VERSION_FIELD}}}
+            """,
+            {"@apps": CollectionNames.APPS.value, "app_ids": list(app_ids), "org_id": org_id},
+        )
+        return {r["id"]: r["stamp"] for r in rows or []}
+
+    # As _CLAIM_ROLE_CARRIERS: two claims at once, and the later write fails with errorNum 1200 and runs again.
+    _CLAIM_CHAT_AUTHORS = f"""
+    FOR a IN @@apps
+        FILTER a._key == @app_id AND {_APP_OF_ORG}
+            AND a.{CHAT_AUTHORS_VERSION_FIELD} != @version
+            AND (a.{CHAT_AUTHORS_CLAIM_FIELD} == null OR a.{CHAT_AUTHORS_CLAIM_FIELD} == @owner
+                 OR NOT_NULL(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) <= DATE_NOW())
+        UPDATE a WITH {{{CHAT_AUTHORS_CLAIM_FIELD}: @owner, {CHAT_AUTHORS_CLAIM_UNTIL_FIELD}: DATE_NOW() + @ttl}} IN @@apps
+        RETURN {{after: OLD.{CHAT_AUTHORS_CURSOR_FIELD}}}
+    """
+    _CHAT_AUTHORS_STATE = f"""
+    FOR a IN @@apps FILTER a._key == @app_id AND {_APP_OF_ORG}
+        RETURN {{done: a.{CHAT_AUTHORS_VERSION_FIELD} == @version}}
+    """
+
+    async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """See :meth:`IGraphDBProvider.backfill_chat_authors`. The page is one AQL statement, so it is one transaction: the edges, the pair and the
+        cursor are written together or not at all, and only while the claim is still this process's."""
+        apps = CollectionNames.APPS.value
+        limit = max(1, int(limit))
+        claimed = await self.http_client.execute_aql(
+            self._CLAIM_CHAT_AUTHORS,
+            {"@apps": apps, "app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
+             "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS},
+        )
+        if not claimed:
+            # No such app, a stamped one (both: nothing to do), or another process holds it.
+            state = await self.http_client.execute_aql(
+                self._CHAT_AUTHORS_STATE, {"@apps": apps, "app_id": app_id, "org_id": org_id, "version": CHAT_AUTHORS_VERSION},
+            )
+            return None if state and not state[0]["done"] else True
+        after = claimed[0]["after"]
+        pair = f"{RecordType.MESSAGE.value}:{EntityRelations.AUTHORED_BY.value}"
+        rows = await self.http_client.execute_aql(
+            f"""
+            LET a = DOCUMENT(@@apps, @app_id)
+            FILTER a != null AND {self._APP_OF_ORG}
+            LET now = DATE_NOW()
+            LET mine = a.{CHAT_AUTHORS_CLAIM_FIELD} == @owner AND NOT_NULL(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) > now
+            LET page = (
+                FOR r IN @@records
+                    FILTER mine AND r.orgId == @org_id AND r.connectorId == @app_id{" AND r._key > @after" if after else ""}
+                    SORT r._key
+                    LIMIT @limit
+                    RETURN r
+            )
+            LET copies = (
+                FOR r IN page
+                    FILTER r.recordType == @message
+                    FILTER LENGTH(FOR v, e IN OUTBOUND r @@relations
+                        FILTER e.edgeType == @authored AND (IS_SAME_COLLECTION(@users, v) OR IS_SAME_COLLECTION(@people, v))
+                        LIMIT 1 RETURN 1) == 0
+                    FOR u, i IN INBOUND r @@relations
+                        FILTER i.edgeType == @involved AND IS_SAME_COLLECTION(@users, u) AND {aql_not_a_service_account("u")}
+                        RETURN MERGE({{_from: r._id, _to: u._id, edgeType: @authored, origin: @inferred, source: r.connectorId,
+                                       createdAtTimestamp: now, updatedAtTimestamp: now}},
+                                     r.sourceCreatedAtTimestamp == null ? {{}} : {{sourceTimestamp: r.sourceCreatedAtTimestamp}})
+            )
+            LET written = (
+                FOR c IN copies
+                    UPSERT {{_from: c._from, _to: c._to, edgeType: c.edgeType}}
+                    INSERT c
+                    UPDATE {{}}
+                    IN @@relations
+                    RETURN 1
+            )
+            // Each record copied for is written too: a connector save writes a record and its author edges in one transaction, so one that
+            // committed after this query's snapshot, or is still open, is a write-write conflict that fails the page (nothing kept, the cursor
+            // stays), and one that starts later conflicts in turn and runs again on the copied edges. Without it both authors could stay.
+            LET touched = (
+                FOR r IN page
+                    FILTER POSITION(copies[*]._from, r._id)
+                    UPDATE r WITH {{orgId: r.orgId}} IN @@records
+                    RETURN 1
+            )
+            LET done = LENGTH(page) < @limit
+            LET patch = MERGE(
+                LENGTH(copies) > 0 ? {{roleCarriers: UNION_DISTINCT(a.roleCarriers || [], [@pair])}} : {{}},
+                done ? {{{CHAT_AUTHORS_VERSION_FIELD}: @version, {CHAT_AUTHORS_CURSOR_FIELD}: null,
+                         {CHAT_AUTHORS_CLAIM_FIELD}: null, {CHAT_AUTHORS_CLAIM_UNTIL_FIELD}: null}}
+                     : {{{CHAT_AUTHORS_CURSOR_FIELD}: LAST(page)._key, {CHAT_AUTHORS_CLAIM_UNTIL_FIELD}: now + @ttl}}
+            )
+            LET moved = (FOR x IN (mine ? [a] : []) UPDATE x WITH patch IN @@apps OPTIONS {{keepNull: false}} RETURN 1)
+            RETURN {{mine, size: LENGTH(page)}}
+            """,
+            {
+                "@records": CollectionNames.RECORDS.value, "@relations": CollectionNames.ENTITY_RELATIONS.value,
+                "@apps": apps, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+                "org_id": org_id, "app_id": app_id, "limit": limit, "owner": self._role_carrier_owner,
+                "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS, "message": RecordType.MESSAGE.value,
+                "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
+                "inferred": EntityOrigin.INFERRED.value, "pair": pair, **({"after": after} if after else {}),
+            },
+        )
+        if not rows:
+            return True
+        if not rows[0]["mine"]:
+            return None
+        return int(rows[0]["size"] or 0) < limit
 
     async def _carry_role_carriers_forward(self, org_id: str, app_id: str, version: str) -> bool | None:
         """See the Neo4j provider's: True when carried forward, None when the caller should page the connector."""

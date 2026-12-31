@@ -142,6 +142,9 @@ class WorkGraph:
     async def backfill_role_carriers(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
         return True
 
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        return dict.fromkeys(app_ids, 1)
+
     # --- the row read ---------------------------------------------------------------------------------------------
 
     def _parents(self, node: Node) -> list[str]:
