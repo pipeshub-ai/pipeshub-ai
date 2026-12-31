@@ -919,7 +919,7 @@ async def send_invites(
     base = ConnectRequest(
         org_id=org_id, connector_id=connector_id, connector_name=str(app.get("name") or "Notion"),
         source_name=_SOURCE_NAMES.get(str(app.get("type")), str(app.get("type"))),
-        user_id="", email="", inviter_name=admin.get("fullName") or None,
+        user_id="", email="", inviter_name=admin.get("fullName") or None, sign_in=has_oauth_app(app["config"]),
         org_name=(org or {}).get("name") or (org or {}).get("registeredName"),
     )
     send = _Sender(base, config_service, _notification_service(request), set(connections))

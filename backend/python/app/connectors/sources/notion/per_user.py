@@ -30,6 +30,7 @@ from app.connectors.core.base.user_access import (
     get_workspace_name,
     save_connection,
     save_workspace_name,
+    with_noun,
 )
 from app.models.entities import RecordType
 from app.sources.client.notion.notion import NotionClient, NotionRESTClientViaToken
@@ -165,7 +166,7 @@ async def verify_token(
             name = clean_workspace_name((body.get("bot") or {}).get("workspace_name"))
         if not name and sign_in is not None and sign_in.workspace_id == workspace_id:
             name = clean_workspace_name(sign_in.workspace_name)
-        await save_workspace_name(config_service, connector_id, workspace_id, name)
+        await save_workspace_name(config_service, connector_id, workspace_id, name, keep_other_workspace=True)
 
         if not identity.workspace_id:
             # The answer names no workspace: the connector's own integration must know the person.
@@ -201,20 +202,21 @@ def check_token_workspace(
             connector_id, ((bot.get("owner") or {}).get("user") or {}).get("id"),
         )
     elif workspace_id != connector_workspace_id:
-        raise NotionAccessError(_other_workspace(workspace_name, connector_name, signed_in=signed_in))
+        raise NotionAccessError(other_workspace_message(workspace_name, connector_name, signed_in=signed_in))
 
 
-def _other_workspace(workspace: str | None, connector: str | None, *, signed_in: bool) -> str:
-    uses = f"the {connector} connector" if connector else "this connector"
+def other_workspace_message(workspace: str | None, connector: str | None, *, signed_in: bool) -> str:
+    uses = with_noun(connector, "connector")[1] if connector else "this connector"
+    which = with_noun(workspace, "workspace")[1] if workspace else None
     if signed_in:
         if workspace:
-            return f"You chose a different Notion workspace. Try again and choose the {workspace} workspace when Notion asks."
+            return f"You chose a different Notion workspace. Try again and choose {which} when Notion asks."
         return (
             f"You chose a different Notion workspace from the one {uses} uses. "
             "Ask your admin which one to choose, then try again."
         )
     if workspace:
-        return f"This token belongs to a different Notion workspace. Create a token in the {workspace} workspace and try again."
+        return f"This token belongs to a different Notion workspace. Create a token in {which} and try again."
     return (
         f"This token belongs to a different Notion workspace from the one {uses} uses. "
         "Ask your admin which one it is, then try again."

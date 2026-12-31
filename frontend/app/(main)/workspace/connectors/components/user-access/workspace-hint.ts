@@ -16,12 +16,29 @@ export function workspaceHint(
 ): string | null {
   if (workspaceName === undefined) return null;
   const values = { workspace: workspaceName, source, name };
+  // A name that already says "workspace" or "connector" takes the wording without the noun.
+  const says = (value: string, english: string, noun: string) => {
+    const lower = value.toLowerCase();
+    return lower.includes(english) || lower.includes(noun.toLowerCase());
+  };
   if (workspaceName) {
-    return pasteToken
-      ? t('workspace.connectors.userAccess.workspace.tokenChoose', values)
+    const named = says(workspaceName, 'workspace', t('workspace.connectors.userAccess.workspace.noun'));
+    if (pasteToken) {
+      return named
+        ? t('workspace.connectors.userAccess.workspace.tokenChooseNamed', values)
+        : t('workspace.connectors.userAccess.workspace.tokenChoose', values);
+    }
+    return named
+      ? t('workspace.connectors.userAccess.workspace.chooseNamed', values)
       : t('workspace.connectors.userAccess.workspace.choose', values);
   }
-  return pasteToken
-    ? t('workspace.connectors.userAccess.workspace.tokenAsk', values)
+  const named = says(name, 'connector', t('workspace.connectors.userAccess.workspace.connectorNoun'));
+  if (pasteToken) {
+    return named
+      ? t('workspace.connectors.userAccess.workspace.tokenAskNamed', values)
+      : t('workspace.connectors.userAccess.workspace.tokenAsk', values);
+  }
+  return named
+    ? t('workspace.connectors.userAccess.workspace.askNamed', values)
     : t('workspace.connectors.userAccess.workspace.ask', values);
 }

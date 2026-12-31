@@ -630,7 +630,7 @@ class TestRoster:
 
 class TestInvitesRoute:
     async def _invite(self, *, user_ids=None, all_people=False, roster_people=(), connections=(), users=None,
-                      invites=None, sent=(True, True), limited_to=None) -> tuple[dict, AsyncMock, list]:
+                      invites=None, sent=(True, True), limited_to=None, auth=None) -> tuple[dict, AsyncMock, list]:
         routes = _routes()
         users = users or {}
         saved: list[Invite] = []
@@ -655,7 +655,7 @@ class TestInvitesRoute:
 
         graph = AsyncMock()
         graph.get_user_connector_instances.side_effect = shown
-        app = {"type": "Notion", "name": "Team Notion", "config": {}}
+        app = {"type": "Notion", "name": "Team Notion", "config": {"auth": auth or {}}}
         if limited_to is not None:
             app["accessLimit"] = {"users": list(limited_to)}
 
@@ -748,6 +748,11 @@ class TestInvitesRoute:
         with pytest.raises(HTTPException) as e:
             await self._invite(user_ids=user_ids, all_people=all_people)
         assert e.value.status_code == 400
+
+    async def test_the_invite_says_whether_notion_will_ask_which_workspace(self) -> None:
+        for auth, sign_in in (({"authType": "OAUTH"}, True), ({"authType": "API_TOKEN"}, False)):
+            _, send, _ = await self._invite(user_ids=["a"], users={"a": _user("a")}, auth=auth)
+            assert send.await_args.args[0].sign_in is sign_in
 
     async def test_only_admins_invite(self) -> None:
         routes = _routes()

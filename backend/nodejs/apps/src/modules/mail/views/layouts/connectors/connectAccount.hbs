@@ -70,11 +70,13 @@
                     "
                   >
                     {{#if workspaceName}}
-                    Choose the <strong style="font-weight: 700;">{{workspaceName}}</strong>
-                    workspace when {{sourceName}} asks.
+                    {{#if pastesToken}}Create the token in{{else}}Choose{{/if}} {{#if addNoun}}the {{/if}}<strong style="font-weight: 700;">{{workspaceName}}</strong>{{#if addNoun}} workspace{{/if}}{{#unless pastesToken}} when {{sourceName}} asks{{/unless}}.
                     {{else}}
-                    {{sourceName}} may ask which workspace to choose. Your admin can
-                    tell you which one the {{connectorName}} connector uses.
+                    {{#if pastesToken}}
+                    Your admin can tell you which {{sourceName}} workspace {{connectorPhrase}} uses.
+                    {{else}}
+                    {{sourceName}} may ask which workspace to choose. Your admin can tell you which one {{connectorPhrase}} uses.
+                    {{/if}}
                     {{/if}}
                   </div>
                   {{/if}}

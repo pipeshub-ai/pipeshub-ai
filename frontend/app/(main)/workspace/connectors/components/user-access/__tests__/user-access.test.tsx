@@ -271,6 +271,29 @@ describe('Which workspace to choose', () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    [{ workspaceName: 'Acme Workspace' }, 'Choose Acme Workspace when Notion asks.'],
+    [{ workspaceName: 'Acme Workspace', signInAvailable: false }, 'Create the token in Acme Workspace.'],
+    [
+      { workspaceName: null, name: 'Notion connector' },
+      'Notion may ask which workspace to choose. Your admin can tell you which one Notion connector uses.',
+    ],
+    [
+      { workspaceName: null, name: 'Notion Connector', signInAvailable: false },
+      'Your admin can tell you which Notion workspace Notion Connector uses.',
+    ],
+  ])('does not say a noun twice (%o)', async (given, line) => {
+    api.getMyUserAccessConnectors.mockResolvedValue([{ ...notion, ...given }]);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    if ('signInAvailable' in given) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+      expect(within(screen.getByRole('dialog')).getByText(line)).toBeTruthy();
+    } else {
+      expect(await screen.findByText(line)).toBeTruthy();
+    }
+  });
+
   it('is not mentioned for a source that sends none', async () => {
     api.getMyUserAccessConnectors.mockResolvedValue([notion]);
     renderInTheme(<ConnectAccountAction connectorId="c-1" />);

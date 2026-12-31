@@ -5879,6 +5879,12 @@
           "signInFailed": "L'accesso non è stato completato. Riprova."
         },
         "workspace": {
+          "noun": "spazio di lavoro",
+          "connectorNoun": "connettore",
+          "chooseNamed": "Scegli {{workspace}} quando {{source}} te lo chiede.",
+          "askNamed": "{{source}} potrebbe chiederti quale spazio di lavoro scegliere. Il tuo amministratore può dirti quale usa {{name}}.",
+          "tokenChooseNamed": "Crea il token in {{workspace}}.",
+          "tokenAskNamed": "Il tuo amministratore può dirti quale spazio di lavoro {{source}} usa {{name}}.",
           "choose": "Scegli lo spazio di lavoro {{workspace}} quando {{source}} te lo chiede.",
           "ask": "{{source}} potrebbe chiederti quale spazio di lavoro scegliere. Il tuo amministratore può dirti quale usa il connettore {{name}}.",
           "tokenChoose": "Crea il token nello spazio di lavoro {{workspace}}.",

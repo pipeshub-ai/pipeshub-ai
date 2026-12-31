@@ -5754,6 +5754,12 @@
           "signInFailed": "登录未完成。请重试。"
         },
         "workspace": {
+          "noun": "工作空间",
+          "connectorNoun": "连接器",
+          "chooseNamed": "当 {{source}} 询问时，请选择 {{workspace}}。",
+          "askNamed": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 使用的是哪一个。",
+          "tokenChooseNamed": "请在 {{workspace}} 中创建令牌。",
+          "tokenAskNamed": "请向管理员确认 {{name}} 使用的是哪个 {{source}} 工作空间。",
           "choose": "当 {{source}} 询问时，请选择 {{workspace}} 工作空间。",
           "ask": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 连接器使用的是哪一个。",
           "tokenChoose": "请在 {{workspace}} 工作空间中创建令牌。",

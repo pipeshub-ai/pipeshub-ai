@@ -178,6 +178,8 @@ from app.connectors.sources.notion.per_user import (
     acting_as,
     active_connection,
     check_token_workspace,
+    has_oauth_app,
+    other_workspace_message,
     parse_identity,
     refresh_connection,
     refresh_lock,
@@ -1621,7 +1623,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         connection.last_error = reason
         await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, user.id)
         stored = await self._update_connection(connection)
-        self.logger.warning("Notion per-user access revoked for user %s: %s", connection.user_id, reason)
+        # Not the reason: it can name a workspace, and a workspace is often named after a person.
+        self.logger.warning("Notion per-user access revoked for user %s", connection.user_id)
         if was_active and stored:
             await self._ask_to_connect(connection.user_id, connection.email, reconnect=True)
 
@@ -1694,11 +1697,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _ask_to_connect(self, user_id: str, email: str, *, reconnect: bool) -> bool:
         """An in-app notification and an email asking the user to connect. True when either went."""
         try:
+            config = await self.config_service.get_config(f"/services/connectors/{self.connector_id}/config")
             notified, emailed = await send_connect_request(
                 ConnectRequest(
                     org_id=str(self.data_entities_processor.org_id), connector_id=self.connector_id,
                     connector_name=self.display_name, source_name="Notion", user_id=user_id, email=email,
-                    reconnect=reconnect,
+                    reconnect=reconnect, sign_in=has_oauth_app(config if isinstance(config, dict) else None),
                 ),
                 config_service=self.config_service, notification_service=self._notification_service,
                 logger=self.logger, now_ms=get_epoch_timestamp_in_ms(),
@@ -1764,16 +1768,18 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         check_token_workspace(
                             me.data.json(), connector_workspace_id=self.workspace_id,
                             connector_id=self.connector_id, logger=self.logger,
-                            workspace_name=await get_workspace_name(
+                        )
+                    except NotionAccessError:
+                        reason = other_workspace_message(
+                            await get_workspace_name(
                                 self.config_service, self.connector_id, workspace_id=self.workspace_id
                             ),
-                            connector_name=self.display_name, signed_in=connection.method == METHOD_OAUTH,
+                            self.display_name, signed_in=connection.method == METHOD_OAUTH,
                         )
-                    except NotionAccessError as e:
                         self._mark_incomplete(
                             "A connected person's Notion account is in another workspace; they need to connect Notion again."
                         )
-                        await self._revoke_connection(connection, user, str(e))
+                        await self._revoke_connection(connection, user, reason)
                         note_unread_parts()
                         return False
                 walked = True

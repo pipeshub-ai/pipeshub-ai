@@ -5952,6 +5952,12 @@
           "signInFailed": "Přihlášení nebylo dokončeno. Zkuste to znovu."
         },
         "workspace": {
+          "noun": "pracovní prostor",
+          "connectorNoun": "konektor",
+          "chooseNamed": "Až se {{source}} zeptá, vyberte {{workspace}}.",
+          "askNamed": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá {{name}}.",
+          "tokenChooseNamed": "Vytvořte token v {{workspace}}.",
+          "tokenAskNamed": "Správce vám řekne, který pracovní prostor {{source}} používá {{name}}.",
           "choose": "Až se {{source}} zeptá, vyberte pracovní prostor {{workspace}}.",
           "ask": "{{source}} se může zeptat, který pracovní prostor vybrat. Správce vám řekne, který používá konektor {{name}}.",
           "tokenChoose": "Vytvořte token v pracovním prostoru {{workspace}}.",

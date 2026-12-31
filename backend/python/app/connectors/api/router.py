@@ -172,7 +172,10 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     read_oauth_config,
 )
-from app.connectors.core.base.user_access import save_workspace_name
+from app.connectors.core.base.user_access import (
+    forget_workspace_name,
+    save_workspace_name,
+)
 from app.connectors.core.base.version_time import note_version_time_demand
 from app.connectors.core.constants import (
     AuthFieldKeys,
@@ -7626,6 +7629,7 @@ async def update_connector_instance_auth_config(
                 detail=action_failed("save this connector's sign-in details"),
             )
         config_saved = True
+        await forget_workspace_name(config_service, connector_id)
         logger.info(f"Updated auth config for instance {connector_id}")
         await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
@@ -8271,6 +8275,8 @@ async def update_connector_instance_config(
                 detail=action_failed("save this connector's settings")
             )
         logger.info(f"Updated config for instance {connector_id}")
+        if auth_credentials_changed:
+            await forget_workspace_name(config_service, connector_id)
         if auth_updated:
             await _store_config_action_items(request, connector_type, connector_id, _auth_section(cast(object, new_config)), logger)
 
