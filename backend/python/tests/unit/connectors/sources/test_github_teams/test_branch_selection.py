@@ -223,7 +223,7 @@ class TestLinksAndStreaming:
         ("docs/what next?.md", "docs/what%20next%3F.md"),
         ("docs/100% done.md", "docs/100%25%20done.md"),
         ("docs/a%20b.md", "docs/a%2520b.md"),
-        ("src/[id]/page (copy).tsx", "src/%5Bid%5D/page%20(copy).tsx"),
+        ("src/[id]/page (copy).tsx", "src/%5Bid%5D/page%20%28copy%29.tsx"),
         ("docs/größe.md", "docs/gr%C3%B6%C3%9Fe.md"),
         ("src/@scope/a_b-c.d+e~1.py", "src/@scope/a_b-c.d+e~1.py"),
     ])

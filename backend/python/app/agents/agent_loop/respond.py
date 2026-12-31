@@ -874,7 +874,16 @@ def _shared_numbers(
             citations.append({**by_number[own_number], "chunkIndex": numbers[url]})
         return f"{chip['space']}[{numbers[url]}]({url})" if url in numbers else chip.group(0)
 
-    return _CITATION_CHIP.sub(shared, text)
+    seen = {int(chip["num"]) for chip in _CITATION_CHIP.finditer(text)}
+    text = _CITATION_CHIP.sub(shared, text)
+    # A record the text links at its source is cited with no number in the text (``_cite_linked_sources``).
+    cited = {(c.get("metadata") or {}).get("webUrl") for c in citations}
+    for citation in own:
+        address = (citation.get("metadata") or {}).get("webUrl")
+        if citation.get("chunkIndex") not in seen and address and address not in cited and f"]({address})" in text:
+            cited.add(address)
+            citations.append({**citation, "chunkIndex": len(citations) + 1})
+    return text
 
 # How the agent kernel starts the error of a failed model call (`Agent.fail(..., error_detail=f"LLM call failed: {e}")`).
 _MODEL_CALL_FAILED = "LLM call failed:"

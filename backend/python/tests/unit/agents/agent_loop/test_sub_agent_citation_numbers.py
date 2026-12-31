@@ -10,6 +10,7 @@ import pytest
 from app.agents.agent_loop import respond
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
 from app.agents.agent_loop.respond import AnswerFinalizer
+from app.models.entities import forget_app_types, remember_app_types
 from app.utils.citations import normalize_citations_and_chunks
 from tests.unit.agents.adapter.conftest import make_context
 
@@ -155,6 +156,24 @@ def test_parts_numbered_one_by_one_share_one_numbering() -> None:
     only_child = {"type": "text", "content": "Child [1](ref1)."}
     answer, citations = respond._number_each_part([(only_child, True)], normalize)
     assert answer == "" and _chip_pages(only_child["content"], citations) == [PAGE_A]
+
+
+def test_a_record_linked_at_its_source_stays_cited_when_parts_are_numbered_one_by_one(request: pytest.FixtureRequest) -> None:
+    request.addfinalizer(forget_app_types)
+    remember_app_types({"conf-1": "Confluence"})
+    held = "https://wiki.example/plan"
+    record = {"id": "rec-1", "virtual_record_id": "v1", "record_name": "Plan", "connector_name": "CONFLUENCE", "connector_id": "conf-1", "weburl": held}
+    refs = {"ref1": PAGE_A, "ref2": PAGE_B}
+
+    def normalize(text: str) -> tuple[str, list[dict]]:
+        return normalize_citations_and_chunks(text, [], [], ref_to_url=refs, virtual_record_id_to_result={"v1": record}, web_records=[])
+
+    child = {"type": "text", "content": f"Child [1](ref1), see [Plan]({held})."}
+    root = {"type": "text", "content": f"Parent [1](ref2), see [the plan]({held})."}
+    answer, citations = respond._number_each_part([(child, True), (root, False)], normalize)
+    assert _chip_pages(answer, citations) == [PAGE_B] and f"[the plan]({held})" in answer
+    assert [c["metadata"]["webUrl"] for c in citations].count(held) == 1
+    assert [c["chunkIndex"] for c in citations] == [1, 2, 3]
 
 
 @pytest.mark.parametrize("shown", ["???", ""])
