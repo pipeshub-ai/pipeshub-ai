@@ -1925,6 +1925,8 @@ export interface ConversationMessage {
   sourceRemoved?: boolean;
   /** R32REPO-FU-1: what the run tried and could not do; read by `couldNotDoOf`. */
   limits?: unknown;
+  /** Choices under this answer as the server saved them, resolved for this reader; read by `answerChoicesOf`. */
+  answerChoices?: unknown;
   /**
    * The server withheld this answer: it used a record the reader can no longer access, or access could not be confirmed.
    * In a shared chat, someone else's answer says one class of reason: what the reader can't open (`no_access`), its

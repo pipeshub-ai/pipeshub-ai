@@ -41,7 +41,11 @@ from app.harness.artifact_saves import with_save_review
 from app.harness.artifacts.events import presented_names
 from app.harness.assembly.bindings import durable_bindings
 from app.harness.assembly.call_effects import call_effects_for
-from app.harness.assembly.code_task import offers_code_task, with_code_task
+from app.harness.assembly.code_task import (
+    offers_code_task,
+    read_only_for_a_pick,
+    with_code_task,
+)
 from app.harness.assembly.context import RunContext
 from app.harness.assembly.context_compiler import (
     auto_compact_enabled,
@@ -977,7 +981,7 @@ class PipesHubRuntimeAssembler:
                 pinned_history=run.previous_conversations if run.history_pinned else None,
                 delegation=None
                 if command
-                else with_code_task(
+                else read_only_for_a_pick(run, with_code_task(
                     built.deep_mode.delegation,
                     offered=offers_code_task(run),
                     remember=RememberTool(memory.source, memory.write_scopes)
@@ -994,7 +998,7 @@ class PipesHubRuntimeAssembler:
                     ),
                     log=log,
                     preloaded_skills=built.shaper.preloaded_skills,
-                ),
+                )),
                 director=command or built.deep_mode.director,
                 child_result=built.deep_mode.child_result,
                 window_tokens=env.context.configured_context_window or get_context_window(model_name(run)),
@@ -1153,6 +1157,7 @@ class PipesHubRuntimeAssembler:
             bus=self._activity,
             sink=claim.followups,
             log=log,
+            offer=_answer_choice_offer(run, registry, env.context.tool_state, log),
         )
         post_run = skill_learning_steps(
             skill_manager,  # type: ignore[arg-type]
@@ -2456,3 +2461,10 @@ def _transport_provider() -> str:
 
 
 __all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "late_rule", "run_org_context"]
+
+
+def _answer_choice_offer(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - as ``answer_choice_offer.answer_choice_offer`` takes them
+    # Imported here: the idle worker loads no agent-loop stack (its import graph is pinned).
+    from app.harness.assembly.answer_choice_offer import answer_choice_offer
+
+    return answer_choice_offer(*args, **kwargs)

@@ -12117,6 +12117,9 @@
     "deniedLine": "링크가 취소되었습니다. 이 페이지를 닫아도 됩니다.",
     "otherOrg": "이 링크는 다른 조직용입니다. 링크를 보낸 Slack 봇이 속한 조직의 PipesHub 계정으로 로그인하세요."
   },
+  "answerChoices": {
+    "option": "옵션 {{number}}"
+  },
   "search": {
     "provenance": {
       "author": "작성자",

@@ -265,6 +265,9 @@ class RunContext(_Frozen):
     # Whether the run's text, typed after a card, answers it: decided at the run's admission, when Node stored the
     # message and decided it the same way, so this run and every later read of the history agree.
     open_card_reply: bool = False
+    # The pick that started this run (``{blockId, options: [{id, recordId?}]}``, resolved by the server from the block
+    # it saved): the run answers the block's question again, and only read-only tools may run. ``None``: not a pick.
+    answer_choice: dict[str, JsonValue] | None = None
     # The turn's ``filters.people`` / ``filters.types`` and its dates as a time range (``turn_filters``): every
     # knowledge search of the run holds them, inside its knowledge scope.
     turn_filters: dict[str, JsonValue] = {}
@@ -484,6 +487,7 @@ class RunContext(_Frozen):
             history_pinned=_pins_history(ext),
             card_answers=checked_answers,
             open_card_reply=open_card_reply,
+            answer_choice=_answer_choice(snapshot),
             withheld_workspace_id=_withheld_workspace_id(ext),
             caller_email=snapshot.caller.email if snapshot is not None and snapshot.caller else None,
             caller_display_name=(
@@ -650,6 +654,17 @@ def _reply_as_its_ids_say(
         for a in answers
     )
     return card_selections_text(history, parsed, text)
+
+
+def _answer_choice(snapshot: RunInputSnapshot | None) -> dict[str, JsonValue] | None:
+    """The pick this run answers again, as the loop's state carries it (Node resolved it from its saved block)."""
+    pick = snapshot.answer_choice if snapshot is not None else None
+    if pick is None:
+        return None
+    return {
+        "blockId": pick.block_id,
+        "options": [{"id": o.id, **({"recordId": o.record_id} if o.record_id else {})} for o in pick.options],
+    }
 
 
 def _ids(ids: Iterable[RootModel[str]] | None) -> tuple[str, ...]:

@@ -116,6 +116,11 @@ import {
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
 import {
+  answerChoiceRecordIds,
+  withReadableAnswerChoices,
+  withoutAnswerChoices,
+} from '../../../libs/utils/answer-choices';
+import {
   answersACard,
   type CardOptionAccess,
   cardOptionRecordIds,
@@ -962,6 +967,7 @@ export interface ViewerMessage {
   attachments?: Array<AttachmentEntry | null>;
   referenceData?: Array<RefEntry | null>;
   appliedFilters?: object;
+  answerChoices?: unknown;
 }
 /** Whose turn a message is: whoever it names (`writerOf`), or the conversation's owner's when it names none. */
 export const messageActor = (message: unknown, owner: string): string => {
@@ -1129,7 +1135,7 @@ export interface RedactOptions<M> {
   /** Show no record's name on a card (model history): every option keeps its neutral name. */
   noNames?: boolean;
   /**
-   * Only each reader's own options of every card (and the owner's reply to a card of
+   * Only each reader's own options of every card and block of answer choices (and the owner's reply to a card of
    * records): for rows whose text another rule decided, which still must not show an option the reader cannot open.
    */
   cardsOnly?: boolean;
@@ -1392,7 +1398,7 @@ const hiddenAnswer = (
   m: object,
   marker: HiddenMarker,
 ): Record<string, unknown> => ({
-  ...m,
+  ...withoutAnswerChoices(m as { answerChoices?: unknown }),
   content: HIDDEN_TEXT[marker.reason],
   citations: [],
   attachments: [],
@@ -2403,12 +2409,20 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
           (m) => isOthers(m) || isAnswer(m) || m.messageType === 'user_query',
         );
   // Card options that name a record, on any row: each reader sees only the ones they can read.
-  const cardRecordIds = messages.flatMap(cardOptionRecordIds);
+  const cardRecordIds = [
+    ...messages.flatMap(cardOptionRecordIds),
+    ...messages.flatMap(answerChoiceRecordIds),
+  ];
+  // Another person's block of answer choices is dropped whether or not its options name a record.
+  const othersChoices = messages.some(
+    (m) => isOthers(m) && 'answerChoices' in (m as { answerChoices?: unknown }),
+  );
   // Another person's answer to a card is withheld below even when nothing is asked of the access service.
   const othersReplies = messages.some((m) => isOthers(m) && answersACard(m));
   if (
     checked.length === 0 &&
     cardRecordIds.length === 0 &&
+    !othersChoices &&
     !othersReplies &&
     !opts.leadUnknown &&
     !opts.trailUnknown
@@ -2606,7 +2620,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       ? readBy(withReads(m))
       : { ids: [], unknown: false };
 
-  // Card options whose record a memo settled before this render: that answer may predate a revocation, so this
+  // Card and answer-choice options whose record a memo settled before this render: that answer may predate a revocation, so this
   // render asks them again and shows and names them only from that answer. Model history (`noNames`) does not.
   const staleCardIds =
     opts.noNames === true || known === undefined
@@ -3402,9 +3416,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   };
   const shown = messages.map((stored, i) => {
     const t = turnOf[i] ?? 0;
-    const m: M = withReadableCardOptions(stored, cardOk, nameOf, cardUnchecked);
+    // Choices under an answer: each reader sees only the options whose record they can read, and a reader
+    // who does not own the message's turn sees no block (and no field).
+    const cards = withReadableCardOptions(stored, cardOk, nameOf);
+    const m: M = isOthers(stored)
+      ? withoutAnswerChoices(cards)
+      : withReadableAnswerChoices(cards, cardOk);
     if (opts.cardsOnly === true) {
-      // Another reader's answer to a card, in any stored form, reads only as answered: no picks, no ids.
+      // Another reader's answer to a card or a block, in any stored form, reads only as answered: no picks, no ids.
       if (isOthers(m)) return answersACard(m) ? withheldCardAnswer(m) : m;
       if (m.messageType !== 'user_query') return m;
       const reply = readableCardReply(messages, i, cardOk);

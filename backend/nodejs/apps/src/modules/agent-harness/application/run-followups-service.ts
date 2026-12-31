@@ -1,9 +1,14 @@
 import { HarnessNotFoundError } from '../domain/errors';
 import {
+  AnswerChoices,
+  answerChoiceRecordIds,
   Followup,
   followupsOf,
   MAX_FOLLOWUPS_WAIT_MS,
+  readableAnswerChoices,
 } from '../domain/followups';
+import { RecordReadAccess } from '../ports/record-access';
+import { CheckedSource, sourceKey } from '../projection/citation-source';
 import { SessionExecutionScope } from '../ports/chat-session-repository';
 import { LiveBus, LiveBusSubscription } from '../ports/live-bus';
 import { ActivityFrame } from '../projection/activity';
@@ -35,6 +40,11 @@ export interface RunFollowupsDependencies {
   executions: RunReader;
   /** The activity bus, whose `followups` frame wakes a waiting read; absent: the store is polled. */
   bus: LiveBus<ActivityFrame> | null;
+  /**
+   * Which records the reader may read now, for the options of a block of answer choices that name one. Absent: no
+   * option that names a record is shown (fail closed).
+   */
+  recordAccess?: RecordReadAccess;
   timers?: FollowupTimers;
   /** Whether a finished run still shows its actor its answer; absent: always. */
   ownRuns?: Pick<OwnRunViews, 'hidden'>;
@@ -61,14 +71,17 @@ export class RunFollowupsService {
     runId: string,
     waitMs: number,
     signal?: AbortSignal,
-  ): Promise<Followup[]> {
+    authorization?: string,
+  ): Promise<ReadFollowups> {
     const { run, access } = await this.deps.runs.streamAccess(scope, runId);
     if (access.audience !== 'owner') throw new HarnessNotFoundError();
     // The suggestions are made from the answer: none once the chat hides it.
-    if ((await this.deps.ownRuns?.hidden(run)) === true) return [];
+    if ((await this.deps.ownRuns?.hidden(run)) === true) return NONE;
     const stored = run.followups ?? [];
     const settled = run.status === 'failed' || run.status === 'cancelled';
-    if (stored.length > 0 || settled || waitMs <= 0) return stored;
+    if (stored.length > 0 || run.answerChoices !== undefined || settled || waitMs <= 0) {
+      return this.asRead(stored, run.answerChoices, run.orgId, runId, authorization);
+    }
     const found = await new FollowupsWait(
       this.deps,
       this.timers,
@@ -78,14 +91,88 @@ export class RunFollowupsService {
       Math.min(waitMs, MAX_FOLLOWUPS_WAIT_MS),
       signal,
     ).result;
-    if (found.length === 0 || this.deps.ownRuns === undefined) return found;
-    // Asked again after the wait: the run may have ended meanwhile, and its answer be hidden.
+    if (found.length === 0) return NONE;
+    // Asked again after the wait: the run may have ended meanwhile, and its answer be hidden. The bus carries only the
+    // questions, so the block is read from the run as stored.
     const now = await this.deps.executions
       .get(run.orgId, runId)
       .catch(() => null);
-    return now === null || (await this.deps.ownRuns.hidden(now)) ? [] : found;
+    if (now === null) return this.deps.ownRuns === undefined ? { followups: found } : NONE;
+    if ((await this.deps.ownRuns?.hidden(now)) === true) return NONE;
+    return this.asRead(found, now.answerChoices, run.orgId, runId, authorization);
+  }
+
+  /**
+   * What this reader sees: the questions as stored, and a block of choices with only the options whose record the
+   * reader can read (checked now, with their own credential), gone when none is left. A check that cannot answer
+   * shows no option that names a record, and the read says so (`recordAccessUnchecked`) without saying which.
+   */
+  private async asRead(
+    followups: Followup[],
+    block: AnswerChoices | undefined,
+    orgId: string,
+    runId: string,
+    authorization: string | undefined,
+  ): Promise<ReadFollowups> {
+    const named = answerChoiceRecordIds(block);
+    const readable = new Set<string>();
+    let unchecked = false;
+    if (named.length > 0) {
+      const sources: CheckedSource[] = [...new Set(named)].map((recordId) => ({
+        kind: 'indexed',
+        recordId,
+      }));
+      try {
+        if (
+          this.deps.recordAccess === undefined ||
+          authorization === undefined
+        ) {
+          throw new Error('no record check');
+        }
+        const decided = await this.deps.recordAccess.decide({
+          authorization,
+          sources,
+        });
+        for (const source of sources) {
+          if (source.kind !== 'indexed') continue;
+          const verdict = decided.get(sourceKey(source));
+          if (verdict === 'readable') readable.add(source.recordId);
+          // Neither readable nor refused: the check did not decide it.
+          else if (verdict === undefined) unchecked = true;
+        }
+      } catch (error) {
+        unchecked = true;
+        this.logger.warn(
+          'followups.choices_unchecked',
+          harnessLogMeta('followups.choices_unchecked', {
+            orgId,
+            runId,
+            errorType: error instanceof Error ? error.name : typeof error,
+          }),
+        );
+      }
+    }
+    const answerChoices = readableAnswerChoices(block, {
+      owner: true,
+      readable: (recordId) => readable.has(recordId),
+    });
+    return {
+      followups,
+      ...(answerChoices !== undefined && { answerChoices }),
+      ...(unchecked && { recordAccessUnchecked: true as const }),
+    };
   }
 }
+
+/** A run's follow-ups as one reader is given them. */
+export interface ReadFollowups {
+  followups: Followup[];
+  answerChoices?: AnswerChoices;
+  /** Options of the block were hidden because the access check got no answer for them. */
+  recordAccessUnchecked?: true;
+}
+
+const NONE: ReadFollowups = Object.freeze({ followups: [] }) as ReadFollowups;
 
 /** One waiting read: answered by the store, a `followups` frame, or the deadline. */
 class FollowupsWait {

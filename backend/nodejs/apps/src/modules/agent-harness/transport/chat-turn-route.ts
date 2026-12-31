@@ -4,7 +4,10 @@ import { framesOf } from '../projection/frame-version';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { NextFunction, Request, RequestHandler, Response } from 'express';
-import { BadRequestError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  ConflictError,
+} from '../../../libs/errors/http.errors';
 import { orgHarnessOn } from '../config';
 import { ChatTurnService, turnIdempotencyKey } from '../application/chat-turns';
 import {
@@ -43,6 +46,10 @@ import {
   runCommandSchema,
   runInputSchema,
 } from './schemas';
+import type {
+  DurableAnswerChoiceResolution,
+  DurableAnswerChoices,
+} from '../application/answer-choice-picks';
 import {
   COMMAND_LOCAL,
   REGENERATE_QUERY_LOCAL,
@@ -237,6 +244,11 @@ export interface ChatTurnRouteOptions {
   setAsideWaiting?: (scope: SessionExecutionScope) => Promise<void>;
   /** G2 (ADR-INBOX-01): while the turn's stream is open its sender watches the conversation. */
   watchers?: Pick<RunWatchRegistry, 'watch'>;
+  /**
+   * The picks from answer-choices blocks kept with the conversation's runs. Absent: a body's `answers` is read as a
+   * card reply only, and no turn is a re-answer.
+   */
+  answerChoices?: Pick<DurableAnswerChoices, 'resolve'>;
 }
 
 type Json = Record<string, unknown>;
@@ -412,6 +424,20 @@ export function chatTurnInput(
       : {}),
     ...turnDatesOf(input),
   };
+}
+
+/**
+ * The turn's input once a pick from an answer-choices block was decided: a pick carries the server-resolved question
+ * and the option picked (never the client's own), and its ids are not a card's answers; ids that did not check against
+ * the block are dropped, the text going on as a plain follow-up.
+ */
+function inputWithPick(
+  input: RunInputSnapshot,
+  pick: DurableAnswerChoiceResolution,
+): RunInputSnapshot {
+  if (pick.kind !== 'chosen' && pick.kind !== 'refused') return input;
+  const { cardAnswers: _answers, ...rest } = input;
+  return pick.kind === 'chosen' ? { ...rest, answerChoice: pick.choice } : rest;
 }
 
 /** The command the route's expansion resolved for this turn (SLASH1), never the body's. */
@@ -828,11 +854,61 @@ export function chatTurnMiddleware(
       sessionId === undefined && turn === 'send' ? sentEngine : undefined;
     const repository =
       sessionId === undefined && turn === 'send' ? sentRepository : undefined;
+    // A pick from a block of answer choices kept with an earlier run: checked against that run's record; the turn's
+    // admission marks the block picked so it runs once. A check that cannot be made refuses the turn (fail closed).
+    let key: ReturnType<typeof turnKey>;
+    try {
+      // Checked before a pick is looked up: a refused key never reaches it.
+      key = turnKey(req, body);
+    } catch (error) {
+      next(error);
+      return;
+    }
+    let pick: DurableAnswerChoiceResolution = { kind: 'none' };
+    if (
+      turn === 'send' &&
+      sessionId !== undefined &&
+      options.answerChoices !== undefined &&
+      isObject(body) &&
+      Array.isArray(body[CARD_ANSWERS_FIELD]) &&
+      // An org with the harness off has no durable picks; the classic handler serves its card replies (ADR-OPS-08).
+      (await orgHarnessOn(identity.orgId))
+    ) {
+      try {
+        pick = await options.answerChoices.resolve(
+          {
+            orgId: identity.orgId,
+            actorId: identity.actorId,
+            sessionId,
+            ...(agentKey !== null ? { agentKey } : {}),
+          },
+          body[CARD_ANSWERS_FIELD],
+        );
+      } catch {
+        next(
+          transportError(
+            new HarnessRunConfigUnavailableError(
+              'Whether this choice can be used could not be checked; try again',
+            ),
+          ),
+        );
+        return;
+      }
+      if (pick.kind === 'busy') {
+        next(
+          new ConflictError(
+            'Another task is running in this conversation; choose again when it ends',
+          ),
+        );
+        return;
+      }
+    }
+    const pickedInput = inputWithPick(input, pick);
     let start;
     try {
       start = await service.start({
         ...base,
-        ...turnKey(req, body),
+        ...key,
         ...(projectId !== undefined ? { projectId } : {}),
         ...(codingEngine !== undefined ? { codingEngine } : {}),
         ...(repository !== undefined ? { repository } : {}),
@@ -856,7 +932,7 @@ export function chatTurnMiddleware(
           : {}),
         deadlineMs: CHAT_TURN_DEADLINE_MS,
         input: {
-          ...input,
+          ...pickedInput,
           ...(caller !== undefined ? { caller } : {}),
           ...(reply !== undefined ? { reply } : {}),
         },

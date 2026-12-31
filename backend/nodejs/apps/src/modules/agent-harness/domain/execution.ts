@@ -1,6 +1,6 @@
 import { attributionAuditFields, RunAttribution } from './principal';
 import type { KeywordSearchBudget } from '../../../libs/validators/keyword-search-budget';
-import type { Followup } from './followups';
+import type { AnswerChoices, Followup } from './followups';
 import type { RunTriggerContext } from './schedules';
 import type { TurnRole } from './session-roles';
 import type { SourcesGiven } from './sources-given';
@@ -196,6 +196,13 @@ export interface HarnessRun {
    * nothing may journal after a run's terminal event. Absent: none yet.
    */
   followups?: Followup[];
+  /** A block of answer choices stored with them, beside `followups` and never among them. Absent: none. */
+  answerChoices?: AnswerChoices;
+  /**
+   * The id of the block in `answerChoices` that a person picked from: set once, by the one turn that
+   * runs the pick, so a second pick of the same block (two tabs, a resend) is refused. Absent: not picked.
+   */
+  answerChoicePicked?: string;
   /**
    * Which runs go first for a slot (G-45): from the run kind at admission, a child's from its parent, raised to
    * `approval_resume` once a person answers a lower-class run. `priorityRank` is its index, for the claim sort.
@@ -352,6 +359,17 @@ export interface RunInputSnapshot {
     optionIds: string[];
     text?: string;
   }>;
+  /**
+   * A pick from a block of answer choices kept with an earlier run of the conversation: the block, the option picked
+   * (ids and the record it names) and the question that run answered, read from its own input. Set only by the chat
+   * turn route after it checked the pick against the saved block, never by a request body. The run answers
+   * `question` again with the pick applied, and only read-only tools may run.
+   */
+  answerChoice?: {
+    blockId: string;
+    options: Array<{ id: string; recordId?: string }>;
+    question: string;
+  };
   /**
    * A job's task in its parts, as its parent's worker composed it (BGUI-10): what its brief shows a person. Set only
    * by a child's admission; the worker that runs the job reads `query`, and is never sent this (`workerInput`).

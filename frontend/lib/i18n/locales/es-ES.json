@@ -12418,6 +12418,9 @@
     "deniedLine": "El enlace está cancelado. Puedes cerrar esta página.",
     "otherOrg": "Este enlace es de otra organización. Inicia sesión con la cuenta de PipesHub de la organización cuyo bot de Slack lo envió."
   },
+  "answerChoices": {
+    "option": "Opción {{number}}"
+  },
   "search": {
     "provenance": {
       "author": "Autor",

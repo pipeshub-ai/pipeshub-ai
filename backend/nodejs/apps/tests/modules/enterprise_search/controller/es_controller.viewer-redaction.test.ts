@@ -949,6 +949,42 @@ describe('lost access hides the whole answer, for the owner too', () => {
   })
 })
 
+describe('a shared chat shows its viewers no reply to a question card', () => {
+  afterEach(() => sinon.restore())
+  const TITLE = 'Confidential merger memo'
+  const rows = () => [
+    { messageType: 'user_query', content: 'Summarise the plan', createdAt: new Date(1000) },
+    { messageType: 'bot_response', content: 'Plan summary.', citations: [], answerChoices: { id: 'blk-1', label: 'Use another copy', options: [{ id: 'o1', recordId: 'rec-secret' }] }, createdAt: new Date(1001) },
+    { messageType: 'user_query', content: `Use another copy: ${TITLE}`, answers: [{ questionUuid: 'blk-1', optionIds: ['o1'] }], createdAt: new Date(1002) },
+    { messageType: 'bot_response', content: 'Re-answered.', citations: [], createdAt: new Date(1003) },
+  ]
+  const fetchAll = async (userId: string) => {
+    const r = res()
+    await getChat()(req(userId, { params: { conversationId: SESSION } }), r, sinon.stub() as any)
+    return r.json.firstCall.args[0].conversation.messages as any[]
+  }
+
+  it('hides the text and ids of a reply that names a saved card, whatever its text starts with', async () => {
+    stubAccess([])
+    stubConversation(rows())
+    const view = await fetchAll(VIEWER)
+    expect(view[2].content).to.equal('Answered a question from the assistant.')
+    expect(view[2]).to.not.have.property('answers')
+    expect(JSON.stringify(view)).to.not.contain(TITLE)
+    expect(JSON.stringify(view)).to.not.contain('rec-secret')
+    expect(view[0].content).to.equal('Summarise the plan')
+  })
+
+  it('shows the owner the reply with its ids', async () => {
+    stubAccess(['rec-secret'])
+    stubConversation(rows())
+    const view = await fetchAll(OWNER)
+    // A pick from a block of records reads as its ids say, in the neutral form, as a reply to a card of records does.
+    expect(view[2].content).to.equal(`User selections:\n1. "${RECORD_CHOICE_QUESTION}" → Option 1`)
+    expect(view[2].answers).to.deep.equal([{ questionUuid: 'blk-1', optionIds: ['o1'] }])
+  })
+})
+
 describe('a hidden answer takes its turn with it; web links are not records', () => {
   afterEach(() => sinon.restore())
   const lost = { redacted: true, reason: 'no_longer_accessible' }
@@ -2387,6 +2423,17 @@ describe('who sees a card reply', () => {
     stubAccess([])
     const v = await view(VIEWER, [question, cardRow(), { messageType: 'user_query', content: TEXT, answers: [{ questionUuid: 'q-1', optionIds: ['o1'] }], referenceData: [{ name: TITLE, recordId: SECRET_ID }] }, done])
     expect(JSON.stringify(v[2])).to.not.contain(TITLE)
+  })
+
+  it('hides a pick after a block of answer choices even when its ids were not kept', async () => {
+    stubAccess([])
+    const v = await view(VIEWER, [
+      { messageType: 'user_query', content: 'Summarise the plan' },
+      { messageType: 'bot_response', content: 'Plan.', answerChoices: { id: 'blk-1', label: 'Use another copy', options: [{ id: 'o1', recordId: SECRET_ID }] } },
+      { messageType: 'user_query', content: 'Use another copy: Option 1' },
+      { messageType: 'bot_response', content: 'Re-answered.' },
+    ])
+    expect(v[2].content, JSON.stringify(v[2])).to.equal('')
   })
 
   it('hides a tapped reply known only by its text', async () => {

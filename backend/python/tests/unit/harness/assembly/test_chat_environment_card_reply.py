@@ -28,7 +28,7 @@ def _run(card_answers: tuple, open_card_reply: bool) -> SimpleNamespace:
         actor_id="person", org_id="org-here", chat=SimpleNamespace(policy=lambda: SimpleNamespace(name="quick")),
         attachments=[], previous_conversations=[], history_pinned=False, knowledge=None, query="q", chat_mode="quick",
         timezone=None, prompt_time=None, admitted_on=None, locale=None, session_id="s", run_id="r",
-        include_retrieval_context=False, keyword_search_budget=None, model=SimpleNamespace(model_name="m", model_key="k"),
+        include_retrieval_context=False, keyword_search_budget=None, answer_choice=None, model=SimpleNamespace(model_name="m", model_key="k"),
         turn_filters={}, turn_time_range=None, card_answers=card_answers, open_card_reply=open_card_reply,
     )
 

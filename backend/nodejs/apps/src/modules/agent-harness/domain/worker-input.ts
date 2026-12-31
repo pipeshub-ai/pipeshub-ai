@@ -16,6 +16,13 @@ export const KEYWORD_SEARCH_BUDGET_FEATURE: WorkerFeature =
 export const CARD_ANSWERS_FEATURE: WorkerFeature = 'card_answers';
 
 /**
+ * A pick from a block of answer choices (`answerChoice`): the run is a read-only re-answer of the question the block's
+ * answer was for. A worker that does not read it would run the pick with every tool, so no run is relaxed off it: a
+ * run that carries it waits for a worker that advertises this.
+ */
+export const ANSWER_CHOICES_FEATURE: WorkerFeature = 'answer_choices';
+
+/**
  * Run-input fields an older worker's input model refuses (it forbids unknown fields), each with the guarded feature
  * a worker that reads it advertises. Admission keeps a field only while a live worker serves its feature; a run the
  * sweeper relaxed off the feature (DUR2) is claimed without the field and runs as before it existed.

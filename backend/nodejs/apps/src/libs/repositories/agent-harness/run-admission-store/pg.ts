@@ -14,6 +14,7 @@ import {
 } from './history-turns';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
+import { answerChoiceUsed } from '../../../../modules/agent-harness/domain/followups';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -448,7 +449,9 @@ export class PgRunAdmissionStore
           command.nextRunId !== undefined ||
           command.regenerate !== undefined ||
           pinnedTurnConflicts(activeRun, command) ||
-          command.input.sandboxCommand !== undefined
+          command.input.sandboxCommand !== undefined ||
+          // A re-answer from a pick runs as its own run: steered, its pick would be lost.
+          command.input.answerChoice !== undefined
         ) {
           throw new HarnessConflictError(
             'RUN_ACTIVE',
@@ -477,6 +480,28 @@ export class PgRunAdmissionStore
         return result;
       }
       if (command.steerOnly === true) throw noRunToSteer();
+    }
+    const answerChoice = command.input.answerChoice;
+    if (answerChoice !== undefined) {
+      // Marked in this unit: a refusal below takes it back, and a retry under the same key replays above.
+      const [answered] = await runDocs(
+        k,
+        `/* pipeshub:harness.runs_answer_choice_mark */ SELECT doc FROM harness.runs
+          WHERE org_id = $1 AND session_id = $2 AND actor_id = $3 AND status = 'completed'
+            AND doc->'answerChoices'->>'id' = $4
+          ORDER BY updated_at DESC, run_id LIMIT 1 FOR UPDATE`,
+        [command.orgId, sessionId, command.actorId, answerChoice.blockId],
+      );
+      if (
+        answered === undefined ||
+        answered['answerChoicePicked'] !== undefined
+      ) {
+        throw answerChoiceUsed();
+      }
+      await saveRun(k, {
+        ...answered,
+        answerChoicePicked: answerChoice.blockId,
+      });
     }
     // A refusal throws and aborts the unit: nothing is written.
     await this.enforceQuotas(command, hold, now, k);

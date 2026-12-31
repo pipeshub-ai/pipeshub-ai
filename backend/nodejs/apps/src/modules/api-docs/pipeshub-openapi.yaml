@@ -4221,7 +4221,7 @@ components:
         features: { type: array, maxItems: 64, items: { type: string } }
     AgentHarnessNodeCapabilities:
       type: object
-      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, label_unnamed_reads for a label carrying unnamedReads, answer_sources for the list of all that reached an answer, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit). Older Nodes send none, and a worker then behaves as before those shapes.
+      description: What this Node accepts from a worker beyond every v2 Node (UX2), sent with every claim; a worker writes a newer shape only when its claim names it here (approval_reasons, child_labels, child_grants for a child admission carrying inheritedGrants, child_mcp_pins for one carrying mcpPins, label_unnamed_reads for a label carrying unnamedReads, answer_sources for the list of all that reached an answer, command_activity for x.pipeshub.command.finished, followups for POST /agent-harness/internal/runs/{runId}/followups after the run's terminal commit, run_answer_choices for a block of answer choices sent beside those items as `answerChoices`). Older Nodes send none, and a worker then behaves as before those shapes.
       required: [harnessMajor, features]
       properties:
         harnessMajor: { type: integer, enum: [2] }
@@ -4259,6 +4259,26 @@ components:
         saved: { type: integer, minimum: 0, description: Kept as memories }
         waiting: { type: integer, minimum: 0, description: Waiting for review on the Memories page }
         settling: { type: integer, minimum: 0, description: Proposed and not yet settled by the run's ending }
+    AgentHarnessAnswerChoices:
+      type: object
+      description: A block of choices under a completed answer (ids and a label only; a title is never stored), the same shape as a message's `answerChoices`. Picking an option sends a follow-up on the same conversation with `answers` naming this block (`questionUuid` is the block `id`, `optionIds` holds one option `id`); the server answers the original question again with read-only tools. A reader sees only the options whose record they can read, and the block is omitted when none is left. A block already picked from answers 409.
+      required: [id, label, options]
+      additionalProperties: false
+      properties:
+        id: { type: string, minLength: 1, maxLength: 64 }
+        label: { type: string, minLength: 1, maxLength: 200 }
+        options:
+          type: array
+          minItems: 1
+          maxItems: 8
+          description: Option ids are distinct within a block; a block that repeats one is refused, and with it the whole write it came in (400).
+          items:
+            type: object
+            required: [id]
+            additionalProperties: false
+            properties:
+              id: { type: string, minLength: 1, maxLength: 128 }
+              recordId: { type: string, minLength: 1, maxLength: 128, description: "The record this option names, when it names one." }
     AgentHarnessFollowups:
       type: object
       required: [followups]
@@ -4267,6 +4287,12 @@ components:
           type: array
           maxItems: 3
           items: { $ref: '#/components/schemas/AgentHarnessFollowup' }
+        answerChoices:
+          $ref: '#/components/schemas/AgentHarnessAnswerChoices'
+        recordAccessUnchecked:
+          type: boolean
+          enum: [true]
+          description: Present on a read when some options of the block were hidden because access to the records they name could not be checked; read again to retry. Absent when nothing was hidden for that reason, including when access was refused.
     AgentHarnessActivityCommand:
       type: object
       description: A command the run ran in its sandbox (run_code's program or an engine's shell command), its output redacted.
@@ -17015,6 +17041,31 @@ components:
           description: Suggested follow-up questions
         answers:
           $ref: '#/components/schemas/CardAnswers'
+        answerChoices:
+          type: object
+          description: |
+            `bot_response`: choices offered under this answer, as ids and a
+            label the server supplies. Absent for a reader who does not own the
+            conversation; options naming a record the reader cannot read are
+            removed, and the block with them when none is left. Choosing one
+            sends a follow-up with `answers: [{questionUuid: <id>, optionIds:
+            [<option id>]}]`.
+          required: [id, label, options]
+          additionalProperties: false
+          properties:
+            id: { type: string, maxLength: 64 }
+            label: { type: string, maxLength: 200 }
+            options:
+              type: array
+              minItems: 1
+              maxItems: 8
+              items:
+                type: object
+                required: [id]
+                additionalProperties: false
+                properties:
+                  id: { type: string, maxLength: 128 }
+                  recordId: { type: string, maxLength: 128 }
         feedback:
           type: array
           items:
@@ -65315,7 +65366,9 @@ paths:
             A tool action must be reconciled by an admin before the run can
             go on: the run ended on that error answer (`needs_reconciliation`),
             which is saved as the conversation's last message with status `Failed`.
-            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+            Or a choice from an answer's choices was already used, or is being
+            used by another request. Also when this `runId` was already sent
+            (`HTTP_CONFLICT`); send a new one.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -65582,7 +65635,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          description: |
+            Returned before the SSE stream opens when this `runId` was already
+            sent (`HTTP_CONFLICT`); send a new one. Also when a choice from an
+            answer's choices was already used, or is being used by another
+            request. A choice is also refused while another task of this
+            conversation is still running (`RUN_ACTIVE`): it was not used, and
+            can be sent again once that task ends.
           content:
             application/json:
               schema:
@@ -73337,7 +73396,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          description: |
+            Returned before the SSE stream opens when this `runId` was already
+            sent (`HTTP_CONFLICT`); send a new one. Also when a choice from an
+            answer's choices was already used, or is being used by another
+            request. A choice is also refused while another task of this
+            conversation is still running (`RUN_ACTIVE`): it was not used, and
+            can be sent again once that task ends.
           content:
             application/json:
               schema:
@@ -74106,7 +74171,9 @@ paths:
             A tool action must be reconciled by an admin before the run can
             go on: the run ended on that error answer (`needs_reconciliation`),
             which is saved as the conversation's last message with status `Failed`.
-            Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+            Or a choice from an answer's choices was already used, or is being
+            used by another request. Also when this `runId` was already sent
+            (`HTTP_CONFLICT`); send a new one.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
@@ -107433,9 +107500,14 @@ paths:
                 fence: { type: integer, minimum: 0 }
                 items:
                   type: array
-                  minItems: 1
+                  minItems: 0
                   maxItems: 3
+                  description: The suggested questions. Empty only when `answerChoices` is sent.
                   items: { $ref: '#/components/schemas/AgentHarnessFollowup' }
+                answerChoices:
+                  allOf:
+                    - $ref: '#/components/schemas/AgentHarnessAnswerChoices'
+                  description: At most one block of answer choices, sent only when the claim's nodeCapabilities list `run_answer_choices`.
       responses:
         '200':
           description: What the run stores (the first write's items)

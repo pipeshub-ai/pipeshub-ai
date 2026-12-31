@@ -16,7 +16,7 @@ import {
   RenewAttempt,
   RunStatus,
 } from '../domain/execution';
-import { Followup, FollowupsWrite } from '../domain/followups';
+import { AnswerChoices, Followup, FollowupsWrite } from '../domain/followups';
 import { JournalEventInput, PreparedJournalAppend } from '../domain/journal';
 import { PinnedRunSpec, SpecSubject } from '../domain/run-spec';
 import {
@@ -358,8 +358,18 @@ export interface ExecutionStore {
    */
   readEnding(orgId: string, runId: string): Promise<RunEnding | null>;
   /**
-   * Stores a completed run's suggested next questions (UX5) unless it has
-   * some already: a retry reads back what the first write stored. Leaves
+   * The completed run of the session whose follow-ups hold the answer-choices block `blockId`, and whether that block
+   * was picked from already; null when the session holds no such block. A pick is checked against this record: the
+   * block is kept with the run, never on a message.
+   */
+  findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null>;
+  /**
+   * Stores a completed run's suggested next questions (UX5), and the block of
+   * answer choices beside them when there is one, unless it has some already: a retry reads back what the first write stored. Leaves
    * `revision` alone, so no fenced CAS on the run notices. Null: the org has
    * no such run.
    */
@@ -367,5 +377,6 @@ export interface ExecutionStore {
     orgId: string,
     runId: string,
     followups: readonly Followup[],
+    answerChoices?: AnswerChoices,
   ): Promise<FollowupsWrite | null>;
 }

@@ -209,6 +209,7 @@ export interface MessageDto {
   sourcesRead?: IMessage['sourcesRead'];
   answers?: IMessage['answers'];
   openCardReply?: IMessage['openCardReply'];
+  answerChoices?: IMessage['answerChoices'];
   sourcesGiven?: IMessage['sourcesGiven'];
   carriedThread?: IMessage['carriedThread'];
   label?: IMessage['label'];

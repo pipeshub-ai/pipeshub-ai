@@ -4,6 +4,7 @@
  * behaviour: ordering and ties, soft deletes, write-member checks, populate,
  * the run lease, seq allocation, and the inputs the archive/redaction views use.
  */
+import { EventEmitter } from 'node:events';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { expect } from 'chai';
@@ -20,12 +21,14 @@ import { SessionExistsError } from '../../../src/libs/repositories/conversation'
 import { makeOrgContext, runWithOrgContext, system } from '../../../src/libs/context/orgContext';
 import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configuration_manager/services/migrations/agent_chats_out_of_projects.migration';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { ANSWER_CHOICE_FIELD, answerChoiceTurn } from '../../../src/modules/enterprise_search/utils/answer-choice-turn';
 import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { withMemories } from '../../../src/modules/agent-harness/domain/sources-read';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
 import { rowAuthorOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { ownersRunFailures } from '../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { buildUserQueryMessage, failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { NO_RECORD_OPTIONS } from '../../../src/libs/utils/card-options-access';
 import { newReadable, redactMessagesFor, sourcesGivenBy, viewerOf, type ViewerMessage } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
@@ -5805,6 +5808,46 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await ours(all[0]!)).map((r) => r.id)).to.deep.equal([tied[1], last._id]);
       expect((await ours(all[0]!, 1)).map((r) => r.id)).to.deep.equal([tied[1]]);
       expect(await ours(all[2]!)).to.deep.equal([]);
+    });
+  });
+
+  describe('a pick from a block of answer choices, read through this store', () => {
+    /** The add-message step on this repository, as the user the token binds. */
+    const step = async (org: string, user: string, sessionId: string, answers: unknown) => {
+      setConversationRepository(repo);
+      const req = { body: { query: 'Use the other copy', answers }, params: { conversationId: sessionId }, user: { userId: user, orgId: org } };
+      let error: unknown;
+      // The response the request answers: it finishes once the step is done, which releases a claim the step made.
+      const res = new EventEmitter();
+      try {
+        await runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt', requestId: 'r1' }), () =>
+          answerChoiceTurn(() => CHAT)(req as never, res as never, ((e?: unknown) => { error = e; }) as never),
+        );
+      } finally {
+        res.emit('finish');
+        setConversationRepository();
+      }
+      return { body: req.body as Record<string, unknown>, error };
+    };
+    const BLOCK = { id: 'blk-1', label: 'More sources', options: [{ id: 'o1', recordId: 'rec-a' }, { id: 'o2' }] };
+    const PICK = [{ questionUuid: 'blk-1', optionIds: ['o1'] }];
+
+    it('re-answers the saved question with the picked option, and refuses the block once a later turn used it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, {}, userMsg('What is the leave policy?'));
+      await repo.appendMessages(s._id, org, [botMsg('It is 20 days.', { answerChoices: BLOCK })]);
+      const first = await step(org, user, s._id, PICK);
+      expect(first.error).to.equal(undefined);
+      expect(first.body[ANSWER_CHOICE_FIELD]).to.deep.equal({
+        blockId: 'blk-1',
+        options: [{ id: 'o1', recordId: 'rec-a' }],
+        question: 'What is the leave policy?',
+      });
+      await repo.appendMessages(s._id, org, [{ ...userMsg('Use the other copy'), answers: PICK }, botMsg('It is 25 days.')]);
+      const again = await step(org, user, s._id, PICK);
+      // Refused from the saved messages, not by an earlier request still holding the block.
+      expect(again.error).to.be.instanceOf(ConflictError);
+      expect((again.error as Error).message).to.equal('This choice was already used');
     });
   });
 

@@ -18,9 +18,9 @@ import { AuthTokenService } from '../../../../../../src/libs/services/authtoken.
 import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker'
 
 /**
- * With labels on, an answer its label decides skips the per-record view of its text. The options of a card are still
- * each reader's own: an option whose record the reader can no longer open is gone, whatever the label decided about
- * the answer's text.
+ * With labels on, an answer its label decides skips the per-record view of its text. The options of a card or of a
+ * block of answer choices are still each reader's own: an option whose record the reader can no longer open is gone,
+ * and someone else's answer carries no block, whatever the label decided about the answer's text.
  */
 
 type Row = ReaderRow & Record<string, unknown>
@@ -73,7 +73,35 @@ const card = storedCardForm({
   ],
 })
 
-const rows = (): Row[] => [
+// A page whose card and block name no record: nothing on it needs a record check.
+let recordFree = false
+
+const plainChoices = {
+  id: 'blk-2',
+  label: 'Next steps',
+  options: [
+    { id: 'p1', label: 'Draft the summary' },
+    { id: 'p2', label: 'List the owners' },
+  ],
+}
+
+const recordFreeRows = (): Row[] => [
+  { _id: '000000000000000000000001', sessionId: CHAT, seq: 1, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
+  labelled({
+    _id: '000000000000000000000002',
+    sessionId: CHAT,
+    seq: 2,
+    orgId: ORG,
+    messageType: 'bot_response',
+    requestedBy: DANA,
+    content: 'Two plans match.',
+    parts: [{ type: 'text', content: 'Two plans match.' }],
+    answerChoices: plainChoices,
+    createdAt: T1,
+  }),
+]
+
+const rows = (): Row[] => recordFree ? recordFreeRows() : [
   { _id: '000000000000000000000001', sessionId: CHAT, seq: 1, orgId: ORG, messageType: 'user_query', authorUserId: DANA, content: 'Find the plan', createdAt: T1 },
   // The card, on its own row as a turn stores it. Each row has its place in the chat, as a stored row does.
   {
@@ -96,6 +124,14 @@ const rows = (): Row[] => [
     requestedBy: DANA,
     content: 'Two plans match.',
     parts: [{ type: 'text', content: 'Two plans match.' }],
+    answerChoices: {
+      id: 'blk-1',
+      label: 'More like this',
+      options: [
+        { id: 'c1', recordId: 'rec-a' },
+        { id: 'c2', recordId: 'rec-b' },
+      ],
+    },
     createdAt: T1,
   }),
 ]
@@ -137,9 +173,10 @@ const cardOptionIds = (row: Row): string[] =>
     return (result?.questions ?? []).flatMap((q) => q.options.map((o) => o.id))
   })
 
-describe('a label-decided answer: its card is each reader\'s own', () => {
+describe('a label-decided answer: its card and answer choices are each reader\'s own', () => {
   beforeEach(() => {
     opens = {}
+    recordFree = false
     accessCheckBreakers.reset()
     sinon.stub(AuthTokenService.prototype, 'generateScopedToken').callsFake((payload: any) => `tok:${payload.userId}`)
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
@@ -159,21 +196,33 @@ describe('a label-decided answer: its card is each reader\'s own', () => {
     accessCheckBreakers.reset()
   })
 
-  it('the asker, after access to one record was revoked, no longer gets its option in the card', async () => {
+  it('the asker, after access to one record was revoked, no longer gets its option in the card or the block', async () => {
     opens[DANA] = new Set(['rec-a', 'rec-b'])
     const before = await viewOf(DANA)
     expect(cardOptionIds(before.card)).to.deep.equal(['o1', 'o2'])
+    expect((before.answer.answerChoices as { options: unknown[] }).options).to.have.length(2)
 
     opens[DANA] = new Set(['rec-b'])
     const after = await viewOf(DANA)
     expect(after.answer.content).to.equal('Two plans match.')
     expect(cardOptionIds(after.card)).to.deep.equal(['o2'])
+    expect((after.answer.answerChoices as { options: Array<{ id: string }> }).options.map((o) => o.id)).to.deep.equal(['c2'])
   })
 
-  it('another member shown the answer by its label gets no option they cannot open', async () => {
+  it('another member shown the answer by its label gets no block of answer choices, and no option they cannot open', async () => {
     opens[CAROL] = new Set(['rec-b'])
     const carols = await viewOf(CAROL)
     expect(carols.answer.content).to.equal('Two plans match.')
+    expect(carols.answer).to.not.have.property('answerChoices')
     expect(cardOptionIds(carols.card)).to.not.include('o1')
+  })
+
+  it('another member gets no block of answer choices whose options name no record, and the asker keeps it', async () => {
+    recordFree = true
+    const carols = await viewOf(CAROL)
+    expect(carols.answer.content).to.equal('Two plans match.')
+    expect(carols.answer).to.not.have.property('answerChoices')
+    const danas = await viewOf(DANA)
+    expect(danas.answer.answerChoices).to.deep.equal(plainChoices)
   })
 })

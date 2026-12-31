@@ -1,3 +1,4 @@
+import { answerChoicesOf } from '../../../libs/utils/answer-choices';
 import {
   callDidNotRun,
   type CardOptionAccess,
@@ -1436,6 +1437,7 @@ export const buildAIResponseMessage = (
     ...(data.runOutcome !== undefined ? { runOutcome: data.runOutcome } : {}),
     ...((data as { sourceRemoved?: unknown }).sourceRemoved !== true && {
       ...notFoundOf(data as unknown as Record<string, unknown>),
+      ...answerChoicesOf(data as unknown as Record<string, unknown>),
       ...couldNotDoOf(data as unknown as Record<string, unknown>),
     }),
     ...sourceRemovedOf(data as unknown as Record<string, unknown>),
@@ -2031,6 +2033,28 @@ const checkedHistoryTurns = (
   ).map((turn) => ({ ...turn, ...annotations }));
 };
 
+/**
+ * The history without the picks from answer-choices blocks: a block never reaches the model, and neither does a
+ * reply's `answers` naming one (the reply's own text is all the model reads of it).
+ */
+const withoutChoiceAnswers = (
+  turns: HistoryTurn[],
+  messages: IMessage[],
+): HistoryTurn[] => {
+  const blockIds = new Set(
+    messages.flatMap((m) =>
+      m.answerChoices?.id !== undefined ? [m.answerChoices.id] : [],
+    ),
+  );
+  if (blockIds.size === 0) return turns;
+  return turns.map((turn) => {
+    if (!turn.answers) return turn;
+    const kept = turn.answers.filter((a) => !blockIds.has(a.questionUuid));
+    if (kept.length === turn.answers.length) return turn;
+    const { answers: _picked, ...rest } = turn;
+    return kept.length > 0 ? { ...rest, answers: kept } : rest;
+  });
+};
 
 /**
  * Prior turns for the AI service, oldest first. Legacy routes run the owner's
@@ -2084,7 +2108,9 @@ export const formatPreviousConversations = (
     if (msg.messageType === 'bot_response') openQuestion = undefined;
     turns.push(...checkedHistoryTurns(messages, i, annotations, access, msg));
   }
-  return ownerHistoryTurns(turns) as HistoryTurn[];
+  return ownerHistoryTurns(
+    withoutChoiceAnswers(turns, messages),
+  ) as HistoryTurn[];
 };
 
 export const getPaginationParams = (req: AuthenticatedUserRequest) => {

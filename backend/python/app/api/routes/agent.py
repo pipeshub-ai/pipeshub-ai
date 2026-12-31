@@ -500,6 +500,9 @@ class ChatQuery(BaseModel):
     answers: list[dict[str, Any]] | None = None
     # Whether text typed after a card answers it, as the server decided when it stored the message (`openCardReply`).
     openCardReply: bool | None = None
+    # The pick that started a re-answer, as the server resolved it from a block it saved:
+    # `{blockId, options: [{id, recordId?}]}` (`answer_choices.ChosenAnswerChoice`). Set only by Node.
+    answerChoice: dict[str, Any] | None = None
     # Set by Node for a project-scoped chat whose turn selects below app level:
     # the project's own sources (`{"apps": [...]}`), which the selected record
     # groups, folders and records must lie in. Node builds it from the project and
@@ -4283,6 +4286,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "aclVersion": chat_query.aclVersion,
                     "answers": chat_query.answers,
                     "openCardReply": chat_query.openCardReply,
+                    "answerChoice": chat_query.answerChoice,
                     "scheduleFiring": scheduled_turn(request.headers),
                     "nodeAuthorization": request.headers.get("authorization"),
                     "canWriteSkills": not token_lacks_scope(

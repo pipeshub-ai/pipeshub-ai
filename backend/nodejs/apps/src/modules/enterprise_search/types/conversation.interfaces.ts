@@ -339,6 +339,13 @@ export interface ICardAnswer {
   text?: string;
 }
 
+/** A block of choices under an answer: the label to show and the options by id (`recordId` names a record the option stands for). */
+export interface IAnswerChoices {
+  id: string;
+  label: string;
+  options: { id: string; recordId?: string }[];
+}
+
 export interface IMessage {
   messageType:
     | 'user_query'
@@ -373,6 +380,8 @@ export interface IMessage {
    * (false), decided when it was stored (`openCardReply`). Absent on any other message, and on one stored before.
    */
   openCardReply?: boolean;
+  /** `bot_response`: choices offered under the answer, as ids and a label (never shown to a reader who does not own the chat). */
+  answerChoices?: IAnswerChoices;
   // Reference data for follow-up queries (IDs from tool responses)
   referenceData?: IReferenceDataItem[];
   // Tool call data for tool_call messageType
@@ -781,6 +790,8 @@ export interface IAIResponse {
   truncatedBy?: string;
   /** With `truncatedBy` `budget`: which shared budget ran out (C9.06, WP-51), opaque here. */
   budgetScope?: string;
+  /** Choices offered under the answer by the AI service (ids and a label; checked before they are saved). */
+  answerChoices?: IAnswerChoices;
   /** WP-89: a durable run's settled outcome, worded by the web app; the answer is then only the prose. */
   runOutcome?: OutcomeView;
   /** ANSWER-CONTRACT-FU-2: a durable run's not-found fact, worded by the web app. */

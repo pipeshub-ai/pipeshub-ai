@@ -7402,8 +7402,8 @@ async function rowViews<M extends object>(
       viewed[i] = out[n];
     });
   }
-  // A row whose text its label decides still shows each reader only the card options they can open: read over the
-  // whole page, so a reply finds the card it answers.
+  // A row whose text its label decides still shows each reader only the card and answer-choice options they can open,
+  // and someone else's answer no block: read over the whole page, so a reply finds the card it answers.
   if (through.length < rows.length) {
     const present = rows
       .map((m, i) => ({ m, i }))

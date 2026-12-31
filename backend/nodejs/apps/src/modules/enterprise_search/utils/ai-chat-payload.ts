@@ -11,6 +11,7 @@ import {
   filtersWithRecordIds,
   storedScopeOf,
 } from './stored-scope';
+import { chosenAnswerChoiceOf } from './answer-choice-turn';
 
 export const parseChatMode = (
   requestChatMode?: string,
@@ -225,6 +226,21 @@ export const assignCardAnswersToPayload = (
   }
 };
 
+/**
+ * A pick from an answer-choices block, as the server resolved it from the saved block (`answerChoiceTurn`): the AI
+ * service gets the original question from the saved history in place of the client's text, and the pick, which makes
+ * the turn a read-only re-answer.
+ */
+const assignAnswerChoiceToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  const choice = chosenAnswerChoiceOf(body);
+  if (choice === undefined) return;
+  payload.query = choice.question;
+  payload.answerChoice = { blockId: choice.blockId, options: choice.options };
+};
+
 export const buildAiChatRequest = (
   target: ChatTarget,
   body: Record<string, unknown>,
@@ -256,7 +272,11 @@ export const buildAiChatRequest = (
   assignKeywordSearchBudgetToPayload(payload, body);
   assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);
-  assignCardAnswersToPayload(payload, body);
+  assignAnswerChoiceToPayload(payload, body);
+  // A pick's own ids are the server's to use (above); they are not a card's answers.
+  if (payload.answerChoice === undefined) {
+    assignCardAnswersToPayload(payload, body);
+  }
 
   let path: string;
   if (target.kind === 'agent') {

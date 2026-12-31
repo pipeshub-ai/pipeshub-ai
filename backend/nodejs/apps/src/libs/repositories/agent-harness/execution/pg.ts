@@ -85,8 +85,10 @@ import {
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
+  AnswerChoices,
   Followup,
   FollowupsWrite,
+  storedFollowups,
 } from '../../../../modules/agent-harness/domain/followups';
 import {
   PreparedJournalAppend,
@@ -2225,8 +2227,12 @@ export class PgExecutionStore
     orgId: string,
     runId: string,
     followups: readonly Followup[],
+    answerChoices?: AnswerChoices,
   ): Promise<FollowupsWrite | null> {
-    const stored = followups.map(({ text }) => ({ text }));
+    const stored = storedFollowups({
+      followups: [...followups],
+      ...(answerChoices !== undefined && { answerChoices }),
+    });
     return inOrgRead(
       orgId,
       async (k) => {
@@ -2235,16 +2241,41 @@ export class PgExecutionStore
         const doc = row.doc;
         if (doc['status'] !== 'completed') return { outcome: 'not_completed' };
         if (doc['followups'] !== undefined) {
+          const answerChoices = doc['answerChoices'] as
+            | AnswerChoices
+            | null
+            | undefined;
           return {
             outcome: 'kept',
             followups: (doc['followups'] as Followup[] | null) ?? [],
+            ...(answerChoices != null && { answerChoices }),
           };
         }
-        await saveRun(k, { ...doc, followups: stored });
-        return { outcome: 'stored', followups: stored };
+        await saveRun(k, { ...doc, ...stored });
+        return { outcome: 'stored', ...stored };
       },
       true,
     );
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    return inOrgRead(orgId, async (k) => {
+      const [doc] = await runDocs(
+        k,
+        `/* pipeshub:harness.runs_answer_choices */ SELECT doc FROM harness.runs
+          WHERE org_id = $1 AND session_id = $2 AND status = 'completed'
+            AND doc->'answerChoices'->>'id' = $3
+          ORDER BY updated_at DESC, run_id LIMIT 1`,
+        [orgId, sessionId, blockId],
+      );
+      if (doc === undefined) return null;
+      const run = toRun(doc);
+      return { run, picked: run.answerChoicePicked === blockId };
+    });
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

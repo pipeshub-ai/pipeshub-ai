@@ -72,6 +72,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
     maybe_start_named_span,
     record_named_span_output,
 )
+from app.agents.agent_loop.answer_choices import offer_answer_choices
 from app.agents.agent_loop.artifact_provenance import answer_sources_read
 from app.agents.agent_loop.error_classification import _USER_MESSAGES, classify_error, error_detail, model_failure_answer
 from app.agents.agent_loop import parked_turn
@@ -581,6 +582,12 @@ class AnswerFinalizer:
         if label is not None:
             # What this turn read, recorded on the answer so a later turn on today's loop decides from it (FG2).
             completion_data["label"] = label
+        if not awaiting_approval and not agent_needs_input:
+            choices = await offer_answer_choices(
+                self._context, normalized, [r for c in citations if isinstance(r := (c.get("metadata") or {}).get("recordId"), str) and r],
+            )
+            if choices is not None:
+                completion_data["answerChoices"] = choices
         state["response"] = normalized
         state["completion_data"] = completion_data
         await self._emit_ask_user_question_fallback(state, event_sink)

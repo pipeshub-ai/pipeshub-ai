@@ -12618,6 +12618,9 @@
     "deniedLine": "Odkaz je zrušen. Tuto stránku můžete zavřít.",
     "otherOrg": "Tento odkaz je určen pro jinou organizaci. Přihlaste se k účtu PipesHub té organizace, jejíž bot ve Slacku odkaz poslal."
   },
+  "answerChoices": {
+    "option": "Možnost {{number}}"
+  },
   "search": {
     "provenance": {
       "author": "Autor",

@@ -12421,6 +12421,9 @@
     "deniedLine": "Il collegamento è annullato. Puoi chiudere questa pagina.",
     "otherOrg": "Questo link è per un'altra organizzazione. Accedi all'account PipesHub dell'organizzazione il cui bot Slack l'ha inviato."
   },
+  "answerChoices": {
+    "option": "Opzione {{number}}"
+  },
   "search": {
     "provenance": {
       "author": "Autore",

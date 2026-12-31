@@ -11,6 +11,8 @@
  * and call arguments are not sent where they could carry one.
  */
 
+import { parseAnswerChoices } from './answer-choices';
+
 type Obj = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Obj =>
@@ -28,6 +30,7 @@ export interface CardMessage {
   parts?: unknown[];
   answers?: unknown;
   openCardReply?: unknown;
+  answerChoices?: unknown;
 }
 
 const CARD_REPLY_PREFIX = 'User selections:';
@@ -42,7 +45,7 @@ export const CARD_ANSWER_TEXT =
   /^[\s\x1c-\x1f\x85]*(?:User selections:|Tool approval:[\s\x1c-\x1f\x85]*(?:allow|deny)[\s\x1c-\x1f\x85]*$)/u;
 
 /**
- * Every field a writer sets on a stored user message to say it answers a card: the card it
+ * Every field a writer sets on a stored user message to say it answers a card or a block of answer choices: the card it
  * was bound to (`answersCard`), the option ids that checked (`answers`), and whether text typed after an open card
  * answered it (`openCardReply`; false says the text is a request of its own). `answersACard` reads each one, and the
  * reader check's label read (`MESSAGE_LABEL_FIELDS`) reads them all.
@@ -54,7 +57,7 @@ export const CARD_ANSWER_FIELDS = [
 ] as const;
 
 /**
- * Whether a stored user message answers a card, in any form it is stored in: by one of
+ * Whether a stored user message answers a card or a block of answer choices, in any form it is stored in: by one of
  * `CARD_ANSWER_FIELDS` (bound to its card, the option ids it picked, or typed while the card was open), or in the
  * words the app answers a card with. The one test every view uses: the reader view, the model history and the stored
  * form all read a reply by it, so a form one of them knows is one all of them know.
@@ -192,9 +195,22 @@ const messageCards = (message: CardMessage): Obj[] => {
   return cards;
 };
 
-/** Every question a message's cards asked. */
-const askedQuestions = (message: CardMessage): unknown[] =>
-  messageCards(message).flatMap((card) => card.questions as unknown[]);
+/** A block of answer choices as the question it asks: its id, label and options (with their records). */
+const blockQuestion = (message: CardMessage): Obj | undefined => {
+  const block = parseAnswerChoices(message.answerChoices);
+  return block === undefined
+    ? undefined
+    : { uuid: block.id, question: block.label, options: block.options };
+};
+
+/** Every question a message asked: those of its cards and the one its block of answer choices asks. */
+const askedQuestions = (message: CardMessage): unknown[] => {
+  const block = blockQuestion(message);
+  return [
+    ...messageCards(message).flatMap((card) => card.questions as unknown[]),
+    ...(block === undefined ? [] : [block]),
+  ];
+};
 
 /** Whether a message holds a card that cannot be read whole (a call's preview cut short): it may be of records. */
 const holdsUnreadCard = (message: CardMessage): boolean =>
@@ -681,12 +697,13 @@ export const readableCardReply = <M extends CardMessage>(
 
 /**
  * Whether a message put a question in front of the person: a card in its tool rows (the `tool_call` row the live path
- * saves, or a regenerated answer's own copy), or a card call among its `parts` (the answer of a card turn keeps only the
- * call there, when the call ran).
+ * saves, or a regenerated answer's own copy), a card call among its `parts` (the answer of a card turn keeps only the
+ * call there, when the call ran), or a block of answer choices (whatever its options).
  */
 const holdsCard = (message: CardMessage | undefined): boolean =>
   (message?.tools ?? []).some(isCardTool) ||
-  (message?.parts ?? []).some(shownCardPart);
+  (message?.parts ?? []).some(shownCardPart) ||
+  (message?.answerChoices !== undefined && message.answerChoices !== null);
 
 /**
  * The rows saved before `messages[index]` back to the user message before it (that message not included): the turn a
@@ -708,7 +725,7 @@ export const rowsBefore = <M extends CardMessage>(
 
 /**
  * Whether a user message is a reply to a question card: any stored form `answersACard` knows, or a message sent after a
- * turn whose rows hold a card (`earlier`: those rows, see `rowsBefore`; a single row is read as the turn),
+ * turn whose rows hold a card or a block (`earlier`: those rows, see `rowsBefore`; a single row is read as the turn),
  * unless it was stored as a request of its own (`openCardReply: false`, decided from the saved card when it was sent).
  */
 export const isCardReply = (
@@ -804,7 +821,8 @@ const CARD_OWN_OPTION_IDS: readonly string[] = [
 ];
 
 /**
- * The questions the saved messages' cards asked, by uuid, each with the option ids a reply may name.
+ * The questions the saved messages asked, by uuid, each with the option ids a reply may name: the questions of every
+ * card and the saved blocks of answer choices (a block is one question with its options).
  */
 const savedQuestions = (
   messages: readonly CardMessage[],
@@ -826,6 +844,12 @@ const savedQuestions = (
         out.set(question.uuid, { ids, ofRecords: isRecordQuestion(question) });
       }
     }
+    const block = parseAnswerChoices(message.answerChoices);
+    if (block !== undefined)
+      out.set(block.id, {
+        ids: new Set(block.options.map((o) => o.id)),
+        ofRecords: isRecordQuestion(block),
+      });
   }
   return out;
 };
