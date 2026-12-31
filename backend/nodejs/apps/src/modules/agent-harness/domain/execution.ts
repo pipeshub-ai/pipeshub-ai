@@ -343,6 +343,16 @@ export interface RunInputSnapshot {
    */
   keywordSearchBudget?: KeywordSearchBudget;
   /**
+   * A card reply's option ids, as the client sent them beside the `User selections:` text (`answers` on the chat
+   * routes). The worker checks them against the card the conversation saved and uses them only when they check; the
+   * text is the fallback. Set only while a live worker reads them (`card_answers`).
+   */
+  cardAnswers?: Array<{
+    questionUuid: string;
+    optionIds: string[];
+    text?: string;
+  }>;
+  /**
    * A job's task in its parts, as its parent's worker composed it (BGUI-10): what its brief shows a person. Set only
    * by a child's admission; the worker that runs the job reads `query`, and is never sent this (`workerInput`).
    */

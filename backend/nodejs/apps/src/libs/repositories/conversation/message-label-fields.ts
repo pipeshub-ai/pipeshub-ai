@@ -6,8 +6,8 @@ import type { MessageLabelRow } from './types';
  * and steps (`content`, `parts`) are read: a label is relied on only while its hash matches them. What its run read
  * (`sourcesRead`) is read: for a reader who did not ask, it and the steps must allow the answer too. Who asked
  * (`requestedBy`, `authorUserId`, `senderId`) is read: without it a row reads as its chat owner's. The card a question
- * answers (`answersCard`) is read: a share counts a person's message as words every member reads only when it answers
- * none.
+ * answers (`answersCard`), the option ids it picked (`answers`) and whether it was typed while a card was open
+ * (`openCardReply`) are read: a share counts a person's message as words every member reads only when it answers none.
  * The agents a row is kept to (`agentUsersOnly`) are read: whoever can't use one of them is given nothing of the row.
  */
 export const MESSAGE_LABEL_FIELDS = [
@@ -37,6 +37,8 @@ export const MESSAGE_LABEL_FIELDS = [
   'createdAt',
   'removedAt',
   'answersCard',
+  'answers',
+  'openCardReply',
   'agentUsersOnly',
 ] as const satisfies ReadonlyArray<keyof MessageLabelRow>;
 

@@ -882,6 +882,8 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "is_assistant_chat": bool(chat_query.get("isAssistantChat", False)),
         "chat_streaming": chat_query.get("chatStreaming", True) is not False,
         "tool_approval": chat_query.get("toolApproval"),
+        "card_answers": chat_query.get("answers"),
+        "open_card_reply": chat_query.get("openCardReply"),
         "schedule_firing": chat_query.get("scheduleFiring"),
         "node_authorization": chat_query.get("nodeAuthorization"),
         "can_write_skills": chat_query.get("canWriteSkills", True) is not False,

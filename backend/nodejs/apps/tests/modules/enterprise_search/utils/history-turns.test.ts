@@ -47,9 +47,22 @@ const askRowsForTurn = (messages: IMessage[], botIndex: number): OracleToolResul
   return messages[botIndex - 1]?.messageType === 'tool_call' ? askRows(messages[botIndex - 1]) : []
 }
 
+/** A question call's own preview, when it holds the whole card (`{questions: [...]}`). */
+const previewCard = (part: IMessagePart): string | undefined => {
+  if (!part.toolName?.includes('ask_user_question') || !part.resultPreview) return undefined
+  try {
+    const value = JSON.parse(part.resultPreview) as { questions?: unknown }
+    return Array.isArray(value?.questions) ? part.resultPreview : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * `formatPreviousConversations` before T3 (with main's #3592 ask_user_question
- * rows), the oracle for every message without steering.
+ * rows), the oracle for every message without steering. Since replies are
+ * matched to their card by ids, a question call's row carries the card itself
+ * as its result: the saved one, else the call's own preview when it is whole.
  */
 const turnsBeforeT3 = (messages: IMessage[]) =>
   messages
@@ -72,18 +85,23 @@ const turnsBeforeT3 = (messages: IMessage[]) =>
                   tool_id: part.toolCallId,
                   tool_name: part.toolName,
                   ...(args && { args }),
-                  result: part.resultSummary || part.resultPreview || '',
+                  result: previewCard(part) ?? (part.resultSummary || part.resultPreview || ''),
                   ...(part.resultSummary && { result_summary: part.resultSummary }),
                   status: part.status === 'failed' ? 'error' : 'success',
                   ...(part.artifactId && { artifact_id: part.artifactId }),
                 }
               })
           : []
+      const saved = msg.messageType === 'bot_response' ? askRowsForTurn(messages, index) : []
+      const lastAsk = partResults.map((row) => row.tool_name?.includes('ask_user_question') === true).lastIndexOf(true)
       const toolResults =
-        msg.messageType === 'bot_response' &&
-        !partResults.some((row) => row.tool_name?.includes('ask_user_question'))
-          ? [...partResults, ...askRowsForTurn(messages, index)]
-          : partResults
+        msg.messageType !== 'bot_response'
+          ? partResults
+          : lastAsk < 0
+            ? [...partResults, ...saved]
+            : partResults.map((row, i) =>
+                i === lastAsk && saved.length > 0 ? { ...row, result: saved[saved.length - 1]?.result } : row,
+              )
       return {
         content: msg.content,
         role: msg.messageType,
@@ -381,7 +399,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
     it('a chat the harness wrote it in is imported once without them, and is then up to date', () => {
       const rows = [{ ...asked, seq: 1 } as IMessage & { seq: number }, said({ parts: steps('jira__search') })]
       const written = harnessLedgerAfter(EMPTY_LEDGER, 0, rows)
-      const history = { messages: rows.map(asHistory), lastSeq: 2, ledger: written }
+      const history = { messages: rows.map((row) => asHistory(row)), lastSeq: 2, ledger: written }
       const { plan, ledger } = planSessionImport(history, true)
       expect(plan?.replacesHistory).to.equal(true)
       expect(plan?.turns.map((t) => t.content)).to.deep.equal([asked.content, 'It is so.'])

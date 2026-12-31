@@ -88,6 +88,8 @@ if TYPE_CHECKING:
 # `answers_only_history`: a spec pinning `x.pipeshub.history` (a chat others read): the session's earlier turns reach
 # the model as their questions and answers' text, never their tool calls, results or reference data. Every worker of
 # this build.
+# `card_answers`: a run whose input carries `cardAnswers`, a card reply's option ids, which this worker checks against
+# the card the conversation saved and resumes by (the reply's text otherwise). Every worker of this build reads it.
 # `pinned_history`: a spec pinning `x.pipeshub.history` `pinned` (a run whose host chose its earlier turns): the model
 # is given exactly the run input's `previousConversations` and the run's own turn, nothing else of the session's
 # journal. Every worker of this build.
@@ -108,6 +110,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "answers_only_history",
     "assistant_agent",
     "caller",
+    "card_answers",
     "chat",
     "child_asks",
     "child_models",

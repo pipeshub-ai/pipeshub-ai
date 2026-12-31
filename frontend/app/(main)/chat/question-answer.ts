@@ -4,6 +4,7 @@ import { useChatStore } from './store';
 import { buildStreamChatRequestForSlot } from './runtime';
 import { streamMessageForSlot } from './streaming';
 import { cancelCardSend, cardSendRunning, clearCardSend, questionSendKey, SEND_ABORTED, sendCard, type SendAttempt } from './card-send';
+import { buildCardAnswers } from './components/message-area/ask-user-question-card';
 import type { AskUserQuestionAnswer, PendingAskUserQuestion, StreamChatRequest } from './types';
 
 /**
@@ -11,13 +12,14 @@ import type { AskUserQuestionAnswer, PendingAskUserQuestion, StreamChatRequest }
  * (`turnIdempotencyKey`), so a retry after a lost reply replays the first and never answers twice. A different answer
  * is a new turn.
  */
-const answerIds = new Map<string, { message: string; runId: string }>();
+const answerIds = new Map<string, { answer: string; runId: string }>();
 
-function answerRunId(key: string, message: string): string | undefined {
+/** `answer`: the text and the choices by id, since two options can read alike. */
+function answerRunId(key: string, answer: string): string | undefined {
   const known = answerIds.get(key);
-  if (known && known.message === message) return known.runId;
+  if (known && known.answer === answer) return known.runId;
   const runId = globalThis.crypto?.randomUUID?.();
-  if (runId) answerIds.set(key, { message, runId });
+  if (runId) answerIds.set(key, { answer, runId });
   return runId;
 }
 
@@ -38,11 +40,17 @@ export async function answerQuestionCard(
   const key = questionSendKey(pending.assistantMessageId);
   if (cardSendRunning(key)) return;
   clearCardSend(key);
-  const runId = answerRunId(key, message);
+  const runId = answerRunId(
+    key,
+    JSON.stringify([message, buildCardAnswers(pending.payload, answers, message, pending.sentAnswers)]),
+  );
   const attempt = (): Promise<SendAttempt<true>> =>
     new Promise((resolve) => {
       const p = useChatStore.getState().slots[slotId]?.pendingAskUserQuestion;
-      const request = p ? buildStreamChatRequestForSlot(slotId, message) : null;
+      const built = p ? buildStreamChatRequestForSlot(slotId, message) : null;
+      // The text stays as it was; the same choices also go by id, so options that read alike stay apart.
+      const choices = p ? buildCardAnswers(p.payload, answers, message, p.sentAnswers) : [];
+      const request = built && choices.length > 0 ? { ...built, answers: choices } : built;
       if (!p || !request) {
         resolve({ failed: { retry: false, code: SEND_ABORTED } });
         return;

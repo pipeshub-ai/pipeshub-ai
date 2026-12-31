@@ -114,6 +114,15 @@ class RunTrigger(WireModel):
     webhook: RunTriggerWebhook | None = None
 
 
+class RunCardAnswer(WireModel):
+    """One question of a card reply, by the ``uuid`` its card gave it: the option ids picked and any words typed. The
+    client's ids, checked against the card the conversation saved before they are used (``card_answers``)."""
+
+    question_uuid: str = Field(alias="questionUuid", min_length=1, max_length=64)
+    option_ids: tuple[str, ...] = Field(alias="optionIds", max_length=8)
+    text: str | None = Field(default=None, max_length=2000)
+
+
 class RunInputSnapshot(WireModel):
     query: str
     record_ids: tuple[str, ...] = Field(default=(), alias="recordIds")
@@ -144,6 +153,9 @@ class RunInputSnapshot(WireModel):
     # How long each knowledge search waits for its keyword matches (the chat turn's ``keywordSearchBudget``,
     # R33JGAPS-FU-1). Sent only to a worker that advertises ``keyword_search_budget``.
     keyword_search_budget: Literal["short", "full"] | None = Field(default=None, alias="keywordSearchBudget")
+    # A card reply's option ids beside its text (``card_answers``). Sent only to a worker that advertises
+    # ``card_answers``; a worker without them reads the reply's text.
+    card_answers: tuple[RunCardAnswer, ...] | None = Field(default=None, alias="cardAnswers", max_length=12)
     # The chat turn's date bounds ("YYYY-MM-DD" or an ISO 8601 datetime with an offset) and ``strictDates``: every
     # knowledge search of the run stays inside them. Sent only in a run that requires ``turn_filters``.
     created_after: str | None = Field(default=None, alias="createdAfter", max_length=64)

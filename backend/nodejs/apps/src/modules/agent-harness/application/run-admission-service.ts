@@ -123,6 +123,7 @@ import type { GroupAccess } from '../ports/group-access';
 import { GroupAccessRouting } from './group-access';
 import { withOutputLocale } from '../domain/output-locale';
 import {
+  CARD_ANSWERS_FEATURE,
   KEYWORD_SEARCH_BUDGET_FEATURE,
   withoutGuardedFields,
 } from '../domain/worker-input';
@@ -232,8 +233,9 @@ function recordDecisions(
   command.input = withoutGuardedFields(
     withOutputLocale(command.input, decided.outputLocale),
     (feature) =>
-      feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
-      decided.keywordSearchBudget === true,
+      (feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
+        decided.keywordSearchBudget === true) &&
+      (feature !== CARD_ANSWERS_FEATURE || decided.cardAnswers === true),
   );
 }
 

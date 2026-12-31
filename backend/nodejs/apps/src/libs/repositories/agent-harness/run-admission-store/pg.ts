@@ -1,6 +1,12 @@
 import type { Tx } from '../../uow';
 import { isValidId } from '../../ids';
 import { newObjectId } from '../../pg-util';
+import {
+  historyOpenCardReply,
+  idsMayAnswerACard,
+  storedHistoryCardReply,
+} from '../../../utils/card-options-access';
+import { runHistoryTurns, withCheckedCardAnswers } from './history-turns';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
 import {
@@ -73,16 +79,12 @@ import {
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
 import {
   MAX_OWN_RUNS,
-  projectHistoryTurns,
   writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
 } from '../../../../modules/agent-harness/domain/session-audience';
-import {
-  answersOnlyTurns,
-  givesEarlierResults,
-} from '../../../../modules/enterprise_search/utils/earlier-turns';
+import { givesEarlierResults } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import {
   LabelledTurn,
   MAX_VISIBLE_RUNS,
@@ -525,9 +527,6 @@ export class PgRunAdmissionStore
       const ref = { orgId: command.orgId, sessionId, ownerId };
       const history = await this.history.read(ref, tx, accounted);
       sourcesGiven = sourcesGivenAsRead(command, history.messages);
-      previousConversations = withoutSandboxCommands(
-        history.messages.flatMap((m) => m.turns),
-      );
       audience = await this.audienceOf(
         k,
         command,
@@ -540,20 +539,15 @@ export class PgRunAdmissionStore
           ownerId,
         ),
       );
-      if (audience !== null && command.pinnedHistory === undefined) {
-        previousConversations = projectHistoryTurns(
-          previousConversations,
-          principalRefFor(command.actorId),
-          audience.ownerRef,
-        );
-      }
-      // In a chat others read, the earlier answers' text only; the worker gives the journal's turns the same way.
-      if (
-        (binding as SessionBinding).readByOthers &&
-        command.pinnedHistory === undefined
-      ) {
-        previousConversations = answersOnlyTurns(previousConversations);
-      }
+      const sender =
+        audience === null
+          ? null
+          : {
+              senderRef: principalRefFor(command.actorId),
+              ownerRef: audience.ownerRef,
+            };
+      const { readByOthers } = binding as SessionBinding;
+      previousConversations = runHistoryTurns(history, sender, readByOthers);
       // A v1 run has no journal to import into (v1 is failed on claim).
       if (command.harnessMajor === 2) {
         // Whether a run was ever admitted here, not whether the stream has events: a share journals onto a session
@@ -564,6 +558,32 @@ export class PgRunAdmissionStore
         accounted = { lastSeq: history.lastSeq, ledger: planned.ledger };
       }
     }
+
+    // A card reply's option ids count only as far as they check against the cards this person's history showed:
+    // the run gets those, the user's message keeps them, and ids the client made up reach neither.
+    ({ input, turn } = withCheckedCardAnswers(
+      input,
+      turn,
+      previousConversations,
+      idsMayAnswerACard(
+        input.query,
+        historyOpenCardReply(previousConversations, input.query, now),
+      ),
+    ));
+    // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
+    const replyText = storedHistoryCardReply(
+      previousConversations,
+      input.query,
+      input.cardAnswers,
+    );
+    if (replyText !== input.query) {
+      input = { ...input, query: replyText };
+      turn = { ...turn, query: replyText };
+    }
+    // Text typed after a card is the card's answer or a request of its own as of now, the run's admission: kept with the
+    // message, so every later read agrees with the run (which decides it as of the same time).
+    const open = historyOpenCardReply(previousConversations, input.query, now);
+    if (open !== undefined) turn = { ...turn, openCardReply: open };
 
     // The host chose the earlier turns this run's model is given: exactly those, as it shaped them, in a new
     // conversation too. An existing session's history is still read above, so its journal imports what it holds.

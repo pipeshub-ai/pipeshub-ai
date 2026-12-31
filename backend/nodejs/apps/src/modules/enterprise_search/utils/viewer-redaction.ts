@@ -113,6 +113,12 @@ import {
   withoutWaitingLine,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
+import {
+  answersACard,
+  hiddenCardReply,
+  isCardReply,
+  rowsBefore,
+} from '../../../libs/utils/card-options-access';
 
 const logger = Logger.getInstance({ service: 'Viewer Redaction' });
 
@@ -2338,7 +2344,14 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const checked = messages.filter(
     (m) => isOthers(m) || isAnswer(m) || m.messageType === 'user_query',
   );
-  if (checked.length === 0 && !opts.leadUnknown && !opts.trailUnknown)
+  // Another person's answer to a card is withheld below even when nothing is asked of the access service.
+  const othersReplies = messages.some((m) => isOthers(m) && answersACard(m));
+  if (
+    checked.length === 0 &&
+    !othersReplies &&
+    !opts.leadUnknown &&
+    !opts.trailUnknown
+  )
     return messages;
 
   const keptAsk = checked
@@ -3298,7 +3311,18 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (!m.citations) return m;
       return Object.assign({}, m, { citations: addProvenance(m.citations) });
     }
-    const view: Record<string, unknown> = { ...(m as object) };
+    // A card reply, known by the turn it follows, loses its text and ids. A question whose turn begins off the page
+    // and could not be read may be one, and goes the same way. Either way, the records it names are redacted below
+    // like any other message's.
+    const before = rowsBefore(messages, i);
+    const cardReply =
+      isCardReply(m, before.rows) ||
+      (m.messageType === 'user_query' &&
+        before.reachedStart &&
+        opts.leadUnknown === true);
+    const view: Record<string, unknown> = {
+      ...((cardReply ? hiddenCardReply(m) : m) as object),
+    };
     if (m.citations)
       view.citations = m.citations.map((c, index) => {
         if (alreadyWithheld(c)) return c;

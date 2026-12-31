@@ -5,8 +5,15 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Any
 
+from app.agents.agent_loop.card_answers import (
+    answer_uuids,
+    parse_card_answers,
+    turn_card_questions,
+    turn_showed_card,
+)
 from app.agents.agent_loop.parked_turn import ASK_USER_QUESTION_RESUME_PREFIX
 from app.agents.agent_loop.tool_approvals import (
     is_resume_query as is_tool_approval_resume_query,
@@ -78,14 +85,7 @@ def _turn_asked_questions(turn: dict[str, Any]) -> set[str] | None:
     return _asked_questions(*(v for row in rows for v in (row.get("args"), row.get("result"))))
 
 
-def _turn_showed_card(turn: Any) -> bool:  # noqa: ANN401
-    """A saved bot turn that put a question card in front of the user; a failed call showed none."""
-    return isinstance(turn, dict) and turn.get("role") == "bot_response" and any(
-        isinstance(row, dict)
-        and "ask_user_question" in str(row.get("tool_name") or "")
-        and row.get("status") != "error"
-        for row in turn.get("tool_results") or []
-    )
+_turn_showed_card = turn_showed_card
 
 
 def any_card_shown(previous_conversations: list[dict[str, Any]] | None) -> bool:
@@ -93,22 +93,68 @@ def any_card_shown(previous_conversations: list[dict[str, Any]] | None) -> bool:
     return any(_turn_showed_card(turn) for turn in previous_conversations or [])
 
 
+#: A typed message's history turn field: whether it answered the card it followed, as decided when it was stored.
+OPEN_CARD_REPLY_FIELD = "openCardReply"
+
+
 def _is_card_reply(turns: list[dict[str, Any]], index: int) -> bool:
     """A user message that answers a card: tapped answers to a card shown before it, or text typed
-    while the card was open. Answers with no card before them were run as a request of their own."""
+    while the card was open. Answers with no card before them were run as a request of their own.
+    Text typed after a card is read as the server decided when it stored the message (``openCardReply``),
+    never against the clock of a later read; a message stored before that was decided is the card's reply."""
     content = str(turns[index].get("content") or "")
     if is_ask_user_question_resume_query(content):
         return any_card_shown(turns[:index])
-    return index > 0 and _turn_showed_card(turns[index - 1])
+    if not (index > 0 and _turn_showed_card(turns[index - 1])):
+        return False
+    decided = turns[index].get(OPEN_CARD_REPLY_FIELD)
+    return decided if isinstance(decided, bool) else True
 
 
-def is_open_card_reply(previous_conversations: list[dict[str, Any]] | None, query: str | None) -> bool:
-    """Whether `query`, typed rather than tapped, answers the card the last reply ended on."""
+def _card_expired(turn: Any, now: datetime | None = None) -> bool:  # noqa: ANN401
+    """Whether every card a saved reply showed has passed the time it was answerable until (``expiresAt``, set by
+    ``parked_turn.with_expiry``). A card saved without one never expires here, as before cards carried it."""
+    expiries: list[datetime] = []
+    for row in turn.get("tool_results") or [] if isinstance(turn, dict) else []:
+        if not (isinstance(row, dict) and "ask_user_question" in str(row.get("tool_name") or "")):
+            continue
+        if row.get("status") == "error":  # a failed ask showed no card, as turn_showed_card counts it
+            continue
+        result = row.get("result")
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except ValueError:
+                result = None
+        expires = result.get("expiresAt") if isinstance(result, dict) else None
+        try:
+            at = datetime.fromisoformat(str(expires).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        if at.tzinfo is None:  # no offset: not a time this check can compare, so read like one it cannot parse
+            return False
+        expiries.append(at)
+    now = now or datetime.now(timezone.utc)
+    return bool(expiries) and all(e <= now for e in expiries)
+
+
+def is_open_card_reply(
+    previous_conversations: list[dict[str, Any]] | None, query: str | None, *, now: datetime | None = None,
+    open_card_reply: bool | None = None,
+) -> bool:
+    """Whether `query`, typed rather than tapped, answers the card the last reply ended on. A card past its expiry
+    is no longer open: what is typed after it is a request of its own. `open_card_reply`: what the server decided
+    when it stored the message (`OPEN_CARD_REPLY_FIELD`), which every later read of the history keeps; the clock
+    (`now`) decides only when it sent none."""
     if not isinstance(query, str) or not query.strip():
         return False
     if is_ask_user_question_resume_query(query) or is_tool_approval_resume_query(query):
         return False
-    return bool(previous_conversations) and _turn_showed_card(previous_conversations[-1])
+    if not previous_conversations or not _turn_showed_card(previous_conversations[-1]):
+        return False
+    if open_card_reply is not None:
+        return open_card_reply
+    return not _card_expired(previous_conversations[-1], now)
 
 
 def _request_cards(previous_conversations: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -142,11 +188,27 @@ def questions_asked_in_request(previous_conversations: list[dict[str, Any]] | No
     return asked
 
 
-def card_already_answered(previous_conversations: list[dict[str, Any]] | None, answers: str | None) -> bool:
+def _turn_card_uuids(turn: Any) -> set[str]:  # noqa: ANN401
+    """The question uuids the cards of a saved bot turn asked."""
+    return set(turn_card_questions(turn)) if isinstance(turn, dict) else set()
+
+
+def _reply_uuids(turn: dict[str, Any]) -> set[str]:
+    """The question uuids a saved card reply names by id; empty for a reply sent without ids."""
+    return answer_uuids(parse_card_answers(turn.get("answers")))
+
+
+def card_already_answered(
+    previous_conversations: list[dict[str, Any]] | None,
+    answers: str | None,
+    *,
+    question_uuids: set[str] | None = None,
+) -> bool:
     """Whether the card these `User selections:` answers are for has already had its reply, so
     running them would repeat that work: a second tab, or a stale one. A failed answer leaves no
     reply (errors are not in the history) and a stopped one did not finish, so either can be
-    sent again."""
+    sent again. `question_uuids` (checked ids the reply carried) find the card by its questions'
+    ids instead of their wording, so two cards asking the same words are told apart."""
     if not is_ask_user_question_resume_query(answers):
         return False
     turns = previous_conversations or []
@@ -157,12 +219,16 @@ def card_already_answered(previous_conversations: list[dict[str, Any]] | None, a
         if not _turn_showed_card(turn):
             continue
         latest_card = index
-        if answered & (_turn_asked_questions(turn) or set()):
+        if question_uuids:
+            if question_uuids & _turn_card_uuids(turn):
+                card_at = index
+        elif answered & (_turn_asked_questions(turn) or set()):
             card_at = index
     card_at = card_at if card_at is not None else latest_card
     if card_at is None:
         return False
     card_questions = _turn_asked_questions(turns[card_at]) or set()
+    card_uuids = _turn_card_uuids(turns[card_at])
     replied = False
     for index in range(card_at + 1, len(turns)):
         turn = turns[index]
@@ -171,7 +237,10 @@ def card_already_answered(previous_conversations: list[dict[str, Any]] | None, a
             # Only this card's own answers count, or text typed while it was the open card: the
             # answers to another card, or a later request, leave it unanswered.
             if is_ask_user_question_resume_query(content):
-                replied = bool(_answered_questions(content) & card_questions)
+                by_id = _reply_uuids(turn)
+                replied = bool(by_id & card_uuids) if by_id and card_uuids else bool(
+                    _answered_questions(content) & card_questions
+                )
             elif not is_tool_approval_resume_query(content):
                 replied = index == card_at + 1
         elif turn.get("role") == "bot_response" and replied and turn.get("status") != "stopped" and (
@@ -203,6 +272,7 @@ def last_real_user_query(
     *,
     answers: str | None = None,
     author_ref: str | None = None,
+    question_uuids: set[str] | None = None,
 ) -> str:
     """Original user goal when this request answers a card (ask_user_question or a tool approval).
 
@@ -214,6 +284,9 @@ def last_real_user_query(
     `author_ref` (a shared chat) keeps only that member's questions and the cards put to them, so
     another member's message between a card and its answer neither becomes the goal nor reads as
     an answer to the card.
+
+    `question_uuids` (checked ids the reply carried) match the card by its questions' ids instead of
+    their text, so two cards asking the same words are told apart.
     """
     turns = previous_conversations or []
     if author_ref is not None:
@@ -234,7 +307,10 @@ def last_real_user_query(
                 if asked is None:
                     continue
                 latest_card = last_user
-                if answered & asked:
+                if question_uuids:
+                    if question_uuids & _turn_card_uuids(turn):
+                        matching_card = last_user
+                elif answered & asked:
                     matching_card = last_user
         goal = matching_card or latest_card
         if goal:
@@ -256,9 +332,13 @@ def resolve_card_resume(
     approval_resume: bool = False,
     conversation_id: str | None = None,
     run_id: str | None = None,
+    question_uuids: set[str] | None = None,
+    open_card_reply: bool | None = None,
 ) -> tuple[str | None, str]:
     """`(answers, goal query)` for a chat with one person. The answers are the tapped selections,
-    or the text typed while a card was open (no resume prefix then)."""
+    or the text typed while a card was open (no resume prefix then). `question_uuids`: the checked
+    ids a tapped reply carried, which find the card it answers. `open_card_reply`: whether typed text
+    answers the open card, as decided when the message was stored (`is_open_card_reply`)."""
     answers = query if is_ask_user_question_resume_query(query) else None
     # Answers with no card in the history to answer (sent by hand, or the card's turn is not in
     # this requester's history) are an ordinary message: resuming would drop their text and
@@ -268,11 +348,14 @@ def resolve_card_resume(
         answers = None
     # Typing instead of tapping answers the open card, as when a chat asks in text. A message
     # that carries files answers it too: every later reader of the history counts it so.
-    typed = answers is None and is_open_card_reply(previous_conversations, query)
+    typed = answers is None and is_open_card_reply(previous_conversations, query, open_card_reply=open_card_reply)
     if typed:
         answers = query
     if answers or approval_resume:
-        return answers, last_real_user_query(previous_conversations, query, answers="" if typed else answers)
+        return answers, last_real_user_query(
+            previous_conversations, query, answers="" if typed else answers,
+            question_uuids=None if typed else question_uuids,
+        )
     return None, query
 
 

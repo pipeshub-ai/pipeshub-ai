@@ -837,7 +837,14 @@ const turnEdgesOf = async <M extends ViewerMessage>(
     })) as M[];
   let lead: M[] = [];
   let leadUnknown = false;
-  if (skip > 0 && messages.length > 0 && !startsTurn(messages[0] as M)) {
+  // A page that starts with a question still reads the turn before it: that turn says whether the question replies
+  // to a card.
+  if (
+    skip > 0 &&
+    messages.length > 0 &&
+    (!startsTurn(messages[0] as M) ||
+      (messages[0] as M).messageType === 'user_query')
+  ) {
     let first = placeOf(stored[0]);
     for (let steps = 0; ; steps += 1) {
       const rows = await read({ maxSeq: first - 1, sort: -1 });

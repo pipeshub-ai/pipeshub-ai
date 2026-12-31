@@ -16029,6 +16029,51 @@ components:
                 - planExecute
                 - verification
 
+    CardAnswers:
+      type: array
+      minItems: 1
+      maxItems: 12
+      description: |
+        The options a reply to a question card picked, by id. Send it with the
+        reply's `User selections:` text in `query`, which stays what the model
+        reads: the ids say which option each answer was when two options share
+        a label. Each item names the question by the `uuid` the card gave it.
+        The server checks every id against the card it saved; a set with any id
+        the card does not offer is ignored and the reply is read from its text.
+        Optional: a server that does not read it answers from the text.
+
+        After a card whose options name records, the reply is not read from
+        its text: the stored reply, and what the model reads, is rebuilt from
+        the ids that checked, each picked option written by its number
+        (`Option 2`), so words the client sent about an option are not kept.
+        `__no_preference__` is written as `[No preference]`. Typed words with
+        `__something_else__` are not kept there, so a question answered only
+        that way says only that a choice was made. When the ids do not check
+        there, the reply says only that a choice was made.
+      items:
+        type: object
+        required: [questionUuid, optionIds]
+        properties:
+          questionUuid:
+            type: string
+            minLength: 1
+            maxLength: 64
+            description: The `uuid` of the card question this answers.
+          optionIds:
+            type: array
+            maxItems: 8
+            items:
+              type: string
+              minLength: 1
+              maxLength: 128
+            description: |
+              The ids of the options picked, including the card's own
+              `__something_else__` and `__no_preference__`.
+          text:
+            type: string
+            maxLength: 2000
+            description: What the person typed for an option that takes their own words.
+
     AddMessageRequest:
       type: object
       description: |
@@ -16193,6 +16238,8 @@ components:
             meanwhile. Text points of a code file written before block types were recorded are also left out
             of a `summary` search. Indexing the record again does not bring them back, because a block whose content
             is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
+        answers:
+          $ref: '#/components/schemas/CardAnswers'
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -16499,6 +16546,8 @@ components:
             meanwhile. Text points of a code file written before block types were recorded are also left out
             of a `summary` search. Indexing the record again does not bring them back, because a block whose content
             is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
+        answers:
+          $ref: '#/components/schemas/CardAnswers'
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -16964,6 +17013,8 @@ components:
           items:
             $ref: '#/components/schemas/FollowUpQuestion'
           description: Suggested follow-up questions
+        answers:
+          $ref: '#/components/schemas/CardAnswers'
         feedback:
           type: array
           items:

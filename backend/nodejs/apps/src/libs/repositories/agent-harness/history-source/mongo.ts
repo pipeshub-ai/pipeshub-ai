@@ -54,9 +54,10 @@ export const asHistory = (
 /** A message as the run that wrote it left it in the session's journal: with everything its steps returned. */
 const asStored = (message: IMessage & { seq: number }): HistoryMessage => ({
   seq: message.seq,
-  turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message, [], true))) as Array<
-    Record<string, unknown>
-  >,
+  // As stored (`asStored`); its own saved card is its turn's (the default ask results).
+  turns: JSON.parse(
+    JSON.stringify(sealedHistoryTurns(message, undefined, true)),
+  ) as Array<Record<string, unknown>>,
   provenance: messageProvenance(message),
 });
 
