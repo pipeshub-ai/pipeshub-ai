@@ -89,8 +89,10 @@ import {
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
+  AnswerChoices,
   Followup,
   FollowupsWrite,
+  storedFollowups,
 } from '../../../../modules/agent-harness/domain/followups';
 import {
   PreparedJournalAppend,
@@ -2384,30 +2386,57 @@ export class MongoExecutionStore
     orgId: string,
     runId: string,
     followups: readonly Followup[],
+    answerChoices?: AnswerChoices,
   ): Promise<FollowupsWrite | null> {
-    const stored = followups.map(({ text }) => ({ text }));
+    const stored = storedFollowups({
+      followups: [...followups],
+      ...(answerChoices !== undefined && { answerChoices }),
+    });
     const written = await AgentRunModel.updateOne(
       { orgId, runId, status: 'completed', followups: { $exists: false } },
-      { $set: { followups: stored } },
+      { $set: stored },
       MAJORITY_WRITE,
     );
     if (written.modifiedCount === 1) {
-      return { outcome: 'stored', followups: stored };
+      return { outcome: 'stored', ...stored };
     }
     const document = await AgentRunModel.findOne({
       orgId: eq(orgId),
       runId: eq(runId),
     })
-      .select('status followups')
+      .select('status followups answerChoices')
       .read('primary')
       .lean();
     if (document === null) return null;
-    const { status, followups: kept } = document as {
+    const { status, followups: kept, answerChoices: keptBlock } = document as {
       status: RunStatus;
       followups?: Followup[];
+      answerChoices?: AnswerChoices;
     };
     if (status !== 'completed') return { outcome: 'not_completed' };
-    return { outcome: 'kept', followups: kept ?? [] };
+    return {
+      outcome: 'kept',
+      followups: kept ?? [],
+      ...(keptBlock != null && { answerChoices: keptBlock }),
+    };
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    const document = await AgentRunModel.findOne({
+      orgId: eq(orgId),
+      sessionId: eq(sessionId),
+      status: 'completed',
+      'answerChoices.id': eq(blockId),
+    })
+      .read('primary')
+      .lean();
+    if (document === null) return null;
+    const run = this.toRun(document);
+    return { run, picked: run.answerChoicePicked === blockId };
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

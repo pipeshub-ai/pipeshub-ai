@@ -763,9 +763,11 @@ async def _agent_environment(
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
-        # The card reply's checked option ids (the loop state's `card_answers`); absent: the reply's text is read.
+        # The card reply's checked option ids and the pick a re-answer applies (the loop state's `card_answers` and
+        # `answer_choice`); absent: the reply's text is read, and the run is no pick.
         "answers": list(run.card_answers) or None,
         "openCardReply": run.open_card_reply,
+        "answerChoice": run.answer_choice,
         TURN_TIME_RANGE_KEY: run.turn_time_range,
         "toolsets": toolsets,
         "mcpServers": mcp_servers,

@@ -165,10 +165,13 @@ class AttemptFollowups:
     def __init__(self, route: AttemptRoute) -> None:
         self._route = route
 
-    async def deliver(self, items: Sequence[str]) -> bool:
-        response = await self._route.post(
-            "/followups", body={"items": [{"text": item} for item in items]}, operation="followups"
-        )
+    async def deliver(self, items: Sequence[str], choices: Mapping[str, JsonValue] | None = None) -> bool:
+        """The suggestions and, when the run offers one, its block of answer choices (``answerChoices`` beside
+        ``items``: ids and a label only), which only a Node that names ``run_answer_choices`` is sent."""
+        body: dict[str, JsonValue] = {"items": [{"text": item} for item in items]}
+        if choices is not None:
+            body["answerChoices"] = dict(choices)
+        response = await self._route.post("/followups", body=body, operation="followups")
         return response.status_code == 200
 
 
@@ -929,3 +932,12 @@ def _skipped_connects(raw: object) -> frozenset[str]:
 def _tree_depth(raw: object) -> int:
     """How far below its root the run is, as Node names it (ADR-RUN-01 D4); an older Node names none: a root."""
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
+
+
+def _input_text(run: HarnessRun) -> str:
+    """What the run is asked: its message, or, for a pick from a block of answer choices, the question the block's
+    answer was for, which Node read from that run's own input (the pick's own text is the client's, never asked)."""
+    if run.input is None:
+        return ""
+    pick = run.input.answer_choice
+    return pick.question if pick is not None else run.input.query

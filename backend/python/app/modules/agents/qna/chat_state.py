@@ -884,6 +884,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "tool_approval": chat_query.get("toolApproval"),
         "card_answers": chat_query.get("answers"),
         "open_card_reply": chat_query.get("openCardReply"),
+        "answer_choice": chat_query.get("answerChoice"),
         "schedule_firing": chat_query.get("scheduleFiring"),
         "node_authorization": chat_query.get("nodeAuthorization"),
         "can_write_skills": chat_query.get("canWriteSkills", True) is not False,

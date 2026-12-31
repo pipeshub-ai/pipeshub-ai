@@ -26,6 +26,7 @@ import {
 } from './turn-filters';
 import {
   guardedInputFeatures,
+  ANSWER_CHOICES_FEATURE,
   CARD_ANSWERS_FEATURE,
   KEYWORD_SEARCH_BUDGET_FEATURE,
 } from './worker-input';
@@ -216,6 +217,7 @@ export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
       feature !== MCP_FIRST_USE_FEATURE &&
       feature !== MCP_CARRIED_PINS_FEATURE &&
       feature !== ANSWERS_ONLY_HISTORY_FEATURE &&
+      feature !== ANSWER_CHOICES_FEATURE &&
       feature !== CARD_ANSWERS_FEATURE &&
       feature !== PINNED_HISTORY_FEATURE &&
       feature !== INHERITED_UNNAMED_READS_FEATURE &&
@@ -387,6 +389,11 @@ export function admissionRequirements(
   // Guarded (G-52's locale, R33JGAPS-FU-1's search budget): relaxed off one, the claim sends the input without its
   // field (`workerInput`).
   features.push(...guardedInputFeatures(run.input));
+  // A pick from a block of answer choices is a read-only re-answer: an older worker would run it with every tool, so it
+  // is never guarded: the run waits for a worker that reads it.
+  if (run.input?.answerChoice !== undefined) {
+    features.push(ANSWER_CHOICES_FEATURE);
+  }
   // Never guarded: an older worker would search without the turn's people, so the run waits.
   if (carriesTurnFilters(run.input)) features.push(TURN_FILTERS_FEATURE);
   // Never guarded: a worker without it would list records outside the dates through `find_records`; the feature covers search and `find_records` only.

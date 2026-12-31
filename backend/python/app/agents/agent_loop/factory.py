@@ -85,6 +85,7 @@ from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.agent_call_events import ModelCallRequest, principal_key
+from app.agents.agent_loop.answer_choices import register_answer_choice_guard
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
 from app.agents.agent_loop.card_answers import (
@@ -857,6 +858,7 @@ class PipesHubAgentFactory:
             transport_registry=transport_registry, model_name=model_name, query=query,
             harness_on=harness_on, legacy_flow_guard=legacy_flow_guard,
         )
+        register_answer_choice_guard(hooks, context)
         tool_registry.register_tool(RetrieveArtifactContentTool(store=artifact_store))
         _ = await register_schedule_tool(tool_registry, context)
         _register_final_answer_if_enabled(tool_registry)

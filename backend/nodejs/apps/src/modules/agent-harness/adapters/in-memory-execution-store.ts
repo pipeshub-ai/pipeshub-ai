@@ -94,7 +94,14 @@ import {
   endsWithoutTranscript,
   heldByAnotherAttempt,
 } from '../domain/execution';
-import { Followup, FollowupsWrite } from '../domain/followups';
+import {
+  AnswerChoices,
+  answerChoiceUsed,
+  Followup,
+  FollowupsWrite,
+  RunFollowups,
+  storedFollowups,
+} from '../domain/followups';
 import { PreparedJournalAppend, PreparedJournalEvent } from '../domain/journal';
 import {
   assertControlCurrent,
@@ -488,7 +495,9 @@ export class InMemoryExecutionStore
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
         pinnedTurnConflicts(active, command) ||
-        command.input.sandboxCommand !== undefined
+        command.input.sandboxCommand !== undefined ||
+        // A re-answer from a pick runs as its own run: steered, its pick would be lost.
+        command.input.answerChoice !== undefined
       ) {
         throw new HarnessConflictError(
           'RUN_ACTIVE',
@@ -522,6 +531,8 @@ export class InMemoryExecutionStore
         'Run ID is already in use',
       );
     }
+    // Checked after every other refusal and marked with the run, with no await in between: one admission per block.
+    const pickedFrom = this.pickedFrom(command, sessionId);
 
     const waiting =
       command.sessionId !== null
@@ -624,6 +635,9 @@ export class InMemoryExecutionStore
     for (const [key, window] of quotaWindows)
       this.quotaWindows.set(key, window);
     this.runs.set(runKey, run);
+    if (pickedFrom !== null) {
+      pickedFrom.answerChoicePicked = command.input.answerChoice?.blockId;
+    }
     if (command.agentDefinition !== undefined) {
       this.agentDefinitions.set(runKey, copy(command.agentDefinition));
     }
@@ -1851,15 +1865,65 @@ export class InMemoryExecutionStore
     orgId: string,
     runId: string,
     followups: readonly Followup[],
+    answerChoices?: AnswerChoices,
   ): Promise<FollowupsWrite | null> {
     const run = this.runs.get(scope(orgId, runId));
     if (run === undefined) return null;
     if (run.status !== 'completed') return { outcome: 'not_completed' };
-    if (run.followups !== undefined) {
-      return { outcome: 'kept', followups: copy(run.followups) };
+    const kept = (): RunFollowups => ({
+      followups: copy(run.followups ?? []),
+      ...(run.answerChoices !== undefined && {
+        answerChoices: copy(run.answerChoices),
+      }),
+    });
+    if (run.followups !== undefined) return { outcome: 'kept', ...kept() };
+    const stored = storedFollowups({
+      followups: [...followups],
+      ...(answerChoices !== undefined && { answerChoices }),
+    });
+    run.followups = copy(stored.followups);
+    if (stored.answerChoices !== undefined)
+      run.answerChoices = copy(stored.answerChoices);
+    return { outcome: 'stored', ...kept() };
+  }
+
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    for (const run of this.runs.values()) {
+      if (
+        run.orgId === orgId &&
+        run.sessionId === sessionId &&
+        run.status === 'completed' &&
+        run.answerChoices?.id === blockId
+      ) {
+        return { run: copy(run), picked: run.answerChoicePicked === blockId };
+      }
     }
-    run.followups = copy([...followups]);
-    return { outcome: 'stored', followups: copy(run.followups) };
+    return null;
+  }
+
+  /** The completed run of the person, in this session, whose block a pick answers from; refused once it was picked. */
+  private pickedFrom(
+    command: AdmitRunCommand,
+    sessionId: string,
+  ): HarnessRun | null {
+    const blockId = command.input.answerChoice?.blockId;
+    if (blockId === undefined) return null;
+    const run = [...this.runs.values()].find(
+      (candidate) =>
+        candidate.orgId === command.orgId &&
+        candidate.sessionId === sessionId &&
+        candidate.actorId === command.actorId &&
+        candidate.status === 'completed' &&
+        candidate.answerChoices?.id === blockId,
+    );
+    if (run === undefined || run.answerChoicePicked !== undefined) {
+      throw answerChoiceUsed();
+    }
+    return run;
   }
 
   async readEnding(orgId: string, runId: string): Promise<RunEnding | null> {

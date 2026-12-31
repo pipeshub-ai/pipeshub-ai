@@ -1232,6 +1232,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/run-activity-service.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/run-content-service.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/run-followups-service.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/answer-choice-picks.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/run-timeline-service.ts",
         "backend/nodejs/apps/src/modules/agent-harness/application/own-answers.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/followups.ts",
@@ -1260,6 +1261,9 @@
         "contracts/harness/vectors/tool-display-names.json"
       ],
       "tests": [
+        "backend/nodejs/apps/tests/modules/agent-harness/answer-choices-durable.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/answer-choice-pick-route.http.test.ts",
+        "backend/python/tests/unit/harness/test_answer_choices_followups.py",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/**",
         "backend/nodejs/apps/tests/integrations/slack-bot/tool-display.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/sse-sink.test.ts",

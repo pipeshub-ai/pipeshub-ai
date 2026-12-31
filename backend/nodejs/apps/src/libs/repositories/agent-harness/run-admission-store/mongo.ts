@@ -5,6 +5,7 @@ import { asMongoSession } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
+import { answerChoiceUsed } from '../../../../modules/agent-harness/domain/followups';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -402,7 +403,9 @@ export class MongoRunAdmissionStore
               command.nextRunId !== undefined ||
               command.regenerate !== undefined ||
               pinnedTurnConflicts(activeRun, command) ||
-              command.input.sandboxCommand !== undefined
+              command.input.sandboxCommand !== undefined ||
+              // A re-answer from a pick runs as its own run: steered, its pick would be lost.
+              command.input.answerChoice !== undefined
             ) {
               throw new HarnessConflictError(
                 'RUN_ACTIVE',
@@ -445,6 +448,23 @@ export class MongoRunAdmissionStore
             return;
           }
           if (command.steerOnly === true) throw noRunToSteer();
+        }
+        const answerChoice = command.input.answerChoice;
+        if (answerChoice !== undefined) {
+          // Marked in this transaction: a refusal below takes it back, and a retry under the same key replays above.
+          const marked = await AgentRunModel.updateOne(
+            {
+              orgId: command.orgId,
+              sessionId,
+              actorId: command.actorId,
+              status: 'completed',
+              answerChoicePicked: { $exists: false },
+              'answerChoices.id': answerChoice.blockId,
+            },
+            { $set: { answerChoicePicked: answerChoice.blockId } },
+            { session: mongoSession },
+          );
+          if (marked.modifiedCount !== 1) throw answerChoiceUsed();
         }
         // A refusal throws and aborts the transaction: nothing is written.
         await this.enforceQuotas(command, hold, now, mongoSession);

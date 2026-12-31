@@ -304,6 +304,11 @@ if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.agent_loop_lib.hooks.registry import HookRegistry
+    from app.agents.agent_loop.answer_choices import (
+        AnswerChoiceContext,
+        AnswerChoices,
+        AnsweredTurn,
+    )
     from app.agents.agent_loop.context import AgentContext
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
     from app.agents.registry.toolset_registry import ToolsetRegistry
@@ -333,6 +338,18 @@ if TYPE_CHECKING:
 def register_extra_toolsets(registry: "ToolsetRegistry") -> None:
     """Register edition-specific agent toolsets. OSS: no-op."""
     pass
+
+
+async def answer_choices(
+    context: "AnswerChoiceContext", result: "AnsweredTurn",
+) -> "AnswerChoices | None":
+    """Called once a turn has answered, after a turn that ran only read-only tools (and never for the answer a
+    pick started): a block of choices to show under the answer, ``{id, label, options: [{id, recordId?}]}``, or
+    ``None`` for none. Ids only: ``label`` is the text shown, an option names a record by id and its title is
+    decided when a reader opens the message. ``context.chosen`` is the pick that started this turn, if any
+    (``app.agents.agent_loop.answer_choices``). Anything that does not hold up, an error or ``None`` offers no
+    block. OSS: no block."""
+    return None
 
 
 def register_extra_agent_hooks(hooks: "HookRegistry", context: "AgentContext") -> None:

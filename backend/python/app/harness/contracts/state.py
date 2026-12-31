@@ -123,6 +123,21 @@ class RunCardAnswer(WireModel):
     text: str | None = Field(default=None, max_length=2000)
 
 
+class RunAnswerChoiceOption(WireModel):
+    id: str = Field(min_length=1, max_length=128)
+    record_id: str | None = Field(default=None, alias="recordId", min_length=1, max_length=128)
+
+
+class RunAnswerChoice(WireModel):
+    """A pick from a block of answer choices, as the server resolved it from the block it kept with an earlier run
+    (never from the client): the block, the option picked with the record it names, and the question that run
+    answered. The run answers ``question`` again with the pick applied, and only read-only tools may run."""
+
+    block_id: str = Field(alias="blockId", min_length=1, max_length=64)
+    options: tuple[RunAnswerChoiceOption, ...] = Field(min_length=1, max_length=8)
+    question: str = Field(min_length=1)
+
+
 class RunInputSnapshot(WireModel):
     query: str
     record_ids: tuple[str, ...] = Field(default=(), alias="recordIds")
@@ -156,6 +171,8 @@ class RunInputSnapshot(WireModel):
     # A card reply's option ids beside its text (``card_answers``). Sent only to a worker that advertises
     # ``card_answers``; a worker without them reads the reply's text.
     card_answers: tuple[RunCardAnswer, ...] | None = Field(default=None, alias="cardAnswers", max_length=12)
+    # A pick from a block of answer choices (``answer_choices``): a run that carries it requires that feature.
+    answer_choice: RunAnswerChoice | None = Field(default=None, alias="answerChoice")
     # The chat turn's date bounds ("YYYY-MM-DD" or an ISO 8601 datetime with an offset) and ``strictDates``: every
     # knowledge search of the run stays inside them. Sent only in a run that requires ``turn_filters``.
     created_after: str | None = Field(default=None, alias="createdAfter", max_length=64)

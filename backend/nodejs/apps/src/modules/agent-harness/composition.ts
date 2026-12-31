@@ -165,6 +165,7 @@ import {
 } from './ports/conversation-reader';
 import type { SlackThreadPoster } from './application/thread-replies';
 import { RecordReadAccess } from './ports/record-access';
+import { DurableAnswerChoices } from './application/answer-choice-picks';
 import { SharedCitationService } from './application/shared-citations';
 import { SharedArtifactService } from './application/shared-artifacts';
 import { ArtifactReadAccess } from './ports/artifact-access';
@@ -1873,6 +1874,14 @@ export function createChatTurnMiddleware(
     ...(container.isBound(AGENT_HARNESS_RUN_WATCHERS)
       ? {
           watchers: container.get<RunWatchRegistry>(AGENT_HARNESS_RUN_WATCHERS),
+        }
+      : {}),
+    // The picks from answer-choices blocks kept with the conversation's runs.
+    ...(container.isBound(AGENT_HARNESS_EXECUTION_SERVICE)
+      ? {
+          answerChoices: new DurableAnswerChoices(
+            container.get<ExecutionService>(AGENT_HARNESS_EXECUTION_SERVICE),
+          ),
         }
       : {}),
   });

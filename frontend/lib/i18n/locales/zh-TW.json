@@ -12117,6 +12117,9 @@
     "deniedLine": "連結已取消。你可以關閉此頁面。",
     "otherOrg": "此連結屬於另一個組織。請登入傳送此連結的 Slack 機器人所屬組織的 PipesHub 帳戶。"
   },
+  "answerChoices": {
+    "option": "選項 {{number}}"
+  },
   "search": {
     "provenance": {
       "author": "作者",

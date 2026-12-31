@@ -12117,6 +12117,9 @@
     "deniedLine": "链接已取消。你可以关闭此页面。",
     "otherOrg": "此链接属于另一个组织。请登录发送此链接的 Slack 机器人所属组织的 PipesHub 账户。"
   },
+  "answerChoices": {
+    "option": "选项 {{number}}"
+  },
   "search": {
     "provenance": {
       "author": "作者",

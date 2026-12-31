@@ -16,7 +16,11 @@ import {
   RunNotCompletedError,
 } from '../domain/errors';
 import { transportError as internalTransportError } from './internal-controller';
-import { followupItemsSchema } from '../domain/followups';
+import {
+  answerChoicesSchema,
+  MAX_FOLLOWUPS,
+  offeredFollowupsSchema,
+} from '../domain/followups';
 import { followupsWaitQuery } from './schemas';
 import { transportError as publicError } from './errors';
 import { HarnessAttemptRequest, logAuthorityRefusal } from './internal-auth';
@@ -32,9 +36,19 @@ export const offerFollowupsSchema = z.object({
     .object({
       attemptId: boundedId,
       fence: z.number().int().nonnegative(),
-      items: contract(followupItemsSchema),
+      // Up to three questions; none only when a block of choices comes with them (`offeredFollowupsSchema`).
+      items: z.array(z.object({ text: z.string() }).strict()).max(MAX_FOLLOWUPS),
+      answerChoices: contract(answerChoicesSchema.optional()),
     })
-    .strict(),
+    .strict()
+    .superRefine((body, ctx) => {
+      const offer = offeredFollowupsSchema.safeParse({
+        items: body.items,
+        answerChoices: body.answerChoices,
+      });
+      if (!offer.success)
+        ctx.addIssue({ code: 'custom', message: 'invalid follow-ups' });
+    }),
 });
 
 /**
@@ -62,12 +76,13 @@ export class AgentHarnessFollowupsController {
         body: req.body as unknown,
       });
       await this.authority.authorizeAttempt(claims, body);
-      const followups = await this.executions.storeFollowups(
+      const stored = await this.executions.storeFollowups(
         claims.orgId,
         claims.runId,
         body.items,
+        body.answerChoices,
       );
-      res.status(HTTP_STATUS.OK).json({ followups });
+      res.status(HTTP_STATUS.OK).json(stored);
     } catch (error) {
       next(this.refused(req, error));
     }
@@ -113,15 +128,16 @@ export class RunFollowupsController {
     res.on('close', onClose);
     try {
       const { waitMs } = followupsWaitQuery.parse(req.query);
-      const followups = await this.followups.read(
+      const read = await this.followups.read(
         viewerScope(req, this.kind),
         req.params['runId'] as string,
         waitMs,
         left.signal,
+        req.headers.authorization,
       );
       if (left.signal.aborted) return;
       res.setHeader('Cache-Control', 'no-store');
-      res.status(HTTP_STATUS.OK).json({ followups });
+      res.status(HTTP_STATUS.OK).json(read);
     } catch (error) {
       next(publicError(error));
     } finally {

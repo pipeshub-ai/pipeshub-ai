@@ -580,6 +580,7 @@
       "x-constant": "KNOWN_WORKER_FEATURES",
       "enum": [
         "agent_code",
+        "answer_choices",
         "answers_only_history",
         "approval_edits",
         "assistant_agent",

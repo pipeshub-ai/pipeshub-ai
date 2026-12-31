@@ -85,7 +85,7 @@ import {
 } from '../domain/execution';
 import { BudgetAmount, BudgetUsage, ZERO_USAGE } from '../domain/budget-ledger';
 import type { BudgetLedgerStore } from '../ports/budget-ledger';
-import { Followup } from '../domain/followups';
+import { AnswerChoices, Followup, RunFollowups } from '../domain/followups';
 import {
   JOURNAL_PAYLOAD_MISSING,
   JournalEvent,
@@ -2696,13 +2696,31 @@ export class ExecutionService {
     return run === null ? null : this.inputs.open(run);
   }
 
-  /** A completed run's suggested next questions (UX5); the first write wins, a retry reads it back. */
+  /** The completed run whose follow-ups hold the answer-choices block `blockId`, in this session; see the store. */
+  async findAnswerChoices(
+    orgId: string,
+    sessionId: string,
+    blockId: string,
+  ): Promise<{ run: HarnessRun; picked: boolean } | null> {
+    const found = await this.store.findAnswerChoices(orgId, sessionId, blockId);
+    return found === null
+      ? null
+      : { ...found, run: await this.inputs.open(found.run) };
+  }
+
+  /** A completed run's suggested next questions (UX5) and its block of choices; the first write wins, a retry reads it back. */
   async storeFollowups(
     orgId: string,
     runId: string,
     followups: readonly Followup[],
-  ): Promise<Followup[]> {
-    const write = await this.store.storeFollowups(orgId, runId, followups);
+    answerChoices?: AnswerChoices,
+  ): Promise<RunFollowups> {
+    const write = await this.store.storeFollowups(
+      orgId,
+      runId,
+      followups,
+      answerChoices,
+    );
     if (write === null) throw new HarnessNotFoundError();
     if (write.outcome === 'not_completed') throw new RunNotCompletedError();
     if (write.outcome === 'stored') {
@@ -2712,10 +2730,16 @@ export class ExecutionService {
           orgId,
           runId,
           count: write.followups.length,
+          hasAnswerChoices: write.answerChoices !== undefined,
         }),
       );
     }
-    return write.followups;
+    return {
+      followups: write.followups,
+      ...(write.answerChoices !== undefined && {
+        answerChoices: write.answerChoices,
+      }),
+    };
   }
 
   /**

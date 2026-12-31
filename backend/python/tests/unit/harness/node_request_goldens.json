@@ -285,6 +285,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -489,6 +490,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -1828,6 +1830,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -1940,6 +1943,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -2059,6 +2063,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -2200,6 +2205,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -2319,6 +2325,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -2438,6 +2445,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -2557,6 +2565,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -2698,6 +2707,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -2819,6 +2829,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -3006,6 +3017,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -3225,6 +3237,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -3422,6 +3435,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -3619,6 +3633,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -3815,6 +3830,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -4011,6 +4027,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -4176,6 +4193,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -4344,6 +4362,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -4499,6 +4518,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -4666,6 +4686,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -4838,6 +4859,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -4992,6 +5014,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -5152,6 +5175,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -5365,6 +5389,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -5533,6 +5558,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -5702,6 +5728,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -5885,6 +5912,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -6066,6 +6094,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -6234,6 +6263,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -6386,6 +6416,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -6559,6 +6590,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -6738,6 +6770,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",
@@ -6916,6 +6949,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answer_choices",
        "answers_only_history",
        "approval_edits",
        "assistant_agent",

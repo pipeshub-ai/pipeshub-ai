@@ -58,8 +58,9 @@ import { sendFailureOf, type SendFailure } from './card-send';
 import { MAX_DENY_REASON_CHARS } from './approval-preview';
 import { notApprovableAsksOf } from './not-approvable';
 import { countedApprovals, type CountedApprovals } from './interactions';
-import type { ActivityFollowup, ActivityStepDetail, ConversationUsage, DecisionAuthority, ResolvedRunView, RunCostView, RunTimelineView, SandboxCommandRequest, SessionSandboxView, TurnMemories, WorkspaceDiff, WorkspaceFileList, WorkspaceFileRead, WorkspaceVersions } from './types';
+import type { ActivityStepDetail, ConversationUsage, DecisionAuthority, ResolvedRunView, RunCostView, RunTimelineView, SandboxCommandRequest, SessionSandboxView, TurnMemories, WorkspaceDiff, WorkspaceFileList, WorkspaceFileRead, WorkspaceVersions } from './types';
 import { toFollowups, toStepDetail } from './activity';
+import { withAnswerChoices, type RunFollowups } from './answer-choices';
 import type {
   AgentHarnessRun,
   AgentRunAdmission,
@@ -765,12 +766,13 @@ export const ChatApi = {
    * A completed run's suggested next questions (UX5). The worker stores them
    * after the run ended, so the server holds the request up to `waitMs` for them.
    */
-  async getRunFollowups(run: DurableAgentRunHandle, waitMs: number, signal?: AbortSignal): Promise<ActivityFollowup[]> {
+  async getRunFollowups(run: DurableAgentRunHandle, waitMs: number, signal?: AbortSignal): Promise<RunFollowups> {
     const { data } = await apiClient.get<unknown>(
       `${durableSessionBase(run.agentId, run.sessionId)}/runs/${encodeURIComponent(run.runId)}/followups`,
       { params: { waitMs }, signal, suppressErrorToast: true },
     );
-    return toFollowups(typeof data === 'object' && data !== null ? (data as { followups?: unknown }).followups : undefined);
+    const read = typeof data === 'object' && data !== null ? (data as { followups?: unknown; answerChoices?: unknown }) : {};
+    return withAnswerChoices(toFollowups(read.followups), read.answerChoices);
   },
 
   /** What the run's turn saved to the viewer's memories (ADR-MEM-03 D2); anything unreadable is nothing saved. */

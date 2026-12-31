@@ -132,6 +132,8 @@ async def build_chat_environment(
         "runId": run.run_id,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        # The pick a re-answer applies; absent, the run is no pick (as on the agent path).
+        "answerChoice": run.answer_choice,
         TURN_TIME_RANGE_KEY: run.turn_time_range,
     }
     try:

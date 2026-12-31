@@ -12218,6 +12218,9 @@
     "deniedLine": "Der Link ist storniert. Du kannst diese Seite schließen.",
     "otherOrg": "Dieser Link gehört zu einer anderen Organisation. Melden Sie sich mit dem PipesHub-Konto der Organisation an, deren Slack-Bot ihn gesendet hat."
   },
+  "answerChoices": {
+    "option": "Option {{number}}"
+  },
   "search": {
     "provenance": {
       "author": "Autor",
