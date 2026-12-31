@@ -56,7 +56,13 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
-| `subject` | text, matched whole | mail, group mail | `Mail.subject`; an empty subject, or a connector's placeholder for none (`record_fields.NO_SUBJECT`: Outlook's `No Subject`, Gmail's `(No Subject)`), is no subject; the record index reads it through the same `field_value`, so it holds no term for such a mail. A record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors) answers no mail field: `subject` is unknown for it, `missing` too, whatever it stores. Never one word of a subject: the tool text says so, and `text.phrases` reads only body text. Grouped by it, a mail whose row has no `mail` part is `unknown (subject not read)`, not `(no subject)` |
+| `subject` | text, matched whole | mail, group mail | `Mail.subject`; an empty subject, or a connector's placeholder for none (`record_fields.NO_SUBJECT`: Outlook's `No Subject`, Gmail's `(No Subject)`), is no subject; the record index reads it through the same `field_value`, so it holds no term for such a mail. A record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors) answers no mail field: `subject` is unknown for it, `missing` too, whatever it stores. Never one word of a subject: its describe line says so, and `text.phrases` reads only body text. Grouped by it, a mail whose row has no `mail` part is `unknown (subject not read)`, not `(no subject)` |
+| `sender_address` | value, whole address | mail, group mail | `Mail.fromAddress`, in the one stored form of `app/utils/mail_address.py` (NFC, lower case, domain as its A-label); a question's value is put in the same form (`record_fields.mail_query_value`) and compared whole, so `Bob <BOB@Acme.com>` asks for `bob@acme.com`; a value that is no address is refused, never read as a domain |
+| `sender_domain` | value, domain | mail, group mail | `Mail.fromDomain`; a subdomain is another domain (`notacme.com` and `eu.acme.com` are not `acme.com`); a leading `@` is dropped (`@acme.com` is `acme.com`), a whole address is refused |
+| `recipient_address` | value, several | mail, group mail | `Mail.toAddresses` and `Mail.ccAddresses` together (To and Cc, never Bcc); unknown unless both lists are stored. A list at `MAIL_RECIPIENTS_STORED_MAX` (500) entries is read as cut: a mail it does not name an asked address in is unknown, not a miss |
+| `recipient_domain` | value, several | mail, group mail | `Mail.recipientDomains` (the domains of To and Cc); the same cut rule |
+| `has_attachment` | value `TRUE`, `FALSE` | mail, group mail | `Mail.hasAttachments`: a real attachment, inline pictures not; absent is unknown, so the field has three states |
+| `thread` | value, an opaque key | mail, group mail | `<Mail.mailboxId>:<Mail.threadId>`, composed at read (`record_fields.thread_key`) and compared whole, case kept; unknown where either is absent, so two mailboxes' threads never share a key. The key is passed back as shown; an answer names a thread by its subject. A grouping by it counts each copy of a mail (two connectors on one mailbox hold two) |
 | `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
 | `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
@@ -87,6 +93,8 @@ it can combine source fields, no alias lands a source's own field name on it
 (`story_points` is not another name of `points`): `describe` looks that
 name up in the attribute catalog, where the source's own field keeps its
 exact name.
+
+**Mail fields.** The six fields above and `subject` are `lazy`: the tool's base text leaves them out and points to `describe=["MAIL"]`, which lists the fields only that record type has, from the registry (no data, so no access check), with the recipes: mail involving an address is an `any_of` of `sender_address` and `recipient_address` (no `participant` field); a company name is not a domain. Every one of them is unknown for a record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors), and for a mail whose row has no `mail` part. For the six, absent is unknown, never "none", and `missing` is unknown too; an empty stored text (a `threadId` the source gave none for) is not stored, in the evaluator and in every store's prune alike. One reader, `record_fields.recipients_may_be_missing`, says whether a mail's stored recipients may lack one it has: a recipient list (`toAddresses`, `ccAddresses`, `recipientDomains`) is absent or at the writers' cut (`MAIL_RECIPIENTS_STORED_MAX`), or the mail's `recipientsPartial` mark (To or Cc named an entry that is not an address) is not false. The mark is read only once the mail schema stores it (`RECIPIENTS_PARTIAL_STORED`, off until then, since an unwritten mark would make every mail partial). On such a mail a `recipient_address` or `recipient_domain` hit is a hit and no hit is unknown, never a miss; every store's prune keeps it (all three lists stored, none at the cut, and the mark false, before a mail is dropped); and a grouping by either field says more groups may exist only when a row in hand is such a mail. `subject` keeps its own rule (its row above): on a mail of a connector that answers mail fields, an empty subject is no subject, so `missing: true` matches it and a subject value does not. With members' emails hidden (`HIDE_EMAIL`), a grouping or describe of `sender_address` or `recipient_address` is refused (it would list every address among the matches); a typed address still filters. Bcc is in no field, pushdown key or index term: a mail is read only by its mailbox's audience, and only the sender's copy holds Bcc. `content_state` reads a mail's `Mail.isDraft` where the record stores no state: `draft`, else `current`, so a draft is `content_state: draft` (no `draft` field); unknown where the flag is not stored or the connector answers no mail field.
 
 **A file's own facts.** `extension`, `size_bytes` and `mime_type` are what
 every file connector already stores for a `FILE` record, so they need no
@@ -290,6 +298,20 @@ padded or decomposed label is never pruned while the evaluator counts it.
 A negated condition, or one inside `any_of`, pushes nothing; the one exception is
 an `any_of` whose every branch needs an attribute key, pushed as
 `any_attributes` (the claim maps hold one of the keys, or were never read).
+
+A top-level `in` on a mail field a store can compare whole (`sender_address`,
+`sender_domain`, `recipient_address`, `recipient_domain`, `has_attachment`,
+`thread`) is pushed as `mail`: a mail is dropped only when its Mail node stores
+every property the condition reads, none of them holds an asked value (in the
+stored form, compared exactly), no list among them is at the cut, and its
+connector answers mail fields; every other record stays. `thread` goes down as
+its two halves, each a superset of the keys asked, and each drops a mail only where the other half is stored too (`held`): a mail with either half blank composes no thread, so it is unknown, not a miss. An `any_of` whose every
+branch is one of these (mail involving an address) goes down as their union,
+`any_mail`: dropped only when a known miss on every branch. `subject` stays in
+the evaluator (case-folded, with the connectors' placeholders). A question that
+names a mail field at the top level, in its grouping or aggregate, or in an
+`any_of` of mail fields alone, and names no record type, scans mail records only
+(`record_types`), as file fields do.
 The prune is a
 per-candidate check on the type node of records the indexed conditions
 already selected, so no index on `stateCategory` is added: the scan is
@@ -816,7 +838,7 @@ timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
 targetAt, completedAt, stateCategory, from the Project type node), `pullRequest`
-(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `mail` (subject, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
+(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `mail` (subject, fromAddress, fromDomain, toAddresses, ccAddresses, recipientDomains, hasAttachments, isDraft, mailboxId, threadId, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's

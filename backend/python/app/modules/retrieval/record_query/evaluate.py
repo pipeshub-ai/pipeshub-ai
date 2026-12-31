@@ -30,6 +30,7 @@ from app.connectors.core.base.data_processor.commenters import (
 )
 from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
 from app.connectors.core.base.data_processor.stated_assignees import states_assignees
+from app.models.content_state import ContentState
 from app.models.entities import pull_request_state_category
 from app.models.work_state import StateCategory, state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
@@ -49,6 +50,10 @@ from app.modules.retrieval.record_fields import (
     FIELDS,
     INTERNAL_FIELDS,
     LIST_FIELDS,
+    MAIL_CUT_LISTS,
+    MAIL_EXACT_FIELDS,
+    MAIL_RECIPIENT_PROPERTIES,
+    MAIL_TYPES,
     ROLE_EDGES,
     ROLE_OF_EDGE,
     ROW_SECTIONS,
@@ -57,7 +62,9 @@ from app.modules.retrieval.record_fields import (
     Store,
     answers_mail_fields,
     holds_one_person_in_role,
+    recipients_may_be_missing,
     subject_or_none,
+    thread_key,
     writers_may_lack_edges,
 )
 from app.modules.retrieval.record_fields import field as field_spec
@@ -217,10 +224,14 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
             return None
     if name == "state_category":
         return state_category(row)
+    if name == CONTENT_STATE and (drafted := _mail_content_state(row)) is not None:
+        return drafted
     if _mail_field(name) and not answers_mail_fields(stored_value(row, FIELDS["source"])):
         return None
     if name == "subject":
         return subject_or_none(stored_value(row, FIELDS["subject"]))
+    if name in _COMPOSED_MAIL:
+        return _COMPOSED_MAIL[name](row.get(ROW_SECTIONS[Store.MAIL]) or {}) if _of_types(FIELDS[name], row) else None
     spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
     if spec is None:
         raise KeyError(name)
@@ -250,6 +261,52 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
 def _mail_field(name: str | None) -> bool:
     spec = FIELDS.get(name or "")
     return spec is not None and spec.store is Store.MAIL
+
+
+def _recipients(mail: Mapping[str, Any]) -> list[str] | None:
+    """To and Cc together; not known unless both lists are stored (a writer that could not read one leaves it out)."""
+    lists = [mail.get(p) for p in MAIL_RECIPIENT_PROPERTIES]
+    if not all(isinstance(v, list) for v in lists):
+        return None
+    return list(dict.fromkeys(str(v) for part in lists for v in part if v))
+
+
+def _has_attachment(mail: Mapping[str, Any]) -> str | None:
+    value = mail.get("hasAttachments")
+    return None if not isinstance(value, bool) else ("TRUE" if value else "FALSE")
+
+
+# Mail fields read from more than one stored property, or not as stored.
+_COMPOSED_MAIL = {
+    "recipient_address": _recipients,
+    "has_attachment": _has_attachment,
+    "thread": lambda mail: thread_key(mail.get("mailboxId"), mail.get("threadId")),
+}
+
+
+def _mail_content_state(row: Row) -> str | None:
+    """A mail's content state from its own draft flag, where the record stores none: a draft, else current. None for
+    any other record, a mail whose connector answers no mail field, or one whose draft flag is not stored."""
+    if stored_value(row, FIELDS[CONTENT_STATE]) or stored_value(row, FIELDS["record_type"]) not in MAIL_TYPES:
+        return None
+    if not answers_mail_fields(stored_value(row, FIELDS["source"])):
+        return None
+    drafted = (row.get(ROW_SECTIONS[Store.MAIL]) or {}).get("isDraft")
+    if not isinstance(drafted, bool):
+        return None
+    return ContentState.DRAFT.value if drafted else ContentState.CURRENT.value
+
+
+def _cut(row: Row) -> bool:
+    """Whether the mail's stored recipients may lack one it has (``recipients_may_be_missing``)."""
+    return recipients_may_be_missing(row.get(ROW_SECTIONS[Store.MAIL]) or {})
+
+
+def _mail_in(cond: FieldCondition, value: Any) -> bool:  # noqa: ANN401 - a value or a list, as field_value read it
+    """Whether a mail field's value is one asked: compared whole in the stored form, case kept (a thread id is the
+    source's own), as the providers compare it."""
+    wanted = set(cond.in_ or ())
+    return bool(wanted & set(value)) if isinstance(value, list) else value in wanted
 
 
 SIZE_BYTES = "size_bytes"
@@ -364,6 +421,12 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
             return Verdict(None, frozenset({cond.field}))
         # Sync writes these fields: a record that holds none has no value, so no value or range can match it.
         return Verdict(False, absent=frozenset({cond.field}))
+    if cond.in_ is not None and cond.field in MAIL_EXACT_FIELDS:
+        if _mail_in(cond, value):
+            return Verdict(True)
+        if cond.field in MAIL_CUT_LISTS and _cut(row):
+            return Verdict(None, frozenset({cond.field}))
+        return Verdict(False, absent=frozenset() if value else frozenset({cond.field}))
     if cond.in_ is not None:
         case = keyword_case(spec.kind)
         wanted = keyword_set(cond.in_, case)
@@ -404,7 +467,8 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
     if value is None:
         value = field_value(row, name)
     if value is not None:
-        return False
+        # No recipient stored is not "none" where the stored lists may lack one.
+        return (value == [] and name in MAIL_CUT_LISTS and _of_types(FIELDS[name], row) and _cut(row))
     spec = field_spec(name)
     if _may_be_unknown(spec) and _of_types(spec, row) and _not_written(spec, row):
         return True
@@ -936,6 +1000,9 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     if is_attribute_key(name):
         return attr.is_unknown(row, name)
     spec = field_spec(name)
+    if name in MAIL_CUT_LISTS and _of_types(FIELDS[name], row) and _cut(row):
+        # A recipient the stored lists do not hold may be a group of its own.
+        return True
     return field_value(row, name) is None and _not_written(spec, row)
 
 
