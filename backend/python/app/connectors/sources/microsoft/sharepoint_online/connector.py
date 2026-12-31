@@ -131,6 +131,7 @@ from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
 )
 from app.connectors.sources.microsoft.common.apps import SharePointOnlineApp
+from app.connectors.sources.microsoft.common.graph_models import load_graph_models
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
@@ -1208,6 +1209,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 ) from token_error
             raise ValueError(f"Unable to acquire a SharePoint access token: {sanitized_error}") from token_error
 
+        # Not with the optional region lookup below: a load that fails has to fail the start, so that it is tried again.
+        await load_graph_models()
         # Initialize Graph Client
         self.client = GraphServiceClient(
             request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)

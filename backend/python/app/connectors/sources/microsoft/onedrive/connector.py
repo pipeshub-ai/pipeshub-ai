@@ -114,6 +114,7 @@ from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
 )
 from app.connectors.sources.microsoft.common.apps import OneDriveApp
+from app.connectors.sources.microsoft.common.graph_models import load_graph_models
 from app.connectors.sources.microsoft.common.graph_people import source_person
 from app.connectors.sources.microsoft.common.msgraph_client import (
     MSGraphClient,
@@ -679,6 +680,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             )
             raise ValueError(f"Failed to initialize OneDrive credential: {sanitize_azure_error(token_error)}")
 
+        await load_graph_models()
         self.client = GraphServiceClient(
             request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)
         )

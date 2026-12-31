@@ -201,6 +201,7 @@ class TestOutlookConnectorInitMethod:
         with patch("app.connectors.sources.microsoft.outlook.connector.ExternalMSGraphClient") as mock_ext_client, \
              patch("app.connectors.sources.microsoft.outlook.connector.OutlookCalendarContactsDataSource"), \
              patch("app.connectors.sources.microsoft.outlook.connector.UsersGroupsDataSource"), \
+             patch("app.connectors.sources.microsoft.outlook.connector.load_graph_models", new_callable=AsyncMock) as mock_load, \
              patch("app.connectors.sources.microsoft.outlook.connector.load_connector_filters", new_callable=AsyncMock) as mock_filters:
             mock_filters.return_value = (MagicMock(), MagicMock())
             mock_ext_client.build_with_config = MagicMock()
@@ -210,6 +211,7 @@ class TestOutlookConnectorInitMethod:
 
             result = await connector.init()
             assert result is True
+            mock_load.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_init_failure_no_config(self):

@@ -101,7 +101,9 @@ class TestInit:
             "app.connectors.sources.microsoft.outlook_individual.connector.ExternalMSGraphClient"
         ) as mock_external, patch(
             "app.connectors.sources.microsoft.outlook_individual.connector.OutlookCalendarContactsDataSource"
-        ) as mock_data_source:
+        ) as mock_data_source, patch(
+            "app.connectors.sources.microsoft.outlook_individual.connector.load_graph_models", new_callable=AsyncMock
+        ) as mock_load:
             delegated_instance = MagicMock()
             external_instance = MagicMock()
             data_source_instance = MagicMock()
@@ -112,6 +114,7 @@ class TestInit:
             result = await connector.init()
 
         assert result is True
+        mock_load.assert_awaited_once()
         assert connector.created_by == "u-1"
         assert connector.creator_email == "user@test.com"
         assert connector.external_client == external_instance

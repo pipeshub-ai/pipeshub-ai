@@ -24507,6 +24507,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             """
             count_result = await self.client.execute_query(count_query, parameters=params, txn_id=transaction)
             total_count = count_result[0]["total"] if count_result else 0
+            if not total_count:
+                # The page asks the same conditions: nothing counted, nothing to read.
+                self.logger.info("Found 0 connector instances (total: 0)")
+                return [], 0
 
             # Main query with pagination
             main_query = f"""

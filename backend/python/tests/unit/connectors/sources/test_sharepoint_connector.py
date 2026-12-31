@@ -316,6 +316,48 @@ class TestSharePointConnectorInitMethod:
             assert result is True
             assert connector.sharepoint_domain == "https://contoso.sharepoint.com"
 
+    @pytest.mark.asyncio
+    async def test_init_loads_the_graph_models_before_the_first_graph_read(self) -> None:
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value={
+            "auth": {
+                "tenantId": "t1",
+                "clientId": "c1",
+                "clientSecret": "s1",
+                "sharepointDomain": "https://contoso.sharepoint.com",
+            }
+        })
+        connector._get_sharepoint_access_token = AsyncMock(return_value="fake-sharepoint-token")
+        steps: list[str] = []
+
+        async def load() -> None:
+            steps.append("models loaded")
+
+        async def read_root_site(**_kwargs: object) -> MagicMock:
+            steps.append("root site read")
+            site = MagicMock()
+            site.site_collection.data_location_code = "NAM"
+            return site
+
+        module = "app.connectors.sources.microsoft.sharepoint_online.connector"
+        with patch(f"{module}.ClientSecretCredential", return_value=AsyncMock()), \
+             patch(f"{module}.GraphServiceClient") as mock_graph, \
+             patch(f"{module}.MSGraphClient"), \
+             patch(f"{module}.load_graph_models", load):
+            mock_graph.return_value.sites.by_site_id.return_value.get = read_root_site
+
+            assert await connector.init() is True
+
+        assert steps == ["models loaded", "root site read"]
+        assert connector.tenant_region == "NAM"
+
+        with patch(f"{module}.ClientSecretCredential", return_value=AsyncMock()), \
+             patch(f"{module}.GraphServiceClient"), \
+             patch(f"{module}.MSGraphClient"), \
+             patch(f"{module}.load_graph_models", AsyncMock(side_effect=ImportError("no such model"))), \
+             pytest.raises(ImportError):
+            await connector.init()
+
 
 # ===========================================================================
 # SharePointConnector.cleanup

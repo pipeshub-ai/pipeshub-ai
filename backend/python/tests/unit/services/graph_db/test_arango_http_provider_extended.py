@@ -712,7 +712,7 @@ class TestGetFilteredConnectorInstances:
     @pytest.mark.asyncio
     async def test_configured_and_agent_filters_go_into_both_the_count_and_the_page(self, connected_provider) -> None:
         """The total and the page must both leave out unconfigured or agent-off connectors."""
-        connected_provider.execute_query = AsyncMock(side_effect=[[0], []])
+        connected_provider.execute_query = AsyncMock(side_effect=[[1], []])
 
         await connected_provider.get_filtered_connector_instances(
             collection="apps", edge_collection="orgAppRelation",
@@ -730,7 +730,7 @@ class TestGetFilteredConnectorInstances:
     @pytest.mark.asyncio
     async def test_only_the_page_query_is_sorted_with_a_tie_break(self, connected_provider) -> None:
         """Pages are a stable slice; the count needs no order."""
-        connected_provider.execute_query = AsyncMock(side_effect=[[0], []])
+        connected_provider.execute_query = AsyncMock(side_effect=[[1], []])
 
         await connected_provider.get_filtered_connector_instances(
             collection="apps", edge_collection="orgAppRelation",
@@ -742,8 +742,19 @@ class TestGetFilteredConnectorInstances:
         assert "SORT doc.createdAtTimestamp DESC, doc._key" in page_call.args[0]
 
     @pytest.mark.asyncio
+    async def test_a_count_of_zero_reads_no_page(self, connected_provider) -> None:
+        connected_provider.execute_query = AsyncMock(return_value=[0])
+
+        assert await connected_provider.get_filtered_connector_instances(
+            collection="apps", edge_collection="orgAppRelation",
+            org_id="org1", user_id="user1", raise_on_error=True,
+        ) == ([], 0)
+
+        connected_provider.execute_query.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_registered_types_limit_both_the_count_and_the_page(self, connected_provider) -> None:
-        connected_provider.execute_query = AsyncMock(side_effect=[[0], []])
+        connected_provider.execute_query = AsyncMock(side_effect=[[1], []])
 
         await connected_provider.get_filtered_connector_instances(
             collection="apps", edge_collection="orgAppRelation",
