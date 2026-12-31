@@ -38,6 +38,7 @@ jobs:
     outputs:
       node_build: ${{ steps.changes.outputs.node_build }}
       loadtest: ${{ steps.changes.outputs.loadtest }}
+      installer_macos: ${{ steps.changes.outputs.installer_macos }}
       frontend: ${{ steps.changes.outputs.frontend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -548,6 +549,53 @@ jobs:
       - name: An upgrade stops the app before the migration job and starts it after
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/compose_migrate_order_test.sh
+
+  # The installer runs on macOS too, whose bash (3.2) and sed, stat and tr differ from Linux's. No Docker daemon there:
+  # the suites use stand-ins, and need the docker command and Compose only to read Compose files.
+  installer-macos:
+    name: Installer tests on macOS
+    needs: [rerun-gate, changes]
+    if: needs.changes.outputs.installer_macos == 'true' && !contains(needs.rerun-gate.outputs.passed, '"installer-macos"')
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The day-2 suite installs from the released tags.
+          fetch-depth: 0
+
+      - name: Install the docker command and Compose
+        env:
+          DOCKER_VERSION: 29.10.2
+          DOCKER_SHA256: d014808f55a299eb8f61c8c13c47fc673bf8092a92ff87c48b33dc975fe895f6
+          COMPOSE_VERSION: v2.40.3
+          COMPOSE_SHA256: 8cd7eb5f95bacb536cc407111662e2c205d67d9abfea5dcb8400be8418db60d1
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o docker.tgz "https://download.docker.com/mac/static/stable/aarch64/docker-${DOCKER_VERSION}.tgz"
+          echo "$DOCKER_SHA256  docker.tgz" | shasum -a 256 -c
+          curl -fsSL --retry 3 -o docker-compose "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-darwin-aarch64"
+          echo "$COMPOSE_SHA256  docker-compose" | shasum -a 256 -c
+          mkdir -p "$HOME/.docker/cli-plugins"
+          install -m 755 docker-compose "$HOME/.docker/cli-plugins/docker-compose"
+          tar -xzf docker.tgz docker/docker
+          echo "$RUNNER_TEMP/docker" >> "$GITHUB_PATH"
+          docker/docker compose version
+
+      # /bin/bash is macOS's own 3.2, which is what people run the installer with.
+      - name: Coding engine installer tests
+        run: /bin/bash deployment/docker-compose/tests/engines_installer_test.sh
+
+      - name: Offline bundle tests
+        run: /bin/bash deployment/docker-compose/tests/offline_bundle_test.sh
+
+      - name: Installer unit tests
+        run: /bin/bash deployment/docker-compose/tests/installer_test.sh
+
+      - name: Installer upgrade and day-2 command tests
+        run: /bin/bash deployment/docker-compose/tests/installer_day2_test.sh
 
   workflow-lint:
     name: Lint GitHub Actions workflows

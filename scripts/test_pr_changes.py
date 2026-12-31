@@ -944,6 +944,17 @@ def _shards_executing_each_file() -> dict[Path, set[str]]:
 class TestLoadtestJob(unittest.TestCase):
     """The load-test harness's tests run on a pull request that changes the harness."""
 
+    def test_installer_macos_output(self) -> None:
+        for path in ("install.sh", "deployment/docker-compose/install.sh", "deployment/docker-compose/docker-compose.yml",
+                     "deployment/docker-compose/tests/installer_day2_test.sh", ".github/workflows/main.yml"):
+            self.assertIn("installer_macos", runs(path), path)
+        for path in ("deployment/helm/pipeshub-ai/values.yaml", "deployment/docker-compose/tests/pg_fault_soak_guard_test.sh",
+                     "backend/python/app/main.py"):
+            self.assertNotIn("installer_macos", runs(path), path)
+        jobs = yaml.safe_load((ROOT / ".github/workflows/main.yml").read_text(encoding="utf-8"))["jobs"]
+        self.assertEqual(jobs["changes"]["outputs"]["installer_macos"], "${{ steps.changes.outputs.installer_macos }}")
+        self.assertIn("needs.changes.outputs.installer_macos == 'true'", jobs["installer-macos"]["if"])
+
     def test_loadtest_output(self) -> None:
         self.assertIn("loadtest", runs("loadtest/lt/soak.py"))
         self.assertIn("loadtest", runs("loadtest/tests/test_series.py"))
