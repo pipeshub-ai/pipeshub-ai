@@ -1,6 +1,6 @@
 import type { JournalEvent } from '../domain/journal';
 import { MEMORY_RECALLED_EVENT } from '../domain/memory';
-import { sourcesReadOfRun } from '../domain/sources-read';
+import { readByAsker, sourcesReadOfRun } from '../domain/sources-read';
 import { LIVE_RECORD_ID_PREFIX } from './citation-source';
 import { spawnedChildren } from '../domain/turn-labels';
 
@@ -22,7 +22,7 @@ export const readByActor = (event: JournalEvent, runId: string): string[] => {
 export const readAsAgentBy = (event: JournalEvent, runId: string): string[] => {
   if (event.type !== CITATIONS_EVENT) return [];
   const read = sourcesReadOfRun([event], runId);
-  return read?.asAgent === true ? read.recordIds : [];
+  return read?.asAgent === true ? readByAsker(read) : [];
 };
 
 /**

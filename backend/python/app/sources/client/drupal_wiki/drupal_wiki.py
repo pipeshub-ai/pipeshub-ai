@@ -1,3 +1,5 @@
+import asyncio
+import json
 import logging
 import re
 from dataclasses import asdict, dataclass
@@ -9,6 +11,8 @@ import httpx
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
+from app.sources.client.http.http_request import HTTPRequest
+from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
 from app.utils.error_class import error_text
@@ -25,6 +29,8 @@ ACCEPT_HEADER = "application/json"
 _API_SUFFIXES = ("/api/rest", "/api/spec", "/api")
 # Refuses every cookie, so no request carries one.
 _NO_COOKIES = DefaultCookiePolicy(allowed_domains=[])
+# One request with all its tries. Four of them, each silent for 30 s, and the longest waits between them take 300 s.
+REQUEST_TIME_LIMIT_S = 600.0
 
 
 def normalize_personal_access_token(token: str) -> str:
@@ -113,6 +119,12 @@ def text_reason(text: object) -> str:
     """A short reason from a non-JSON body: an HTML page's title, else its leading text."""
     if not isinstance(text, str) or not text.strip():
         return ""
+    if text.lstrip()[0] in "{[":
+        try:
+            json.loads(text)
+        except ValueError:
+            # An answer cut off on its way. Its leading text is what the wiki holds, names included, not a reason.
+            return f"broken JSON, {len(text)} characters"
     title = _HTML_TITLE.search(text)
     if title and title.group(1).strip():
         return _clean(title.group(1))
@@ -222,6 +234,16 @@ class DrupalWikiRESTClientViaToken(HTTPClient):
         """
         if request.url.host != urlparse(self.base_url).hostname:
             _ = await vetted_addresses(request.url.host)
+
+    async def execute(self, request: HTTPRequest, **kwargs: object) -> HTTPResponse:
+        """The timeout starts again with every byte received, so an answer that only trickles in would never end."""
+        try:
+            async with asyncio.timeout(REQUEST_TIME_LIMIT_S) as limit:
+                return await super().execute(request, **kwargs)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            raise httpx.ReadTimeout(f"no complete answer within {REQUEST_TIME_LIMIT_S:.0f} s") from None
 
     def get_base_url(self) -> str:
         return self.base_url

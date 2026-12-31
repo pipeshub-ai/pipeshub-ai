@@ -284,7 +284,12 @@ async def run_gateway(port: int | None = None) -> None:
     # worker's: from here every exit, a startup step that fails included, reaches the ``finally`` that stops it.
     metering = run_usage()
     await metering.start(config_service)
+    chat_watch = None
     try:
+        # An engine's run answers a person: indexing steps back on the model it uses.
+        from app.services.llm_gateway.chat_presence import bind_and_watch_chat
+
+        chat_watch = await bind_and_watch_chat(config_service, services.logger())
         gateway = await create_gateway(config_service, container=services, usage=metering.gateway_usage())
         server = ModelGatewayServer(
             gateway,
@@ -315,6 +320,8 @@ async def run_gateway(port: int | None = None) -> None:
     finally:
         # Last: the calls the server drained have recorded their usage.
         await metering.stop()
+        if chat_watch is not None:
+            await chat_watch.close()
         shutdown = cast("object", services.shutdown_resources())  # pyright: ignore[reportUnknownMemberType]
         if asyncio.iscoroutine(shutdown):
             await shutdown

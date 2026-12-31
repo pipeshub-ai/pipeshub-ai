@@ -13,6 +13,7 @@ import { serverReason } from '../../utils/failure-messages';
 import type { ConnectorInstance, PermissionFilter, PermissionFilterMode, PermissionStatus } from '../../types';
 
 const MAX_WARNINGS = 5;
+const MAX_NAMES = 10;
 const REFRESH_MS = 30_000;
 const FILTER_MODES: PermissionFilterMode[] = ['inherit', 'legacy', 'scopes'];
 
@@ -46,6 +47,45 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
+type Warning = PermissionStatus['warnings'][number];
+
+/** One warning of the connector, worded by its code; a code this build does not know is worded as hidden items. */
+function WarningText({ warning }: { warning: Warning }) {
+  const { t } = useTranslation();
+  const [allNames, setAllNames] = useState(false);
+  const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.attention.${key}`, o);
+
+  if (warning.code === 'github_people_unread') return <Text size="2">{k('peopleUnread')}</Text>;
+  if (warning.code === 'github_people_not_linked') {
+    const people = warning.people ?? [];
+    const count = warning.items ?? people.length;
+    const shown = allNames ? people : people.slice(0, MAX_NAMES);
+    const names = shown.join(', ');
+    return (
+      <Flex direction="column" gap="1">
+        <Text size="2">{k('people', { count })}</Text>
+        {shown.length > 0 && (
+          <Text size="2" style={{ overflowWrap: 'anywhere' }}>
+            {shown.length < count ? k('peopleNamesFirst', { shown: shown.length, names }) : k('peopleNames', { names })}
+          </Text>
+        )}
+        {shown.length < people.length && (
+          <Button size="1" variant="ghost" style={{ alignSelf: 'start', minHeight: 44 }} onClick={() => setAllNames(true)}>
+            {k('showAll', { count: people.length - shown.length })}
+          </Button>
+        )}
+        <Text size="2">{k('peopleFix')}</Text>
+      </Flex>
+    );
+  }
+  return (
+    <Text size="2">
+      {warning.container && warning.items ? k('warning', { items: warning.items, container: warning.container }) : k('warningNoContainer')}
+      {warning.fix?.permission && warning.fix?.vendor && ` ${k('fix', { permission: warning.fix.permission, vendor: warning.fix.vendor })}`}
+    </Text>
+  );
+}
+
 /** The admin-only permission status of a team connector; Overview and Settings share it through SWR's cache. */
 function usePermissionStatus(instance: ConnectorInstance) {
   const isAdmin = useUserStore(selectIsAdmin) === true;
@@ -60,8 +100,8 @@ function usePermissionStatus(instance: ConnectorInstance) {
 
 /**
  * Admin-only notice on a connector's Overview, shown only when permissions need someone: folders hidden while an
- * update finishes, items hidden because the sync account cannot read their permissions, or a last refresh that failed
- * (access removed in the source may still be open here). When all is current it renders nothing; the last sync and its
+ * update finishes, items hidden because the sync account cannot read their permissions, people the sync could not link,
+ * or a last refresh that failed (access removed in the source may still be open here). When all is current it renders nothing; the last sync and its
  * time are on the connector card, and "Sync now" is in Records status.
  */
 export function PermissionFreshness({ instance }: { instance: ConnectorInstance }) {
@@ -107,10 +147,7 @@ export function PermissionFreshness({ instance }: { instance: ConnectorInstance 
                 ))}
                 {shown.map((w, i) => (
                   <li key={`${w.code}-${i}`}>
-                    <Text size="2">
-                      {w.container && w.items ? k('attention.warning', { items: w.items, container: w.container }) : k('attention.warningNoContainer')}
-                      {w.fix?.permission && w.fix?.vendor && ` ${k('attention.fix', { permission: w.fix.permission, vendor: w.fix.vendor })}`}
-                    </Text>
+                    <WarningText warning={w} />
                   </li>
                 ))}
               </ul>

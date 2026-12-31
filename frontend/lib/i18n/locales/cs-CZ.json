@@ -1264,11 +1264,11 @@
       "sourceDeleted": "Tato odpověď je skrytá, protože asistent pro ni přečetl zdroj, který byl mezitím smazán. Zeptejte se znovu a dostanete odpověď z toho, co můžete otevřít teď.",
       "lostReader": "Tato odpověď je skrytá, protože použila zdroj, ke kterému nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce.",
       "notTheirs": {
-        "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte.",
+        "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte. Položte otázku sami a dostanete odpověď z toho, co můžete otevřít.",
         "agent": "Tato odpověď je skrytá, protože použila agenta, kterého nemůžete používat.",
         "deleted": "Tato odpověď je skrytá, protože zdroj, který použila, byl smazán.",
         "stopped": "Osoba, která se ptala, tuto odpověď zastavila.",
-        "sourcesNotKnown": "Tuto odpověď nevidí všichni v tomto chatu, protože její zdroje nejsou známé."
+        "sourcesNotKnown": "Tuto odpověď nevidí všichni v tomto chatu, protože její zdroje nejsou známé. Položte otázku sami a dostanete odpověď z toho, co můžete otevřít."
       },
       "unconfirmed": "Nepodařilo se ověřit váš přístup ke zdrojům, které tato odpověď použila, proto je zatím skrytá. Zkuste to za chvíli znovu.",
       "askAgain": "Zeptat se znovu"
@@ -5721,6 +5721,7 @@
         "recordHint": "Hledejte podle názvu, nebo vložte ID položky. Hledání ukazuje jen položky, které můžete otevřít.",
         "recordSearching": "Hledání...",
         "recordSearchFailed": "Hledání se nezdařilo. ID položky můžete i tak vložit.",
+        "recordNoneReadable": "Sami v tomto konektoru nemůžete nic otevřít, takže není z čeho vybírat. Obvykle to znamená, že váš vlastní účet ve zdroji není propojený. Chcete-li někoho zkontrolovat, požádejte osobu, která položku může otevřít, o její odkaz v PipesHubu a vložte sem ID položky z tohoto odkazu.",
         "recordNoMatches": "Neodpovídá nic, co můžete otevřít. ID položky můžete přesto vložit.",
         "recordMatches": "Nalezené položky",
         "check": "Zkontrolovat",
@@ -5826,6 +5827,14 @@
           "fix": "Řešení: udělte synchronizačnímu účtu v {{vendor}} oprávnění {{permission}} a poté zvolte Sync now.",
           "showAll": "Zobrazit dalších {{count}}",
           "warningNoContainer": "Některé položky jsou skryté, protože synchronizační účet nemůže přečíst jejich oprávnění.",
+          "people_one": "{{count}} osobu z GitHubu se nepodařilo propojit, protože GitHub neukazuje její e-mailovou adresu. Z tohoto konektoru nevidí nic.",
+          "people_few": "{{count}} osoby z GitHubu se nepodařilo propojit, protože GitHub neukazuje jejich e-mailovou adresu. Z tohoto konektoru nevidí nic.",
+          "people_many": "{{count}} osoby z GitHubu se nepodařilo propojit, protože GitHub neukazuje jejich e-mailovou adresu. Z tohoto konektoru nevidí nic.",
+          "people_other": "{{count}} osob z GitHubu se nepodařilo propojit, protože GitHub neukazuje jejich e-mailovou adresu. Z tohoto konektoru nevidí nic.",
+          "peopleNames": "Jména na GitHubu: {{names}}",
+          "peopleNamesFirst": "Prvních {{shown}} jmen na GitHubu: {{names}}",
+          "peopleFix": "Řešení: ověřte doménu své firmy v organizaci na GitHubu a připojte se účtem vlastníka organizace. Nebo požádejte každou osobu, aby ve svém profilu na GitHubu zobrazila e-mailovou adresu; u externích spolupracovníků je to jediná možnost. Musí to být adresa, kterou používá v PipesHubu, a může trvat den, než se projeví.",
+          "peopleUnread": "Poslední synchronizace nedokázala načíst všechny osoby z GitHubu, takže mohou být nepropojené i další, které zde nejsou uvedeny. Příští synchronizace to zkusí znovu. Pokud toto upozornění přetrvá, připojte se účtem vlastníka organizace.",
           "rebuild": "Index oprávnění tohoto konektoru je nutné zcela znovu vytvořit. Do té doby vyhledávání kontroluje každý výsledek, takže kvůli tomu nic není skryto.",
           "unfinished": "Změna oprávnění neskončila čistě. Požádejte provozovatele PipesHub o kontrolu indexu oprávnění tohoto konektoru.",
           "stale": "Některé položky rychlejší vyhledávání nemohlo zkontrolovat, a jsou proto nalezeny klasickým vyhledáváním.",
