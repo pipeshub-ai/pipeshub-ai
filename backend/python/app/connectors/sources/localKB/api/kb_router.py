@@ -19,6 +19,7 @@ from app.api.connection_limit import (
     keep_path_inside_connection,
     page_inside_connection,
     refuse_new_source_with_connection_limit,
+    refuse_new_version_outside_connection,
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import (
@@ -1404,6 +1405,10 @@ async def update_record(
         if not result or result.get("success") is False:
             _raise_refusal(result)
         if check_only:
+            # Asked before a new version of the file is stored; a rename alone sends no check.
+            await refuse_new_version_outside_connection(
+                request, request.app.state.graph_provider, _bound_org_id() or "", user_id, record_id,
+            )
             return JSONResponse({"success": True})
 
         # Publish update event

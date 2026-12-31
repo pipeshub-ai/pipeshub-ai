@@ -55,21 +55,17 @@ export const assertLimitedUpload = async (
 };
 
 /**
- * A new version of a file whose collection the record answer does not name, because the app's limit leaves it out.
- * `parentNodeId` is in that answer only when the folder above the file is inside the limit, so a limit that names just
- * the file never uploads. The check-only update then asks the limit, the person's role, the record's state and the name,
- * and saves nothing.
+ * A new version of a file whose collection the record answer does not name, because the app's limit leaves it out. The
+ * check-only update asks the limit about the folder the file is in now, the person's role, the record's state and the
+ * name, and saves nothing.
  */
 export const assertLimitedReplace = async (
   connectorBackend: string,
   recordId: string,
-  parentNodeId: string | null | undefined,
   updates: { recordName?: string },
   headers: Record<string, string>,
   refused: string,
 ): Promise<void> => {
-  if ((parentNodeId ?? '') === '')
-    throw new ForbiddenError(CONNECTION_OUTSIDE_MESSAGE);
   const response = await executeConnectorCommand(
     `${connectorBackend}/api/v1/kb/record/${encodeURIComponent(recordId)}`,
     HttpMethod.PUT,

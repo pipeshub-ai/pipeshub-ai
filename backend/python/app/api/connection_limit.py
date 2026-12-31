@@ -145,6 +145,23 @@ async def refuse_outside_connection(
         raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
 
 
+async def refuse_new_version_outside_connection(
+    request: Request, graph_provider: IGraphDBProvider, org_id: str, user_id: str, record_id: str,
+) -> None:
+    """403 when the folder the file is in now (at the root, its collection) is outside the calling
+    app's limit: a limit that only names a file reads it and adds no version to it."""
+    if connection_limit(request.state.user) is None:
+        return
+    # None at the root, and when the graph could not say: the collection decides, which admits no more.
+    parent = await graph_provider.get_record_parent_info(record_id)
+    parent_id = (parent or {}).get("id") or (
+        await graph_provider.get_document(record_id, CollectionNames.RECORDS.value) or {}
+    ).get("connectorId")
+    if not parent_id:
+        raise HTTPException(status_code=HttpStatusCode.FORBIDDEN.value, detail=CONNECTION_OUTSIDE_MESSAGE)
+    await refuse_outside_connection(request, graph_provider, org_id, user_id, parent_id, fresh=True)
+
+
 async def refuse_any_connection_limit(request: Request) -> None:
     """Router dependency for a view of the whole organisation, which no limit
     can bound: a connected app that is limited to some connections is refused."""

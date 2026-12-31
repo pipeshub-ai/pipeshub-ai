@@ -166,7 +166,7 @@ def read_once_readable(base_url: str, token: str, record_id: str) -> requests.Re
     while True:
         resp = read(base_url, token, record_id)
         if resp.status_code != 403 or time.monotonic() > started + MEMO_SECONDS + 10:
-            logger.info("read by the uploading token: %s after %.0f s", resp.status_code, time.monotonic() - started)
+            logger.info("read by the uploader: %s after %.0f s", resp.status_code, time.monotonic() - started)
             return resp
         assert OUTSIDE_MESSAGE in resp.text, resp.text[:300]
         time.sleep(2)
@@ -251,7 +251,8 @@ class TestOutsideTheFolder:
         status, text, ids = upload(
             base_url, folder_token, tree["kb_a"], tree["picked"], name=name, path=path.format(n=name),
         )
-        assert not ids, f"{status} {text[:400]}"
+        # Refused as a whole, or answered with every file refused: a server error is neither.
+        assert (400 <= status < 500 or status == 200) and not ids, f"{status} {text[:400]}"
         assert records_of(kb_client, tree) == before
 
     def test_a_new_version_of_a_sibling_file_is_refused(self, base_url, folder_token, user_jwt, tree) -> None:  # noqa: F811
@@ -294,6 +295,23 @@ class TestOutsideTheFolder:
         kb_client.move_record(tree["kb_a"], moving, tree["picked"])
         status, text, ids = upload(base_url, token, tree["kb_a"], moving)
         assert status == 200 and ids, f"{status} {text[:300]}"
+
+    @pytest.mark.parametrize("moved", ["the_folder_above", "the_file"])
+    def test_a_file_pick_adds_no_version_once_the_file_left_the_folder(
+        self, base_url, kind, mint, user_jwt, tree, kb_client, moved,  # noqa: F811
+    ) -> None:
+        outer = _folder_id(kb_client.create_folder(tree["kb_a"], f"outer-{moved}-{kind}"))
+        inner = _folder_id(kb_client.create_folder(tree["kb_a"], f"inner-{moved}-{kind}", parent_id=outer))
+        status, text, ids = upload(base_url, user_jwt, tree["kb_a"], inner)
+        assert status == 200 and ids, f"{status} {text[:300]}"
+        token = mint(kind, {"records": [outer, ids[0]]})
+        assert read_once_readable(base_url, token, ids[0]).status_code == 200
+        resp = replace(base_url, token, ids[0], b"# while inside\n")
+        assert resp.status_code == 200, f"{resp.status_code} {resp.text[:400]}"
+        kb_client.move_record(tree["kb_a"], inner if moved == "the_folder_above" else ids[0], None)
+        resp = replace(base_url, token, ids[0], b"# changed\n")
+        assert_refused(resp.status_code, resp.text, OUTSIDE_MESSAGE)
+        assert read(base_url, user_jwt, ids[0]).content == b"# while inside\n"
 
     def test_the_upload_tool_only_reaches_the_root(self, base_url, folder_token, tree, kb_client) -> None:  # noqa: F811
         before = records_of(kb_client, tree)

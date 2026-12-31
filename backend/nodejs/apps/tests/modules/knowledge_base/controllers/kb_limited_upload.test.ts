@@ -137,6 +137,11 @@ for (const [token, user] of Object.entries(TOKENS)) {
       })
     }
 
+    it('asks the folder once, so a folder deleted meanwhile cannot name the collection', async () => {
+      const { calls } = await upload({ [KB]: OUTSIDE, [FOLDER]: OK }, 'folder-1')
+      expect(calls.filter((call) => call === FOLDER)).to.have.length(1)
+    })
+
     it('takes no other 403 of the collection check for the limit', async () => {
       await refused({ [KB]: NO_ROLE }, 403, NO_UPLOAD, 'folder-1')
     })
@@ -189,8 +194,8 @@ for (const [token, user] of Object.entries(TOKENS)) {
       expect(calls.indexOf(CHECK)).to.equal(1)
     })
 
-    it('does not replace a file whose folder is outside the limit, though the file is inside', async () => {
-      await refused({}, { parentNodeId: null }, CONNECTION_OUTSIDE_MESSAGE)
+    it('asks the connector about the folder when the record answer hides it', async () => {
+      await refused({ [CHECK]: OUTSIDE }, { parentNodeId: null }, CONNECTION_OUTSIDE_MESSAGE)
     })
 
     it('keeps the permission message when the person may not write', async () => {

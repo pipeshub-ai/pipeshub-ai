@@ -1276,12 +1276,13 @@ const streamKbUpload = async (opts: {
 const UPLOAD_REFUSED_MESSAGE =
   'You do not have permission to upload to this knowledge base';
 
+/** True when the folder was already asked, as for a connected app that holds only the folder. */
 const assertKbWritePermission = async (
   connectorBackend: string,
   kbId: string,
   headers: Record<string, string>,
   folderId?: string,
-): Promise<void> => {
+): Promise<boolean> => {
   const kbCheckResponse = await executeConnectorCommand(
     `${connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}`,
     HttpMethod.GET,
@@ -1291,13 +1292,14 @@ const assertKbWritePermission = async (
     throw new NotFoundError('Knowledge base not found');
   }
   if (isOutsideConnectionLimit(kbCheckResponse)) {
-    return assertLimitedUpload(
+    await assertLimitedUpload(
       connectorBackend,
       kbId,
       folderId,
       headers,
       UPLOAD_REFUSED_MESSAGE,
     );
+    return true;
   }
   if (kbCheckResponse.statusCode === 403) {
     throw new ForbiddenError(UPLOAD_REFUSED_MESSAGE);
@@ -1314,6 +1316,7 @@ const assertKbWritePermission = async (
   if (kbCheck.status === 'DELETING') {
     throw kbBeingDeleted();
   }
+  return false;
 };
 
 /**
@@ -1358,14 +1361,14 @@ export const uploadRecords =
       }
 
       // Verify KB exists and caller has write permission before touching storage.
-      await assertKbWritePermission(
+      const folderChecked = await assertKbWritePermission(
         appConfig.connectorBackend,
         kbId,
         req.headers as Record<string, string>,
         folderId,
       );
 
-      if (folderId) {
+      if (folderId && !folderChecked) {
         // Validate folder exists and belongs to the KB before creating any placeholders.
         // This turns the silent background failure (which returned 200) into a proper 404/403.
         const validationResponse = await executeConnectorCommand(
@@ -1534,7 +1537,6 @@ export const updateRecord =
           await assertLimitedReplace(
             appConfig.connectorBackend,
             recordId,
-            recordDetail.record?.parentNodeId,
             updatedData,
             req.headers as Record<string, string>,
             UPLOAD_REFUSED_MESSAGE,

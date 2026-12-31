@@ -16,7 +16,7 @@ from app.api.connection_limit import (
     ids_outside_connection_on_restore,
     keep_path_inside_connection,
 )
-from app.connectors.sources.localKB.api.kb_router import move_record
+from app.connectors.sources.localKB.api.kb_router import move_record, update_record
 from app.modules.retrieval import selection_scope
 from app.modules.retrieval.selection_scope import (
     CONNECTION_OUTSIDE_MESSAGE,
@@ -141,3 +141,67 @@ async def test_a_restore_judges_the_folder_as_it_is_now() -> None:
         _request(graph, "POST"), graph, "org-1", "user-1", "kb-1", [], [{"record": {"_key": "gone"}, "parentId": "sub"}],
     )
     assert outside == {"gone"}
+
+
+# The check before a new version of a file is stored: the limit names folder "A" and file "F", which is in "A/B".
+FILE_LIMIT = {"apps": [], "recordGroups": [], "records": ["A", "F"]}
+
+
+async def _check_new_version(graph: AsyncMock, limit: dict | None = FILE_LIMIT) -> None:
+    request = _request(graph, "PUT", "/api/v1/kb/record/{record_id}", record_id="F")
+    request.state.user["knowledgeLimit"] = limit
+    request.body = AsyncMock(return_value=b'{"updates": {}, "checkOnly": true}')
+    request.json = AsyncMock(return_value={"updates": {}, "checkOnly": True})
+    service = AsyncMock()
+    service.update_record.return_value = {"success": True}
+    await keep_path_inside_connection(request)
+    await update_record("F", request, kb_service=service, kafka_service=AsyncMock())
+
+
+def _tree(inside: set[str], parent: str | None) -> AsyncMock:
+    graph = _graph(inside)
+    graph.get_record_parent_info = AsyncMock(return_value={"id": parent, "type": "record"} if parent else None)
+    return graph
+
+
+async def _refused(graph: AsyncMock) -> None:
+    with pytest.raises(HTTPException) as refused:
+        await _check_new_version(graph)
+    assert refused.value.status_code == 403 and refused.value.detail == CONNECTION_OUTSIDE_MESSAGE
+
+
+@pytest.mark.asyncio
+async def test_a_new_version_is_refused_once_the_folder_above_left_the_limit() -> None:
+    inside = {"A", "B", "F"}
+    graph = _tree(inside, "B")
+    await _check_new_version(graph)
+    inside.remove("B")  # B moved out of A; the limit still names F, so F is still read
+    await _refused(graph)
+
+
+@pytest.mark.asyncio
+async def test_a_new_version_is_refused_once_the_file_left_the_folder() -> None:
+    graph = _tree({"A", "B", "F"}, "B")
+    await _check_new_version(graph)
+    graph.get_record_parent_info.return_value = {"id": "C", "type": "record"}
+    await _refused(graph)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parent", [None, "kb-1"])
+async def test_a_file_pick_adds_no_version_at_the_root(parent: str | None) -> None:
+    graph = _tree({"F"}, parent)
+    await _refused(graph)
+
+
+@pytest.mark.asyncio
+async def test_a_new_version_at_the_root_of_a_collection_in_the_limit() -> None:
+    graph = _tree({"F"}, None)
+    await _check_new_version(graph, {"apps": ["kb-1"], "recordGroups": [], "records": []})
+
+
+@pytest.mark.asyncio
+async def test_a_caller_without_a_limit_is_not_asked_where_the_file_is() -> None:
+    graph = _tree(set(), "B")
+    await _check_new_version(graph, None)
+    graph.get_record_parent_info.assert_not_awaited()
