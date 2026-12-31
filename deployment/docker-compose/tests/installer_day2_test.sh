@@ -1689,6 +1689,21 @@ follow; PATH="$real_path"; unset QVOL UPGRADED REAL_CURL
 check_exact "an upgrade to 2.x ends while the steps run: 1.x is not started" "$([[ $rc != 0 ]] && echo stopped) $(grep -c 'NEW args=' <<<"$out")" "stopped 0"
 check "  saying why" "$out" "This install cannot go back"
 check_exact "  and the other upgrade's Compose file stays" "$(tail -n 1 "$work/docker-compose.yml")" "# of the other upgrade"
+# One that has begun to convert the data needs the Compose file no more: it holds the lock, and ends during the download.
+cat >"$TMP_ROOT/race-bin/curl" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$*" == *get.pipeshub.com/install* ]]; then echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; rm -rf .pipeshub-upgrade.lock; fi
+exec "$REAL_CURL" "$@"
+STUB
+for owner in "$$" ""; do
+  stay_folder "steps-locked${owner:+-live}"; export QVOL="$TMP_ROOT/q-steps-locked${owner:+-live}"; mkdir -p "$QVOL" "$work/.pipeshub-upgrade.lock"
+  echo 1.15.5 >"$QVOL/.pipeshub-qdrant-version"; [[ -z "$owner" ]] || echo "$owner" >"$work/.pipeshub-upgrade.lock/owner"; before="$(folder_sum "$work")"
+  export REAL_CURL="$BIN/curl" PATH="$TMP_ROOT/race-bin:$PATH"; follow; PATH="$real_path"; unset QVOL REAL_CURL
+  check_exact "an upgrade is converting the data (its lock ${owner:+has an owner}$([[ -n "$owner" ]] || echo "has no owner yet")): the steps stop" "$([[ $rc != 0 ]] && echo stopped) $(grep -c 'NEW args=' <<<"$out") $(folder_sum "$work")" "stopped 0 $before"
+  check "  saying why" "$out" "an upgrade, backup or restore is running"
+done
+stay_folder steps-dead-lock; with_updater "$work"; mkdir "$work/.pipeshub-upgrade.lock"; echo 99999999 >"$work/.pipeshub-upgrade.lock/owner"; follow
+check_exact "a lock whose run is gone does not stop them" "$rc $(on_old)" "0 1"
 echo "-- the steps look at the search data first --"
 for rec in "version 1.20.2" "opened 1.16.3" "version junk" "version blank" "noread" "mark" "tag" "storage" "exported mark" "commented project" "blanks project" "crlf project"; do
   work_name="steps-${rec//[^a-z0-9]/}"; stay_folder "$work_name"
