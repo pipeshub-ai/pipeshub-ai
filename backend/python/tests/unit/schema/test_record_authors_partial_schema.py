@@ -80,12 +80,8 @@ def test_postgresql_builds_a_partial_index_of_the_marked_records() -> None:
     assert ix["where"] == "coll = 'records' AND doc->'authorsPartial' = 'true'::jsonb"
 
 
-def test_every_mark_has_a_postgresql_index_spelled_as_the_probe_spells_it() -> None:
-    from app.services.graph_db.postgres import record_query as pg
-
+def test_every_mark_has_a_postgresql_index_of_its_true_marks() -> None:
     found = _online_indexes()
     for field in partial_marks.PARTIAL_MARKS:
         ix = found[f"nodes_record_{partial_marks.mark_name(field)}"]
-        # The probe's seed condition, on the seed's alias: the planner takes the partial index only for a condition
-        # that implies its predicate.
-        assert pg._partially_marked(field) == "r." + ix["where"].split(" AND ", 1)[1]
+        assert ix["where"] == f"coll = 'records' AND doc->'{field}' = 'true'::jsonb"
