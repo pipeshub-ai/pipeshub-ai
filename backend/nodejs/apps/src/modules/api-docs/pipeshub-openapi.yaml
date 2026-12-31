@@ -58558,14 +58558,20 @@ paths:
                 $ref: '#/components/schemas/StreamRecordErrorResponse'
         '429':
           description: |
-            The source cannot serve the content yet: it asked for fewer requests, or, for SharePoint, the library's
-            draft settings or the connector's setting to include unpublished files changed and no complete sync has
-            read the library since. When the wait is known, the response carries `Retry-After` (seconds, 300 for the
-            draft settings); retry after that long.
+            The source cannot serve the content yet: it asked for fewer requests, or, for SharePoint, no sync has read the
+            file or page as readers see it now: no complete sync has read the library under its present draft settings and
+            the connector's present setting to include unpublished files, or the stored record still names an older
+            version than the draft that is shown. The app-wide limiter answers its own body. When the wait is known, the
+            response carries `Retry-After` (seconds, 300 for the SharePoint cases); retry after that long.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StreamRecordErrorResponse'
+                anyOf:
+                - $ref: '#/components/schemas/RateLimitErrorResponse'
+                - $ref: '#/components/schemas/StreamRecordErrorResponse'
         '500':
           description: |
             Internal streaming failure, downstream conversion failure, or a 500 answered by the

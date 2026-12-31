@@ -19,6 +19,7 @@ from sharepoint_behaviour_fakes import (
     site_payload,
 )
 from test_sharepoint_draft_sync_worlds import (
+    APPROVER,
     AUTHOR,
     READER,
     SEED,
@@ -161,6 +162,47 @@ async def test_a_file_published_while_its_library_is_read_is_not_counted(make_wo
     monkeypatch.setattr(client, "get_delta_response_sharepoint", published_before_the_last_page)
     assert await _counted(h) == ({"unpublished": 7}, 6), "the run came across it, and it is not left out"
     assert len(h.db.records) == 4
+
+
+async def test_a_draft_named_again_that_cannot_be_read_stays_counted(make_world, monkeypatch) -> None:
+    """The first run counted it on an earlier page: a failed read does not say it was published."""
+    h = await _library(make_world, published=3, never=7)
+    draft, client = list(h.world.files.values())[3], h.connector.msgraph_client
+    listed = client.get_delta_response_sharepoint
+
+    async def refused_before_the_last_page(url: str) -> dict:
+        answer = await listed(url)
+        if answer["next_link"] is None:
+            h.world.fail_item_state = {draft.key}
+            answer["drive_items"] += [i for i in (await listed(url.replace("_8", "_2")))["drive_items"] if i.id == draft.key]
+        return answer
+
+    monkeypatch.setattr(client, "get_delta_response_sharepoint", refused_before_the_last_page)
+    _whole_run(h)
+    await h.connector.run_sync()
+    assert h.connector.full_sync_coverage().read_failed
+    assert h.connector.last_sync_summary["unpublished"] == 7
+
+
+async def test_a_draft_deleted_before_the_library_is_listed_again_leaves_the_count(make_world, monkeypatch) -> None:
+    """Changed draft settings have the whole library listed after its changes, in the same run."""
+    h = await _library(make_world, published=3, never=7)
+    await _counted(h)
+    draft, client = list(h.world.files.values())[3], h.connector.msgraph_client
+    draft.save(h.world.rng)
+    h.world.touch(draft)
+    _fix_library(h, True, False, APPROVER)
+    listed, calls = client.get_delta_response_sharepoint, []
+
+    async def deleted_before_the_listing(url: str) -> dict:
+        calls.append("token" in url)
+        if calls == [True, False]:
+            del h.world.files[draft.key]
+        return await listed(url)
+
+    monkeypatch.setattr(client, "get_delta_response_sharepoint", deleted_before_the_listing)
+    assert (await _counted(h))[1] == 6
+    assert calls[:2] == [True, False]
 
 
 def _forget_checkpoints(h: Harness) -> None:

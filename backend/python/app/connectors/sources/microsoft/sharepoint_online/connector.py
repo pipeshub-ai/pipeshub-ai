@@ -2129,7 +2129,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 external_id = self._delta_external_id(item, drive_id)
                 listed.add(external_id)
                 unchecked.discard(external_id)
-                if item.id in self._counted_left_out:
+                if left_out_before := self._counted_left_out.get(item.id):
                     self._counted_left_out[item.id] = ""  # how it is listed last decides
                 restores.pop(external_id, None)  # where it was listed last decides
                 below.gone.discard(external_id)
@@ -2161,7 +2161,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 except Exception as item_error:
                     self._health.skipped(f"item {item.id} of library {drive_id}", item_error, part=drive_id)
                     item_failed = True
-                    unchecked.add(external_id)
+                    if left_out_before == _UNPUBLISHED:  # a failed read says nothing new
+                        self._counted_left_out[item.id] = _UNPUBLISHED
+                    else:
+                        unchecked.add(external_id)
                     below.failed(external_id, item)
                     if isinstance(item_error, KeptPathMoved) and not relist:
                         # A page before this one may hold the folder now above it, and its token may be saved.
@@ -2342,6 +2345,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             url = None
 
         if again:
+            self._counted_left_out = dict.fromkeys(self._counted_left_out, "")
             await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"readWith": None, **({"owed": None, "owedDrafts": None} if moved or drafts_moved else {})})
             async for written in self._process_drive_delta(site_id, drive_id, **dates, everything=True):
                 yield written
