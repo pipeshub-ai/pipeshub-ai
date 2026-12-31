@@ -5,7 +5,7 @@ import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime'
 import { TestMongo, startMongo } from './mongo-harness';
 
 /** Schemas the copy fills; the three tables here belong to the install and are kept. */
-const TABLE_SCHEMAS = ['identity', 'conversation', 'content', 'oauth', 'platform', 'integrations'];
+const TABLE_SCHEMAS = ['identity', 'conversation', 'content', 'dashboards', 'oauth', 'platform', 'integrations'];
 const KEEP = new Set(['platform.store_epoch', 'platform.deployment_profile', 'platform.consumer_inbox']);
 
 /** MongoDB refuses U+0000 in a key, so fixture keys that have one are written without it. */

@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import { importConnectorsConfigDocs } from '../../../src/libs/repositories/connectors-config/pg-import'
+import { importDashboardDocs } from '../../../src/libs/repositories/dashboard/pg-import'
 import { importDelegationDocs } from '../../../src/libs/repositories/delegation/pg-import'
 import { documentRow, importDocumentDocs } from '../../../src/libs/repositories/document/pg-import'
 import { importMailDocs } from '../../../src/libs/repositories/mail-log/pg-import'
@@ -54,6 +55,31 @@ describe('content importers: documents become rows', () => {
     expect(r).to.include({ name: 'slack', is_enabled: true, last_updated_by: U, version: 0, updated_at: T })
     expect(st.inserted['platform.connectors_config']).to.equal(1)
     expect(st.skipped).to.have.length(1)
+  })
+
+  it('dashboard: versions, readers and hand-overs in their order, what cannot be read as it is, and a skipped record', async () => {
+    const { tx, writes } = capture()
+    const definition = { schemaVersion: 9, title: '$title' }
+    const d = {
+      _id: I, orgId: O, ownerUserId: U, version: 2, shareRevision: 3, nextTile: 4, definition, savedBy: null, savedAt: T, createdAt: T,
+      versions: [{ version: 1, definition: { title: 'old' }, savedBy: U, savedAt: T }],
+      shares: [{ principalType: 'user', principalId: O, sharedBy: null, sharedAt: T }, { principalType: 'user', principalId: U, sharedBy: U, sharedAt: T }],
+      handOvers: [{ userId: O, at: T }, { userId: U, at: T }],
+    }
+    const plain = { ...d, _id: U, versions: undefined, shares: undefined, handOvers: undefined, repeatKey: 'k', repeatDigest: 'x', place: 7 }
+    const st = await importDashboardDocs(tx, 'dashboards', [d, plain, { ...d, ownerUserId: undefined }, { ...d, definition: ['no'] }])
+    const at = { org_id: O, dashboard_id: I }
+    expect(writes['dashboards.dashboards']).to.deep.equal([
+      { org_id: O, id: I, owner_user_id: U, version: 2, share_revision: 3, next_tile: 4, definition, saved_by: null, saved_at: T, repeat_key: null, repeat_digest: null, place: null, created_at: T },
+      { org_id: O, id: U, owner_user_id: U, version: 2, share_revision: 3, next_tile: 4, definition, saved_by: null, saved_at: T, repeat_key: 'k', repeat_digest: 'x', place: 7, created_at: T },
+    ])
+    expect(writes['dashboards.dashboard_versions']).to.deep.equal([{ ...at, version: 1, definition: { title: 'old' }, saved_by: U, saved_at: T }])
+    expect(writes['dashboards.dashboard_shares']!.map((r) => [r.pos, r.principal_id, r.shared_by])).to.deep.equal([[1, O, null], [2, U, U]])
+    expect(writes['dashboards.dashboard_hand_overs']!.map((r) => [r.pos, r.user_id])).to.deep.equal([[1, O], [2, U]])
+    expect(st.skipped).to.have.length(2)
+    let err: Error | undefined
+    await importDashboardDocs(tx, 'other', []).catch((e: Error) => (err = e))
+    expect(err?.message).to.contain("does not import 'other'")
   })
 
   it('delegation: a grant, an event, and a refused collection name', async () => {

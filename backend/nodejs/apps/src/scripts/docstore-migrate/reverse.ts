@@ -97,6 +97,8 @@ function restoreDropped(
           (c as { _id?: unknown })._id === undefined
         )
           (c as { _id?: unknown })._id = idFilter(String(e._id));
+        if (isPlain(e) && c && typeof c === 'object')
+          restoreDropped(c as Record<string, unknown>, e);
       });
 }
 
