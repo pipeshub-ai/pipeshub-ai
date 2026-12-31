@@ -314,20 +314,21 @@ async def test_a_project_that_met_the_retype_in_an_earlier_run_is_covered_while_
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
-async def test_listings_split_over_two_runs_index_chunk_one_but_not_the_values_passes() -> None:
+async def test_listings_split_over_two_runs_index_chunk_one_but_not_the_values_passes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     _with_points(connector)
     await connector._load_attribute_fields()
     recorded: list[bool] = []
-    record = connector._attribute_kit().record_coverage
+    kit_type = type(connector._attribute_kit())
+    record = kit_type.record_coverage
 
-    async def noting(*a: object, **kw: Any) -> bool:  # noqa: ANN401
+    async def noting(self: Any, *a: object, **kw: Any) -> bool:  # noqa: ANN401
         recorded.append(kw["complete"])
-        return await record(*a, **kw)
+        return await record(self, *a, **kw)
 
-    kit = connector._attribute_kit()
-    kit.record_coverage = noting
-    connector._attribute_kit = lambda: kit
+    monkeypatch.setattr(kit_type, "record_coverage", noting)
 
     class _Project:
         def __init__(self, pid: str) -> None:
