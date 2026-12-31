@@ -179,10 +179,10 @@ class RetrieveArtifactContentTool(Tool):
         total = len(content)
         offset = offset or 0
         if offset < 0 or (offset >= total and total > 0):
+            # No error code: the artifact was read and the text tells its length, so this is not a call that never ran.
             return ToolOutput(
                 success=False,
                 error=f"offset {offset} is outside artifact {artifact_id!r}, which has {total} characters.",
-                error_code="invalid_call",
             )
         # Sized with the footer this artifact actually gets, so page and footer stay under the cap.
         page_cap = self._max_result_chars - _footer_room(artifact_id, total)

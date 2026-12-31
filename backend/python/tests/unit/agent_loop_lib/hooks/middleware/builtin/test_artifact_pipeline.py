@@ -751,11 +751,13 @@ class TestRetrieveArtifactContentTool:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("offset", [-1, 5, 6])
-    async def test_an_offset_outside_the_artifact_is_an_invalid_call(self, offset: int) -> None:
+    async def test_an_offset_outside_the_artifact_is_not_said_to_be_a_call_that_never_ran(self, offset: int) -> None:
+        """The error tells the length of what was read, and `invalid_call` is recorded as a call that read nothing."""
         store = InMemoryArtifactStore()
         aid = await store.store("12345", tool_name="t")
         output = await RetrieveArtifactContentTool(store=store).execute(artifact_id=aid, offset=offset)
-        assert (output.success, output.error_code) == (False, "invalid_call")
+        assert (output.success, output.error_code) == (False, None)
+        assert "5 characters" in output.error
 
     @pytest.mark.asyncio
     async def test_limit_returns_a_page_with_a_footer(self):

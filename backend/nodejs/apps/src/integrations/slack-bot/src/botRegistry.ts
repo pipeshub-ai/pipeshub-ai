@@ -153,7 +153,10 @@ export async function refreshSlackBotRegistry(
   const lastGood = slackBotsCache;
   const refresh = inFlightRefresh ?? startRefresh();
   // A forced refresh is asked for because the held list was not enough, so it never gets that list back.
-  if (options?.force || !canServeLastGoodBots(lastGood, slackBotsCacheLoadedAt)) {
+  if (
+    options?.force ||
+    !canServeLastGoodBots(lastGood, slackBotsCacheLoadedAt)
+  ) {
     return refresh;
   }
   return refreshedOrLastGood(refresh, lastGood);
