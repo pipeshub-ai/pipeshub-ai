@@ -31616,7 +31616,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             WITH a, mine, page,
                  [r IN page WHERE r.recordType = $message
                     AND NOT EXISTS {{ MATCH (r)-[x:{rel}]->(:User|Person) WHERE x.edgeType = $authored }}
-                    AND EXISTS {{ MATCH (:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved }}] AS bare
+                    AND EXISTS {{ MATCH (m:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_m} }}] AS bare
             SET a._LOCK_ = true
             REMOVE a._LOCK_
             WITH a, page, bare, timestamp() AS now,
@@ -31626,7 +31626,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             CALL {{
                 WITH bare, now, mine
                 UNWIND CASE WHEN mine THEN bare ELSE [] END AS r
-                MATCH (u:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved
+                MATCH (u:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_u}
                 MERGE (r)-[e:{rel} {{edgeType: $authored}}]->(u)
                 ON CREATE SET e.origin = $inferred, e.source = r.connectorId, e.createdAtTimestamp = now,
                               e.updatedAtTimestamp = now, e.sourceTimestamp = r.sourceCreatedAtTimestamp
@@ -31647,7 +31647,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
-            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier),
+            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier,
+                        person_m=cypher_not_a_service_account("m"), person_u=cypher_not_a_service_account("u")),
             parameters={**params, "limit": limit, "message": RecordType.MESSAGE.value,
                         "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
                         "inferred": EntityOrigin.INFERRED.value},
