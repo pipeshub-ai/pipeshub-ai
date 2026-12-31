@@ -37,6 +37,9 @@ COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is
 # Said, with the same words, whenever a question about authors meets a chat source whose older records are not all linked to
 # their authors yet (``chat_authors``).
 CHAT_AUTHORS_NOT_ALL_READ = "at least: older chat records of a source in scope do not all name their authors yet"
+# The same, when a condition that an unlinked author makes true (nobody wrote it, not written by someone) is asked: the copy of
+# such an author can take a record out, so the total is no lower bound either.
+CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND = "not exact: older chat records of a source in scope do not all name their authors yet"
 HIERARCHY_GUIDE = (
     'Hierarchy (epics, parents, sub-tasks, subtasks, children, sub-issues): {"inside": {"id": <record id>, "depth": '
     '1-8}} counts what lies within a record (depth 1: its direct children); {"field": "parent", "in": [<record id>]} '

@@ -33,12 +33,10 @@ async def _arango_page() -> str:
     return provider.http_client.execute_aql.await_args_list[1].args[0]
 
 
-async def test_the_arango_page_writes_each_chat_record_before_it_reads_its_author_edges() -> None:
-    """A connector save that writes a record's authors writes the record in the same transaction. The page writes every chat record
-    it read before it reads their edges, so a save that committed after the page's snapshot is a write-write conflict that fails the
-    page (nothing kept, the cursor stays), and a save after the page waits for it and replaces what it copied. Without the write the
-    page could copy an author beside the edges such a save wrote."""
+async def test_the_arango_page_writes_each_chat_record_it_copies_authors_for() -> None:
+    """A connector save writes a record and its author edges in one transaction. The page writes every record it copies authors for,
+    so a save that committed after the page's snapshot, or is still open, is a write-write conflict that fails the page (nothing kept,
+    the cursor stays), and a later one conflicts in turn. Without the write the page could copy an author beside the edges such a save
+    wrote."""
     page = " ".join((await _arango_page()).split())
-    touch = page.index("UPDATE r WITH")
-    assert touch < page.index("OUTBOUND r @@relations") and touch < page.index("INBOUND r @@relations")
-    assert "IN @@records" in page[touch:page.index("OUTBOUND r @@relations")]
+    assert "FOR r IN page FILTER POSITION(copies[*]._from, r._id) UPDATE r WITH {orgId: r.orgId} IN @@records RETURN 1" in page

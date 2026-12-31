@@ -42,6 +42,7 @@ from app.connectors.core.base.data_processor.record_people import (
     PARTIAL_ROLE_WRITERS,
 )
 from app.models.content_state import ContentState
+from app.models.entities import RecordType
 from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.definition import (
     ANY_SOURCE,
@@ -792,34 +793,56 @@ async def _commenters_not_all_read(
     return []
 
 
-def _asks_authors(query: RecordQuery) -> bool:
-    """Whether ``query`` asks about the author role: a person or nobody in it, or a grouping by it."""
+def _author_bounds(conditions: list[Condition], *, negated: bool = False) -> set[bool]:
+    """For each author condition in ``conditions``: whether an author edge added later can only make it match more
+    (True: a named author, or "has an author"), or can make it stop matching (False: "nobody wrote it", or either
+    under a ``not``)."""
     authored = EntityRelations.AUTHORED_BY.value
-    by = query.group_by
-    if by is not None and by.person_role is not None and authored in role_edges(by.person_role):
-        return True
-    return any(isinstance(c, PersonCondition) and c.person.role is not None and authored in role_edges(c.person.role)
-               for c in walk_conditions(query.where))
+    out: set[bool] = set()
+    for cond in conditions:
+        if isinstance(cond, AllOf):
+            out |= _author_bounds(cond.all_of, negated=negated)
+        elif isinstance(cond, AnyOf):
+            out |= _author_bounds(cond.any_of, negated=negated)
+        elif isinstance(cond, Not):
+            out |= _author_bounds([cond.not_], negated=not negated)
+        elif isinstance(cond, PersonCondition) and cond.person.role is not None and authored in role_edges(cond.person.role):
+            out.add((cond.person.missing is not True) != negated)
+    return out
 
 
 async def _chat_authors_not_all_read(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
 ) -> list[str]:
     """The one fixed line that withholds "exact" from an author question over a chat connector whose older records are not
-    all linked to their authors yet (``chat_authors``): until its backfill stamps it, a total over it is a lower bound
-    and "none" is not known. A failed read of the stamps reads as not stamped."""
-    if not _asks_authors(query):
+    all linked to their authors yet (``chat_authors``), until its backfill stamps it. A total over it is a lower bound
+    while every author condition can only match more once the authors are copied, and a grouping by author likewise;
+    a condition the copy can make false ("nobody wrote it", one under ``not``) leaves no bound. A connector the
+    question's own sources or record types leave out (top-level conditions, as ``_partly_written_roles`` reads them)
+    does not count. A failed read of the stamps reads as not stamped."""
+    authored = EntityRelations.AUTHORED_BY.value
+    by = query.group_by
+    bounds = _author_bounds(query.where)
+    if by is not None and by.person_role is not None and authored in role_edges(by.person_role):
+        bounds.add(True)
+    if not bounds:
         return []
-    writers = [app for app in connector_ids if writes_chat_authors(context.app_types.get(app))]
+    pushed = pushdown(query)
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    if not _admits(kinds, RecordType.MESSAGE.value):
+        return []
+    writers = [app for app in connector_ids
+               if writes_chat_authors(kind := context.app_types.get(app)) and _admits(sources, str(kind))]
     if not writers:
         return []
+    line = policy.CHAT_AUTHORS_NOT_ALL_READ if bounds == {True} else policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND
     try:
         stamps = await graph_provider.get_chat_author_stamps(context.org_id, writers)
     except Exception as exc:  # the answer then says it may miss authors
         log_failure(logger, "record_query.chat_author_stamps_not_read", exc, level=logging.INFO, include_error_text=False)
-        return [policy.CHAT_AUTHORS_NOT_ALL_READ]
+        return [line]
     if any(stamps.get(app) != CHAT_AUTHORS_VERSION for app in writers):
-        return [policy.CHAT_AUTHORS_NOT_ALL_READ]
+        return [line]
     return []
 
 
