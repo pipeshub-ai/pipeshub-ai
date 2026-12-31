@@ -1395,6 +1395,11 @@ async def update_record(
         body = await read_json_object(request)
         user_id = request.state.user.get("userId")
         check_only = body.get("checkOnly") is True
+        if check_only or body.get("fileMetadata"):
+            # A new version of the file: the check before its bytes are stored, and the save after. A rename alone is neither.
+            await refuse_new_version_outside_connection(
+                request, request.app.state.graph_provider, _bound_org_id() or "", user_id, record_id,
+            )
         result = await kb_service.update_record(
             user_id=user_id,
             record_id=record_id,
@@ -1405,10 +1410,6 @@ async def update_record(
         if not result or result.get("success") is False:
             _raise_refusal(result)
         if check_only:
-            # Asked before a new version of the file is stored; a rename alone sends no check.
-            await refuse_new_version_outside_connection(
-                request, request.app.state.graph_provider, _bound_org_id() or "", user_id, record_id,
-            )
             return JSONResponse({"success": True})
 
         # Publish update event

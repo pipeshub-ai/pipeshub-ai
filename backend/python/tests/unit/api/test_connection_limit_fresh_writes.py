@@ -5,6 +5,8 @@ folder check an upload makes before it stores anything, walk the graph again, so
 refused at once and one just put in it is admitted at once. Real ``outside_connection``, fake graph.
 """
 
+import contextlib
+import json
 from collections.abc import Iterable
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -143,16 +145,23 @@ async def test_a_restore_judges_the_folder_as_it_is_now() -> None:
     assert outside == {"gone"}
 
 
-# The check before a new version of a file is stored: the limit names folder "A" and file "F", which is in "A/B".
+# A new version of a file, the check before its bytes are stored and the save after: the limit names folder "A" and file
+# "F", which is in "A/B".
 FILE_LIMIT = {"apps": [], "recordGroups": [], "records": ["A", "F"]}
 
 
-async def _check_new_version(graph: AsyncMock, limit: dict | None = FILE_LIMIT) -> None:
+CHECK = {"updates": {}, "checkOnly": True}
+SAVE = {"updates": {"recordName": "F"}, "fileMetadata": {"extension": "md"}}
+
+
+async def _new_version(
+    graph: AsyncMock, limit: dict | None = FILE_LIMIT, body: dict = CHECK, service: AsyncMock | None = None,
+) -> None:
     request = _request(graph, "PUT", "/api/v1/kb/record/{record_id}", record_id="F")
     request.state.user["knowledgeLimit"] = limit
-    request.body = AsyncMock(return_value=b'{"updates": {}, "checkOnly": true}')
-    request.json = AsyncMock(return_value={"updates": {}, "checkOnly": True})
-    service = AsyncMock()
+    request.body = AsyncMock(return_value=json.dumps(body).encode())
+    request.json = AsyncMock(return_value=body)
+    service = service or AsyncMock()
     service.update_record.return_value = {"success": True}
     await keep_path_inside_connection(request)
     await update_record("F", request, kb_service=service, kafka_service=AsyncMock())
@@ -165,16 +174,19 @@ def _tree(inside: set[str], parent: str | None) -> AsyncMock:
 
 
 async def _refused(graph: AsyncMock) -> None:
-    with pytest.raises(HTTPException) as refused:
-        await _check_new_version(graph)
-    assert refused.value.status_code == 403 and refused.value.detail == CONNECTION_OUTSIDE_MESSAGE
+    for body in (CHECK, SAVE):
+        service = AsyncMock()
+        with pytest.raises(HTTPException) as refused:
+            await _new_version(graph, body=body, service=service)
+        assert refused.value.status_code == 403 and refused.value.detail == CONNECTION_OUTSIDE_MESSAGE
+        service.update_record.assert_not_awaited()  # its own refusals name what the folder holds
 
 
 @pytest.mark.asyncio
 async def test_a_new_version_is_refused_once_the_folder_above_left_the_limit() -> None:
     inside = {"A", "B", "F"}
     graph = _tree(inside, "B")
-    await _check_new_version(graph)
+    await _new_version(graph)
     inside.remove("B")  # B moved out of A; the limit still names F, so F is still read
     await _refused(graph)
 
@@ -182,7 +194,7 @@ async def test_a_new_version_is_refused_once_the_folder_above_left_the_limit() -
 @pytest.mark.asyncio
 async def test_a_new_version_is_refused_once_the_file_left_the_folder() -> None:
     graph = _tree({"A", "B", "F"}, "B")
-    await _check_new_version(graph)
+    await _new_version(graph)
     graph.get_record_parent_info.return_value = {"id": "C", "type": "record"}
     await _refused(graph)
 
@@ -197,11 +209,21 @@ async def test_a_file_pick_adds_no_version_at_the_root(parent: str | None) -> No
 @pytest.mark.asyncio
 async def test_a_new_version_at_the_root_of_a_collection_in_the_limit() -> None:
     graph = _tree({"F"}, None)
-    await _check_new_version(graph, {"apps": ["kb-1"], "recordGroups": [], "records": []})
+    await _new_version(graph, {"apps": ["kb-1"], "recordGroups": [], "records": []})
 
 
 @pytest.mark.asyncio
 async def test_a_caller_without_a_limit_is_not_asked_where_the_file_is() -> None:
     graph = _tree(set(), "B")
-    await _check_new_version(graph, None)
+    await _new_version(graph, None)
     graph.get_record_parent_info.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_rename_alone_is_not_asked_where_the_file_is() -> None:
+    graph = _tree({"F"}, "B")
+    service = AsyncMock()
+    with contextlib.suppress(Exception):  # the answer needs a whole record; only the question matters here
+        await _new_version(graph, body={"updates": {"recordName": "New"}}, service=service)
+    graph.get_record_parent_info.assert_not_awaited()
+    service.update_record.assert_awaited_once()
