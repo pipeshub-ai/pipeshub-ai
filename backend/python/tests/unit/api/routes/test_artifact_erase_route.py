@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -14,6 +15,7 @@ from app.models.entities import ArtifactType
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from app.services.chat_attachments.uploads import Uploader, UploaderKind
+from app.utils.logger import log_record_fields
 from tests.support.bound_org import authed
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore, FakeGraphProvider
 
@@ -197,6 +199,32 @@ async def test_an_upload_another_message_still_shows_goes_only_when_its_record_n
     assert out == {"attachments": 1, "blobs": 2, "refused": 1, "unrecorded": 1, "removed": ["recorded"]}
     assert sorted(graph.nodes["records"]) == sorted(graph.nodes["files"]) == ["legacy"]
     assert len(blob.documents) == 2
+
+
+async def test_a_refusal_line_says_whether_another_message_still_shows_the_upload(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.api.routes.chatbot import erase_attachments
+
+    graph, blob = FakeGraphProvider(), FakeBlobStore()
+    graph.add_user("u1")
+    _attachment(graph, blob, "shown", org="org-1", owner="u1")
+    _attachment(graph, blob, "not-held", org="org-1", owner=None)
+    body = {"attachments": [
+        {"recordId": "shown", "ownerId": "u1", "onlyIfRecorded": True},
+        {"recordId": "not-held", "ownerId": "u1"},
+    ]}
+    with (
+        patch("app.api.routes.chatbot.BlobStorage", return_value=blob),
+        caplog.at_level(logging.WARNING, logger="app.services.chat_attachments.erasure"),
+    ):
+        out = await authed(erase_attachments)(_request(body), graph, MagicMock(), {"orgId": "org-1"})
+    assert out == {"attachments": 0, "blobs": 0, "refused": 2, "unrecorded": 2, "removed": []}
+    lines = [r for r in caplog.records if r.name == "app.services.chat_attachments.erasure"]
+    assert [(r.levelno, r.getMessage(), log_record_fields(r)["only_if_recorded"]) for r in lines] == [
+        (logging.WARNING, "attachments.erase_refused reason=uploader_unrecorded attachment=shown", True),
+        (logging.WARNING, "attachments.erase_refused reason=uploader_unrecorded attachment=not-held", False),
+    ]
 
 
 def _failing_record_reads(graph: FakeGraphProvider) -> None:
