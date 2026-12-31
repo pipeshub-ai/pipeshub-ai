@@ -538,3 +538,66 @@ class TestAnyPreRunGateContract(PreRunGateContract):
             asks={PRE_RUN_QUESTIONS_SLOT: _slot("r1", "r2")},
             proceeds={PRE_RUN_QUESTIONS_SLOT: {"intent": "the request", "questions": []}},
         )
+
+
+# ---- the prefetch the goal step ran, read by the questions step after it ----
+
+
+def _goal_step(chat: Any) -> Any:  # noqa: ANN401
+    from app.harness.assembly.loop import GoalStep
+
+    return GoalStep(
+        SimpleNamespace(context=SimpleNamespace(needs_whole_document=False), chat=chat),
+        SimpleNamespace(loop_mode="quick", query="the request", egress="none"),
+        SimpleNamespace(chat_model=lambda: None),
+        MagicMock(),
+        SimpleNamespace(begin=AsyncMock()),
+        tool_names=[],
+        attachment_text="",
+        registry=ToolRegistry(),
+        log=MagicMock(),
+    )
+
+
+async def test_the_goal_step_keeps_the_prefetch_it_ran_and_none_before_or_without_a_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.agents.agent_loop.router as router
+    import app.harness.assembly.chat as chat
+    from app.harness.assembly.loop import GoalStep
+
+    goal = SimpleNamespace(
+        description="the request", user_message="the request", interpretation="", attachment_text="",
+        requirements=[], success_criteria=[], constraints=[], gaps=[],
+    )
+    mode = SimpleNamespace(name="quick", loop_kind="react", compose_domain_agents=False, skip_intent=True)
+    monkeypatch.setattr(router, "select_loop_and_goal", AsyncMock(return_value=(None, goal, [], mode)))
+    prefetch = object()
+    shaped = AsyncMock(return_value=prefetch)
+    monkeypatch.setattr(chat, "shape_chat_goal", shaped)
+    monkeypatch.setattr(GoalStep, "_ground", AsyncMock(return_value=None))
+
+    step = _goal_step(chat=object())
+    assert step.prefetched is None, "nothing is prefetched before the step runs"
+    await step.run("the request")
+    assert step.prefetched is prefetch
+    shaped.assert_awaited_once()
+
+    without_chat = _goal_step(chat=None)
+    await without_chat.run("the request")
+    assert without_chat.prefetched is None
+
+
+async def test_an_assembled_run_s_questions_step_reads_the_prefetch_of_its_goal_step(
+    deployment: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.harness.assembly.loop import GoalStep
+
+    monkeypatch.setattr(edition_services, "pre_run_questions_budget", lambda context: 0.5, raising=False)
+    runtime = await _assembled()
+    (goal,) = [s for s in runtime.pre_run if isinstance(s, GoalStep)]
+    (questions,) = [s for s in runtime.pre_run if s.key == PRE_RUN_QUESTIONS_KEY]
+    assert questions._prefetched() is None
+    prefetch = object()
+    goal.prefetched = prefetch
+    assert questions._prefetched() is prefetch
