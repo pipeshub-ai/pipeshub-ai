@@ -476,7 +476,7 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         if cond.asks_missing:
             return _role_held(row, edges, str(cond.person.role), missing=bool(cond.person.missing))
         return _person(row, edges, set(cond.person.ids or ()), recall=recall,
-                       one_person_role=holds_one_person_in_role(cond.person.role, row.get("recordType")), nobody_is_known=cond.person.role == ASSIGNEE)
+                       one_person_role=holds_one_person_in_role(cond.person.role, row.get("recordType"), row.get("connectorName")), nobody_is_known=cond.person.role == ASSIGNEE)
     if isinstance(cond, MentionCondition):
         if cond.record_ids is not None and row.get("_key") in cond.record_ids:
             return Verdict(True)
@@ -638,7 +638,7 @@ def _role_held(row: Row, edges: set[str], role: str, *, missing: bool) -> Verdic
         held = {p["role"] for p in row.get("people") or []}
     if edges & set(held):
         return Verdict(not missing)
-    if writers_may_lack_edges(edges, row.get("recordType")) or partly_written(row, edges):
+    if writers_may_lack_edges(edges, row.get("recordType"), row.get("connectorName")) or partly_written(row, edges):
         # A writer can lack an edge (an app, a user of another organization, one whose person node failed to write), and
         # a connector may tell a role on some records only: no edge here is not "nobody".
         return Verdict(None, frozenset({role}))
@@ -906,7 +906,7 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
             return "people" not in row or not _commenters_all_linked(row)
         # A chat record's writers are linked only where each resolves to a person, and nothing stored counts them: one
         # author's edge does not say the record is in no other author's group, though it does say someone wrote it.
-        return ("people" not in row or writers_may_lack_edges(edges, row.get("recordType"))
+        return ("people" not in row or writers_may_lack_edges(edges, row.get("recordType"), row.get("connectorName"))
                 or _role_held(row, edges, "person", missing=False).value is None)
     name = by.field or by.month
     if name is None:
