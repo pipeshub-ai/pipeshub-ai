@@ -146,7 +146,8 @@ def indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
 _REF_KEYS = (SyncFilterKey.BRANCH.value, SyncFilterKey.PINNED_REVISIONS.value)
 # What a repository decides for itself on its next run: it compares the refs and the Include entries of its own checkpoint with the ones now saved,
 # and re-lists only when its own differ. A change to anything else (an Exclude entry, the repository selection, a window) is the connector's.
-_REPOSITORY_KEYS = (*_REF_KEYS, SyncFilterKey.INCLUDE_PATHS.value)
+# Tracked branches never change what the base sync indexes: each is a diff kept beside it.
+_REPOSITORY_KEYS = (*_REF_KEYS, SyncFilterKey.INCLUDE_PATHS.value, SyncFilterKey.TRACKED_BRANCHES.value)
 
 
 def _without_ref_filters(filters: dict | None, keys: tuple[str, ...] = _REF_KEYS) -> dict:
@@ -164,7 +165,8 @@ def _without_ref_filters(filters: dict | None, keys: tuple[str, ...] = _REF_KEYS
 def _only_pins(filters: dict | None) -> bool:
     """A first save that holds nothing but pinned revisions or Include entries: each repository acts on its own entries, so none is a reason to walk everything."""
     values = (filters or {}).get("values")
-    return isinstance(values, dict) and bool(values) and set(values) <= {SyncFilterKey.PINNED_REVISIONS.value, SyncFilterKey.INCLUDE_PATHS.value}
+    return isinstance(values, dict) and bool(values) and set(values) <= {
+        SyncFilterKey.PINNED_REVISIONS.value, SyncFilterKey.INCLUDE_PATHS.value, SyncFilterKey.TRACKED_BRANCHES.value}
 
 
 def sync_filters_changed_beyond_branch(old: dict | None, new: dict | None) -> bool:
@@ -335,6 +337,46 @@ def code_branch(sync_filters: FilterCollection | None) -> str | None:
         value = value[0] if value else None
     branch = str(value).strip() if value is not None else ""
     return branch or None
+
+
+#: At most this many branches of one repository, and of one connector, are kept as diff graphs.
+MAX_TRACKED_BRANCHES_PER_REPO = 20
+MAX_TRACKED_BRANCHES_PER_CONNECTOR = 100
+
+
+def tracked_branches_filter_field() -> FilterField:
+    """The "Tracked Branches" sync filter of the code connectors (CG34; registered once branch diffs are built)."""
+    return FilterField(
+        name=SyncFilterKey.TRACKED_BRANCHES.value,
+        display_name="Tracked Branches",
+        filter_type=FilterType.LIST,
+        category=FilterCategory.SYNC,
+        description=(
+            "Branches to answer code questions on besides the synced one: names or globs (`release/*`). Each is kept "
+            f"as its changes against the synced branch; at most {MAX_TRACKED_BRANCHES_PER_REPO} per repository."
+        ),
+        option_source_type=OptionSourceType.MANUAL,
+        default_operator=ListOperator.IN.value,
+        allowed_operators=[ListOperator.IN.value],
+    )
+
+
+def code_tracked_branch_patterns(sync_filters: FilterCollection | None) -> tuple[str, ...]:
+    """The admin's tracked-branch names and globs; none when unset (nothing is built: the feature stays off)."""
+    found = sync_filters.get(SyncFilterKey.TRACKED_BRANCHES) if sync_filters else None
+    values = found.get_value(default=[]) if found is not None and not found.is_empty() else []
+    if isinstance(values, str):
+        values = [values]
+    return tuple(dict.fromkeys(str(v).strip() for v in values or [] if str(v).strip()))
+
+
+def tracked_branches(patterns: Iterable[str], branches: Iterable[str], synced_branch: str | None) -> list[str]:
+    """The repository's branches the patterns select, the synced one left out, sorted, at most the per-repo cap."""
+    from fnmatch import fnmatchcase
+
+    wanted = tuple(patterns)
+    picked = sorted({b for b in branches if b != synced_branch and any(fnmatchcase(b, p) for p in wanted)})
+    return picked[:MAX_TRACKED_BRANCHES_PER_REPO]
 
 
 def code_exclude_globs(sync_filters: FilterCollection | None) -> tuple[str, ...]:
