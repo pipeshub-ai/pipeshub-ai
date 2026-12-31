@@ -93,7 +93,7 @@ if [[ -n "${QVOL:-}" ]]; then
     *" --entrypoint du "*) printf '10\t/qdrant/storage\n'; exit 0 ;;
     *" --entrypoint tar "*) q_step copy; echo copy; exit 0 ;;
     *" --entrypoint rm "*) q_step clear; rm -f "$QVOL/${last##*/}"; exit 0 ;;
-    " volume ls -q "*) printf 'pxh-day2-test_qdrant_storage\npipeshub-ai_qdrant_storage\n'; exit 0 ;;
+    " volume ls -q "*) [[ -z "${VOLUMES:-}" ]] || { echo "$VOLUMES"; exit 0; }; printf 'pxh-day2-test_qdrant_storage\npipeshub-ai_qdrant_storage\n'; exit 0 ;;
     # Q_NO_READ=1: no image can be run to read the volume.
     *":/qdrant/storage:ro --entrypoint sh "*)
       [[ -z "${Q_NO_READ:-}" ]] || exit 125
@@ -125,6 +125,8 @@ case "${1:-} ${2:-}" in
       ref="$3"
       # LOCAL_ONLY=1: an image that is not here has no labels to read, as with docker.
       [[ -z "${LOCAL_ONLY:-}" || " ${HAVE:-} " == *" $ref "* ]] || grep -qxF "$ref" "${DOCKER_LOG}.pulled" 2>/dev/null || exit 1
+      # LABELS_PULLED: those of a tag once it has been pulled.
+      [[ -z "${LABELS_PULLED:-}" ]] || ! grep -qxF "$ref" "${DOCKER_LOG}.pulled" 2>/dev/null || { echo "labels:${LABELS_PULLED}"; exit 0; }
       [[ "${LABELS-}" != unreadable ]] || exit 1
       # Unless a test says otherwise, an image tagged 0.x or 1.x is one, and any other is a 2.x.
       if [[ -n "${LABELS+set}" ]]; then echo "labels:${LABELS}"
@@ -1499,6 +1501,10 @@ for tag in latest slim; do
     back_refused "rollback.sh $tag, a 1.x by the $src image" "$work"
   done
   work="$TMP_ROOT/rb-$tag-2x"; rollback_install "$work"; echo PIPESHUB_DATA_2X=true >>"$work/.env"
+  work="$TMP_ROOT/rb-$tag-nopull"; rollback_install "$work"; echo PIPESHUB_DATA_2X=true >>"$work/.env"
+  PIPESHUB_NO_PULL=true LABELS="$TWO_X" REGISTRY_JSON="$REG_1X" rb "$work" "$tag"
+  check_exact "rollback.sh $tag with PIPESHUB_NO_PULL: the 2.x here counts, not the registry's 1.x" "$rc $(val "$work" IMAGE_TAG)" "0 $tag"
+  work="$TMP_ROOT/rb-$tag-2x"
   LABELS="$ONE_X" REGISTRY_JSON="$REG_2X" rb "$work" "$tag"; check_exact "rollback.sh $tag that leads to a 2.x, with an old copy here, goes on" "$rc $(val "$work" IMAGE_TAG)" "0 $tag"
 done
 work="$TMP_ROOT/rb-unknown"; rollback_install "$work"; echo PIPESHUB_DATA_2X=true >>"$work/.env"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
@@ -1666,19 +1672,23 @@ refute "  the next upgrade starts no 1.x Compose file" "$(cat "$work/docker-comp
 printf '#!/usr/bin/env bash\n' >"$TMP_ROOT/empty-installer"
 stay_folder steps-short; before="$(of_2x)"; ONE_LINER_FILE="$TMP_ROOT/empty-installer" follow
 check_exact "an installer that does nothing: not reported as success" "$([[ $rc != 0 ]] && echo failed) $(of_2x)" "failed $before"
+check "a new 1.x install after deleting the data goes into a folder of its own" "$(sed -n '/^If you do not need the data/p' "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" 'mv pipeshub pipeshub-2.x'
 echo "-- the steps look at the search data first --"
-for rec in "version 1.20.2" "opened 1.16.3" "version junk" "version blank" "noread" "mark" "tag" "storage"; do
+for rec in "version 1.20.2" "opened 1.16.3" "version junk" "version blank" "noread" "mark" "tag" "storage" "exported mark" "commented project"; do
   work_name="steps-${rec//[^a-z0-9]/}"; stay_folder "$work_name"
   export QVOL="$TMP_ROOT/q-$work_name"; mkdir -p "$QVOL"
   case "$rec" in
     noread) echo 1.15.5 >"$QVOL/.pipeshub-qdrant-version"; export Q_NO_READ=1 ;;
     mark) echo PIPESHUB_DATA_2X=true >>"$work/.env" ;;
+    "exported mark") echo '  export PIPESHUB_DATA_2X=true' >>"$work/.env" ;;
+    # As the installer reads it: the volume of this name is there, and no other.
+    "commented project") echo 'export COMPOSE_PROJECT_NAME="team" # primary' >>"$work/.env"; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; export VOLUMES=team_qdrant_storage ;;
     tag) sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env" && rm -f "$work/.env.bak" ;;
     storage) echo QDRANT_STORAGE_VERSION=1.20.2 >>"$work/.env" ;;
     "version blank") : >"$QVOL/.pipeshub-qdrant-version" ;;
     *) echo "${rec#* }" >"$QVOL/.pipeshub-qdrant-${rec%% *}" ;;
   esac
-  before="$(folder_sum "$work")"; : >"$DOCKER_LOG"; follow; unset QVOL Q_NO_READ
+  before="$(folder_sum "$work")"; : >"$DOCKER_LOG"; follow; unset QVOL Q_NO_READ VOLUMES
   check_exact "steps with $rec: they stop with nothing changed" "$([[ $rc != 0 ]] && echo stopped) $(folder_sum "$work")" "stopped $before"
   check "  and say why" "$out" "Stopped before changing anything"
 done
@@ -1937,9 +1947,33 @@ LOCAL_ONLY=1 HAVE="redis:7 mongo:8" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work"
 check_exact "an image not on this host is pulled and read before its number counts" "$rc $(grep -c "^docker pull $mine:1.7.2" "$DOCKER_LOG" | sed 's/[2-9]/1/')" "0 1"
 blank mine-new; PIPESHUB_IMAGE="$mine" LABELS="2.0.0|caps" first_run --version 1.7.2
 check_exact "a new install of your own 1.7.2 build of 2.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.7.2"
+work="$TMP_ROOT/mine-moved"; on_mine "$work" 1.7.1; rm -f "$DOCKER_LOG.pulled"
+HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.7.2 --yes
+check_exact "your own 1.7.2, a 2.x in the registry and an older 1.x here: the upgrade reads the registry's" "$rc $(val "$work" IMAGE_TAG)" "0 1.7.2"
+work="$TMP_ROOT/mine-kept"; on_mine "$work" 1.7.1; rm -f "$DOCKER_LOG.pulled"
+HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.7.2 --no-pull --yes
+check "  with --no-pull the one here counts" "$rc:$out" "1:"
+refute "  and nothing is pulled" "$(cat "$DOCKER_LOG")" "docker pull"
+# The pin of an install is of the repository it ran; a run that is given another one drops it.
+work="$TMP_ROOT/mine-newrepo"; new_install "$work" 1.3.0; rm -f "$DOCKER_LOG.pulled"
+check "the install of this case has a pin" "$(val "$work" PIPESHUB_APP_PINNED)" ":1.3.0@sha256:"
+PIPESHUB_IMAGE="$mine" HAVE="redis:7 mongo:8 $mine:1.3.0" LABELS_PIN="$ONE_X" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.3.0 --yes
+check_exact "moving to your own repository's 1.3.0, a 2.x build: its image is read, not the old pin's" "$rc $(val "$work" IMAGE_TAG)" "0 1.3.0"
+work="$TMP_ROOT/mine-samerepo"; new_install "$work" 1.3.0
+PIPESHUB_IMAGE=pipeshubai/pipeshub-ai LABELS_PIN="$ONE_X" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work" --yes
+check "  given the repository it runs already, the pin still counts" "$rc:$out" "1:"
 work="$TMP_ROOT/mine-rb"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=true\nPIPESHUB_IMAGE=%s\n' "$mine" >>"$work/.env"
 rc=0; out="$(cd "$work" && HAVE="$mine:1.7.2 pipeshubai/pipeshub-sandbox:1.7.2" LABELS="2.0.0|caps" MANIFEST_OK=0 bash ./rollback.sh 1.7.2 </dev/null 2>&1)" || rc=$?
 check_exact "rollback.sh to your own 1.7.2 build of 2.x" "$rc $(val "$work" IMAGE_TAG)" "0 1.7.2"
+for source in "" local; do
+  work="$TMP_ROOT/mine-rb-files$source"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=true\nPIPESHUB_IMAGE=%s\nIMAGE_SOURCE=%s\n' "$mine" "$source" >>"$work/.env"
+  mkdir -p "$work/.pipeshub-releases/v1.7.2"; cp "$work/install.sh" "$old_1x/docker-compose.yml" "$work/.pipeshub-releases/v1.7.2/"
+  before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+  rc=0; out="$(cd "$work" && HAVE="$mine:1.7.2 pipeshubai/pipeshub-sandbox:1.7.2" LABELS="2.0.0|caps" MANIFEST_OK=0 bash ./rollback.sh 1.7.2 </dev/null 2>&1)" || rc=$?
+  back_refused "rollback.sh to a 2.x image whose kept files are of 1.x, source '$source'" "$work"
+  check "  naming the files" "$out" "files kept from 1.7.2 are of 1.x"
+done
+check_exact "rollback.sh and install.sh tell the files of 1.x by the same rule" "$(INSTALLER="$COMPOSE_DIR/rollback.sh" fn_text compose_is_1x)" "$(fn_text compose_is_1x)"
 
 echo "== An image that nothing identifies is not started, whatever ran before =="
 public=pipeshubai/pipeshub-ai

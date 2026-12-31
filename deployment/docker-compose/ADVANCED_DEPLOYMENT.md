@@ -390,7 +390,7 @@ In a checkout of the repository, check out the release's tag with the command th
   v=1.3.0
   stop() { echo "Stopped before changing anything: $*" >&2; exit 1; }
 
-  p="${PIPESHUB_PROJECT:-$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | tail -n 1 | tr -d "\"'\r")}"
+  p="${PIPESHUB_PROJECT:-$(sed -nE 's/^[[:blank:]]*(export[[:blank:]]+)?COMPOSE_PROJECT_NAME=//p' .env | tail -n 1 | sed -E 's/[[:blank:]]+#.*$//' | tr -d "\"'\r")}"
   volume="${p:-pipeshub-ai}_qdrant_storage"
   volumes="$(docker volume ls -q)" || stop "Docker did not list its volumes."
   record=""
@@ -405,7 +405,7 @@ In a checkout of the repository, check out the release's tag with the command th
     ! printf '%s\n' "$record" | grep -qvE '^r:v?1\.15(\.|$)' \
       || stop "the volume $volume was opened by 2.x (or its record is damaged). See \"Going back to 1.x\"."
   else
-    ! grep -qE "^(PIPESHUB_DATA_2X=[\"']?true|IMAGE_TAG=[\"']?v?([2-9]|[1-9][0-9]+)[.]|QDRANT_STORAGE_VERSION=[\"']?v?(1[.](1[6-9]|[2-9][0-9])|[2-9]))" .env || stop "2.x has opened this data. See \"Going back to 1.x\"."
+    ! grep -qE "^[[:blank:]]*(export[[:blank:]]+)?(PIPESHUB_DATA_2X=[\"']?true|IMAGE_TAG=[\"']?v?([2-9]|[1-9][0-9]+)[.]|QDRANT_STORAGE_VERSION=[\"']?v?(1[.](1[6-9]|[2-9][0-9])|[2-9]))" .env || stop "2.x has opened this data. See \"Going back to 1.x\"."
   fi
 
   d="$(mktemp -d)"
@@ -493,7 +493,7 @@ grep '^IMAGE_TAG=' .env
 
 If it is `latest` or `slim`, it now means 2.x: change it in `.env` to the release you ran, such as `1.3.0` or `1.3.0-slim`. Then start it with `./install.sh`.
 
-If you do not need the data, there is no backup to restore: delete it all with `./install.sh --uninstall --delete-postgres`, delete the `.env`, and install the 1.x release as new with its own installer: `curl -fsSL https://get.pipeshub.com/install | PIPESHUB_REF=v1.3.0 bash -s -- --version 1.3.0`.
+If you do not need the data, there is no backup to restore: delete it all with `./install.sh --uninstall --delete-postgres`. Then set the install folder aside, so that no file of 2.x is used again (`cd .. && mv pipeshub pipeshub-2.x`, with your folder's name), and install the 1.x release as new from there with its own installer, which makes a new `pipeshub` folder: `curl -fsSL https://get.pipeshub.com/install | PIPESHUB_REF=v1.3.0 bash -s -- --version 1.3.0`.
 
 ## One-click upgrades from the update notice
 

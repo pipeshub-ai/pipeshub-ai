@@ -5038,11 +5038,24 @@ qdrant_volume_release() { # args: volume image path
   printf '%s\n' "$out" | sed -n 1p | tr -d '[:space:]'
 }
 
+# The saved pin of tag $1, or nothing. A run that was given another repository drops the pin (apply_requested_image_repo).
+saved_app_pin() { # args: tag
+  local pin saved
+  pin="$(_unquote "$(_saved_env_val PIPESHUB_APP_PINNED)")"
+  [[ "$pin" == *":${1}@"* ]] || return 0
+  if [[ -n "${_ASKED_IMAGE:-}" ]]; then
+    saved="$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")"
+    [[ "$saved" != *'$'* ]] || saved="$(env_resolved PIPESHUB_IMAGE)"
+    [[ "$_ASKED_IMAGE" == "${saved:-$DEFAULT_APP_IMAGE_REPO}" ]] || return 0
+  fi
+  printf '%s' "$pin"
+}
+
 # The app image a run of version $1 starts here: the saved pin of that tag, else the tag in the install's repository.
 app_ref() { # args: tag
   local pin repo
-  pin="$(_unquote "$(_saved_env_val PIPESHUB_APP_PINNED)")"
-  [[ "$pin" != *":${1}@"* ]] || { printf '%s' "$pin"; return 0; }
+  pin="$(saved_app_pin "$1")"
+  [[ -z "$pin" ]] || { printf '%s' "$pin"; return 0; }
   repo="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
   # A saved line may name another setting, as Compose reads it.
   [[ "$repo" != *'$'* ]] || repo="$(env_resolved PIPESHUB_IMAGE)"
@@ -5075,9 +5088,10 @@ release_major() { # args: tag [image]
   # A tag that names no release says nothing about an image not named yet: the local one may be about to be pulled over.
   [[ -n "$image" || -z "$number" ]] || image="$(app_ref "${1#v}")"
   if [[ -n "$image" ]]; then
-    # A registry of the operator's own may number its builds itself, so its image is asked before the number is believed.
+    # A registry of the operator's own may number its builds itself, so its image is asked before the number is believed;
+    # an upgrade asks for the one it would start, which may be newer than the copy here.
     if [[ "$number" == [01] && "${image%:*}" != "$DEFAULT_APP_IMAGE_REPO" && "$image" != "${DEFAULT_APP_IMAGE_REPO}:"* ]] \
-        && may_pull && ! docker image inspect "$image" >/dev/null 2>&1; then
+        && may_pull && { $FLAG_UPGRADE || ! docker image inspect "$image" >/dev/null 2>&1; }; then
       docker pull "$image" >&2 || true
     fi
     if out="$(image_labels "$image")"; then
@@ -5336,8 +5350,8 @@ refuse_1x_install() {
   repo="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
   ref="${repo:-$DEFAULT_APP_IMAGE_REPO}:${want}"
   if [[ ! "$want" =~ ^v?[0-9]+\.[0-9] ]]; then
-    pin="$(_unquote "$(_saved_env_val PIPESHUB_APP_PINNED)")"
-    if [[ -z "$moved" && "$pin" == *":${want}@"* ]]; then ref="$pin"; fi
+    pin="$(saved_app_pin "$want")"
+    if [[ -z "$moved" && -n "$pin" ]]; then ref="$pin"; fi
     # Without a pin, pulling a tag that was not asked to move could bring a newer release than the one installed.
     if { [[ -n "$moved" ]] || { [[ "$ref" == "$pin" ]] && ! docker image inspect "$ref" >/dev/null 2>&1; }; } && may_pull; then
       docker pull "$ref" || true

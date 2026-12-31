@@ -314,14 +314,24 @@ fi
 
 [[ "$TARGET" != "$CURRENT" ]] || die "already running ${CURRENT}; nothing to roll back to"
 
-# The major release the target is of. The image the tag leads to says it first (the registry's, else the copy here):
+# Whether a Compose file is a 1.x release's: the same as in install.sh, which says why (the day-2 test compares them).
+COMPOSE_FILE="$SCRIPT_DIR/docker-compose.yml"
+compose_is_1x() { # args: [the file's text; the Compose file here without]
+  local text="${1:-}"
+  [[ -n "$text" ]] || text="$(cat "$COMPOSE_FILE" 2>/dev/null)" || return 1
+  grep -qE '^[[:space:]]+pipeshub-ai:' <<<"$text" && ! grep -qE '^x-pipeshub-files:|APP_BIND_ADDRESS|DOC_STORE|pipeshub-qdrant-version' <<<"$text"
+}
+
+# The major release the target is of. The image the tag leads to says it first (the registry's, else the copy here; with
+# PIPESHUB_NO_PULL only the copy here, which is what would run):
 # every image from 2.0 on carries ai.pipeshub.capabilities, whatever it is tagged or labelled, and a 0.x or 1.x version
 # label without it is that release (some 1.x ones have an empty label). Else the tag, when that is a version. Prints
 # nothing when neither says.
 release_major() { # args: tag image
   local out version="" number="" caps="" readable=true
   [[ ! "$1" =~ ^v?([0-9]+)\.[0-9] ]] || number="${BASH_REMATCH[1]}"
-  if out="$(docker buildx imagetools inspect "$2" --format '{{ json .Image }}' 2>/dev/null)" && [[ "$out" == *'"config"'* ]]; then
+  if [[ ! "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ ]] \
+      && out="$(docker buildx imagetools inspect "$2" --format '{{ json .Image }}' 2>/dev/null)" && [[ "$out" == *'"config"'* ]]; then
     version="$(grep -oE '"org\.opencontainers\.image\.version": *"[^"]*"' <<<"$out" | sed -n 1p | sed -E 's/.*: *"([^"]*)"$/\1/' || true)"
     [[ "$out" != *'"ai.pipeshub.capabilities"'* ]] || caps=yes
   elif out="$(docker image inspect "$2" --format 'labels:{{ index .Config.Labels "org.opencontainers.image.version" }}|{{ index .Config.Labels "ai.pipeshub.capabilities" }}' 2>/dev/null)" \
@@ -386,14 +396,20 @@ read_volume_record() {
 # 2.x writes PIPESHUB_DATA_2X=true before it starts (any other value says nothing); older .env files name the
 # Qdrant that opened the data. The tag of an image built here can be any name.
 refuse_return_to_1x() {
-  local opened data major repo env2x=""
+  local opened data major repo env2x="" kept="" files=""
   opened="$(env_val QDRANT_STORAGE_VERSION)"; data="$(env_val PIPESHUB_DATA_2X)"
-  [[ "$(env_val IMAGE_SOURCE)" != local ]] || return 0
+  # The files kept of the target go back with it. Those of a 1.x start its Qdrant, whatever the image is.
+  kept="$SCRIPT_DIR/.pipeshub-releases/v${TARGET%-slim}"
+  if [[ -s "$kept/docker-compose.yml" && -f "$kept/install.sh" ]] && compose_is_1x "$(cat "$kept/docker-compose.yml")"; then
+    files=" The files kept from ${TARGET%-slim} are of 1.x."
+  fi
+  [[ "$(env_val IMAGE_SOURCE)" != local || -n "$files" ]] || return 0
   [[ ! ( "$data" == true || ( -n "$opened" && "$opened" != 1.15* ) \
     || "$(env_val IMAGE_TAG)" =~ ^([2-9]|[1-9][0-9]+)\. ) ]] || env2x=yes
   repo="$(env_val PIPESHUB_IMAGE || true)"
   IMAGE_OF_TARGET="${repo:-pipeshubai/pipeshub-ai}:${TARGET}"
   major="$(release_major "$TARGET" "$IMAGE_OF_TARGET")"
+  [[ -z "$files" ]] || major=1
   [[ -z "$major" || "$major" == 0 || "$major" == 1 ]] || return 0
   if [[ -z "$major" ]]; then
     [[ -n "$env2x" ]] || return 0
@@ -408,7 +424,7 @@ refuse_return_to_1x() {
       [[ -n "$env2x" ]] || die "Could not read the record of the Qdrant volume, so whether 2.x has converted the search data is not known. Nothing was changed. Run this again when Docker can read it." ;;
     *) [[ -n "$env2x" ]] || return 0 ;;
   esac
-  die "cannot go back from ${CURRENT} to ${TARGET}. 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
+  die "cannot go back from ${CURRENT} to ${TARGET}.${files} 2.0 converts the search data (Qdrant), and a 1.x release opens converted data without an error, so search could be wrong with nothing to show it. Nothing was changed. To run 1.x again, restore the backup from before the upgrade: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#going-back-to-1x"
 }
 refuse_return_to_1x
 
