@@ -99,7 +99,7 @@ done
 rm -f "$UNFINISHED"      # of a move that a restored backup undid
 rm -f "$ENV_FILE.tmp.switched"      # of a run that was cut short; it holds passwords
 [ -z "$(env_val MONGO_URI)" ] || die "MONGO_URI is set in $ENV_FILE or in this shell, so the documents may be in another MongoDB than this install's own, which this command does not cover. Nothing was changed."
-[ "$BACKUP$BACK$CHECK" != 100 ] || [ -n "$PROJECT" ] || die "The backup needs the name of the project in $ENV_FILE: add COMPOSE_PROJECT_NAME=$NAME if this install runs as that (docker compose ls). Nothing was changed."
+[ "$BACKUP$BACK" != 10 ] || [ -n "$PROJECT" ] || die "The backup needs the name of the project in $ENV_FILE: add COMPOSE_PROJECT_NAME=$NAME if this install runs as that (docker compose ls). Nothing was changed."
 docker volume inspect "${NAME}_arango_data" >/dev/null 2>&1 \
   || die "There is no volume ${NAME}_arango_data, so ArangoDB's data is not in the project $NAME. Set COMPOSE_PROJECT_NAME in $ENV_FILE to the project this install runs as (docker compose ls). Nothing was changed."
 
@@ -131,14 +131,6 @@ databases() {
   all="$("${DC[@]}" config --services)"
   for svc in mongodb redis; do ! printf '%s\n' "$all" | grep -qx "$svc" || names+=("$svc"); done
   "${DC[@]}" up -d --wait --no-recreate "${names[@]}" >&2
-}
-
-# A restart is what ends ArangoDB's read-only mode for good, and what tells a later move that its half-made copy of the graph is out
-# of date.
-start_old() {
-  "${DC[@]}" restart arango >&2
-  databases
-  app on
 }
 
 # One command of the graph copy, in a one-off container of the application image that knows both stores. Its report (JSON, one line)
@@ -204,13 +196,18 @@ if [ "$BACK" = 1 ]; then
   step "Going back to the stores PipesHub ran on"
   app off
   documents_back || die "The documents could not be handed back to MongoDB, so PipesHub stays stopped. Nothing is lost. Details: $LOG"
-  start_old
+  # A restart is what ends the read-only mode for good, and what tells a later move that its half-made copy of the graph is out of date.
+  "${DC[@]}" restart arango >&2
+  databases
+  app on
   echo "PipesHub is starting on the stores it ran on before the move."
   exit 0
 fi
 # A file of the operator's own that names a store is read after the two of the switch, and would undo it.
-stores="$("${SWITCHED[@]}" config pipeshub-ai 2>>"$LOG" | sed -nE 's/^ +(DATA_STORE|DOC_STORE): *//p' | tr -d "\"'" | sort -u)" || stores=""
-[ "$stores" = postgres ] || die "PipesHub would not run on PostgreSQL after the move: one of the files in PIPESHUB_COMPOSE_OVERRIDES sets DATA_STORE or DOC_STORE, or Compose cannot read them. Take that setting out. Nothing was moved and the application was not stopped. Details: $LOG"
+config="$("${SWITCHED[@]}" config pipeshub-ai 2>>"$LOG")" \
+  || die "The files in PIPESHUB_COMPOSE_OVERRIDES do not work with PostgreSQL's: $(tail -n 1 "$LOG"). MongoDB and ArangoDB are no part of the install after the move, so a file of your own must not change them. Nothing was moved and the application was not stopped. Details: $LOG"
+stores="$(printf '%s\n' "$config" | sed -nE 's/^ +(DATA_STORE|DOC_STORE): *//p' | tr -d "\"'" | sort -u)"
+[ "$stores" = postgres ] || die "PipesHub would not run on PostgreSQL after the move: one of the files in PIPESHUB_COMPOSE_OVERRIDES sets DATA_STORE or DOC_STORE. Take that setting out. Nothing was moved and the application was not stopped."
 # The tables have to be those of the release that runs here; a rolling tag (latest) can by now name a newer one.
 image="$("${DC[@]}" config --images pipeshub-migrate | grep migrate | head -n 1)"
 docker image inspect "$image" >/dev/null 2>&1 || "${DC[@]}" pull -q pipeshub-migrate >&2 || die "The image $image could not be pulled. Nothing was moved and the application was not stopped."
@@ -288,10 +285,12 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 stopped() { printf '\n%s\n' "$1" >&2; exit 1; }
-old_stores() { # why; the application starts again where it ran. An earlier run may have left ArangoDB read-only.
-  start_old
+old_stores() { # why; the application starts again where it ran, whatever state PostgreSQL is in
+  printf '\n%s\n' "$1" >&2
+  "${DC[@]}" restart arango >&2      # an earlier run may have left it read-only
+  app on
   MOVING=0
-  die "$1"
+  exit 1
 }
 
 step "Stopping the application"

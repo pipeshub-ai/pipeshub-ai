@@ -34,7 +34,7 @@ args=" $* "
 say() {
   echo "$1" >>"$CALLS"
   [ "${KILL:-}" != "$1" ] || { pkill -TERM -f "$INST_SCRIPT"; sleep 0.3; }
-  [ "${FAIL:-}" != "$1" ]
+  [[ "|${FAIL:-}|" != *"|$1|"* ]]
 }
 case "$args" in
   " version ") [ -z "${NO_DOCKER:-}" ] || { echo "permission denied" >&2; exit 1; } ;;
@@ -43,7 +43,7 @@ case "$args" in
   *" inspect -f {{index"*) case "$args" in *migrate*) echo "${MIGRATE_RELEASE:-}" ;; *) echo "${APP_RELEASE:-}" ;; esac ;;
   *" image inspect "*) [ -z "${NO_IMAGE:-}" ] ;;
   *" config --images "*) echo pipeshubai/pipeshub-migrate:latest ;;
-  *" config pipeshub-ai "*) printf '      DATA_STORE: %s\n      DOC_STORE: postgres\n' "${FINAL_STORE:-postgres}" ;;
+  *" config pipeshub-ai "*) [ -z "${BAD_FILES:-}" ] || { echo 'service "arango" has neither an image nor a build context' >&2; exit 15; }; printf '      DATA_STORE: %s\n      DOC_STORE: postgres\n' "${FINAL_STORE:-postgres}" ;;
   *" config --services "*) printf '%s\n' postgres pgbouncer arango ${SERVICES-mongodb redis} ;;
   *" pull "*) say pull ;;
   *" ps -q --status running "*) [ -z "${RUNNING:-}" ] || echo abc ;;
@@ -145,6 +145,10 @@ check_not "a PostgreSQL password in the shell does not create the logins: the en
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; FINAL_STORE=arangodb run --yes
 check "a file of the operator's own that names the old store is found before the application stops" "$RC $(steps)$OUT" "PipesHub would not run on PostgreSQL after the move"
 check_not "and nothing was stopped" "$(steps)" "app-off"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; BAD_FILES=1 run --yes
+check "one that changes a service the switch takes out: Compose's reason is shown" "$RC $OUT" 'PostgreSQL'"'"'s: service "arango" has neither'
+check_not "and nothing was stopped" "$(steps)" "app-off"
+install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.https.yml; run --yes
 check "it is looked for with the files in the order the switch writes them" "$(grep ' config pipeshub-ai' "$ARGV")" "-f docker-compose.yml -f docker-compose.postgres-docstore.yml -f docker-compose.postgres-graph.yml -f docker-compose.https.yml config"
 install; NO_DOCKER=1 run --check
 check "Docker that does not answer is said to be that" "$RC $(steps)$OUT" "Docker does not answer"
@@ -152,6 +156,8 @@ check_not "and not a wrong project" "$OUT" "COMPOSE_PROJECT_NAME"
 if [ "$(id -u)" != 0 ]; then install; chmod 000 "$INST/.env"; run --check; chmod 600 "$INST/.env"; check "an env file of root's asks for sudo" "$RC $OUT" "run this command with sudo too"; fi
 install; sed -i.bak '/COMPOSE_PROJECT_NAME/d' "$INST/.env"; VOLUMES=pipeshub-ai_arango_data run --yes
 check_eq "no project name for the backup: found before the application stops" "$RC $(steps)" "1 "
+run_check() { install; sed -i.bak '/COMPOSE_PROJECT_NAME/d' "$INST/.env"; VOLUMES=pipeshub-ai_arango_data run --check "$@"; }
+run_check; check_eq "and --check says it too" "$RC $(steps)" "1 "; run_check --no-backup; check_eq "but not without a backup" "$RC" 0
 install; sed -i.bak '/COMPOSE_PROJECT_NAME/d' "$INST/.env"; VOLUMES=pipeshub-ai_arango_data run --yes --no-backup
 check_eq "without a backup the default name does" "$RC $(steps | grep -c start-new)" "0 1"
 install; OUT="$(export MONGO_URI=mongodb://elsewhere; run --yes; echo "$RC $OUT")"; check "MONGO_URI in the shell is refused" "$OUT" "1 MONGO_URI is set"
@@ -171,6 +177,8 @@ echo "== a step that fails"
 switched() { saved PIPESHUB_COMPOSE_OVERRIDES; }
 install; FAIL="pipeshub-backup create" run --yes
 check_eq "a failed backup: the app starts again on the old stores" "$RC $(steps)$(switched)" "1 schema|graph preflight|documents preflight|app-off|pipeshub-backup create|restart-arango|start-old"
+check_eq "without waiting for PostgreSQL" "$(wc -l <"$DATABASES" | tr -d ' ')" 1
+install; FAIL="pipeshub-backup create|restart-arango" run --yes; check "and the reason is said even if that fails" "$OUT" "The backup failed"
 install PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-docstore.yml; FAIL="graph verify --sample 50" run --yes; : >"$CALLS"; FAIL="pipeshub-backup create" run --yes
 check_eq "also when an earlier run left ArangoDB read-only: it is writable before the app starts on it" "$RC $(steps)" "1 graph preflight|app-off|pipeshub-backup create|restart-arango|start-old"
 install; FAIL="migrate-to-postgres --offline" FENCE=readonly run --yes
