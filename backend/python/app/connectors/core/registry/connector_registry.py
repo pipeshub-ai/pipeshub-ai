@@ -32,12 +32,13 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     personal_cap_reached,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
-from app.connectors.sources.custom_source.model import PUSH_MODE, is_custom_source
+from app.connectors.sources.custom_source.model import PUSH_MODE, SOURCE_TYPE, is_custom_source
 from app.containers.connector import ConnectorAppContainer
 from app.core.db.errors import ConnectionLost
 from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
+from app.services.featureflag.platform_settings import is_custom_sources_enabled
 from app.services.graph_db.common.app_visibility import (
     HIDE_WHEN_OFF,
     KEEP_WHEN_OFF,
@@ -1413,6 +1414,11 @@ class ConnectorRegistry:
             beta_enabled = True
             beta_names = []
 
+        # Custom sources are listed only for an organization that turned them on; a switch that cannot be read is off.
+        hide_custom_sources = SOURCE_TYPE in self._connectors and not await is_custom_sources_enabled(
+            self.container.config_service(),
+        )
+
         for connector_type, metadata in self._connectors.items():
             # Filter by scope if specified
             connector_scopes = metadata.get('connectorScopes', [])
@@ -1437,6 +1443,8 @@ class ConnectorRegistry:
                 continue
             # Skip hidden connectors
             if metadata.get('config', {}).get('hideConnector', False):
+                continue
+            if connector_type == SOURCE_TYPE and hide_custom_sources:
                 continue
             connector_info = self._build_connector_info(connector_type, metadata, scope=scope, include_config=False)
             if matches_search(connector_info):
@@ -1465,6 +1473,8 @@ class ConnectorRegistry:
 
             # Skip hidden connectors
             if metadata.get('config', {}).get('hideConnector', False):
+                continue
+            if connector_type == SOURCE_TYPE and hide_custom_sources:
                 continue
             connector_scopes = metadata.get('connectorScopes', [])
             if ConnectorScope.PERSONAL.value in connector_scopes:

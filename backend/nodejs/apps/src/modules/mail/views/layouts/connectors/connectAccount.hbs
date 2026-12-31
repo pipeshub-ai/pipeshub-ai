@@ -59,6 +59,27 @@
                     in search and chat. You pick the pages in {{sourceName}};
                     their sub-pages are included.
                   </div>
+                  {{#if asksForWorkspace}}
+                  <div
+                    style="
+                      font-size: 15px;
+                      font-weight: 400;
+                      color: #434245;
+                      line-height: 22px;
+                      margin: 0 0 16px 0;
+                    "
+                  >
+                    {{#if workspaceName}}
+                    {{#if pastesToken}}Create the token in{{else}}Choose{{/if}} {{#if addNoun}}the {{/if}}<strong style="font-weight: 700;">{{workspaceName}}</strong>{{#if addNoun}} workspace{{/if}}{{#unless pastesToken}} when {{sourceName}} asks{{/unless}}.
+                    {{else}}
+                    {{#if pastesToken}}
+                    Your admin can tell you which {{sourceName}} workspace {{connectorPhrase}} uses.
+                    {{else}}
+                    {{sourceName}} may ask which workspace to choose. Your admin can tell you which one {{connectorPhrase}} uses.
+                    {{/if}}
+                    {{/if}}
+                  </div>
+                  {{/if}}
                   {{#if connectorName}}
                   <div
                     style="

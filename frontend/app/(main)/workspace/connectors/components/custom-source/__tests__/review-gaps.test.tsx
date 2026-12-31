@@ -16,6 +16,7 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => nav.params,
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('@/config', () => ({ PermissionLockIcon: () => null, useUserPermission: () => true }));
 
 import { CustomSourcePage } from '../custom-source-page';
 import { CredentialSection } from '../credential-section';
