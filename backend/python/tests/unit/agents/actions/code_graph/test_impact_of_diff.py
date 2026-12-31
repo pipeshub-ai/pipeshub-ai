@@ -373,3 +373,41 @@ async def test_a_call_scoped_by_group_id_keeps_that_scope_for_its_checks() -> No
     assert "error" not in out and "untested_unchecked" not in out, out
     assert out["untested_callers"] == [{"file_path": imp.CALLER, "qualified_name": SAVE[1]}], out
 
+
+
+def _save_also_calls_util() -> QueryGraphProvider:
+    """OrderService.save (acme/shop) calls Database and util; util's callers span repos, so its walk names none."""
+    g = _two_repos()
+    g.edges.append(imp.edge("k_save", "k_util", "CALLS"))
+    return g
+
+
+async def test_a_caller_reached_by_a_one_repo_walk_and_a_multi_repo_walk_is_checked_once() -> None:
+    out = await _impact(_diff(imp.DB, "lib/util.py"), _save_also_calls_util())
+    assert sorted(_untested(out)) == [("lib/use.py", "function:use", None), (*SAVE, "acme/shop")], out
+    assert "untested_unchecked" not in out, out
+
+
+async def test_the_repeated_caller_does_not_take_a_distinct_callers_check(monkeypatch) -> None:
+    """Three checks for save, use and z: the repeat of save, last, is past the cap and counted nowhere."""
+    monkeypatch.setattr(diff_impact, "_MAX_UNTESTED_CHECKS", 3)
+    g = _save_also_calls_util()
+    imp.add_file(g, "rec-t", "src/t.py", ("k_t", "function", "t"))
+    imp.add_file(g, "rec-z", "src/z.py", ("k_z", "function", "z"))
+    g.edges.append(imp.edge("k_z", "k_t", "CALLS"))
+    out = await _impact(_diff(imp.DB, "lib/util.py", "src/t.py"), g)
+    assert sorted(_untested(out)) == [("lib/use.py", "function:use", None), (*SAVE, "acme/shop"),
+                                      ("src/z.py", "function:z", "acme/shop")], out
+    assert "untested_unchecked" not in out, out
+
+
+async def test_a_repeat_whose_check_is_ambiguous_stays_unchecked() -> None:
+    """save is in both repos; the multi-repo walk of util cannot say which copy calls it: unknown, not dropped."""
+    g = _two_repos()
+    imp.add_file(g, "rec-caller2", imp.CALLER, ("k_save2", "method", "OrderService.save"))
+    _in_group(g, "repo-2", "acme/lib", ("rec-caller2", "k_save2"))
+    imp.add_file(g, "rec-loose", "loose.py", ("k_loose", "function", "loose"))
+    g.records["rec-loose"].pop("recordGroupId")
+    g.edges += [imp.edge("k_save2", "k_util", "CALLS"), imp.edge("k_loose", "k_util", "CALLS")]
+    out = await _impact(_diff(imp.DB, "lib/util.py"), g)
+    assert (*SAVE, "acme/shop") in _untested(out) and out.get("untested_unchecked") == 1, out
