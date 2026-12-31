@@ -3608,7 +3608,10 @@ async def _start_record_title_consumer(
         )
         try:
             await title_consumer.start()
-        except BaseException:
+        except asyncio.CancelledError:
+            await title_consumer.stop()  # not among ``consumers`` yet, so nothing else would close its client
+            raise
+        except Exception:
             await title_consumer.writer.aclose()
             raise
         # No retry producer of its own: the record consumer's entry owns the shared one.

@@ -982,6 +982,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             VectorMembershipBackfillLeaderLock,
         )
 
+        if self._work_may_begin is not None:
+            # A new group that has read nothing looks unread, and such a stream is trimmed to its length limit.
+            await self._work_may_begin.wait()
         lock = VectorMembershipBackfillLeaderLock(
             self.logger, self.config, f"stream-retention:{uuid.uuid4().hex}",
             ttl_seconds=int(DEFAULT_INTERVAL_SECONDS) * 3, key=LEADER_KEY,

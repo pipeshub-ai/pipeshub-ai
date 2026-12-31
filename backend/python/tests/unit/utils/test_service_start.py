@@ -14,6 +14,7 @@ from starlette.routing import Route
 
 from app.utils.service_start import ServiceStart, StartGate, serve_while_starting
 from tests.support.eventually import until
+from tests.support.log_capture import failure_line, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -71,7 +72,7 @@ async def test_a_failed_start_stops_the_process_and_is_never_healthy(caplog: pyt
 
     @asynccontextmanager
     async def lifespan(_app: object) -> AsyncGenerator[None, None]:
-        raise RuntimeError("no store")
+        raise RuntimeError(" ".join(("no", "store")))  # in no source line a stack would quote
         yield
 
     with pytest.raises(RuntimeError, match="no store"):
@@ -80,11 +81,19 @@ async def test_a_failed_start_stops_the_process_and_is_never_healthy(caplog: pyt
             assert (await _get(start, "/health/live"))[0] == 503
             status, body = await _get(start, "/health")
             assert status == 503 and "start_failed" in body
-    assert [r.levelno for r in caplog.records if r.getMessage() == "service.start.failed"] == [logging.ERROR]
+    assert failure_line(caplog.records, "service.start.failed", "internal", logging.ERROR, "no store")["step"] == "process"
 
 
 async def test_a_start_that_hangs_is_reported_once_and_is_no_longer_alive(caplog: pytest.LogCaptureFixture) -> None:
-    start = ServiceStart("t", stalled_after_s=0.02)
+    looks: list[bool] = []
+
+    class Watched(ServiceStart):
+        @property
+        def stalled(self) -> bool:
+            looks.append(super().stalled)
+            return looks[-1]
+
+    start = Watched("t", stalled_after_s=0.02)
     start.at("consumers")
 
     @asynccontextmanager
@@ -94,12 +103,12 @@ async def test_a_start_that_hangs_is_reported_once_and_is_no_longer_alive(caplog
 
     async with serve_while_starting(lifespan, start, LOG)(object()):
         assert await until(lambda: "service.start.stalled" in caplog.text)
-        await asyncio.sleep(0.05)
+        seen = sum(looks)
+        assert await until(lambda: sum(looks) > seen + 1)  # the watch has looked again at the same step
         status, body = await _get(start, "/health/live")
         assert status == 503 and "start_stalled" in body
         assert (await _get(start, "/health"))[0] == 503
-    stalls = [r for r in caplog.records if r.getMessage() == "service.start.stalled"]
-    assert len(stalls) == 1 and stalls[0].levelno == logging.ERROR and stalls[0].step == "consumers"
+    assert logged_line(caplog.records, logging.ERROR, "service.start.stalled").step == "consumers"
 
 
 async def test_a_failure_while_serving_is_not_a_failed_start() -> None:

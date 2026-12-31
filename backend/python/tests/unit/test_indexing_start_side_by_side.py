@@ -25,6 +25,7 @@ class World:
         super().__init__()
         self.connect: dict[str, Any] = {}
         self.connecting: list[str] = []
+        self.at_gate: list[str] = []
         self.working: list[str] = []
         self.stopped: list[str] = []
         self.gate: asyncio.Event | None = None
@@ -43,6 +44,7 @@ class World:
         self.gate = gate = kwargs["work_may_begin"]
 
         async def work() -> None:
+            self.at_gate.append(name)
             await gate.wait()
             self.working.append(name)
 
@@ -93,8 +95,7 @@ async def test_none_works_before_the_last_one_is_connected(world: World) -> None
     connected = asyncio.Event()
     world.connect[FOLLOWERS] = connected.wait
     starting = asyncio.create_task(start_kafka_consumers(world.container))
-    assert await until(lambda: len(world.connecting) == 4)
-    await asyncio.sleep(0.02)
+    assert await until(lambda: sorted(world.at_gate) == sorted([RECORD, PRIORITY, STAGE]))
     assert world.working == [] and not starting.done()
 
     connected.set()
