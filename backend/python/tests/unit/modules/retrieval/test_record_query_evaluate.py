@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from app.modules.retrieval.record_fields import holds_one_person_in_role
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
@@ -486,13 +487,31 @@ def test_a_negated_condition_says_how_many_it_matched_only_for_having_no_value()
 
 
 class TestChatRecordWithNoAuthorEdge:
-    """A chat record names every writer as author, but only writers that resolve to a person get an edge (an app or
-    a stranger from another workspace does not). So no author edge is unknown on it, whatever its connector carries."""
+    """A Slack chat record names every writer as author, but only writers that resolve to a person get an edge (an app
+    or a stranger from another workspace does not). So no author edge is unknown on it, whatever its connector
+    carries. Another source's message names one author: no edge there is no author."""
 
     CARRIERS = frozenset({"MESSAGE:AUTHORED_BY", "MAIL:AUTHORED_BY"})
 
-    def _row(self, record_type: str, people: list[dict] | None = None) -> dict:
-        return {"_key": "r", "recordType": record_type, "people": people or [], ROLE_CARRIERS: self.CARRIERS}
+    def _row(self, record_type: str, people: list[dict] | None = None, connector: str = "SLACK WORKSPACE") -> dict:
+        return {"_key": "r", "recordType": record_type, "connectorName": connector, "people": people or [],
+                ROLE_CARRIERS: self.CARRIERS}
+
+    @pytest.mark.parametrize("connector", ["SLACK", "SLACK WORKSPACE"])
+    def test_both_slack_connectors_hold_several_authors(self, connector: str) -> None:
+        assert holds_one_person_in_role("author", "MESSAGE", connector) is False
+        assert self._value(self._row("MESSAGE", connector=connector), missing=True) is None
+
+    def test_a_custom_source_message_holds_one_author_and_no_edge_is_no_author(self) -> None:
+        row = self._row("MESSAGE", connector="CUSTOM SOURCE")
+        assert holds_one_person_in_role("author", "MESSAGE", "CUSTOM SOURCE") is True
+        assert (self._value(row, missing=True), self._value(row, missing=False)) == (True, False)
+        query = q(group_by={"person_role": "author"})
+        assert may_be_in_another_group(query, row) is False
+        ann = [{"role": "AUTHORED_BY", "id": "ann", "name": "Ann"}]
+        assert may_be_in_another_group(query, self._row("MESSAGE", ann, connector="CUSTOM SOURCE")) is False
+        lines = {g.key: g.count for g in unassigned(query, [row])}
+        assert lines == {NO_VALUE: 1}
 
     def _value(self, row: dict, *, missing: bool) -> bool | None:
         return evaluate_all(q(where=[{"person": {"role": "author", "missing": missing}}]).where, row).value
