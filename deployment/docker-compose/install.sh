@@ -6587,7 +6587,8 @@ if ! ${SKIP_WIZARD:-false}; then
     fi
 
     if $DO_CUSTOMIZE; then
-      # ArangoDB is offered only where it runs already, or left its data beside Neo4j's in an install whose .env names neither.
+      # ArangoDB is offered only where it runs already or left its data: with both stores' data and an .env that names neither, its
+      # owner is sent here to choose.
       if [[ -n "$_graph_fixed" ]] || { [[ "$DEFAULT_GRAPH" != arango ]] && ! $DETECTED_ARANGO; }; then
         GRAPH_DB="$DEFAULT_GRAPH"
       else
@@ -7648,9 +7649,6 @@ if [[ -z "$_graph_db" ]]; then
   _graph_db="${DATA_STORE:-(unset)}"
   ! pg_graph_override || _graph_db=postgres
 fi
-if [[ "$_graph_db" == arangodb ]]; then
-  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. Nothing to do today; what comes next: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
-fi
 if [[ -n "$_pg_only" ]]; then
   [[ "$_graph_db" != postgres ]] || _graph_db="$_pg_only"
 else
@@ -7676,6 +7674,9 @@ if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
   printf "  %-22s %s\n" "Public URL:"  "${FRONTEND_PUBLIC_URL}"
 fi
 printf "\n"
+if [[ "$_graph_db" == arangodb ]]; then
+  warn "This install keeps its graph in ArangoDB, which PipesHub plans to remove in 3.0. It keeps working on every 2.x release, with fixes for security, permissions and data loss only. Nothing to do today; what comes next: https://github.com/pipeshub-ai/pipeshub-ai/blob/main/deployment/docker-compose/ADVANCED_DEPLOYMENT.md#arangodb-is-being-retired"
+fi
 
 # ==============================================================================
 # 14b. SIGNING-SECRET ROTATION (--rotate-signing-secrets)
