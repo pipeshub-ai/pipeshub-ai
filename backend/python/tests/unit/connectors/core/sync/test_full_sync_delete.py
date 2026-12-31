@@ -22,6 +22,7 @@ from app.services.graph_db.common.full_sync_unlink import (
     FullSyncRemovalPlan,
     removal_plan,
 )
+from tests.support.log_capture import logged_line
 
 _LOG = logging.getLogger("test")
 RECORDS = CollectionNames.RECORDS.value
@@ -179,6 +180,33 @@ async def test_dry_run_deletes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await _run(connector, gp)
     connector.data_entities_processor.on_records_deleted_cascade.assert_not_awaited()
     gp.update_node.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("records", "more", "tripped_by"),
+    [
+        (43, {RECORD_GROUPS: [f"rg{i}" for i in range(20)], GROUPS: ["g1"]}, "record_groups:20/21"),
+        (60, {RECORD_GROUPS: ["rg0"], ROLES: [f"ro{i}" for i in range(12)]}, "records:60/100,roles:12/13"),
+    ],
+    ids=["record_groups_only", "records_and_roles"],
+)
+async def test_valve_warning_reports_every_count_and_what_tripped_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    records: int, more: dict[str, list[str]], tripped_by: str,
+) -> None:
+    _settings(monkeypatch)
+    connector = _connector()
+    with caplog.at_level(logging.INFO, logger="test"):
+        assert await _run(connector, _graph(_plan(records, 100, **more)))
+    record_groups, groups, roles = (len(more.get(collection, [])) for collection in (RECORD_GROUPS, GROUPS, ROLES))
+    logged_line(
+        caplog.records, logging.WARNING,
+        f"would_delete records={records} record_groups={record_groups} groups={groups} roles={roles} ",
+        f"outcome=valve tripped_by={tripped_by}; raise ",
+    )
+    connector.data_entities_processor.on_records_deleted_cascade.assert_not_awaited()
+    connector.data_entities_processor.delete_unseen_record_groups.assert_not_awaited()
 
 
 @pytest.mark.asyncio
