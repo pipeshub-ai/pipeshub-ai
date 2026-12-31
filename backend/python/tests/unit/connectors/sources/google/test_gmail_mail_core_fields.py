@@ -75,6 +75,20 @@ CORPUS = [
      _part("multipart/mixed", parts=[_part("multipart/related", parts=[HTML_BY_ID, LOGO]), PDF]), True),
     ("an html body not in the payload and no named part", _part("multipart/alternative", parts=[
         _part("text/plain", data="hi"), HTML_BY_ID]), False),
+    ("a reference that only starts with the content id is another picture",
+     _part("multipart/related", parts=[_html('<img src="cid:logo@xy">'), LOGO]), True),
+    ("a content id named in the text is no reference",
+     _part("multipart/related", parts=[_html("<p>old image: cid:logo@x</p>"), LOGO]), True),
+    ("a percent-encoded reference (RFC 2392)",
+     _part("multipart/related", parts=[_html('<img src="cid:logo%40x">'), LOGO]), False),
+    ("an html-escaped reference", _part("multipart/related", parts=[
+        _html('<img src="cid:a&amp;b@x">'),
+        _part("image/png", "a.png", disposition="inline", cid="<a&b@x>")]), False),
+    ("an unquoted attribute reference", _part("multipart/related", parts=[_html("<img src=cid:logo@x>"), LOGO]), False),
+    ("a css url() reference", _part("multipart/related", parts=[
+        _html("<td style=\"background: url('cid:logo@x') no-repeat\">"), LOGO]), False),
+    ("a css url() reference in a style block", _part("multipart/related", parts=[
+        _html("<style>.h { background-image: url(cid:logo@x); }</style>"), LOGO]), False),
     ("no payload is unknown", {}, None),
     ("a payload that is not an object is unknown", None, None),
 ]
