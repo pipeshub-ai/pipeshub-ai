@@ -2412,7 +2412,7 @@ class Jira:
                     if tr.status not in [HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value]:
                         transition_success = False
                         transition_error = refused_transition(tr)
-                        logger.warning(f"Transition to '{status}' failed for {issue_key}: {transition_error}")
+                        logger.warning(f"Transition to '{status}' failed for {issue_key} (status {tr.status})")  # Jira's reason can quote the issue
                 except Exception as e:
                     transition_success = False
                     if write_unconfirmed(e):

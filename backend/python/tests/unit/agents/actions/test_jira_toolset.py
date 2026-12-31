@@ -1156,7 +1156,9 @@ class TestUpdateIssue:
         (409, {}, "Jira refused the status change (status 409)"),
         (504, {}, "may already have been made"),
     ])
-    async def test_a_refused_status_change_gives_the_reason(self, status: int, body: dict, says: str) -> None:
+    async def test_a_refused_status_change_gives_the_reason(
+        self, status: int, body: dict, says: str, caplog: pytest.LogCaptureFixture,
+    ) -> None:
         jira = _build_jira()
         jira.client.get_issue = AsyncMock(return_value=_mock_response(200, {"key": "P-1", "fields": {"project": {"key": "P"}}}))
         jira.client.get_transitions = AsyncMock(
@@ -1165,6 +1167,7 @@ class TestUpdateIssue:
         ok, payload = await jira.update_issue("P-1", status="Done")
         assert ok is False and says in json.loads(payload)["error"]
         assert ("Nothing was changed" in payload) is (status < 500)
+        assert "Resolution is required" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_an_update_that_never_reached_jira_says_so(self) -> None:
