@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pytest
 
-from app.connectors.sources.slack.common.message_flags import has_attachments, has_edits, has_links, message_flags
+from app.connectors.sources.slack.common.message_flags import (
+    has_attachments,
+    has_edits,
+    has_links,
+    message_flags,
+)
 
 
 @pytest.mark.parametrize(("text", "expected"), [

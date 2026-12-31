@@ -4,6 +4,12 @@ Both Slack connectors call these, so a record reads the same whichever one store
 web address, a bare one included, as ``<https://...>`` or ``<https://...|label>``; mentions, channels, special mentions,
 dates and mail addresses take their own ``<@``, ``<#``, ``<!`` and ``<mailto:`` forms
 (https://docs.slack.dev/messaging/formatting-message-text, read 2026-12-30).
+
+An app's message can hold its link only in blocks: a rich_text ``link`` element with a ``url``, inside sections, lists
+and quotes (https://docs.slack.dev/reference/block-kit/blocks/rich-text-block), or mrkdwn text in the same form as
+above. Or only in a legacy attachment: ``title_link`` is a URL, and its text is mrkdwn
+(https://docs.slack.dev/legacy/legacy-messaging/legacy-secondary-message-attachments, both read 2026-12-30).
+"Attachment" in has_attachments means a shared file, never a legacy attachment.
 """
 
 from __future__ import annotations
@@ -22,8 +28,36 @@ def has_attachments(messages: Iterable[dict[str, Any]]) -> bool:
     return any(f.get("mode") != "tombstone" for m in messages for f in m.get("files") or [] if isinstance(f, dict))
 
 
+def _web_address(value: object) -> bool:
+    return isinstance(value, str) and value.lower().startswith(("http://", "https://"))
+
+
+def _block_links(node: object) -> bool:
+    if isinstance(node, list):
+        return any(_block_links(item) for item in node)
+    if not isinstance(node, dict):
+        return False
+    if node.get("type") == "link" and _web_address(node.get("url")):
+        return True
+    if node.get("type") == "mrkdwn" and _WEB_LINK.search(node.get("text") or ""):
+        return True
+    return any(_block_links(value) for value in node.values() if isinstance(value, (dict, list)))
+
+
+def _attachment_links(attachment: object) -> bool:
+    if not isinstance(attachment, dict):
+        return False
+    return _web_address(attachment.get("title_link")) or any(
+        _WEB_LINK.search(attachment.get(key) or "") for key in ("text", "pretext"))
+
+
 def has_links(messages: Iterable[dict[str, Any]]) -> bool:
-    return any(_WEB_LINK.search(m.get("text") or "") for m in messages)
+    return any(
+        _WEB_LINK.search(m.get("text") or "")
+        or _block_links(m.get("blocks") or [])
+        or any(_attachment_links(a) for a in m.get("attachments") or [])
+        for m in messages
+    )
 
 
 def has_edits(messages: Iterable[dict[str, Any]]) -> bool:
