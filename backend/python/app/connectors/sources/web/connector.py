@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from http import HTTPStatus
 from io import BytesIO
-from logging import Logger
+from logging import WARNING, Logger
 from pathlib import PurePosixPath
 from typing import AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urldefrag, urljoin, urlparse, urlunparse
@@ -135,7 +135,7 @@ from app.modules.parsers.image_parser.image_parser import ImageParser
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.api_call import make_api_call
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_failure, log_skipped_part
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.streaming import create_stream_record_response
@@ -2288,7 +2288,8 @@ class WebConnector(BaseConnector):
                     ):
                         queue.append((link, depth + 1, final_url))
             except Exception as e:
-                self.logger.warning("Could not read the links of %s, so pages only it links to may be missed: %s", final_url, e)
+                # Pages only this one links to may be missed.
+                log_failure(self.logger, "web.links_unreadable", e, level=WARNING, page_url=final_url)
 
         if "noindex" in directives:
             self._noindex_skipped += 1

@@ -4,6 +4,8 @@ The crawler runs for real against small fake websites served over HTTP on a
 Unix socket; see web_behaviour_fakes for what is faked and why.
 """
 
+from unittest.mock import Mock
+
 import pytest
 from web_behaviour_fakes import (
     START_URL,
@@ -380,3 +382,18 @@ async def test_a_malformed_canonical_link_does_not_fail_the_page(
     await (await make_connector()).run_sync()
 
     assert _page_urls(db) == {START_URL, "http://site.test/after"}
+
+
+async def test_a_page_whose_links_cannot_be_read_is_stored_and_named_in_the_log(
+    site: FakeWeb, db: FakeRecordsDb, make_connector: MakeConnector,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    site.html(START_URL, "Home", "/after")
+    connector = await make_connector()
+    monkeypatch.setattr(connector, "_extract_links_from_html", Mock(side_effect=RuntimeError("parser")))
+
+    await connector.run_sync()
+
+    assert _page_urls(db) == {START_URL}
+    [line] = [r for r in caplog.records if r.getMessage().startswith("web.links_unreadable")]
+    assert line.levelname == "WARNING" and line.page_url == START_URL
