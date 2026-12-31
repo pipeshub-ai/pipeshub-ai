@@ -87,6 +87,7 @@ from app.utils.credential_refresh_log import (
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_event
 from app.utils.oauth_config import (
+    apply_tenant_to_microsoft_oauth_url,
     carry_oauth_url_settings,
     get_oauth_config,
     oauth_app_owner,
@@ -673,7 +674,17 @@ class TokenRefreshService:
         # Extract and add scopes
         oauth_flow_config[OAuthConfigKeys.SCOPES] = self._extract_scopes(shared_oauth_config, connector_scope)
 
+        self._apply_directory(oauth_flow_config, config_data)
         return oauth_flow_config
+
+    @staticmethod
+    def _apply_directory(oauth_flow_config: dict[str, any], settings: dict[str, any]) -> None:
+        """Refresh at the directory the sign-in used: Microsoft refuses an app limited to one at /common."""
+        directory = str(settings.get(AuthFieldKeys.TENANT_ID) or settings.get("tenant_id") or "").strip()
+        if directory.lower() in ("organizations", "consumers"):  # the sign-in stays at /common for these, too
+            return
+        for key in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
+            oauth_flow_config[key] = apply_tenant_to_microsoft_oauth_url(oauth_flow_config.get(key), directory)
 
     def _build_oauth_flow_from_auth_config(
         self,
@@ -713,6 +724,7 @@ class TokenRefreshService:
         if not base_config.get(AuthFieldKeys.LOGIN_URL) and auth_config.get(AuthFieldKeys.LOGIN_URL):
             base_config[AuthFieldKeys.LOGIN_URL] = auth_config[AuthFieldKeys.LOGIN_URL]
 
+        self._apply_directory(base_config, auth_config)
         return base_config
 
     async def _build_complete_oauth_config(
