@@ -18,14 +18,19 @@ from app.config.configuration_service import NO_CHANGE
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
     OAuthProvider,
+    OAuthToken,
     RefreshTokenInvalidError,
 )
 from app.connectors.core.base.user_access import (
     UserConnection,
+    clean_workspace_name,
     connection_path,
     delete_connection,
     get_connection,
+    get_workspace_name,
     save_connection,
+    save_workspace_name,
+    with_noun,
 )
 from app.models.entities import RecordType
 from app.sources.client.notion.notion import NotionClient, NotionRESTClientViaToken
@@ -123,8 +128,12 @@ async def verify_token(
     connector_id: str,
     config_service: ConfigurationService,
     logger: Logger,
+    connector_name: str | None = None,
+    sign_in: OAuthToken | None = None,
 ) -> NotionIdentity:
     """Who ``token`` acts as, after checking it may be connected to this connector by this person.
+
+    ``sign_in`` is the token response when the person signed in with Notion rather than pasting a token.
 
     Raises NotionAccessError for a credential that must be refused (shown to the user) and
     RuntimeError when Notion could not be asked (try again later)."""
@@ -142,10 +151,22 @@ async def verify_token(
         identity = parse_identity(body)
 
         admin_me = await NotionDataSource(admin_client).retrieve_bot_user()
-        workspace_id = ((admin_me.data.json() or {}).get("bot") or {}).get("workspace_id") if admin_me.success and admin_me.data else None
+        admin_bot = ((admin_me.data.json() or {}).get("bot") or {}) if admin_me.success and admin_me.data else {}
+        workspace_id = admin_bot.get("workspace_id")
         if not workspace_id:
             raise RuntimeError(f"Could not read the connector's Notion workspace: {admin_me.error}")
-        check_token_workspace(body, connector_workspace_id=workspace_id, connector_id=connector_id, logger=logger)
+        name = clean_workspace_name(admin_bot.get("workspace_name"))
+        check_token_workspace(
+            body, connector_workspace_id=workspace_id, connector_id=connector_id, logger=logger,
+            workspace_name=name or await get_workspace_name(config_service, connector_id, workspace_id=workspace_id),
+            connector_name=connector_name, signed_in=sign_in is not None,
+        )
+        # Notion names a person's own workspace to them only at sign-in, or for a token of theirs.
+        if not name and identity.workspace_id == workspace_id:
+            name = clean_workspace_name((body.get("bot") or {}).get("workspace_name"))
+        if not name and sign_in is not None and sign_in.workspace_id == workspace_id:
+            name = clean_workspace_name(sign_in.workspace_name)
+        await save_workspace_name(config_service, connector_id, workspace_id, name, keep_other_workspace=True)
 
         if not identity.workspace_id:
             # The answer names no workspace: the connector's own integration must know the person.
@@ -167,6 +188,7 @@ async def verify_token(
 
 def check_token_workspace(
     me: dict[str, Any], *, connector_workspace_id: str | None, connector_id: str, logger: Logger,
+    workspace_name: str | None = None, connector_name: str | None = None, signed_in: bool = False,
 ) -> None:
     """Refuse a token whose ``/users/me`` is a bot of another workspace. A bot that names no workspace
     is logged and let through: that alone does not show it is another one."""
@@ -180,7 +202,25 @@ def check_token_workspace(
             connector_id, ((bot.get("owner") or {}).get("user") or {}).get("id"),
         )
     elif workspace_id != connector_workspace_id:
-        raise NotionAccessError("This token belongs to a different Notion workspace than this connector.")
+        raise NotionAccessError(other_workspace_message(workspace_name, connector_name, signed_in=signed_in))
+
+
+def other_workspace_message(workspace: str | None, connector: str | None, *, signed_in: bool) -> str:
+    uses = with_noun(connector, "connector")[1] if connector else "this connector"
+    which = with_noun(workspace, "workspace")[1] if workspace else None
+    if signed_in:
+        if workspace:
+            return f"You chose a different Notion workspace. Try again and choose {which} when Notion asks."
+        return (
+            f"You chose a different Notion workspace from the one {uses} uses. "
+            "Ask your admin which one to choose, then try again."
+        )
+    if workspace:
+        return f"This token belongs to a different Notion workspace. Create a token in {which} and try again."
+    return (
+        f"This token belongs to a different Notion workspace from the one {uses} uses. "
+        "Ask your admin which one it is, then try again."
+    )
 
 
 def has_oauth_app(config: dict[str, Any] | None) -> bool:

@@ -2767,6 +2767,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             "FOR (n:Record) ON (n.orgId, n.extractionStatus)"
         )
 
+
         # SINGLE: parsingStatus. The indexing service's stale-record recovery
         # pages on it every tick; unindexed, each tick scans every Record.
         indexes.append(

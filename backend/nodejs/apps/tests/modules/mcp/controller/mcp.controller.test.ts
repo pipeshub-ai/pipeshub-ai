@@ -29,6 +29,7 @@ import { McpToolCatalog } from '../../../../src/modules/mcp/tool-catalog'
 import * as entityTools from '../../../../src/modules/mcp/entity.tools'
 import * as agentCallRecorder from '../../../../src/libs/middlewares/agent-call-hooks'
 import path from 'path'
+import { DEFAULT_BRAND, setBrandResolver } from '../../../../src/libs/branding'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -91,6 +92,58 @@ describe('MCP Controller — handleMCPRequest', () => {
       'pipeshub_indexing_status', 'pipeshub_preview_record', 'pipeshub_show_citations', 'pipeshub_upload',
     ])
     expect(create.firstCall.args[0].dynamic).to.equal(false)
+  })
+
+  describe('server icons', () => {
+    afterEach(() => setBrandResolver(() => DEFAULT_BRAND))
+
+    const servedInfo = async () => {
+      const sdkServer: any = { _serverInfo: { name: 'pipeshub-mcp', version: '1' } }
+      mcpServerExports.createMCPServer = sinon.stub().returns({ server: { server: sdkServer, connect: sinon.stub().resolves() } })
+      await handleMCPRequest({ ...appConfig, oauthIssuer: 'https://app.example.com' })(
+        createMockRequest({ headers: { authorization: 'Bearer test' }, body: {} }),
+        createMockResponse() as any,
+        createMockNext(),
+      )
+      return sdkServer._serverInfo
+    }
+
+    it('names the PNG and SVG icons on our own origin, keeping the server name', async () => {
+      const info = await servedInfo()
+      expect(info.name).to.equal('pipeshub-mcp')
+      expect(info.icons).to.deep.equal([
+        { src: 'https://app.example.com/icon-256.png', mimeType: 'image/png', sizes: ['256x256'] },
+        { src: 'https://app.example.com/icon.svg', mimeType: 'image/svg+xml', sizes: ['any'] },
+      ])
+    })
+
+    it('offers only the custom icon where the install has its own', async () => {
+      setBrandResolver(() => ({ ...DEFAULT_BRAND, hasCustomFavicon: true }))
+      expect((await servedInfo()).icons.map((i: any) => i.src)).to.deep.equal(['https://app.example.com/icon.svg'])
+    })
+
+    it('answers a real SDK initialize with the icons', async () => {
+      const { Server } = require('@modelcontextprotocol/sdk/server/index.js')
+      const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js')
+      const sdkServer = new Server({ name: 'pipeshub-mcp', version: '1' }, { capabilities: {} })
+      mcpServerExports.createMCPServer = sinon.stub().returns({ server: { server: sdkServer, connect: sinon.stub().resolves() } })
+      await handleMCPRequest({ ...appConfig, oauthIssuer: 'https://app.example.com' })(
+        createMockRequest({ headers: { authorization: 'Bearer test' }, body: {} }),
+        createMockResponse() as any,
+        createMockNext(),
+      )
+      const [client, server] = InMemoryTransport.createLinkedPair()
+      const answered = new Promise<any>((resolve) => { client.onmessage = resolve })
+      await sdkServer.connect(server)
+      await client.start()
+      await client.send({
+        jsonrpc: '2.0', id: 1, method: 'initialize',
+        params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } },
+      })
+      const { result } = await answered
+      await sdkServer.close()
+      expect(result.serverInfo.icons[0].src).to.equal('https://app.example.com/icon-256.png')
+    })
   })
 
   it('C-5: marks the SDK\'s requests as the MCP surface; the caller\'s bearer is unchanged', async () => {

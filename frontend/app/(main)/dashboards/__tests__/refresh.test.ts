@@ -161,6 +161,15 @@ describe('when the tiles are asked for', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('begins once when a page with an interval is first looked at', async () => {
+    visibility = 'hidden';
+    refresher([tile({ id: 't1' })]).start();
+    show('visible');
+    window.dispatchEvent(new Event('focus'));
+    await settle();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('a tile the server put in no request says that it was not read', () => {
     const shown = dashboard([tile({ id: 't1' }), tile({ id: 't2' })], { requests: [['t1']] });
     const made = new TileRefresher({ definition: shown.definition!, description: shown.description!, send });
@@ -325,6 +334,25 @@ describe('the pages of a table', () => {
     expect(made.state.tiles.get('t1')).toMatchObject({ failure: 'unavailable', checkedAt: first, loadingMore: false });
     await vi.advanceTimersByTimeAsync(MINUTE);
     expect(made.state.tiles.get('t1')!.result).toBeNull();
+  });
+
+  it('next rows that come after the five minutes bring nothing back', async () => {
+    send.mockImplementation(pages);
+    const made = refresher([TABLE], { refreshSeconds: null });
+    made.start();
+    await settle();
+    send.mockRejectedValueOnce(failure(503));
+    made.refresh(true);
+    await settle();
+    const late = deferred<ResultsAnswer>();
+    send.mockImplementationOnce(() => late.promise);
+    made.showMore('t1');
+    await vi.advanceTimersByTimeAsync(5 * MINUTE);
+    expect(rows(made)).toBeUndefined();
+    late.resolve(await pages({ tiles: ['t1'], pageMarks: [{ tile: 't1', mark: '1' }] }));
+    await settle();
+    expect(rows(made)).toBeUndefined();
+    expect(made.state.tiles.get('t1')).toMatchObject({ result: null, checkedAt: null, failure: 'unavailable', loadingMore: false });
   });
 
   it('keeps the rows and says so when the next ones cannot be read', async () => {

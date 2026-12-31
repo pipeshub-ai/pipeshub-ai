@@ -45,6 +45,7 @@ from app.services.permissions.structure_generation import (
     parse_open_writes,
     recover_expired_writes,
     unclosed_writes,
+    whole_number,
 )
 from app.services.vector_db.scope_backfill import (
     BACKFILL_KEYS,
@@ -65,6 +66,10 @@ if TYPE_CHECKING:
     from app.utils.loop_share import LoopShare
 
 SWEEP_KEY = "scopeSweepState"
+#: When a sweep last found the connector current, or first saw it (epoch seconds). It stops moving when the sweep does not run or a pass never
+#: ends, neither of which is a failure anything records.
+CURRENT_KEY = "scopeCurrentAt"
+CURRENT_EVERY_SECONDS = 3600  # one write an hour per connector is enough for a limit of a day
 BACKOFF_FIRST_SECONDS = 60
 BACKOFF_MAX_SECONDS = 3600
 FULL_PASS_PAGES = 5  # back-fill pages per call; a pass calls again until its time is up
@@ -143,11 +148,22 @@ class ScopeSweep:
                 stamped = await self._documents(org_id, connector_id)
                 if stamped:
                     row = SweepRow(connector_id, "documents" if row.action == "idle" else row.action, f"{stamped} record index document(s) stamped")
-                if state.failures or state.error:      # whatever failed is no longer there: stop showing it
-                    await self._record(connector_id, None)
+            await self._note_current(connector_id)
+            if (state.failures or state.error) and row.action in ("done", "recovered", "full_pass", "full_pass_running", "idle", "documents"):
+                await self._record(connector_id, None)      # whatever failed is no longer there: stop showing it
             return row
         except Exception as exc:      # one connector's failure never stops the others
             return await self._failed(connector_id, exc)
+
+    async def _note_current(self, connector_id: str) -> None:
+        """Read again: a pass that ended while the structure moved leaves the connector not current. A failure here is not the work's."""
+        try:
+            app = await self._app(connector_id)
+            seen = whole_number(app.get(CURRENT_KEY))
+            if seen is None or (self._clock() - seen >= CURRENT_EVERY_SECONDS and app_is_current(app)):
+                await self._graph.update_node(connector_id, CollectionNames.APPS.value, {CURRENT_KEY: int(self._clock())})
+        except Exception:
+            self._log.warning("could not note when %s was last current", connector_id, exc_info=True)
 
     @staticmethod
     def _has_work(app: dict[str, Any]) -> bool:

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
-import { Text } from '@radix-ui/themes';
+import { Text, VisuallyHidden } from '@radix-ui/themes';
 import { appLocale } from '@/lib/utils/app-locale';
 import { everyNth, ticks } from './scale';
 import type { ChartProps } from './types';
@@ -21,9 +21,9 @@ const dot = (left: number, top: number): CSSProperties => ({
   boxShadow: '0 0 0 2px var(--surface-raised)',
 });
 
-/** One line over months. The pointer or the arrow keys read it month by month; the table view holds every number. */
+/** One line over months. The pointer or the arrow keys, which also say it aloud, read it month by month; the table view holds every number. */
 export function LineChart({ points, summary, format }: ChartProps) {
-  const [reading, setReading] = useState<number | null>(null);
+  const [reading, setReading] = useState<{ at: number; aloud: boolean } | null>(null);
   const last = points.length - 1;
   if (last < 0) return null;
   const axis = ticks(Math.max(...points.map((p) => p.count)));
@@ -32,21 +32,24 @@ export function LineChart({ points, summary, format }: ChartProps) {
   const y = (count: number) => 100 - (count / top) * 100;
   const compact = new Intl.NumberFormat(appLocale(), { notation: top >= 10_000 ? 'compact' : 'standard' });
 
+  // A refresh can bring fewer months than there were when the reading began.
+  const at = reading === null ? null : Math.min(reading.at, last);
+  const read = at === null ? null : points[at];
+
   const onKeyDown = (event: KeyboardEvent) => {
-    const at = reading ?? last;
-    const to = { ArrowLeft: Math.max(0, at - 1), ArrowRight: Math.min(last, at + 1), Home: 0, End: last }[event.key];
+    const from = at ?? last;
+    const to = { ArrowLeft: Math.max(0, from - 1), ArrowRight: Math.min(last, from + 1), Home: 0, End: last }[event.key];
     if (to === undefined) return;
     event.preventDefault();
-    setReading(to);
+    setReading({ at: to, aloud: true });
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
-    setReading(Math.min(last, Math.max(0, Math.round(((event.clientX - box.left) / (box.width || 1)) * last))));
+    setReading({ at: Math.min(last, Math.max(0, Math.round(((event.clientX - box.left) / (box.width || 1)) * last))), aloud: false });
   };
-  const read = reading === null ? null : points[Math.min(reading, last)];
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', columnGap: 'var(--space-2)', padding: 'var(--space-4) var(--space-3) 0 0' }}>
+    <div style={{ position: 'relative', display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', columnGap: 'var(--space-2)', padding: 'var(--space-4) var(--space-3) 0 0' }}>
       <div aria-hidden="true" style={{ position: 'relative', height: PLOT_HEIGHT }}>
         {/* Holds the column as wide as its widest number. */}
         <Text size="1" style={{ visibility: 'hidden' }}>{compact.format(top)}</Text>
@@ -61,7 +64,7 @@ export function LineChart({ points, summary, format }: ChartProps) {
         aria-label={summary}
         tabIndex={0}
         onKeyDown={onKeyDown}
-        onFocus={() => setReading((at) => at ?? last)}
+        onFocus={() => setReading((now) => now ?? { at: last, aloud: false })}
         onBlur={() => setReading(null)}
         onPointerMove={onPointerMove}
         onPointerLeave={() => setReading(null)}
@@ -88,13 +91,13 @@ export function LineChart({ points, summary, format }: ChartProps) {
           </Text>
         ) : (
           <>
-            <div style={{ position: 'absolute', left: `${x(reading!)}%`, top: 0, bottom: 0, width: 1, background: 'var(--text-secondary)' }} />
-            <div style={dot(x(reading!), y(read.count))} />
+            <div style={{ position: 'absolute', left: `${x(at!)}%`, top: 0, bottom: 0, width: 1, background: 'var(--text-secondary)' }} />
+            <div style={dot(x(at!), y(read.count))} />
             <div
               data-testid="chart-reading"
               style={{
-                position: 'absolute', top: 0, left: `${x(reading!)}%`, zIndex: 1, pointerEvents: 'none', whiteSpace: 'nowrap',
-                transform: `translate(${x(reading!) > 50 ? 'calc(-100% - 8px)' : '8px'}, -50%)`,
+                position: 'absolute', top: 0, left: `${x(at!)}%`, zIndex: 1, pointerEvents: 'none', whiteSpace: 'nowrap',
+                transform: `translate(${x(at!) > 50 ? 'calc(-100% - 8px)' : '8px'}, -50%)`,
                 padding: 'var(--space-1) var(--space-2)', borderRadius: 'var(--radius-2)',
                 background: 'var(--surface-raised)', border: '1px solid var(--border-default)', boxShadow: 'var(--shadow-3)',
               }}
@@ -117,6 +120,8 @@ export function LineChart({ points, summary, format }: ChartProps) {
           </Text>
         ))}
       </div>
+      {/* Outside the picture, whose inside is not read. */}
+      <VisuallyHidden aria-live="polite" aria-atomic="true">{read && reading?.aloud ? `${read.label}: ${format(read.count)}` : ''}</VisuallyHidden>
     </div>
   );
 }

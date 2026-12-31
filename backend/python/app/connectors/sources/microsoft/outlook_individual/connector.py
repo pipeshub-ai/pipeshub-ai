@@ -152,6 +152,7 @@ from app.models.entities import (
     RecordType,
     SourcePerson,
 )
+from app.models.mail_fields import RecipientParseTally
 from app.models.permission import Permission
 from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.microsoft.microsoft import (
@@ -372,6 +373,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         self.indexing_filters: FilterCollection = FilterCollection()
         # What this run skipped after errors, for its one summary notification.
         self._skipped: dict[str, int] = {"folders": 0, "mails": 0}
+        self._recipient_tally = RecipientParseTally()
         # The picked shared mailboxes Microsoft refused to open this run, named in that notification.
         self._refused_mailboxes: list[str] = []
 
@@ -642,6 +644,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
     async def run_sync(self) -> None:
         """Run Outlook Personal sync - emails and attachments for creator only."""
+        # Reset before anything that can fail: the finally logs this round's counts, never the last round's.
+        self._recipient_tally = RecipientParseTally()
         try:
             org_id = self.data_entities_processor.org_id
             self.logger.info("Starting Outlook Personal sync...")
@@ -677,6 +681,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         except Exception as e:
             await notify_sync_outcome(self, e, self._skipped)
             raise
+        finally:
+            self._recipient_tally.log(self.logger, self.connector_id)
 
     full_sync_deletes_unseen = True
 
@@ -1651,7 +1657,8 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
 
             # Process email with attachments
             email_update = await self._process_single_email_with_folder(
-                org_id, user.email, message, folder_id, metadata_read=metadata_read
+                org_id, user.email, message, folder_id, metadata_read=metadata_read,
+                recipient_tally=self._recipient_tally,
             )
             if email_update and await self._nothing_to_write(email_update):
                 email_update = None  # and no attachment listing
@@ -1691,11 +1698,14 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         existing_record: Record | None = None,
         *,
         metadata_read: bool = False,
+        recipient_tally: RecipientParseTally | None = None,
     ) -> RecordUpdate | None:
         """Process a single email with folder information.
 
         Args:
             existing_record: Optional existing record to skip DB lookup (used during reindex)
+            recipient_tally: The sync round's count of recipient entries that are not addresses; a reindex,
+                which is no part of a round, passes none
             metadata_read: The read asked for the mail's source metadata; otherwise the record keeps what it holds
         """
         try:
@@ -1763,7 +1773,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 conversation_index=normalize_conversation_index(message.conversation_index),
                 # The sync does not read the mailbox's Graph object id (it reads through /me, and a shared mailbox by
                 # its address), and an address is never a mailbox id, so the mailbox stays unknown here.
-                **mail_core_fields(message, None),
+                **mail_core_fields(message, None, recipient_tally),
             )
 
             held = held_metadata(existing_record)
