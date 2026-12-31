@@ -37,6 +37,7 @@ from app.agent_loop_lib.core.context import CancellationToken
 from app.agents.agent_loop import parked_turn, tool_approvals
 from app.agents.agent_loop.answer_streamer import TerminalAnswerStreamer
 from app.agents.agent_loop.cancellation.registry import RunOwner
+from app.agents.agent_loop.card_answers import answer_uuids
 from app.agents.agent_loop.clarification import (
     emit_already_answered,
     emit_pre_run_clarification,
@@ -47,7 +48,11 @@ from app.agents.agent_loop.error_classification import (
     classify_exception,
     run_error_text,
 )
-from app.agents.agent_loop.factory import PipesHubAgentFactory, card_already_answered
+from app.agents.agent_loop.factory import (
+    PipesHubAgentFactory,
+    card_already_answered,
+    request_card_answers,
+)
 from app.agents.agent_loop.hooks import CitationCollector
 from app.agents.agent_loop.model_call_interceptor import report_run_end
 from app.agents.agent_loop.private_turn import turn_profile
@@ -432,8 +437,11 @@ async def _stream_run(
         failure: BaseException | None = None
         try:
             await note_request_sources(label_ledger, context)
+            answered_ids = answer_uuids(request_card_answers(context, tapped=True))
             # Another member's message after the card is no reply to it: only the sender's rows count.
-            if card_already_answered(get_chat_extension().sender_history(context), query):
+            if card_already_answered(
+                get_chat_extension().sender_history(context), query, question_uuids=answered_ids or None,
+            ):
                 await emit_already_answered(context, event_sink=context.event_sink)
                 stop_reason = "done"
                 return
