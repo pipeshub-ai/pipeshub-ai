@@ -362,6 +362,31 @@ def test_a_domain_grouping_says_at_least_only_with_a_mail_that_may_miss_recipien
     assert engine._result(grouped, rows[:1], approximate=False, app_names={}).other_groups_at_least is False
 
 
+@pytest.mark.parametrize("props", [{"toAddresses": None}, {"toAddresses": [BOB] * MAIL_LIST_CUT_AT}])
+def test_an_empty_recipient_list_on_a_mail_that_may_miss_recipients_is_not_known_to_have_none(
+        props: dict[str, Any]) -> None:
+    row = _row("m", {k: v for k, v in {**FULL_MAIL, "recipientDomains": [], **props}.items() if v is not None})
+    assert _verdict({"field": "recipient_domain", "missing": True}, row) is None
+    assert _verdict({"field": "recipient_domain", "missing": False}, row) is None
+    grouped = engine._result(q(group_by={"field": "recipient_domain"}), [row], approximate=False, app_names={})
+    assert [g.label for g in grouped.unassigned] == ["unknown (recipient_domain not read)"]
+    clean = _mail("c", toAddresses=[], ccAddresses=[], recipientDomains=[])
+    assert _verdict({"field": "recipient_domain", "missing": True}, clean) is True
+
+
+def test_each_half_of_a_thread_prunes_only_where_the_other_half_is_stored() -> None:
+    entries = pushdown(q(where=[{"field": "thread", "in": ["mbx-1:T1"]}]))["mail"]
+    assert [(e["properties"], e.get("held")) for e in entries] == [(["mailboxId"], ["threadId"]),
+                                                                    (["threadId"], ["mailboxId"])]
+    # A mail of another mailbox with no thread id composes no thread: unknown, so no store drops it.
+    neo4j, arango, postgres = _store_misses(entries[0])
+    assert "m.threadId IS NOT NULL AND m.threadId <> ''" in neo4j
+    assert 'm.threadId != null AND m.threadId != ""' in arango
+    assert "coalesce(m.doc->'threadId', 'null') <> 'null' AND m.doc->'threadId' <> '\"\"'" in postgres
+    with pytest.raises(ValueError):
+        pushed_mail_properties({"properties": ["mailboxId"], "held": ["bccAddresses"], "values": ["x"]})
+
+
 def _store_misses(entry: dict[str, Any]) -> list[str]:
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -466,6 +491,8 @@ def _store_keeps(pushed: dict[str, Any], row: dict[str, Any]) -> bool:
     def miss(entry: dict[str, Any]) -> bool:
         props = pushed_mail_properties(entry)
         if any(mail.get(p) in (None, "") for p, is_list in props if not is_list):
+            return False
+        if any(mail.get(p) in (None, "") for p in entry.get("held") or ()):
             return False
         if any(is_list for _, is_list in props) and record_fields.recipients_may_be_missing(mail):
             return False
