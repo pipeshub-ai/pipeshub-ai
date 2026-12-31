@@ -719,6 +719,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         # run is complete for unlinking but not shown as a success.
         self._read_failed: bool = False
         self._failed_pages: set[str] = set()
+        # Pages whose claim clear and unread mark both failed: their new parent and revision are stored, so the reconcile
+        # pass does not select them again and the walk may not. Reported apart from ``_failed_pages``, which are retried.
+        self._clears_unsaved: set[str] = set()
         # This run's data source properties as catalog attributes (`_load_property_definitions`); none until read.
         # Only a sync sets it: a reindex reads with its own copy (`_PropertyRead`).
         self._property_read = _PropertyRead()
@@ -1157,6 +1160,17 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 message=(
                     f"{len(self._failed_pages)} Notion page(s) could not be read in full, so they may be "
                     "missing or out of date. They are retried on the next sync."
+                ),
+            )
+        if self._clears_unsaved:
+            await self.notify(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title=f"{self.display_name}: some pages may show old database values",
+                message=(
+                    f"{len(self._clears_unsaved)} Notion page(s) moved out of a database could not be cleared of that "
+                    "database's values, nor marked to be read again, so they may still show them. Editing such a page in Notion, "
+                    "or reindexing it, reads it again."
                 ),
             )
         self._report_incomplete_reasons()
@@ -2322,7 +2336,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
     async def _read_again_after_failed_clears(self, pages: list[Record]) -> bool:
         """Save only the revision of each page as unread, so the reconcile pass (``_stored_pages_to_save_again``) and the
-        walk read it again and its clear is written then. False when that save failed: the pages are counted as failed
+        walk read it again and its clear is written then. False when that save failed: the pages are reported as not retried
         and the run is not reported clean. Written through the processor, so inside a reindex the write is bound to its
         sync stamp: a sync that started since saved a newer revision, which this older one must not replace; the
         reindex then ends with ``ReindexSuperseded``, and that sync reads and clears the page itself."""
@@ -2339,7 +2353,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         except Exception as e:
             error_class.log_failure(self.logger, "notion.claims.clear_retry_unsaved", e, include_error_text=False,
                                     connector_id=self.connector_id, pages=len(pages))
-            self._failed_pages.update(p.external_record_id for p in pages)
+            self._clears_unsaved.update(p.external_record_id for p in pages)
             self._mark_read_failed(_CLEARS_UNSAVED)
             return False
         for page in pages:
@@ -2389,6 +2403,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._incomplete_reasons = {}
         self._read_failed = False
         self._failed_pages = set()
+        self._clears_unsaved = set()
         self._failed_this_pass = set()
         self._comments_saved = set()
         self._comments_refused = set()
