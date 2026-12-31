@@ -1374,11 +1374,10 @@ record never read (no `commenterCount`).
 
 - **Writers.** Only a connector in `COMMENTER_WRITERS`
   (`connectors/core/base/data_processor/commenters.py`) writes the edges and
-  the count. The list is empty in this release: Jira Cloud and Confluence
-  Cloud have their writers in place (below) and join it in a later release,
-  once the release whose stores keep the edges is out and a question that
-  names a person in no role can be exact again. Until then their writers
-  change nothing stored and their backfill does not run. Each connector has one function
+  the count: Jira Cloud and Confluence Cloud. They joined in the release
+  after the one whose stores first keep the edges, so no process of an
+  earlier release meets an edge it would drop; below that release a sync
+  drops commenter edges, so it is the floor a rollback may go to. Each connector has one function
   that returns the comments its record's text shows, and the text builder and
   the commenters both take that list and nothing else; a guard test per
   connector fails if authors are read from the raw comment payload. A person
@@ -1485,10 +1484,9 @@ record never read (no `commenterCount`).
   that do not write commenters it says nothing, so every answer that ignored
   commenters before says what it said. A failed read of the stamps
   (`get_commenter_backfill_stamps`) says it too.
-- **What the agent sees.** Every API accepts the role. The lists offered to
-  the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)
-  leave it out until a connector writes it: offered before, it could never
-  match.
+- **What the agent sees.** Every API accepts the role, and the lists offered
+  to the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in
+  Node) carry it now that a connector writes it.
 - **Stores.** Neo4j, ArangoDB and PostgreSQL each count a row's commenter
   edges in the store (`commenterEdges`), return `commenterCount` as stored,
   read the stamps, and carry a role-carrier set forward by the probe.
