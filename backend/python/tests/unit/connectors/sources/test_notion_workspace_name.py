@@ -1,6 +1,7 @@
 """Naming the Notion workspace wherever someone has to pick it on Notion's sign-in page."""
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -32,6 +33,7 @@ from app.sources.client.notion.notion import (
     NotionRESTClientViaOAuth,
     NotionRESTClientViaToken,
 )
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.connectors.sources.test_notion_connect_invites import (
     CONFIG_C1,
     _connection,
@@ -109,7 +111,8 @@ class TestStoredName:
         await save_workspace_name(store, "c1", "ws-1", "Acme")
         store.delete_config = AsyncMock(return_value=False)
         await forget_workspace_name(store, "c1")
-        assert "kept the workspace name of connector c1" in caplog.text and "Acme" not in caplog.text
+        logged_line(caplog.records, logging.WARNING, "kept the workspace name of connector c1")
+        assert_not_logged(caplog.records, "Acme")
 
     async def test_it_goes_with_the_connector(self) -> None:
         store = _Store()
