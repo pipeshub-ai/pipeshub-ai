@@ -3,7 +3,7 @@ import base64
 import json
 import logging
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Dict, Optional, Union
 from urllib.parse import urlencode, urlparse
 
@@ -58,6 +58,8 @@ class NotionResponse:
     status_code: Optional[int] = None
     # Notion's error ``code`` from the JSON body (``validation_error``, ``object_not_found``, ...), when it has one.
     code: Optional[str] = None
+    # The exception a call raised, for a caller to log by class; its text can quote the request or a token.
+    exception: BaseException | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_http(cls, response: HTTPResponse) -> "NotionResponse":
@@ -84,7 +86,9 @@ class NotionResponse:
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization"""
-        return asdict(self)
+        data = asdict(replace(self, exception=None))
+        data.pop("exception")
+        return data
 
     def to_json(self) -> str:
         """Convert to JSON string"""

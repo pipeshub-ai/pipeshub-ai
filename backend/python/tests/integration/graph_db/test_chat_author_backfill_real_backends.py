@@ -214,3 +214,20 @@ async def test_one_process_pages_a_connector_and_the_other_leaves_it_alone(world
     assert (await w.graph.get_chat_author_stamps(w.org, [w.app]))[w.app] is None
     await w.backfill(limit=1)
     assert await theirs.backfill_chat_authors(w.org, w.app) is True
+
+
+async def test_a_service_account_involved_in_an_older_record_is_never_copied_as_its_author(world: World) -> None:
+    """The connector's writer links only people as authors; a machine identity on an old record stays involved only. Both
+    ways a node says it is one: ``kind`` and, on a node written before ``kind``, the reserved address."""
+    w = world
+    await w.write(C.USERS.value, [
+        {"id": w.id("svc"), "userId": w.id("svc"), "orgId": w.org, "email": f"{w.id('svc')}@example.test", "fullName": "svc",
+         "isActive": True, "kind": "service"},
+        {"id": w.id("old-svc"), "userId": w.id("old-svc"), "orgId": w.org, "email": f"{w.id('old-svc')}@service.pipeshub.internal",
+         "fullName": "old-svc", "isActive": True},
+    ])
+    mixed = await w.old_message("mixed", "ann", "svc", "old-svc")
+    machines = await w.old_message("machines-only", "svc", "old-svc")
+    await w.backfill()
+    assert await w.authors(mixed) == {(w.id("ann"), "INFERRED", w.app, CREATED)}
+    assert await w.authors(machines) == set()

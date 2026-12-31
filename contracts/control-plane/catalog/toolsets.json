@@ -9076,11 +9076,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.9bbc6f1e4fb0",
+      "ref": "toolset:pipeshub/knowledgegraph@c.a91233f07df9",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.9bbc6f1e4fb0",
+      "version": "c.a91233f07df9",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9204,7 +9204,7 @@
                 {
                   "name": "people",
                   "type": "array",
-                  "description": "Optional: only children written by one person (roles: author; for other roles use knowledgegraph__search) linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records and a group by author counts a record under each of its writers); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
+                  "description": "Optional: only children written by one person (roles: author; for other roles use knowledgegraph__search) linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records and a group by author counts a record under each of its writers); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record; commenter: wrote a comment on the record that everyone who can read it can see. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
                   "required": false,
                   "items": {
                     "type": "object",
@@ -9229,7 +9229,8 @@
                             "recipient",
                             "lead",
                             "mentioned",
-                            "involved"
+                            "involved",
+                            "commenter"
                           ]
                         },
                         "minItems": 1,
@@ -9249,7 +9250,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:210361912862ad3f0997e346265beb5f5ce4d4cdeddfbe020180ac6cb3965bbc"
+            "digest": "sha256:d3ed75ec3d3bb85dcb4b9e1d449fdf9c7c2beb7ffe88031695eeeaa24060cfbc"
           },
           {
             "name": "lookup_record",
@@ -9344,7 +9345,7 @@
                 {
                   "name": "people",
                   "type": "array",
-                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records and a group by author counts a record under each of its writers); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
+                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records and a group by author counts a record under each of its writers); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record; commenter: wrote a comment on the record that everyone who can read it can see. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
                   "required": false,
                   "items": {
                     "type": "object",
@@ -9369,7 +9370,8 @@
                             "recipient",
                             "lead",
                             "mentioned",
-                            "involved"
+                            "involved",
+                            "commenter"
                           ]
                         },
                         "minItems": 1,
@@ -9389,7 +9391,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:41c7063d8204ad96a744d4c1dceeb7ca6787de50b430d8d1a3b84ffb65415c5c"
+            "digest": "sha256:985e41e19e57583d1167f2e70ccdd2b247dcf4a56006dc136f115a348c89f02b"
           },
           {
             "name": "summarize",
@@ -9432,7 +9434,7 @@
                 {
                   "name": "people",
                   "type": "array",
-                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records and a group by author counts a record under each of its writers); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
+                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records and a group by author counts a record under each of its writers); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record; commenter: wrote a comment on the record that everyone who can read it can see. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
                   "required": false,
                   "items": {
                     "type": "object",
@@ -9457,7 +9459,8 @@
                             "recipient",
                             "lead",
                             "mentioned",
-                            "involved"
+                            "involved",
+                            "commenter"
                           ]
                         },
                         "minItems": 1,
@@ -9477,7 +9480,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:4098b472262bcb2eff6fadeb3501b31648b0642f4de8f0d2663137b8bca5f4ce"
+            "digest": "sha256:4aeed9604367f4f9be25b69ae6848f1ba72dd3029a6505d08959650815a8eb3d"
           },
           {
             "name": "search_entities",
@@ -9844,7 +9847,7 @@
                 {
                   "name": "roles",
                   "type": "array",
-                  "description": "Optional roles: assignee, reporter, creator, author (a mail's sender, a comment's writer), owner, editor (who last changed a file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a mail), lead, mentioned, involved. Omit for all.",
+                  "description": "Optional roles: assignee, reporter, creator, author (a mail's sender, a comment's writer), owner, editor (who last changed a file or page), shared_with (a file's sharees), reviewer, recipient (to/cc of a mail), lead, mentioned, involved, commenter. Omit for all.",
                   "required": false,
                   "items": {
                     "type": "string",
@@ -9860,7 +9863,8 @@
                       "recipient",
                       "lead",
                       "mentioned",
-                      "involved"
+                      "involved",
+                      "commenter"
                     ]
                   }
                 },
@@ -9891,7 +9895,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:13d160c966d4e8b3b1d992875e7ee71836997a8acda5d6e013627e0b0d1d1416"
+            "digest": "sha256:11ce7e3e8acefb6cd7446ba4938843aebf6cbec0f8c9d784d0f56540a93671f6"
           },
           {
             "name": "find_members",
@@ -10107,7 +10111,7 @@
                 {
                   "name": "people",
                   "type": "array",
-                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records and a group by author counts a record under each of its writers); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
+                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer; on a chat record every writer, so a total counts records and a group by author counts a record under each of its writers); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record; commenter: wrote a comment on the record that everyone who can read it can see. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
                   "required": false,
                   "items": {
                     "type": "object",
@@ -10132,7 +10136,8 @@
                             "recipient",
                             "lead",
                             "mentioned",
-                            "involved"
+                            "involved",
+                            "commenter"
                           ]
                         },
                         "minItems": 1,
@@ -10152,11 +10157,11 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:c5b80b9e988508873c597c9715f7b16e86769ba416197bd2f33bb56b1f487147"
+            "digest": "sha256:e267f48a49d4bd9a379d4041cafab75613a1ca856190cfd155e08a866c9d47ea"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:5d6dc349b3b54b116042ccaeb91e8ad49dbd4fc42c5271f8869fbbc8b4644817",
+      "descriptorSetDigest": "sha256:7633b7cbcb982e3f4f5715e22592f803f6e168a1dda056645a35c5eb9b10b732",
       "deprecated": false,
       "createdAt": 0
     },
