@@ -282,6 +282,21 @@ class TestOffForAnOrg:
         }
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [ProgressStatus.QUEUED, ProgressStatus.PAUSED])
+    async def test_a_held_org_s_states_keep_their_status_while_the_stage_is_off(
+        self, status: ProgressStatus, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hold requeues a held job's state for the first pass after it; a stage that is off must not be requeued."""
+        import app.modules.pipeline.coordinator as coordinator_module
+
+        monkeypatch.setattr(coordinator_module, "work_held", AsyncMock(return_value=True))
+        world = _World(_spec())
+        world.states.put(StageState.from_job(_job(OFF), status, world.clock()))
+        world.clock.advance(10_000_000)
+        await world.coordinator.sweep(queued_older_than_ms=1, limit=10, republish_after_ms=1)
+        assert world.writes() == {f"{VRID}:{REV}:added": status} and world.producer.sent == []
+
+    @pytest.mark.asyncio
     async def test_a_state_the_sweep_moved_back_is_republished_once_the_stage_is_turned_on(self) -> None:
         on = {"value": False}
         world = _World(_spec(enabled_for=lambda org: on["value"]))

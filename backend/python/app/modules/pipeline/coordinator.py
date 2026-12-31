@@ -505,10 +505,13 @@ class Coordinator:
         )
         for state in paused:
             scanned += 1
-            if not self._registry.has(state.stage) or not has_org(state) or await still_held(state):
+            if not self._registry.has(state.stage) or not has_org(state):
                 continue
+            # Before the hold: a held state is requeued, and a stage that is off keeps its states as they are.
             if not self._stage_enabled(state.stage, state.org_id):
                 await self._move_back(state, ProgressStatus.PAUSED)
+                continue
+            if await still_held(state):
                 continue
             job = state.to_job()
             with for_org(state.org_id, job="stage_sweep"):
