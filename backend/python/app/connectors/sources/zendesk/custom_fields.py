@@ -60,6 +60,7 @@ from app.connectors.core.attributes.kit import AttributeKit
 from app.connectors.core.attributes.source import AttributeSource, FieldSpec
 from app.connectors.sources.zendesk.declaration import ZENDESK_DECLARATION
 from app.connectors.sources.zendesk.proposed_mappings import PROPOSED_MAPPINGS
+from app.modules.attributes.claims import Unreadable
 from app.modules.attributes.definition import AttributeType, Cardinality
 
 if TYPE_CHECKING:
@@ -148,8 +149,9 @@ def _named(raw_id: object, names: Mapping[str, str]) -> str | None:
 
 def builtin_values(ticket: Mapping[str, Any], names: TicketNames) -> tuple[dict[str, Any], frozenset[str]]:
     """The ticket's built-in values by field id, and the ids whose value the ticket holds but could not be read: an id
-    no sideload named, a channel number Zendesk does not list, a solved ticket with no metric set. Left out of the
-    values, so the caller keeps their coverage from reading ``indexed``: an unread value is unknown, never none."""
+    no sideload named, a channel number Zendesk does not list, a solved ticket with no metric set. Those are stored as
+    ``Unreadable.READ_FAILED``, which the claim writer keeps as the unreadable marker, so the ticket reads unknown for
+    them, never none. Left out, the current claim would say the ticket holds no value."""
     out: dict[str, Any] = {}
     unread: set[str] = set()
     via = ticket.get("via")
@@ -193,6 +195,7 @@ def builtin_values(ticket: Mapping[str, Any], names: TicketNames) -> tuple[dict[
         unread.add("solved_at")
     elif metric_set.get("solved_at"):
         out["solved_at"] = metric_set["solved_at"]
+    out.update(dict.fromkeys(unread, Unreadable.READ_FAILED))
     return out, frozenset(unread)
 
 
