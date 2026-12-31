@@ -511,10 +511,11 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
                    and str(i["id"]) in readers[reader])
 
     reader = next((e for e, ids in readers.items() if str(capped["id"]) in ids
-                   and all(str(i["id"]) in ids for i in by_project[b_key])), None)
-    assert reader, "the gate needs a person who can open the capped issue and every issue of the other project"
-    # A named commenter of the capped issue also on project B, so B's exact answer is not a trivial zero.
-    await sim.mutate({"op": "comment", "issue": by_project[b_key][-1]["key"], "author": by_email[named]["account_id"]})
+                   and any(str(i["id"]) in ids for i in by_project[b_key])), None)
+    assert reader, "the gate needs a person who can open the capped issue and an issue of the other project"
+    # A named commenter of the capped issue also on an issue of B the reader opens, so B's answer is not a trivial zero.
+    b_target = next(i for i in by_project[b_key] if str(i["id"]) in readers[reader])
+    await sim.mutate({"op": "comment", "issue": b_target["key"], "author": by_email[named]["account_id"]})
     await org.full_sync(jira)
     truth = (await check_jira("after one more comment"))["truth"]
     total, said, _ = await org.ask(reader, [jira_id], _commenter(uk), in_b)
