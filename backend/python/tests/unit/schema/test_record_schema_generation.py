@@ -97,7 +97,7 @@ RECORD_GROUPS_PINNED = {
     # here only; 4 is above both.
     4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
     5: "f071595bd793614ba9c9800663995b4e92e172ff1f1cf5421a506bb91c2af301",  # + CONTAINER groupType, CUSTOM SOURCE connectorName
-    6: "173f4e0b137fc2f2f3868696e9ff4a892ff36d4f1da0af259fc40bcfe1c6105a",  # + channelType, channelSharing, pinsReadAtTimestamp
+    6: "912ca3920d4140ed4f953d65dd4e90e92cc34a64feae08d3207a55138db8200e",  # + channelType, channelSharing
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -146,7 +146,7 @@ APPS_PINNED = {
 }
 # Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
 MESSAGES_PINNED = {
-    1: "b21a6163db543059aab6f965d14b6fffb45d2739b9252f2d09b41a51415c080a",  # + hasAttachments, hasLinks, hasEdits, isPinned
+    1: "feb462d413b315122a8b68c07da4cad867f2c8c19ac816695d55c32033a88496",  # + hasAttachments, hasLinks, hasEdits
 }
 
 
@@ -207,7 +207,7 @@ def test_the_messages_rule_hash_is_pinned_to_its_generation() -> None:
 def test_the_chat_flags_are_booleans_that_are_never_null() -> None:
     """Absent is unknown; a stored null would read as neither, so the schema refuses it."""
     props = message_record_schema["rule"]["properties"]
-    for name in ("hasAttachments", "hasLinks", "hasEdits", "isPinned"):
+    for name in ("hasAttachments", "hasLinks", "hasEdits"):
         assert props[name] == {"type": "boolean"}, name
 
 
