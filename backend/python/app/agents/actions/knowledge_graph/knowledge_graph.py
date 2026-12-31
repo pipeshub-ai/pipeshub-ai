@@ -48,6 +48,7 @@ from app.modules.retrieval.person_roles import (
     OFFERED_ROLE_NAMES,
     roles_with_hints,
 )
+from app.modules.retrieval.record_fields import LAZY_FIELDS_POINTER
 from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     resolve_user_key,
@@ -90,8 +91,6 @@ from .ops.record_query import MENTIONS_CONDITION_TEXT as _MENTIONS_CONDITION_TEX
 from .ops.record_query import added_aggregates_text as _added_aggregates_text
 from .ops.record_query import added_conditions_text as _added_conditions_text
 from .ops.record_query import aggregate_ops as _aggregate_ops
-from app.modules.retrieval.record_fields import LAZY_FIELDS_POINTER
-
 from .ops.record_query import field_guide as _record_field_guide
 from .ops.record_query import roles_guide as _record_roles_guide
 from .ops.record_query import work_guide as _record_work_guide

@@ -16,7 +16,10 @@ from app.modules.retrieval.record_query.pushdown import (
     PushedLinks,
     PushedPeople,
 )
-from app.services.graph_db.common.record_query_rows import PUSHED_LIST_PROPERTIES, PUSHED_MAIL_PROPERTIES
+from app.services.graph_db.common.record_query_rows import (
+    PUSHED_LIST_PROPERTIES,
+    PUSHED_MAIL_PROPERTIES,
+)
 from app.services.graph_db.postgres import record_query as pg
 
 ORG = "0" * 24

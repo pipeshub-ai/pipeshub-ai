@@ -43,12 +43,12 @@ from app.modules.retrieval.record_fields import (
     mail_query_value,
 )
 from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
-from app.utils.hide_email import emails_hidden
 from app.modules.retrieval.record_query.relative_time import (
     RelativeDateError,
     TimeAnchor,
     is_relative,
 )
+from app.utils.hide_email import emails_hidden
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping

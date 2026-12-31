@@ -10,19 +10,27 @@ from typing import Any
 
 import pytest
 
-from app.agents.actions.knowledge_graph.ops.record_query import field_guide, type_fields_guide
+from app.agents.actions.knowledge_graph.ops.record_query import (
+    field_guide,
+    type_fields_guide,
+)
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.microsoft.common.outlook_constants import OutlookDefaults
 from app.models.entities import MailRecord, RecordType
-from app.modules.retrieval.record_fields import MAIL_TYPES
-from app.schema.arango.documents import mail_record_schema
 from app.modules.dashboards.generated import enums as dashboard_enums
 from app.modules.record_index import projection as record_index_projection
-from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS, FieldKind, Store
+from app.modules.retrieval.record_fields import (
+    FIELDS,
+    MAIL_TYPES,
+    ROW_SECTIONS,
+    FieldKind,
+    Store,
+)
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.evaluate import evaluate_all, field_value
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
+from app.schema.arango.documents import mail_record_schema
 from app.services.graph_db.common.record_query_rows import PUSHED_LIST_PROPERTIES
 
 SUBJECT = "Quarterly Budget Review"
