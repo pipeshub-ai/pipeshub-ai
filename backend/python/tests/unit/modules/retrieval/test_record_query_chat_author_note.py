@@ -70,6 +70,7 @@ async def test_a_stalled_read_of_the_stamps_gives_up_in_its_share_of_the_deadlin
     graph.get_chat_author_stamps = stalled
     started = time.monotonic()
     assert await _note(AUTHOR, graph, wait_seconds=0.05, s=Connectors.SLACK_WORKSPACE) == NOTE
+    # wall-clock-ok: the stalled read is 30 s, its share of the deadline is 0.05 s
     assert time.monotonic() - started < 5
 
 
