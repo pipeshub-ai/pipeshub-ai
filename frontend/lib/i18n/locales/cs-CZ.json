@@ -5837,6 +5837,7 @@
           "peopleUnread": "Poslední synchronizace nedokázala načíst všechny osoby z GitHubu, takže mohou být nepropojené i další, které zde nejsou uvedeny. Příští synchronizace to zkusí znovu. Pokud toto upozornění přetrvá, připojte se účtem vlastníka organizace.",
           "unfinished": "Změna oprávnění neskončila čistě. Požádejte provozovatele PipesHub o kontrolu indexu oprávnění tohoto konektoru.",
           "stale": "Některé položky rychlejší vyhledávání nemohlo zkontrolovat, a jsou proto nalezeny klasickým vyhledáváním.",
+          "late": "Aktualizace oprávnění tohoto konektoru se nedokončily déle než den. Do té doby může být vyhledávání pomalejší. Požádejte provozovatele PipesHub, aby zkontroloval, zda běží služba indexování.",
           "sweep": "Aktualizace oprávnění tohoto konektoru opakovaně selhávají. Požádejte provozovatele PipesHub o kontrolu jeho protokolů.",
           "other": "Na oprávnění tohoto konektoru se musí někdo podívat.",
           "unreadable": "Seznam složek čekajících na aktualizaci nelze přečíst. Požádejte provozovatele PipesHub o opětovné vytvoření indexu oprávnění tohoto konektoru. Vyhledávání mezitím kontroluje každý výsledek."

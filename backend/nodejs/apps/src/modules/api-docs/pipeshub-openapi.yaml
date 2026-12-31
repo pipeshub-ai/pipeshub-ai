@@ -79491,7 +79491,7 @@ paths:
                         description: Virtual records that search reads by the classic check.
                   attention:
                     type: array
-                    description: Codes of what needs a person or hides content.
+                    description: Codes of what needs a person or hides content. `sweep_failing` is listed from the third failure in a row; `unfinished` when permission updates have not finished in over a day.
                     items:
                       type: string
                   warnings:

@@ -31,7 +31,7 @@ from app.services.permissions.structure_generation import (
     unclosed_writes,
 )
 from app.services.vector_db.scope_backfill import BACKFILL_KEYS
-from app.services.vector_db.scope_sweep import SWEEP_KEY, read_state
+from app.services.vector_db.scope_sweep import CURRENT_KEY, SWEEP_KEY, read_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -41,6 +41,8 @@ if TYPE_CHECKING:
 
 #: pgvector group rows computed this far ahead of the database's clock are reported (a row a few seconds ahead clears itself).
 GROUP_AHEAD_SECONDS = 30.0
+#: A connector not current for this long is reported, whatever the reason: a pass over a large one can take hours.
+UNFINISHED_SECONDS = 24 * 3600
 _TRACKED = (GENERATION_KEY, UNSAFE_KEY, PENDING_KEY, OPEN_WRITES_KEY, OPENED_KEY, CLOSED_KEY, SWEEP_KEY, REWRITE_LEASE_KEY, *BACKFILL_KEYS.values())
 
 
@@ -142,6 +144,8 @@ def connector_view(connector_id: str, app: Mapping[str, Any], *, clock: Callable
     state = read_state(app.get(SWEEP_KEY))
     if state.failures:
         v.attention.append(f"sweep_failing: {state.failures} failure(s) in a row, next try in {max(0, int(state.retry_at - host_now))} s: {state.error}")
+    if not v.current and (seen := app.get(CURRENT_KEY)) and host_now - float(seen) > UNFINISHED_SECONDS:
+        v.attention.append(f"unfinished: not current for {int((host_now - float(seen)) // 3600)} h; check that the indexing service runs and its scope_sweep log lines")
     if lease := read_lease(app.get(REWRITE_LEASE_KEY)):
         v.info.append(f"a rewriter holds the connector until {int(lease[1] - host_now)} s from now" if lease[1] > host_now else "a rewriter's lease has run out")
     return v

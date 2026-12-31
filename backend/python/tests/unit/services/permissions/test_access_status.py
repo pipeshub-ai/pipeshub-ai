@@ -144,11 +144,16 @@ def test_an_unread_generation_does_not_invent_an_age() -> None:
 
 def test_attention_lists_codes_only_and_stale_points_show_in_coverage() -> None:
     """Attention lists codes only and stale points show in coverage."""
-    sweep = json.dumps({"n": 2, "e": "secret project name", "t": 0})
+    sweep = json.dumps({"n": 3, "e": "secret project name", "t": 0})
     out = st(healthy(**{K["stale"]: 4, SWEEP_KEY: sweep}))
     assert out["attention"] == ["stale_points", "sweep_failing"]
     assert out["coverage"] == {"records": 120, "stale": 4}
     assert "secret" not in str(out)
+
+
+def test_a_failure_the_next_try_may_put_right_is_not_listed() -> None:
+    """The card says updates keep failing, which one or two failures do not show."""
+    assert st(healthy(**{SWEEP_KEY: json.dumps({"n": 2, "e": "x", "t": 0})}))["attention"] == []
 
 
 def test_no_back_fill_has_no_coverage_and_is_not_served() -> None:
