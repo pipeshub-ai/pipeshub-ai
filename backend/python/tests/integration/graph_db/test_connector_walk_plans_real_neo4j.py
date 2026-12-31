@@ -948,14 +948,19 @@ async def test_a_child_changed_between_the_two_reads_is_missed_when_added_and_dr
 # ---- the partitions of the ids read and the chunks of the children read ---------------------------------------------------------------
 
 
-async def test_a_parent_whose_ids_would_not_fit_is_read_in_partitions_with_the_same_answer(neo4j_provider: Any) -> None:  # noqa: ANN401, F811
+async def test_a_parent_whose_ids_would_not_fit_is_read_in_partitions_with_the_same_answer(
+    neo4j_provider: Any, monkeypatch: pytest.MonkeyPatch  # noqa: ANN401, F811
+) -> None:
     """with the id estimate raised so the 60 ids of the parent exceed the transaction cap three times over, the ids are read in
-    three partitions (``id(r) % $k = $j``, each once) and the walk returns what it returns whole."""
+    three partitions (``id(r) % $k = $j``, each once) and the walk returns what it returns whole. On a store with no cap
+    (``db.memory.transaction.max`` unset) the provider is told the one the test stores of ``deployment/docker-compose/integration`` have."""
     w = flat_world(60)
     await load(neo4j_provider, w)
     try:
         cap = await neo4j_provider._transaction_cap()
-        assert cap > 0
+        if not cap:
+            cap = 200 * 1024 * 1024
+            monkeypatch.setitem(vars(neo4j_provider), "_transaction_cap_bytes", cap)
         whole, sent = await walk_with(neo4j_provider, w, None, PAGED, ids=True)
         assert len(phase1(sent.statements)) == 1 and "% $k" not in phase1(sent.statements)[0][0]
         neo4j_provider._ENUMERATION_ID_BYTES = cap * 5 // 120  # 60 ids of that many bytes: two and a half caps
