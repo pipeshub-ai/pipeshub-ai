@@ -15,7 +15,7 @@ from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.jira.write_outcome import (
     CREATE_UNCONFIRMED,
     TRANSITION_UNCONFIRMED,
-    UPDATE_UNCONFIRMED,
+    unfinished_update,
     write_unconfirmed,
 )
 from app.agents.actions.response_transformer import ResponseTransformer
@@ -2167,7 +2167,7 @@ class Jira:
         custom_fields: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Update an existing JIRA issue"""
-        write_sent = False
+        write_sent = type_changed = False
         try:
             # Fetch the issue first to get the authoritative project key from the data
             project_key = ""
@@ -2336,6 +2336,7 @@ class Jira:
                         return self._handle_response(
                             type_resp, "Issue updated successfully", include_guidance=True
                         )
+                    type_changed = True
 
                 if fields:
                     response = await self.client.edit_issue(
@@ -2468,7 +2469,8 @@ class Jira:
 
         except Exception as e:
             failure = _jira_failure("updating issue", e)
-            return (False, json.dumps({"error": UPDATE_UNCONFIRMED})) if write_sent and write_unconfirmed(e) else failure
+            unfinished = unfinished_update(e, write_sent=write_sent, type_changed=type_changed)
+            return (False, json.dumps({"error": unfinished})) if unfinished else failure
 
     @tool(
         path="/tools/jira/get_projects",

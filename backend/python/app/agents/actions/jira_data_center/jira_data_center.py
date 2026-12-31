@@ -27,8 +27,8 @@ from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.jira.write_outcome import (
     CREATE_UNCONFIRMED,
     TRANSITION_UNCONFIRMED,
-    UPDATE_UNCONFIRMED,
     failure_text,
+    unfinished_update,
     write_unconfirmed,
 )
 from app.agents.actions.response_transformer import ResponseTransformer
@@ -1476,7 +1476,7 @@ class JiraDataCenter:
         status: str | None = None,
         custom_fields: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
-        write_sent = False
+        write_sent = type_changed = False
         try:
             project_key = ""
             try:
@@ -1571,6 +1571,7 @@ class JiraDataCenter:
                     type_resp = await self.client.edit_issue_v2(issueIdOrKey=issue_key, fields={"issuetype": fields.pop("issuetype")})
                     if type_resp.status not in (HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value):
                         return self._handle_response(type_resp, "Issue updated successfully", include_guidance=True)
+                    type_changed = True
                 if fields:
                     response = await self.client.edit_issue_v2(issueIdOrKey=issue_key, fields=fields)
                     if response.status == HttpStatusCode.BAD_REQUEST.value and "reporter" in fields:
@@ -1674,7 +1675,8 @@ class JiraDataCenter:
             return True, json.dumps(result)
         except Exception as e:
             logger.error(f"Error updating issue: {_error_text(e)}")
-            return False, json.dumps({"error": UPDATE_UNCONFIRMED if write_sent and write_unconfirmed(e) else failure_text("updating issue", e)})
+            unfinished = unfinished_update(e, write_sent=write_sent, type_changed=type_changed)
+            return False, json.dumps({"error": unfinished or failure_text("updating issue", e)})
 
     @tool(
         path="/tools/jira_data_center/get_projects",

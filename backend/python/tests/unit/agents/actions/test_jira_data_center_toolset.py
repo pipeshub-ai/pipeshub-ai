@@ -1573,6 +1573,19 @@ class TestUpdateIssue:
         assert ok is False and says in payload
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error", "says"), [
+        (httpx.ConnectTimeout(""), "could not be reached for the other changes"),
+        (httpx.ReadTimeout(""), "did not confirm the other changes"),
+    ])
+    async def test_a_type_change_that_went_through_is_told_when_the_next_edit_fails(self, error: Exception, says: str) -> None:
+        jira = _build_jira()
+        jira.client.get_issue_v2 = AsyncMock(return_value=_mock_response(200, {"key": "P-1", "fields": {"project": {"key": "P"}}}))
+        jira.client.edit_issue_v2 = AsyncMock(side_effect=[_mock_response(204), error])
+        ok, payload = await jira.update_issue("P-1", summary="x", issue_type_name="Story")
+        assert jira.client.edit_issue_v2.await_count == 2
+        assert ok is False and "The issue type was changed" in payload and says in payload
+
+    @pytest.mark.asyncio
     async def test_an_update_that_never_reached_jira_says_so(self) -> None:
         jira = _build_jira()
         jira.client.get_issue_v2 = AsyncMock(return_value=_mock_response(200, {"fields": {"project": {"key": "P"}}}))

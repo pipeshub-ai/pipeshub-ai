@@ -25,3 +25,14 @@ def failure_text(doing: str, error: Exception) -> str:
     if isinstance(error, httpx.TransportError):
         return f"Jira could not be reached while {doing}. Try again in a moment."
     return str(error)
+
+
+def unfinished_update(error: Exception, *, write_sent: bool, type_changed: bool) -> str | None:
+    """What an update cut off by ``error`` may have changed, or None when nothing was."""
+    unconfirmed = write_sent and write_unconfirmed(error)
+    if type_changed and isinstance(error, httpx.TransportError):
+        return "The issue type was changed. " + (
+            "Jira did not confirm the other changes in time, so check the issue before trying them again."
+            if unconfirmed else "Jira could not be reached for the other changes. Try those again in a moment."
+        )
+    return UPDATE_UNCONFIRMED if unconfirmed else None
