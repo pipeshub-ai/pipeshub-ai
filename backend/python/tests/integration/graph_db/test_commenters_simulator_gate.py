@@ -80,6 +80,7 @@ from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
+from app.modules.retrieval.record_query.pushdown import pushdown
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_neo4j,
@@ -304,8 +305,15 @@ class Org:
         result = await run_record_query(self.p, await self.context(email),
                                         RecordQuery.model_validate({"where": list(where), "limit": 50}),
                                         deadline_seconds=120, apps=apps)
+        context = await self.context(email)
+        resolved = await engine.resolve_people(self.p, context, RecordQuery.model_validate({"where": list(where)}))
+        pushed = pushdown(resolved)
+        found = await self.p.get_record_query_candidates(self.org, connector_ids=sorted(apps), pushdown=pushed,
+                                                         scan_cap=engine.PROBE_SCAN_CAP,
+                                                         within=engine.candidate_filters(context.row_scopes))
         return {"notes": result.notes, "not_exact": result.not_exact, "unknown": result.unknown,
-                "roles_unchecked": result.roles_unchecked, "unjudged": result.unjudged, "stopped": result.stopped}
+                "roles_unchecked": result.roles_unchecked, "unjudged": result.unjudged, "stopped": result.stopped,
+                "pushed": dict(pushed), "candidates": [k.id for k in found.keys][:5], "row_scopes": context.row_scopes}
 
     async def marked(self, email: str, apps: list[str], *where: dict[str, Any]) -> list[tuple[Any, ...]]:
         """The records the commenter probe of this question finds and the asker opens, as the record query runs it: what
@@ -596,7 +604,7 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
                               (await org.ask(reader, B, {"person": {"ids": [uk]}}))[:2],
                               (await org.ask(reader, B, {"field": "record_type", "in": ["TICKET"]}))[:2],
                               await org.explain(reader, B, _commenter(uk)),
-                              [(p.member, sorted(p.ids)) for p in await people_of(org.p, org.org, [uk])], uk))
+                              [(p.member, sorted(p.ids)) for p in await people_of(org.p, org.org, [uk])], uk, target))
     total, said, _ = await org.ask(reader, A, _commenter(uk))
     assert said is True and total <= truth_count(named, a_key, reader), (total, said)
     total, said, _ = await org.ask(reader, A, {"person": {"ids": [uk]}})
