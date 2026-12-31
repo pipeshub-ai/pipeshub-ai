@@ -242,12 +242,18 @@ export const RelocateVirtualRecordsSchema = z.object({
   }),
 });
 
+// The `next` of the previous page, sent back as it came: what it says is the document store's own.
+const connectorCursor = z
+  .string()
+  .max(8192)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Not a listing cursor');
+
 export const ConnectorVirtualRecordsSchema = z.object({
   params: z.object({
     connectorId: connectorIdSchema,
   }),
   query: z.object({
-    after: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+    after: connectorCursor.optional(),
     limit: z.coerce
       .number()
       .check(integerCheck())
@@ -263,7 +269,7 @@ export const ConnectorDocumentsSchema = z.object({
     connectorId: connectorIdSchema,
   }),
   query: z.object({
-    after: z.string().regex(OBJECT_ID_REGEX, 'Not a document id').optional(),
+    after: connectorCursor.optional(),
     limit: z.coerce
       .number()
       .check(integerCheck())

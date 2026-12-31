@@ -12,8 +12,11 @@ from __future__ import annotations
 import datetime as dt
 import random
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 # A string no generated value contains, put in every field of a record the
 # restricted asker cannot read; it must never reach that asker's answer.
@@ -28,6 +31,9 @@ STATUSES = ("OPEN", "IN_PROGRESS", "DONE", "BLOCKED")
 # The state category sync stores for each status; a status it cannot map stores none.
 CATEGORY_OF = {"OPEN": "open", "IN_PROGRESS": "in_progress", "BLOCKED": "in_progress", "DONE": "done"}
 UNMAPPED_STATUS = "PARKED_BY_VENDOR"
+# What is not kept for a kind, whatever its source has. The labels of a mail and the resolution of a comment are kept, not read.
+NOT_KEPT = {"FILE": ("labels", "state_category"), "MAIL": ("state_category",), "COMMENT": ("labels",)}
+OUTSIDE = "outside"  # what a condition on such a field says of the record: no match, also when it is negated
 CATEGORIES = ("not_started", "in_progress", "open", "done")
 PRIORITIES = ("HIGH", "MEDIUM", "LOW")
 LABELS = ("alpha", "beta", "gamma")
@@ -99,7 +105,7 @@ class Record:
     due: dt.date | None = None
     due_time: dt.time | None = None
     # A record of another kind has no status, priority, labels, points or due date, and no source says who holds a role on it.
-    kind: str = "TICKET"
+    kind: str = "TICKET"  # or FILE, MAIL, COMMENT
     # The state category stored with the status; None: the source's status maps to none, so where it stands is unknown.
     category: str | None = None
 
@@ -183,6 +189,7 @@ def generate_work(seed: int, size: int = 40) -> list[Record]:
     rng = random.Random(seed * 15_485_863 + 5)
     shares = random.Random(seed * 49_979_687 + 3)
     kinds = random.Random(seed * 86_028_121 + 9)
+    others = random.Random(seed * 67_867_979 + 7)
     records: list[Record] = []
     by_id: dict[str, Record] = {}
     for base in generate(seed, size):
@@ -206,7 +213,7 @@ def generate_work(seed: int, size: int = 40) -> list[Record]:
         if record.due and kinds.random() < 0.2:
             record.due_time = kinds.choice(DUE_TIMES)
         if kinds.random() < 0.08:
-            record = as_file(record)
+            record = as_file(record, others.choice(("FILE", "FILE", "MAIL", "COMMENT")))
         parent = by_id.get(record.parent or "")
         record.parent = parent.id if parent is not None and parent.app == record.app and parent.kind == "TICKET" else None
         by_id[record.id] = record
@@ -218,8 +225,8 @@ def generate_work(seed: int, size: int = 40) -> list[Record]:
 DUE_TIMES = (dt.time(3), dt.time(12), dt.time(23, 30))
 
 
-def as_file(record: Record) -> Record:
-    return replace(record, kind="FILE", status=None, priority=None, labels=(), points=None, people=[], parent=None, due=None,
+def as_file(record: Record, kind: str = "FILE") -> Record:
+    return replace(record, kind=kind, status=None, priority=None, labels=(), points=None, people=[], parent=None, due=None,
                    due_time=None, category=None)
 
 
@@ -357,12 +364,14 @@ def _due_holds(cond: dict[str, Any], record: Record, zone: str) -> bool:
 
 def holds(
     tree: dict[str, Any], record: Record, parent: str | None = None, *, asker: str = "", zone: str = "UTC",
-) -> bool | None:
-    """Whether the condition holds; None when the record does not say. Sync writes a ticket's values, so one without a value
-    has none; only its state category can be unsaid. A record that is no ticket says nothing of a state category, of labels
-    or of who holds no role. ``parent`` is the record's parent as the asker sees it, ``zone`` where their today is read.
+) -> bool | str | None:
+    """Whether the condition holds; None when the record does not say, OUTSIDE when it asks for what is not kept
+    for the record's kind. Sync writes a ticket's values, so one without a value has none; only its state category can be unsaid. A record
+    that is no ticket does not say who holds no role, nor what its source keeps of labels or a state and nobody reads.
+    Beside others a condition the record is outside of counts for less than one that may still turn out either way:
+    ``settled`` says when it decides. ``parent`` is the record's parent as the asker sees it, ``zone`` where their today is read.
     A condition this evaluator does not know is refused: it decides no answer by chance."""
-    def part(t: dict[str, Any]) -> bool | None:
+    def part(t: dict[str, Any]) -> bool | str | None:
         return holds(t, record, parent, asker=asker, zone=zone)
 
     def says_in(value: str | None) -> bool:
@@ -370,13 +379,13 @@ def holds(
 
     if "all_of" in tree:
         found = [part(t) for t in tree["all_of"]]
-        return False if False in found else None if None in found else True
+        return False if False in found else None if None in found else OUTSIDE if OUTSIDE in found else True
     if "any_of" in tree:
         found = [part(t) for t in tree["any_of"]]
-        return True if True in found else None if None in found else False
+        return True if True in found else None if None in found else OUTSIDE if OUTSIDE in found else False
     if "not" in tree:
         inner = part(tree["not"])
-        return None if inner is None else not inner
+        return inner if inner in (None, OUTSIDE) else not inner
     if "person" in tree:
         role = tree["person"].get("role")
         if "missing" in tree["person"]:
@@ -391,6 +400,8 @@ def holds(
         return _due_holds(tree, record, zone)
     if asked == ("record_type", "in"):
         return says_in(record.kind)
+    if asked[1] == "in" and asked[0] in NOT_KEPT.get(record.kind, ()):
+        return OUTSIDE
     if asked == ("state_category", "in"):
         return None if record.category is None else says_in(record.category)
     if asked == ("labels", "in"):
@@ -398,6 +409,22 @@ def holds(
     if asked in (("status", "in"), ("priority", "in")):
         return says_in(record.status if asked[0] == "status" else record.priority)
     raise ValueError(f"not a condition the reference reads at this place: {tree}")
+
+
+def settled(found: Iterable[bool | str | None]) -> bool | None:
+    """What the conditions that must all hold say together. Outside one of them the record is no match, whatever is not
+    known of the others."""
+    found = list(found)
+    return False if False in found or OUTSIDE in found else None if None in found else True
+
+
+def that_must_hold(where: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """The conditions of ``where``, those of an all_of among them each on its own."""
+    for cond in where:
+        if "all_of" in cond:
+            yield from that_must_hold(cond["all_of"])
+        else:
+            yield cond
 
 
 @dataclass(frozen=True)

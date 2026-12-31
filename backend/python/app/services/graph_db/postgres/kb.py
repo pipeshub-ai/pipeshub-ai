@@ -7,6 +7,7 @@ org is an error and never an answer such as "not found"); every statement is a l
 from __future__ import annotations
 
 import json
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, Connectors
@@ -25,10 +26,12 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLE_CAP,
     TEAM_GRANT_ROLES,
+    team_level,
 )
 from app.services.graph_db.common.utils import (
     CONTAINMENT_MAX_DEPTH,
     KB_LIST_FOLDERS_CAP,
+    is_storage_document_id,
     uploaded_document_id,
 )
 from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
@@ -39,13 +42,23 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_messages import folder_in_trash
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from app.core.db import Tx
 
 _KB = Connectors.KNOWLEDGE_BASE.value
 _ROLES = list(TEAM_GRANT_ROLES)
 _SORTS = {"name": 1, "createdAtTimestamp": 2, "updatedAtTimestamp": 3, "userRole": 4}
+_UPLOADS_PAGE = 1000          # the most a vetted read takes at once
+_NAMED_MOST = 100             # the most records of one id that graph.records_by_external_ids hands back
+
+_LIST_PERMISSIONS = """/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc,
+        (coalesce(k.doc->'isHidden', 'false'::jsonb) NOT IN ('false'::jsonb, 'null'::jsonb)) AS project_files
+    FROM graph.edges e
+    JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
+    JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
+    WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
+    ORDER BY e.from_coll, e.from_id, e.ekey"""
 
 
 class KbMixin(PgBase):
@@ -108,8 +121,8 @@ class KbMixin(PgBase):
 
     # ---- who holds a role on a knowledge base --------------------------------------------------------------------
     async def create_kb_permissions(self, kb_id: str, requester_id: str, user_ids: list[str], team_ids: list[str], role: str,
-                                    transaction: str | None = None) -> dict:
-        """Grant the users ``role`` and the teams access (a team's grant has no role); all or none."""
+                                    transaction: str | None = None, *, team_roles: dict[str, str] | None = None) -> dict:
+        """Grant the users ``role`` and the teams access (a team's grant has no role, except ``team_roles`` on a project's files); all or none."""
         org = current_org_id()
         try:
             now = get_epoch_timestamp_in_ms()
@@ -124,7 +137,7 @@ class KbMixin(PgBase):
             edges = [{"from_id": u, "from_collection": "users", "to_id": kb_id, "to_collection": "apps", "type": "USER", "role": role,
                       "createdAtTimestamp": now, "updatedAtTimestamp": now} for u in users]
             edges += [{"from_id": t, "from_collection": "teams", "to_id": kb_id, "to_collection": "apps", "type": "TEAM",
-                       "createdAtTimestamp": now, "updatedAtTimestamp": now} for t in teams]
+                       **({"role": team_roles[t]} if team_roles else {}), "createdAtTimestamp": now, "updatedAtTimestamp": now} for t in teams]
             await self.batch_create_edges(edges, "permission", transaction=transaction)
             return {"success": True, "grantedCount": len(edges), "grantedUsers": users, "grantedTeams": teams, "role": role, "kbId": kb_id, "details": {}}
         except SchemaValidationError:
@@ -162,7 +175,23 @@ class KbMixin(PgBase):
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="update_kb_permission")
             return {"success": False, "reason": str(e), "code": "500"}
 
-    async def limit_project_files_access(self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str],
+    async def set_project_files_team_level(self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool) -> list[str]:
+        """See the interface. An edge changed at the same moment is judged again on its new row (READ COMMITTED), so its level stays."""
+        org = current_org_id()
+        if org_id != org:
+            return []
+        self._validator.validate_edge_update("permission", {"role": role})
+        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.set_project_files_team_level */ UPDATE graph.edges e SET doc = e.doc || $5::jsonb
+            FROM graph.nodes k, graph.nodes t
+            WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_coll = 'teams' AND e.from_id = ANY($2::text[]) AND e.to_coll = 'apps' AND e.to_id = $3 AND e.doc->>'type' = 'TEAM'
+              AND k.org_id = $1 AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $4 AND k.doc->'isHidden' = 'true'::jsonb
+              AND t.org_id = $1 AND t.coll = 'teams' AND t.id = e.from_id
+              AND (coalesce(e.doc->>'role', '') = '' OR (NOT $6::boolean AND e.doc->>'role' <> $7))
+            RETURNING e.from_id""", org, list(dict.fromkeys(team_ids)), kb_id, _KB, _j({"role": role, "updatedAtTimestamp": get_epoch_timestamp_in_ms()}),
+                                                 only_missing, role), None, write=True)
+        return [r["from_id"] for r in rows]
+
+    async def limit_project_files_access(self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str],
                                          transaction: str | None = None) -> dict[str, int] | None:
         """See the interface. The collection is row-locked first, as a change of its owners locks it, then its grants, before they are judged: so a
         change made meanwhile is seen, and one that comes after counts the owners this leaves."""
@@ -180,7 +209,7 @@ class KbMixin(PgBase):
                 FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND e.from_coll = ANY($3::text[])
                 ORDER BY e.from_coll, e.from_id, e.ekey FOR UPDATE OF e""", org, kb_id, list(HOLDERS))
             limit = limit_grants([HeldGrant((r["from_coll"], r["from_id"], r["ekey"]), r["from_coll"], r["holder"], r["role"]) for r in rows],
-                                 users, team_ids)
+                                 users, teams)
             if limit.remove:
                 colls, ids, keys = (list(c) for c in zip(*limit.remove))
                 await tx.execute("""/* pipeshub:graph.limit_project_files_remove */ DELETE FROM graph.edges e
@@ -212,11 +241,7 @@ class KbMixin(PgBase):
         """Everyone with a grant on the knowledge base. A deleted user keeps their edges as an inactive node and is not listed. A failed read answers []."""
         org = current_org_id()
         try:
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.list_kb_permissions */ SELECT e.from_coll, n.doc AS entity, e.doc AS grant_doc FROM graph.edges e
-                JOIN graph.nodes k ON k.org_id = e.org_id AND k.coll = 'apps' AND k.id = e.to_id AND k.doc->>'type' = $3
-                JOIN graph.nodes n ON n.org_id = e.org_id AND n.coll = e.from_coll AND n.id = e.from_id
-                WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2 AND (e.from_coll <> 'users' OR n.doc->>'isActive' = 'true')
-                ORDER BY e.from_coll, e.from_id, e.ekey""", org, kb_id, _KB), transaction)
+            rows = await self._q(lambda tx: tx.fetch(_LIST_PERMISSIONS, org, kb_id, _KB), transaction)
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="list_kb_permissions")
             return []
@@ -227,7 +252,7 @@ class KbMixin(PgBase):
             out.append({"id": ent.get("id"), "type": g.get("type", "USER" if user else "TEAM"), "createdAtTimestamp": g.get("createdAtTimestamp", 0),
                         "updatedAtTimestamp": g.get("updatedAtTimestamp", 0), "userId": ent.get("userId") if user else None, "email": ent.get("email") if user else None,
                         "name": (ent.get("fullName") or ent.get("name") or ent.get("userName")) if user else ent.get("name"),
-                        "role": read_role(g.get("role")) if user else None})
+                        "role": read_role(g.get("role")) if user else None, **({"teamRole": team_level(g.get("role"))} if r["project_files"] and not user else {})})
         return out
 
     async def get_kb_permissions(self, kb_id: str, user_ids: list[str] | None = None, team_ids: list[str] | None = None,
@@ -385,22 +410,44 @@ class KbMixin(PgBase):
     async def get_uploaded_document_ids(self, connector_id: str, transaction: str | None = None, *, under_record_ids: list[str] | None = None,
                                         among: list[str] | None = None) -> list[str]:
         """The storage documents of a connector's uploaded files: all of them, or those at or below the given records (reached through
-        ``PARENT_CHILD`` and ``ATTACHMENT`` edges within the connector), optionally only those named in ``among``."""
+        ``PARENT_CHILD`` and ``ATTACHMENT`` edges within the connector), optionally only those named in ``among``. Row-level security hides the
+        connector's index from a plain statement, so records are found by their own ids or through the vetted reads, never by passing the organisation's."""
         org = current_org_id()
-        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_uploaded_document_ids */ WITH RECURSIVE w(id) AS (
-              SELECT r.id FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND $3::text[] IS NOT NULL AND r.id = ANY($3::text[])
+        rows: list[Any] = []
+
+        def document(r: Any) -> str | None:  # noqa: ANN401
+            return uploaded_document_id({"origin": r["origin"], "externalRecordId": r["ext"]}, {"isFile": None if r["is_file"] is None else r["is_file"] == "true"})
+        if under_record_ids is not None:
+            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_uploaded_document_ids */ WITH RECURSIVE w(id, mine) AS (
+              SELECT r.id, r.doc->>'connectorId' = $2 FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($3::text[])
               UNION
-              SELECT n.id FROM w JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
+              SELECT n.id, n.doc->>'connectorId' = $2 FROM w JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'nodeRelations' AND e.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')
                 AND e.from_coll = 'records' AND e.from_id = w.id AND e.to_coll = 'records'
-                JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND n.id = e.to_id AND n.doc->>'connectorId' = $2)
+                JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records' AND n.id = e.to_id WHERE w.mine)
             SELECT DISTINCT r.doc->>'origin' AS origin, r.doc->>'externalRecordId' AS ext,
                    (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
                     WHERE te.org_id = r.org_id AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
-            FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'connectorId' = $2 AND r.doc->>'origin' = $5
-              AND ($3::text[] IS NULL OR r.id IN (SELECT id FROM w)) AND ($4::text[] IS NULL OR r.doc->>'externalRecordId' = ANY($4::text[]))""",
-                                              org, connector_id, under_record_ids, among, "UPLOAD"), transaction)
-        ids = (uploaded_document_id({"origin": r["origin"], "externalRecordId": r["ext"]}, {"isFile": None if r["is_file"] is None else r["is_file"] == "true"}) for r in rows)
-        return list(dict.fromkeys(i for i in ids if i))
+            FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY(ARRAY(SELECT id FROM w WHERE mine)) AND r.doc->>'origin' = $5
+              AND ($4::text[] IS NULL OR r.doc->>'externalRecordId' = ANY($4::text[]))""", org, connector_id, under_record_ids, among, "UPLOAD"), transaction)
+        crowded: set[str] = set()
+        if under_record_ids is None and among is not None:
+            named = [x for x in dict.fromkeys(among) if is_storage_document_id(x)]
+            for i in range(0, len(named), _UPLOADS_PAGE):
+                rows += await self._q(lambda tx, page=named[i:i + _UPLOADS_PAGE]: tx.fetch("""/* pipeshub:graph.uploaded_documents_named */ SELECT r.doc->>'origin' AS origin,
+                   r.external_id AS ext, (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
+                    WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.node_id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
+                   FROM graph.records_by_external_ids($2, $3) r""", org, connector_id, page), transaction)
+            # Of an id with that many records the upload may be one not handed back, and a file no record is found for is deleted: the connector is read whole for it.
+            crowded = {ext for ext, n in Counter(r["ext"] for r in rows).items() if n >= _NAMED_MOST}
+        if under_record_ids is None and (among is None or crowded):
+            after = ""
+            while page := await self._q(lambda tx, after=after: tx.fetch("""/* pipeshub:graph.uploaded_documents_of_connector */ SELECT r.node_id AS id, r.doc->>'origin' AS origin,
+                   r.doc->>'externalRecordId' AS ext, (SELECT t.doc->>'isFile' FROM graph.edges te JOIN graph.nodes t ON t.org_id = te.org_id AND t.coll = te.to_coll AND t.id = te.to_id
+                    WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.node_id ORDER BY te.to_coll, te.to_id LIMIT 1) AS is_file
+                   FROM graph.records_page_by_connector($2, $3, $4) r""", org, connector_id, after, _UPLOADS_PAGE), transaction):
+                rows += [r for r in page if document(r) and (among is None or r["ext"] in crowded)]
+                after = max(r["id"] for r in page)
+        return list(dict.fromkeys(i for i in map(document, rows) if i))
 
     async def _fetch_kb_name(self, kb_id: str) -> str | None:
         """The display name for an error message; None when it cannot be read."""

@@ -125,7 +125,7 @@ class Store:
         self.deleted.append(record_id)
         self.records = {k: v for k, v in self.records.items() if v.id != record_id}
 
-    def note_kept_records(self, _connector_id: str, ids: list[str]) -> None:
+    def note_kept_records(self, _connector_id: str, ids: list[str], *, access_read: bool = False) -> None:
         self.kept.extend(ids)
 
     def full_sync_running(self, _connector_id: str) -> bool:
@@ -503,6 +503,7 @@ async def test_cloud_removing_a_project_forgets_its_versions_listing() -> None:
     store = Store()
     connector, _ = _cloud(store)
     await connector._sync_project_work_periods(_project())
+    store.get_record_group_by_external_id = AsyncMock(return_value=None)
     store.get_records_in_record_group = AsyncMock(return_value=[])
     store.on_records_deleted_cascade = AsyncMock(return_value={"success": True, "deleted_records": []})
     store.on_record_group_deleted = AsyncMock(return_value=True)

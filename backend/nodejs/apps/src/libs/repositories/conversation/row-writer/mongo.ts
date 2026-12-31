@@ -26,6 +26,7 @@ import { newObjectId } from '../../ids';
 import { toPlain } from '../../plain';
 import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
+import { cameWithThreadText, THREAD_OPENING } from '../../../utils/thread-text';
 import { orgOfCall } from '../mongo-org';
 import {
   questionAfterEdit,
@@ -574,6 +575,13 @@ export async function rewriteQuestion(
       { $set: { metadata: {} } },
       { session },
     );
+  // As at a retirement: a question from before the mark tells what it came with by its text alone, and the text goes.
+  if (content !== null)
+    await ChatSessionMessage.updateOne(
+      { ...question, content: { $regex: `^${THREAD_OPENING}` } },
+      { $set: { carriedThread: true } },
+      { session },
+    );
   /** The write, with whose words they are when they are new or the question is somebody else's now. */
   const writeOf = (newText: boolean): Record<string, unknown> => {
     const noted = becomes || (newText && saidBy !== undefined);
@@ -665,13 +673,18 @@ const retireRow = async (
       c.citationId ? [String(c.citationId)] : [],
     );
     const labelHistory = archivedLabelHistory(stored, removedAt);
+    // What it came with is told by its text alone in a row from before the mark, and the text goes.
+    const left = {
+      ...emptied,
+      ...(cameWithThreadText(stored) && { carriedThread: true }),
+    };
     if (!labelHistory) {
       return (
         await writeMessageFields(
           scope.sessionId,
           scope.orgId,
           target,
-          emptied,
+          left,
           session,
           [],
           stored,
@@ -684,7 +697,7 @@ const retireRow = async (
       scope.sessionId,
       scope.orgId,
       { ...target, ...sameLabelVersion(stored) },
-      { ...emptied, labelVer: newObjectId(), labelHistory },
+      { ...left, labelVer: newObjectId(), labelHistory },
       session,
       ['provenance'],
       stored,
@@ -729,6 +742,19 @@ export async function retireRows(
     }
   }
   return { retired: ids.length, citationIds, ids };
+}
+
+/** Records on an answer that a failed try to generate it again acted (`markAnswerActed`). Not stamped. */
+export async function putActed(
+  messageId: string,
+  orgId: string,
+  tx?: Tx,
+): Promise<void> {
+  await ChatSessionMessage.findOneAndUpdate(
+    { _id: messageId, orgId, ...NOT_REMOVED },
+    { $set: { 'metadata.ranAction': 'yes' } },
+    { session: sessionOf(tx) },
+  );
 }
 
 /**

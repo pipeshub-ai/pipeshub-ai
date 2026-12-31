@@ -284,6 +284,18 @@ async def test_seed_into_writes_every_node_before_any_edge_that_ends_in_it(seed)
 
 
 @pytest.mark.asyncio
+async def test_seed_into_writes_the_group_of_a_granted_space_that_holds_no_record(spec) -> None:
+    spec.grants += [{"kind": "space", "user": w.MEI, "space": "empty"}, {"kind": "space", "user": w.SAM, "space": "empty"}]
+    p = Recorder()
+    await seed_into(p, spec)
+    written = {(d["_key"], d["orgId"]) for coll, docs in p.nodes for d in docs if coll == "recordGroups"}
+    granted = {(e["to_id"], spec.users[e["from_id"]]["org"])
+               for coll, docs in p.edges if coll == "permission" for e in docs if e["to_collection"] == "recordGroups"}
+    assert granted == {(oracle.space_group(org, "empty"), org) for org in (A, B)}
+    assert granted <= written
+
+
+@pytest.mark.asyncio
 async def test_seed_into_writes_roles_through_the_typed_writer() -> None:
     """A record and a person can share several roles; the stores keep one plain edge per pair, so the roles go through
     the writer that keys on the edge type."""

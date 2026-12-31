@@ -177,7 +177,12 @@ class InMemoryKeyValueStore(KeyValueStore[T], Generic[T]):
             if key in self.store:
                 data = self.store[key]
                 if not data.is_expired():
-                    return json.loads(data.value) if isinstance(data.value, RawBytes) else data.value
+                    if not isinstance(data.value, RawBytes):
+                        return data.value
+                    try:
+                        return json.loads(data.value)
+                    except json.JSONDecodeError:
+                        return data.value.decode()  # as the real stores read text that is not JSON (a ciphertext)
                 else:
                     logger.debug("Key exists but has expired")
             else:

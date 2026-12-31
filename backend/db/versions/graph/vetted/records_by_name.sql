@@ -15,7 +15,7 @@ BEGIN
   IF length(p_connector_id) NOT BETWEEN 1 AND 200 THEN RAISE EXCEPTION 'records_by_name: p_connector_id length must be 1..200' USING ERRCODE = '22023'; END IF;
   IF p_pattern IS NULL THEN RAISE EXCEPTION 'records_by_name: p_pattern is required' USING ERRCODE = '22023'; END IF;
   IF length(p_pattern) NOT BETWEEN 5 AND 2000 THEN RAISE EXCEPTION 'records_by_name: p_pattern length must be 5..2000' USING ERRCODE = '22023'; END IF;
-  IF p_pattern !~ '^(?=.*[0-9a-hjl-z]{3})%([0-9a-hjl-z]+%)+$' THEN RAISE EXCEPTION 'records_by_name: p_pattern does not match the expected format' USING ERRCODE = '22023'; END IF;
+  IF p_pattern !~ '^(?=.*[0-9a-z]{3})%([0-9a-z]+%)+$' THEN RAISE EXCEPTION 'records_by_name: p_pattern does not match the expected format' USING ERRCODE = '22023'; END IF;
   IF p_limit IS NULL THEN RAISE EXCEPTION 'records_by_name: p_limit is required' USING ERRCODE = '22023'; END IF;
   IF p_limit NOT BETWEEN 1 AND 100000 THEN RAISE EXCEPTION 'records_by_name: p_limit must be 1..100000' USING ERRCODE = '22023'; END IF;
   IF v_org IS NULL THEN RETURN; END IF;       -- no org (or someone else's): no rows, the same answer

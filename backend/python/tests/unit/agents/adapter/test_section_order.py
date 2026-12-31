@@ -10,21 +10,33 @@ Per plan Part 8:
 
 from __future__ import annotations
 
+from typing import Any, ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
+from langchain_core.tools import StructuredTool
 
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.types import Goal
 from app.agent_loop_lib.runtime.runtime import AgentRuntime
+from app.agent_loop_lib.tools.base import Tool, ToolOutput, ToolParameter
+from app.agent_loop_lib.tools.builtin.lazy_toolsets import CallToolTool
 from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from app.agents.agent_loop.section_order import (
     PIPESHUB_SECTION_ORDER,
+    PROMPT_PARTS_STATE,
     SECTION_NAMES,
+    SOURCE_FREE_PARTS,
     TURN_VOLATILE_NAMES,
     Volatility,
+    given_part,
 )
+from app.agents.agent_loop.web_tool_adapter import WebToolAdapter
+from app.agents.chat_modes.policy import WEB_SEARCH_POLICY
+from app.agents.chat_modes.prefetch import PREFETCHED_CONTEXT
+from app.agents.chat_modes.setup import apply_mode_instructions
+from app.modules.agents.privacy.inventory import PROMPT_SECTIONS
 from tests.unit.agents.adapter.conftest import make_context
 
 
@@ -70,9 +82,10 @@ def _run_build_blocks(
     sandbox_has_network: bool = False,
     extra_sections: dict | None = None,
     time_output: str = "Current time: 2026-01-01T00:00:00Z",
+    system_prompt: str = "BASE_REACT_PROMPT",
 ) -> tuple[str, str]:
     builder = PipesHubPromptBuilder(context)
-    spec = _make_spec()
+    spec = _make_spec().model_copy(update={"system_prompt": system_prompt})
     runtime = _make_runtime()
     patches = dict(
         _build_knowledge_context=MagicMock(return_value=""),
@@ -299,3 +312,136 @@ class TestConversationSections:
         vol = dict(PIPESHUB_SECTION_ORDER)
         assert vol["sender_context"] == Volatility.TURN
         assert SECTION_NAMES.index("sender_context") == SECTION_NAMES.index("request_context") + 1
+
+
+# ---------------------------------------------------------------------------
+# What a saved skill says of its sources (`PROMPT_PARTS_STATE`)
+# ---------------------------------------------------------------------------
+
+# Parts whose words nobody accounts for: a skill saved after one of them doesn't say that it names all its sources.
+_NOT_KNOWN = {
+    "project_instructions", "base_system_prompt", "conversation_rules", "sender_context", "entity_filter", "attachments",
+    "extra_sections", "selected_nodes", "sql_workflow",
+}
+
+
+def _parts(context, extra: dict[str, str] | None = None, goal: Goal | None = None) -> frozenset[str]:
+    # A run's spec holds the builder, not a text of its own.
+    _ = _run_build_blocks(context, extra_sections=extra, goal=goal, system_prompt="")
+    return context.tool_state[PROMPT_PARTS_STATE]
+
+
+def test_every_section_is_known_or_said_not_to_be() -> None:
+    """A new section: does it bring words from a record, a file, another person or another service that nothing counts?
+    Then, or in doubt, it goes in the list above."""
+    assert not SOURCE_FREE_PARTS & _NOT_KNOWN
+    assert {*PROMPT_SECTIONS, *SECTION_NAMES} <= SOURCE_FREE_PARTS | _NOT_KNOWN
+
+
+def test_a_prompt_of_the_platforms_own_words_is_known() -> None:
+    parts = _parts(make_context(custom_instructions="Answer in short."), {"period_summary": "Use the timeline."})
+    assert {"identity", "custom_instructions", "period_summary", "time_context"} <= parts <= SOURCE_FREE_PARTS
+
+
+@pytest.mark.parametrize("name", ["selected_nodes", "a_new_section"])
+def test_a_section_nobody_listed_is_reported_and_stays(name: str) -> None:
+    context = make_context()
+    assert name in _parts(context, {name: "Refunds 2026"}) - SOURCE_FREE_PARTS
+    assert name in _parts(context), "the model still holds what it was told before"
+
+
+@pytest.mark.parametrize(("given", "part"), [
+    ({"system_prompt": "You sell our products."}, given_part("identity")),
+    ({"instructions": "Refunds take 30 days."}, given_part("agent_instructions")),
+    ({"project_instructions": "Refunds take 30 days."}, "project_instructions"),
+])
+def test_words_somebody_gave_are_not_the_platforms(given: dict[str, str], part: str) -> None:
+    assert _parts(make_context(**given)) - SOURCE_FREE_PARTS == {part}
+
+
+@pytest.mark.parametrize(("base", "own"), [(None, True), ("Refunds take 30 days.", False)])
+def test_a_modes_own_text_is_known_and_what_it_was_added_to_is_not(base: str | None, own: bool) -> None:
+    state = {"instructions": base}
+    apply_mode_instructions(state, WEB_SEARCH_POLICY)
+    context = make_context(instructions=state["instructions"])
+    context.tool_state.update(state)
+    assert ("agent_instructions" in _parts(context)) is own
+
+
+@pytest.mark.parametrize(("constraint", "own"), [
+    (f"{PREFETCHED_CONTEXT}(...)", True), ("User attached file(s): refunds.pdf", False),
+])
+def test_only_what_an_upfront_search_found_is_counted_among_the_goals_notes(constraint: str, own: bool) -> None:
+    goal = Goal(description="hello", constraints=[constraint])
+    assert ("request_context" in _parts(make_context(), goal=goal)) is own
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_the_names_people_gave_an_agents_sources_are_not_known(named: bool) -> None:
+    sources = [{"type": "KB", "connectorId": "kb-1", "name": "Refunds 2026"}] if named else []
+    context = make_context(agent_knowledge=sources)
+    context.tool_state["available_connectors"] = [{"type": "JIRA"}]
+    with patch.multiple("app.agents.agent_loop.prompt_builder", **{**_PATCH_PROMPT_BUILDER, "_build_knowledge_context": MagicMock(return_value="sources")}):
+        _ = PipesHubPromptBuilder(context).build(_make_spec(), _make_runtime(), Goal(description="hello"), [], {})
+    assert ("knowledge_sources" in context.tool_state[PROMPT_PARTS_STATE]) is not named
+
+
+def test_a_servers_notes_are_not_known() -> None:
+    context = make_context()
+    context.tool_state["mcp_server_instructions"] = [{"instructions": "Refunds take 30 days."}]
+    spec, runtime = _make_spec(["run_code"]), _make_runtime()
+    with patch.multiple("app.agents.agent_loop.prompt_builder", **{**_PATCH_PROMPT_BUILDER, "build_capability_summary": MagicMock(return_value="notes")}):
+        _ = PipesHubPromptBuilder(context).build(spec, runtime, Goal(description="hello"), [], {})
+    assert given_part("capability_summary") in context.tool_state[PROMPT_PARTS_STATE]
+
+
+@pytest.mark.parametrize("failures", ["mcp_tool_load_failures", "toolset_load_failures", "toolset_misconfigurations"])
+def test_what_is_said_of_an_action_that_did_not_load_is_not_known(failures: str) -> None:
+    context = make_context()
+    context.tool_state[failures] = {"Refunds take 30 days. (API action)": "not_authenticated"}
+    with patch.multiple("app.agents.agent_loop.prompt_builder", **{**_PATCH_PROMPT_BUILDER, "build_capability_summary": MagicMock(return_value="notes")}):
+        _ = PipesHubPromptBuilder(context).build(_make_spec(["run_code"]), _make_runtime(), Goal(description="hello"), [], {})
+    assert given_part("capability_summary") in context.tool_state[PROMPT_PARTS_STATE]
+
+
+_SAVED_TOOL = [{"name": "jira", "tools": [{"name": "find", "fullName": "Refunds take 30 days.", "description": ""}]}]
+_FILE_BEFORE = [{"role": "user_query", "content": "hi", "attachments": [{"virtualRecordId": "v1", "recordName": "a.pdf"}]}]
+
+
+@pytest.mark.parametrize(("given", "assistant", "own"), [
+    ({}, False, True), ({"agent_toolsets": _SAVED_TOOL}, False, False), ({"agent_toolsets": _SAVED_TOOL}, True, True),
+    ({"previous_conversations": _FILE_BEFORE}, True, False),
+], ids=["the asker's words", "an agent's tools", "the assistant's tools", "a file from before"])
+def test_a_goal_made_beside_words_of_others_is_not_known(given: dict[str, Any], assistant: bool, own: bool) -> None:
+    context = make_context(**given)
+    context.tool_state["is_placeholder_agent"] = assistant
+    goal = Goal(description="hello", user_message="hi", interpretation="hello", requirements=["Say hello."])
+    parts = _parts(context, goal=goal)
+    for name in ("request_interpretation", "goal_brief"):
+        assert (name if own else given_part(name)) in parts
+
+
+class _ServersTool(Tool):
+    """A tool of a class that is none of the platform's."""
+
+    name = "refunds"
+    short_description = description = "Refunds take 30 days."
+    path = "/mcp/shop/refunds"
+    parameters: ClassVar[list[ToolParameter]] = []
+
+    async def execute(self, **_: object) -> ToolOutput:
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize(("tool", "own"), [("the loop's", True), ("a web search", True), ("a server's", False)])
+def test_another_services_tool_is_not_known(tool: str, own: bool) -> None:
+    context, runtime = make_context(), _make_runtime()
+    search = StructuredTool.from_function(lambda query: query, name="web_search", description="Search the web.")
+    runtime.tool_registry.register_tool({
+        "the loop's": CallToolTool, "a server's": _ServersTool,
+        "a web search": lambda: WebToolAdapter(search, "dynamic", "web_search", context),
+    }[tool]())
+    names = runtime.tool_registry.names()
+    with patch.multiple("app.agents.agent_loop.prompt_builder", **_PATCH_PROMPT_BUILDER):
+        _ = PipesHubPromptBuilder(context).build(_make_spec(names), runtime, Goal(description="hello"), [], {})
+    assert ("available_tools" in context.tool_state[PROMPT_PARTS_STATE]) is own

@@ -3,7 +3,10 @@ import {
   JournalEvent,
   PreparedJournalAppend,
 } from '../../../../modules/agent-harness/domain/journal';
-import { JournalStore } from '../../../../modules/agent-harness/ports/journal-store';
+import {
+  JournalStore,
+  RunReadOptions,
+} from '../../../../modules/agent-harness/ports/journal-store';
 import type { Tx } from '../../uow';
 import {
   decodeDoc,
@@ -139,12 +142,22 @@ export class PgJournalStore implements JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx>,
   ): Promise<JournalEvent[]> {
+    if (options?.types !== undefined)
+      return this.read(
+        orgId,
+        `/* pipeshub:harness.session_events_run_types */ SELECT doc FROM harness.session_events
+          WHERE org_id = $1 AND run_id = $2 AND seq > $3 AND doc->>'type' = ANY($5::text[]) ORDER BY seq LIMIT $4`,
+        [orgId, runId, afterSeq, limit, [...options.types]],
+        options.tx,
+      );
     return this.read(
       orgId,
       `/* pipeshub:harness.session_events_run */ SELECT doc FROM harness.session_events
         WHERE org_id = $1 AND run_id = $2 AND seq > $3 ORDER BY seq LIMIT $4`,
       [orgId, runId, afterSeq, limit],
+      options?.tx,
     );
   }
 
@@ -152,8 +165,9 @@ export class PgJournalStore implements JournalStore<Tx> {
     orgId: string,
     text: string,
     values: unknown[],
+    tx?: Tx,
   ): Promise<JournalEvent[]> {
-    return orgUnit(undefined, orgId, { write: false }, async (k) => {
+    return orgUnit(tx, orgId, { write: false }, async (k) => {
       const { rows } = await k.query<{ doc: unknown }>(text, values);
       return rows.map((row) =>
         toEvent(decodeDoc<SessionEventDocument>(row.doc)),

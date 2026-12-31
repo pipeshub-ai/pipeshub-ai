@@ -138,6 +138,7 @@ GENERIC_WRITERS_WITHOUT_MARKING = {
     "_aql_remove_record_values": "the tombstone of a removed record's resolved values (recordValues, never a record); "
                                  "the collection only says whether the removed document was a record",
     "_aql_bump_typed_record": "rewrites a record with nothing (an empty UPDATE), so its status and marker stay as stored",
+    "lock_nodes": "replaces each document by itself, so its status and marker stay as stored",
     "_aql_replacement": "the value of a REPLACE: update_node_if_match marks the node it is given before using it",
 }
 _GENERIC_WRITE = re.compile(r"\b(INSERT|UPDATE|REPLACE|UPSERT)\b|batch_insert_documents|update_document|patch_document|batch_update|insert_document")

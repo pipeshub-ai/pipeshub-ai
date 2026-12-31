@@ -44,6 +44,9 @@ export type ResponseTab = "answer" | "sources" | "citation";
  */
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "max";
 
+/** What a model runs with when a chat chooses nothing: a level, or an effort typed by the admin, which is no level even when it reads like one. */
+export type ModelEffort = ReasoningEffort | { custom: string };
+
 /**
  * Effective reasoning effort applied by the backend (`_reasoning_effort_kwargs`
  * in `backend/python/app/utils/aimodels.py`) when neither the user, the agent
@@ -66,6 +69,13 @@ export function normalizeReasoningEffort(
   value: ReasoningEffort | null,
 ): ReasoningEffort | null {
   return value === "none" ? REASONING_MANDATORY_FALLBACK_EFFORT : value;
+}
+
+export function modelEffort(
+  model: Pick<AvailableLlmModel, 'defaultReasoningEffort' | 'customReasoningEffort'>,
+): ModelEffort | null {
+  const level = normalizeReasoningEffort(model.defaultReasoningEffort ?? null);
+  return level ?? (model.customReasoningEffort ? { custom: model.customReasoningEffort } : null);
 }
 
 // Inline citation for display within answer text
@@ -1727,7 +1737,7 @@ export interface MessagePart {
   step?: ToolStepFacts;
   /** On an `awaiting_approval` call: what the approval card shows. */
   approval?: ToolApprovalDetails;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';
@@ -1905,12 +1915,12 @@ export interface ConversationMessage {
   /**
    * The server withheld this answer: it used a record the reader can no longer access, or access could not be confirmed.
    * In a shared chat, someone else's answer says one class of reason: what the reader can't open (`no_access`), its
-   * asker's own access (`personal`), an agent the reader can't use (`agent`), a deleted source (`deleted`), or its
-   * asker's stop before anything recorded what it used (`stopped`).
+   * asker's own access (`personal`), an agent the reader can't use (`agent`), a deleted source (`deleted`), its
+   * asker's stop before anything recorded what it used (`stopped`), or sources nothing names (`sources_not_known`).
    */
   answerHidden?: {
     redacted: true;
-    reason: 'no_longer_accessible' | 'access_check_unavailable' | 'no_access' | 'personal' | 'agent' | 'deleted' | 'stopped';
+    reason: 'no_longer_accessible' | 'access_check_unavailable' | 'no_access' | 'sources_not_known' | 'personal' | 'agent' | 'deleted' | 'stopped';
   };
   /** Tools the person asking had not connected; the answer went on without them. Parsed before use. */
   unavailableTools?: unknown;
@@ -2177,6 +2187,8 @@ export interface AvailableLlmModel {
   modelFriendlyName: string;
   /** The model's own effort, used when the request sets no reasoningEffort and the agent has no default. Absent when nothing valid is stored; a legacy `none` is shown as Low. */
   defaultReasoningEffort?: ReasoningEffort;
+  /** An effort the admin typed for the model, in place of `defaultReasoningEffort`. */
+  customReasoningEffort?: string;
   /** `local`: a self-hosted model. It thinks only when an effort is chosen; with none, thinking is off. */
   locality?: 'local';
 }
@@ -2433,6 +2445,8 @@ export interface ChatSlot {
     hasOlderMessages: boolean;
     isLoadingOlder: boolean;
   } | null;
+  /** While an older page is drawn (`utils/older-rows.ts`): the first of `messages` on the page. None: all of them are. */
+  drawnFrom?: string;
 
   /**
    * The stored rows `messages` was built from. "Load older messages" joins an
@@ -2481,6 +2495,10 @@ export interface ChatSlot {
   composerRestore?: string | null;
   /** The texts `composerRestore` was joined from, oldest first, so that each is compared with the box on its own. */
   composerRestoreTexts?: string[];
+  /** The files that go back with that text. */
+  composerRestoreFiles?: AttachmentRef[] | null;
+  /** The person took that text back to change it: the caret goes behind it. */
+  composerRestoreToEdit?: boolean;
   /** The composer holds text: a queued question is edited only into an empty box. */
   composerHasText?: boolean;
 }

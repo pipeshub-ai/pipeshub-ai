@@ -15,6 +15,7 @@ vi.mock('@/lib/hooks/use-is-mobile', async (importOriginal) => ({
 import { useChatStore } from '../../../store';
 import { useAnswerPanelStore } from '../answer-panel-store';
 import { AnswerSidePanel } from '../answer-panel';
+import { emptyCitationMaps } from '../../message-area/response-tabs/citations';
 import { ContextButton, PanelClose } from '../panel-toggle';
 
 const initialChatState = useChatStore.getState();
@@ -67,6 +68,21 @@ describe('PanelClose', () => {
 });
 
 describe('AnswerSidePanel', () => {
+  it('lists the pages the answer links itself, as the answer does, with no citation stored for them', () => {
+    useAnswerPanelStore.setState({ panelOpen: true });
+    act(() => useChatStore.getState().updateSlot(slotId, {
+      messages: [
+        { id: 'q1', role: 'user', content: [{ type: 'text', text: 'Which rate applies?' }] },
+        {
+          id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'The daily one [1](https://rates.example.org/daily).' }],
+          metadata: { custom: { citationMaps: emptyCitationMaps() } },
+        },
+      ],
+    }));
+    render(<Theme><AnswerSidePanel slotId={slotId} /></Theme>);
+    expect(screen.getByRole('tabpanel', { name: /sources/i }).textContent).toContain('rates.example');
+  });
+
   const escape = async () => {
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await act(() => new Promise<void>((resolve) => { setTimeout(resolve, 5); }));

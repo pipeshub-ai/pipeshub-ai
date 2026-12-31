@@ -80,6 +80,15 @@ describe('MongoDocumentRepository write state (queries)', () => {
     expect(prune.options).to.deep.include({ timestamps: false });
   });
 
+  it('only the prune of expired tokens settles for the primary; begin, renew and end keep the connection\'s write concern', async () => {
+    results.findOneAndUpdate = [{ writeSeq: 1 }];
+    await repo.beginWrite(org, id, 'tok', 1000);
+    await repo.renewWrite(org, id, 'tok', 1000);
+    await repo.endWrite(org, id, 'tok');
+    expect(sent.map((s) => s.options?.writeConcern)).to.deep.equal([{ w: 1 }, undefined, undefined, undefined]);
+    expect(at(0).filter, 'the prune stays on this organisation\'s document').to.deep.equal({ _id: id, orgId: org });
+  });
+
   it('beginWrite: a full document is busy, a missing one is null, and nothing is written in either case', async () => {
     results.findOneAndUpdate = [null, null];
     results.exists = [{ _id: id }, null];
@@ -250,6 +259,32 @@ describe('MongoDocumentRepository.serverClockMs', () => {
     const calls = command.callCount;
     await repo.serverClockMs();
     expect(command.callCount, 'cached offset').to.equal(calls);
+  });
+
+  it('measures at the middle of the round trip, keeps no offset from a slow one, and `fresh` always asks', async () => {
+    const clock = sinon.useFakeTimers({ now: 1_800_000_000_000, toFake: ['Date', 'performance'] });
+    try {
+      let [before, after] = [0, 80];
+      const command = sinon.stub().callsFake(async () => {
+        clock.tick(before);
+        const localTime = new Date();
+        clock.tick(after);
+        return { localTime };
+      });
+      withAdmin(command);
+      const repo = new MongoDocumentRepository();
+      await repo.serverClockMs();
+      expect(await repo.serverClockMs(), 'half of 80 ms, not all of it').to.equal(Date.now() - 40);
+      expect(command.callCount).to.equal(1);
+      expect(await repo.serverClockMs({ fresh: true })).to.equal(Date.now() - 80);
+      expect(command.callCount).to.equal(2);
+      [before, after] = [1000, 0];
+      await repo.serverClockMs({ fresh: true });
+      await repo.serverClockMs();
+      expect(command.callCount, 'the slow answer was not kept').to.equal(4);
+    } finally {
+      clock.restore();
+    }
   });
 
   it('fails closed when the reply has no finite local time, or the call fails', async () => {

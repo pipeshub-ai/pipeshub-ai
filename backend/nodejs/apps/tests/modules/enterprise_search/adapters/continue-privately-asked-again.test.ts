@@ -13,6 +13,7 @@ import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/u
 import { redactConversationFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config';
 import { FakeAIBackend } from '../controller/chat-test-harness';
+import { answersWithoutLabels } from '../helpers/unlabelled-store';
 
 /** "Continue privately" of a chat that was handed over, whose new owner had an earlier owner's question answered again. */
 
@@ -60,6 +61,7 @@ describe('a private copy and an answer to an earlier owner\'s question', () => {
         orgId === ORG && chats.has(id) ? { session: { userId: DANA, initiator: DANA }, sessionType: 'chat', nextSeq: 99 } : null,
       listMessages: async (id: string, q: { orgId: string }) =>
         q.orgId === ORG ? (chats.get(id) ?? []).map((dto) => ({ dto: structuredClone(dto) })) : [],
+      listLabelledAnswers: answersWithoutLabels,
       listRedactedRecordIds: async () => [],
       sourcesReadOf: async (_orgId: string, ids: string[]) =>
         new Map([...chats.values()].flat().filter((r) => ids.includes(String(r['_id']))).map((r) => [String(r['_id']), r['sourcesRead']])),
@@ -112,7 +114,7 @@ describe('a private copy and an answer to an earlier owner\'s question', () => {
             title: 'Chat',
             modelInfo: null,
             durable: false,
-            messages: chats.get(CHAT)!.map((m) => sourceMessage(m)),
+            messages: chats.get(CHAT)!.map((m) => sourceMessage(m, [])),
           }),
           commit: async (fork: ForkCommit) => void (committed = fork),
         } as never,

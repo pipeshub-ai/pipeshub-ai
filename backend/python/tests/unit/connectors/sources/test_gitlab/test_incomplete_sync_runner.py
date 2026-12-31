@@ -52,6 +52,7 @@ def _connector(cls, problems: list[str], *, rate_limited: bool = False):  # noqa
     c.logger = _LOG
     c.sync_problems = []
     c.record_sync_point = MagicMock()
+    c.bring_item_keys_in_line = AsyncMock()
     c.data_entities_processor = DataSourceEntitiesProcessor(_LOG, MagicMock(), MagicMock())
     c.repos = MagicMock()
     c.repos.cancel_timestamp_backfill = AsyncMock()

@@ -258,6 +258,29 @@ describe('sending before the model list has loaded', () => {
     expect(streamMessageForSlot.mock.calls[0][2]).toMatchObject(sent);
   });
 
+  it('gives the words back to the chat they came from when its only source closes and it is left while the send waits', async () => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const asked = useChatStore.getState().createSlot(null);
+    const opened = useChatStore.getState().createSlot(null);
+    useChatStore.setState({ activeSlotId: asked });
+    useChatStore.getState().setFilters({ apps: ['lost'], kb: [] });
+
+    const sending = send(asked);
+    await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+    useChatStore.setState((state) => ({
+      activeSlotId: opened,
+      settings: { ...state.settings, filters: { apps: [], kb: [] } },
+      collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } },
+    }));
+    loaded();
+    await sending;
+
+    expect(streamMessageForSlot).not.toHaveBeenCalled();
+    const { slots } = useChatStore.getState();
+    expect([slots[asked].composerRestore, slots[opened].composerRestore ?? undefined]).toEqual(['hello', undefined]);
+  });
+
   it.each([
     ['another chat is opened', { activeSlotId: null, addressProjectId: 'p2' }, undefined, false],
     ['only the address changes', { addressProjectId: 'p2', projectScope: { projectId: 'p2' } }, undefined, false],

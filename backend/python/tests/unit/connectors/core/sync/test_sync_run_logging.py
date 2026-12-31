@@ -12,11 +12,16 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from google.auth.exceptions import RefreshError
 
 from app.config.constants.arangodb import AppStatus, CollectionNames
 from app.connectors.core.base.connector.connector_service import (
     ConnectorSyncSkippedError,
     IncompleteSyncError,
+)
+from app.connectors.core.base.connector.failure_notices import (
+    ProductAccessLostError,
+    ReconnectRequiredError,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -27,6 +32,14 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_coordinator import Admission, LocalSyncCoordinator
 from app.connectors.core.sync.sync_runner import join_cleanup_tasks, run_sync_task
 from app.connectors.core.sync.task_manager import SyncTaskManager
+from app.connectors.sources.dropbox.sync_health import DropboxAuthFailed
+from app.connectors.sources.drupal_wiki.vocabulary import DrupalWikiAuthError
+from app.connectors.sources.linear.api_gateway import LinearAuthError
+from app.connectors.sources.nextcloud.connector import NextcloudAppPasswordRejectedError
+from app.connectors.sources.zendesk.connector import (
+    ZendeskAuthError,
+    ZendeskNotAdminError,
+)
 from app.exceptions.non_retryable import NonRetryableError
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.utils import error_class
@@ -73,7 +86,7 @@ def _log() -> logging.Logger:
 
 def _gp() -> AsyncMock:
     gp = AsyncMock()
-    gp.get_document = AsyncMock(return_value={"id": "c1", "status": "SYNCING"})
+    gp.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "status": "SYNCING"})
     return gp
 
 
@@ -189,6 +202,26 @@ class TestFailure:
         assert _one(records, "task.failed")[0].levelno == logging.DEBUG
         assert not [r for r in records if r.levelno >= logging.ERROR]
 
+    @pytest.mark.parametrize(("refusal", "cls"), [
+        (ReconnectRequiredError("Reconnect it"), "auth_expired"),
+        (ProductAccessLostError("no product access"), "forbidden"),
+        (DropboxAuthFailed("refused"), "auth_expired"),
+        (DrupalWikiAuthError("refused"), "auth_expired"),
+        (LinearAuthError("No access token available"), "auth_expired"),
+        (NextcloudAppPasswordRejectedError("refused"), "auth_expired"),
+        (ZendeskAuthError("refused"), "auth_expired"),
+        (ZendeskNotAdminError("not an admin"), "forbidden"),
+        (RefreshError("invalid_grant: Token has been expired or revoked.", {"error": "invalid_grant"}), "auth_expired"),
+    ], ids=lambda value: type(value).__name__ if isinstance(value, Exception) else None)
+    async def test_a_sign_in_only_the_owner_can_repair_never_alerts_us(self, records, refusal: Exception, cls: str) -> None:
+        with pytest.raises(type(refusal)):
+            await _run(_connector(AsyncMock(side_effect=refusal)))
+
+        record, end = _one(records, "sync_run.end")
+        assert end["outcome"] == "failure" and end["error_class"] == cls
+        assert record.levelno == logging.WARNING and record.exc_info is None
+        assert not [r for r in records if r.levelno >= logging.ERROR]
+
     async def test_a_finalizer_error_that_replaces_the_logged_one_is_still_logged(self, records) -> None:
         coordinator = LocalSyncCoordinator(_log())
         _, lease = await coordinator.begin("c1")
@@ -225,6 +258,26 @@ class TestFailure:
         assert _one(records, "sync_run.end")[0].levelno == logging.WARNING
         assert _one(records, "task.failed")[0].levelno == logging.DEBUG
         assert not [r for r in records if r.levelno >= logging.ERROR]
+
+    @pytest.mark.parametrize("threshold", [logging.DEBUG, logging.ERROR])
+    async def test_a_refused_google_sign_in_is_no_error_through_the_task_callback_at_any_log_level(self, records, threshold: int) -> None:
+        for name in (RUN_LOGGER, TASK_LOGGER):
+            logging.getLogger(name).setLevel(threshold)
+        coordinator = LocalSyncCoordinator(_log())
+        _, lease = await coordinator.begin("c1")
+        refused = RefreshError("invalid_grant: Token has been expired or revoked.", {"error": "invalid_grant"})
+        task = await coordinator.spawn(
+            lease,
+            run_sync_task(_connector(AsyncMock(side_effect=refused)), "c1", _gp(), _log(), lease=lease, coordinator=coordinator),
+        )
+        with pytest.raises(RefreshError):
+            await task
+        await join_cleanup_tasks()
+        await asyncio.sleep(0)  # the done callback
+
+        assert not [r for r in records if r.levelno >= logging.ERROR]
+        if threshold == logging.DEBUG:
+            assert _one(records, "task.failed")[1]["error_class"] == _one(records, "sync_run.end")[1]["error_class"] == "auth_expired"
 
     async def test_the_count_that_kept_the_line_a_warning_is_the_one_stored(self, records) -> None:
         """A second read that failed left the count unmoved under a WARNING, so the connector never escalated."""
@@ -563,7 +616,7 @@ class TestEntryPoints:
 
     async def test_a_run_carries_the_stored_type_not_the_events_name(self, records) -> None:
         service = self._service()
-        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "type": "Web"})
+        service.graph_provider.get_document = AsyncMock(return_value={"id": "c1", "orgId": "o1", "type": "Web"})
         coordinator = LocalSyncCoordinator(_log())
         connector = _connector(_logs_inside([]))
 

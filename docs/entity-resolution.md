@@ -587,6 +587,10 @@ on the document after a restart. The cursor is valid only for the marker in
   and its failure count kept.
 - A document whose pages raise on 10 consecutive ticks is also given up, so
   it cannot hold the loop.
+- When an org's daily sweep ends (or is abandoned), the org's given-up passes,
+  its connectors' and its own, are queued again for one attempt. One that
+  fails again is given up until the next sweep, so an outage longer than the
+  retries delays a pass and does not lose it.
 - A sweep that fails 3 times waits for the next interval. On the Redis vector
   backend, a sweep cannot page past 10,000 points of one org and stops there.
 

@@ -28,6 +28,7 @@ const REQUIRED_COLLECTIONS = [
   'orgAuthConfig',
   'userGroups',
   'users',
+  'usedAddresses',
   'userCredentials',
   'org',
   'org-logos',
@@ -65,6 +66,16 @@ export function configureMongoose(): void {
   // skipOriginalStackTraces option with it; PERFD-11 keeps the major version from slipping back below 9.
 }
 
+/** How the app's own connection is made; the empty-Redis guard's early read uses the same. */
+export const appMongoConnectOptions = (
+  db: string,
+  options?: ConnectOptions,
+): ConnectOptions => ({
+  dbName: db,
+  ...(options ?? APP_MONGO_DEFAULT_OPTIONS),
+  ...fenceClientOptions(),
+});
+
 @injectable()
 export class MongoService {
   private connection: Connection | null = null;
@@ -85,15 +96,12 @@ export class MongoService {
 
     try {
       const { uri, db, options } = this.config;
-      const defaultOptions = APP_MONGO_DEFAULT_OPTIONS;
       // false where indexes are built before the deploy: a build on a large
       // collection at startup runs for hours while the app serves traffic.
       const autoIndex = process.env.MONGO_AUTO_INDEX !== 'false';
       // Configure connection options
       const connectOptions: ConnectOptions = {
-        dbName: db,
-        ...(options ?? defaultOptions),
-        ...fenceClientOptions(),
+        ...appMongoConnectOptions(db, options),
         autoCreate: true,
         autoIndex,
       };

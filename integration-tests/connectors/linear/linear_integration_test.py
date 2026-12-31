@@ -407,7 +407,7 @@ class TestLinearConnector:
         pipeshub_client: PipeshubClient,
         graph_provider: GraphProviderProtocol,
     ) -> None:
-        """TC-UPDATE-001: edit a test-owned issue; version += 1; revision = Linear updatedAt ms.
+        """TC-UPDATE-001: edit a test-owned issue; version += 1; revision starts with Linear updatedAt ms.
 
         The issue is created here rather than reusing the pinned reference issue: this
         workspace is shared with any concurrently running leg, so editing a shared issue made
@@ -464,8 +464,8 @@ class TestLinearConnector:
                 )
 
                 linear_updated_ms = await get_linear_issue_updated_ms(linear_datasource, target_id)
-                assert str(record_after.external_revision_id) == str(linear_updated_ms), (
-                    f"Graph external_revision_id {record_after.external_revision_id!r} should equal "
+                assert str(record_after.external_revision_id).partition(":")[0] == str(linear_updated_ms), (
+                    f"Graph external_revision_id {record_after.external_revision_id!r} should start with "
                     f"Linear updatedAt epoch ms {linear_updated_ms}"
                 )
                 assert new_title in (record_after.record_name or ""), (

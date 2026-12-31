@@ -251,6 +251,8 @@ export interface SyncCustomField {
   unit?: string;
   /** Name of a group in `ConnectorSyncConfig.customFieldGroups`. */
   group?: string;
+  /** Not required (a blank falls back to the default), yet not labelled optional. */
+  hideOptional?: boolean;
   /** Shown only while, for every key, that field's current value is one of the listed values. */
   showWhen?: Record<string, unknown[]>;
 }
@@ -819,7 +821,8 @@ export interface UserAccessRoster {
 
 export type UserAccessRosterPerson = UserAccessRoster['people'][number];
 
-export type UserAccessInviteSkipReason = 'connected' | 'not_found' | 'opted_out' | 'recently_sent' | 'not_sent';
+export type UserAccessInviteSkipReason =
+  'connected' | 'not_found' | 'opted_out' | 'recently_sent' | 'outside_limit' | 'not_sent';
 
 /**
  * POST /connectors/{id}/user-access/invites. `{all: true}` runs in the background: `queued` true,

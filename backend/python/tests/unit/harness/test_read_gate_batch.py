@@ -6,11 +6,12 @@ search map of N ids is no longer N ACL round trips, nor N listings of every publ
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.harness.knowledge.service import KnowledgePublications
 from harness_core.knowledge.publications import ReadGrant
@@ -179,6 +180,51 @@ async def test_pb9_decide_grants_decides_as_decide_many(
     assert reads.principals <= 1 and all(count == 1 for count in reads.listings.values())
 
 
+@pytest.mark.parametrize("caller", [None, CALLER])
+async def test_rb_a_record_the_check_could_not_decide_is_told_from_a_refused_one(caller: str | None) -> None:
+    """A list goes on without it; opening it reports the check as failed, never as "no access"."""
+
+    class SomeUndecided(CountingGraph):
+        async def check_access(self, user_key: str, org_id: str, **kwargs: Any) -> AccessCheck:  # noqa: ANN401
+            found = await super().check_access(user_key, org_id, **kwargs)
+            unsure = user_key == (caller or READER)
+            return replace(found, node_ids=found.node_ids - {"r2"}, undecided=frozenset({"r2"})) if unsure else found
+
+    class OnWithNothingPublished(OffPublications):
+        async def enabled(self) -> bool:
+            return True
+
+        async def read_grants(self, _user: object, _org: object, record_ids: Iterable[str], *, own: Any) -> dict[str, ReadGrant]:  # type: ignore[override]  # noqa: ANN401
+            return {rid: ReadGrant("own" if rid in own else "denied") for rid in record_ids}
+
+    graph = SomeUndecided(access={(who, rid) for who in (READER, CALLER) for rid in ("r1", "r2")})
+    publications = OnWithNothingPublished() if caller else OffPublications()
+    gate = RecordReadGate(graph, ORG, READER, caller_user_id=caller, publications=publications)  # type: ignore[arg-type]
+    assert await gate.decide_many(["r1", "r2", "r3"]) == {"r1": "own", "r2": "denied", "r3": "denied"}
+    grants = await gate.decide_grants(["r1", "r2", "r3"])
+    assert {rid for rid, grant in grants.items() if grant.undecided} == {"r2"}
+    assert [await gate.decide(rid) for rid in ("r1", "r3")] == ["own", "denied"]
+    with pytest.raises(PermissionVerificationUnavailableError):
+        await gate.decide("r2")
+
+
+async def test_rb_the_askers_uploads_are_theirs_and_the_check_of_the_rest_can_still_be_undecided() -> None:
+    class NothingDecided(CountingGraph):
+        async def check_access(self, user_key: str, org_id: str, *, node_ids: Iterable[str] = (), **kwargs: Any) -> AccessCheck:  # noqa: ANN401
+            found = await super().check_access(user_key, org_id, node_ids=node_ids, **kwargs)
+            return replace(found, node_ids=frozenset(), undecided=frozenset(node_ids))
+
+    async def uploads(ids: Iterable[str]) -> set[str]:
+        return {"mine"} & set(ids)
+
+    graph = NothingDecided()
+    gate = RecordReadGate(graph, ORG, READER, publications=OffPublications(), asker_uploads=uploads)  # type: ignore[arg-type]
+    grants = await gate.decide_grants(["mine", "r1"])
+    assert {rid: (grant.decision, grant.undecided) for rid, grant in grants.items()} == {
+        "mine": ("own", False), "r1": ("denied", True)}
+    assert graph.calls == [(READER, ("r1",))]
+
+
 async def test_rb_a_failed_user_read_raises_rather_than_reading_as_no_access() -> None:
     """The gate's contract: a failed read raises, so the caller reports the read as failed instead of the records
     as ones the user may not see. The provider returns ``None`` for a failed lookup unless asked to raise."""
@@ -223,3 +269,28 @@ async def test_rb_unread_publications_never_open_the_creators_records_to_the_cal
     assert await gate.decide_grants(["both", "creators"]) == {"both": ReadGrant("own")}
     with pytest.raises(ConnectionError):
         await gate.decide_many(["both", "creators"])
+
+
+@pytest.mark.parametrize("caller", [None, CALLER])
+async def test_rb_an_undecided_record_is_not_called_denied_while_the_publications_cannot_be_read(caller: str | None) -> None:
+    """Neither the reader's own access nor the publications say anything about it: nothing is opened, and the list
+    fails instead of calling the record refused."""
+
+    class SomeUndecided(CountingGraph):
+        async def check_access(self, user_key: str, org_id: str, **kwargs: Any) -> AccessCheck:  # noqa: ANN401
+            found = await super().check_access(user_key, org_id, **kwargs)
+            if user_key != (caller or READER):
+                return found
+            return replace(found, node_ids=found.node_ids - {"unsure"}, undecided=frozenset({"unsure"}))
+
+    graph = SomeUndecided(access={(who, rid) for who in (READER, CALLER) for rid in ("mine", "unsure")})
+    service = _publications(graph, {KB: {"unsure"}})
+    await _publish(service, KB, {caller or READER}, "full", pid="p1")
+    _failing_principal(service)
+    gate = RecordReadGate(graph, ORG, READER, caller_user_id=caller, publications=service)  # type: ignore[arg-type]
+    assert await gate.decide_grants(["mine", "unsure"]) == {"mine": ReadGrant("own")}
+    for ids in (["unsure"], ["mine", "unsure"]):
+        with pytest.raises(ConnectionError):
+            await gate.decide_many(ids)
+    with pytest.raises(ConnectionError):
+        await gate.decide("unsure")

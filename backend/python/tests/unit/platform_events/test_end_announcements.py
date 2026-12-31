@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from google.auth.exceptions import RefreshError
 
 from app import platform_events
 from app.agent_loop_lib.core.types import AgentResult, Goal
@@ -174,14 +175,18 @@ class TestSyncEnd:
         }
         assert p["duration_seconds"] >= 0
 
-    async def test_a_run_that_failed(self, heard: list) -> None:
+    @pytest.mark.parametrize(("error", "cls"), [
+        (TimeoutError(), "timeout"),
+        (RefreshError("invalid_grant: revoked", {"error": "invalid_grant"}), "auth_expired"),      # as the sync's end line says it
+    ])
+    async def test_a_run_that_failed(self, heard: list, error: Exception, cls: str) -> None:
         async def run_sync() -> None:
-            raise TimeoutError
+            raise error
 
-        with pytest.raises(TimeoutError):
+        with pytest.raises(type(error)):
             await run_sync_task(_connector(run_sync), "c1", _graph_provider(), MagicMock())
         (p,) = [p for name, p in heard if name == "connector.sync.completed"]
-        assert (p["outcome"], p["error_class"]) == ("failure", "timeout")
+        assert (p["outcome"], p["error_class"]) == ("failure", cls)
 
     async def test_a_run_the_connector_declined_is_not_announced(self, heard: list) -> None:
         from app.connectors.core.base.connector.connector_service import (

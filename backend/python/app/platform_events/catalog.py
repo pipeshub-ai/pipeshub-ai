@@ -83,7 +83,7 @@ FIELDS: dict[str, str] = {
     "key_field": "name of the message field that was absent",
     "kind": "which kind, from a closed set named in the event's summary",
     "lag": "offsets read but not yet committed past",
-    "lag_ms": "milliseconds between the broker's timestamp of the message and its delivery; None when the broker gave none",
+    "lag_ms": "milliseconds between the broker's timestamp of the message, or the end of its planned retry wait when that is later, and its delivery; None when the broker gave none",
     "lane": "lane name",
     "limit": "the configured limit",
     "layout": "stored-record layout of the write",
@@ -540,7 +540,7 @@ _event(
 
 _event(
     "knowledge_graph.root_facts.looked_up",
-    "Root browses judged from kg's rows, by where the rows' facts came from (hit: all kept for the epoch; partial; miss), facts read but not kept (full: past the cap), "
+    "Look-ups of the facts a root browse is judged from (those of its groups, then the rest), by where they came from (hit: all kept for the epoch; partial; miss), facts read but not kept (full: past the cap), "
     "and kept facts a fresh read disagreed with (differ: PG_KG_ROOT_FACTS_VALIDATE)",
     "result",
     "count",
@@ -1506,7 +1506,7 @@ _event(
 )
 _event(
     "connector.sync.completed",
-    "A sync run ended: success, partial (a full sync cut short, so another full sync is owed) or failure (it raised, or was stopped). Not announced for a run the connector declined to start",
+    "A sync run ended: success, partial (it left part of the source unread, or a full sync was cut short, so another is owed) or failure (it raised, or was stopped). Not announced for a run the connector declined to start",
     "org_id",
     "connector",
     "connector_id",
@@ -1790,10 +1790,11 @@ _event(
 )
 _event(
     "http.client.request.completed",
-    "An outbound HTTP request of a shared client (a connector's or external source's HTTPClient or GraphQLClient, an internal service client, make_api_call), of an aiohttp session a module opened for itself, or of a requests call was answered or failed. upstream: a short name set by code. Never a URL, a header or a body",
+    "An outbound HTTP request of a shared client (a connector's or external source's HTTPClient or GraphQLClient, an internal service client, make_api_call), of an aiohttp session a module opened for itself, or of a requests call was answered or failed. upstream: a short name set by code; status_code: None when no answer came. Never a URL, a header or a body",
     "upstream",
     "method",
     "status_class",
+    "status_code",
     "duration_seconds",
     "library",
     "expected",

@@ -355,6 +355,15 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
+    async def get_existing_keys(self, collection: str, keys: list[str]) -> set[str]:
+        """The ``keys`` that exist in ``collection``, as this transaction sees them; raises when the read fails."""
+
+    @abstractmethod
+    async def delete_access_edges_of_missing_records(self, record_ids: list[str]) -> int:
+        """Before those records are created, in the same transaction: remove the access edges an earlier record of the same key
+        left. One that is stored keeps its edges. Returns how many went; raises when the delete fails."""
+
+    @abstractmethod
     async def create_edges_if_absent(self, edges: list[dict], collection: str) -> None:
         pass
 
@@ -671,6 +680,17 @@ class BaseDataStore(ABC):
 
 class TransactionStore(BaseDataStore):
     """Abstract transaction-aware data store that operates within a transaction context"""
+
+    @abstractmethod
+    async def lock_stored_records(
+        self, records: list[Record], org_id: str, *, also: Collection[tuple[str, str]] = (),
+    ) -> None:
+        """Lock the stored rows of *records* (and of each ``(connector id, external id)`` of *also*) until the
+        transaction ends, before they are read for a save, and bring records read earlier up to date."""
+
+    async def flush_scope_generation(self) -> None:
+        """Write now what this transaction owes its connectors' structure counters, which closing it writes otherwise. For a
+        caller that must know, before it goes on, that no other writer took a counter first. Nothing for a store without."""
 
     def is_transient_error(self, error: BaseException) -> bool:
         """Whether *error* rolled this transaction back cleanly so it can be run again."""

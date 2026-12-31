@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
 from app.utils.citations import extract_tiny_ref
+from harness_core.context.thread_text import typed_question
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -159,7 +160,7 @@ class WebAddresses:
     def note_user_text(self, text: object) -> None:
         """Text the person wrote or attached."""
         if isinstance(text, str) and text:
-            self._keys.update(addresses_in(text))
+            self._keys.update(addresses_in(typed_question(text)))
 
     def note_result(self, payload: Mapping[str, Any]) -> None:
         """A web tool's successful payload: each search result's link and the links in its snippet, a fetched page's
@@ -214,14 +215,15 @@ def web_addresses(tool_state: dict[str, Any]) -> WebAddresses:
 
 class RunAddresses:
     """``VouchesAddress`` over one run's tool state: the addresses it was given, the citation ref mapper's links, and
-    ``user_text``, what the person wrote (the run's message and their earlier ones; none for a child run)."""
+    ``user_text``, what the person wrote (the run's message and their earlier ones; none for a child run), without
+    what the Slack thread of a message says beside it."""
 
     def __init__(self, tool_state: dict[str, Any], *, user_text: Iterable[object] = ()) -> None:
         self._state = tool_state
         self._user_keys: set[str] = set()
         for text in user_text:
             if isinstance(text, str) and text:
-                self._user_keys.update(addresses_in(text))
+                self._user_keys.update(addresses_in(typed_question(text)))
 
     def vouched(self, call: ToolCall, effect: ToolEffect) -> bool:
         del effect

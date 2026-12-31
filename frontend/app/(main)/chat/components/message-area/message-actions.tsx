@@ -8,7 +8,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { pressable } from '@/app/components/ui/pressable';
 import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
-import { stripMarkdownAndCitations } from '@/lib/utils/formatters';
+import { outsideCode, stripMarkdownAndCitations } from '@/lib/utils/markdown-text';
 import type { ModelInfo, AppliedFilters, MessagePart } from '@/chat/types';
 import type { CitationMaps } from './response-tabs/citations';
 import { useCommandStore } from '@/lib/store/command-store';
@@ -128,25 +128,25 @@ export interface RoomToolbar {
   share?: React.ReactNode;
 }
 
+const citationOf = (chunkIndex: number, { citations, citationsOrder }: CitationMaps) => citations[citationsOrder[chunkIndex]];
+
 /**
  * Replace [N] citation markers in markdown with [recordName](webUrl) links
- * using the resolved citation data. Markers without a usable URL are removed.
+ * using the resolved citation data, or with [recordName] where there is no usable
+ * URL. A source the reader can't open has no name here: its marker is removed.
+ * Code, and a number that is no citation of this answer, stay as they are.
  */
 function resolveMarkdownCitations(text: string, citationMaps?: CitationMaps): string {
   if (!citationMaps) return text;
-  return text.replace(/\[{1,2}(\d+)\]{1,2}/g, (_match, numStr) => {
-    const chunkIndex = parseInt(numStr, 10);
-    const citationId = citationMaps.citationsOrder[chunkIndex];
-    const citation = citationId ? citationMaps.citations[citationId] : undefined;
-    if (!citation) return '';
+  return outsideCode(text, (words) => words.replace(/([ \t]*)\[{1,2}(\d+)\]{1,2}/g, (marker, space: string, numStr: string) => {
+    const citation = citationOf(parseInt(numStr, 10), citationMaps);
+    if (!citation) return marker;
     const link = citation.hideWeburl ? undefined : safeRecordUrl(citation.webUrl);
-    if (link) {
-      const name = citation.recordName.replace(/\.[^/.]+$/, '');
-      // A record's link is a path in this app: with the address in front it opens from anywhere it is pasted.
-      return `[${name}](${new URL(link, window.location.origin).href})`;
-    }
-    return '';
-  });
+    const name = (citation.recordName ?? '').replace(/\.[^/.]+$/, '');
+    // A record's link is a path in this app: with the address in front it opens from anywhere it is pasted.
+    if (link) return `${space}[${name}](${new URL(link, window.location.origin).href})`;
+    return name ? `${space}[${name}]` : '';
+  }));
 }
 
 const joinAnswers = (texts: string[]): string => texts.filter((text) => text.trim() !== '').join('\n\n');
@@ -271,6 +271,9 @@ export function MessageActions({
   // A group chat's ⋯, which a Like or Dislike form picked there opens from, and that pick until the menu has closed.
   const moreRef = useRef<HTMLButtonElement>(null);
   const picked = useRef<'like' | 'dislike' | null>(null);
+  // A Dislike not set yet is behind ⋯: a Like form closed by opening ⋯ waits for the menu, as the next pick may be it.
+  const moreOpen = useRef(false);
+  const likeWaits = useRef(false);
 
   const { isSpeaking, isSupported: isTtsSupported, speak, stop: stopSpeech } = useChatSpeechSynthesis({
     lang: i18n.language,
@@ -343,6 +346,18 @@ export function MessageActions({
     }
   }, [messageId, likeComment, scopedSlotId, t]);
 
+  // The reason is optional, so a form closed without one still saves the Like.
+  const saveLikeAlone = useCallback(() => {
+    if (!messageId) return;
+    submitFeedbackToApi(scopedSlotId, messageId, { isHelpful: true }).then(
+      () => {
+        setFeedbackGiven('like');
+        toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
+      },
+      (error) => toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback')),
+    );
+  }, [messageId, scopedSlotId, t]);
+
   const handleLikePopoverClose = useCallback(() => {
     if (switchingRef.current) {
       switchingRef.current = false;
@@ -353,16 +368,10 @@ export function MessageActions({
     setLikeOpen(false);
     const toDislike = pressedDislike.current;
     pressedDislike.current = false;
-    if (!messageId || toDislike || likeSubmitting || feedbackGiven === 'like') return;
-    // The reason is optional, so a form closed without one still saves the Like.
-    submitFeedbackToApi(scopedSlotId, messageId, { isHelpful: true }).then(
-      () => {
-        setFeedbackGiven('like');
-        toast.success(t('chat.thankYouForFeedback'), { description: t('chat.feedbackHelpsImprove') });
-      },
-      (error) => toastApiFailure(error, t('chat.feedbackError', 'Failed to submit feedback')),
-    );
-  }, [messageId, likeSubmitting, feedbackGiven, scopedSlotId, t]);
+    if (toDislike || likeSubmitting || feedbackGiven === 'like') return;
+    if (moreOpen.current) likeWaits.current = true;
+    else saveLikeAlone();
+  }, [likeSubmitting, feedbackGiven, saveLikeAlone]);
 
   // ── Thumbs down ──
   const handleDislikeClick = useCallback(() => {
@@ -511,11 +520,18 @@ export function MessageActions({
   const availableModels = useChatStore((s) => s.settings.availableModels);
 
   const handleCopyText = useCallback(() => {
-    const texts = [...(earlierAnswers ?? []).map((reply) => reply.text), content];
     // Each on its own: a reply that starts with a source marker would take the empty line before it along.
-    const plainText = joinAnswers(texts.map((text) => stripMarkdownAndCitations(chatExtension.answer.toPlainText(text))));
+    const plain = (text: string, maps?: CitationMaps) =>
+      stripMarkdownAndCitations(
+        chatExtension.answer.toPlainText(text),
+        maps && ((n) => citationOf(n, maps) !== undefined),
+      );
+    const plainText = joinAnswers([
+      ...(earlierAnswers ?? []).map((reply) => plain(reply.text, reply.citationMaps)),
+      plain(content, citationMaps),
+    ]);
     copyToClipboard(plainText, t('chat.copiedAsText'));
-  }, [content, earlierAnswers, copyToClipboard, t]);
+  }, [content, earlierAnswers, citationMaps, copyToClipboard, t]);
 
   // `/copy` and `/feedback` (SLASH2) act on the last answer with these same handlers; none while it streams.
   const actionsRef = useRef<HTMLDivElement>(null);
@@ -1045,7 +1061,7 @@ export function MessageActions({
         {dislikeControl}
         {isTtsSupported && isSpeaking && readControl}
         {moreItems.length > 0 && (
-          <DropdownMenu.Root>
+          <DropdownMenu.Root onOpenChange={(open) => { moreOpen.current = open; }}>
             <Tooltip content={t('common.moreOptions')} side="top">
               <DropdownMenu.Trigger>
                 <IconButton
@@ -1069,8 +1085,11 @@ export function MessageActions({
                 const pick = picked.current;
                 picked.current = null;
                 if (pick === 'like' || pick === 'dislike') event.preventDefault();
+                const likeWaited = likeWaits.current;
+                likeWaits.current = false;
                 if (pick === 'like') handleLikeClick();
                 else if (pick === 'dislike') handleDislikeClick();
+                else if (likeWaited) saveLikeAlone();
               }}
             >
               {moreItems}

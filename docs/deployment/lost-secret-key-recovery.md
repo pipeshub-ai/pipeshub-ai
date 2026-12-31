@@ -53,11 +53,14 @@ with the same environment and network:
 
 ```bash
 docker compose stop pipeshub-ai
-docker compose run --rm --no-deps -u 1000:1000 -w /app/python pipeshub-ai python -m app.config.recover_main list
+docker compose run --rm --no-deps -u 1000:1000 -w /app/python --entrypoint python pipeshub-ai -m app.config.recover_main list
 ```
 
-Run each command below the same way, then `docker compose start pipeshub-ai`. Reports go to standard output and logs to
-standard error.
+Keep `--entrypoint python`: without it the container starts the whole app instead of `recover`. Run each command below the
+same way, then `docker compose start pipeshub-ai`. Reports go to standard output and logs to standard error.
+
+Keep `KV_STORE_TYPE` and the store's connection settings as the services last ran with them. `recover` opens the store they
+name; it does not check, as the services do at start, that it is the one this install used before.
 
 With a PostgreSQL key-value store (`KV_STORE_TYPE=postgres`), run `recover` with the **Node API's login**: set
 `PG_CORE_URL` (and `PG_RUNTIME_SERVICE`) to the Node API's values in the environment of the command above (`-e` on `docker compose run`). When the
@@ -80,7 +83,9 @@ record); run the command again with the Node API's login. In shadow mode (the de
    install's key (see "Key fence"). It changes nothing else, and it is a separate step on purpose: when nothing reads with
    the new key, `--old-key-lost` says you know.
 3. `regenerate --yes` moves every unreadable start-up value the services create again to quarantine
-   (`/recovery/quarantine/<time>/...`, the original stored bytes, untouched) and prints what each one breaks. The
+   (`/recovery/quarantine/<time>/...`, the original stored bytes, untouched) and prints what each one breaks.
+   Let it finish: a run that is interrupted can leave a migration marker unwritten, and running it again does not write it.
+   `/services/secretKeys` is replaced by an empty entry in the same write that takes the old value away. The
    services create them again on their next start: new signing secrets mean **every session ends**, API and service
    tokens and messages signed with the old ones stop working, Knowledge Hub cursors and signed URLs expire, and
    LLM-gateway user pseudonyms change unless `identityPseudonymKey` is set; connection settings are copied from the
@@ -92,7 +97,9 @@ record); run the command again with the Node API's login. In shadow mode (the de
    were not yet sent for indexing; they stay queued, so reindex queued uploads by hand afterwards.
 4. `set-strategy <name> --yes` sets the vector collection strategy when it cannot be read. It is refused unless the vector
    store's collections match that strategy (`single`: one shared `records` collection).
-5. Restart the services. Admins sign in again, and each settings page whose values cannot be read shows its banner and
+5. Restart the services. `regenerate` left `/services/secretKeys` in place but empty, and the Node API fills it; until
+   it has, the other services cannot sign or check anything. Do not delete the entry: without it, an install that has
+   an organisation does not start. Admins sign in again, and each settings page whose values cannot be read shows its banner and
    recovery action (option 2).
 
 If the old key turns up later: run `adopt-key --replacing <new key's 8 characters> --old-key-lost --yes` with the old

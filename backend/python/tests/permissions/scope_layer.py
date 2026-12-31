@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
+from app.services.graph_db.common.push_door import door_value
 from app.services.permissions.fakes import InMemoryHierarchyView, InMemoryPrincipalView
 from app.services.permissions.ports import AppFacts, Principal, ScopeNode
 from app.services.permissions.rules import uses_exclusion
@@ -27,6 +28,7 @@ from app.services.permissions.viewer import ViewerScopeResolver
 from . import oracle
 from .graph import Graph, Namespace, compile_world
 from .layers import world_org
+from .model import opens_every_record
 
 if TYPE_CHECKING:
     from .layers import GraphCheckLayer
@@ -88,7 +90,7 @@ def scope_facts(s: oracle.Store, apps: set[str], org: str) -> tuple[set[str], li
 
 def _opens(s: oracle.Store, app: str) -> bool:
     p = s.p(app)
-    return p.get("permissionModel") == "APP_LEVEL" or p.get("type") == "KB"
+    return opens_every_record(p.get("permissionModel"), p.get("accessLimit"), p.get("type"))
 
 
 def _record_group_level(s: oracle.Store, app: str) -> bool:
@@ -99,10 +101,7 @@ def _record_group_level(s: oracle.Store, app: str) -> bool:
 def _special(s: oracle.Store, app: str) -> bool:
     """Something other than a direct grant can admit a node of the app: it opens everything (R12) or one of its
     record groups declares its own readers (R8)."""
-    p = s.p(app)
-    return p.get("permissionModel") == "APP_LEVEL" or p.get("type") == "KB" or any(
-        n["kind"] == "RecordGroup" and n["props"].get("permissionModel") == oracle.RGL
-        and n["props"].get("connectorId") == app for n in s.nodes)
+    return _opens(s, app) or _record_group_level(s, app)
 
 
 def oracle_scopes(graph: Graph, user: str, org: str) -> ViewerScopes:
@@ -154,9 +153,13 @@ class FakeScopeLayer:
     def shape(self, graph: Graph) -> Graph:
         return graph
 
+    def door(self, person: dict) -> str:
+        """The door as the resolver reads it, after the gate."""
+        return door_value(person)
+
     async def viewer_scopes(self, world: World, viewer: str) -> ViewerScopes:
         ns = Namespace(self.PREFIX)
-        s = oracle.Store(compile_world(world, self.PREFIX))
+        s = oracle.Store(self.shape(compile_world(world, self.PREFIX)))
         who = oracle.viewer(s, ns.id(viewer), ns.org)
         groups, scopes = scope_facts(s, who.apps, ns.org)
         admitted = frozenset(n for n in groups | {x.id for x in scopes} if oracle.verdict(s, who, n).admitted)
@@ -166,7 +169,8 @@ class FakeScopeLayer:
         tokens = frozenset({f"u:{ns.id(viewer)}", *(f"g:{p}" for p in who.ps if p != ns.id(viewer))})
         resolver = ViewerScopeResolver(
             InMemoryHierarchyView(ns.org, by_app, tuple(scopes), facts),
-            InMemoryPrincipalView({key: Principal(tokens, frozenset(who.apps), frozenset(who.granted))}, {key: admitted}))
+            InMemoryPrincipalView({key: Principal(tokens, frozenset(who.apps), frozenset(who.granted))}, {key: admitted},
+                                  doors={key: self.door(s.p(ns.id(viewer)))}))
         return _localise(ns, await resolver.resolve(ns.org, ns.id(viewer)))
 
 

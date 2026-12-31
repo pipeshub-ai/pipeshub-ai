@@ -8,6 +8,7 @@ import { Server } from "node:http";
 import { OAuthScopeNames } from "../../../src/libs/enums/oauth-scopes.enum";
 import { AuthMiddleware } from "../../../src/libs/middlewares/auth.middleware";
 import { ErrorMiddleware } from "../../../src/libs/middlewares/error.middleware";
+import { APP_SESSION_REQUIRED } from "../../../src/libs/middlewares/require-app-session.middleware";
 import { pipeshubPromptCommands } from "../../../src/modules/agent-harness/application/pipeshub-prompt-commands";
 import * as tokens from "../../../src/modules/agent-harness/binders/tokens";
 import { KNOWLEDGE_LIMITED_MESSAGE } from "../../../src/modules/agent-harness/transport/request-identity";
@@ -37,6 +38,14 @@ const STILL_OPEN: Record<string, string> = {
   "DELETE /grants/:grantId":
     "takes a permission back; the answer leaves the destination out",
 };
+
+/**
+ * Answered only in the app: any token, limited or not, is refused before its limit is looked at.
+ */
+const APP_ONLY = new Set([
+  "POST /runs/:runId/interactions/:interactionId/decision",
+  "POST /runs/:runId/interactions/decisions",
+]);
 
 /** Bound so that every route is there; none is reached by a refused call. */
 const SERVICES = [
@@ -80,7 +89,7 @@ const LIMITED: Record<string, Record<string, unknown>> = {
   },
 };
 const UNLIMITED: Record<string, Record<string, unknown>> = {
-  session: person,
+  session: { ...person, tokenClass: "session" },
   "personal access token": { ...pat, knowledgeLimit: null },
   "connected app": app,
 };
@@ -225,7 +234,10 @@ describe("a token limited to certain knowledge and existing runs", () => {
       for (const { prefix, route } of every()) {
         if (afterSession(route) in STILL_OPEN) continue;
         const { status, text } = await call(limited, prefix, route);
-        if (status !== 403 || !text.includes(KNOWLEDGE_LIMITED_MESSAGE))
+        const reason = APP_ONLY.has(afterSession(route))
+          ? APP_SESSION_REQUIRED
+          : KNOWLEDGE_LIMITED_MESSAGE;
+        if (status !== 403 || !text.includes(reason))
           passed.push(`${route.method} ${prefix}${route.path}: ${status}`);
       }
       expect(passed).to.deep.equal([]);
@@ -302,9 +314,16 @@ describe("a token limited to certain knowledge and existing runs", () => {
   });
 
   for (const [name, unlimited] of Object.entries(UNLIMITED)) {
-    it(`${name} without a limit: no route refuses it`, async () => {
+    it(`${name} without a limit: no route refuses it, except a decision not made in the app`, async () => {
       for (const { prefix, route } of every()) {
         const { status, text } = await call(unlimited, prefix, route);
+        if (name !== "session" && APP_ONLY.has(afterSession(route))) {
+          expect(status, `${route.method} ${prefix}${route.path}`).to.equal(
+            403,
+          );
+          expect(text).to.include(APP_SESSION_REQUIRED);
+          continue;
+        }
         expect(
           status,
           `${route.method} ${prefix}${route.path} ${text}`,

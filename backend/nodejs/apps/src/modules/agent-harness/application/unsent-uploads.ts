@@ -42,6 +42,7 @@ export async function eraseUnsentPage(
   const carried = await deps.carriers.carriedBy(
     orgId,
     uploads.map((upload) => upload.recordId),
+    new Map(uploads.map((upload) => [upload.recordId, upload.ownerId])),
   );
   const byConversation = new Map<string, string[]>();
   for (const [recordId, conversationId] of carried) {

@@ -121,6 +121,16 @@ export class HarnessConversationEraser
       orgId,
       listed,
       markRemovedElsewhere(org, session),
+      (recordIds, ownerId) =>
+        getConversationRepository().listCarriedAttachments(
+          orgId,
+          recordIds,
+          sessionId,
+          {
+            liveOnly: true,
+            ownerOf: new Map(recordIds.map((id) => [id, ownerId])),
+          },
+        ),
       (recordIds) =>
         getConversationRepository().listCarriedAttachments(
           orgId,

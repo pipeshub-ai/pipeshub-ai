@@ -12,6 +12,7 @@ import { getConnectorConfig } from '../message-area/response-tabs/citations/util
 import type { RecordPerson, SearchResultItem } from '@/chat/types';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
 import { RecordProvenance } from './record-provenance';
+import { offersPreview } from '@/app/components/file-preview/utils';
 
 interface SearchResultCardProps {
   result: SearchResultItem;
@@ -20,6 +21,8 @@ interface SearchResultCardProps {
   /** A name on the card was clicked: narrow the results to that person. */
   onPickAuthor?: (person: RecordPerson) => void;
   onPickModifier?: (person: RecordPerson) => void;
+  /** Shown under the card's own badges. */
+  extras?: React.ReactNode;
 }
 
 export function SearchResultCard({
@@ -28,6 +31,7 @@ export function SearchResultCard({
   onPreview,
   onPickAuthor,
   onPickModifier,
+  extras,
 }: SearchResultCardProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -52,9 +56,7 @@ export function SearchResultCard({
     (!metadata.hideWeburl && !!safeRecordUrl(metadata.webUrl));
   // Same gate as the Chat citation card (citation-card.tsx) — only files (not web
   // links) can be streamed into the preview panel.
-  const showPreview =
-    metadata.recordType?.toUpperCase() === 'FILE' &&
-    metadata.connector?.toUpperCase() !== 'WEB';
+  const showPreview = offersPreview(metadata);
 
   const handleOpenSource = async () => {
     await openRecordSource({
@@ -240,6 +242,7 @@ export function SearchResultCard({
           </>
         )}
       </Flex>
+      {extras}
     </Flex>
   );
 }

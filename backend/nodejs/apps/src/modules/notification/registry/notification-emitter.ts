@@ -147,6 +147,7 @@ export class NotificationEmitter {
         message,
         redirectLink: def.link?.(data),
         dedupeKey: def.dedupeKey?.(data),
+        ...(def.payload && { payload: def.payload(data) }),
         severity: def.severity,
         status: 'unread',
         emailIntent,

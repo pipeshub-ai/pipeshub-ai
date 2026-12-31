@@ -1,0 +1,7 @@
+#!/bin/sh
+# gosu USER COMMAND...: what the base image's scripts call to run as the postgres user. gosu's own releases are built with a Go
+# that scanners report as critical (CVE-2025-68121), its newest one included; setpriv is Debian's, and does the same.
+set -e
+user="$1"; shift
+HOME="$(getent passwd "$user" | cut -d: -f6)"; export HOME
+exec setpriv --reuid="$user" --regid="$(id -g "$user")" --init-groups -- "$@"

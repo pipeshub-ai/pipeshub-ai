@@ -48,6 +48,8 @@ class ZoomPermissionsMixin:
         encoded_uuid: str,
         host_email: str,
         host_user_id: str = "",
+        *,
+        may_be_gone: bool = False,
     ) -> tuple[list[Permission], bool]:
         """Build permission list from host, alt-hosts, participants, and invitees.
 
@@ -60,6 +62,7 @@ class ZoomPermissionsMixin:
 
         Returns (permissions, whether the grants were read in full): not when the participants read failed, nor
         when an alternative host named by user id is missing from a user listing that was cut short.
+        ``may_be_gone``: a meeting Zoom no longer tells anything about has no participants; its host alone is granted.
         """
         if await self.data_entities_processor.skips_permission_writes(self.connector_id):
             # Nothing read: added to, never replacing, the stored grants (which the processor keeps anyway).
@@ -89,7 +92,7 @@ class ZoomPermissionsMixin:
         read_so_far: list[ZoomParticipant] = []
         try:
             participants = await self._list_meeting_participants(
-                encoded_uuid, raise_on_error=True, read_so_far=read_so_far
+                encoded_uuid, raise_on_error=True, read_so_far=read_so_far, may_be_gone=may_be_gone
             )
         except Exception as exc:
             participants = read_so_far

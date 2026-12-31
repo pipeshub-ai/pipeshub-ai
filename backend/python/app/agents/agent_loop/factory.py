@@ -195,7 +195,10 @@ from app.agents.agent_loop.private_turn import (
     shown_record_ids,
     turn_profile,
 )
-from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
+from app.agents.agent_loop.prompt_builder import (
+    PipesHubPromptBuilder,
+    with_member_lookup,
+)
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
@@ -221,6 +224,8 @@ from app.agents.agent_loop.sandbox_bridge import (
     sandbox_network_enabled,
 )
 from app.agents.agent_loop.schedule_tool import register_schedule_tool
+from app.agents.agent_loop.skills.labelled_manager import RequestSkillManager
+from app.agents.agent_loop.skills.provenance import RequestSkillProvenance
 from app.agents.agent_loop.skills_wiring import (
     DOMAIN_SHARED_SKILL_TOOL_NAMES,
     build_skill_manager,
@@ -353,6 +358,9 @@ _SWITCHED_TOOL_NAMES: frozenset[str] = frozenset({SEARCH_BY_ENTITIES_TOOL_NAME, 
 # tool_system.py / react_agent_node's `recursion_limit`); kept as one named
 # constant here rather than a magic number in `create()`.
 _MAX_TURNS = 15
+# A model's tokens reach the client joined into pieces this many seconds apart: 25 a second read as smoothly as one
+# per token, and every piece costs its way to the browser the same, however short it is.
+PIECE_INTERVAL_S = 0.04
 # Deep research searches, reads and cross-checks before answering; its web budget bounds the cost.
 _DEEP_RESEARCH_MAX_TURNS = 30
 MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS"
@@ -809,11 +817,14 @@ class PipesHubAgentFactory:
         skill_manager = None
         if skills_enabled() and await is_skills_enabled(context.config_service):
             _mark("f:sandbox")
-            skill_manager = await build_skill_manager(context, transport_registry)
+            skill_manager = await build_skill_manager(
+                context, transport_registry, provenance=RequestSkillProvenance(context.tool_state),
+            )
             if skill_manager is not None:
+                skill_manager = RequestSkillManager(skill_manager, context.tool_state, context.graph_provider)
                 register_skill_tools(
                     tool_registry, skill_manager, run_skill_files=context.skill_sandbox_files,
-                    code_execution=sandbox_manager is not None,
+                    code_execution=sandbox_manager is not None, writable=context.can_write_skills,
                 )
                 log_event(logger, "skills.enabled", level=logging.DEBUG, skills=catalog_size(skill_manager))
 
@@ -976,6 +987,7 @@ class PipesHubAgentFactory:
             cancellation_token=context.cancellation_token,
             checkpoint_store=context.durable_checkpoint_store,
             invocation_journal=context.durable_checkpoint_store,
+            piece_interval_s=PIECE_INTERVAL_S,
         )
         if skill_manager is not None:
             # `hooks` here is the SAME HookRegistry instance now held by
@@ -1052,7 +1064,7 @@ class PipesHubAgentFactory:
                     provider=_transport_provider(), model_name=model_name,
                     default_tool_names=_initial_entity_tool_grant(composed_names, context),
                     context=context, context_window=configured_window,
-                    grant=lambda names: session_tool_grant(names, context, tool_registry),
+                    grant=lambda names: with_member_lookup(session_tool_grant(names, context, tool_registry), tool_registry),
                 )
             elif mode.loop_kind == "plan_execute":
                 # `composition_plan` was snapshotted by `plan_domain_agents()`
@@ -1076,7 +1088,7 @@ class PipesHubAgentFactory:
                     context,
                 ),
                 context=context, context_window=configured_window,
-                grant=lambda names: session_tool_grant(names, context, tool_registry),
+                grant=lambda names: with_member_lookup(session_tool_grant(names, context, tool_registry), tool_registry),
             )
 
         # `run_code`'s own description (see `CodingSandboxTool.description`)
@@ -1884,7 +1896,8 @@ def _resume_result(answers: str, *, typed: bool, files: str = "") -> dict[str, s
     if _NO_PREFERENCE in answers:
         next_step += (
             f" Where the answer is {_NO_PREFERENCE}, the user skipped it: use your best guess "
-            "and say in one line which you chose."
+            "and say in one line which you chose. Not for who a write goes to: a skip does not confirm a person or "
+            "an address, so do not write to them."
         )
     return {"status": "answered", "answers": answers, "next": next_step}
 

@@ -56,7 +56,7 @@ async def test_an_event_whose_licence_is_gone_is_dropped_and_one_nobody_can_chec
 
 async def test_an_event_without_a_licence_is_not_checked_and_not_fenced(service) -> None:
     redeem, fence = AsyncMock(return_value=False), AsyncMock(return_value=False)
-    service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "IDLE"})
+    service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "orgId": "o", "status": "IDLE"})
     with installed_stub() as stub, patch("app.connectors.services.event_service.redeem_licence", redeem), \
             patch("app.connectors.services.event_service.begin_licence", fence), \
             patch.object(service, "_ensure_connector", AsyncMock(return_value=MagicMock())):
@@ -69,8 +69,8 @@ async def test_an_event_without_a_licence_is_not_checked_and_not_fenced(service)
 async def test_a_finished_runs_follow_up_is_fenced_by_the_row_with_no_licence_to_redeem(service) -> None:
     """``rowFence``: a run alive on the row, which this process's coordinator cannot see, keeps the request; nothing is spawned beside it."""
     now = rc.coordination_now_ms()
-    live = {"_key": "c1", "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 60_000, "updatedAtTimestamp": now - 5_000}
-    for doc, spawned in ((live, 0), ({"_key": "c1", "status": "IDLE"}, 1)):
+    live = {"_key": "c1", "orgId": "o", "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 60_000, "updatedAtTimestamp": now - 5_000}
+    for doc, spawned in ((live, 0), ({"_key": "c1", "orgId": "o", "status": "IDLE"}, 1)):
         service.graph_provider.get_document = AsyncMock(return_value=doc)
         service.graph_provider.update_node_fields_if_match = AsyncMock(return_value=True)
         redeem = AsyncMock()
@@ -87,7 +87,7 @@ async def test_a_finished_runs_follow_up_is_fenced_by_the_row_with_no_licence_to
 @pytest.mark.parametrize("event", [{"rowFence": "tok"}, {"rowFence": "tok", "fullSync": True}, {"fullSync": True}])
 async def test_a_stop_answered_before_the_first_running_write_is_marked_on_the_row(service, event) -> None:
     """The stop came after the handler's last look at the lease and found no run to mark; a peer's catch-up in the prep would start it again."""
-    row = {"_key": "c1", "status": "IDLE", "lastSyncStartedAtTimestamp": 1000}
+    row = {"_key": "c1", "orgId": "o", "status": "IDLE", "lastSyncStartedAtTimestamp": 1000}
     leases, before_spawn = [], []
 
     def running(updates) -> bool:
@@ -135,7 +135,7 @@ async def _licensed(service, doc, payload_extra=None, *, update=None):
 
 
 async def test_the_first_delivery_of_a_licence_fences_the_row_before_the_prep_and_the_spawn(service) -> None:
-    result, calls = await _licensed(service, {"_key": "c1", "status": "IDLE"}, {"fullSync": True})
+    result, calls = await _licensed(service, {"_key": "c1", "orgId": "o", "status": "IDLE"}, {"fullSync": True})
     assert result is True
     assert calls[:1] == ["fence"] and calls.index("fence") < calls.index("prep") < calls.index("spawn"), calls
     args = service.graph_provider.update_node_fields_if_match.await_args.args
@@ -144,12 +144,12 @@ async def test_the_first_delivery_of_a_licence_fences_the_row_before_the_prep_an
 
 
 async def test_a_second_delivery_of_the_same_licence_is_dropped_by_the_row(service) -> None:
-    result, calls = await _licensed(service, {"_key": "c1", "status": "SYNCING", "bootResumeToken": "tok"})
+    result, calls = await _licensed(service, {"_key": "c1", "orgId": "o", "status": "SYNCING", "bootResumeToken": "tok"})
     assert result is True and calls == [], "a redelivery after a completed start starts nothing"
 
 
 async def test_a_delivery_that_loses_the_race_for_the_row_is_dropped(service) -> None:
-    doc = {"_key": "c1", "status": "IDLE"}
+    doc = {"_key": "c1", "orgId": "o", "status": "IDLE"}
 
     async def lose(key, collection, updates, expected, *a, **k):
         doc["bootResumeToken"] = "the-winners"  # the other delivery's write landed between this one's read and its write
@@ -164,7 +164,7 @@ async def test_a_licence_for_a_connector_whose_run_is_alive_begins_nothing_and_r
     import time
 
     now = int(time.time() * 1000)
-    doc = {"_key": "c1", "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 600_000, "updatedAtTimestamp": now - 5_000, "syncHeartbeatClock": "store"}
+    doc = {"_key": "c1", "orgId": "o", "status": "SYNCING", "lastSyncStartedAtTimestamp": now - 600_000, "updatedAtTimestamp": now - 5_000, "syncHeartbeatClock": "store"}
 
     async def cas(key, collection, updates, expected, *a, **k):
         if any(doc.get(f) != v for f, v in expected.items()):
@@ -179,7 +179,7 @@ async def test_a_licence_for_a_connector_whose_run_is_alive_begins_nothing_and_r
 
 
 async def test_a_row_that_cannot_be_written_redelivers_the_event(service) -> None:
-    result, calls = await _licensed(service, {"_key": "c1", "status": "IDLE"}, update=AsyncMock(side_effect=RuntimeError("graph down")))
+    result, calls = await _licensed(service, {"_key": "c1", "orgId": "o", "status": "IDLE"}, update=AsyncMock(side_effect=RuntimeError("graph down")))
     assert result is False and calls == []
 
 
@@ -529,7 +529,7 @@ async def test_the_stale_syncing_repair_fires_for_a_crash_between_the_first_stat
 
 async def test_two_deliveries_that_both_read_the_row_before_either_writes_start_exactly_one() -> None:
     """The fence is the row's own compare-and-set, not a read followed by a write."""
-    row: dict = {"_key": "c1", "status": "IDLE"}
+    row: dict = {"_key": "c1", "orgId": "o", "status": "IDLE"}
     both_read = asyncio.Barrier(2)
     reads = [0]
 
@@ -604,7 +604,7 @@ def test_a_redeemed_licence_is_never_given_back_as_not_started() -> None:
 
 async def test_a_start_that_fails_after_the_fence_releases_the_token_so_the_redelivery_retries(service) -> None:
     """The lock write raises after the row was fenced: the event is redelivered, and its licence (redeemed again) can begin the start."""
-    row: dict = {"_key": "c1", "status": "IDLE"}
+    row: dict = {"_key": "c1", "orgId": "o", "status": "IDLE"}
 
     async def get_document(*a, **k):
         return dict(row)

@@ -33,23 +33,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.graphql.response import GraphQLError, GraphQLResponse
-
-
-def _memory_sync_point() -> MagicMock:
-    """An in-memory stand-in for SyncPoint: what is written is what is read back."""
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    sync_point = MagicMock()
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
+from tests.support.memory_sync_point import memory_sync_point
 
 
 def _use_memory_state(connector) -> None:
@@ -59,7 +43,7 @@ def _use_memory_state(connector) -> None:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep
@@ -2114,11 +2098,14 @@ class TestApplyDateFiltersExtended:
 
         conn.sync_filters = sync_filters
         linear_filter = {}
+        conn._apply_date_filters_to_linear_filter(linear_filter)
+        assert linear_filter["updatedAt"].keys() == {"gt", "lte"}
+
+        # A search for changes has no end: what was edited after it must be found to be taken out.
+        linear_filter = {}
         conn._apply_date_filters_to_linear_filter(linear_filter, last_sync_time=1705000000000)
 
-        assert "updatedAt" in linear_filter
-        assert "gt" in linear_filter["updatedAt"]
-        assert "lte" in linear_filter["updatedAt"]
+        assert linear_filter["updatedAt"].keys() == {"gt"}
         assert "createdAt" in linear_filter
         assert "gte" in linear_filter["createdAt"]
         assert "lte" in linear_filter["createdAt"]
@@ -2286,8 +2273,9 @@ class TestDeletionSyncExtended:
         listing = [
             {"id": "proj-old", "trashed": True, "archivedAt": "2023-01-01T00:00:00.000Z"},
             {"id": "proj-new", "trashed": True, "archivedAt": "2024-06-15T10:00:00.000Z"},
-            {"id": "proj-live", "trashed": False, "archivedAt": None},
-            {"id": "proj-archived", "trashed": False, "archivedAt": "2024-06-15T10:00:00.000Z"},
+            {"id": "proj-live", "trashed": False, "archivedAt": None, "teams": {"nodes": [{"id": rg.external_group_id}]}},
+            {"id": "proj-archived", "trashed": False, "archivedAt": "2024-06-15T10:00:00.000Z",
+             "teams": {"nodes": [{"id": rg.external_group_id}]}},
         ]
         conn.data_entities_processor.get_records_by_record_type = AsyncMock(return_value=[
             _project_record(id=f"node-{p['id']}", external_record_id=p["id"]) for p in listing

@@ -256,6 +256,10 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture(autouse=True)
 def _wire(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv(seq.ENV_RESYNC_SKIP, "on")
+    # The schedule decides who runs next, not the clock: on a busy host a wait for one's turn passed these limits, and the
+    # call the product then gave up was no longer there to be picked.
+    monkeypatch.setattr(seq, "STORE_CALL_TIMEOUT_S", 600.0)
+    monkeypatch.setattr(seq, "MARK_READ_TIMEOUT_S", 600.0)
     token = org_context.push(org_context.OrgContext(ORG, None, "job", "job:test", "-"))
     yield
     org_context.pop(token)

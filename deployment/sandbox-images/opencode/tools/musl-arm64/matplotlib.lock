@@ -1,0 +1,4 @@
+# matplotlib's source release, at the version requirements.lock pins. The C libraries it compiles in (FreeType, Qhull,
+# HarfBuzz, libraqm, SheenBidi) are fetched by the sha256 its own subprojects/*.wrap files record.
+matplotlib==3.11.2 \
+    --hash=sha256:cec596316640f2b394b8f0daa0ea61a8eae82d017b620b9f202befb972a59ea4

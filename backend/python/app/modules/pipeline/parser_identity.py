@@ -186,6 +186,13 @@ def parser_key(
         return None
     if mime in (MimeTypes.SQL_TABLE.value, MimeTypes.SQL_VIEW.value):
         return None
+    if (extra := file_types.extra_type_of_text(dispatch, code_ext)) is not None:
+        # The bytes decide between text and the Markdown the build's own type is written as: a new version of either counts.
+        txt, md = (PARSER_ROUTE_REV.get(route, 1) for route in (Route.TXT, Route.MD))
+        return f"{Route.TXT.value}.{extra.key}@{txt}.{md}"
+    if dispatch.file_type is not None and dispatch.file_type.to_markdown is not None:
+        # Written as Markdown first, so not the copy of a Markdown file holding the same bytes.
+        return f"{Route.MD.value}.{dispatch.file_type.key}@{PARSER_ROUTE_REV.get(Route.MD, 1)}"
     if service:
         fmt = _service_format(dispatch, extension, mime, name)
         return None if not fmt or fmt == "code" else f"{fmt}@{PARSER_ROUTE_REV.get(fmt, 1)}"
@@ -377,7 +384,7 @@ def is_source_text_key(key: str | None) -> bool:
 
     Judged by a twin's stored label only: a copy of a repository file built before it is a rendering of the file (not its
     lines), and only a label can tell the two apart. With ``RECORD_PARSER_IDENTITY_WRITE`` off no label is written, so such a
-    twin is never shared.
+    twin is never shared, except one of a file that gets no points (``EventProcessor._finished_twin_holds_its_lines``).
     """
     if not isinstance(key, str):
         return False

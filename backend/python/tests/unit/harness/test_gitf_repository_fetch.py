@@ -83,6 +83,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping, Sequence
     from pathlib import Path
 
+    from harness_core.repos.hand_off import HandedCopy
+
 HOST = "git.pxh-gitf.dev"
 LOCATION = RepositoryLocation(HOST, "acme/widgets")
 
@@ -251,7 +253,7 @@ def test_gitf04_git_failures_are_plain_refusals() -> None:
 
 def test_gitf04_the_deployment_settings_have_laptop_defaults_and_read_the_environment(tmp_path: Path) -> None:
     default = fetch_config_from_env({})
-    assert (default.cache_max_bytes, default.repo_max_bytes, default.concurrency) == (2048 * MIB, 500 * MIB, 2)
+    assert (default.cache_max_bytes, default.repo_max_bytes, default.concurrency) == (2048 * MIB, 1024 * MIB, 2)
     assert str(default.cache_dir) == "/data/pipeshub/harness/repository-cache"
     tuned = fetch_config_from_env({
         "HARNESS_REPO_CACHE_DIR": str(tmp_path), "HARNESS_REPO_CACHE_MAX_MB": "64", "HARNESS_REPO_MAX_MB": "8",
@@ -260,7 +262,16 @@ def test_gitf04_the_deployment_settings_have_laptop_defaults_and_read_the_enviro
     })
     assert tuned.cache_dir == tmp_path and tuned.cache_max_bytes == 64 * MIB and tuned.repo_max_bytes == 8 * MIB
     assert (tuned.concurrency, tuned.timeout_s, tuned.max_age_s, tuned.git_bin, tuned.ca_file) == (1, 30, 0, "/opt/git/bin/git", "/ca.pem")
-    assert fetch_config_from_env({"HARNESS_REPO_MAX_MB": "lots"}).repo_max_bytes == 500 * MIB
+    assert fetch_config_from_env({"HARNESS_REPO_MAX_MB": "lots"}).repo_max_bytes == 1024 * MIB
+
+
+def test_a_repository_cap_never_passes_what_the_broker_takes_and_always_fits_the_cache() -> None:
+    from app.harness.sandbox.docker_broker import MAX_ARCHIVE_BYTES
+
+    most = fetch_config_from_env({"HARNESS_REPO_MAX_MB": "9000"})
+    assert most.repo_max_bytes == most.cache_max_bytes == MAX_ARCHIVE_BYTES
+    small = fetch_config_from_env({"HARNESS_REPO_MAX_MB": "512", "HARNESS_REPO_CACHE_MAX_MB": "64"})
+    assert small.cache_max_bytes == 512 * MIB, "a fetch would evict itself from a smaller cache"
 
 
 # --- GITF-05..GITF-07: a real fetch from a local https host ---------------------------------------------------------
@@ -549,7 +560,7 @@ class _Shelf:
         self.folder = folder
         self.received: list[bytes] = []
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
         self.received.append(b"".join([chunk async for chunk in archive]))
         return self.folder
 
@@ -945,9 +956,9 @@ def test_gitf24_handed_over_repositories_get_their_own_read_only_mount_sized_to_
     from harness_core.sandbox.pool import WarmShape, shape_of
     from harness_core.sandbox.types import MountSpec, RuntimeMode
 
-    assert hand_off_mount(FetchConfig(cache_dir=tmp_path)) == (HAND_OFF_DIR, 500 + HAND_OFF_SLACK_MB)
+    assert hand_off_mount(FetchConfig(cache_dir=tmp_path)) == (HAND_OFF_DIR, 1024 + HAND_OFF_SLACK_MB)
     assert hand_off_mount(FetchConfig(cache_dir=tmp_path, repo_max_bytes=8 * MIB)) == (HAND_OFF_DIR, 8 + HAND_OFF_SLACK_MB)
-    assert controller_config(()).repos_mount == (HAND_OFF_DIR, 500 + HAND_OFF_SLACK_MB)
+    assert controller_config(()).repos_mount == (HAND_OFF_DIR, 1024 + HAND_OFF_SLACK_MB)
     config = EngineControllerConfig(images={}, repos_mount=(HAND_OFF_DIR, 516))
     spec = engine_sandbox_spec(
         config, image="img", mode=RuntimeMode.DOCKER_HARDENED, workspace=MountSpec("/workspace"), labels={},
@@ -1027,7 +1038,7 @@ async def test_gitf34_the_cache_never_grows_into_its_disk_reserve_and_says_so(
     [(key, status)] = store.written
     assert key == REPOSITORY_CACHE_KEY
     assert {k: status[k] for k in ("totalMb", "perRepoMb", "concurrency", "diskLow")} == {
-        "totalMb": 2048, "perRepoMb": 500, "concurrency": 2, "diskLow": True,
+        "totalMb": 2048, "perRepoMb": 1024, "concurrency": 2, "diskLow": True,
     }
     assert status["usedMb"] >= 1 and fetched.size_bytes > 0 and isinstance(status["updatedAt"], int)
     await publisher.publish()
@@ -1041,10 +1052,10 @@ async def test_gitf34_the_cache_never_grows_into_its_disk_reserve_and_says_so(
 
 
 async def test_gitf35_the_repository_folder_takes_a_complete_tar_or_nothing(tmp_path: Path) -> None:
-    from harness_core.engines.controller import (  # pyright: ignore[reportPrivateUsage]
-        HandOffTooLarge,
-        _SavingEndpoint,
+    from harness_core.engines.controller import (
+        _SavingEndpoint,  # pyright: ignore[reportPrivateUsage]
     )
+    from harness_core.repos.hand_off import HandOffTooLarge
 
     class _Sandbox:
         id = "sbx-1"
@@ -1071,7 +1082,7 @@ async def test_gitf35_the_repository_folder_takes_a_complete_tar_or_nothing(tmp_
 
     # A fetch that fails (too large, refused, cut) never reaches the hand-off at all.
     class _Never:
-        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
             raise AssertionError("handed off before the fetch completed")
 
     class _Failing(RepositoryFetcher):
@@ -1080,6 +1091,147 @@ async def test_gitf35_the_repository_folder_takes_a_complete_tar_or_nothing(tmp_
 
     tools = _tools(_Failing(FetchConfig(cache_dir=tmp_path / "c"), _Resolver({})), cast("Any", _Never()))
     assert (await tools.execute(_call(f"https://{HOST}/acme/widgets"), CTX)).status == "error"
+
+
+async def _tar(data: bytes = b"x") -> AsyncIterator[bytes]:
+    yield data
+
+
+def _endpoint(sandbox: object, room: int) -> Any:  # noqa: ANN401
+    from harness_core.engines.controller import (
+        _SavingEndpoint,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    endpoint = _SavingEndpoint(cast("Any", None))
+    endpoint.shelf = (cast("Any", None), cast("Any", sandbox), cast("Any", logging.getLogger("t")))
+    endpoint.repos, endpoint.repos_left = "/pipeshub/repos", room
+    return endpoint
+
+
+class _LosesItsFirstAnswer:
+    """A sandbox that writes the first copy and then loses the answer, as a dropped connection does."""
+
+    id = "sbx-1"
+
+    def __init__(self) -> None:
+        self.seeded = 0
+
+    async def seed_tar(self, dest: str, stream: AsyncIterator[bytes]) -> None:
+        self.seeded += 1
+        if self.seeded == 1:
+            raise RuntimeError("answer lost")
+
+
+async def test_a_copy_whose_outcome_is_unknown_keeps_its_room_and_only_the_same_copy_may_use_it() -> None:
+    from harness_core.repos.hand_off import HandedCopy, HandOffTooLarge
+
+    endpoint = _endpoint(_LosesItsFirstAnswer(), 100)
+    with pytest.raises(RuntimeError):
+        _ = await endpoint.hand_off(_tar(), 60, copy=HandedCopy("a.git@1", 1))
+    assert endpoint.repos_left == 40, "the files may be there"
+    for other in (HandedCopy("b.git@1", 1), HandedCopy("a.git@2", 1)):
+        with pytest.raises(HandOffTooLarge):
+            _ = await endpoint.hand_off(_tar(), 60, copy=other)
+    assert await endpoint.hand_off(_tar(), 60, copy=HandedCopy("a.git@1", 1)) == "/pipeshub/repos"
+    assert endpoint.repos_left == 40, "the same files take no more room"
+
+
+async def test_a_checkout_that_would_not_fit_in_the_sandbox_s_memory_is_refused_before_it_is_copied() -> None:
+    from harness_core.repos.hand_off import CheckoutTooLarge, HandedCopy
+
+    sandbox = _LosesItsFirstAnswer()
+    sandbox.seeded = 1
+    endpoint = _endpoint(sandbox, 1000)
+    endpoint.checkout_room = 100
+    for copy, size in ((HandedCopy("a.git@1", 61), 40), (HandedCopy("unmeasured.git@1"), 51)):
+        with pytest.raises(CheckoutTooLarge):
+            _ = await endpoint.hand_off(_tar(), size, copy=copy)
+    assert (sandbox.seeded, endpoint.repos_left) == (1, 1000), "nothing was written or taken"
+    # One that fits is never refused for what the sandbox may hold already, such as a refresh of it (``ph git fetch``).
+    for key in ("b.git@1", "b.git@2"):
+        assert await endpoint.hand_off(_tar(), 40, copy=HandedCopy(key, 60)) == "/pipeshub/repos"
+    endpoint.checkout_room = None
+    assert await endpoint.hand_off(_tar(), 40, copy=HandedCopy("a.git@1", 10**9)) == "/pipeshub/repos", "on disk"
+
+
+def test_only_checkouts_held_in_memory_are_bound_by_the_sandbox_s_memory() -> None:
+    from app.harness.engines.worker import controller_config
+    from harness_core.engines.controller import checkout_room, engine_sandbox_spec
+    from harness_core.sandbox.types import BrokerHealth, MountSpec, RuntimeMode
+
+    config = controller_config(())
+    assert config.references_mount is not None
+    target = config.references_mount[0]
+
+    def room(source: str | None, subpath: str) -> tuple[int | None, int | None]:
+        spec = engine_sandbox_spec(
+            config, image="i", mode=RuntimeMode.DOCKER_HARDENED, workspace=MountSpec("/workspace", source=source),
+            labels={}, placeholders=("m", "t"), tools_upstream="http://t",
+        )
+        assert (spec.resources.memory_mb, spec.resources.scratch_mb) == (1024, 512)
+        mount = spec.mount_for(target)
+        assert mount is not None
+        health = BrokerHealth(ok=True, modes=frozenset(), active=0, detail={"subpath": subpath})
+        return checkout_room(spec, target, health), mount.size_mb
+
+    assert room("o/s", "true") == (None, None), "a persistent folder is on disk"
+    assert room(None, "true") == (768 * MIB, 768), "the 1 GB sandbox less what the engine keeps, and no larger a mount"
+    assert room("o/s", "false") == (512 * MIB, None), "copied into a memory folder of the scratch size"
+
+
+async def test_a_fetch_measures_what_its_checkout_takes_and_the_cache_keeps_it(
+    https_host: tuple[GitHttpHost, Path, str, int], tmp_path: Path
+) -> None:
+    _, _, ca, port = https_host
+    fetcher = _local(tmp_path, port, ca)
+    location = parse_repository_url(f"https://{HOST}/acme/widgets")
+    first = await fetcher.fetch("org-1", location, ref=None, full=False)
+    again = await fetcher.fetch("org-1", location, ref=None, full=False)
+    assert again.cached and first.tree_bytes == again.tree_bytes == 4 * 4096, "four small files, a page each"
+    assert first.copy == again.copy, "the same archive"
+    location_key = fetcher.key_for("org-1", location, None, full=False)
+    meta = fetcher.cache.root / location_key / "meta.json"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "fetchedAt": 0}))
+    later = await fetcher.fetch("org-1", location, ref=None, full=False)
+    assert not later.cached and later.head == first.head and later.copy != first.copy, "fetched anew, maybe packed anew"
+
+
+async def test_a_checkout_too_large_for_the_sandbox_is_answered_with_what_to_do(
+    https_host: tuple[GitHttpHost, Path, str, int], tmp_path: Path
+) -> None:
+    from harness_core.repos.hand_off import CheckoutTooLarge
+
+    class _Refuses:
+        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
+            raise CheckoutTooLarge(1200 * MIB, 768 * MIB)
+
+    _, _, ca, port = https_host
+    done = await _tools(_local(tmp_path, port, ca), cast("Any", _Refuses())).execute(
+        _call(f"https://{HOST}/acme/widgets"), CTX
+    )
+    said = str(done.content)
+    assert done.status == "error" and "1200 MB" in said and "768 MB" in said and "SANDBOX_DATA_VOLUME" in said
+
+
+@pytest.mark.parametrize("too_large", [True, False])
+async def test_only_a_full_folder_is_blamed_on_the_repository_s_size(
+    https_host: tuple[GitHttpHost, Path, str, int], tmp_path: Path, too_large: bool
+) -> None:
+    from harness_core.repos.hand_off import HandOffTooLarge
+
+    class _Refuses:
+        async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
+            raise HandOffTooLarge(size_bytes, 7 * MIB) if too_large else RuntimeError("no space left on device")
+
+    _, _, ca, port = https_host
+    done = await _tools(_local(tmp_path, port, ca), cast("Any", _Refuses())).execute(
+        _call(f"https://{HOST}/acme/widgets"), CTX
+    )
+    said = str(done.content)
+    assert done.status == "error"
+    assert ("does not fit" in said and "7 MB of" in said) is too_large
+    assert ("copying it into the sandbox failed on the server" in said) is not too_large
+    assert "no space left" not in said
 
 
 # --- R32-REPO: a clone the hosts refuse is not put to the person first ------------------------------------------------

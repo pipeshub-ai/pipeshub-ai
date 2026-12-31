@@ -10,7 +10,7 @@ GitLab on the simulator – filters, the one-repository rule, paging, lifecycle 
   TC-GLSIM-FILT-004  the Modified Date filter keeps out issues and merge requests last changed before it
   TC-GLSIM-FILT-005  the Created Date filter keeps out issues and merge requests created before it
   TC-GLSIM-FILT-006  Exclude Paths: files under an excluded folder have no record
-  TC-GLSIM-FILT-007  strict gap: the repository filter changed later: the old project's records stay stored
+  TC-GLSIM-FILT-007  the repository filter changed later: no record of the old project stays
   TC-GLSIM-FILT-007b the repository filter changed later: the new project is synced and equals GitLab
   TC-GLSIM-FILT-008  two repositories saved on one connector: PipesHub refuses to turn it on (live TC-GL-ONEREPO-001)
   TC-GLSIM-FILT-009  the pickers list the groups and projects the sync account reads, and not a private project it cannot
@@ -35,6 +35,7 @@ import asyncio
 
 import pytest
 from app.config.constants.arangodb import ProgressStatus
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 
 from connectors.gitlab.sim_instances import base_instance, issues
 from connectors.gitlab.sim_world import (
@@ -102,7 +103,7 @@ class TestGitLabSimScope:
             )
 
             old = {str(i["id"]) for i in await list_issues(rest, "acme/widgets") if i["created_at"] < "2025-06-15"}
-            old |= {str(m["id"]) for m in await list_merge_requests(rest, "acme/widgets") if m["created_at"] < "2025-06-15"}
+            old |= {merge_request_key(m["id"]) for m in await list_merge_requests(rest, "acme/widgets") if m["created_at"] < "2025-06-15"}
         finally:
             await rest.aclose()
         assert old, "the instance holds no old issue, so the filter has nothing to keep out"
@@ -120,13 +121,10 @@ class TestGitLabSimScope:
     async def test_tc_glsim_filt_006_exclude_paths(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
         assert succeeded(await w.start(base_instance(), filters=sync_filters(exclude_paths={"operator": "in", "type": "list", "value": ["src/util/"]})))
-        w.scope.exclude = {"/acme/widgets/-/blob/HEAD/src/util/helpers.py"}      # the folder stays, empty
+        w.scope.exclude = {"/acme/widgets/-/blob/HEAD/src/util/helpers.py", "/acme/widgets/-/tree/HEAD/src/util"}
         await w.assert_matches_source("Exclude Paths")
-        assert "helpers.py" not in {r["recordName"] for r in await w.records()}
+        assert not {"helpers.py", "util"} & {r["recordName"] for r in await w.records()}
 
-    @pytest.mark.xfail(strict=True, reason="the records of a project that is no longer the selected repository stay stored and "
-                       "readable, even after a full sync: backend/python/app/connectors/sources/gitlab/projects.py "
-                       "(_resolve_projects_with_filters only lists the selected project; nothing withdraws the others); no open PR")
     async def test_tc_glsim_filt_007_repository_changed_later(self, gitlab_world: GitLabWorld) -> None:
         w = gitlab_world
         assert succeeded(await w.start(base_instance()))
@@ -213,7 +211,11 @@ class TestGitLabSimScope:
         assert succeeded(await w.start(base_instance()))
         held = await w.holdings()
         await w.disable()
-        await w.assert_holdings_kept(held, "after disabling")
+        # Whether people still read the records while the connector is off is its own setting: nobody may gain any.
+        off = await w.holdings()
+        assert off["records"] == held["records"], "turning the connector off changed what is stored"
+        gained = {who: sorted(off[who] - held[who]) for who in held if off[who] - held[who]}
+        assert not gained, f"turning the connector off gave access: {gained}"
         w.ops({"op": "advance", "seconds": 180})
         assert succeeded(await w.enable())
         await w.assert_holdings_kept(held, "after enabling again")

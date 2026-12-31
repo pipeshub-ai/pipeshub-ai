@@ -748,8 +748,8 @@
       "name": "KNOWLEDGE_GRAPH_RECORD_QUERY",
       "kind": "labs",
       "scope": "org",
-      "default": false,
-      "parse": "featureFlags[key] is true; absent: false; a settings read that fails answers the org's last read value, else false",
+      "default": true,
+      "parse": "featureFlags[key] is true; absent: true; a settings read that fails answers the org's last read value, else false",
       "changedBy": "org admin (Labs)",
       "gates": "find_records (exact filters, totals and groups over records) in place of the listing tools, where the graph store serves it; a pin holds it as rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
       "dimension": "rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
@@ -1158,6 +1158,56 @@
         "installSh": null
       },
       "notes": "Off by default until the packet's pollution gate is measured (ADR-MEM-06 E11, slice C). One switch covers rollout and a rolling upgrade: a worker keys on the claim feature only.",
+      "parser": "env_flag"
+    },
+    {
+      "name": "HARNESS_MEMORY_PACKET_ANSWERS",
+      "kind": "env",
+      "scope": "deployment",
+      "default": false,
+      "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start under PIPESHUB_HARDENED (InvalidEnvFlagError, naming the flag) and otherwise reads as the default, off, with a warning",
+      "changedBy": "operator (the Node API's environment)",
+      "gates": "the person's earlier answers as memory (memory v2, answer passages), with HARNESS_MEMORY_PACKET on: Node marks each run's answer that drew on nothing (a complete, first-party label with no record and no memory, no unnamed read in the conversation, no memory anywhere in it, a conversation its person's alone) at the run's end, the packet's gate serves recall_memories such a marked answer as the assistant's words, and Node names memory_packet_answers on its claims, under which a worker's recall_memories searches both speakers. The pushed packet never carries an answer. Off, or with HARNESS_MEMORY_PACKET off, no answer is marked or served and the worker searches the person's words only",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/execution.ts",
+          "backend/nodejs/apps/src/modules/agent-harness/transport/internal-routes.ts"
+        ]
+      },
+      "shipped": {
+        "compose": null,
+        "composeHarness": null,
+        "deploymentEnvTemplate": null,
+        "backendEnvTemplate": null,
+        "helm": null,
+        "installSh": null
+      },
+      "notes": "Off by default: it only narrows HARNESS_MEMORY_PACKET, so the two cannot disagree, and it lets the person's words alone be compared with both speakers before any default changes (ADR-MEM-06 E11). Answers written while it was off carry no mark and are never served.",
+      "parser": "env_flag"
+    },
+    {
+      "name": "HARNESS_MEMORY_STANDING",
+      "kind": "env",
+      "scope": "deployment",
+      "default": false,
+      "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start under PIPESHUB_HARDENED (InvalidEnvFlagError, naming the flag) and otherwise reads as the default, off, with a warning",
+      "changedBy": "operator (the Node API's environment)",
+      "gates": "the standing layer's write rule (memory v2 F, ADR-MEM-06 E6): on, Node's settlement keeps nothing a run proposes on its own (each waits for its person, shown under the answer before it is ever pushed into a later run), a memory whose owner's correction waits is no longer served, and Node names memory_standing on its claims, under which a worker refuses a memory resting on quoted or pasted text of the person's message, a directive (preference) the person did not type, and any directive from a child run or a fired run, and shows the after-turn pass only the typed text; off, settlement follows the org's policy as before. The org's harness Labs flag, its memory policy and the person's switch still decide for each run",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/execution.ts",
+          "backend/nodejs/apps/src/modules/agent-harness/transport/internal-routes.ts"
+        ]
+      },
+      "shipped": {
+        "compose": null,
+        "composeHarness": null,
+        "deploymentEnvTemplate": null,
+        "backendEnvTemplate": null,
+        "helm": null,
+        "installSh": null
+      },
+      "notes": "Off by default until the guard's false-refusal rate on ordinary preferences and the review load are measured against ADR-MEM-05 D1's lines; then on. Preferences accepted before it stay served (not re-reviewed). One switch covers rollout and a rolling upgrade: Node's hold works with any worker, a worker keys on the claim feature only. Set it alike on every Node replica: one with it off, or a rollback, serves a memory while its correction waits, as before, and the correction stays reviewable.",
       "parser": "env_flag"
     },
     {
@@ -2867,7 +2917,7 @@
     {
       "name": "HARNESS_REPO_CACHE_MAX_MB",
       "kind": "env",
-      "reason": "tuning: the most the repository cache holds, in MB (default 2048); past it the least recently used fetches are removed"
+      "reason": "tuning: the most the repository cache holds, in MB (default 2048, never less than HARNESS_REPO_MAX_MB); past it the least recently used fetches are removed"
     },
     {
       "name": "HARNESS_REPO_CACHE_MIN_FREE_MB",
@@ -2877,7 +2927,7 @@
     {
       "name": "HARNESS_REPO_MAX_MB",
       "kind": "env",
-      "reason": "tuning: the most one repository_fetch may bring, in MB (default 500); a clone past it is killed and nothing is kept"
+      "reason": "tuning: the most one repository_fetch may bring, in MB (default 1024, at most 4096; `./install.sh --repo-max-mb`); a clone past it is killed and nothing is kept; the worker and the sandbox broker must have the same value"
     },
     {
       "name": "HARNESS_INPUT_MAX_MB",

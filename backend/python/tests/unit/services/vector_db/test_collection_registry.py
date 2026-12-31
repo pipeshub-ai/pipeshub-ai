@@ -298,14 +298,16 @@ class TestResolveForQuery:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_existence_check_error_is_swallowed(self):
+    async def test_a_collection_the_store_could_not_be_asked_about_is_kept(self):
+        """Leaving it out would answer "nothing found" for a store that is down; the search itself says it is."""
         vdb = AsyncMock()
-        vdb.collection_exists = AsyncMock(side_effect=Exception("boom"))
+        vdb.collection_exists = AsyncMock(side_effect=[Exception("boom"), True])
         registry = _make_registry(vector_db_service=vdb)
 
-        result = await registry.resolve_for_query(QueryContext(org_id="org-1"))
-
-        assert result == []
+        assert await registry.resolve_for_query(QueryContext(org_id="org-1")) == ["records"]
+        # A failed check is not remembered as an answer.
+        assert await registry.resolve_for_query(QueryContext(org_id="org-1")) == ["records"]
+        assert vdb.collection_exists.await_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +608,28 @@ class TestRecreateRecordsCollections:
         registry = _make_registry(config_service=_make_config_service(down=True))
 
         assert await registry.list_managed_collections(fresh=True) == []
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_manifest_raises_for_a_caller_that_asks(self) -> None:
+        vdb = _make_vdb(exists=True, dimension=768)
+        registry = _make_registry(vector_db_service=vdb, config_service=_make_config_service(down=True))
+
+        with pytest.raises(RuntimeError, match="KV store unreachable"):
+            await registry.list_managed_collections(fresh=True, raise_if_unreadable=True)
+
+        vdb.get_collection_info.assert_not_awaited()  # no adoption on a read that failed
+
+    @pytest.mark.asyncio
+    async def test_a_malformed_entry_does_not_fail_a_caller_that_asks_only_for_read_failures(self) -> None:
+        config = _make_config_service()
+        good = ManagedCollection("records", "records", 768, "single", "m")
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", asdict(good))
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "other", {"collection_type": "records"})
+        registry = _make_registry(config_service=config)
+
+        assert await registry.list_managed_collections(fresh=True, raise_if_unreadable=True) == [good]
+        with pytest.raises(ValueError, match="not in the current shape"):
+            await registry.list_managed_collections(fresh=True, strict=True)
 
     @pytest.mark.asyncio
     async def test_adoption_survives_an_unreachable_vector_db(self):
@@ -1270,6 +1294,52 @@ class TestDropMovesTheEpochTwice:
         vdb.create_collection.assert_not_awaited()  # not created over a cleanup that is reported failed; the next writer creates it
 
 
+class TestAMemoryDropFollowsTheKeysNotTheNames:
+    """The drop of the memory collections acts on what the manifest lists; no other collection goes with it."""
+
+    ENTITIES = asdict(ManagedCollection("entities", "entities", 1024, "single", None))
+
+    async def _dropped(self, key: str, value: dict) -> tuple[list[str], bool]:
+        """What a drop deleted, and whether it refused, with ``value`` stored under ``key`` beside the entity index."""
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "entities", dict(self.ENTITIES))
+        await config.set_config(MANIFEST_ENTRY_PREFIX + key, value)
+        vdb = _make_vdb(exists=True, dimension=1024, name=key)
+        refused = False
+        try:
+            await _make_registry(vector_db_service=vdb, config_service=config).drop_memory_collections()
+        except ValueError:
+            refused = True
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "entities") == self.ENTITIES
+        return [call.args[0] for call in vdb.delete_collection.await_args_list], refused
+
+    @pytest.mark.asyncio
+    async def test_an_entry_that_names_another_collection_stops_it(self) -> None:
+        value = asdict(ManagedCollection("entities", "memory", 1024, "single", None))
+        assert await self._dropped("memory", value) == ([], True)
+
+    @pytest.mark.asyncio
+    async def test_with_a_model_the_entry_is_rebuilt_as_its_keys_and_only_memory_goes(self) -> None:
+        value = asdict(ManagedCollection("entities", "memory", 1024, "single", "BAAI/bge-m3"))
+        assert await self._dropped("memory", value) == (["memory"], False)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["memory", "entities"])
+    async def test_an_entry_of_a_type_this_release_does_not_know_stops_it(self, name) -> None:
+        value = asdict(ManagedCollection(name, "future_type", 1024, "single", "BAAI/bge-m3"))
+        assert await self._dropped("memory", value) == ([], True)
+
+    @pytest.mark.asyncio
+    async def test_an_entry_that_gives_the_type_to_another_collection_stops_it(self) -> None:
+        value = asdict(ManagedCollection("records", "memory", 1024, "single", "BAAI/bge-m3"))
+        assert await self._dropped("records", value) == ([], True)
+
+    @pytest.mark.asyncio
+    async def test_the_memory_collection_itself_is_dropped(self) -> None:
+        value = asdict(ManagedCollection("memory", "memory", 1024, "single", "BAAI/bge-m3"))
+        assert await self._dropped("memory", value) == (["memory"], False)
+
+
 class TestAKeptEntryIsRebuiltWithItsModel:
     """An entry the manifest cannot read but that names its model is kept, and strict readers refuse while it is there.
     The registry rebuilds it, with that model and the collection's width, on its next listing (a strict caller's
@@ -1467,3 +1537,22 @@ class TestAKeptEntryRebuildFailureAndRetry:
         await registry.list_managed_collections(fresh=True)  # within the retry period, but nothing failed before
 
         assert (await registry._manifest_store.get("records", fresh=True)).embedding_dimension == 1024
+
+
+
+class TestTheAdoptionProbeFailureLine:
+    @pytest.mark.asyncio
+    async def test_one_text_free_line_for_repeated_listings_of_an_empty_manifest(self, caplog) -> None:
+        vdb = _make_vdb()
+        vdb.get_collection_info.side_effect = ConnectionError("vector store at 10.0.0.9 refused SENTINEL-9")
+        registry = _make_registry(vector_db_service=vdb, config_service=_make_config_service())  # an empty manifest
+        registry._logger = logging.getLogger("test.registry.adoption_probe")
+
+        with caplog.at_level(logging.DEBUG, logger="test.registry.adoption_probe"):
+            assert await registry.list_managed_collections(fresh=True) == []
+            assert await registry.list_managed_collections(fresh=True) == []  # probed again, not logged again
+
+        failure_line(
+            caplog.records, "vector.manifest.adoption_probe_failed", "unavailable", logging.WARNING, "SENTINEL-9", "10.0.0.9"
+        )
+        assert vdb.get_collection_info.await_count == 2

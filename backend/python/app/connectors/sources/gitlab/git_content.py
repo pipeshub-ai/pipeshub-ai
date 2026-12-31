@@ -140,12 +140,15 @@ def classify_blobs(
     return out
 
 
-def filter_digest(*, excludes: Iterable[str], branch: str | None, code_files: bool, test_files: bool) -> str:
+def filter_digest(
+    *, excludes: Iterable[str], branch: str | None, code_files: bool, test_files: bool, generated_files: bool = False,
+) -> str:
     """What the code filters were when a content step ran. The keep-point stores it with the tip: a save of the filters carries no
     other signal, and a different digest means the next run does not trust the tip."""
-    return canonical_digest(
-        {"exclude": sorted(excludes), "branch": branch or "", "code": bool(code_files), "tests": bool(test_files)}
-    )
+    filters = {"exclude": sorted(excludes), "branch": branch or "", "code": bool(code_files), "tests": bool(test_files)}
+    if generated_files:
+        filters["generated"] = True  # only then: an "off" connector keeps the digest it always had
+    return canonical_digest(filters)
 
 
 def usable_tip(scheme: Mapping[str, Any], digest: str, *, current_path_matches: bool = True) -> str | None:

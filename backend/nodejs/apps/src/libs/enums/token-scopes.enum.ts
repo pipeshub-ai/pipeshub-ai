@@ -17,6 +17,11 @@ export const TokenScopes = Object.freeze({
   CITATION_VERIFY: 'citation:verify',
   VALIDATE_EMAIL: 'email:validate',
   ENTITY_USER_WRITE: 'entity:user:write',
+  PUSH_DOOR_CLOSE: 'push_door:close',
+  // Connectors -> Node: who has the addresses a custom source names, in the
+  // token's org. Never accepted by the Python services.
+  PUSH_ADDRESS_READ: 'push_address:read',
+  PUSH_HOLD_CONFIRM: 'push_hold:confirm',
   ORG_EMAIL_VERIFY: 'org:email:verify',
   EMAIL_VERIFIED: 'email:verified',
   DESKTOP_COMMAND: 'desktop:command',
@@ -38,6 +43,9 @@ export const TokenScopes = Object.freeze({
   CAPABILITIES_READ: 'capabilities:read',
   // Node -> query: a user's teams and roles in the token's org (CPD-11's MembershipPort).
   DIRECTORY_READ: 'directory:read',
+  // Connectors' clean-up of a removed custom source -> Node: revoke its push clients and remove its service
+  // account; the org is the token's. Never accepted by the Python services.
+  CUSTOM_SOURCE_REMOVE: 'custom-source:remove',
   // Query -> Node: "this org's agent or instances changed, sync them" (CPD-7's
   // dual write). Never accepted by the Python services.
   CAPABILITIES_SYNC: 'capabilities:sync',
@@ -46,6 +54,9 @@ export const TokenScopes = Object.freeze({
   // of project files -> connectors: takes away the access a project doesn't
   // give, and can't give any.
   PRINCIPAL_ERASE: 'principal:erase',
+  // Node, when a project is opened -> connectors: what the stored project gives
+  // a team that already has access to its files; the org is the token's.
+  PROJECT_FILES_LEVEL: 'project-files:level',
   // Node's projects -> connectors: give access to a project's files. With a
   // `userId`, for that owner of the collection; without, to make the project's
   // stored owner its owner. The org is the token's.

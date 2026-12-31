@@ -14,7 +14,7 @@ PUSH_IT_SEEDS="a,b" (default 0) and PUSH_IT_RUNS_PER_SEED (default 3) scale the 
 - the finisher completes a delete the owner can no longer retry;
 - two deleters at once (the finisher and an owner retry, and two owner retries);
 - a delete the store could not confirm for a KB that is gone (a rival finished it first, the store's answer was lost),
-  and the same for an admin connector delete and the connector finisher: the vector cleanup still goes out;
+  and the same for a connector delete, whether its event or the storage-release loop started it: the vector cleanup still goes out;
 - KB rename while pushes are open.
 """
 from __future__ import annotations
@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from neo4j.exceptions import Neo4jError
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -39,12 +40,14 @@ from app.connectors.services.storage_release import GRACE_MS, StorageReleaseReco
 from app.connectors.sources.localKB.handlers import kb_service as kb_module
 from app.connectors.sources.localKB.push import contract as C
 from app.connectors.sources.localKB.push.contract import PushRefusal
+from app.core.org_context import for_org
 from tests.integration import real_graph as RG
 from tests.integration.graph_db import test_kb_push_real_backends as IT
 from tests.integration.graph_db.test_kb_push_concurrency_real_backends import (
     soft_delete_on,
     trash,
 )
+from tests.support.connector_delete_world import runs_end
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -234,13 +237,13 @@ POINTS = ["a_before_marker", "b_after_marker", "c_record_batches", "d_after_kb_n
 def arm_push_during_delete(env_: IT.Env, point: str, push_now: Callable[..., Awaitable[None]]) -> list[Callable[[], None]]:
     """Make the delete call ``push_now`` at *point* (for ``a_before_marker`` the caller pushes first)."""
     if point == "b_after_marker":
-        return [wrap(env_.graph, "collect_connector_entities", before=push_now)]
+        return [wrap(env_.graph, "_empty_connector", before=push_now)]
     if point == "c_record_batches":
-        async def in_batches(_tx: object, _keys: object, collection: str, *a: object, **kw: object) -> None:
+        async def in_batches(collection: str, *_a: object, **_kw: object) -> None:
             if collection == RECORDS:
                 await push_now()
 
-        return [wrap(env_.graph, "_delete_nodes_by_keys", before=in_batches)]
+        return [wrap(env_.graph, "_remove_page", before=in_batches)]
     if point == "d_after_kb_node":
         return [wrap(env_.graph, "delete_connector_instance", after=lambda result, **kw: push_now())]
     return []
@@ -281,7 +284,8 @@ async def test_push_vs_kb_delete(env, deleting, point, seed, run) -> None:
 @pytest.mark.parametrize("point", ["b_after_marker", "c_record_batches"])
 async def test_push_vs_kb_delete_with_the_marker_off_lets_the_create_in(env, deleting, monkeypatch, point) -> None:
     """Negative control: without the DELETING marker the create lands during the cascade (201, not 409)."""
-    IT.record_keys(env, "new-1")
+    IT.record_keys(env, "new-1", "kept-1")
+    await env.push(env.body(ext="kept-1", name="kept-1", text="already here"))  # a page of records to push beside
     monkeypatch.setattr(env.kb_service, "_mark_deleting", AsyncMock(return_value=(None,)))
     seen: dict = {}
 
@@ -374,6 +378,8 @@ async def test_the_pre_commit_read_stops_a_create_before_it_publishes(env, delet
 # ---- an update push held open across the marker and the cascade ------------------------------------------
 
 async def _update_push_during_cascade(env, deleting, seed: int, run: int, *, hold_at: str, lost_attempts: int | None = None) -> dict:
+    from app.services.graph_db.arango import connector_delete as arango_steps
+
     IT.record_keys(env, "upd-1")
     await env.push(env.body(ext="upd-1", name="upd-1", version=1, text="old"))
     rng = random.Random(seed * 101 + run)
@@ -391,21 +397,26 @@ async def _update_push_during_cascade(env, deleting, seed: int, run: int, *, hol
     else:
         undo = wrap(env.processor, "_refuse_if_kb_not_live", before=hold)
     at_records, lost_enough = asyncio.Event(), asyncio.Event()
-    record_batches = {"n": 0}
+    lost = {"n": 0}
+    back_off = arango_steps.cascade_backoff
 
-    async def cascade_at_records(_tx: object, _keys: object, collection: str, *_a: object, **_kw: object) -> None:
+    async def cascade_at_records(collection: str, *_a: object, **_kw: object) -> None:
         if collection == RECORDS:
-            record_batches["n"] += 1
             at_records.set()
-            if record_batches["n"] > (lost_attempts or 0):
-                lost_enough.set()
 
-    undo_records = wrap(env.graph, "_delete_nodes_by_keys", before=cascade_at_records) if arango(env) else (lambda: None)
+    async def after_a_lost_try(*a: object, **kw: object) -> None:
+        if at_records.is_set():
+            lost["n"] += 1
+            if lost["n"] >= (lost_attempts or 0):
+                lost_enough.set()
+        await back_off(*a, **kw)
+
+    undo_records = wrap(env.graph, "_remove_keys", before=cascade_at_records) if arango(env) else (lambda: None)
+    arango_steps.cascade_backoff = after_a_lost_try
     if lost_attempts is None and arango(env) and hold_at == "after_claim":
-        # The cascade's retries back off for a random 0.4 to 1.1 s in all, so a hold of fixed length can end after the
-        # retries do and the delete fails: hold until the cascade has lost once or twice instead (the same push,
-        # interleaved at a point the cascade decides, not the clock). Never 0: the hold would end as the first batch
-        # starts, and whether that batch loses would then depend on scheduling, not on the case.
+        # Hold until the cascade has lost once or twice (the same push, interleaved at a point the cascade decides, not
+        # the clock). Never 0: the hold would end as the first batch starts, and whether that batch loses would then
+        # depend on scheduling, not on the case.
         lost_attempts = rng.choice([1, 2])
     push_task = asyncio.ensure_future(push_outcome(env, ext="upd-1", version=2, text="new"))
     try:
@@ -413,13 +424,12 @@ async def _update_push_during_cascade(env, deleting, seed: int, run: int, *, hol
         delete_task = asyncio.ensure_future(deleting.delete())
         # the marker is committed and the cascade is at its first batch
         if lost_attempts is not None:
-            # Hold the push's write on the record until the cascade has lost to it lost_attempts times and
-            # started the next attempt, or has given up (no retry left). The cascade's retries back off for a
-            # random 0.4 to 1.1 s in all, so a hold of fixed length can end before the retries do.
+            # Hold the push's write on the record until the cascade has lost to it lost_attempts times, or has given
+            # up (no retry left).
             await asyncio.wait_for(at_records.wait(), 30)
-            lost = asyncio.ensure_future(lost_enough.wait())
-            await asyncio.wait({lost, delete_task}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
-            lost.cancel()
+            enough = asyncio.ensure_future(lost_enough.wait())
+            await asyncio.wait({enough, delete_task}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
+            enough.cancel()
         else:
             await asyncio.sleep(0.3 + rng.random() * 0.4)
         gate_out.set()
@@ -428,8 +438,9 @@ async def _update_push_during_cascade(env, deleting, seed: int, run: int, *, hol
     finally:
         undo()
         undo_records()
+        arango_steps.cascade_backoff = back_off
         gate_out.set()
-    return {"delete": result, "push": outcome, "claims": claims["n"]}
+    return {"delete": result, "push": outcome, "claims": claims["n"], "lost": lost["n"]}
 
 
 @pytest.mark.parametrize("hold_at", ["after_claim", "before_commit"])
@@ -442,13 +453,113 @@ async def test_update_push_during_cascade(env, deleting, seed, run, hold_at) -> 
     assert await kb_doc(env) is None
     assert await survivors(env) == [], "a record of the deleted KB survived"
     assert after_release(env) == set()
-    retried = sum(r.get("cascade_retries", 0) for r in deleting.cascade_results)
     if arango(env) and hold_at == "after_claim":
-        # One side loses the write-write conflict on the record and runs again: the cascade's transaction
+        # One side loses the write-write conflict on the record and runs again: the cascade's step
         # (counted) or the push (it decides again, and then finds the marker).
-        assert retried >= 1 or out["claims"] > 1, (retried, out)
+        assert out["lost"] >= 1 or out["claims"] > 1, out
     # Neo4j: the marker write waits for the push (its transaction holds the KB node), so the order is the
     # push's; a deadlock between a batch and the push has either side as the victim, and both run again.
+
+
+# ---- a deadlock between a batch of the delete and a push -------------------------------------------------
+#
+# On Neo4j the two can deadlock: removing a record takes the lock of the knowledge base's node at the other end of its links,
+# while a push holds its record and asks for that node next. Neo4j picks the victim, so each side is made the victim here.
+# What holds: the victim runs again, both end, the delete is complete and the item is not readable in between.
+
+def _deadlock() -> Exception:
+    return Neo4jError._hydrate_neo4j(code="Neo.TransientError.Transaction.DeadlockDetected", message="from test")
+
+
+async def _nothing_left(env_: IT.Env) -> None:
+    assert await kb_doc(env_) is None
+    assert await survivors(env_) == [], "a record of the deleted KB survived"
+    assert after_release(env_) == set()
+
+
+@pytest.mark.neo4j_only  # the deadlock and its error are Neo4j's
+async def test_a_push_that_loses_a_deadlock_to_the_delete_runs_again_and_both_end(env, deleting, caplog) -> None:
+    IT.record_keys(env, "upd-1")
+    await env.push(env.body(ext="upd-1", name="upd-1", version=1, text="old"))
+    claimed, delete_marked = asyncio.Event(), asyncio.Event()
+    claims = {"n": 0}
+
+    async def lose_to_the_delete(*_a: object, **_kw: object) -> None:
+        claims["n"] += 1
+        if claims["n"] == 1:
+            claimed.set()
+            await delete_marked.wait()
+            raise _deadlock()
+
+    async def marked(collection: str, *_a: object, **_kw: object) -> None:
+        delete_marked.set()
+
+    undo = wrap(env.graph, "claim_push_record", after=lose_to_the_delete)
+    undo_delete = wrap(env.graph, "_remove_page", before=marked)
+    try:
+        push_task = asyncio.ensure_future(push_outcome(env, ext="upd-1", version=2, text="new"))
+        await asyncio.wait_for(claimed.wait(), 30)
+        result = await asyncio.wait_for(deleting.delete(), 60)
+        outcome = await asyncio.wait_for(push_task, 30)
+    finally:
+        delete_marked.set()
+        undo()
+        undo_delete()
+
+    assert result["success"] is True, result
+    # Run again, the push finds the delete's mark, or the knowledge base gone.
+    assert outcome in (("refused", 409, "KB_BEING_DELETED"), ("refused", 404, "KB_NOT_FOUND")), outcome
+    assert [r for r in caplog.records if "lost its graph transaction" in r.getMessage()], "the push ran a second time"
+    await _nothing_left(env)
+
+
+@pytest.mark.neo4j_only
+async def test_a_batch_of_the_delete_that_loses_a_deadlock_runs_again_and_nobody_reads_the_item(env, deleting, monkeypatch) -> None:
+    IT.record_keys(env, "upd-1")
+    await env.push(env.body(ext="upd-1", name="upd-1", version=1, text="old"))
+    record = await env.record("upd-1")
+    record_id = record.get("_key") or record.get("id")
+    assert await env.graph.check_record_access_with_details(env.user_id, env.org_id, record_id), "readable before the delete"
+    run_query = env.graph.client.execute_query
+    between: list[tuple] = []
+
+    async def lose_the_first_record_batch(query: str, *a: object, **kw: object) -> object:
+        if not between and "(n:Record)" in query and "DETACH DELETE n" in query:
+            between.append((
+                (await kb_doc(env))["status"],
+                await env.graph.check_record_access_with_details(env.user_id, env.org_id, record_id),
+                await push_outcome(env, ext="upd-1", version=2, text="new"),
+            ))
+            raise _deadlock()
+        return await run_query(query, *a, **kw)
+
+    monkeypatch.setattr(env.graph.client, "execute_query", lose_the_first_record_batch)
+    result = await asyncio.wait_for(deleting.delete(), 60)
+
+    assert between == [("DELETING", None, ("refused", 409, "KB_BEING_DELETED"))], between
+    assert result["success"] is True, result
+    await _nothing_left(env)
+
+
+@pytest.mark.neo4j_only
+async def test_a_push_that_loses_every_attempt_is_told_to_retry_and_changes_nothing(env) -> None:
+    IT.record_keys(env, "upd-1")
+    await env.push(env.body(ext="upd-1", name="upd-1", version=1, text="old"))
+    before = await env.record("upd-1")
+
+    async def lose(*_a: object, **_kw: object) -> None:
+        raise _deadlock()
+
+    undo = wrap(env.graph, "claim_push_record", after=lose)
+    try:
+        outcome = await push_outcome(env, ext="upd-1", version=2, text="new")
+    finally:
+        undo()
+
+    assert outcome == ("refused", 409, "PUSH_CONFLICT"), outcome
+    after = await env.record("upd-1")
+    assert (after["externalRevisionId"], after["externalRecordId"]) == (before["externalRevisionId"], before["externalRecordId"])
+    assert await push_outcome(env, ext="upd-1", version=2, text="new") == ("ok", 200, "updated")
 
 
 @pytest.mark.arango_only  # the lock wait is Arango's; Neo4j batches wait for the lock and are retried only on a deadlock
@@ -457,7 +568,7 @@ async def test_update_push_held_past_the_lock_wait_makes_the_cascade_retry(env, 
     """Arango: the push holds its write on the record past the store's lock wait; the cascade loses, runs again, wins."""
     out = await _update_push_during_cascade(env, deleting, 0, 0, hold_at="after_claim", lost_attempts=lost_attempts)
     assert out["delete"]["success"] is True, out
-    assert sum(r.get("cascade_retries", 0) for r in deleting.cascade_results) >= 1, out
+    assert out["lost"] >= lost_attempts, out
     assert await kb_doc(env) is None and await survivors(env) == []
 
 
@@ -465,12 +576,12 @@ async def test_update_push_held_past_the_lock_wait_makes_the_cascade_retry(env, 
 async def test_update_push_during_cascade_without_the_cascade_retry_leaves_the_kb_deleting(env, deleting, monkeypatch) -> None:
     """Negative control: without the retry, a conflict leaves the KB DELETING with its record."""
     with monkeypatch.context() as m:
-        m.setattr("app.services.graph_db.arango.arango_http_provider.CASCADE_ATTEMPTS", 1)
+        m.setattr("app.services.graph_db.arango.connector_delete.CASCADE_ATTEMPTS", 1)
         out = await _update_push_during_cascade(env, deleting, 0, 0, hold_at="after_claim", lost_attempts=1)
     kb = await kb_doc(env)
     assert out["delete"]["success"] is False, out
     assert kb is not None and kb.get("status") == "DELETING" and len(await survivors(env)) == 1, (out, kb)
-    # the owner's permission edge went with the failed attempt, so only the server can finish: the finisher's path
+    # the finisher goes on with what is left
     finished = await deleting.finish()
     assert finished["success"] is True and await kb_doc(env) is None
 
@@ -613,7 +724,8 @@ async def test_finisher_completes_stuck_delete(env, deleting, monkeypatch, finis
     clock["now"] = requested + GRACE_MS + 1
     if not finisher_on:
         assert await reconciler.tick() == "idle"
-        assert (await kb_doc(env))["status"] == "DELETING" and len(await survivors(env)) == 2
+        # its records went before, in steps that commit on their own; the KB itself stays
+        assert (await kb_doc(env))["status"] == "DELETING" and await survivors(env) == []
         return
     assert await reconciler.tick() == "deleted"
     assert await kb_doc(env) is None
@@ -640,8 +752,8 @@ async def _collected(env_: IT.Env) -> dict[str, list[str]]:
 
 
 async def _two_deleters(env, deleting, kind: str, *, stagger: bool = False) -> tuple[dict, dict]:
-    """Two deleters past their access check and marker. With *stagger* the second one is held at its
-    type-document step until the first has finished the whole delete: it then meets nodes already gone."""
+    """Two deleters past their access check and marker. With *stagger* the second one has read its page of records and is
+    held there until the first has finished the whole delete: it then meets nodes already gone."""
     IT.record_keys(env, "r-1", "r-2", "r-3")
     for ext in ("r-1", "r-2", "r-3"):
         await env.push(env.body(ext=ext, name=ext, text=f"content {ext}"))
@@ -678,18 +790,25 @@ async def _two_deleters(env, deleting, kind: str, *, stagger: bool = False) -> t
     env.graph.get_document = read_together
     if stagger:
         steps = {"n": 0}
-        step = env.graph._delete_isoftype_targets_from_collected
+        step = env.graph._remove_page
 
-        async def second_waits(*a: object, **kw: object) -> tuple:
-            steps["n"] += 1
-            if steps["n"] == 2:
-                for _ in range(600):
-                    if deleting.cascade_results:
-                        break
-                    await asyncio.sleep(0.1)
-            return await step(*a, **kw)
+        async def second_waits(collection: str, connector_id: str, page: list[dict], *a: object) -> int:
+            if collection == RECORDS:
+                steps["n"] += 1
+                if steps["n"] == 1:
+                    # until the other one has read the same page
+                    for _ in range(600):
+                        if steps["n"] == 2:
+                            break
+                        await asyncio.sleep(0.05)
+                elif steps["n"] == 2:
+                    for _ in range(600):
+                        if deleting.cascade_results:
+                            break
+                        await asyncio.sleep(0.1)
+            return await step(collection, connector_id, page, *a)
 
-        env.graph._delete_isoftype_targets_from_collected = second_waits
+        env.graph._remove_page = second_waits
     first = deleting.delete()
     second = deleting.finish() if kind == "finisher_and_owner" else deleting.delete()
     first_result, second_result = await asyncio.gather(first, second)
@@ -723,29 +842,22 @@ async def test_concurrent_deleters(env, deleting, kind, seed, run) -> None:
     assert after_release(env) == set()
 
 
-async def test_concurrent_deleters_with_the_count_rule_on_the_type_docs_fail(env, deleting) -> None:
-    """Negative control: the isOfType step measured by a count makes the second deleter's cascade fail."""
-    graph = env.graph
+async def test_concurrent_deleters_with_a_count_rule_on_the_records_fail(env, deleting) -> None:
+    """Negative control: a page measured by what its own statement removed makes the second deleter's cascade fail."""
+    remove_page = env.graph._remove_page
 
-    async def count_rule(transaction: str, targets: list[dict], *args: object, **kw: object) -> tuple:
-        by: dict[str, list[str]] = {}
-        for t in targets:
-            by.setdefault(t["collection"], []).append(t["key"])
-        kept = {k: v for k, v in kw.items() if k in ("raise_on_error", "retry_conflicts", "stats")}
-        total = 0
-        for collection, ids in by.items():
-            deleted, _failed = await graph._delete_nodes_by_keys(transaction, ids, collection, **kept)
-            if deleted < len(ids):
-                raise Exception(f"CRITICAL: Partial deletion of isOfType targets ({collection}: {deleted}/{len(ids)}).")
-            total += deleted
-        return (total, [])
+    async def count_rule(collection: str, connector_id: str, page: list[dict], *a: object) -> int:
+        removed = await remove_page(collection, connector_id, page, *a)
+        if removed < len(page):
+            raise RuntimeError(f"partial deletion of {collection}: {removed}/{len(page)}")
+        return removed
 
-    graph._delete_isoftype_targets_from_collected = count_rule
+    env.graph._remove_page = count_rule
     await _two_deleters(env, deleting, "two_owner_retries", stagger=True)
     assert [r["success"] for r in deleting.cascade_results] == [True, False], deleting.cascade_results
 
 
-async def test_a_second_deleter_that_meets_the_type_documents_already_gone_succeeds(env, deleting) -> None:
+async def test_a_second_deleter_that_meets_the_records_already_gone_succeeds(env, deleting) -> None:
     """The same schedule as the control above, with the real rule: none of the keys remain, so it is done."""
     a, b = await _two_deleters(env, deleting, "two_owner_retries", stagger=True)
     assert (a["success"], b["success"]) == (True, True), (a, b)
@@ -862,40 +974,61 @@ async def test_an_arango_delete_whose_commit_reply_was_lost_succeeds(env, deleti
 
 # ---- an admin connector delete the store could not confirm ---------------------------------------------------
 
-async def _as_drive_connector(env_: IT.Env) -> None:
-    await _seed(env_)
-    await env_.graph.update_node(env_.kb_id, APPS, {"type": "Drive", "status": "DELETING"})
+class ConnectorDelete:
+    """The connector delete run on the env's KB, made a Drive connector: a recording broker, no storage service."""
+
+    def __init__(self, env_: IT.Env, deleting_: Deleting, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.env, self.config, self.sent = env_, deleting_.config, []
+        self.logger, self.container, self.freed = MagicMock(), MagicMock(), AsyncMock()
+        self.container.config_service.return_value = self.config
+
+        async def send_message(topic: str, message: dict, **_kw: object) -> bool:
+            self.sent.append(message)
+            return True
+
+        self.container.messaging_producer.send_message = send_message
+        monkeypatch.setattr(EventService, "_await_sync_stop", AsyncMock(return_value=True))
+        monkeypatch.setattr(EventService, "_release_storage", AsyncMock())
+        monkeypatch.setattr(es_module, "free_lane_of_deleted_connector", self.freed)
+
+    async def by_event(self) -> None:
+        with for_org(self.env.org_id, job="test"):
+            service = EventService(self.logger, self.container, self.env.graph)
+            assert await service._handle_delete("drive", {"orgId": self.env.org_id, "connectorId": self.env.kb_id}) is True
+        await runs_end()
+
+    async def by_the_loop(self, now_ms: int) -> None:
+        reconciler = StorageReleaseReconciler(
+            logger=MagicMock(), graph_provider=self.env.graph, config_service=self.config, lock=FakeLock(), now_ms=lambda: now_ms,
+            start_connector_delete=storage_release._connector_delete_starter(self.logger, self.container, self.env.graph),
+            lease_held=AsyncMock(return_value=False),
+        )
+        assert await reconciler.tick() == "started"
+        await runs_end()
 
 
-async def test_an_admin_connector_delete_whose_answer_was_lost_cleans_its_vectors(env, deleting, monkeypatch) -> None:
-    await _as_drive_connector(env)
-    sent: list[dict] = []
-    container = MagicMock()
-    container.config_service.return_value = deleting.config
+@pytest.fixture
+async def connector_delete(env, deleting, monkeypatch) -> ConnectorDelete:
+    await _seed(env)
+    await env.graph.update_node(env.kb_id, APPS, {"type": "Drive", "status": "DELETING"})
+    return ConnectorDelete(env, deleting, monkeypatch)
 
-    async def send_message(topic: str, message: dict, **_kw: object) -> bool:
-        sent.append(message)
-        return True
 
-    container.messaging_producer.send_message = send_message
-    logger = MagicMock()
-    service = EventService(logger, container, env.graph)
-    monkeypatch.setattr(service, "_await_remote_sync_stop", AsyncMock(return_value=True))
-    freed = AsyncMock()
-    monkeypatch.setattr(es_module, "free_lane_of_deleted_connector", freed)
+async def test_a_connector_delete_whose_answer_was_lost_cleans_its_vectors(env, connector_delete, monkeypatch) -> None:
     lose_commit_reply(env, monkeypatch)
 
-    handled = await service._handle_delete("drive", {"orgId": env.org_id, "connectorId": env.kb_id})
+    await connector_delete.by_event()
 
-    assert handled is True and await kb_doc(env) is None and await survivors(env) == []
-    assert vector_cleanup(sent, env.kb_id) == gone_cleanup(env, "Drive")
-    freed.assert_awaited_once()
+    assert await kb_doc(env) is None and await survivors(env) == []
+    assert vector_cleanup(connector_delete.sent, env.kb_id) == gone_cleanup(env, "Drive")
+    connector_delete.freed.assert_awaited_once()
+    logger = connector_delete.logger
     # A tagged app: the real read returns the stored membership flags, so no untagged ERROR.
     assert not [c for c in logger.error.call_args_list if "membership arrays" in c.args[0]], logger.error.call_args_list
 
 
 def rival_delete_first(env_: IT.Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A redelivered delete event finishes the connector between the finisher's read and its own cascade."""
+    """A delete event an earlier version handles finishes the connector between the run's read and its own cascade."""
     real = env_.graph.delete_connector_instance
 
     async def rival_then_own(**kw: object) -> dict:
@@ -906,31 +1039,16 @@ def rival_delete_first(env_: IT.Env, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("fault", [lose_commit_reply, rival_delete_first], ids=["lost_reply", "rival_first"])
-async def test_the_connector_finisher_of_a_connector_that_is_gone_cleans_its_vectors(env, deleting, monkeypatch, fault) -> None:
-    await _as_drive_connector(env)
-    await storage_release.record_pending_storage_release(deleting.config, org_id=env.org_id, connector_id=env.kb_id)
-    (intent,) = await storage_release.list_pending_storage_releases(deleting.config)
-    sent: list[dict] = []
-
-    async def publish_event(_topic: str, event: dict) -> bool:
-        sent.append(event)
-        return True
-
-    freed = AsyncMock()
-    monkeypatch.setattr(storage_release, "free_lane_of_deleted_connector", freed)
-    reconciler = StorageReleaseReconciler(
-        logger=MagicMock(), graph_provider=env.graph, config_service=deleting.config, lock=FakeLock(),
-        now_ms=lambda: intent["requestedAt"] + GRACE_MS + 1,
-        finish_connector_delete=storage_release._connector_finisher(MagicMock(), env.graph, SimpleNamespace(publish_event=publish_event)),
-        lease_held=AsyncMock(return_value=False),
-    )
+async def test_a_connector_delete_the_loop_resumes_cleans_its_vectors_when_it_is_gone(env, connector_delete, monkeypatch, fault) -> None:
+    await storage_release.record_pending_storage_release(connector_delete.config, org_id=env.org_id, connector_id=env.kb_id)
+    (intent,) = await storage_release.list_pending_storage_releases(connector_delete.config)
     fault(env, monkeypatch)
 
-    assert await reconciler.tick() == "deleted"
+    await connector_delete.by_the_loop(now_ms=intent["requestedAt"] + GRACE_MS + 1)
 
     assert await kb_doc(env) is None and await survivors(env) == []
-    assert vector_cleanup(sent, env.kb_id) == gone_cleanup(env, None)
-    freed.assert_awaited_once()
+    assert vector_cleanup(connector_delete.sent, env.kb_id) == gone_cleanup(env, "Drive")
+    connector_delete.freed.assert_awaited_once()
 
 
 # ---- KB rename while pushes are open -------------------------------------------------------------------------

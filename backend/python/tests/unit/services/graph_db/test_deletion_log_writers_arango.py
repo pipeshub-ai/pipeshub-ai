@@ -23,6 +23,7 @@ import pytest
 
 APP = Path(__file__).resolve().parents[4] / "app"
 PROVIDER = APP / "services/graph_db/arango/arango_http_provider.py"
+STEPS = APP / "services/graph_db/arango/connector_delete.py"
 
 _LOGGED = {"RECORDS", "RECORD_GROUPS", "APPS"}
 _REMOVE = re.compile(r"\bREMOVE\s+\S+?\s+IN\s+(@@\w+|\{[^}]+\}|\w+)")
@@ -42,6 +43,7 @@ NOT_LOGGED: dict[str, str] = {
     "_sweep_orphan_type_docs_for_org": "type documents (files, mails, tickets, ...): their record is logged where it is removed",
     "batch_delete_edges": _EDGES,
     "delete_all_edges_for_node": _EDGES,
+    "delete_access_edges_of_missing_records": _EDGES,
     "delete_dangling_edges": _EDGES,
     "delete_edge": _EDGES,
     "delete_edges_between_collections": _EDGES,
@@ -157,6 +159,29 @@ def test_every_arango_statement_that_removes_a_record_group_or_app_logs_it() -> 
     assert unlogged_removers(PROVIDER.read_text(encoding="utf-8")) == []
 
 
+def _ends_at_its_row(statement: str) -> bool:
+    """Whether nothing follows the row's fragment: the fragment is a LET, and ArangoDB refuses a statement that ends with one."""
+    _before, row, after = statement.rpartition("_aql_log_removed(")
+    return bool(row) and not re.search(r"\bRETURN\b", after)
+
+
+def test_every_arango_statement_with_a_row_goes_on_after_it() -> None:
+    with_row = [(name, s) for name, found in _statements(PROVIDER.read_text(encoding="utf-8")).items() for s in found if "_aql_log_removed(" in s]
+    assert with_row
+    assert [name for name, s in with_row if _ends_at_its_row(s)] == []
+
+
+@pytest.mark.parametrize(("tail", "refused"), [("", True), (" RETURN 1", False)])
+def test_a_planted_statement_that_ends_at_its_row_is_caught(tail: str, refused: bool) -> None:
+    assert _ends_at_its_row("FOR a IN apps REMOVE a IN apps {_aql_log_removed(APPS)}" + tail) is refused
+
+
+def test_the_steps_of_a_connector_delete_remove_without_a_row_only_where_the_connector_has_one() -> None:
+    """One row for the whole connector is written before the first step (``test_connector_delete_steps.py``). The other two
+    remove the delete's own notes and the records' resolved values."""
+    assert unlogged_removers(STEPS.read_text(encoding="utf-8")) == ["_drop_notes", "_empty_loose", "_remove_keys"]
+
+
 def test_every_listed_function_still_removes_something() -> None:
     functions = _functions(PROVIDER.read_text(encoding="utf-8"))
     stale = [name for name in NOT_LOGGED if name not in functions or not _REMOVE.search(functions[name])]
@@ -197,6 +222,8 @@ _REPLACE_MODE = re.compile(r"""overwriteMode\W{0,6}replace|overwrite_mode\s*=\s*
 REPLACES: dict[tuple[str, str], str] = {
     ("services/graph_db/arango/arango_http_provider.py", "migrate_legacy_relation_edge"):
         "folds one edge collection into another: edges, never records",
+    ("services/graph_db/arango/arango_http_provider.py", "lock_nodes"):
+        "each document by itself, whole: its counter and claims are part of what is written back",
     ("modules/named_entities/graph_ops.py", "*"): "named-entity value documents, never records",
 }
 

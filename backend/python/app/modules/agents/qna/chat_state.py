@@ -9,7 +9,10 @@ from typing_extensions import TypedDict
 from app.config.configuration_service import ConfigurationService
 from app.modules.agents.chat_extension import get_chat_extension
 from app.modules.agents.context.named_sources import PICKED_SOURCES_KEY
-from app.modules.agents.context.told_files import PICKED_FILES_KEY
+from app.modules.agents.context.told_files import (
+    PICKED_FILES_KEY,
+    THIS_RUN_FILES_KEY,
+)
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.code_graph.connectors import agent_knowledge_has_code_connector
 from app.modules.retrieval.retrieval_service import RetrievalService
@@ -231,6 +234,7 @@ class ChatState(TypedDict):
     virtual_record_id_to_result: dict[str, dict[str, Any]] | None  # Mapping for citations
     known_record_ids: set[str] | None  # Record IDs the model has been shown — see remember_record_ids()
     known_record_names: dict[str, str] | None  # The same ids with their names, in the order shown (latest last)
+    known_node_names: dict[str, str] | None  # Apps, groups and paths shown — see remember_shown_nodes()
     retrieved_by: dict[str, Any] | None  # Which layer found each record — see modules/retrieval/provenance.py
     usage_ledger: Any | None  # Per-request LLM usage — see agents/agent_loop/protocol/run_usage.py
     record_label_to_uuid_map: dict[str, str] | None  # Mapping from R-labels (e.g. "R1") to virtual_record_ids
@@ -286,6 +290,8 @@ class ChatState(TypedDict):
     # The request's own Authorization, for a tool that acts in Node as this person (`schedule_create`). Taken out
     # of the state by `AgentContext.from_chat_state`, so it is never kept with it.
     node_authorization: str | None
+    # False for an OAuth token or PAT without `skill:write`: the run is not offered `skill_manage`.
+    can_write_skills: bool
 
 def _build_tool_to_toolset_map(toolsets: list[dict[str, Any]]) -> dict[str, str]:
     """
@@ -506,6 +512,25 @@ def remember_record_ids(
         shown[rid] = (names or {}).get(rid) or previous
 
 
+def remember_shown_nodes(state: ChatState | dict[str, Any] | None, names: Mapping[str, str]) -> None:
+    """Note the ids, with their names ("" when not known), of nodes the model was shown that
+    `remember_record_ids` does not hold: apps, record groups, and the path to an opened node.
+
+    Kept apart from `known_record_names` because no fetch can read most of them; navigate opens them all, and
+    points back at them when a node_id names nothing (`knowledge_graph/ops/id_recovery.py`). As there, the first
+    id of a call counts as the most recent, and only tools that applied the user's permissions may write here.
+    """
+    if state is None:
+        return
+    shown = state.get("known_node_names")
+    if not isinstance(shown, dict):
+        shown = {}
+        state["known_node_names"] = shown
+    for node_id in reversed([node_id for node_id in names if node_id]):
+        previous = shown.pop(node_id, "")
+        shown[node_id] = names[node_id] or previous
+
+
 def remember_shown_results(
     state: ChatState | dict[str, Any] | None,
     results: Iterable[dict[str, Any]],
@@ -724,6 +749,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "agent_knowledge": agent_knowledge,
         PICKED_SOURCES_KEY: chat_query.get("pickedSourceIds"),
         PICKED_FILES_KEY: chat_query.get("pickedFileIds"),
+        THIS_RUN_FILES_KEY: bool(chat_query.get("thisRunFilesOnly")),
         "agent_skills": chat_query.get("skills"),
         "agent_owner_key": chat_query.get("agentOwnerKey"),
         "connector_configs": chat_query.get("connector_configs") or {},
@@ -798,6 +824,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "virtual_record_id_to_result": {},
         "known_record_ids": set(),
         "known_record_names": {},
+        "known_node_names": {},
         "record_label_to_uuid_map": {},
         "qna_message_content": None,
         "blob_store": BlobStorage(logger=logger, config_service=config_service, graph_provider=graph_provider),
@@ -857,4 +884,5 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "tool_approval": chat_query.get("toolApproval"),
         "schedule_firing": chat_query.get("scheduleFiring"),
         "node_authorization": chat_query.get("nodeAuthorization"),
+        "can_write_skills": chat_query.get("canWriteSkills", True) is not False,
     }

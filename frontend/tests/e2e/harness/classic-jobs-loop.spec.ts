@@ -186,6 +186,8 @@ test('CJ-E2: a job that asks reads Needs you; the dot, the badge and the Needs y
   // The link names the ask; the chat takes `ask` out of the URL once it has brought the card into view.
   const review = row.getByRole('link', { name: 'Review in chat' });
   await expect(review).toHaveAttribute('href', new RegExp(`[?&]ask=${escapeRegExp(ask)}(&|$)`));
+  // The row is drawn from the asks; the link names the job once the page has read the jobs too.
+  await expect(review).toHaveAttribute('href', new RegExp(`[?&]job=${jobRunId}(&|$)`), { timeout: 30_000 });
   await review.click();
   await expect(page).toHaveURL(new RegExp(`conversationId=${conversationId}`));
   await expect(page).toHaveURL(new RegExp(`[?&]job=${jobRunId}(&|$)`));

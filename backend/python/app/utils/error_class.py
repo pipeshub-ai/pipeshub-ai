@@ -118,12 +118,16 @@ def key_refusal_level(exc: BaseException, error_class: str | None = None) -> int
     return None
 
 
-# A gRPC status (Qdrant's default transport), as the HTTP status it stands for: read by the same table, so one store's
-# outage is classed the same whichever wire it came over. CANCELLED is a cancellation, classed before this.
+# A gRPC status (Qdrant's default transport), as the HTTP status it stands for: read by the same table, so a store's
+# outage is classed as it would be over HTTP. CANCELLED is a store that stopped answering: grpc.aio, Qdrant's transport,
+# raises our own cancellation as asyncio.CancelledError, so its CANCELLED is the other side's (sync gRPC, as etcd3 uses,
+# also reports our own channel close as CANCELLED, but etcd3_store wraps its reads and writes first). A refused key or
+# permission (UNAUTHENTICATED, PERMISSION_DENIED) is left out: from our own store it is our configuration, which stays
+# internal, as a refused Redis password does.
 _GRPC_HTTP_STATUS = {
-    "INVALID_ARGUMENT": 400, "FAILED_PRECONDITION": 400, "OUT_OF_RANGE": 400, "UNAUTHENTICATED": 401,
-    "PERMISSION_DENIED": 403, "NOT_FOUND": 404, "ALREADY_EXISTS": 409, "ABORTED": 409, "RESOURCE_EXHAUSTED": 429,
-    "INTERNAL": 500, "DATA_LOSS": 500, "UNAVAILABLE": 503, "DEADLINE_EXCEEDED": 504,
+    "INVALID_ARGUMENT": 400, "FAILED_PRECONDITION": 400, "OUT_OF_RANGE": 400, "NOT_FOUND": 404,
+    "ALREADY_EXISTS": 409, "ABORTED": 409, "RESOURCE_EXHAUSTED": 429, "INTERNAL": 500, "DATA_LOSS": 500,
+    "CANCELLED": 503, "UNAVAILABLE": 503, "DEADLINE_EXCEEDED": 504,
 }
 
 
@@ -238,7 +242,7 @@ def _classify_link(link: BaseException) -> str | None:
     if stamped in ERROR_CLASSES:
         return stamped
     grpc_status = _grpc_status_name(link)
-    if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)) or grpc_status == "CANCELLED":
+    if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
         return "cancelled"
     # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
     # an upstream fault, whatever status this SDK reports it with.
@@ -311,6 +315,26 @@ def classify_error(exc_or_status: BaseException | int) -> str:
     except Exception:
         pass
     return "internal"
+
+
+def google_sign_in_class(exc: BaseException) -> str | None:
+    """``auth_expired`` or ``misconfigured`` when Google's token endpoint refused the credential behind ``exc``, else None.
+
+    For a connector's background task only, whose credential is its owner's. :func:`classify_error` leaves the same error ``internal``: a
+    Vertex AI model raises it for a refused service account key, which can be ours and must alert. Never raises."""
+    with contextlib.suppress(Exception):      # an exception whose own attributes raise: log_failure falls back by itself
+        for link in _chain(exc):
+            if _classify_link(link) is not None:      # the first decisive link wins, as in classify_error
+                return None
+            if isinstance(link, _types("google.auth.exceptions", "RefreshError")):
+                # google-auth keeps the endpoint's answer beside the message: RefreshError(text, body).
+                code = next((arg.get("error") for arg in link.args if isinstance(arg, dict)), None)
+                if not isinstance(code, str) or not code:
+                    return None
+                if code.lower() in CLIENT_REJECTED_ERROR_CODES:
+                    return "misconfigured"
+                return "auth_expired" if is_permanent_grant_rejection(str(link), code) else None
+    return None
 
 
 _RETRY_LATER = frozenset({"unavailable", "timeout"})

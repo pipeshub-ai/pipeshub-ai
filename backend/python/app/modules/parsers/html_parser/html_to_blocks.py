@@ -677,7 +677,7 @@ def _is_generic_label(text: str | None) -> bool:
 
 
 def _pixel_size(value: str | None) -> int | None:
-    match = re.match(r"\s*(\d+)(?:\.\d+)?\s*(?:px)?\s*$", value or "")
+    match = re.match(r"\s*(\d+)(?:\.\d+)?\s*(?:px\s*)?$", value or "")
     return int(match.group(1)) if match else None
 
 

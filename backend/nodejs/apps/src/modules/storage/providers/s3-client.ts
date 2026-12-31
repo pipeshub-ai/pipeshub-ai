@@ -17,6 +17,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import type { Readable } from 'stream';
 import { Logger } from '../../../libs/services/logger.service';
 import { signedLinkLifetimeSeconds } from '../utils/signed-link-lifetime';
 
@@ -42,9 +43,10 @@ export interface S3Service {
   deleteObject(params: { Bucket: string; Key: string }): {
     promise: () => Promise<unknown>;
   };
-  getObject(params: { Bucket: string; Key: string }): {
+  getObject(params: { Bucket: string; Key: string; Range?: string }): {
     promise: () => Promise<{ Body?: Buffer }>;
   };
+  getObjectStream(params: { Bucket: string; Key: string }): Promise<Readable>;
   createMultipartUpload(params: {
     Bucket: string;
     Key: string;
@@ -81,7 +83,13 @@ export interface S3Service {
       NextContinuationToken?: string;
     }>;
   };
-  copyObject(params: { Bucket: string; CopySource: string; Key: string }): {
+  copyObject(params: {
+    Bucket: string;
+    CopySource: string;
+    Key: string;
+    MetadataDirective?: 'COPY' | 'REPLACE';
+    ContentType?: string;
+  }): {
     promise: () => Promise<unknown>;
   };
   getSignedUrlPromise(
@@ -95,6 +103,8 @@ export interface S3ServiceConfig {
   accessKeyId?: string;
   secretAccessKey?: string;
   forcePathStyle?: boolean;
+  /** Instead of the storage endpoint: only to sign links a client will use. */
+  endpoint?: string;
 }
 
 function annotateError(error: unknown): never {
@@ -250,6 +260,69 @@ export function resolveStorageS3ForcePathStyle(): boolean {
   return value === 'true' || value === '1';
 }
 
+/** The address clients reach the store at, when it differs from the one PipesHub uses. */
+export const STORAGE_S3_PUBLIC_ENDPOINT_ENV =
+  'PIPESHUB_STORAGE_S3_PUBLIC_ENDPOINT';
+
+const warnedUploadAddress = new Set<string>();
+
+/** Test hook: lets a test see the upload address warnings again. */
+export function resetUploadAddressWarnings(): void {
+  warnedUploadAddress.clear();
+}
+
+function warnUploadAddress(message: string): void {
+  if (warnedUploadAddress.has(message)) return;
+  warnedUploadAddress.add(message);
+  Logger.getInstance({ service: 'S3Client' }).warn(message, {
+    variable: STORAGE_S3_PUBLIC_ENDPOINT_ENV,
+  });
+}
+
+/** A loopback address or a one-word host name: reachable only from where PipesHub runs. */
+function looksInternal(endpoint: string): boolean {
+  try {
+    const { hostname } = new URL(endpoint);
+    return (
+      hostname === 'localhost' ||
+      hostname === '[::1]' ||
+      hostname.startsWith('127.') ||
+      !/[.:]/.test(hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The endpoint upload links are signed for: undefined to use the storage
+ * endpoint, null when the setting is not an address, so that no link is signed.
+ */
+export function resolveStorageS3PublicEndpoint(): string | null | undefined {
+  const value = envValue(STORAGE_S3_PUBLIC_ENDPOINT_ENV);
+  if (value === undefined) {
+    const own = resolveStorageS3Endpoint();
+    if (own !== undefined && looksInternal(own)) {
+      warnUploadAddress(
+        'Upload links use the storage endpoint, which looks internal; clients outside may not reach it. Set the public storage endpoint variable.',
+      );
+    }
+    return undefined;
+  }
+  const protocol = URL.canParse(value) ? new URL(value).protocol : '';
+  if (protocol === 'https:') return stripTrailingSlashes(value);
+  if (protocol === 'http:') {
+    warnUploadAddress(
+      'The public storage endpoint uses plain http, so uploaded files are not encrypted on the way.',
+    );
+    return stripTrailingSlashes(value);
+  }
+  warnUploadAddress(
+    'The public storage endpoint is not an http or https address, so upload links cannot be signed.',
+  );
+  return null;
+}
+
 /**
  * Where the client sends requests: the storage endpoint (`resolveStorageS3Endpoint`,
  * unset on AWS) and whether the bucket goes in the path instead of the host name.
@@ -270,7 +343,9 @@ export function s3Addressing(forcePathStyle?: boolean): {
 }
 
 export function createS3Service(config: S3ServiceConfig): S3Service {
-  const { endpoint, forcePathStyle } = s3Addressing(config.forcePathStyle);
+  const addressing = s3Addressing(config.forcePathStyle);
+  const { forcePathStyle } = addressing;
+  const endpoint = config.endpoint ?? addressing.endpoint;
   const accessKeyId = nonEmpty(config.accessKeyId);
   const secretAccessKey = nonEmpty(config.secretAccessKey);
   const proxy = envProxyAgentOptions();
@@ -334,6 +409,13 @@ export function createS3Service(config: S3ServiceConfig): S3Service {
         return { Body: undefined };
       });
     },
+    async getObjectStream(params) {
+      const response = await send<GetObjectCommandOutput>(
+        client,
+        new GetObjectCommand(params),
+      );
+      return response.Body as Readable;
+    },
     createMultipartUpload(params) {
       return promised(() =>
         send(client, new CreateMultipartUploadCommand(params)),
@@ -391,7 +473,13 @@ export function createS3Service(config: S3ServiceConfig): S3Service {
         throw new Error(`Unsupported presign operation: ${operation}`);
       }
       try {
-        return await getSignedUrl(client, command as never, { expiresIn });
+        return await getSignedUrl(client, command as never, {
+          expiresIn,
+          // A checksum moved to the query string is not checked against the body.
+          ...('ChecksumSHA256' in input && {
+            unhoistableHeaders: new Set(['x-amz-checksum-sha256']),
+          }),
+        });
       } catch (error) {
         annotateError(error);
       }

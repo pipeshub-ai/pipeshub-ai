@@ -237,6 +237,28 @@ async def test_the_type_nodes_a_connector_delete_collects_are_named_by_their_col
     assert set(asked) == {collection_to_label(c) for c in RECORD_TYPE_COLLECTION_MAPPING.values()}
 
 
+@pytest.mark.asyncio
+async def test_the_orphan_sweep_filters_code_files_on_both_properties_of_their_org_index() -> None:
+    """The (orgId, id) index serves only a query on both; the other type labels have no such index and keep the org filter alone."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.config.constants.neo4j import collection_to_label
+
+    p = Neo4jProvider.__new__(Neo4jProvider)
+    p.logger = MagicMock()
+    p.client = MagicMock(execute_query=AsyncMock(return_value=[]))
+
+    assert await p._sweep_orphan_type_docs_for_org("org") == 0
+
+    by_org = [c for c in p.client.execute_query.await_args_list if "{orgId: $org_id}" in c.args[0]]
+    assert len(by_org) == len(p._record_type_labels())
+    assert all(c.kwargs["parameters"] == {"org_id": "org"} for c in by_org)
+    assert all("NOT EXISTS { MATCH (:Record {id: t.id}) }" in c.args[0] for c in by_org)
+    assert all("AND NOT EXISTS { MATCH (:Record)-[:IS_OF_TYPE]->(t) }" in c.args[0] for c in by_org)
+    code_file = collection_to_label(CollectionNames.CODE_FILES.value)
+    assert [c.args[0].split("`")[1] for c in by_org if "WHERE t.id > '' AND NOT EXISTS" in c.args[0]] == [code_file]
+    assert any("ON (n.orgId, n.id)" in q and f"(n:{code_file})" in q for q in p._generate_performance_indexes())
+
+
 def _batch_provider(errors: list[BaseException]) -> tuple[Neo4jProvider, AsyncMock]:
     p = Neo4jProvider.__new__(Neo4jProvider)
     p.logger = MagicMock()
@@ -278,6 +300,115 @@ async def test_the_batch_retry_is_bounded_and_ignores_other_errors() -> None:
     p, execute = _batch_provider([RuntimeError("syntax")])
     assert await p._delete_nodes_by_keys(None, ["a"], "records", retry_conflicts=True) == (0, 1)
     assert execute.await_count == 1
+
+
+MEMORY_CODES = [
+    "Neo.TransientError.General.MemoryPoolOutOfMemoryError",
+    "Neo.TransientError.General.TransactionMemoryLimit",
+    "Neo.TransientError.General.TransactionOutOfMemoryError",
+]
+
+
+def _memory_bound_provider(
+    fits: int, code: str = MEMORY_CODES[0], heavy: str | None = None, links: float = 0,
+) -> tuple[Neo4jProvider, list[int], set[str]]:
+    """A server that refuses a delete of more than ``fits`` nodes, or of any that includes ``heavy`` while it has ``links``."""
+    p = Neo4jProvider.__new__(Neo4jProvider)
+    p.logger = MagicMock()
+    sizes: list[int] = []
+    gone: set[str] = set()
+
+    async def execute(_query: str, *, parameters: dict, txn_id: str | None = None) -> list[dict]:
+        nonlocal links
+        keys = parameters["keys"]
+        if "links" in parameters:
+            assert keys == [heavy], "only a node that does not fit alone loses its links first"
+            cut = min(links, parameters["links"])
+            links -= cut
+            return [{"deleted": cut}]
+        sizes.append(len(keys))
+        if len(keys) > fits or (heavy in keys and links):
+            raise Neo4jError._hydrate_neo4j(code=code, message="memory limit reached")
+        gone.update(keys)
+        return [{"deleted_count": len(keys)}]
+
+    p.client = MagicMock(execute_query=execute)
+    return p, sizes, gone
+
+
+@pytest.mark.asyncio
+async def test_a_large_connectors_records_go_in_batches_the_server_has_memory_for() -> None:
+    p, sizes, gone = _memory_bound_provider(fits=500)
+    keys = [f"r{i}" for i in range(1200)]
+
+    assert await p._delete_nodes_by_keys("txn", keys, "records", retry_conflicts=True) == (1200, 0)
+    assert sizes == [500, 500, 200] and gone == set(keys)
+    p.logger.error.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", MEMORY_CODES)
+async def test_a_batch_refused_for_memory_is_split_until_it_fits(code: str) -> None:
+    p, sizes, gone = _memory_bound_provider(fits=3, code=code)
+    keys = [f"r{i}" for i in range(10)]
+
+    assert await p._delete_nodes_by_keys("txn", keys, "records", retry_conflicts=True) == (10, 0)
+    assert sizes == [10, 5, 2, 3, 5, 2, 3] and gone == set(keys)
+    p.logger.error.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_single_node_refused_for_memory_loses_its_links_first() -> None:
+    """A group with 60,000 members: no batch size makes its delete fit. Before, every attempt ended at that node."""
+    p, sizes, gone = _memory_bound_provider(fits=4, heavy="r0", links=60_000)
+    keys = [f"r{i}" for i in range(8)]
+
+    assert await p._delete_nodes_by_keys("txn", keys, "groups", 4, retry_conflicts=True) == (8, 0)
+    assert sizes == [4, 2, 1, 1, 1, 2, 4] and gone == set(keys)
+    p.logger.error.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_single_node_still_refused_is_the_only_one_of_its_batch_that_stays(no_wait) -> None:
+    p, sizes, gone = _memory_bound_provider(fits=4, heavy="r0", links=float("inf"))
+    p._unlink = AsyncMock()
+    keys = [f"r{i}" for i in range(8)]
+
+    assert await p._delete_nodes_by_keys("txn", keys, "records", 4, retry_conflicts=True) == (7, 1)
+    p._unlink.assert_awaited_once()
+    assert sizes == [4, 2, *[1] * (CASCADE_ATTEMPTS + 1), 1, 2, 4] and gone == set(keys) - {"r0"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("links_refused", [False, True], ids=["the nodes are refused", "their links are refused too"])
+async def test_a_server_with_no_memory_left_is_waited_for_once_and_not_asked_for_every_node(no_wait, links_refused: bool) -> None:
+    p, sizes, gone = _memory_bound_provider(fits=0)
+    p._unlink = AsyncMock(side_effect=Neo4jError._hydrate_neo4j(code=MEMORY_CODES[0], message="limit") if links_refused else None)
+    keys = [f"r{i}" for i in range(500)]
+
+    assert await p._delete_nodes_by_keys("txn", keys, "records", retry_conflicts=True) == (0, 1)
+    assert no_wait.await_count == CASCADE_ATTEMPTS - 1 and len(sizes) < 50 and not gone
+    assert 10 <= p._unlink.await_count < 10 + CASCADE_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_inside_a_callers_transaction_is_not_split() -> None:
+    """The refusal ended the transaction: only its owner can run it again."""
+    p, sizes, _ = _memory_bound_provider(fits=1)
+
+    assert await p._delete_nodes_by_keys("txn", ["a", "b"], "records") == (0, 1)
+    assert sizes == [2]
+
+
+@pytest.mark.asyncio
+async def test_the_type_nodes_named_like_a_record_are_deleted_in_batches() -> None:
+    p = Neo4jProvider.__new__(Neo4jProvider)
+    p.client = MagicMock(execute_query=AsyncMock(side_effect=lambda _q, parameters, **_: [{"rid": k} for k in parameters["keys"]]))
+    p._record_type_labels = MagicMock(return_value=["File", "Mail"])
+
+    assert await p._delete_type_docs_matching_record_keys("txn", ["a", "b", "c"], batch_size=2) == 6
+    sent = [c.kwargs["parameters"]["keys"] for c in p.client.execute_query.await_args_list]
+    assert sent == [["a", "b"], ["c"], ["a", "b"], ["c"]]
 
 
 @pytest.mark.asyncio

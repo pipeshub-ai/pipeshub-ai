@@ -88,10 +88,23 @@ def current_coordinator() -> Iterator[StubCoordinator]:
 @contextlib.contextmanager
 def at_capacity() -> Iterator[StubCoordinator]:
     """Make the installed stub answer AT_CAPACITY."""
+    with _answering("AT_CAPACITY") as stub:
+        yield stub
+
+
+@contextlib.contextmanager
+def held_elsewhere() -> Iterator[StubCoordinator]:
+    """Make the installed stub answer HELD_ELSEWHERE."""
+    with _answering("HELD_ELSEWHERE") as stub:
+        yield stub
+
+
+@contextlib.contextmanager
+def _answering(admission: str) -> Iterator[StubCoordinator]:
     from app.connectors.core.sync.sync_coordinator import Admission
 
     stub = current()
-    stub.admission = Admission.AT_CAPACITY
+    stub.admission = Admission[admission]
     try:
         yield stub
     finally:

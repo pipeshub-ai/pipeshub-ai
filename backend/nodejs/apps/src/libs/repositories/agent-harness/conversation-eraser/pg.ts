@@ -72,6 +72,11 @@ export class PgHarnessConversationEraser
         orgId,
         listed,
         (recordIds) => repo.markAttachmentsRemoved(orgId, sessionId, recordIds),
+        (recordIds, ownerId) =>
+          repo.listCarriedAttachments(orgId, recordIds, sessionId, {
+            liveOnly: true,
+            ownerOf: new Map(recordIds.map((id) => [id, ownerId])),
+          }),
         (recordIds) =>
           repo.listCarriedAttachments(orgId, recordIds, sessionId, {
             liveOnly: true,

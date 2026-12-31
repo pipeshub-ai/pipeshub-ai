@@ -112,6 +112,29 @@ function writeFileAtomic(filePath: string, content: string): void {
   fs.renameSync(tmp, filePath);
 }
 
+/**
+ * The path of `fileName` directly inside `baseDir`. Throws unless the resolved
+ * file is a child of `baseDir` under exactly that name. The name has to match
+ * because Windows reads `C:x.json` as "x.json on drive C:", so two different
+ * names could otherwise reach the same file. `pathImpl` lets a test check the
+ * Windows rules on any platform.
+ */
+export function directChildPath(
+  baseDir: string,
+  fileName: string,
+  pathImpl: Pick<typeof path.posix, 'resolve' | 'relative' | 'dirname'> = path,
+): string {
+  const base = pathImpl.resolve(baseDir);
+  // Safe: the check below rejects any name that does not resolve to that same name directly inside `base`.
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
+  const target = pathImpl.resolve(base, fileName);
+  const rel = pathImpl.relative(base, target);
+  if (!rel || rel === '..' || rel !== fileName || pathImpl.dirname(rel) !== '.') {
+    throw new Error(`journal file name must stay inside the journal directory: ${JSON.stringify(fileName)}`);
+  }
+  return target;
+}
+
 export class LocalSyncJournal {
   private baseDir: string;
 
@@ -120,18 +143,24 @@ export class LocalSyncJournal {
     ensureDir(this.baseDir);
   }
 
+  /** The one place a journal file path is built. */
+  private fileInBaseDir(fileName: string): string {
+    return directChildPath(this.baseDir, fileName);
+  }
+
   getJournalPath(connectorId: string): string {
-    return path.join(this.baseDir, `${connectorFileSegment(connectorId)}.jsonl`);
+    return this.fileInBaseDir(`${connectorFileSegment(connectorId)}.jsonl`);
   }
 
   getCursorPath(connectorId: string): string {
-    return path.join(this.baseDir, `${connectorFileSegment(connectorId)}.cursor.json`);
+    return this.fileInBaseDir(`${connectorFileSegment(connectorId)}.cursor.json`);
   }
 
   getMetaPath(connectorId: string): string {
     // keep backward-compatible filename (non-segmented) since existing installs
     // have already written <connectorId>.meta.json
-    return path.join(this.baseDir, `${connectorId}.meta.json`);
+    if (/[\\/]/.test(connectorId)) throw new Error('connectorId must not contain a path separator');
+    return this.fileInBaseDir(`${connectorId}.meta.json`);
   }
 
   /**

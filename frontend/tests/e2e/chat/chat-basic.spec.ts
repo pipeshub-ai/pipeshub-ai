@@ -166,12 +166,9 @@ test.describe('Chat — page structure', () => {
         : route.continue(),
     );
     await page.reload();
-    await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible({ timeout: 15_000 });
-    const recents = page.getByText('Recents', { exact: true });
-    await expect(recents).toBeVisible();
-    const listed = page.getByText(title, { exact: true }).first();
-    if (!(await listed.isVisible())) await recents.click();
-    await expect(listed).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('button', { name: 'Hide sidebar' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('Your chats', { exact: true })).toBeVisible();
+    await expect(page.getByText(title, { exact: true }).first()).toBeVisible({ timeout: 10_000 });
   });
 
   test('model selector button is visible in the toolbar', async ({ page }) => {

@@ -283,9 +283,16 @@ class TestPermissionSchemeGaps:
         ds.get_permission_scheme_grants_v2.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_application_role_bare_grants_all_licensed_users(self):
+    @pytest.mark.parametrize(("roles", "unread", "granted"), [
+        ({"software": ["devs", "staff"], "servicedesk": ["agents", "staff"]}, False, ["devs", "staff", "agents"]),
+        ({"software": ["devs"]}, True, ["devs"]),
+        ({}, True, []),
+        ({}, False, []),
+    ])
+    async def test_any_logged_in_user_is_every_application_role_group_never_the_org(self, roles, unread, granted):
         conn = _make_connector()
         conn.data_source = MagicMock()
+        conn._app_roles_unread = unread
         sch = _ok_resp({"id": 1})
         grants = _ok_resp({
             "permissions": [{
@@ -296,13 +303,13 @@ class TestPermissionSchemeGaps:
         ds = MagicMock()
         ds.get_assigned_permission_scheme_v2 = AsyncMock(return_value=sch)
         ds.get_permission_scheme_grants_v2 = AsyncMock(return_value=grants)
+        mapping = {key: [{"groupId": g, "name": g} for g in groups] for key, groups in roles.items()}
 
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(return_value=ds)):
-            perms = await conn._fetch_project_permission_scheme("PROJ", {})
+            perms = await conn._fetch_project_permission_scheme("PROJ", mapping)
 
-        assert len(perms) == 1
-        assert perms[0].entity_type == EntityType.ORG
-        assert perms[0].external_id == "all_licensed_users"
+        assert [(p.entity_type, p.external_id) for p in perms] == [(EntityType.GROUP, g) for g in granted]
+        assert conn._project_access_may_be_partial("PROJ") is unread, "a union missing a role is not the whole list"
 
     @pytest.mark.asyncio
     async def test_application_role_403_grants_configuring_user(self):
@@ -929,7 +936,8 @@ class TestPerAttachmentFailure:
 
         await conn._keep_stored_records("pid", conn._issues_not_written, close=conn._issues_failed_to_build)
 
-        conn.data_entities_processor.note_kept_records.assert_called_once_with("conn-dc-gaps", ["rec-attachment_2"])
+        noted = [(c.args[1], c.kwargs["access_read"]) for c in conn.data_entities_processor.note_kept_records.call_args_list]
+        assert noted == [(["rec-attachment_2"], False), ([], True)], "kept unread; nothing under a closed issue"
 
     @pytest.mark.asyncio
     async def test_all_attachments_built_writes_them_all(self) -> None:

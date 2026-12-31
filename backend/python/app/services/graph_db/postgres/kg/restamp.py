@@ -265,11 +265,20 @@ async def pending(tx: Tx, org: str) -> list[Job]:
     return [Job(r["id"], r["app_sk"], r["kind"], r["reason"], r["fenced"], r["heartbeat_ms"], r["attempts"], r["cursor"], r["enqueued_ms"]) for r in rows]
 
 
+# Jobs of a whole connector that nobody holds and that a later one of the same connector covers: it restamps every record of the connector after both changes.
+COVERED = """/* pipeshub:kg.queue_covered */ SELECT q.id FROM kg.restamp_queue q WHERE q.org_id = $1 AND q.kind = 'app' AND q.reason <> $3
+    AND (q.claimed_by IS NULL OR q.heartbeat_ms < floor(extract(epoch FROM clock_timestamp()) * 1000) - $2)
+    AND EXISTS (SELECT 1 FROM kg.restamp_queue l WHERE l.org_id = q.org_id AND l.app_sk = q.app_sk AND l.kind = 'app' AND l.reason <> $3 AND l.id > q.id) ORDER BY q.id"""
+
+
 async def claim(db: KernelDB, org: str, worker: str, *, stale_ms: int = STALE_MS) -> Job | None:
     """The oldest job nobody holds (or whose holder stopped touching it), claimed by compare-and-set on its heartbeat. Staleness is judged and the heartbeat written by the database's
-    clock, never the worker's: a worker with a fast clock can neither take a live claim nor leave a heartbeat in the future that would keep the job from being taken again."""
+    clock, never the worker's: a worker with a fast clock can neither take a live claim nor leave a heartbeat in the future that would keep the job from being taken again.
+    A whole connector's restamp that a later one covers is dropped first: a connector whose node changed a hundred times is restamped once."""
     async def go(tx: Tx) -> Job | None:
         """One claim attempt: the first claimable job whose compare-and-set touch wins."""
+        for r in await tx.fetch(COVERED, org, stale_ms, SUBTREE):
+            await KgWriter(tx).queue_done(r["id"])
         rows = await tx.fetch("""/* pipeshub:kg.queue_claimable */ SELECT id, app_sk, kind, reason, fenced, heartbeat_ms, attempts, cursor, enqueued_ms FROM kg.restamp_queue
             WHERE org_id = $1 AND (claimed_by IS NULL OR heartbeat_ms < floor(extract(epoch FROM clock_timestamp()) * 1000) - $2) ORDER BY id LIMIT 8""", org, stale_ms)
         for r in rows:

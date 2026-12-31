@@ -5,11 +5,14 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
+    ROLE_CARRIERS,
     aggregate_value,
     evaluate_all,
     field_value,
     groups,
+    may_be_in_another_group,
     tally,
     unassigned,
 )
@@ -68,6 +71,49 @@ def test_each_field_kind_takes_its_own_operator() -> None:
         q(where=[{"field": "status", "from": "OPEN"}])
     with pytest.raises(ValidationError, match="needs a number field"):
         q(aggregate={"op": "sum", "field": "status"})
+
+
+@pytest.mark.parametrize("held", [
+    {"latest_months": True}, {"_latest_months": True}, {"keep_latest_months": True},
+    {"group_by": {"month": "created", "latest_months": True}},
+])
+def test_a_query_that_names_the_latest_months_is_refused(held: dict) -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        q(**{"group_by": {"month": "created"}, **held})
+
+
+@pytest.mark.parametrize("group_by", [None, {"field": "status"}, {"person_role": "assignee"}])
+def test_only_a_grouping_by_month_keeps_its_latest_months(group_by: dict | None) -> None:
+    query = q(group_by=group_by)
+    with pytest.raises(ValueError, match="grouping by month"):
+        query.keep_latest_months()
+    assert query.latest_months is False
+
+
+def test_a_grouping_by_a_source_field_tells_every_record_of_every_source() -> None:
+    key = "jira/customfield_1"
+    one, two, absent, unread, elsewhere = (_ticket(k) for k in ("one", "two", "absent", "unread", "elsewhere"))
+    one[attr.VALUES], two[attr.VALUES], absent[attr.ABSENT], unread[attr.UNKNOWN] = {key: "High"}, {key: ["A", "B"]}, {key}, {key}
+    rows = [one, two, absent, unread, elsewhere]
+    query = q(group_by={"field": key})
+    assert sorted((g.label, g.count) for g in groups(query, rows)) == [("A", 1), ("B", 1), ("High", 1)]
+    # The unread record may hold any value: told apart from those that hold none (absent, another source's record).
+    assert [(g.label, g.count) for g in unassigned(query, rows)] == [(f"(no {key})", 2), (f"unknown ({key} not read)", 1)]
+
+
+def test_nobody_in_a_role_the_source_writes_is_no_group_not_known() -> None:
+    query = q(group_by={"person_role": "assignee"})
+    nobody = {**_ticket("t1"), "people": []}
+    assert [may_be_in_another_group(query, {**nobody, ROLE_CARRIERS: frozenset(pairs)})
+            for pairs in (["TICKET:ASSIGNED_TO"], ["TICKET:REPORTED_BY"])] == [False, True]
+
+
+def test_a_source_field_not_read_yet_may_put_a_record_in_a_group_not_known() -> None:
+    key = "jira/customfield_1"
+    query = q(group_by={"field": key})
+    known, absent, unread = (_ticket(k) for k in ("known", "absent", "unread"))
+    known[attr.VALUES], absent[attr.ABSENT], unread[attr.UNKNOWN] = {key: "High"}, {key}, {key}
+    assert [may_be_in_another_group(query, row) for row in (known, absent, unread)] == [False, False, True]
 
 
 def test_an_entity_condition_must_be_top_level() -> None:
@@ -139,7 +185,7 @@ def test_deal_outcome_and_sums_skip_unknown_amounts() -> None:
     assert [field_value(r, "deal_outcome") for r in rows] == ["WON", "LOST", "OPEN", "WON"]
     query = q(where=[{"field": "deal_outcome", "in": ["WON"]}], aggregate={"op": "sum", "field": "amount"})
     matched = tally(query, rows).matched
-    assert aggregate_value(query, matched) == (48_000.0, 1)
+    assert aggregate_value(query, matched) == (48_000.0, 1, 0)
 
 
 def test_groups_rank_by_count_and_a_row_counts_for_each_person() -> None:
@@ -340,8 +386,10 @@ class TestRoleCarriers:
     def test_a_type_that_never_carries_the_role_is_a_miss(self) -> None:
         assert self._verdict(self._row("MAIL", frozenset({"TICKET:ASSIGNED_TO"}))) is False
 
-    def test_a_type_that_carries_it_is_unknown(self) -> None:
-        assert self._verdict(self._row("TICKET", frozenset({"TICKET:ASSIGNED_TO"}))) is None
+    def test_a_type_that_carries_it_is_a_miss_with_nobody_in_it_and_unknown_with_somebody_else(self) -> None:
+        row = {**self._row("TICKET", frozenset({"TICKET:ASSIGNED_TO"})), "assigneeStated": False}
+        assert self._verdict(row) is False  # its source names nobody, which is an answer
+        assert self._verdict({**row, "people": [{"role": "ASSIGNED_TO", "id": "p2"}]}) is None  # several may be assigned
 
     def test_without_carriers_it_is_unknown(self) -> None:
         assert self._verdict(self._row("MAIL", None)) is None

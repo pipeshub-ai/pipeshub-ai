@@ -385,9 +385,10 @@ export function AgentScopedResourcesPanel({
    * Omit when the agent never had knowledge (tools-only / retrieval-less agents).
    */
   const showKnowledgeClearedWarning = useMemo(
-    // A source the person can't open leaves nothing to search, though it is still on.
-    () => !hasAnyFilter(openSources(eff)) && hasAnyFilter(defaults),
-    [eff, defaults]
+    // Only for a selection: with nothing narrowed the server searches the stored sources, also those shown here as
+    // ones that can't be opened. In a selection such a source leaves nothing to search, though it is still on.
+    () => scope !== null && !hasAnyFilter(openSources(scope)) && hasAnyFilter(defaults),
+    [scope, defaults]
   );
 
   /** A selection equal to the defaults is stored as "nothing narrowed". */
@@ -759,6 +760,7 @@ export function AgentScopedResourcesPanel({
                   >
                     <Checkbox
                       size="1"
+                      aria-label={subtitle ? `${group.label}, ${subtitle}` : group.label}
                       checked={checkState}
                       onCheckedChange={(v) => {
                         setGroupToolsEnabled(group.fullNames, v === true);
@@ -837,6 +839,7 @@ export function AgentScopedResourcesPanel({
                       <span style={CHECKBOX_ALIGN}>
                         <Checkbox
                           size="1"
+                          aria-label={short}
                           checked={isToolOn(fullName)}
                           onCheckedChange={() => toggleTool(fullName)}
                           onClick={(e) => e.stopPropagation()}

@@ -30,6 +30,7 @@ from app.modules.attributes.keys import KEY_SEPARATOR, is_well_formed
 from app.modules.retrieval.record_fields import (
     FIELDS,
     HIERARCHY_WORDS,
+    VALUE_ALIASES,
     FieldKind,
     Store,
     canonical_field,
@@ -89,7 +90,14 @@ def _field_name(name: object, role_form: Callable[[str], str] | None = None) -> 
         raise ValueError(f"{exc}. {role!r} is a person role, not a field: use {role_form(role)}") from exc
 
 
+# Words that name a role but are neither a field nor a role's other name. ``shared`` is refused here, not read: each
+# source means something else by its shared flag, so no field reads it and the refusal points at the role.
+_ROLE_WORDS: dict[str, str] = {"shared": "shared_with"}
+
+
 def _role_named(name: str) -> str | None:
+    if (word := _ROLE_WORDS.get(name.strip().lower())) is not None:
+        return word
     try:
         return canonical_role(name)
     except ValueError:
@@ -177,10 +185,11 @@ class FieldCondition(_Strict):
             if not self.in_ or self.from_ is not None or self.to is not None:
                 raise ValueError(f"{self.field} takes \"in\": [values]")
             if spec.values:
-                declared = {_value_key(v): v for v in spec.values}
+                declared = {**{_value_key(v): v for v in spec.values}, **VALUE_ALIASES.get(self.field, {})}
                 unknown = {v for v in self.in_ if _value_key(v) not in declared}
                 if unknown:
-                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}")
+                    own = f" (for the source's own words use {spec.own_words_in})" if spec.own_words_in else ""
+                    raise ValueError(f"{self.field} has no value {sorted(unknown)}; values: {', '.join(spec.values)}{own}")
                 # Echoed and evaluated as stored: "Not started" is not_started.
                 self.in_ = [declared[_value_key(v)] for v in self.in_]
             elif self.field == "record_type":
@@ -652,6 +661,9 @@ class RecordQuery(_Strict):
     # The chat turn's date bounds (``source_*_ms`` keys), set by the tool and never read from a caller's arguments:
     # a private attribute is neither accepted by ``model_validate`` nor part of the tool's schema.
     _turn_window: dict[str, int] | None = PrivateAttr(default=None)
+    # Set by code that calls the engine (``keep_latest_months``), private for the same reason. So it is in no JSON, dump
+    # or repr of the query: set it again after reading one back, and put it in any key made from the JSON.
+    _latest_months: bool = PrivateAttr(default=False)
 
     @property
     def turn_window(self) -> dict[str, int] | None:
@@ -681,6 +693,19 @@ class RecordQuery(_Strict):
     def hold_to_turn_window(self, window: Mapping[str, int] | None) -> None:
         """Hold every date this query pushes down inside the turn's bounds."""
         self._turn_window = dict(window) if window else None
+
+    @property
+    def latest_months(self) -> bool:
+        # Off while the grouping is not by month, and on again when it is.
+        return self._latest_months and self.group_by is not None and self.group_by.month is not None
+
+    def keep_latest_months(self) -> None:
+        """Keep the ``top`` latest months that hold a match, in order of time, instead of those with the most matches.
+        When the count stopped (``approximate``) they are the latest of the records counted, not the latest there are:
+        later months may be in no group and not in ``other`` either."""
+        if self.group_by is None or self.group_by.month is None:
+            raise ValueError("only a grouping by month keeps its latest months")
+        self._latest_months = True
 
     @model_validator(mode="before")
     @classmethod
@@ -789,6 +814,8 @@ class Group(BaseModel):
     label: str
     count: int
     value: float | None = None
+    # Records of the group whose value of the aggregate's field is not known: ``value`` leaves them out, so is not exact.
+    value_unknown: int = 0
     # An added aggregate's value for the group (``extensions.AggregateExtension``).
     extension_value: Any = None
 
@@ -816,9 +843,18 @@ class RecordQueryResult(BaseModel):
     notes: list[str] = Field(default_factory=list)
     # Matched records that do not carry the aggregate's field, so are not in ``value``.
     value_missing: int = 0
+    # Matched records whose value of the aggregate's field is not known: any may hold one ``value`` leaves out, so
+    # while any is, ``value`` is not exact.
+    value_unknown: int = 0
     groups: list[Group] = Field(default_factory=list)
     # More distinct keys than one query holds: the groups are the top among the keys held.
     groups_capped: bool = False
+    # How many groups hold a match and are not in ``groups``, for every grouping. A lower bound when ``other_groups_at_least``:
+    # more keys were met than one query holds, the count stopped early or is ``not_exact``, a condition could not judge a
+    # record, or a match may be in a group not known (``evaluate.may_be_in_another_group``). For code that calls the
+    # engine; never rendered. A number of groups, where ``other.count`` is a number of records.
+    other_groups: int = 0
+    other_groups_at_least: bool = False
     # Matched rows in a group not shown, so a single-valued breakdown adds up to the total; set where the
     # grouping reconciles.
     other: Group | None = None
@@ -827,13 +863,22 @@ class RecordQueryResult(BaseModel):
     # The count stopped (deadline, ceiling, a walk's bound) before it admitted any record: it says nothing about how
     # many match, so the answer states no number.
     stopped_before_any: bool = False
-    # Rows an organisation grouping puts in no group, by reason; never in ``groups``.
+    # Matched rows the grouping puts in no group, by reason; never in ``groups``.
     unassigned: list[Group] = Field(default_factory=list)
+    # Admitted records the conditions could not judge, by reason: one that two conditions could not judge is in two.
     unknown: dict[str, int] = Field(default_factory=dict)
+    # How many records those are in all, each counted once. For code that calls the engine; never rendered.
+    unjudged: int = 0
     # Records ruled out only because they hold no value for a field the query asks about, by field: misses.
     lacking: dict[str, int] = Field(default_factory=dict)
+    # Records ruled out, with or without a negation, because we keep no such field for records of their type, whatever
+    # the source has, by field: labels of a file (``carried_fields``). Not in ``unknown`` and not in ``lacking``.
+    never_carried: dict[str, int] = Field(default_factory=dict)
     # Matches counted only because a negated condition met a record with no value for the field, by field.
     included_without_value: dict[str, int] = Field(default_factory=dict)
+    # The record types behind a count, by what was counted: ("total", ""), ("lacking", field), ("included", field) and
+    # ("unassigned", group key) for the one group of matches without the value grouped by.
+    kinds: dict[tuple[str, str], dict[str, int]] = Field(default_factory=dict, exclude=True)
     described: dict[str, list[Group]] = Field(default_factory=dict)
     # Records whose status maps to no state category, by raw status, when the query
     # filters on state category or describes it; a grouping by state category lists them itself.

@@ -44,6 +44,16 @@ export class DataEditionRefused extends Error {
   }
 }
 
+/** The read-only half, for what would write before enforceDataEdition runs. */
+export async function assertOpensDataEdition(
+  store: Pick<EditionStampStore, 'get'>,
+): Promise<string | null> {
+  const stamped = await store.get<string>(DATA_EDITION_KEY);
+  if (stamped !== null && !opensDataEditionOf(stamped))
+    throw new DataEditionRefused(stamped);
+  return stamped;
+}
+
 /**
  * Refuses (throws DataEditionRefused) data stamped by an edition this build does not open, and stamps an empty store with
  * this build's edition. Unstamped data that already holds keys predates stamps and may be another edition's, so it is left
@@ -58,11 +68,8 @@ export async function enforceDataEdition(
   onNewStore: () => void = () => undefined,
 ): Promise<string | null> {
   for (let attempt = 0; attempt < STAMP_ATTEMPTS; attempt += 1) {
-    const stamped = await store.get<string>(DATA_EDITION_KEY);
-    if (stamped !== null) {
-      if (!opensDataEditionOf(stamped)) throw new DataEditionRefused(stamped);
-      return stamped;
-    }
+    const stamped = await assertOpensDataEdition(store);
+    if (stamped !== null) return stamped;
     const keys = await store.getAllKeys();
     // A stamp written since the read above is checked on the next attempt, not taken for unstamped data.
     if (keys.includes(DATA_EDITION_KEY)) continue;

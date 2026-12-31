@@ -17,6 +17,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 vi.mock('@/config', () => ({
+  SearchResultCardExtras: () => null,
   SearchResultsExtras: searchResultsExtras,
   useSearchFilterRowExtras: () => ({ controls: null, active: false }),
 }));

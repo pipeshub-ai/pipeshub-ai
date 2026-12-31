@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import en from '../../../lib/i18n/locales/en-US.json';
-import { cyDecorations, cyEdgePoint, cyEdgeTypes, cyNodeIds, cyNodePoint, fake, idle, openExplorer, urlParams, waitForNodes, UI } from './helpers';
+import { edgePoint, drawnEdgeTypes, drawnNodeIds, nodePoint, fake, idle, openExplorer, urlParams, waitForNodes, UI } from './helpers';
 
 // Class_0 (b0000) is called by many functions and extended by every other class: two kinds of link to tell apart.
 const HUB = 'block:b0000';
@@ -9,15 +9,13 @@ test.describe('kinds of link', () => {
   test('a hub\'s callers and its subclasses each get their own group, so neither hides the other', async ({ page }) => {
     await openExplorer(page, `/?node=${HUB}`);
     await waitForNodes(page, 11);
-    const types = await cyEdgeTypes(page);
+    const types = await drawnEdgeTypes(page);
     expect(types).toContain('CALLS');
     expect(types).toContain('INHERITS');
-    // One heading per group, and a "more" row for each group that has more than a page.
-    const decorations = await cyDecorations(page);
-    expect(decorations.filter((id) => id.startsWith('group-head:'))).toHaveLength(3); // called by, subtypes, calls
-    expect(decorations.filter((id) => id.startsWith('group-more:')).length).toBeGreaterThanOrEqual(2);
-    // The panel lists them with their true counts, though each shows only a page.
+    // The panel lists the three groups (called by, subtypes, calls) with their true counts, and offers the next page of each that has one.
     const panel = page.getByRole('region', { name: en.graph.ui.details });
+    for (const group of [en.graph.group.in.calls, en.graph.group.in.types, en.graph.group.out.calls]) await expect(panel.getByRole('button', { name: new RegExp(`^${group}`) })).toBeVisible();
+    expect(await panel.getByRole('button', { name: UI.more, exact: true }).count()).toBeGreaterThanOrEqual(2);
     const subclasses = await fake(page, (f) => f.visibleNeighbours('block:b0000', 'inbound', false, ['INHERITS']));
     await expect(panel.getByRole('button', { name: new RegExp(en.graph.group.in.types) })).toContainText(String(subclasses.length));
     await expect(panel.getByRole('button', { name: new RegExp(en.graph.group.in.calls) })).not.toContainText('+');
@@ -27,7 +25,7 @@ test.describe('kinds of link', () => {
     await openExplorer(page, `/?node=${HUB}`);
     await waitForNodes(page, 11);
     await idle(page);
-    const link = await cyEdgePoint(page, 'INHERITS');
+    const link = await edgePoint(page, 'INHERITS');
     expect(link).not.toBeNull();
     await page.mouse.move(link!.x, link!.y);
     await expect(page.getByRole('tooltip')).toContainText(en.graph.link.INHERITS.out);
@@ -49,25 +47,25 @@ test.describe('kinds of link', () => {
     await chip.click();
     await idle(page);
     await expect(chip).toHaveAttribute('aria-pressed', 'false');
-    await expect.poll(async () => (await cyEdgeTypes(page)).includes('INHERITS')).toBe(false);
+    await expect.poll(async () => (await drawnEdgeTypes(page)).includes('INHERITS')).toBe(false);
     expect(urlParams(page).get('types')?.split(',')).not.toContain('INHERITS');
     await chip.click();
     await idle(page);
     // Back to the default set: the address carries no filter at all.
     await expect.poll(() => urlParams(page).has('types')).toBe(false);
-    await expect.poll(async () => (await cyEdgeTypes(page)).includes('INHERITS')).toBe(true);
+    await expect.poll(async () => (await drawnEdgeTypes(page)).includes('INHERITS')).toBe(true);
   });
 
-  test('a group\'s "more" row on the picture reads its next page into the same group', async ({ page }) => {
+  test('a node\'s menu on the picture reads a group\'s next page into the same group', async ({ page }) => {
     await openExplorer(page, `/?node=${HUB}`);
     await waitForNodes(page, 11);
     await idle(page);
-    const before = await cyNodeIds(page);
-    const more = (await cyDecorations(page)).find((id) => id.startsWith('group-more:') && id.includes('|in|calls'))!;
-    const point = await cyNodePoint(page, more);
-    await page.mouse.click(point!.x, point!.y);
-    await expect.poll(async () => (await cyNodeIds(page)).length).toBeGreaterThanOrEqual(before.length + 10);
-    const after = await cyNodeIds(page);
+    const before = await drawnNodeIds(page);
+    const point = await nodePoint(page, HUB);
+    await page.mouse.click(point!.x, point!.y, { button: 'right' });
+    await page.getByRole('menuitem', { name: `${UI.more}: ${en.graph.group.in.calls}` }).click();
+    await expect.poll(async () => (await drawnNodeIds(page)).length).toBeGreaterThanOrEqual(before.length + 10);
+    const after = await drawnNodeIds(page);
     expect(before.filter((id) => !after.includes(id))).toEqual([]);
     const callers = await fake(page, (f) => f.visibleNeighbours('block:b0000', 'inbound', false, ['CALLS']));
     // A class can both call Class_0 and extend it, so it may already be on screen in the other group.
@@ -81,7 +79,7 @@ test.describe('kinds of link', () => {
     await expect.poll(() => urlParams(page).get('dir')).toBe('inbound');
     await expect.poll(() => urlParams(page).get('types')).toBe('INHERITS,IMPLEMENTS,OVERRIDES');
     await idle(page);
-    expect(new Set(await cyEdgeTypes(page))).toEqual(new Set(['INHERITS']));
+    expect(new Set(await drawnEdgeTypes(page))).toEqual(new Set(['INHERITS']));
     await expect(page.getByRole('radio', { name: UI.usedBy })).toHaveAttribute('aria-checked', 'true');
   });
 });

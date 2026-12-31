@@ -12,12 +12,16 @@
  * for them.
  */
 import { isChatCitation } from '../../../libs/repositories/conversation/citation-fields';
-import { LIVE_RECORD_ID_PREFIX } from '../projection/citation-source';
+import {
+  LIVE_RECORD_ID_PREFIX,
+  type CheckedSource,
+} from '../projection/citation-source';
 import type { JournalEvent } from './journal';
+import { journalRecordIds } from './journal-record-redaction';
 import { MEMORY_RECALLED_EVENT } from './memory';
 import type { SourcesGiven } from './sources-given';
 import {
-  isFailedConnectorCall,
+  isUnnamedFailure,
   parseTurnLabel,
   type TurnLabel,
 } from './turn-labels';
@@ -50,8 +54,17 @@ export interface SourcesRead {
    * learned in. They say nothing of whom the run read as, so `asAgent` is not said of them (`readAsAgent`).
    */
   told?: string[];
-  /** A memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none. */
-  memories?: true;
+  /**
+   * Those of `recordIds` that the run only counted ("it is in 1,000 records"): nothing in them was shown, so the answer
+   * keeps its text once one of them is deleted (`readsDeleted`). Whoever may read the answer is judged by them as by the
+   * rest.
+   */
+  counted?: string[];
+  /**
+   * Whether a memory reached the run or a sub-agent of it, also where the answer's label is incomplete and names none.
+   * Absent on a list stored before lists said so: its label and its run's journal tell.
+   */
+  memories?: boolean;
   /** The knowledge limit of the token that asked: the run could reach nothing outside it (`madeWithin`). */
   within?: KnowledgeScope;
 }
@@ -68,8 +81,11 @@ export const MAX_SOURCES_READ = 2000;
 
 const CITATIONS_EVENT = 'x.pipeshub.citations.recorded';
 const ANSWER_FINALIZED = 'x.pipeshub.answer.finalized';
+const RECORD_ID_KEYS = ['recordId', 'record_id', 'id', '_key'] as const;
 /** Among `skillLabels`: the worker's list of all that reached the answer it is written with. It told the run nothing. */
 const ANSWER_SOURCES = 'harness/answer_sources';
+/** Among `skillLabels`: the records of its event that the call only counted (`SourcesRead.counted`). */
+const COUNTED = 'harness/counted';
 /** Among `skillLabels`: a memory the run looked up (`memory:<id>`). */
 const LOOKED_UP_MEMORY = 'memory:';
 
@@ -105,6 +121,7 @@ class Collector {
   private readonly ids = new Set<string>();
   /** What earlier turns had read, whoever read it: it doesn't change whom this run read as. */
   private readonly told = new Set<string>();
+  private readonly counted = new Set<string>();
   private complete = true;
   /** Whether every id so far was read as the agent, and whether the next ones are. */
   private asAgent = true;
@@ -137,7 +154,7 @@ class Collector {
       this.complete = false;
       return;
     }
-    const id = firstText(meta, ['recordId', 'record_id', 'id', '_key']);
+    const id = firstText(meta, RECORD_ID_KEYS);
     if (id === undefined) this.complete = false;
     else this.add(id);
   }
@@ -168,6 +185,14 @@ class Collector {
     }
   }
 
+  /** Records whose ids alone were used, for a count. */
+  count(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.counted.add(id);
+      if (!this.agentReads) this.asAgent = false;
+    }
+  }
+
   unknown(): void {
     this.complete = false;
   }
@@ -176,24 +201,34 @@ class Collector {
     if (other === undefined) return;
     this.readBy(other.asAgent === true);
     const told = new Set(other.told ?? []);
+    const counted = new Set(other.counted ?? []);
+    this.count(counted);
     for (const id of other.recordIds) {
       if (told.has(id)) this.told.add(id);
-      else this.add(id);
+      else if (!counted.has(id)) this.add(id);
     }
     if (!other.complete) this.complete = false;
   }
 
   result(): SourcesRead | undefined {
-    const sorted = [...new Set([...this.ids, ...this.told])].sort();
+    const sorted = [
+      ...new Set([...this.ids, ...this.told, ...this.counted]),
+    ].sort();
     if (sorted.length === 0 && this.complete) return undefined;
-    const asAgent = this.asAgent && this.ids.size > 0;
+    const asAgent = this.asAgent && this.ids.size + this.counted.size > 0;
     const recordIds = sorted.slice(0, MAX_SOURCES_READ);
-    const told = recordIds.filter((id) => !this.ids.has(id));
+    const told = recordIds.filter(
+      (id) => !this.ids.has(id) && !this.counted.has(id),
+    );
+    const counted = recordIds.filter(
+      (id) => this.counted.has(id) && !this.ids.has(id) && !this.told.has(id),
+    );
     return {
       recordIds,
       complete: this.complete && sorted.length <= MAX_SOURCES_READ,
       ...(asAgent && { asAgent }),
       ...(told.length > 0 && { told }),
+      ...(counted.length > 0 && { counted }),
     };
   }
 }
@@ -202,6 +237,8 @@ type RunEvent = Pick<JournalEvent, 'type' | 'runId' | 'data'>;
 
 const listsAnswer = (entry: unknown): entry is Json =>
   isObject(entry) && entry.skill === ANSWER_SOURCES;
+const listsCounted = (entry: unknown): entry is Json =>
+  isObject(entry) && entry.skill === COUNTED;
 
 /**
  * `read` with `allNamed` when the worker listed, right before the answer the run ended with, all that reached it, and
@@ -315,7 +352,7 @@ export function sourcesReadOfRun(
   for (const event of events) {
     if (event.runId !== runId) continue;
     const data = event.data;
-    if (isFailedConnectorCall(event)) out.unknown();
+    if (isUnnamedFailure(event)) out.unknown();
     if (event.type === MEMORY_RECALLED_EVENT) out.earlier(data?.['entries']);
     if (event.type !== CITATIONS_EVENT) continue;
     if (!isObject(data)) continue;
@@ -327,13 +364,24 @@ export function sourcesReadOfRun(
       const list = data[field];
       if (Array.isArray(list)) for (const item of list) out.item(item);
     }
+    const labels: unknown = data.skillLabels;
+    const counted = new Set(
+      (Array.isArray(labels) ? labels : [])
+        .filter(listsCounted)
+        .flatMap((entry) => parseTurnLabel(entry.label)?.sources ?? [])
+        .flatMap((source) => (source.kind === 'live' ? [] : [source.recordId])),
+    );
+    out.count(counted);
     const known = data.knownRecordIds;
-    if (Array.isArray(known)) for (const id of known) out.id(id);
-    if (data.skillLabels !== undefined)
+    if (Array.isArray(known))
+      for (const id of known) if (!counted.has(id as string)) out.id(id);
+    if (labels !== undefined)
       out.earlier(
-        Array.isArray(data.skillLabels)
-          ? data.skillLabels.filter((entry) => !listsAnswer(entry))
-          : data.skillLabels,
+        Array.isArray(labels)
+          ? labels.filter(
+              (entry) => !listsAnswer(entry) && !listsCounted(entry),
+            )
+          : labels,
       );
   }
   for (const child of children) {
@@ -375,6 +423,52 @@ export function readNothingOf(
   return known ? { recordIds: [], complete: true } : undefined;
 }
 
+/** A record as the record authorization decides it: by its own access, or through a publication. */
+export type RecordSource = Exclude<CheckedSource, { kind: 'live' }>;
+
+/**
+ * The records whose text `runId`'s own tool calls gave it and that it read as the person it acts for, so that person
+ * could open each of them then: what they may have lost since. One read through a publication is named with it too.
+ * Not here: what a service agent read as itself (`SourcesRead.asAgent`), a live item (read with a sign-in at its
+ * source, which no indexed copy decides), and the folders and apps a listing only named. A record may be named twice.
+ */
+export function recordsReadAsPerson(
+  events: readonly RunEvent[],
+  runId: string,
+): RecordSource[] {
+  const read: RecordSource[] = [];
+  for (const { type, runId: reader, data } of events) {
+    if (type !== CITATIONS_EVENT || reader !== runId || !isObject(data))
+      continue;
+    if (data.asAgent === true) continue;
+    for (const recordId of journalRecordIds(type, data))
+      read.push({ kind: 'indexed', recordId });
+    for (const entries of [data.records, data.finalResults, data.toolRecords]) {
+      if (entries === null || typeof entries !== 'object') continue;
+      for (const entry of Object.values(entries) as unknown[]) {
+        if (!isObject(entry)) continue;
+        const meta = isObject(entry.metadata) ? entry.metadata : entry;
+        const recordId = firstText(meta, RECORD_ID_KEYS);
+        const publicationId = firstText(meta, ['publicationId']);
+        if (recordId !== undefined && publicationId !== undefined)
+          read.push({ kind: 'indexed', recordId, publicationId });
+      }
+    }
+  }
+  return read;
+}
+
+/** Whether the run read as a service agent itself (`SourcesRead.asAgent`); undefined when it read nothing. */
+export function readsAsAgent(
+  events: readonly RunEvent[],
+  runId: string,
+): boolean | undefined {
+  const read = events.find(
+    (event) => event.type === CITATIONS_EVENT && event.runId === runId,
+  );
+  return read === undefined ? undefined : read.data?.['asAgent'] === true;
+}
+
 const sameIds = (a: unknown, b: readonly string[]): boolean =>
   Array.isArray(a) &&
   JSON.stringify([...(a as unknown[])].sort()) ===
@@ -391,6 +485,22 @@ export function madeWithin(value: unknown, limit: KnowledgeScope): boolean {
   );
 }
 
+/**
+ * `read`, with whether a memory reached its run. One that can't say what it read keeps no list, as ever: a list, even an empty one,
+ * says that a deleted record is not among what its tools returned. Its journal still tells of the memory.
+ */
+export const withMemories = (
+  read: SourcesRead | undefined,
+  reached = true,
+): SourcesRead | undefined => read && { ...read, memories: reached };
+
+/** A stored `counted` list; none when it is absent or malformed: every id then counts as read. */
+export const countedIds = (value: unknown): string[] =>
+  Array.isArray(value) &&
+  value.every((id) => typeof id === 'string' && id !== '')
+    ? (value as string[])
+    : [];
+
 /** A stored or sent `sourcesRead`, checked; undefined when absent or malformed (the caller decides what that means). */
 export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   if (!isObject(value) || !Array.isArray(value.recordIds)) return undefined;
@@ -404,6 +514,7 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
   const told = Array.isArray(value.told)
     ? value.told.filter((id): id is string => typeof id === 'string')
     : [];
+  const counted = complete ? countedIds(value.counted) : [];
   return {
     recordIds: recordIds.slice(0, MAX_SOURCES_READ),
     complete,
@@ -411,7 +522,8 @@ export function parseSourcesRead(value: unknown): SourcesRead | undefined {
     ...(value.callsCounted === true && { callsCounted: true as const }),
     ...(value.asAgent === true && { asAgent: true }),
     ...(told.length > 0 && { told }),
-    ...(value.memories === true && { memories: true as const }),
+    ...(counted.length > 0 && { counted }),
+    ...(typeof value.memories === 'boolean' && { memories: value.memories }),
   };
 }
 

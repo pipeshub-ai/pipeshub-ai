@@ -297,8 +297,8 @@ def test_a_page_bench_whose_queries_count_nothing_exits_1_and_names_them(
     ("all by assignee", tiles.Counted(1_001, 1_001.0)),
     ("mine by status", tiles.Counted(500, 500.0, _groups(open=126, in_progress=125, done=125, blocked=124))),
     ("mine by status", tiles.Counted(500, 500.0, _groups(open=125, in_progress=125, done=125, closed=125))),
-    ("team's points by priority", tiles.Counted(200, 699.0, _groups(low=67, medium=67, high=66))),
-    ("team's points by priority", tiles.Counted(200, 700.0, _groups(low=67, medium=66, high=67))),
+    ("team's points by priority", tiles.Counted(200, 699.0, _groups(LOW=67, MEDIUM=67, HIGH=66))),
+    ("team's points by priority", tiles.Counted(200, 700.0, _groups(LOW=67, MEDIUM=66, HIGH=67))),
 ], ids=["a number", "a total", "a group's size", "a key nothing was seeded with", "a sum", "two keys swapped"])
 def test_a_finished_query_that_counts_another_number_than_the_seeding_exits_1(
     page_bench: Any, capsys: pytest.CaptureFixture[str], name: str, wrong: Any,  # noqa: ANN401
@@ -351,10 +351,10 @@ def test_a_source_larger_than_one_scan_is_measured(monkeypatch: pytest.MonkeyPat
     ("mine by status", tiles.Counted(500, 500.0, _groups(open=126, in_progress=125, done=125, blocked=124)), 1),
     ("mine by status", tiles.Counted(500, 500.0, _groups(open=125, in_progress=125, done=125, blocked=124, closed=1)), 1),
     ("mine by status", tiles.Counted(10, 10.0, _groups(open=125, in_progress=125, done=125, blocked=125)), 1),
-    ("team's points by priority", tiles.Counted(100, 350.0, _groups(low=67, high=33)), 0),
-    ("team's points by priority", tiles.Counted(100, 701.0, _groups(low=67, high=33)), 1),
-    ("team's points by priority", tiles.Counted(134, 400.0, _groups(low=67, medium=67)), 0),
-    ("team's points by priority", tiles.Counted(134, 400.0, _groups(low=67, high=67)), 1),
+    ("team's points by priority", tiles.Counted(100, 350.0, _groups(LOW=67, HIGH=33)), 0),
+    ("team's points by priority", tiles.Counted(100, 701.0, _groups(LOW=67, HIGH=33)), 1),
+    ("team's points by priority", tiles.Counted(134, 400.0, _groups(LOW=67, MEDIUM=67)), 0),
+    ("team's points by priority", tiles.Counted(134, 400.0, _groups(LOW=67, HIGH=67)), 1),
 ], ids=["fewer", "a group too large", "a group too many", "more in the groups than counted", "a smaller sum", "a sum too large", "two whole groups",
         "a size only another group has"])
 def test_a_stopped_query_has_no_group_and_no_sum_the_source_cannot_give(

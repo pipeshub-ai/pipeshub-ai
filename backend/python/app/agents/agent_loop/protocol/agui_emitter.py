@@ -65,6 +65,9 @@ _APPROVAL_ANSWERS = ("allowed", "declined", "expired")
 _APPROVAL_REASONS = ("access_lost",)
 
 
+_TEXT_PIECES = frozenset({EventType.TEXT_MESSAGE_CONTENT, EventType.REASONING_MESSAGE_CONTENT})
+
+
 class AGUIEventEmitter(EventEmitter):
     """Translates agent-loop `AgentEvent`s into AG-UI-shaped SSE frames and
     forwards them through an `EventSink`. One instance per request/run
@@ -82,8 +85,10 @@ class AGUIEventEmitter(EventEmitter):
         # (text so far, whether the message ended) -> what of it may be sent; it must only ever extend what it
         # gave before, as the frames are append-only.
         self._text_filter = text_filter
-        # What the run's tools have read by now (`sources_read_of_state`), sub-agents' included.
+        # What the run's tools have read by now (`sources_read_of_state`), sub-agents' included: said beside the frames
+        # when it changed, for the Node relay alone, which asks whether the asker can still open it and never passes it on.
         self._read_so_far = read_so_far
+        self._said_read: dict[str, Any] | None = None
         # (run_id, kind) -> open messageId, kind in {"text", "reasoning"}
         self._open_messages: dict[tuple[str, str], str] = {}
         # run_id -> the text messageId of its latest model call, open or ended.
@@ -96,7 +101,11 @@ class AGUIEventEmitter(EventEmitter):
         self._view_budget = ResultViewBudget()
 
     async def emit(self, event: "AgentEvent") -> None:
-        for sse_event in self._translate(event):
+        frames = self._translate(event)
+        # Not beside each piece of text: a tool that read something ends before the model says more.
+        if frames and event.event_type not in _TEXT_PIECES:
+            self._say_read(frames[0])
+        for sse_event in frames:
             await self._event_sink.write(sse_event)
 
     def _sources_read(self) -> dict[str, Any]:
@@ -105,6 +114,12 @@ class AGUIEventEmitter(EventEmitter):
         and never forwards it. On a text's start too, since a run can read before its first tool call."""
         read = self._read_so_far() if self._read_so_far is not None else None
         return {"sourcesRead": read} if read is not None and read.get("asAgent") is True else {}
+
+    def _say_read(self, first: dict) -> None:
+        read = self._read_so_far() if self._read_so_far is not None else None
+        if read is not None and read != self._said_read:
+            self._said_read = read
+            first["data"]["sourcesRead"] = read
 
     @staticmethod
     def _message_discarded(message_id: str, run_id: str) -> dict:
@@ -311,6 +326,13 @@ class AGUIEventEmitter(EventEmitter):
                 frame(AGUIEventType.REASONING_MESSAGE_END, messageId=message_id, runId=run_id),
                 frame(AGUIEventType.REASONING_END, runId=run_id),
             ]
+
+        if event.event_type == EventType.TOOL_CALL_ALLOWED:
+            # Its TOOL_CALL_START was sent before the checks; a client that doesn't know this name ignores it.
+            return [frame(
+                AGUIEventType.CUSTOM, name="tool_call_allowed", runId=run_id,
+                value={"toolCallId": payload.get("tool_call_id"), "toolCallName": payload.get("tool", "tool")},
+            )]
 
         if event.event_type == EventType.TOOL_UNAVAILABLE:
             return [frame(AGUIEventType.CUSTOM, name="tool_unavailable", value=dict(payload), runId=run_id)]

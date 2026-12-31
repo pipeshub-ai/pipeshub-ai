@@ -11,6 +11,10 @@ import {
   refuseForeignSlackEvents,
   resetSlackRefusalNotifierForTests,
 } from './identity/edge';
+import {
+  readSlackEventBody,
+  refuseOversizedSlackEvent,
+} from './utils/event-body';
 import { requestContextMiddleware } from '../../../libs/middlewares/request.context';
 
 const SLACK_EVENTS_ENDPOINT = process.env.SLACK_EVENTS_ENDPOINT || "/slack/events";
@@ -66,22 +70,18 @@ function getHeaderValue(
   return typeof headerValue === "string" ? headerValue : undefined;
 }
 
-async function readRawRequestBody(req: SlackReceiverRequest): Promise<Buffer> {
+/** Null when the body is over the size limit. */
+async function readRawRequestBody(
+  req: SlackReceiverRequest,
+): Promise<Buffer | null> {
   if (req.rawBody && Buffer.isBuffer(req.rawBody)) {
     return req.rawBody;
   }
 
-  const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    req.on("data", (chunk: string | Buffer) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    });
-    req.on("end", () => resolve());
-    req.on("error", (error) => reject(error));
-  });
-
-  const rawBody = Buffer.concat(chunks);
-  req.rawBody = rawBody;
+  const rawBody = await readSlackEventBody(req);
+  if (rawBody !== null) {
+    req.rawBody = rawBody;
+  }
   return rawBody;
 }
 
@@ -213,6 +213,10 @@ async function verifySlackRequest(
     }
 
     const rawBodyBuffer = await readRawRequestBody(req);
+    if (rawBodyBuffer === null) {
+      refuseOversizedSlackEvent(req, res);
+      return;
+    }
     const rawBody = rawBodyBuffer.toString("utf8");
 
     let matchedBot = findBotBySignature(

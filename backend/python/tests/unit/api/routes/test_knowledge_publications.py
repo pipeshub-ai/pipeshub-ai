@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
@@ -256,6 +256,30 @@ def test_an_admins_limited_token_publishes_a_record_group_the_admin_holds_no_gra
     assert listed.status_code == (200 if status == 201 else 404)
     if status == 201:
         assert client.delete("/api/v1/knowledge/publications/pub-0", headers={"x-test-user": token}).status_code == 200
+
+
+@pytest.mark.parametrize("failing", ["the container", "the publication", "the grants"])
+def test_a_limit_that_cannot_be_checked_is_503_and_nothing_is_done(
+    client: TestClient, directory: InMemoryPublicationDirectory, monkeypatch: pytest.MonkeyPatch, failing: str,
+) -> None:
+    assert _post(client, "owner", GROUP_BODY).status_code == 201
+    token = _limited(monkeypatch, client, records=["a-folder"])
+    down = AsyncMock(side_effect=ConnectionError("graph unavailable"))
+    if failing == "the container":
+        monkeypatch.setattr(_Publications, "container", down)
+    elif failing == "the publication":
+        monkeypatch.setattr(directory, "get", down)
+    else:
+        monkeypatch.setattr(routes, "groups_outside_limit", AsyncMock(side_effect=HTTPException(503, "another text")))
+    answers = [client.delete("/api/v1/knowledge/publications/pub-0", headers={"x-test-user": token})]
+    if failing != "the publication":
+        answers += [_post(client, token, GROUP_BODY), _list(client, token, GROUP_BODY)]
+    for answer in answers:
+        assert _answer(answer) == (503, {"detail": {"code": "publications_unavailable", "message": "Try again shortly"}})
+        assert answer.headers.get("retry-after") == "5"
+    monkeypatch.undo()
+    (kept,) = _list(client, "owner", GROUP_BODY).json()["publications"]
+    assert kept["revokedAt"] is None
 
 
 def test_with_publications_off_a_limited_token_gets_the_same_answer_for_any_container(

@@ -117,7 +117,7 @@ class _Server:
             self.server.close()
 
 
-async def _open(monkeypatch: pytest.MonkeyPatch, url: str, ca: Path | None) -> RunRef:
+async def _open(monkeypatch: pytest.MonkeyPatch, url: str, ca: Path | None, deadline_s: float = 0.6) -> RunRef:
     """``open_run`` through ``new_remote_client`` with the Service name resolving to 127.0.0.1."""
     monkeypatch.setenv(paths.PAID_CALLS_URL_ENV, url)
     if ca is None:
@@ -130,7 +130,7 @@ async def _open(monkeypatch: pytest.MonkeyPatch, url: str, ca: Path | None) -> R
         return ["127.0.0.1"]
 
     monkeypatch.setattr(paths, "dns_resolver", resolve)
-    monkeypatch.setattr(remote, "OPEN_DEADLINE_S", 0.6)
+    monkeypatch.setattr(remote, "OPEN_DEADLINE_S", deadline_s)
     paid = paths.new_remote_client()
     try:
         return await paid.open_run(grant_context(), orphan={})
@@ -322,7 +322,41 @@ async def test_a_certificate_fault_is_named_in_the_error_the_operator_sees(
     port = await server.start(crt, key)
     try:
         with pytest.raises(PaidCallsUnavailable, match="certificate verification failed") as caught:
-            await _open(monkeypatch, f"https://{NAME}:{port}", other[2] if case == "wrong_ca" else ca[2])
+            # Time for one whole handshake on a busy host: a client that never got an answer has no certificate to name.
+            await _open(monkeypatch, f"https://{NAME}:{port}", other[2] if case == "wrong_ca" else ca[2], deadline_s=2.0)
     finally:
         server.close()
     assert named in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_an_attempt_cut_short_by_the_deadline_does_not_hide_the_certificate_fault() -> None:
+    """The retries run until the deadline, so the last one can have a few milliseconds left and time out. What the operator
+    reads is still the certificate fault the earlier attempt found."""
+    now = [0.0]
+    attempts: list[str] = []
+
+    class Endpoint(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if not attempts:
+                attempts.append("certificate")
+                fault = ssl.SSLCertVerificationError(1, "certificate verify failed")
+                fault.verify_message = "unable to get local issuer certificate"
+                raise httpx.ConnectError("handshake failed") from fault
+            attempts.append("cut short")
+            now[0] += remote.OPEN_DEADLINE_S
+            raise httpx.ConnectTimeout("no time left")
+
+    async def urls() -> list[str]:
+        return ["https://10.0.0.1:8094"]
+
+    async def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    paid = remote.RemotePaidCalls(
+        base_urls=urls, client=httpx.AsyncClient(transport=Endpoint()), clock=lambda: now[0], sleep=sleep,
+    )
+    with pytest.raises(PaidCallsUnavailable, match="certificate verification failed: unable to get local issuer"):
+        await paid.open_run(grant_context(), orphan={})
+    await paid.aclose()
+    assert attempts == ["certificate", "cut short"]

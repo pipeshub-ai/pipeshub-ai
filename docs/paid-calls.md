@@ -19,6 +19,9 @@ parser asks for a purpose; it never names a model, a prompt or a cache key. Two 
   in the pod (`paths.open_remote_record`). Core recomputes the plan on every call and refuses a grant that allows more
   (`caps.violation`).
 - **Org and record come from the verified grant only**, never from the request. The cache key is computed in core.
+- **The grant and the size are checked before the body is read** (`app.py`: `GrantFirstMiddleware`, then
+  `BodyLimitMiddleware`), because FastAPI reads a body before it runs a dependency. `require_grant` still checks the plan.
+  A new route that takes a body gets a limit in `build_app`.
 - **The path is decided once per record, at `open_run`.** A record never switches mid-record, so a run's keys are never
   split between a local and a remote manifest. A remote record retries 429 within the page deadline and another
   address when a Ready pod refuses a connection (its `paid_calls_main` is restarting); it never treats that as "no

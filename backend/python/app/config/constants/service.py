@@ -101,9 +101,18 @@ class TokenScopes(Enum):
     DOCUMENT_CLASSIFY = "document:classify"
     # Node -> connectors: write verified profile email onto the graph user.
     ENTITY_USER_WRITE = "entity:user:write"
+    # Connectors -> Node: who has an address that a custom source names, and may anything be given to them.
+    PUSH_ADDRESS_READ = "push_address:read"
+    PUSH_HOLD_CONFIRM = "push_hold:confirm"
+    # Node -> connectors: before an account that was removed or suspended is switched on again.
+    PUSH_DOOR_CLOSE = "push_door:close"
     # Node user and org deletion -> connectors: erase the principal's personal toolset and MCP instances (C-14).
     # Also Node's check of project files -> connectors: take away the access a project doesn't give. It can't give any.
     PRINCIPAL_ERASE = "principal:erase"
+    # Connectors -> Node: remove the push clients and service account of a removed custom source; the org is the token's.
+    CUSTOM_SOURCE_REMOVE = "custom-source:remove"
+    # Node -> connectors: what an existing team grant on a project's files gives, as the stored project says.
+    PROJECT_FILES_LEVEL = "project-files:level"
     # Node's projects -> connectors: give access to a project's files. With a ``userId``, for that owner of the collection;
     # without, to make the project's stored owner its owner.
     PROJECT_FILES_GRANT = "project-files:grant"

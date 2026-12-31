@@ -15,6 +15,7 @@ import pytest
 
 import app.services.docling.docling_service as mod
 from app.services.docling import table_structure as ts
+from tests.support.parse_token import docling_accepts_tokens, parse_token
 from tests.support.table_shadow import CountingGate, FakeGovernor, FakeSupervisor
 
 if TYPE_CHECKING:
@@ -32,6 +33,16 @@ def table(i: int, cap: int = 100) -> dict:
 
 def body(n: int, cap: int = 100) -> tuple[dict, dict]:
     return {"meta": json.dumps({"v": 1, "tables": [table(i, cap) for i in range(n)]})}, {f"c{i}": (f"c{i}.png", PNG, "image/png") for i in range(n)}
+
+
+@pytest.fixture(autouse=True)
+def accepts_tokens() -> Iterator[None]:
+    with docling_accepts_tokens():  # every request below carries the parse service token the route admits
+        yield
+
+
+async def auth() -> dict[str, str]:
+    return {"Authorization": f"Bearer {await parse_token()}"}
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +80,7 @@ async def post(n: int = 2, *, headers: dict | None = None, cap: int = 100, data=
     d, f = body(n, cap)
     transport = httpx.ASGITransport(app=mod.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
-        return await c.post("/table-structure", data=data if data is not None else d, files=files if files is not None else f, headers=headers or {})
+        return await c.post("/table-structure", data=data if data is not None else d, files=files if files is not None else f, headers=await auth() | (headers or {}))
 
 
 async def test_one_permit_of_cost_one_and_one_reservation_per_table(wired) -> None:
@@ -147,8 +158,8 @@ async def test_negative_control_a_permit_held_for_the_whole_request_starves_the_
     sup.delay = 0.3
 
     @asynccontextmanager
-    async def no_permit_per_table(_wait) -> AsyncIterator[None]:
-        yield
+    async def no_permit_per_table(_wait, threads) -> AsyncIterator[int]:
+        yield threads
 
     meta = ts.TableRequestMeta.model_validate({"v": 1, "tables": [table(i) for i in range(4)]})
 
@@ -229,7 +240,7 @@ async def test_a_request_queued_for_the_model_holds_no_permit(tmp_path) -> None:
         meta = {"v": 1, "tables": [{**table(0), "id": "sleep-0.8", "image": "c0"}]}
         transport = httpx.ASGITransport(app=mod.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
-            return await c.post("/table-structure", data={"meta": json.dumps(meta)}, files={"c0": ("c0.png", PNG, "image/png")}, headers={"X-Table-Deadline-Ms": "20000"})
+            return await c.post("/table-structure", data={"meta": json.dumps(meta)}, files={"c0": ("c0.png", PNG, "image/png")}, headers=await auth() | {"X-Table-Deadline-Ms": "20000"})
 
     async def conversion() -> bool:
         await asyncio.sleep(0.3)  # both requests are in; one runs, one waits for its turn
@@ -271,6 +282,38 @@ async def test_an_image_part_is_read_no_further_than_the_byte_limit(wired) -> No
         r = await post(1, files={"c0": ("c0.png", big, "image/png")})
     assert r.status_code == 422
     assert sizes and all(0 < s <= mod.MAX_IMAGE_BYTES + 1 for s in sizes)
+
+
+@pytest.mark.parametrize("limit", [1, 3, 4])
+async def test_concurrent_tables_never_run_more_threads_than_the_gate_holds(limit: int) -> None:
+    gate = CountingGate(limit)
+    state = {"in_use": 0, "peak": 0, "asked": []}
+
+    class Recording(FakeSupervisor):
+        async def run_unlocked(self, spec: dict, png: bytes, **_kw: object) -> dict:
+            state["asked"].append(spec["threads"])
+            state["in_use"] += spec["threads"]
+            state["peak"] = max(state["peak"], state["in_use"])
+            await asyncio.sleep(0.05)
+            state["in_use"] -= spec["threads"]
+            return await super().run_table(spec, png)
+
+    async def fake_reserve(permit, demand, *, deadline_s=None, cancel=None) -> object:
+        class P:
+            def release(self_inner) -> None:
+                pass
+
+        return P()
+
+    meta = ts.TableRequestMeta.model_validate({"v": 1, "tables": [{**table(i), "threads": 64} for i in range(3)]})
+    with patch.object(mod, "_resource_governor", FakeGovernor(gate)), patch.object(mod, "reserve_or_adopt", fake_reserve):
+        outs = await asyncio.gather(*(
+            ts.run_tables(meta, {f"c{i}": PNG for i in range(3)}, Recording(), mod._table_permit, deadline=time.monotonic() + 30)
+            for _ in range(6)
+        ))
+    assert all(refused is None and [t.status for t in results] == ["ok"] * 3 for results, refused in outs)
+    assert state["peak"] <= limit and set(state["asked"]) == {limit}  # each table runs with what its permits cover
+    assert gate.in_use == 0 and set(gate.acquires) == {limit}
 
 
 async def test_a_body_over_the_limit_is_refused_before_it_is_read_in_full(wired) -> None:
@@ -332,3 +375,18 @@ async def test_the_uploaded_parts_are_closed_before_the_tables_run(wired) -> Non
     with patch.object(UploadFile, "close", recording_close), patch.object(mod.table_model, "run_tables", run_tables):
         r = await post(2)
     assert r.status_code == 200 and seen_closed == [["c0.png", "c1.png"]]
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+async def test_the_member_budget_is_charged_for_the_threads_a_table_runs_with(threads: int) -> None:
+    from app.capacity.budget_policy import DOCLING_WEIGHT
+
+    demands: list[object] = []
+
+    async def recording_reserve(permit, demand, *, deadline_s=None, cancel=None) -> None:
+        demands.append(demand)
+
+    with patch.object(mod, "_resource_governor", FakeGovernor(CountingGate(8))), patch.object(mod, "reserve_or_adopt", recording_reserve):
+        async with mod._table_permit(5.0, threads) as granted:
+            assert granted == threads
+    assert [d.cpu for d in demands] == [max(DOCLING_WEIGHT, threads)]

@@ -171,6 +171,10 @@ class Options:
     # The burst's window (PF-15: 60 s); 0 starts every session in the same instant, which queues them on the slots.
     burst_window_s: float = BURST_WINDOW_S
 
+    def __post_init__(self) -> None:
+        # The worker and the pytest suites the profiles start run in other folders, where a relative path is lost.
+        self.out = self.out.resolve()
+
 
 @dataclass
 class Result:

@@ -20,6 +20,7 @@ import {
   forkAgentConversationParamsSchema,
   messageIdParamsSchema,
   enterpriseSearchSearchSchema,
+  enterpriseSearchRetrieveSchema,
   REQUEST_FILTER_KEYS,
   searchIdParamsSchema,
   agentConversationParamsSchema,
@@ -805,6 +806,14 @@ describe('enterprise_search/validators/es_validators', () => {
       const result = messageIdParamsSchema.safeParse(data)
       expect(result.success).to.be.true
     })
+  })
+
+  it('replaces half an emoji in a question, and keeps a whole one', () => {
+    for (const schema of [enterpriseSearchSearchSchema, enterpriseSearchRetrieveSchema, enterpriseSearchCreateSchema]) {
+      const query = (sent: string) => (schema.parse({ body: { query: sent } }).body as { query: string }).query
+      expect(query('contratto \ud83d scaduto')).to.equal('contratto \ufffd scaduto')
+      expect(query('contratto \ud83d\ude00 è')).to.equal('contratto \ud83d\ude00 è')
+    }
   })
 
   describe('enterpriseSearchSearchSchema', () => {

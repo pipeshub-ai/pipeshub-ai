@@ -6,8 +6,8 @@
 #   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml ./install.sh      (generates the passwords), or by hand:
 #   docker compose -f docker-compose.yml -f docker-compose.postgres-only.yml -p pipeshub-ai up -d --build
 #
-# Needs Docker Compose v2.29.1 or later (the oldest that reads docker-compose.yml), a repository checkout (the PostgreSQL and migration images are built
-# from ./postgres and backend/db/Dockerfile) and, by hand, the nine PG_*_PASSWORD values in .env (see env.template). The postgres, pgbouncer and pipeshub-migrate services start without
+# Needs Docker Compose v2.29.1 or later (the oldest that reads docker-compose.yml), a repository checkout for `--build` (without it Compose pulls the
+# PostgreSQL and migration images of the release IMAGE_TAG names) and, by hand, the nine PG_*_PASSWORD values in .env (see env.template). The postgres, pgbouncer and pipeshub-migrate services start without
 # their profiles. Start order: postgres healthy, pgbouncer healthy, pipeshub-migrate exits 0, then the placement, fold and upkeep
 # workers and the app; if the migration fails the app never starts (see postgres/README.md).
 # The PostgreSQL metrics exporters keep their `postgres-metrics` profile here too: install.sh adds it (PIPESHUB_PG_METRICS=off leaves it
@@ -53,8 +53,7 @@ services:
 
   # Creates each org's own vector partition before its first vector write (a write waits for it); see backend/db/README.md.
   pipeshub-placement:
-    image: ${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}
-    pull_policy: build
+    image: ${PIPESHUB_MIGRATE_PINNED:-${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}}
     build:
       context: ../..
       dockerfile: backend/db/Dockerfile
@@ -83,8 +82,7 @@ services:
 
   # Folds the vector point-count deltas into the per-collection totals.
   pipeshub-fold:
-    image: ${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}
-    pull_policy: build
+    image: ${PIPESHUB_MIGRATE_PINNED:-${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}}
     build:
       context: ../..
       dockerfile: backend/db/Dockerfile
@@ -110,8 +108,7 @@ services:
 
   # Purges the vector rows of deleted collections, collects empty groups and runs the nightly tombstone purge; see backend/db/README.md.
   pipeshub-upkeep:
-    image: ${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}
-    pull_policy: build
+    image: ${PIPESHUB_MIGRATE_PINNED:-${PIPESHUB_MIGRATE_IMAGE:-pipeshubai/pipeshub-migrate}:${IMAGE_TAG:-latest}}
     build:
       context: ../..
       dockerfile: backend/db/Dockerfile

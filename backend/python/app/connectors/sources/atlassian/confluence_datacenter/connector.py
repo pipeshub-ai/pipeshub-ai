@@ -64,6 +64,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.sources.atlassian.core.apps import ConfluenceDataCenterApp
 from app.connectors.sources.atlassian.core.confluence_access import (
     ChildrenUnreadable,
@@ -109,6 +110,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import Permission, PermissionType
+from app.services.graph_db.common.record_visibility import in_connector_trash
 from app.sources.client.confluence.confluence import (
     ConfluenceClient as ExternalConfluenceClient,
 )
@@ -381,6 +383,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         self._sync_read_incomplete = False
         # Spaces this sync wrote to the graph; one whose permissions couldn't be read is listed but not saved.
         self._saved_space_ids: set[str] = set()
+        # Keys and ids of the spaces whose permissions could not be read this sync.
+        self._unread_spaces: set[str] = set()
         # Items the by-id syncs of the current space listing failed to save; counted in failedPages.
         self._id_sync_failed_items: list[FailedItem] = []
         self.audit_log_sync_point = _create_sync_point(SyncDataPointType.RECORDS)
@@ -590,7 +594,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         # unreconciled (metadata + permissions only; they remain non-indexed stubs).
         await self._sweep_placeholder_records(org_id)
 
-        self.logger.info("✅ Confluence sync completed successfully")
+        log_sync_finished(self.logger, "✅ Confluence")
 
     # Bound the per-level source fanout; Confluence is rate-limited.
     _PLACEHOLDER_SWEEP_CONCURRENCY = 5
@@ -704,6 +708,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     )
                     # A run that linked nobody for a transient reason must not unlink everyone.
                     self._sync_read_incomplete = True
+                    note_unread_parts()
                     return
                 # /rest/api/user/list returns "Disabled users" too, and its Person entries carry no documented status
                 # (https://developer.atlassian.com/server/confluence/rest/v1110/api-group-user/). Data Center allows
@@ -724,6 +729,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     if can_use is None:
                         # Neither link a user it can't check nor drop one it can't prove lost "Can use".
                         self._sync_read_incomplete = True
+                        note_unread_parts()
                         return
             # Pagination variables
             batch_size = 200 if USE_DATA_CENTER_APIS else 100
@@ -771,7 +777,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             except Exception as e:
                                 # Log error but continue with other users
                                 self.logger.warning(
-                                    f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
+                                    f"Failed to migrate pseudo-group permissions for a user: {e}",
                                     exc_info=True
                                 )
                                 continue
@@ -856,7 +862,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     email = user_data.get("email", "").strip()
                     listing.add_row(email or None, user_data.get("userKey") or user_data.get("accountId"))
                     if not email:
-                        self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
+                        self.logger.warning("Skipping a user that has no email")
                         total_skipped += 1
                         continue
 
@@ -917,6 +923,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             # ids, the stand-in the connector's creator is linked with. The 9.3-10.0 docs list no fields for an entry:
             # one without a key could be a linked user, so then nobody is withdrawn rather than everyone the list
             # seems to leave out.
+            if not read_complete:
+                note_unread_parts()
             withdraws = (active_list or can_use is not None) and read_complete and listed and not keyless
             if withdraws and not self._authenticated_source_user_id:
                 # Without this run's account its exemption below can't hold, and the list may leave it out (a reindex,
@@ -977,6 +985,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             record_groups = []
             self._space_listing_complete = False
             self._saved_space_ids = set()
+            self._unread_spaces = set()
             self._spaces_listed = 0
             # A listed space that couldn't be processed would look like one that left.
             skipped_a_space = False
@@ -1074,6 +1083,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             await self.data_entities_processor.note_kept_record_group(
                                 self.connector_id, record_group.external_group_id
                             )
+                            self._unread_spaces |= {str(record_group.short_name), str(record_group.external_group_id)}
                             continue
 
                         total_permissions_synced += len(permissions)
@@ -1102,6 +1112,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.logger.info(f"✅ Space sync complete. Spaces: {total_spaces_synced}, Permissions: {total_permissions_synced}")
             if not self._space_listing_complete:
                 self._sync_read_incomplete = True
+                note_unread_parts()
 
             return record_groups
 
@@ -1187,6 +1198,8 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 connector_id=self.connector_id,
                 external_record_id=item_id,
             )
+            if space_key in self._unread_spaces and in_connector_trash(existing_record):
+                return 0      # it waits for the readers of its space, as in _sync_content
             # None means the ACL could not be read — skip rather than write the
             # page as STRICT, which would expose a restricted one to the space.
             permissions = await self._fetch_page_permissions(item_id)
@@ -1484,6 +1497,10 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                             connector_id=self.connector_id,
                             external_record_id=item_id
                         )
+                        if space_key in self._unread_spaces and in_connector_trash(existing_record):
+                            # It inherits the space, whose stored readers may be out by now. The next sync finds it
+                            # listed but not held, and asks for it again (_reconcile_space_content).
+                            continue
 
                         # Fetch page permissions. None means the ACL could not be
                         # read — skip rather than write the page as STRICT, which
@@ -1708,6 +1725,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 if not listing.complete or not listing.full:
                     self._sync_read_incomplete = True
                 if not listing.complete:
+                    note_unread_parts()
                     continue
                 content_type = "page" if record_type == RecordType.CONFLUENCE_PAGE else "blogpost"
                 if not settled:

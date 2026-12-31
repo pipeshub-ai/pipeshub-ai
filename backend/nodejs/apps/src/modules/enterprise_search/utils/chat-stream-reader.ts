@@ -5,7 +5,7 @@
  */
 import type { Response } from 'express';
 import type { IAIResponse } from '../types/conversation.interfaces';
-import { AGUIEventType, readRunFrame } from './agui';
+import { AGUIEventType, readRunFrame, TOOL_CALL_ALLOWED } from './agui';
 import { CHAT_ERROR_MESSAGES } from './chat-error-messages';
 import { logBadFrame } from './chat-stream-run';
 import type { StreamedContentAccumulator } from './stream-lifecycle';
@@ -101,10 +101,16 @@ const handleFrame = (
       // The shape is unchecked: a frame that is not an object is not a question.
       const eventData = JSON.parse(dataLine) as {
         name?: unknown;
-        value?: { toolData?: unknown } | null;
+        value?: {
+          toolData?: unknown;
+          toolCallId?: unknown;
+          toolCallName?: unknown;
+        } | null;
       } | null;
       if (eventData?.name === 'ask_user_question' && eventData.value) {
         hooks.onAskUserQuestion(eventData.value.toolData ?? eventData.value);
+      } else if (eventData?.name === TOOL_CALL_ALLOWED && eventData.value) {
+        accumulator?.feedAllowedCall(eventData.value);
       }
     } catch {
       logBadFrame('CUSTOM', dataLine);

@@ -6,7 +6,7 @@ test_kb_delete_real_backends.Deleting. Needs a migrated database: PG_CORE_URL (a
 Without a caller's transaction the store deletes in batches, each its own transaction, the app in the last one
 (``_finish_connector``, which also checks nothing of the KB is left). It answers ``success: False`` for a KB that is gone
 when a rival delete finished it first, or when the last unit committed and its reply was lost (``partial``). The KB service
-and an admin connector delete then still publish the vector cleanup, built without the lost answer.
+and a connector's delete then still publish the vector cleanup, built without the lost answer.
 """
 from __future__ import annotations
 
@@ -20,21 +20,28 @@ import pytest
 
 import app.services.graph_db.postgres.delete as delete_module
 from app.config.constants.arangodb import CollectionNames
-from app.connectors.services import event_service as es_module
-from app.connectors.services.event_service import EventService
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
+from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from tests.integration.graph_db.project_files_sharing_support import (
     check_a_limit_only_takes_away,
+    check_a_team_that_may_view_changes_no_file,
     check_an_owner_is_a_user_of_the_organization,
     check_only_the_project_shares_its_files,
+    check_what_a_project_gives_its_teams,
+    check_who_is_not_let_in_reaches_no_file,
 )
 from tests.integration.graph_db.test_kb_delete_real_backends import (
+    ConnectorDelete,
     Deleting,
     gone_cleanup,
     one_after_the_other,
     vector_cleanup,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -52,7 +59,13 @@ async def env(pg_provider, pg_db, org_ctx) -> AsyncIterator[SimpleNamespace]:
         user_id, user_key = f"user-{org}", f"ukey-{org}"
         assert await pg_provider.batch_upsert_nodes(
             [{"_key": user_key, "userId": user_id, "orgId": org, "email": f"{user_id}@example.com", "isActive": True}], "users")
-        kb_service = KnowledgeBaseService(logging.getLogger("kb-delete-pg"), pg_provider, MagicMock())
+        logger = logging.getLogger("kb-delete-pg")
+        # Folders are written through the real processor, so what a refusal would let through is really made.
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, pg_provider), InMemoryConfigService())
+        processor.org_id = org
+        processor.messaging_producer = AsyncMock()
+        processor.messaging_producer.send_messages.side_effect = lambda _topic, messages: [True] * len(messages)
+        kb_service = KnowledgeBaseService(logger, pg_provider, MagicMock(), processor_for_kb=AsyncMock(return_value=processor))
         created = await kb_service.create_knowledge_base(user_id=user_id, org_id=org, name="kb-delete")
         assert created and created.get("success") is not False, created
         kb_id = created["id"]
@@ -128,30 +141,18 @@ async def test_a_delete_whose_last_unit_committed_but_lost_its_reply_succeeds(en
     assert vector_cleanup(deleting.events, env.kb_id) == gone_cleanup(env, "KB"), deleting.events
 
 
-async def test_an_admin_connector_delete_whose_last_unit_lost_its_reply_cleans_its_vectors(env, deleting, monkeypatch) -> None:
-    sent: list[dict] = []
-    container = MagicMock()
-    container.config_service.return_value = deleting.config
+async def test_a_connector_delete_whose_last_unit_lost_its_reply_cleans_its_vectors(env, deleting, monkeypatch) -> None:
+    delete = ConnectorDelete(env, deleting, monkeypatch)
+    await env.graph.update_node(env.kb_id, APPS, {"status": APP_STATUS_DELETING})
+    lose_last_reply(env, monkeypatch)
 
-    async def send_message(topic: str, message: dict, **_kw: object) -> bool:
-        sent.append(message)
-        return True
+    await delete.by_event()
 
-    container.messaging_producer.send_message = send_message
-    logger = MagicMock()
-    service = EventService(logger, container, env.graph)
-    monkeypatch.setattr(service, "_await_remote_sync_stop", AsyncMock(return_value=True))
-    freed = AsyncMock()
-    monkeypatch.setattr(es_module, "free_lane_of_deleted_connector", freed)
-    with monkeypatch.context() as m:
-        lose_last_reply(env, m)
-        handled = await service._handle_delete("kb", {"orgId": env.org_id, "connectorId": env.kb_id})
-
-    assert handled is True and await kb_doc(env) is None and await records_left(env) == set()
-    assert vector_cleanup(sent, env.kb_id) == gone_cleanup(env, "KB")
-    freed.assert_awaited_once()
+    assert await kb_doc(env) is None and await records_left(env) == set()
+    assert vector_cleanup(delete.sent, env.kb_id) == gone_cleanup(env, "KB")
+    delete.freed.assert_awaited_once()
     # A tagged app: the real read returns the stored membership flags, so no untagged ERROR.
-    assert not [c for c in logger.error.call_args_list if "membership arrays" in c.args[0]], logger.error.call_args_list
+    assert not [c for c in delete.logger.error.call_args_list if "membership arrays" in c.args[0]], delete.logger.error.call_args_list
 
 
 async def test_a_delete_that_stopped_part_way_with_the_kb_still_there_is_500(env, deleting, monkeypatch) -> None:
@@ -182,6 +183,18 @@ async def test_a_delete_that_stopped_part_way_with_the_kb_still_there_is_500(env
 
 async def test_only_the_project_shares_its_files(env: SimpleNamespace) -> None:
     await check_only_the_project_shares_its_files(env.graph, env.kb_service, env.org_id)
+
+
+async def test_a_team_that_may_view_a_project_changes_none_of_its_files(env: SimpleNamespace) -> None:
+    await check_a_team_that_may_view_changes_no_file(env.graph, env.kb_service, env.org_id)
+
+
+async def test_a_project_decides_what_its_teams_may_do_with_its_files(env: SimpleNamespace) -> None:
+    await check_what_a_project_gives_its_teams(env.graph, env.kb_service, env.org_id)
+
+
+async def test_who_a_project_does_not_let_in_reaches_none_of_its_files(env: SimpleNamespace) -> None:
+    await check_who_is_not_let_in_reaches_no_file(env.graph, env.kb_service, env.org_id)
 
 
 async def test_a_limit_only_takes_away(env: SimpleNamespace) -> None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,11 +9,19 @@ import pytest
 
 from app.connectors.services import storage_release
 from app.connectors.services.storage_release import (
+    ASKED,
+    DELETE_BEGUN,
     GRACE_MS,
+    PUT_BACK,
+    STATE_GRACE_MS,
     StorageReleaseReconciler,
     list_pending_storage_releases,
     record_pending_storage_release,
     retry_delay_ms,
+)
+from app.connectors.sources.localKB.handlers.delete_lease import (
+    lease_is_held,
+    lease_key,
 )
 from app.core.org_context import ambient_org, current_org_id
 from tests.support.config_double import bridge_cas_class
@@ -56,8 +63,11 @@ class Graph:
     async def get_document(self, key, collection, **_kw) -> object:
         return self.app
 
+    async def get_edges_to_node(self, _node_id, _edge_collection, *, raise_on_error=False) -> list[dict]:
+        return [{"_from": f"organizations/{ORG}"}]
 
-async def reconciler(app: dict | None, *, age_ms: int, finish=None, lease=None, heartbeat=0.01, attempts=0, leader=True) -> tuple[StorageReleaseReconciler, Config, SimpleNamespace]:
+
+async def reconciler(app: dict | None, *, age_ms: int, finish=None, lease=None, attempts=0, leader=True) -> tuple[StorageReleaseReconciler, Config, SimpleNamespace]:
     config = Config()
     await record_pending_storage_release(config, org_id=ORG, connector_id=KB, now_ms=NOW - age_ms)
     if attempts:
@@ -66,7 +76,7 @@ async def reconciler(app: dict | None, *, age_ms: int, finish=None, lease=None, 
     lock = SimpleNamespace(try_acquire=AsyncMock(return_value=leader), refresh=AsyncMock(return_value=True))
     return StorageReleaseReconciler(
         logger=MagicMock(), graph_provider=Graph(app), config_service=config, lock=lock, now_ms=lambda: NOW,
-        finish_kb_delete=finish, lease_held=lease, heartbeat_seconds=heartbeat,
+        finish_kb_delete=finish, lease_held=lease,
     ), config, lock
 
 
@@ -129,6 +139,42 @@ async def test_the_finish_runs_bound_to_the_intents_org(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_the_lease_is_read_in_the_intents_org_so_the_delete_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store that keys settings by org refuses the read with no org bound, and a refused read counts as held: read
+    outside the org, the delete was never resumed and nothing said so."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+
+    class ByOrg(Config):
+        async def get_config(self, key, default=None, use_cache=True, **_kw) -> object:
+            if key.startswith("/services/connectors/"):
+                ambient_org(None, site="settings")
+                key = f"{current_org_id()}{key}"
+            return self.kv.get(key, default)
+
+    settings = ByOrg()
+    finish = AsyncMock(return_value={"success": True})
+    r, _, _ = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=finish, lease=lambda kb: lease_is_held(settings, kb))
+
+    settings.kv[f"{ORG}{lease_key(KB)}"] = {"owner": "a running delete"}
+    assert await r.tick() == "idle"
+    finish.assert_not_awaited()
+
+    settings.kv.clear()
+    assert await r.tick() == "deleted"
+    finish.assert_awaited_once_with(ORG, KB)
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_keeps_failing_says_so_with_its_next_try() -> None:
+    finish = AsyncMock(return_value={"success": False})
+    r, _, _ = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=finish, attempts=2)
+
+    assert await r.tick() == "retrying"
+    said = [c.args for c in r.logger.warning.call_args_list if "still unfinished" in c.args[0]]
+    assert [a[1:] for a in said] == [(ORG, KB, 3, retry_delay_ms(2) // 1000)]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_finish_is_rescheduled_with_backoff() -> None:
     finish = AsyncMock(return_value={"success": False, "code": 500})
     r, config, _ = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=finish)
@@ -177,30 +223,6 @@ async def test_a_live_kb_is_never_finished() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_leader_lock_is_renewed_while_the_delete_runs() -> None:
-    """a long delete must not let a second replica start the same one."""
-    async def slow(org_id: str, kb_id: str) -> dict:
-        await asyncio.sleep(0.12)
-        return {"success": True}
-
-    r, _, lock = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=slow, heartbeat=0.02)
-
-    assert await r.tick() == "deleted"
-    assert lock.refresh.await_count >= 3
-
-
-@pytest.mark.asyncio
-async def test_the_heartbeat_stops_with_the_delete() -> None:
-    finish = AsyncMock(return_value={"success": True})
-    r, _, lock = await reconciler(DELETING_KB, age_ms=GRACE_MS + 1, finish=finish, heartbeat=0.01)
-
-    await r.tick()
-    seen = lock.refresh.await_count
-    await asyncio.sleep(0.05)
-    assert lock.refresh.await_count == seen
-
-
-@pytest.mark.asyncio
 async def test_a_retry_after_a_failed_attempt_is_due_without_the_grace_wait() -> None:
     finish = AsyncMock(return_value={"success": True})
     r, _, _ = await reconciler(DELETING_KB, age_ms=60_000, finish=finish, attempts=1)
@@ -212,76 +234,52 @@ DELETING_CONNECTOR = {"_key": KB, "type": "DRIVE", "status": "DELETING"}
 
 
 @pytest.mark.asyncio
-async def test_a_connector_stuck_deleting_is_finished_by_the_connector_finisher_not_the_kb_one() -> None:
-    kb, connector = AsyncMock(return_value={"success": True}), AsyncMock(return_value={"success": True})
+@pytest.mark.parametrize(("starts", "outcome"), [(True, "started"), (False, "idle")])
+async def test_a_connector_stuck_deleting_is_started_as_its_event_does_and_not_finished_as_a_kb(starts: bool, outcome: str) -> None:
+    """False: this process runs it already."""
+    kb, start = AsyncMock(return_value={"success": True}), AsyncMock(return_value=starts)
     r, _, _ = await reconciler(DELETING_CONNECTOR, age_ms=GRACE_MS + 1, finish=kb)
-    r.finish_connector_delete = connector
+    r.start_connector_delete = start
 
-    assert await r.tick() == "deleted"
+    assert await r.tick() == outcome
 
-    connector.assert_awaited_once_with(ORG, KB)
+    assert (start.await_args.args[0]["orgId"], start.await_args.args[0]["connectorId"]) == (ORG, KB)
     kb.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_without_a_connector_finisher_a_connector_stuck_deleting_is_left_alone() -> None:
-    r, _, _ = await reconciler(DELETING_CONNECTOR, age_ms=GRACE_MS + 1, finish=AsyncMock())
+@pytest.mark.parametrize(("state", "due"), [(ASKED, True), (DELETE_BEGUN, True), (PUT_BACK, True), (None, False)])
+async def test_a_delete_with_a_state_is_due_after_a_minute_and_whatever_the_status_says(state: str | None, due: bool) -> None:
+    """Whoever works on one holds the lease, so nothing has to be waited out; a starting sync can write over the status."""
+    start = AsyncMock(return_value=True)
+    r, config, _ = await reconciler({**DELETING_CONNECTOR, "status": "SYNCING"}, age_ms=STATE_GRACE_MS + 1)
+    [key] = config.kv
+    if state:
+        config.kv[key]["state"] = state
+    r.start_connector_delete = start
+    assert await r.tick() == ("started" if due else "idle")
 
+    r, config, _ = await reconciler(DELETING_CONNECTOR, age_ms=STATE_GRACE_MS - 1)
+    config.kv[key]["state"] = state
+    r.start_connector_delete = start
     assert await r.tick() == "idle"
 
 
-def finisher_with(monkeypatch: pytest.MonkeyPatch, result: dict, *, gone: bool = False) -> tuple:
-    import app.connectors.services.storage_release as sr
-    monkeypatch.setattr(sr, "notify_principals_changed", AsyncMock())
-    monkeypatch.setattr(sr, "free_lane_of_deleted_connector", AsyncMock())
-    # The conversation-redaction intent is the key-value store's business, pinned in test_storage_release_connector_cleanup.
-    monkeypatch.setattr(sr, "record_redaction_intent", AsyncMock(return_value=[]))
-    monkeypatch.setattr(sr, "settle_after_delete", AsyncMock())
-    graph = SimpleNamespace(delete_connector_instance=AsyncMock(return_value=result), get_document=AsyncMock(return_value=None if gone else DELETING_CONNECTOR))
-    kafka = SimpleNamespace(publish_event=AsyncMock(return_value=True))
-    return sr._connector_finisher(MagicMock(), graph, kafka), graph, kafka
+@pytest.mark.asyncio
+async def test_a_release_whose_delete_is_still_at_work_is_left_to_it() -> None:
+    """A second release beside the first lists and deletes the same files, and tells people a second time."""
+    r, config, _ = await reconciler(None, age_ms=GRACE_MS + 1, lease=AsyncMock(return_value=True))
+    assert await r.tick() == "idle"
+    assert len(await list_pending_storage_releases(config)) == 1
 
 
 @pytest.mark.asyncio
-async def test_the_connector_finisher_runs_the_graph_delete_and_publishes_the_vector_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
-    finish, graph, kafka = finisher_with(monkeypatch, {"success": True, "vector_membership_backfilled": True, "connector_name": "DRIVE", "record_group_ids": ["g"], "virtual_record_ids": []})
-
-    assert await finish(ORG, KB) == {"success": True}
-
-    graph.delete_connector_instance.assert_awaited_once_with(connector_id=KB, org_id=ORG)
-    assert kafka.publish_event.await_count >= 1
-
-
-@pytest.mark.asyncio
-async def test_the_connector_finisher_fails_while_the_graph_delete_fails_and_publishes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    import app.connectors.services.storage_release as sr
-    finish, _, kafka = finisher_with(monkeypatch, {"success": False, "partial": True, "error": "x"})
-    assert await finish(ORG, KB) == {"success": False}
-    kafka.publish_event.assert_not_awaited()
-    sr.free_lane_of_deleted_connector.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_the_connector_finisher_of_an_app_that_is_gone_publishes_the_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Its answer was lost (or a redelivery finished it): the cleanup goes out without the answer's ids."""
-    import app.connectors.services.storage_release as sr
-    finish, _, kafka = finisher_with(monkeypatch, {"success": False, "error": "not found"}, gone=True)
-    assert await finish(ORG, KB) == {"success": True}
-    assert [(c.args[1]["eventType"], c.args[1]["payload"]) for c in kafka.publish_event.await_args_list] == [
-        ("deleteConnectorEmbeddings", {"orgId": ORG, "connectorId": KB, "connectorName": None, "recordGroupIds": []}),
-        ("deleteConnectorEntities", {"orgId": ORG, "connectorId": KB, "connectorName": None, "recordGroupIds": None}),
-    ]
-    sr.free_lane_of_deleted_connector.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_a_finisher_whose_reread_fails_publishes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    import app.connectors.services.storage_release as sr
-    finish, graph, kafka = finisher_with(monkeypatch, {"success": False, "error": "reply lost"})
-    graph.get_document = AsyncMock(side_effect=ConnectionError("store down"))
-    assert await finish(ORG, KB) == {"success": False}
-    kafka.publish_event.assert_not_awaited()
-    sr.free_lane_of_deleted_connector.assert_not_awaited()
+async def test_the_lease_of_a_running_delete_is_not_deleted_with_its_credentials() -> None:
+    config = Config()
+    lease, credentials = lease_key(KB), f"/services/connectors/{KB}/config"
+    config.kv |= {lease: {"owner": "a running delete"}, credentials: {"token": "t"}, f"/services/connectors/{KB}/syncState": {}}
+    assert await storage_release.delete_connector_credentials(MagicMock(), config, KB) is True
+    assert list(config.kv) == [lease]
 
 
 async def test_a_release_whose_intent_cannot_be_cleared_is_held_back_not_run_again_at_once() -> None:

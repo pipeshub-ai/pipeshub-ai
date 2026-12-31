@@ -8,7 +8,9 @@
  */
 import {
   allBehind,
-  sourcesGivenToOthers,
+  givenUnnamedWords,
+  sourcesOfCopy,
+  withoutOlderText,
   type SourcesGiven,
 } from './sources-given';
 import { createHash } from 'node:crypto';
@@ -17,7 +19,12 @@ import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
-import { allItRead, filesBehindEarlier } from './sources-read';
+import {
+  allItRead,
+  filesBehindEarlier,
+  parseSourcesRead,
+} from './sources-read';
+import type { StoredAnswer } from './started-actions';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
 import { PART_AUTHOR_FIELD, saysNobody } from './memory-parts';
 
@@ -59,6 +66,11 @@ export interface ForkedMessageFields {
   sourcesRead?: unknown;
   /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
   sourcesGiven?: SourcesGiven;
+  /**
+   * It came with what a thread says (`cameWithThreadText`): a stub in its place says so too, since a later answer may
+   * repeat it.
+   */
+  carriedThread?: true;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
 }
@@ -81,7 +93,11 @@ export interface ForkSourceMessage {
   messageType: string;
   /** Who sent it (SS2); null: the session's owner. */
   senderId: string | null;
+  /** The agent that wrote the answer, where it is not the one whose conversation it is. */
+  respondingAgentKey?: string;
   content: string;
+  /** The content as the chat's page shows it to its other participants, where that is not `content` itself. */
+  othersContent?: string;
   /** Citations whose stored document still exists. */
   citations: ForkCitationLink[];
   fields: ForkedMessageFields;
@@ -92,8 +108,14 @@ export interface ForkSourceMessage {
   earlier?: Array<EarlierPart & { othersContent?: string }>;
   /** A durable run's answer: its turn's label (P2.5a); absent: unlabelled. */
   label?: TurnLabel | null;
+  /** An answer as it is asked whether it ran an action, which its copy has to tell. Never copied. */
+  stored?: StoredAnswer;
   /** Itself a copy: one that names nobody was made before copies kept who said them. */
   copied?: boolean;
+  /** A deleted source emptied it, which its copy does not say. */
+  emptied?: true;
+  /** It is stored with what a thread says (`holdsThreadText`), which only its sender's own copy keeps. */
+  holdsThread?: true;
 }
 
 export interface ForkedMessage {
@@ -118,14 +140,6 @@ export interface ForkedMessage {
   hidden?: boolean;
 }
 
-/** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
-const readByOther = (sourcesRead: unknown): unknown => {
-  if (typeof sourcesRead !== 'object' || sourcesRead === null)
-    return sourcesRead;
-  const { asAgent: _asAgent, ...read } = sourcesRead as Record<string, unknown>;
-  return read;
-};
-
 /**
  * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
  * original times and a conversation is read in time order, so a stub at the fork's time would move after them.
@@ -137,13 +151,18 @@ const stubPair = (
     run[0]?.message.fields.createdAt,
     run.at(-1)?.message.fields.createdAt,
   ];
+  const carriedThread = run.some(({ message }) => message.fields.carriedThread);
   return (['user_query', 'bot_response'] as const).map((messageType, i) => {
     const createdAt = at[i];
     return {
       messageType,
       content: FOREIGN_TURN_STUB,
       citations: [],
-      fields: createdAt === undefined ? {} : { createdAt },
+      fields: {
+        ...(createdAt !== undefined && { createdAt }),
+        ...(messageType === 'user_query' &&
+          carriedThread && { carriedThread: true as const }),
+      },
       foreignTurn: true,
     };
   });
@@ -151,27 +170,36 @@ const stubPair = (
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
- * copy; a turn of another participant that passes the label check is copied without them, and its copy is judged by
- * all that the earlier turns it was given had read.
+ * copy; a turn of another participant that passes the label check is copied without them, and with its sources as
+ * `sourcesOfCopy` keeps them, for the agent that wrote it: `agentKey` is the one whose conversation it is.
  */
 function copiedFields(
   message: ForkSourceMessage,
   forkerId: string,
   ownerId: string,
+  agentKey: string | null,
 ): ForkedMessageFields {
   const senderId = message.senderId ?? ownerId;
+  const writer = message.respondingAgentKey ?? agentKey;
   const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
+  const sources =
+    senderId === forkerId
+      ? undefined
+      : sourcesOfCopy(
+          { sourcesRead, sourcesGiven },
+          writer === null ? [] : [writer],
+        );
   return {
     ...message.fields,
     ...(appliedFilters !== undefined && {
       appliedFilters: appliedFiltersFor(appliedFilters, senderId, forkerId),
     }),
-    ...(sourcesGiven !== undefined &&
-      senderId !== forkerId && {
-        sourcesGiven: sourcesGivenToOthers(sourcesGiven),
-      }),
-    ...(sourcesRead !== undefined &&
-      senderId !== forkerId && { sourcesRead: readByOther(sourcesRead) }),
+    ...(sources?.sourcesRead !== undefined && {
+      sourcesRead: sources.sourcesRead,
+    }),
+    ...(sources?.sourcesGiven !== undefined && {
+      sourcesGiven: sources.sourcesGiven as SourcesGiven,
+    }),
   };
 }
 
@@ -231,11 +259,20 @@ function withFilesBehind(
   const recordIds = withEarlier
     ? withEarlierFiles(message, allItRead(message.fields.sourcesRead))
     : undefined;
+  const files = new Set(withEarlierFiles(message, []));
+  const counted = parseSourcesRead(fields.sourcesRead)?.counted;
   return recordIds === undefined || message.earlier === undefined
     ? fields
     : {
         ...fields,
-        sourcesRead: { ...(fields.sourcesRead as object), recordIds },
+        sourcesRead: {
+          ...(fields.sourcesRead as object),
+          recordIds,
+          // A file of theirs was read, whatever a count holds too.
+          ...(counted !== undefined && {
+            counted: counted.filter((id) => !files.has(id)),
+          }),
+        },
       };
 }
 
@@ -254,7 +291,10 @@ export function foreignEarlier(
       message.messageType === 'bot_response' &&
       (message.senderId ?? ownerId) !== forkerId &&
       message.earlier !== undefined
-        ? withEarlierFiles(message, allBehind(message.fields))
+        ? withEarlierFiles(
+            message,
+            allBehind({ ...message.fields, label: message.label }),
+          )
         : undefined;
     return ids === undefined
       ? []
@@ -323,6 +363,8 @@ export function forkTranscript(
   passing: ReadonlySet<string> = new Set(),
   /** The answers the chat's page shows the forker, by index; undefined: not asked. */
   shown?: ReadonlySet<string>,
+  /** The agent whose conversation it is. */
+  agentKey: string | null = null,
 ): ForkedMessage[] {
   const answerOf = turnAnswers(messages);
   const own = (message: ForkSourceMessage): boolean =>
@@ -333,24 +375,42 @@ export function forkTranscript(
       (index) => shown?.has(index) !== true,
     ),
   );
-  const turns = messages
+  const turns = withoutOthersThreads(messages, own)
     .map((message, index) => ({ message, index, answer: answerOf[index] }))
     .filter(({ message }) => TURN_MESSAGE_TYPES.has(message.messageType));
+  const isCopied = ({
+    message,
+    index,
+    answer,
+  }: (typeof turns)[number]): boolean =>
+    own(message) ? !left.has(String(index)) : passing.has(String(answer));
+  // An own answer after one the copy holds no more: what it was given of that one's text is told by nothing before it.
+  const firstLeft =
+    turns.find(
+      (turn) =>
+        turn.message.messageType === 'bot_response' &&
+        (turn.message.emptied === true || !isCopied(turn)),
+    )?.index ?? Infinity;
   return projectTurns<(typeof turns)[number], ForkedMessage>(
     turns,
-    ({ message, index, answer }) =>
-      own(message) ? !left.has(String(index)) : passing.has(String(answer)),
+    isCopied,
     ({ message, index, answer }) => ({
       messageType: message.messageType as ForkMessageType,
-      // Another person's question goes without the excerpt it quotes: only its author reads that.
+      // Another person's question goes without the excerpt it quotes: only its author reads that. Their reply to a card
+      // goes as the page shows it.
       content:
         own(message) || message.messageType !== 'user_query'
           ? message.content
-          : splitQuotedSelection(message.content).question,
+          : (message.othersContent ??
+            splitQuotedSelection(message.content).question),
       citations: message.citations,
       fields: withPartAuthor(
         withFilesBehind(
-          copiedFields(message, forkerId, ownerId),
+          index > firstLeft
+            ? withoutOlderText(
+                copiedFields(message, forkerId, ownerId, agentKey),
+              )
+            : copiedFields(message, forkerId, ownerId, agentKey),
           message,
           passing.has(earlierOfAnswer(String(answer))),
         ),
@@ -371,6 +431,23 @@ export function forkTranscript(
     }),
     stubPair,
   );
+}
+
+/**
+ * The copy holds none of what a thread says in another person's message: each answer after one says that not all it was
+ * given is known.
+ */
+function withoutOthersThreads(
+  messages: readonly ForkSourceMessage[],
+  own: (message: ForkSourceMessage) => boolean,
+): ForkSourceMessage[] {
+  let lost = false;
+  return messages.map((message) => {
+    lost ||= message.holdsThread === true && !own(message);
+    return lost && message.messageType === 'bot_response'
+      ? { ...message, fields: givenUnnamedWords(message.fields) }
+      : message;
+  });
 }
 
 /**

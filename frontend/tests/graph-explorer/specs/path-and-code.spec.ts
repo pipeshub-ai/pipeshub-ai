@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import en from '../../../lib/i18n/locales/en-US.json';
-import { cyNodeIds, cyNodePoint, fake, idle, openExplorer, urlParams, waitForNodes } from './helpers';
+import { drawnNodeIds, nodePoint, fake, idle, openExplorer, urlParams, waitForNodes } from './helpers';
 
 const HUB = 'block:b0000';
 
@@ -23,15 +23,15 @@ test.describe('counts, paths and code', () => {
     await expect(page.getByText(/Finding how fn_1 connects/)).toBeVisible();
     // A node fn_1 calls: the path is one hop, read from the panel.
     const callees = await fake(page, (f) => f.visibleNeighbours('block:b0001', 'outbound', false, ['CALLS']));
-    const target = (await cyNodeIds(page)).find((id) => callees.includes(id))!;
-    const point = await cyNodePoint(page, target);
+    const target = (await drawnNodeIds(page)).find((id) => callees.includes(id))!;
+    const point = await nodePoint(page, target);
     await page.mouse.click(point!.x, point!.y);
     await page.getByRole('button', { name: en.graph.path.toHere }).click();
     const summary = page.getByRole('region', { name: /^How fn_1 reaches/ });
     await expect(summary).toBeVisible();
     await expect(summary.getByRole('listitem')).toHaveCount(1);
     await expect(summary.getByRole('listitem')).toContainText(`fn_1 ${en.graph.link.CALLS.out}`);
-    await expect.poll(async () => (await cyNodeIds(page)).sort()).toEqual(['block:b0001', target].sort());
+    await expect.poll(async () => (await drawnNodeIds(page)).sort()).toEqual(['block:b0001', target].sort());
     expect(urlParams(page).get('node')).toBe('block:b0001');
     await summary.getByRole('button', { name: en.graph.path.back }).click();
     await waitForNodes(page, 3);

@@ -477,6 +477,7 @@ export function buildStreamChatRequestForSlot(
   const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
   // As picked, closed ones too: one the question names stays the chat's own pick, so reopened the chat is still limited.
   const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : pickedFilters;
+  const forThisMessage = chatExtension.send.pickedForMessage(slotId);
   const placeFilters: ChatKnowledgeFilters = resent
     ? resendScope(resent, isAgent)
     : mentionIds.size > 0
@@ -513,7 +514,7 @@ export function buildStreamChatRequestForSlot(
           ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
           mentioned: mentionIds.has(id),
           // Picked for the chat as well: a reopened chat goes on with it. Said either way, as older rows did not.
-          ...(mentionIds.has(id) ? { picked: ownPicks[key]?.includes(id) ?? false } : {}),
+          ...(mentionIds.has(id) ? { picked: (ownPicks[key]?.includes(id) ?? false) && !forThisMessage.has(id) } : {}),
         };
       });
 
@@ -702,6 +703,16 @@ function stampQuestionOnRow(row: ThreadMessageLike, question: NonNullable<Messag
   Object.assign(row, {
     metadata: { ...row.metadata, custom: { ...custom, persistedParts: withQuestionOnAsk(parts, question) } },
   });
+}
+
+/**
+ * The card `row` asked last was closed by its person's next question. Said on the row, as for a card a typed reply
+ * closed, and on the call in its steps: a reader who does not get another person's steps has only the row.
+ */
+function markRepliedInChat(row: ThreadMessageLike, question: NonNullable<MessagePart['question']>): void {
+  const asked = (row.metadata?.custom as { persistedAskUserQuestion?: AskUserQuestionPayload } | undefined)?.persistedAskUserQuestion;
+  mergeRowCustom(row, { persistedAskUserQuestion: { ...(asked ?? question.payload), repliedInChat: true } });
+  stampQuestionOnRow(row, question);
 }
 
 /** A resume row only completes the card when a later bot_response has text. */
@@ -1199,7 +1210,7 @@ export function loadHistoricalMessages(
               },
             },
           });
-          if (repliedInChat) stampQuestionOnRow(last, repliedInChat);
+          if (repliedInChat) markRepliedInChat(last, repliedInChat);
           continue;
         }
       }
@@ -1239,7 +1250,7 @@ export function loadHistoricalMessages(
           },
         },
       });
-      if (repliedInChat) stampQuestionOnRow(result[result.length - 1], repliedInChat);
+      if (repliedInChat) markRepliedInChat(result[result.length - 1], repliedInChat);
       pendingTurnCustom = null;
       continue;
     }
@@ -1590,7 +1601,11 @@ export function buildExternalStoreConfig(
 
       // Sending on without choosing keeps the primary answer and drops the branch.
       const settling = settleBeforeSend(targetSlotId);
-      if (settling) await settling;
+      if (settling && !(await settling)) {
+        // The compare view says why; the words go back to the box they came from.
+        useChatStore.getState().updateSlot(targetSlotId, { composerRestore: displayQuery });
+        return;
+      }
 
       const msgAttachments = msgAttachmentsEarly;
 

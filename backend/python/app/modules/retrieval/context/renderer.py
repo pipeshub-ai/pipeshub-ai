@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app.modules.agents.privacy.ledger import NOOP_LEDGER, bind_ledger
 from app.modules.retrieval.context.ordering import order_for_reading
 from app.modules.retrieval.context.ranking import rank_units
 from app.modules.retrieval.context.units import (
@@ -190,7 +191,9 @@ class _Renderer:
         """Characters ``units`` add to the text, one separator included, and
         the state the render leaves behind."""
         trial = state.fork()
-        parts = self.render(order_for_reading(units, by_relevance=self._by_relevance), trial, [])
+        # A trial shows the model nothing, so what it names is not in the answer's label.
+        with bind_ledger(NOOP_LEDGER):
+            parts = self.render(order_for_reading(units, by_relevance=self._by_relevance), trial, [])
         return sum(len(_record_text(record)) + 1 for record in parts), trial
 
     def fit(self, ranked: list[Unit], state: _RenderState, max_chars: int) -> Selection:

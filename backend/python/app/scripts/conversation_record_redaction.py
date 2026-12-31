@@ -97,7 +97,7 @@ async def _main(argv: list[str]) -> int:
     graph_provider = await container.graph_provider()
     try:
         totals = await sweep(
-            ConversationRecordRedactionTask(only_org=args.org), graph_provider, container.config_service(),
+            ConversationRecordRedactionTask(only_org=args.org, redact_unasked=True), graph_provider, container.config_service(),
             container.logger(),
             dry_run=args.dry_run, max_batches=args.max_batches,
         )

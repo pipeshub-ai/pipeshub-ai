@@ -109,6 +109,7 @@ from app.harness.adapters.sandbox_workspace import (
     SandboxWorkspaceMaterializer,
 )
 from app.models.entities import ArtifactType, ArtifactVisibility
+from app.modules.agents.context.told_files import own_files_only
 from app.sandbox.artifact_upload import infer_artifact_type
 from app.sandbox.models import SandboxLanguage
 from app.sandbox.package_policy import (
@@ -1499,6 +1500,7 @@ async def _register_and_deliver(
                 conversation_id=context.conversation_id,
                 source_tool=source_tool,
                 connector_name=Connectors.CODING_SANDBOX,
+                told=own_files_only(context.tool_state),
             )
         except Exception as exc:
             logger.exception("coding sandbox artifact registration failed for %s", rel_path)

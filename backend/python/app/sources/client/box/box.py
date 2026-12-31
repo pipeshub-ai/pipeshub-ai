@@ -58,6 +58,18 @@ TOKEN_REFRESH_AHEAD_SECONDS = 55 * 60.0
 MAX_RETRY_AFTER_SECONDS = 60.0
 _NETWORK_RETRIES = 2
 _ACCEPTED_RETRIES = 5
+# Box's error codes about the caller (where it calls from, what its token may do, something the account has to do first),
+# not about the item: another call may be answered otherwise, so they do not settle that this account cannot read the item.
+# https://developer.box.com/guides/api-calls/permissions-and-errors/common-errors
+CALLER_REFUSALS = frozenset({
+    "access_from_location_blocked",
+    "cors_origin_not_whitelisted",
+    "insufficient_scope",
+    "password_reset_required",
+    "rate_limit_exceeded",
+    "terms_of_service_required",
+    "user_email_confirmation_required",
+})
 
 
 @dataclass
@@ -75,6 +87,9 @@ class BoxResponse:
     identity_unusable: bool = False
     # Box's error code for a failed call ("trashed" for an item in the trash, which Box names to everyone).
     code: Optional[str] = None
+    # Box refused who asked, not what was asked for, so nothing is settled about the item. Told only by a data source
+    # that judges refusals (``BoxDataSource``), for reads of files, folders and their collaborators.
+    about_caller: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

@@ -44,28 +44,12 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.graphql.response import GraphQLResponse
 from app.sources.client.linear.graphql_op import LinearGraphQLOperations
+from tests.support.memory_sync_point import memory_sync_point
 
 
 # ===========================================================================
 # Helpers
 # ===========================================================================
-
-
-def _memory_sync_point() -> MagicMock:
-    """An in-memory stand-in for SyncPoint: what is written is what is read back."""
-    store = {}
-
-    async def read(key) -> dict:
-        return dict(store.get(key) or {})
-
-    async def update(key, data) -> None:
-        store[key] = dict(data)
-
-    sync_point = MagicMock()
-    sync_point.store = store
-    sync_point.read_sync_point = AsyncMock(side_effect=read)
-    sync_point.update_sync_point = AsyncMock(side_effect=update)
-    return sync_point
 
 
 def _use_memory_state(connector) -> None:
@@ -75,7 +59,7 @@ def _use_memory_state(connector) -> None:
         "issues_sync_point", "attachments_sync_point", "documents_sync_point",
         "projects_sync_point", "deletion_sync_point", "reconcile_sync_point",
     ):
-        setattr(connector, name, _memory_sync_point())
+        setattr(connector, name, memory_sync_point())
     connector._reconciler._sync_point = connector.reconcile_sync_point
     connector._sleep = AsyncMock()
     connector._api._sleep = connector._sleep
@@ -675,7 +659,7 @@ class TestSyncIssuesForTeams:
         assert connector.issues_sync_point.store == {"team_issues_v3_t1": {
             "last_sync_time": 1700000005000, "resume_cursor": "", "resume_since": 0,
             "resume_started_at": 0, "held_runs": 0,
-        }}
+        }, "team_issues_v3_t1_reread": {"since": 0, "asked": 0}}
 
     @pytest.mark.asyncio
     async def test_continues_on_team_error(self):
@@ -698,7 +682,8 @@ class TestSyncIssuesForTeams:
         assert call_count == 2
         assert failed == ["Team T1"]
         assert full_sync_team_ids == {"t1", "t2"}
-        assert set(connector.issues_sync_point.store) == {"team_issues_v3_t2"}
+        # The failed team has no checkpoint, only the point a reindex asks through.
+        assert set(connector.issues_sync_point.store) == {"team_issues_v3_t2", "team_issues_v3_t1_reread", "team_issues_v3_t2_reread"}
 
     @staticmethod
     def _connector_with_issue_pages(*responses: GraphQLResponse) -> tuple[LinearConnector, MagicMock]:

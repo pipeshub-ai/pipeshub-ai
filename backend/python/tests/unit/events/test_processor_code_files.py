@@ -109,7 +109,8 @@ class Harness:
              patch.object(processor_module, "DoclingProcessor"):
             self.processor = Processor(
                 logger=self.logger,
-                config_service=MagicMock(),
+                # A saved config with no filters: "Index Generated Code" off (the indexer reads the switch first).
+                config_service=MagicMock(get_config=AsyncMock(return_value={})),
                 indexing_pipeline=self.pipeline,
                 graph_provider=self.graph,
                 parsers=parsers,
@@ -418,11 +419,10 @@ async def test_a_markdown_file_in_a_repository_keeps_the_markdown_reader(harness
 async def test_an_uploaded_small_text_file_with_no_grammar_still_falls_back_to_text_parsing(
     uploaded: Harness,
 ) -> None:
-    events = await uploaded.run("deploy.sh", b"#!/bin/sh\necho deploying\n")
+    events = await uploaded.run("deploy.sh", _MENTIONS_A_PICTURE)
 
     assert events == DONE
-    uploaded.md.parse_to_blocks.assert_awaited_once()
-    assert uploaded.md.parse_to_blocks.await_args.args[0] == "#!/bin/sh\necho deploying"
+    _indexed_as_its_own_text(uploaded, DataFormat.TXT)
 
 
 async def test_source_with_a_grammar_still_goes_to_the_code_parser(harness: Harness) -> None:
@@ -487,7 +487,8 @@ async def test_an_uploaded_shell_script_over_the_code_limit_is_still_read_as_tex
     events = await uploaded.run("deploy.sh", b"echo deploying\n" * 1024)
 
     assert events == DONE
-    uploaded.md.parse_to_blocks.assert_awaited_once()
+    assert not uploaded.parsed_as_markdown()
+    assert len(_Pipeline.applied) == 1
     assert uploaded.status_writes() == []
 
 
@@ -589,16 +590,27 @@ async def test_a_code_file_that_is_now_skipped_loses_its_previous_blocks(harness
 # -- dense and minified files (P-4) -------------------------------------------
 
 
+_MENTIONS_A_PICTURE = b"# ![x](https://pictures.example/a.png)\n# <img src='https://pictures.example/b.png'>\n"
+
+
+def _indexed_as_its_own_text(harness: Harness, data_format: DataFormat) -> None:
+    """As Markdown, the pictures its text mentions would be downloaded."""
+    assert not harness.parsed_as_markdown()
+    harness.md.extract_and_replace_images.assert_not_called()
+    blocks = _Pipeline.applied[0].record.block_containers.blocks
+    assert [(b.data, b.format) for b in blocks] == [(_MENTIONS_A_PICTURE.decode().rstrip("\n"), data_format)]
+
+
 async def test_a_file_with_too_many_definitions_is_indexed_as_text_not_as_graph(
     harness: Harness,
 ) -> None:
     # The parser declines a file past its block cap.
     harness.code.parse_to_blocks_off_loop = AsyncMock(return_value=None)
 
-    events = await harness.run("tables.py", b"def f0(): pass\n")
+    events = await harness.run("tables.py", _MENTIONS_A_PICTURE)
 
     assert events == DONE
-    assert harness.parsed_as_markdown()
+    _indexed_as_its_own_text(harness, DataFormat.CODE)
     harness.graph.delete_blocks_for_records.assert_awaited_once_with(["rec-1"])
     assert harness.status_writes() == []
 

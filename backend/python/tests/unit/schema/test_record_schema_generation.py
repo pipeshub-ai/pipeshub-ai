@@ -19,13 +19,17 @@ import pytest
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
+    MAIL_SCHEMA_GENERATION,
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
+    USER_SCHEMA_GENERATION,
     agent_skill_versions_schema,
     agent_skills_schema,
     app_schema,
+    mail_record_schema,
     record_group_schema,
     record_schema,
+    user_schema,
 )
 from app.services.graph_db.arango.record_schema_guard import (
     generation_of_schema,
@@ -77,6 +81,9 @@ PINNED = {
     # recorded here only; 23 is above both.
     23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
     24: "edddba1fe138fe81cae83495ed14ef0a84cf8d3a3c9a81ef22a216bc83a38151",  # + contentState
+    25: "d63eef6d1bd5401a14626fd75b9763eb2b45aad163fdd38a78518e5bbf91cce7",  # + CUSTOM SOURCE connectorName
+    26: "07218bcee9231afec2e8d0a3150fbe4734eac0f004f9f097c90ae1828b0b9013",  # + rebuildClaimToken
+    27: "98ac9f8f889fbf5dd29171e14a97b09ec302643582e6b689b067ff3d4a6c6a0f",  # + commenterCount
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -87,6 +94,7 @@ RECORD_GROUPS_PINNED = {
     # 0884c4e6172d90617aec4bcd12a0d84c27ff88bbce74bbc8b63d583b9fef23eb), which collides with main's 3 above and is recorded
     # here only; 4 is above both.
     4: "7748e9c7d68b5c7e8db83c7d18ef1208ed57f7458307d139ef1929ea778ccf65",  # 3 + sourceAttributes, attrRev, changedAt (group subjects)
+    5: "f071595bd793614ba9c9800663995b4e92e172ff1f1cf5421a506bb91c2af301",  # + CONTAINER groupType, CUSTOM SOURCE connectorName
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {
@@ -123,6 +131,14 @@ APPS_PINNED = {
     16: "6840a2a5b69ae2ad7b48b7369e52c42a5f22c440fcb3754a01c499e536471e5b",  # + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
     17: "6a628f3866e0f6132c0ee794557d2ac9bb35a5977b81179774096584d49c13b5",  # + switchOffNoticePendingAt
     18: "a18a7141db7c6413ebad6f7f821b32260c274ea56d8ad6da7937af9aebe35e18",  # + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom
+    # Builds of the accessLimitKept change stamped 16, 17 and 18 for their own rule, on whatever main had then
+    # (617073700a07dd61ebd7ba00b9c967527b881627eaa86c53e27ea6e381c3f31f,
+    # 09e789dcff865c9b255786a2d534bbcff912c50cdf54ef758dc490c24fc2ca9d and
+    # cd403930d101d369cdb139128ea11816c9f8196fd00edc8f08c632a7da646271). They collide with main's own; 19 is above them all.
+    19: "775998681be994d9a97d899cea30b7859cec488af3c3c0327632899608598fb1",  # + accessLimitKept
+    20: "f2d5a3f30aa713dcd2ae67f2d148832a408d1330ae03411c71a813369d794dc7",  # + accessLimitHeldBy
+    21: "6dd2e2e0048bac3b0182bec5a2c3ed4d5cb8c215784b4cf19f11826def1628c8",  # + accessLimit NONE, the custom source's fields, accessCheckPending
+    22: "17bb4fcbb5d93c357d3c06279514930abdb414959b45423232435d443392ea4d",  # + commentersBackfilled
 }
 
 
@@ -180,6 +196,20 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
     assert generation_of_schema(record_group_schema) == RECORD_GROUP_SCHEMA_GENERATION
 
 
+# Change user_schema's rule -> bump USER_SCHEMA_GENERATION, then pin the new hash here.
+USERS_PINNED = {
+    1: "8a54a12c050205082f6aaa89db09710350a807319fdaa173a768f023577c4131",
+}
+
+
+def test_the_users_rule_hash_is_pinned_to_its_generation() -> None:
+    assert USER_SCHEMA_GENERATION in USERS_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(user_schema) == USERS_PINNED[USER_SCHEMA_GENERATION], (
+        "user_schema changed: raise USER_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(user_schema) == USER_SCHEMA_GENERATION
+
+
 # Change agent_skills_schema or agent_skill_versions_schema -> bump AGENT_SKILLS_SCHEMA_GENERATION, then pin both hashes.
 AGENT_SKILLS_PINNED = {
     1: "dd0419d71f58f6a8d045d5f4573c4f9c975b18d399d296452bea2ce1ef6aca6c",
@@ -215,6 +245,26 @@ def test_the_agent_skills_rule_hashes_are_pinned_to_their_generation(
     assert generation_of_schema(schema) == AGENT_SKILLS_SCHEMA_GENERATION
 
 
+# Change mail_record_schema's rule (MAIL_RECIPIENTS_STORED_MAX included) -> bump MAIL_SCHEMA_GENERATION, then pin the new hash here.
+MAILS_PINNED = {
+    1: "0c7f7e79bd226b5b37e062303df7d7fe1340323b79ed30c10c851268c0b66fec",  # the address fields, the mailbox id, the attachment flag
+}
+
+
+def test_the_mails_rule_hash_is_pinned_to_its_generation() -> None:
+    assert MAIL_SCHEMA_GENERATION in MAILS_PINNED, "a new generation needs its rule hash pinned here"
+    assert _hash(mail_record_schema) == MAILS_PINNED[MAIL_SCHEMA_GENERATION], (
+        "mail_record_schema changed: raise MAIL_SCHEMA_GENERATION and pin the new hash in this file"
+    )
+    assert generation_of_schema(mail_record_schema) == MAIL_SCHEMA_GENERATION
+
+
+def test_a_change_to_the_stored_recipient_cap_fails_the_mails_pin() -> None:
+    changed = copy.deepcopy(mail_record_schema)
+    changed["rule"]["properties"]["toAddresses"]["maxItems"] += 1
+    assert _hash(changed) != MAILS_PINNED[MAIL_SCHEMA_GENERATION]
+
+
 # The ledger is the append-only record of every pin that has shipped. The pin tables above must agree with it, so a
 # merge that swaps an old pin's hash for a new rule's hash has to edit a ledger line too, which review can see; CI
 # (check_schema_ledger_append_only.py) fails a PR that changes a line the base branch already has.
@@ -223,8 +273,10 @@ _LEDGER_TABLES = (
     "records",
     "record_groups",
     "apps",
+    "users",
     "agent_skills",
     "agent_skill_versions",
+    "mails",
 )
 _LEDGER_LINE = re.compile(
     rf"({'|'.join(_LEDGER_TABLES)}) ([1-9][0-9]*) ([0-9a-f]{{64}})"
@@ -277,8 +329,10 @@ _TABLES = {
     "records": PINNED,
     "record_groups": RECORD_GROUPS_PINNED,
     "apps": APPS_PINNED,
+    "users": USERS_PINNED,
     "agent_skills": AGENT_SKILLS_PINNED,
     "agent_skill_versions": AGENT_SKILL_VERSIONS_PINNED,
+    "mails": MAILS_PINNED,
 }
 _H1, _H2, _H3 = "1" * 64, "2" * 64, "3" * 64
 _SYNTHETIC = f"# a comment\n\nrecords 1 {_H1}\nrecords 2 {_H2}\napps 1 {_H3}\n"

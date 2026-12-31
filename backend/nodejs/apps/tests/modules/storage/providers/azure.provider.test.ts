@@ -855,6 +855,44 @@ describe('AzureBlobStorageAdapter', () => {
       expect(blobClient.deleteIfExists.calledOnce).to.be.true
     })
 
+    it('deletes several blobs at once, and a part of a large folder before it lists the rest', async () => {
+      const Adapter = require('../../../../src/modules/storage/providers/azure.provider').default
+      const adapter = Object.create(Adapter.prototype)
+      let listed = 0
+      let running = 0
+      let most = 0
+      const deleted = new Set<string>()
+      let deletedWhenHalfListed = 0
+      adapter.logger = { info: sinon.stub(), error: sinon.stub(), debug: sinon.stub() }
+      adapter.containerReady = Promise.resolve()
+      adapter.containerClient = {
+        listBlobsFlat: () => ({
+          async *[Symbol.asyncIterator]() {
+            for (; listed < 2500; listed++) {
+              if (listed === 1250) deletedWhenHalfListed = deleted.size
+              yield { name: `records/conn-1/${listed}` }
+            }
+          },
+        }),
+        getBlockBlobClient: (name: string) => ({
+          deleteIfExists: async () => {
+            running += 1
+            most = Math.max(most, running)
+            await Promise.resolve()
+            running -= 1
+            deleted.add(name)
+          },
+        }),
+      }
+
+      await adapter.deleteTree('records/conn-1')
+
+      expect(deleted.size).to.equal(2501)
+      expect(deleted.has('records/conn-1')).to.equal(true)
+      expect(most).to.equal(16)
+      expect(deletedWhenHalfListed).to.equal(1000)
+    })
+
     it('should also delete the exact blob path (not just prefix)', async () => {
       const proto = require(
         '../../../../src/modules/storage/providers/azure.provider',

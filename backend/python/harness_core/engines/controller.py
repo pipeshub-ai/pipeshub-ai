@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Literal
 from urllib.parse import urlsplit
 
 from harness_core.access.types import ModelApi
+from harness_core.artifacts.errors import ArtifactNotFinished
 from harness_core.artifacts.types import Derivation, OutputFile, PublishedArtifact
 from harness_core.budget.run_budget import (
     Allowance,
@@ -180,6 +181,7 @@ from harness_core.interactions.ports import RunBinding
 from harness_core.kernel.core.stall import RoundCall, StallState, next_stall, stalled
 from harness_core.logs import HarnessLog
 from harness_core.repos.fetch import HAND_OFF_SLACK_MB, MIB
+from harness_core.repos.hand_off import CheckoutTooLarge, HandOffTooLarge
 from harness_core.sandbox.egress.sealed import new_placeholder
 from harness_core.sandbox.errors import (
     IsolationUnavailable,
@@ -283,6 +285,7 @@ if TYPE_CHECKING:
     )
     from harness_core.journal.types import CompactAsk
     from harness_core.knowledge.bulk_export import ShelfRelay
+    from harness_core.repos.hand_off import HandedCopy
     from harness_core.sandbox.ports import SandboxBroker, SandboxHandle
     from harness_core.skills.ports import SkillBundleBuilder, SkillMaterializer
     from harness_core.skills.types import SkillBundleRef, SkillPin
@@ -752,13 +755,33 @@ async def adopt_references(sandbox: SandboxHandle, root: str, references: tuple[
             log.warning("engine.reference_adopt_failed", exitCode=code, stderrBytes=len(err))
 
 
-def references_mount_for(workspace: MountSpec, target: str, size_mb: int) -> MountSpec:
+# What a sandbox's memory keeps for the engine and its commands when checkouts are held in it too.
+ENGINE_MEMORY_RESERVE_MB = 256
+
+
+def _checkout_memory_mb(memory_mb: int) -> int:
+    """How much of a sandbox's memory its checkouts may take: all but the engine's reserve, half of a small one."""
+    return max(memory_mb - ENGINE_MEMORY_RESERVE_MB, memory_mb // 2, 1)
+
+
+def references_mount_for(workspace: MountSpec, target: str, size_mb: int, memory_mb: int) -> MountSpec:
     """The references mount beside ``workspace`` (ADR-RUN-02): a scratch one of ``size_mb`` beside a scratch workspace
     (a warm sandbox holds it), the workspace's own persistent folder's sibling beside a persistent one (on disk,
-    measured by the broker's quota guard, erased with the session)."""
+    measured by the broker's quota guard, erased with the session). A scratch one is memory charged to the sandbox, so
+    it is never larger than checkouts may take of it: however many there are, git then runs out of space, where the
+    kernel would end the engine."""
     if workspace.source is None:
-        return MountSpec(target, size_mb=size_mb)
+        return MountSpec(target, size_mb=min(size_mb, _checkout_memory_mb(memory_mb)))
     return MountSpec(target, source=f"{workspace.source}-references")
+
+
+def checkout_room(spec: SandboxSpec, target: str, health: BrokerHealth) -> int | None:
+    """The most one checkout at ``target`` may take in ``spec``'s sandbox, in bytes, or ``None`` when it is on disk. A
+    scratch mount is in the sandbox's memory, and so is a persistent one a broker without subpath volumes copies in."""
+    mount = spec.mount_for(target)
+    if mount is None or (mount.source is not None and health.detail.get("subpath") != "false"):
+        return None
+    return min(mount.size_mb or spec.resources.scratch_mb, _checkout_memory_mb(spec.resources.memory_mb)) * MIB
 
 
 def engine_sandbox_spec(
@@ -793,10 +816,11 @@ def engine_sandbox_spec(
         ),
         token_routes=(*model_route, TokenRoute(tools_ph, tools_host, TOOLS_ROUTE)),
     )
+    resources = (resource_caps or ResourceCaps()).apply(config.resources_for(image))
     return SandboxSpec(
         image_digest=image,
         mode=mode,
-        resources=(resource_caps or ResourceCaps()).apply(config.resources_for(image)),
+        resources=resources,
         egress=egress,
         mounts=(
             workspace,
@@ -805,7 +829,7 @@ def engine_sandbox_spec(
             MountSpec(SEALED_DIR, read_only=True),
             *(() if config.tool_folder is None else (config.tool_folder.mount(),)),
             *(() if config.repos_mount is None else (MountSpec(config.repos_mount[0], read_only=True, size_mb=config.repos_mount[1]),)),
-            *(() if config.references_mount is None else (references_mount_for(workspace, *config.references_mount),)),
+            *(() if config.references_mount is None else (references_mount_for(workspace, *config.references_mount, resources.memory_mb),)),
         ),
         labels=labels,
         image_pin=image_pin,
@@ -856,15 +880,6 @@ STOPPING_TEXT = (
 TURN_ENDED_TEXT = "Not run: this turn has already ended."
 
 
-class HandOffTooLarge(Exception):
-    """A repository that would not fit in what the turn's repository folder has left; nothing was written."""
-
-    def __init__(self, size_bytes: int, left_bytes: int) -> None:
-        super().__init__(f"{size_bytes} bytes do not fit in the {left_bytes} the repository folder has left")
-        self.size_bytes = size_bytes
-        self.left_bytes = left_bytes
-
-
 class _SavingEndpoint:
     """The run's tool endpoint, saving the workspace before each call (autosave before external actions)."""
 
@@ -891,6 +906,10 @@ class _SavingEndpoint:
         # the bytes it can still take (a hand-off that would not fit is refused before anything is written).
         self.repos: str | None = None
         self.repos_left = 0
+        # The most one checkout may take where they are held in the sandbox's memory; ``None``: they are on disk.
+        self.checkout_room: int | None = None
+        # The copies room was taken for, by ``HandedCopy.key``.
+        self._handed: set[str] = set()
         # ADR-RUN-01 D2: the session's references as the turn's workspace revision records them (earlier turns'
         # fetches, re-materialised from the cache under the approval they were fetched with), and the repositories
         # the worker fetched for this turn (``reference_identity``), the only marks the sync records.
@@ -945,20 +964,35 @@ class _SavingEndpoint:
         """The worker fetched the repository at ``address`` for this turn: its checkout is a reference to record."""
         self.vouched.add(reference_identity(address))
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
+    async def hand_off(
+        self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None
+    ) -> str | None:
         """Seeds ``archive`` (a complete tar of ``size_bytes``) into the turn's read-only repository folder (WP-63
         part A); the folder's path in the sandbox, or ``None`` while no turn's sandbox holds one. One that would not
         fit in what the folder has left is refused before anything is written (``HandOffTooLarge``), so a refused
-        hand-off leaves nothing in the folder."""
+        hand-off leaves nothing in the folder; so is a repository (``copy``) whose checkout would not fit in the
+        sandbox's memory (``CheckoutTooLarge``). A copy that failed keeps its room: a lost answer does not say
+        whether it was written. The same copy tried again uses that room."""
         if self.shelf is None or self.repos is None:
             return None
-        if size_bytes > self.repos_left:
-            raise HandOffTooLarge(size_bytes, self.repos_left)
+        if copy is None or copy.key not in self._handed:
+            self._take_room(size_bytes, copy)
         _, sandbox, log = self.shelf
-        self.repos_left -= size_bytes
         await sandbox.seed_tar(self.repos, archive)
         log.info("engine.handed_off")
         return self.repos
+
+    def _take_room(self, size_bytes: int, copy: HandedCopy | None) -> None:
+        if size_bytes > self.repos_left:
+            raise HandOffTooLarge(size_bytes, self.repos_left)
+        if copy is not None:
+            # Only what could never fit: which checkouts the sandbox holds already is its own to know, and the mount's
+            # size bounds them together.
+            checkout = copy.checkout_bytes(size_bytes)
+            if self.checkout_room is not None and checkout > self.checkout_room:
+                raise CheckoutTooLarge(checkout, self.checkout_room)
+            self._handed.add(copy.key)
+        self.repos_left -= size_bytes
 
     async def push_session_branch(self, grant: Callable[[str, str], Awaitable[None]]) -> PushOutcome | None:
         """The push a person allowed (``repository_push``): a fresh placeholder, which ``grant(sandbox_id,
@@ -1249,6 +1283,9 @@ class _Turn:
             derivation=self.run.derivation(),
         )
         self.published.extend(report.published)
+        # Told as stored and not finished before: a version of it is, now.
+        done = {OutputRefusal(p.path, ArtifactNotFinished.reason_code) for p in report.published}
+        self.refused, self._seen_refusals = [r for r in self.refused if r not in done], self._seen_refusals - done
         # The publisher logs its own refusals.
         self.record_refusals(OutputRefusal(r.path, r.reason_code) for r in report.refused)
         await afailpoint("engine.turn.after_publish")
@@ -1733,6 +1770,8 @@ class EngineController:
                 sandbox = await _acquire_or_release(self._broker, spec, lease, key)
                 span.set({"pipeshub.sandbox.id": sandbox.id})
             log = log.bind(sandboxId=sandbox.id)
+            if self._config.references_mount is not None:
+                endpoint.checkout_room = checkout_room(spec, self._config.references_mount[0], health)
             await afailpoint("engine.turn.after_acquire")
             parking = _Parking()
             try:
@@ -1951,6 +1990,7 @@ class EngineController:
         if snapshots is not None and run.snapshot is not None:
             _ = await snapshots.restore_into(sandbox, run.snapshot)
         launch = adapter.render_launch(run.profile, endpoints, self._config.skills_dir)
+        launch = replace(launch, engine=self._registry.pinned(launch.engine))
         if self._config.tool_folder is not None:
             # WP-70: the worker's own CLI first on the engine's PATH, in its shells and its login shells.
             path = await self._config.tool_folder.path_env(sandbox, launch.env)

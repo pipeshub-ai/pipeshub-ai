@@ -21,6 +21,17 @@ fail() { printf "  FAIL - %s\n" "$1"; echo "$1" >>"$FAIL_FILE"; }
 FIXTURE_PAT='phpat_eyJtestfixtureTokenNotForHumans'
 export FIXTURE_PAT
 
+# Sign-in tokens shaped like the server's JWTs (header.payload.signature); only the payload's scopes matter here.
+fixture_jwt() {
+  python3 -I -c 'import base64,json,sys
+enc = lambda o: base64.urlsafe_b64encode(json.dumps(o).encode()).rstrip(b"=").decode()
+print(enc({"alg": "HS256", "typ": "JWT"}) + "." + enc(json.loads(sys.argv[1])) + ".fixturesig")' "$1"
+}
+FIXTURE_EMAIL_JWT="$(fixture_jwt '{"email":"demo@example.com","scopes":["email:verified"]}')"
+FIXTURE_MIXED_JWT="$(fixture_jwt '{"email":"demo@example.com","scopes":["email:verified","user:read"]}')"
+FIXTURE_ORG_JWT="$(fixture_jwt '{"userId":"u1","orgId":"org1","email":"demo@example.com"}')"
+export FIXTURE_EMAIL_JWT FIXTURE_MIXED_JWT FIXTURE_ORG_JWT
+
 make_env() {
   local path="$1"
   cat >"$path" <<EOF
@@ -47,9 +58,11 @@ url=""
 hdr_out=""
 body_out=""
 data_file=""
+config_file=""
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
   case "${args[$i]}" in
+    --config) config_file="${args[$((i+1))]}"; i=$((i+1)) ;;
     -X) method="${args[$((i+1))]}"; i=$((i+1)) ;;
     -D) hdr_out="${args[$((i+1))]}"; i=$((i+1)) ;;
     -o) body_out="${args[$((i+1))]}"; i=$((i+1)) ;;
@@ -79,6 +92,10 @@ mkdir -p "$(dirname "$CURL_LOG")"
   echo "ARGS=${args[*]}"
   if [[ -n "$data_file" && -f "$data_file" ]]; then
     echo "BODY=$(tr -d '\n' <"$data_file")"
+  fi
+  # The header the script hands curl in its 0600 --config file (which token each call carries).
+  if [[ -n "$config_file" && -f "$config_file" ]]; then
+    echo "AUTH=$(tr -d '\n' <"$config_file")"
   fi
 } >>"$CURL_LOG"
 
@@ -111,7 +128,41 @@ case "$method $path" in
     ;;
   "POST /api/v1/userAccount/authenticate")
     write_hdr 200
-    printf '{"message":"Fully authenticated","accessToken":"jwt_test_access"}' >"$body_out"
+    case "${FAKE_SIGN_IN:-session}" in
+      # A server whose sign-in proves only the email, naming the organization to switch into (or not).
+      email-verified) printf '{"accessToken":"%s","orgId":"org1"}' "$FIXTURE_EMAIL_JWT" >"$body_out" ;;
+      email-verified-no-org) printf '{"accessToken":"%s"}' "$FIXTURE_EMAIL_JWT" >"$body_out" ;;
+      mixed-scopes) printf '{"accessToken":"%s","orgId":"org1"}' "$FIXTURE_MIXED_JWT" >"$body_out" ;;
+      *) printf '{"message":"Fully authenticated","accessToken":"jwt_test_access"}' >"$body_out" ;;
+    esac
+    printf '200'
+    ;;
+  "GET /api/v1/workspaces")
+    write_hdr 200
+    case "${FAKE_WORKSPACES:-one}" in
+      none) printf '{"workspaces":[{"id":"other-org","isMember":false}]}' >"$body_out" ;;
+      two) printf '{"workspaces":[{"id":"org1","isMember":true},{"id":"org2","isMember":true}]}' >"$body_out" ;;
+      not-json) printf '<html>gateway</html>' >"$body_out" ;;
+      array) printf '[]' >"$body_out" ;;
+      *) printf '{"isPersonalEmail":false,"domainExists":true,"workspaces":[{"id":"other-org","isMember":false},{"id":"org1","isMember":true}]}' >"$body_out" ;;
+    esac
+    printf '200'
+    ;;
+  "POST /api/v1/auth/token/switch")
+    if [[ "${FAKE_SWITCH:-ok}" == "refused" ]]; then
+      write_hdr 403
+      printf '{"message":"You are not a member of this organization"}' >"$body_out"
+      printf '403'
+      exit 0
+    fi
+    write_hdr 200
+    case "${FAKE_SWITCH:-ok}" in
+      email-verified) printf '{"accessToken":"%s"}' "$FIXTURE_EMAIL_JWT" >"$body_out" ;;
+      not-json) printf '<html>gateway</html>' >"$body_out" ;;
+      no-token) printf '{"refreshToken":"refresh_fixture"}' >"$body_out" ;;
+      blank-token) printf '{"accessToken":" \\n\\t "}' >"$body_out" ;;
+      *) printf '{"accessToken":"%s","refreshToken":"refresh_fixture"}' "$FIXTURE_ORG_JWT" >"$body_out" ;;
+    esac
     printf '200'
     ;;
   "POST /api/v1/configurationManager/ai-models/providers")
@@ -396,6 +447,135 @@ if grep -q '"provider":"ollama"' "$CURL_LOG"; then
 else
   fail "LLM provider ollama"
 fi
+
+if grep -q "PATH=/api/v1/auth/token/switch" "$CURL_LOG" || grep -q "PATH=/api/v1/workspaces" "$CURL_LOG"; then
+  fail "a session token from sign-in is used as it is (no token switch)"
+else
+  pass "a session token from sign-in is used as it is (no token switch)"
+fi
+if grep -A3 'METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers' "$CURL_LOG" | grep '^AUTH=header = "Authorization: Bearer jwt_test_access"' >/dev/null; then
+  pass "LLM added with the sign-in token"
+else
+  fail "LLM added with the sign-in token"
+fi
+
+echo "== an email-verified sign-in token is switched for the organization's token =="
+for mode in email-verified email-verified-no-org; do
+  bindir="$TMP_ROOT/bin-$mode"
+  CURL_LOG="$TMP_ROOT/$mode.log"; export CURL_LOG
+  : >"$CURL_LOG"
+  make_fake_curl "$bindir"
+  envf="$TMP_ROOT/$mode.env"; make_env "$envf"
+  out="$TMP_ROOT/$mode.out"
+  if FAKE_SIGN_IN="$mode" PATH="$bindir:$PATH" \
+    "$BOOTSTRAP" --env-file "$envf" --token-file "$TMP_ROOT/token-$mode" >"$out" 2>&1; then
+    pass "$mode: exit 0"
+  else
+    fail "$mode: exit 0"
+    cat "$out"
+  fi
+  if grep -A3 'METHOD=POST PATH=/api/v1/auth/token/switch' "$CURL_LOG" | grep '^BODY={"orgId":"org1"}' >/dev/null \
+     && grep -A3 'METHOD=POST PATH=/api/v1/auth/token/switch' "$CURL_LOG" | grep -F "AUTH=header = \"Authorization: Bearer $FIXTURE_EMAIL_JWT\"" >/dev/null; then
+    pass "$mode: switched into org1 with the email-verified token"
+  else
+    fail "$mode: switched into org1 with the email-verified token"
+  fi
+  if [[ "$mode" == "email-verified-no-org" ]]; then
+    if grep -q 'METHOD=GET PATH=/api/v1/workspaces' "$CURL_LOG"; then
+      pass "$mode: the organization is found in the account's workspaces"
+    else
+      fail "$mode: the organization is found in the account's workspaces"
+    fi
+  elif grep -q 'METHOD=GET PATH=/api/v1/workspaces' "$CURL_LOG"; then
+    fail "$mode: the orgId sign-in named is used without listing workspaces"
+  else
+    pass "$mode: the orgId sign-in named is used without listing workspaces"
+  fi
+  # Every call after the switch carries the organization's token, never the email-verified one.
+  after_switch="$(awk '/^METHOD=/ && seen { on = 1 } /^METHOD=POST PATH=\/api\/v1\/auth\/token\/switch/ { seen = 1 } on' "$CURL_LOG")"
+  calls="$(printf '%s\n' "$after_switch" | grep -c '^METHOD=' || true)"
+  with_org_token="$(printf '%s\n' "$after_switch" | grep -cxF "AUTH=header = \"Authorization: Bearer $FIXTURE_ORG_JWT\"" || true)"
+  if [[ "$calls" -gt 0 && "$with_org_token" == "$calls" ]] \
+     && printf '%s\n' "$after_switch" | grep '^METHOD=POST PATH=/api/v1/configurationManager/ai-models/providers' >/dev/null \
+     && printf '%s\n' "$after_switch" | grep '^METHOD=POST PATH=/api/v1/personal-access-tokens' >/dev/null; then
+    pass "$mode: LLM, PAT and the rest use the organization's token"
+  else
+    fail "$mode: LLM, PAT and the rest use the organization's token"
+  fi
+  if [[ "$(cat "$TMP_ROOT/token-$mode" 2>/dev/null)" == "$FIXTURE_PAT" ]]; then
+    pass "$mode: PAT written"
+  else
+    fail "$mode: PAT written"
+  fi
+  if grep -qF -e "$FIXTURE_EMAIL_JWT" -e "$FIXTURE_ORG_JWT" "$out" || grep '^ARGS=' "$CURL_LOG" | grep -F -e "$FIXTURE_EMAIL_JWT" -e "$FIXTURE_ORG_JWT" >/dev/null; then
+    fail "$mode: sign-in tokens stay off the output and curl argv"
+  else
+    pass "$mode: sign-in tokens stay off the output and curl argv"
+  fi
+done
+
+echo "== a token with more scopes than email:verified is used as it is =="
+bindir="$TMP_ROOT/bin-mixed"
+mixed_log="$TMP_ROOT/mixed.log"; : >"$mixed_log"
+make_fake_curl "$bindir"
+envf="$TMP_ROOT/mixed.env"; make_env "$envf"
+if CURL_LOG="$mixed_log" FAKE_SIGN_IN=mixed-scopes PATH="$bindir:$PATH" \
+  "$BOOTSTRAP" --env-file "$envf" --token-file "$TMP_ROOT/token-mixed" >"$TMP_ROOT/mixed.out" 2>&1 \
+  && ! grep -q -e "PATH=/api/v1/auth/token/switch" -e "PATH=/api/v1/workspaces" "$mixed_log"; then
+  pass "a token with more scopes is not switched"
+else
+  fail "a token with more scopes is not switched"
+  cat "$TMP_ROOT/mixed.out"
+fi
+for call in configurationManager/ai-models/providers personal-access-tokens; do
+  if grep -A3 "^METHOD=POST PATH=/api/v1/$call\$" "$mixed_log" | grep -xF "AUTH=header = \"Authorization: Bearer $FIXTURE_MIXED_JWT\"" >/dev/null; then
+    pass "a token with more scopes: POST /api/v1/$call carries the sign-in token"
+  else
+    fail "a token with more scopes: POST /api/v1/$call carries the sign-in token"
+  fi
+done
+
+echo "== a token switch that cannot finish stops the script =="
+# case name | sign-in | workspaces | switch | message
+while IFS='|' read -r name sign_in spaces switch message; do
+  bindir="$TMP_ROOT/bin-$name"
+  log="$TMP_ROOT/$name.log"; : >"$log"
+  make_fake_curl "$bindir"
+  envf="$TMP_ROOT/$name.env"; make_env "$envf"
+  out="$TMP_ROOT/$name.out"
+  if CURL_LOG="$log" FAKE_SIGN_IN="$sign_in" FAKE_WORKSPACES="$spaces" FAKE_SWITCH="$switch" PATH="$bindir:$PATH" \
+    "$BOOTSTRAP" --env-file "$envf" --token-file "$TMP_ROOT/token-$name" >"$out" 2>&1 </dev/null; then
+    fail "$name: refused"
+  elif grep -qF "$message" "$out" && ! grep -q "Traceback" "$out"; then
+    pass "$name: refused with a clear message"
+  else
+    fail "$name: refused with a clear message"
+    cat "$out"
+  fi
+  if [[ -e "$TMP_ROOT/token-$name" ]] || grep -q "PATH=/api/v1/configurationManager/ai-models/providers" "$log"; then
+    fail "$name: no organization call and no token file"
+  else
+    pass "$name: no organization call and no token file"
+  fi
+  # A switch that fails stops the script at once: the switch is the last call made.
+  if [[ "$switch" != "ok" ]]; then
+    if [[ "$(grep '^METHOD=' "$log" | tail -n 1)" == "METHOD=POST PATH=/api/v1/auth/token/switch" ]]; then
+      pass "$name: no call after the switch"
+    else
+      fail "$name: no call after the switch"
+    fi
+  fi
+done <<'CASES'
+no-member-workspace|email-verified-no-org|none|ok|no single organization to switch into
+two-member-workspaces|email-verified-no-org|two|ok|no single organization to switch into
+workspaces-not-json|email-verified-no-org|not-json|ok|no single organization to switch into
+workspaces-array|email-verified-no-org|array|ok|no single organization to switch into
+switch-refused|email-verified|one|refused|HTTP 403 on POST /api/v1/auth/token/switch
+switch-email-token|email-verified|one|email-verified|token switch returned another email-verified token
+switch-not-json|email-verified|one|not-json|token switch did not return accessToken
+switch-no-token|email-verified|one|no-token|token switch did not return accessToken
+switch-blank-token|email-verified|one|blank-token|token switch returned an empty accessToken
+CASES
 
 echo "== demo data is opt-in =="
 if grep -q "PATH=/api/v1/connectors" "$CURL_LOG"; then

@@ -125,11 +125,6 @@ def window_cursor(cursor: str | None, window: Mapping[str, Any] | None) -> str |
     return f"{cursor}{_WINDOW_MARK}{_window_tag(window)}"
 
 
-def cursor_offset(cursor: str | None) -> str | None:
-    """The part of a printed cursor before its window tag, whatever dates it names."""
-    return _split_tag(cursor)[0] if cursor else cursor
-
-
 def unwindowed_cursor(cursor: str | None, window: Mapping[str, Any] | None) -> str | None:
     """The cursor ``window_cursor`` was given, refused when it was printed under other dates than ``window`` (or under
     dates when the turn has none, or without them when it has): it resumes a different set of records, so it would

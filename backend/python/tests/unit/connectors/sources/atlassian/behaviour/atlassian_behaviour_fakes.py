@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
+from app.models.permission import EntityType
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     matches_visibility,
@@ -164,6 +165,39 @@ class FakeGrantEdges:
         ]
 
 
+class StoredGrantLists:
+    """Mixed into a fake records database: a stored project's group and people grants, as the processor reads them."""
+
+    record_group_permissions: dict[str, list[Any]]
+    fail_stored_grant_lists = False
+
+    async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> Any:  # noqa: ANN401
+        """The stored group under its external id, which the grants are kept by here."""
+        from app.models.entities import RecordGroup
+
+        group = self.record_groups.get(external_id)
+        if isinstance(group, RecordGroup):
+            return group.model_copy(update={"id": external_id})
+        return SimpleNamespace(id=external_id, external_group_id=external_id, is_deleted_at_source=False)
+
+    async def get_groups_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        if self.fail_stored_grant_lists:
+            raise RuntimeError("database unavailable")
+        return [SimpleNamespace(source_user_group_id=p.external_id) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.GROUP]
+
+    async def get_users_with_permission_to_node(
+        self, node_id: str, collection: str, *, raise_on_error: bool = False
+    ) -> list[SimpleNamespace]:
+        return [SimpleNamespace(email=p.email) for p in self.record_group_permissions[node_id]
+                if p.entity_type == EntityType.USER]
+
+    async def org_has_permission_to_node(self, node_id: str, collection: str) -> bool:
+        return any(p.entity_type == EntityType.ORG for p in self.record_group_permissions[node_id])
+
+
 class FakeRecordsDb:
     """In-memory stand-in for ``DataSourceEntitiesProcessor``.
 
@@ -187,6 +221,8 @@ class FakeRecordsDb:
         self.user_groups: list[tuple[Any, list[Any]]] = []
         self.deleted_groups: list[str] = []
         self.withdrawn_users: list[Any] = []
+        # Whether each withdrawal also took the users' own grants (``drop_grants``), in call order.
+        self.withdrawals_dropping_grants: list[bool] = []
         self.deleted: list[str] = []
         self.content_updates: list[Any] = []
         self.permission_updates: list[tuple[Any, list[Any]]] = []
@@ -273,8 +309,12 @@ class FakeRecordsDb:
         return [SimpleNamespace(id=getattr(u, "id", None) or u.source_user_id, source_user_id=u.source_user_id,
                                 email=u.email) for u in users]
 
-    async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> None:
+    async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> bool:
+        if getattr(self, "skip_permission_writes", False):
+            return False  # as the permission write gate does: nothing is written
         self.withdrawn_users.extend(users)
+        self.withdrawals_dropping_grants.append(drop_grants)
+        return True
 
     async def on_new_user_groups(self, groups: list[tuple[Any, list[Any]]]) -> None:
         self.user_groups.extend(groups)
@@ -283,6 +323,13 @@ class FakeRecordsDb:
         self.deleted_groups.append(external_group_id)
         self.user_groups = [(g, m) for g, m in self.user_groups if g.source_user_group_id != external_group_id]
         return True
+
+    async def principal_is_stored(self, entity: str, connector_id: str, external_id: str) -> bool:
+        if self.fail_stored_permission_reads:
+            raise RuntimeError("database unavailable")
+        if entity == "user_group":
+            return any(group.source_user_group_id == external_id for group, _ in self.user_groups)
+        return external_id in getattr(self, "app_roles", {})
 
     async def has_stored_permissions(
         self, entity: str, connector_id: str, external_id: str, *, keep: bool = False
@@ -340,7 +387,7 @@ class FakeRecordsDb:
         self.content_states.update(changed)
         return len(changed)
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         """Noted as seen by the full sync in progress, under the external ids its record writes are tracked by."""
         from app.config.constants.arangodb import CollectionNames
 
@@ -362,7 +409,7 @@ class FakeRecordsDb:
             raise RuntimeError("database unavailable")
         return list({g.source_user_group_id: g for g, _ in self.user_groups}.values())
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         from app.config.constants.arangodb import CollectionNames
 
         seen = getattr(self, "full_sync_seen", None)
@@ -370,7 +417,7 @@ class FakeRecordsDb:
             for group in groups:
                 seen.add(CollectionNames.GROUPS.value, group.source_user_group_id)
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         from app.config.constants.arangodb import CollectionNames
 
         if self.fail_note_kept_group:

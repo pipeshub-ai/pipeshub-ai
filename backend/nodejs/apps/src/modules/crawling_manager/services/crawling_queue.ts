@@ -57,14 +57,16 @@ const isConnectionError = (error: unknown): boolean =>
 
 /**
  * An `error` listener for a queue or worker. Its connection retries by itself, so a lost one is logged once per outage
- * (docs/logging.md "Node consumers, stores and reconnects"); any other error is an ERROR each time.
+ * (docs/logging.md "Node consumers, stores and reconnects"); any other error is an ERROR each time. A caller that sees
+ * the connection's `ready` event calls `recovered()`, so an outage soon after is logged as a new one.
  */
 export function jobStoreErrorListener(
   log: (level: 'warn' | 'error', error: unknown) => void,
-): (error: unknown) => void {
+): ((error: unknown) => void) & { recovered: () => void } {
   const onConnectionError = oncePerOutage(log);
-  return (error) => {
+  const onError = (error: unknown): void => {
     if (isConnectionError(error)) onConnectionError(error);
     else log('error', error);
   };
+  return Object.assign(onError, { recovered: onConnectionError.recovered });
 }

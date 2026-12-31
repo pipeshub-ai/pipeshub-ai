@@ -35,7 +35,7 @@ import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { useDesktopState } from '@/lib/electron/desktop-mode';
 import { workspaceNavExtras } from '@/config';
 import { mergeWorkspaceNav, placeWorkspaceExtras, type NavItem } from './workspace-nav';
-import { ENTERPRISE_FEATURES, type EnterpriseSection } from '@/app/(main)/workspace/enterprise/enterprise-feature-pages';
+import { ENTERPRISE_FEATURES } from '@/app/(main)/workspace/enterprise/enterprise-feature-pages';
 import { ENTERPRISE_OVERVIEW_ROUTE } from '@/lib/constants/enterprise';
 import { EnterpriseSidebarEntry } from './enterprise-sidebar-entry';
 import { useFeedbackDialogStore } from '@/app/(main)/feedback/store';
@@ -240,7 +240,7 @@ export default function WorkspaceSidebar() {
   const visiblePersonalItems = PERSONAL_ITEMS.filter(isNavItemVisible);
 
   /** The Enterprise Edition pages listed in one part of the sidebar, each tagged. */
-  const renderEnterpriseItems = (section: EnterpriseSection) =>
+  const renderEnterpriseItems = (section: string) =>
     (showEnterprise ? Object.values(ENTERPRISE_FEATURES) : [])
       .filter((item) => item.section === section)
       .map((item) => (
@@ -352,7 +352,7 @@ export default function WorkspaceSidebar() {
         {!isPersonalScope &&
           ADMIN_SECTIONS.map((section) => {
             const items = section.items.filter(isNavItemVisible);
-            const enterpriseItems = section.key === 'security' ? renderEnterpriseItems('security') : [];
+            const enterpriseItems = renderEnterpriseItems(section.key);
             if (items.length === 0 && enterpriseItems.length === 0) return null;
             return (
               <Flex key={section.key} direction="column" gap="1">

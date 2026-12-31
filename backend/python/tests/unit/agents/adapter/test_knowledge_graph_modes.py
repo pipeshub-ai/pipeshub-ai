@@ -41,6 +41,8 @@ _ENTITY_TOOLS = {
     "knowledgegraph__find_records_by_value",
     "knowledgegraph__search_by_entities",
     "knowledgegraph__find_records_by_person",
+    "knowledgegraph__find_members",
+    "knowledgegraph__find_records",
 }
 _KG_MODE_FLAGS = {
     KnowledgeGraphMode.OFF: {CONFIG.KNOWLEDGE_GRAPH_TOOLS: False},
@@ -119,8 +121,12 @@ class TestToolsPerMode:
         assert runtime.tool_registry.has("knowledgegraph__search_entities")
         assert not runtime.tool_registry.has("knowledgegraph__search_by_entities")
         assert not runtime.tool_registry.has("knowledgegraph__find_records_by_value")
+        assert not runtime.tool_registry.has("knowledgegraph__find_members")
         for name, schema in _kg_schemas(runtime).items():
-            assert not _PEOPLE_WORDS.search(schema), f"{name} still offers people or companies"
+            # find_records has one schema for every mode; a person or organisation condition is refused in this one
+            # (test_record_query_tool.py).
+            if name != "knowledgegraph__find_records":
+                assert not _PEOPLE_WORDS.search(schema), f"{name} still offers people or companies"
         system, _schemas = _surface(mode, agent, runtime, goal)
         if mode != "deep":
             paragraph = _entities_paragraph(system)
@@ -133,7 +139,29 @@ class TestToolsPerMode:
         schemas = _kg_schemas(runtime)
         assert "'person', 'organization'" in schemas["knowledgegraph__search_entities"]
         assert "colleagues, companies" in _entities_paragraph(_surface(mode, agent, runtime, goal)[0])
-        assert runtime.tool_registry.has("knowledgegraph__find_records_by_value")
+        # The record query, on by default, stands in for the listings by entity, person and value.
+        assert runtime.tool_registry.has("knowledgegraph__find_records")
+        assert not runtime.tool_registry.has("knowledgegraph__find_records_by_value")
+        assert runtime.tool_registry.has("knowledgegraph__find_members")
+
+    async def test_a_deep_sub_agent_that_writes_looks_the_recipient_up(self) -> None:
+        """The coordinator only plans: the sub-agent it gives the mail tools to picks the address."""
+        _context, _agent, runtime, _goal, _ = await _create(KnowledgeGraphMode.FULL, "deep", ner=True)
+        child = runtime.spec_factory("outlook", tool_names=["outlook__send_email"])
+        assert "knowledgegraph__find_members" in child.tool_names
+        rule = child.system_prompt.partition("**Who a write goes to**: ")[2].partition("\n")[0]
+        assert "`knowledgegraph__find_members`" in rule
+        assert "ask about it in your answer" in rule and "ask_user_question" not in rule
+
+    def test_a_deep_sub_agent_given_no_names_has_every_tool_and_the_rule_for_them(self) -> None:
+        from app.agents.agent_loop.loops import domain_spec_factory
+
+        spec = domain_spec_factory(
+            provider="p", model_name="m", context=make_context(llm=FakeChatModel()),
+            default_tool_names=["outlook__send_email", "knowledgegraph__find_members"],
+        )("general", tool_names=[])
+        assert spec.tool_names == []
+        assert "`knowledgegraph__find_members`" in spec.system_prompt
 
 
 class TestEntityTypesPerMode:

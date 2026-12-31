@@ -33,6 +33,8 @@ export class HarnessConflictError extends Error {
     message: string,
     /** A finer machine reason the caller may read (an extension's own, WP-51); relayed as the error's `reasonCode`. */
     public readonly reasonCode?: string,
+    /** `RUN_ACTIVE`: the run in the way, where the store read it. Never relayed. */
+    public readonly blockedBy?: string,
   ) {
     super(message);
     this.name = 'HarnessConflictError';
@@ -93,6 +95,15 @@ export class HarnessUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'HarnessUnavailableError';
+  }
+}
+
+/** A copy is for good, and something it depends on could not be checked: none is made, and trying again may settle it. */
+export class CopyUncheckedError extends HarnessUnavailableError {
+  constructor() {
+    super(
+      'This conversation cannot be copied right now. Please try again in a moment.',
+    );
   }
 }
 

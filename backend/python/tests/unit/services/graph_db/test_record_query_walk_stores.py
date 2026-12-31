@@ -81,10 +81,12 @@ async def test_arangodb_says_a_walk_was_cut_when_repeats_filled_its_bound(cut: b
 
 @pytest.mark.parametrize(("others", "whole"), [(WALK_PARENTS_PER_RECORD - 1, True), (WALK_PARENTS_PER_RECORD, False)])
 async def test_arangodb_says_a_walk_was_cut_when_a_record_has_more_parents_than_it_reads(others: int, *, whole: bool) -> None:
-    """The parents of a record come in no fixed order. Here the only one in the walk, its root, comes last."""
+    """The parents of a record come in no fixed order. Here the only one in the walk, its root, comes last. Each is over
+    both relations, and is one parent."""
     below: dict[str, list[str]] = {**{f"outside{i}": ["X"] for i in range(others)}, "A": ["X"], "X": []}
+    both = {(p, c): ("PARENT_CHILD", "ATTACHMENT") for p in below for c in below[p]}
     walk = {"ids": ["A"], "link_relations": [], "depth": 1, "record_types": ["TICKET"], "root_children": True}
-    found = await _found("arangodb", Held(below, dict.fromkeys(below, [])), walk, 100, random.Random(0))
+    found = await _found("arangodb", Held(below, dict.fromkeys(below, []), both), walk, 100, random.Random(0))
     assert (_edges(found), found.walk_capped) == ({("X", "A")} if whole else set(), not whole)
 
 
@@ -93,10 +95,23 @@ async def test_a_cut_walk_from_nested_roots_says_so_on_neo4j() -> None:
 
 
 class Held(NamedTuple):
-    """What a stand-in store holds: ``below`` over PARENT_CHILD, ``links`` over a record link."""
+    """What a stand-in store holds: ``below`` over containment, ``links`` over a record link. ``relations`` has the
+    relations of each pair in ``below``: an edge each."""
 
     below: dict[str, list[str]]
     links: dict[str, list[str]]
+    relations: dict[tuple[str, str], tuple[str, ...]]
+
+    def contained(self, parent: str, params: dict[str, Any]) -> list[str]:
+        """An entry for every edge out of ``parent`` the statement's parameter names, so a pair under both is two."""
+        return [c for c in self.below[parent] for r in self.relations[parent, c] if r in params["containment"]]
+
+
+def _held(below: dict[str, list[str]], links: dict[str, list[str]], seed: int) -> Held:
+    """Each record a child, an attachment, or both, of each record above it."""
+    rng = random.Random(seed + 77_000)
+    return Held(below, links, {(p, c): rng.choice([("PARENT_CHILD",), ("ATTACHMENT",), ("PARENT_CHILD", "ATTACHMENT")])
+                               for p in below for c in below[p]})
 
 
 def _neo4j_rows(held: Held, walk: dict[str, Any], query: str, params: dict[str, Any], rng: random.Random) -> list[Any]:
@@ -104,9 +119,10 @@ def _neo4j_rows(held: Held, walk: dict[str, Any], query: str, params: dict[str, 
     rows = []
     for parent in params.get("frontier", ()):
         first = "RECORD_LINK" in query
-        step = [] if first and not walk["root_children"] else held.below[parent]
+        step = [] if first and not walk["root_children"] else held.contained(parent, params)
+        found = [*step, *(held.links[parent] if first else ())]
         rows += [{"parent": parent, "id": c, "connectorId": "app"}
-                 for c in dict.fromkeys([*step, *(held.links[parent] if first else ())])]
+                 for c in (dict.fromkeys(found) if "UNION" in query or "RETURN DISTINCT" in query else found)]
     rng.shuffle(rows)
     return rows[:params.get("limit")]
 
@@ -121,7 +137,7 @@ def _arango_rows(held: Held, query: str, params: dict[str, Any], rng: random.Ran
     for start, base in begin:
         seen, queue = {start}, [(start, base)]
         for at, level in queue:
-            for child in held.below[at] if level < params["levels"] else ():
+            for child in held.contained(at, params) if level < params["levels"] else ():
                 if child not in seen:
                     seen.add(child)
                     queue.append((child, level + 1))
@@ -133,8 +149,11 @@ def _arango_rows(held: Held, query: str, params: dict[str, Any], rng: random.Ran
     kept = sorted(depth)
     for step in re.findall(r"^ {12}(SORT depth, key|LIMIT @limit)$", query, re.MULTILINE):
         kept = kept[:params["limit"]] if step.startswith("LIMIT") else sorted(kept, key=lambda r: (depth[r], r))
+    above = {r: [p for p in held.below for c in held.contained(p, params) if c == r] for r in kept}
+    if "COLLECT parent = pv._key" in query:
+        above = {r: list(dict.fromkeys(parents)) for r, parents in above.items()}
     return [{"id": r, "connectorId": "app", "cut": cut, "linkedFrom": [s for s, v in linked if v == r],
-             "parents": [p for p in held.below if r in held.below[p]][:params["parents_read"]]} for r in kept]
+             "parents": above[r][:params["parents_read"]]} for r in kept]
 
 
 async def _found(store: str, held: Held, walk: dict[str, Any], cap: int, rng: random.Random) -> Any:  # noqa: ANN401
@@ -171,7 +190,7 @@ async def test_records_found_twice_do_not_make_a_whole_walk_of_a_tree_a_cut_one(
         walk = {"ids": roots, "link_relations": [], "depth": 1, "record_types": ["TICKET"], "root_children": True}
         edges = {(c, r) for r in roots for c in below[r]} | {(d, c) for r in roots for c in below[r] for d in below[c]}
         for cap in {max(len(roots), len({c for c, _ in edges} - set(roots))), 100}:
-            found = await _found(store, Held(below, dict.fromkeys(below, [])), walk, cap, rng)
+            found = await _found(store, _held(below, dict.fromkeys(below, []), seed), walk, cap, rng)
             assert (_edges(found), found.walk_capped) == (edges, False), (f"seed {seed}", cap, roots, below)
 
 
@@ -191,7 +210,7 @@ async def test_a_walk_over_its_cap_keeps_the_records_nearest_to_its_roots(store:
         for cap in range(1, len(nearest)):
             if len(roots) == 1 or sum(map(len, reach)) > WALK_EDGES_PER_NODE * cap:
                 continue
-            found = await _found(store, Held(below, dict.fromkeys(below, [])), walk, cap, rng)
+            found = await _found(store, _held(below, dict.fromkeys(below, []), seed), walk, cap, rng)
             kept, why = {e.id for e in found.walk} - set(roots), (f"seed {seed}", cap, walk, below)
             assert found.walk_capped and sorted(level[r] for r in kept) == nearest[:cap], why
             mixed += nearest[cap - 1] < nearest[-1]
@@ -220,10 +239,10 @@ async def test_a_walk_holds_what_each_root_holds_alone_or_says_it_was_cut(store:
             first = [*links[root], *(world.below[root] if root_children else ())]
             for record, level in alone(world._replace(below={**world.below, root: first}), root, depth).items():
                 want[record] = min(level, want.get(record, level))
-        reached = {e.id for e in (await _found(store, Held(world.below, links), walk, 1_000, rng)).walk} - set(world.roots)
+        reached = {e.id for e in (await _found(store, _held(world.below, links, seed), walk, 1_000, rng)).walk} - set(world.roots)
         # The cap that just holds every record is the one repeats can fill unseen.
         for cap in (1, 2, 3, 5, 8, max(1, len(reached)), 1_000):
-            found = await _found(store, Held(world.below, links), walk, cap, rng)
+            found = await _found(store, _held(world.below, links, seed), walk, cap, rng)
             got, why = prune_walk(world.roots, found.walk, world.readable, depth), (f"seed {seed}", cap, walk, world, links)
             assert got.members <= want.keys(), why
             assert found.walk_capped or got.levels == want, why
@@ -232,3 +251,29 @@ async def test_a_walk_holds_what_each_root_holds_alone_or_says_it_was_cut(store:
             whole += not found.walk_capped
             cut += found.walk_capped
     assert min(whole, cut) > 100, (whole, cut)
+
+
+async def _bound_containment(store: str, pushed: Pushdown) -> list[list[str]]:
+    seen: list[list[str]] = []
+    if store == "neo4j":
+        async def execute_query(query: str, parameters: dict[str, Any], **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            if "frontier" in parameters:
+                seen.append(parameters["containment"])
+            return []
+        provider = Neo4jProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+        provider.client = MagicMock(execute_query=execute_query)
+        await provider.get_record_query_candidates("org", connector_ids=["app"], pushdown=pushed, scan_cap=100)
+        return seen
+    provider = ArangoHTTPProvider(logger=MagicMock(spec=logging.Logger), config_service=MagicMock())
+    provider.execute_query = AsyncMock(side_effect=[[], [{"keys": [], "capped": False}]])
+    await provider.get_record_query_candidates("org", connector_ids=["app"], pushdown=pushed, scan_cap=100)
+    return [provider.execute_query.await_args_list[0].kwargs["bind_vars"]["containment"]]
+
+
+@pytest.mark.parametrize("store", ["neo4j", "arangodb"])
+async def test_a_walk_follows_the_containment_relations_it_pushes(store: str) -> None:
+    # An attachments walk must not reach a folder joined to the page as its child.
+    assert await _bound_containment(store, _pushed("A", containment=["ATTACHMENT"])) == [["ATTACHMENT"]]
+    assert await _bound_containment(store, _pushed("A")) == [["PARENT_CHILD", "ATTACHMENT"]]
+    with pytest.raises(ValueError, match="not a containment relation"):
+        await _bound_containment(store, _pushed("A", containment=["LINKED_TO"]))

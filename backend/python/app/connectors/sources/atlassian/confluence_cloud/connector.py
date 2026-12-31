@@ -14,6 +14,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import logging
 import time
 import uuid
 from collections import defaultdict
@@ -61,6 +62,12 @@ from app.connectors.core.base.connector.failure_notices import (
 from app.connectors.core.base.connector.source_user_listing import (
     Presence,
     SourceUserListing,
+)
+from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
+from app.connectors.core.base.data_processor.commenter_backfill import (
+    SETTLED,
+    CommenterBackfill,
+    CommentersRead,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -120,17 +127,23 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
 )
 from app.connectors.sources.atlassian.confluence_cloud.declaration import (
     confluence_declaration,
 )
+from app.connectors.sources.atlassian.confluence_cloud.page_links import page_mentions
 from app.connectors.sources.atlassian.core.adf_markdown import media_reference
 from app.connectors.sources.atlassian.core.apps import ConfluenceApp
 from app.connectors.sources.atlassian.core.auth_fields import (
     INCLUDE_JIRA_SCOPE,
     confluence_include_jira_scope_field,
+)
+from app.connectors.sources.atlassian.core.commenters import (
+    UNNAMED,
+    confluence_commenters,
 )
 from app.connectors.sources.atlassian.core.confluence_access import (
     _is_folder,
@@ -190,11 +203,15 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    RelatedExternalRecord,
     User,
     WebpageRecord,
 )
 from app.models.permission import Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    in_connector_trash,
+)
 from app.services.notification.types import (
     NotificationOutcome,
     NotificationRecipientRole,
@@ -210,7 +227,12 @@ from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_skipped_failure, log_skipped_part
+from app.utils.error_class import (
+    error_text,
+    log_failure,
+    log_skipped_failure,
+    log_skipped_part,
+)
 from app.utils.streaming import create_stream_record_response
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -303,8 +325,16 @@ class GoneAtSource(Exception):
     """Confluence answered 404 for a stored record: it was deleted or the account lost access."""
 
 
+# Sync point of the commenter backfill's cursor (``data_processor/commenter_backfill.py``).
+COMMENTERS_BACKFILL_SYNC_KEY = "commenters_backfill"
+
+
 class CommentsUnreadable(Exception):
     """A page's comments could not be read in full, so its blocks must not be indexed without them."""
+
+
+class CommentsGone(CommentsUnreadable):
+    """Confluence answered 404 for a page's comment listing: the page was deleted or the account lost access."""
 
 
 class ContentListing(NamedTuple):
@@ -386,23 +416,36 @@ class PageWrites:
 
 # The most ids one v2 /pages or /blogposts read may filter on.
 V2_ID_FILTER_MAX = 250
+# Ends a page's stored revision when its links could not be read with it (``_set_page_links``).
+LINKS_UNREAD_SUFFIX = ":l0"
+# The most pages of one space and type whose links are read again by id on the next sync (``_retry_links_owed``).
+# Past it the rest wait for a listing that reaches them: a full sync, or an edit of the page.
+LINKS_OWED_MAX = 1_000
+
+
+def _adf_value_of(data: dict[str, Any]) -> Any:  # noqa: ANN401 - the ADF value as the API returns it
+    """The ``atlas_doc_format`` body value of a v2 page or blog post read with that body format."""
+    body = data.get("body") if isinstance(data, dict) else None
+    adf = body.get("atlas_doc_format") if isinstance(body, dict) else None
+    return adf.get("value") if isinstance(adf, dict) else None
 
 
 class ListedBodies:
     """The ADF bodies of one listing page's items, read in one v2 call the first time any of them is needed.
 
-    Only items whose inline attachment list holds an image can need their body, so only those are read, and only
-    from the first one asked for onwards: items already passed (unchanged, skipped) are not read. An item the
-    batch read did not return is not in ``bodies``; its caller reads it on its own as before.
+    Only items whose inline attachment list holds an image, and those in ``link_ids`` (whose links are read again),
+    can need their body, so only those are read, and only from the first one asked for onwards: items already passed
+    (unchanged, skipped) are not read. An item the batch read did not return is not in ``bodies``; its caller reads it
+    on its own as before.
     """
 
-    def __init__(self, items: list[dict[str, Any]]) -> None:
+    def __init__(self, items: list[dict[str, Any]], link_ids: set[str] | frozenset[str] = frozenset()) -> None:
         self._order: list[str] = []
         for item in items:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             listed = ((item.get("children") or {}).get("attachment") or {}).get("results") or []
-            if any(
+            if str(item["id"]) in link_ids or any(
                 isinstance(a, dict)
                 and str(a.get("mediaType") or (a.get("extensions") or {}).get("mediaType") or (a.get("metadata") or {}).get("mediaType") or "").startswith("image/")
                 for a in listed
@@ -822,6 +865,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         # Users _sync_users held back; saved if this sync's group read finds them active.
         self._held_back_users: list[AppUser] = []
         self._space_listing_complete = False
+        # Per space and type, the ids of pages whose links this sync could not read and of those it read
+        # (``_note_links_read``), for ``_retry_links_owed``.
+        self._links_reads: dict[tuple[str, RecordType], tuple[set[str], set[str]]] = {}
+        # Keys of the spaces whose permissions could not be read this sync.
+        self._unread_spaces: set[str] = set()
         # The site's wiki URL (https://<site>/wiki) from a listing's _links.base, for web links.
         self._site_wiki_url: str | None = None
         # What this run could not do, sent once as one notification when it ends.
@@ -1217,6 +1265,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 listing=self._user_listing,
             )
 
+            await self._stamp_commenters_if_first_sync()
+
             # Step 3: Sync spaces
             spaces = await self._sync_spaces()
 
@@ -1231,8 +1281,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             # Step 6: Backfill placeholder ancestors that out-of-scope sync filters left
             # unreconciled (metadata + permissions only; they remain non-indexed stubs).
             await self._sweep_placeholder_records(org_id)
+            await self._run_commenter_backfill()
 
-            self.logger.info("✅ Confluence sync completed successfully")
+            log_sync_finished(self.logger, "✅ Confluence", items_to_retry=sum(self._skipped_items.values()))
             self._sync_finished = True
             # A token whose rejections were counted works again: the next rejection starts a new count.
             note_token_accepted(self)
@@ -1248,6 +1299,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.logger.warning(f"⚠️ Confluence sync stopped: {e}")
             self._sync_read_incomplete = True
             self._quota_hit_in_run = True
+            note_unread_parts()
         except Exception as e:
             if isinstance(e, ReconnectRequiredError):
                 # One notice: the reconnect one replaces the list of steps it stopped.
@@ -1279,16 +1331,19 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
     # Most lines one notification lists; the rest are counted.
     _MAX_PROBLEMS_SHOWN = 10
 
-    def _note_problem(self, problem: str, *, unread: bool = True, persistent: bool = False) -> None:
+    def _note_problem(self, problem: str, *, unread: bool = True, persistent: bool = False, count: bool = True) -> None:
         """Note a step this sync could not finish; all of them are reported once when the sync ends.
 
         ``unread``: part of the source was not read (or not saved), so a full sync must not
         unlink what it did not see. False for a problem that left nothing unread, such as a
         removal that is retried next sync. ``persistent``: a setting-like condition (no audit
         log access, an access class with no group) reported when it first appears, not every run.
+        ``count``: False when the read that failed already counted itself (``note_unread_parts``).
         """
         if problem not in self._sync_problems:
             self._sync_problems.append(problem)
+            if unread and count:
+                note_unread_parts()
         if persistent:
             self._persistent_problems.add(problem)
         if unread:
@@ -1638,7 +1693,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     if email and user_data.get("accountId"):
                         self._listed_accounts[email.lower()].add(user_data["accountId"])
                     if not email:
-                        self.logger.warning(f"Skipping user creation with name : {user_data.get('displayName')}, Reason: No email found for the user")
+                        self.logger.warning(f"Skipping user {user_data.get('accountId')}: it has no email")
                         total_skipped += 1
                         continue
 
@@ -1851,7 +1906,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     if "rate limit" in error_msg.lower() or "429" in error_msg:
                         raise
                     else:
-                        self.logger.debug(f"Failed to link platform user {email} via Jira: {e}")
+                        self.logger.debug(f"Failed to link a platform user via Jira: {error_text(e)}")
                         failed_count += 1
                         return None
 
@@ -1929,13 +1984,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             )
                         except Exception as migrate_err:
                             self.logger.warning(
-                                "Failed to migrate pseudo-group permissions for %s: %s",
-                                email,
+                                "Failed to migrate pseudo-group permissions for user %s: %s",
+                                account_id,
                                 migrate_err,
                             )
                         
                         linked_count += 1
-                        self.logger.debug(f"Linked platform user {email} via Jira (accountId={account_id})")
+                        self.logger.debug(f"Linked a platform user via Jira (accountId={account_id})")
                 
                 except Exception as save_err:
                     log_skipped_part(self.logger, save_err, f"Failed to save batch of linked users: {save_err}")
@@ -2033,7 +2088,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 except Exception as e:
                     # Log error but continue with other users
                     self.logger.warning(
-                        f"Failed to migrate pseudo-group permissions for user {user.email}: {e}",
+                        f"Failed to migrate pseudo-group permissions for user {user.source_user_id}: {e}",
                         exc_info=True
                     )
 
@@ -2051,6 +2106,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         was read and returned.
         """
         self._space_listing_complete = False
+        self._unread_spaces = set()
         try:
             self.logger.info("Starting space synchronization...")
 
@@ -2158,6 +2214,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                 f"Keeping the stored access of space {space_name}: its permissions could not be read"
                             )
                             self._note_problem(f"Couldn't read the permissions of space {space_name}; its stored access was kept")
+                            self._unread_spaces.add(str(record_group.short_name))
                             continue
 
                         total_permissions_synced += len(permissions)
@@ -2590,11 +2647,16 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                 # Transform items to WebpageRecords with permissions
                 records_with_permissions = []
+                # Ids whose links this page's save carries: no longer owed once that save succeeds.
+                links_in_save: list[str] = []
                 # Only the HTTP read overlaps the previous page's save: an item the listing gave on that page too must
                 # find the record it saved, not be taken for new.
                 await page_writes.drain()
                 stored = await self._stored_records_of(items_data, with_attachments=True)
-                listed_bodies = ListedBodies(items_data)
+                listed_bodies = ListedBodies(items_data, link_ids={
+                    str(item["id"]) for item in items_data
+                    if isinstance(item, dict) and item.get("id") and self._links_may_be_unread(item, stored.get(str(item["id"])))
+                })
                 for item_data in items_data:
                     try:
                         item_id = item_data.get("id")
@@ -2610,6 +2672,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                         # Check if record exists in DB
                         existing_record = await self._stored_record(stored, str(item_id))
+                        if space_key in self._unread_spaces and in_connector_trash(existing_record):
+                            # It inherits the space, whose stored readers may be out by now. The next sync finds it
+                            # listed but not held, and asks for it again (_sync_listed_but_not_stored).
+                            continue
 
                         # Fetch page permissions. None means the ACL could not be
                         # read — skip rather than write the page as STRICT, which
@@ -2634,6 +2700,16 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             continue
 
                         webpage_record = webpage_record_update.record
+                        links_read = False
+                        if self._reads_page_links(webpage_record, existing_record):
+                            links = await self._page_links(datasource, content_type, str(item_id), listed_bodies)
+                            self._set_page_links(webpage_record, links, existing_record)
+                            links_read = links is not None
+                            if not links_read:
+                                self._note_links_read(space_key, record_type, str(item_id), read=False)
+                        else:
+                            # Its stored links are this revision's, saved before: none are owed.
+                            self._note_links_read(space_key, record_type, str(item_id), read=True)
                         listed_space = (item_data.get("space") or {}).get("id")
                         fields = await self._content_reader().fields_for(
                             datasource, content_type, str(item_id),
@@ -2655,6 +2731,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
                         # Add item to batch. A content change publishes updateRecord.
                         records_with_permissions.append(synced(webpage_record, permissions, existing_record))
+                        if links_read:
+                            # Only once the page is in the batch: a step above that raises leaves it out of the save,
+                            # and its links stay owed even when the rest of the batch saves.
+                            links_in_save.append(str(item_id))
                         total_synced += 1
                         self.logger.debug(f"{content_type.capitalize()} {item_title}: {len(permissions)} permissions")
 
@@ -2743,26 +2823,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                 image_candidates = {i for i, m in attachment_mime_types.items() if m.startswith("image/")} - oversized_image_ids
                                 # The body and comments are read only to find inlined images: no candidate image, no reads.
                                 if image_candidates:
-                                    found, adf_value = await listed_bodies.body_of(datasource, content_type, item_id, self.logger)
-                                    if not found:
-                                        if content_type == "page":
-                                            page_adf_response = await datasource.get_page_content_v2(
-                                                page_id=item_id,
-                                                body_format="atlas_doc_format"
-                                            )
-                                        else:  # blogpost
-                                            page_adf_response = await datasource.get_blogpost_content_v2(
-                                                blogpost_id=item_id,
-                                                body_format="atlas_doc_format"
-                                            )
-
-                                        if not page_adf_response or page_adf_response.status != HttpStatusCode.SUCCESS.value:
-                                            raise Exception(f"Failed to fetch ADF content: status={page_adf_response.status if page_adf_response else 'None'}")
-
-                                        page_adf_data = page_adf_response.json()
-                                        body = page_adf_data.get("body", {})
-                                        adf_body = body.get("atlas_doc_format", {})
-                                        adf_value = adf_body.get("value")
+                                    adf_value = await self._listed_body(datasource, content_type, item_id, listed_bodies)
 
                                     if adf_value:
                                         adf_content = json.loads(adf_value) if isinstance(adf_value, str) else adf_value
@@ -2920,6 +2981,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     move_checkpoint=not within_ids, nothing_skipped=listing_complete,
                     field="last_sync_time" if last_sync_time else "full_resume_after",
                     current=last_sync_time or full_resume_after,
+                    links_saved=(space_key, record_type, links_in_save),
                 ))
 
                 # Extract next page token from _links.next
@@ -3051,6 +3113,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             found_page = read_page(data, listed_item_id)
             if found_page is None:
                 self._note_problem(problem, unread=False)
+                note_unread_parts()
                 return None
             results = found_page.results
             for item in results:
@@ -3066,8 +3129,74 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             token = self._extract_cursor_from_next_link(next_url)
             if not results or not token or token in followed:
                 self._note_problem(problem, unread=False)
+                note_unread_parts()
                 return None
             followed.add(token)
+
+    def _note_links_read(self, space_key: str, record_type: RecordType, item_id: str, *, read: bool) -> None:
+        """Note whether a page's body was read for its links in this sync (``_retry_links_owed``)."""
+        owed, done = self._links_reads.setdefault((space_key, record_type), (set(), set()))
+        (done if read else owed).add(item_id)
+        (owed if read else done).discard(item_id)
+
+    async def _retry_links_owed(self, space_key: str) -> None:
+        """Read again, by id, the pages and blog posts of a space whose links an earlier sync could not read.
+
+        An id leaves the list only when the save carrying its links succeeded, or a complete listing by id did not
+        return it (gone, or left out by the filters). Anything else keeps it.
+
+        A listing by last change reaches such a page again only when it is edited: a failed body read does not move
+        its source time, and the checkpoint moves past it. So their ids are kept, and each sync reads them again
+        until their links are read, they are gone, or the filters leave them out. Kept per space and type, at most
+        ``LINKS_OWED_MAX``; a read that fails again keeps its id.
+        """
+        for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+            key = self._links_owed_key(space_key, record_type)
+            before = json.loads((await self.pages_sync_point.read_sync_point(key) or {}).get("ids") or "[]")
+            owed, done = self._links_reads.setdefault((space_key, record_type), (set(), set()))
+            retry = sorted(set(before) - done - owed)
+            unresolved: set[str] = set()
+            for start in range(0, len(retry), ID_SEARCH_CHUNK):
+                chunk = retry[start:start + ID_SEARCH_CHUNK]
+                result = await self._sync_content(space_key, record_type, defer_checkpoint=True, within_ids=chunk)
+                # A complete listing that did not return an id says the page is gone or left out by the filters;
+                # a listed id whose links were not saved stays. An incomplete one says nothing of what it missed.
+                missing = set(chunk) - done - owed
+                unresolved |= (missing & set(result.seen)) if result.complete else missing
+            await self._write_links_owed(key, space_key, record_type, before, owed | unresolved)
+            if retry:
+                self.logger.debug(
+                    "confluence.links_owed.retried",
+                    extra={"space_key": space_key, "record_type": record_type.value, "retried": len(retry),
+                           "still_owed": min(len(owed), LINKS_OWED_MAX)},
+                )
+
+    async def _store_links_owed(self, space_key: str) -> None:
+        """Store, without reading them again, the ids owed before and those this sync could not read, less those it
+        read: for a space whose sync ended before ``_retry_links_owed``."""
+        for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+            owed, done = self._links_reads.get((space_key, record_type), (set(), set()))
+            key = self._links_owed_key(space_key, record_type)
+            before = json.loads((await self.pages_sync_point.read_sync_point(key) or {}).get("ids") or "[]")
+            await self._write_links_owed(key, space_key, record_type, before, (set(before) | owed) - done)
+
+    @staticmethod
+    def _links_owed_key(space_key: str, record_type: RecordType) -> str:
+        return generate_record_sync_point_key(RecordType.WEBPAGE.value, "links_owed", f"{record_type.value}/{space_key}")
+
+    async def _write_links_owed(
+        self, key: str, space_key: str, record_type: RecordType, before: list[str], owed: set[str],
+    ) -> None:
+        kept = sorted(owed)
+        if len(kept) > LINKS_OWED_MAX:
+            self._note_problem(
+                f"Space {space_key}: the links of {len(kept) - LINKS_OWED_MAX} {record_type.value} records could "
+                "not be read; a full sync reads them again",
+                unread=False,
+            )
+            kept = kept[:LINKS_OWED_MAX]
+        if kept != before:
+            await self.pages_sync_point.update_sync_point(key, {"ids": json.dumps(kept)})
 
     async def _resync_pages_with_changed_attachments(self, space_key: str) -> None:
         """Sync again the pages and blog posts of a space whose attachments changed since the last check.
@@ -3122,10 +3251,16 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
     async def _save_listing_page(
         self, records_with_permissions: list[Any], content_type: str, sync_point_key: str,
         items: list[dict[str, Any]], *, move_checkpoint: bool, nothing_skipped: bool, field: str, current: str | None,
+        links_saved: tuple[str, RecordType, list[str]] | None = None,
     ) -> None:
-        """Save one listing page's records, then move the listing's checkpoint past them."""
+        """Save one listing page's records, then move the listing's checkpoint past them. ``links_saved``: the space,
+        type and ids whose links the save carries, which are no longer owed once it succeeded."""
         if records_with_permissions:
             await save_synced_records(self.data_entities_processor, records_with_permissions)
+            if links_saved is not None:
+                space_key, record_type, ids = links_saved
+                for item_id in ids:
+                    self._note_links_read(space_key, record_type, item_id, read=True)
             self.logger.debug(f"Synced batch of {len(records_with_permissions)} items ({content_type}s + attachments)")
             await self._drop_legacy_comment_records(self._saved_as_blocks(r for r, *_ in records_with_permissions))
         if move_checkpoint:
@@ -3186,10 +3321,33 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.progress.advance_units("space")
 
     async def _sync_space_content(self, space: RecordGroup) -> None:
-        """One space's folders, pages and blog posts, then what left it."""
-        space_key = space.short_name
+        """One space's folders, pages and blog posts, then what left it.
 
+        The ids of pages whose links could not be read are stored however the space's sync ends, a failure part way
+        included: their source time does not move, so a sync that lost them would never read their links again.
+        """
+        space_key = space.short_name
         self.logger.info(f"Syncing space: {space.name} ({space_key})")
+        for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+            self._links_reads.pop((space_key, record_type), None)
+        retried = False
+        try:
+            await self._sync_space_parts(space)
+            retried = await self._retry_links_owed_or_note(space_key)
+        finally:
+            if not retried:
+                try:
+                    await self._store_links_owed(space_key)
+                except AtlassianQuotaExhausted:
+                    raise
+                except Exception as e:
+                    # Not raised over the error that ended the space's sync; the ids stored before stay.
+                    log_skipped_part(self.logger, e, f"Could not store the links owed in space {space_key}: {e}")
+            for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+                self._links_reads.pop((space_key, record_type), None)
+
+    async def _sync_space_parts(self, space: RecordGroup) -> None:
+        space_key = space.short_name
         await self._remove_folders_gone(space, await self._sync_folders(space_key))
 
         try:
@@ -3220,7 +3378,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self._note_problem(
                     f"Space {space_key}: couldn't check or remove some deleted items; the next sync tries again",
                     # After a full listing an unsettled check may hide items it missed: no unlink then.
-                    unread=listing.full,
+                    unread=listing.full, count=False,
                 )
 
         try:
@@ -3234,6 +3392,21 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 f"Space {space_key}: couldn't check for changed attachments; the next sync tries again",
                 unread=False,
             )
+
+    async def _retry_links_owed_or_note(self, space_key: str) -> bool:
+        """``_retry_links_owed``; False when it failed, so the caller stores what is owed without the retry."""
+        try:
+            await self._retry_links_owed(space_key)
+            return True
+        except AtlassianQuotaExhausted:
+            raise
+        except Exception as e:
+            self.logger.warning(f"Could not read again the links owed in space {space_key}: {e}", exc_info=True)
+            self._note_problem(
+                f"Space {space_key}: couldn't read again the links of some pages; the next sync tries again",
+                unread=False,
+            )
+            return False
 
     async def _remove_content_gone_from_source(
         self, space: RecordGroup, record_type: RecordType, listing: ContentListing
@@ -3252,6 +3425,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         parents: dict[str, str] = {}
         existing = await self._list_space_content(space.external_group_id, record_type, parents)
         if existing is None:
+            note_unread_parts()
             return False
         try:
             stored = await self._stored_content(space.external_group_id, record_type)
@@ -3267,10 +3441,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         settled = await self._store_content_states(space, stored, existing, recovered) and settled
         if listing.full:
             # The content search leaves archived pages out; Confluence still shows them to those
-            # allowed, so a full sync keeps them as stored rather than unlinking them.
-            archived = [r.id for r in stored if existing.get(r.external_record_id) == "archived"]
+            # allowed, so a full sync keeps them rather than unlinking them, and reads their access again: no
+            # other step does.
+            archived = [r for r in stored if existing.get(r.external_record_id) == "archived"]
             if archived:
-                self.data_entities_processor.note_kept_records(self.connector_id, archived)
+                self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in archived])
+                if self.data_entities_processor.full_sync_running(self.connector_id):
+                    await self._refresh_archived_access(archived)
             if self.data_entities_processor.full_sync_running(self.connector_id):
                 try:
                     kept = await self._dependents_kept_as_stored(space, stored, existing)
@@ -3443,7 +3620,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         Items the search did not return (left out by the filters, or placeholder
         ancestors) are searched again once a day or when the filters change, not every run.
         """
-        stored_ids = {r.external_record_id for r in stored}
+        # One this connector put in the trash is not held: the write here is what takes it out again.
+        stored_ids = {r.external_record_id for r in stored if not in_connector_trash(r)}
         unstored = {
             item_id for item_id, status in existing.items()
             if status == "current" and item_id not in stored_ids and item_id not in listing.seen
@@ -3662,10 +3840,12 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
                 except Exception as e:
                     self.logger.warning(f"Could not search space {space_key} for filtered-out content: {e}")
+                    note_unread_parts()
                     return None
                 found_page = read_page(data, listed_item_id)
                 if found_page is None:
                     self.logger.warning(f"Could not search space {space_key} for filtered-out content; nothing removed")
+                    note_unread_parts()
                     return None
                 results = found_page.results
                 found.update(str(item["id"]) for item in results if isinstance(item, dict) and item.get("id"))
@@ -3675,6 +3855,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 next_token = self._extract_cursor_from_next_link(next_url)
                 if not results or not next_token or next_token in followed:
                     self.logger.warning(f"Can't follow the search of space {space_key}; nothing removed")
+                    note_unread_parts()
                     return None
                 followed.add(next_token)
                 token = next_token
@@ -3719,6 +3900,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if not stored:
             return
         listed = await self._list_folder_ids(space.short_name)
+        if listed is None:
+            note_unread_parts()
         if self.data_entities_processor.full_sync_running(self.connector_id):
             # A failed listing keeps every stored folder. A folder filled in above an in-scope page is
             # not listed when the filters leave it out; unseen, the full sync would unlink it and hide its pages.
@@ -4732,6 +4915,98 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self._content_metadata = reader
         return reader
 
+    @staticmethod
+    def _links_may_be_unread(item: dict[str, Any], existing: Record | None) -> bool:
+        """Whether a listed item's links may be read on this sync, from the listing alone: it decides only which bodies
+        a listing page reads together. ``_reads_page_links`` decides, on the transformed record."""
+        if existing is None or existing.link_refs_digest is None:
+            return True
+        version = item.get("version")
+        number = version.get("number") if isinstance(version, dict) else None
+        number = number or ((item.get("history") or {}).get("lastUpdated") or {}).get("number")
+        stored = existing.external_revision_id
+        return (
+            not number or not stored or stored.endswith(LINKS_UNREAD_SUFFIX) or stored.split(":", 1)[0] != str(number)
+        )
+
+    @staticmethod
+    def _reads_page_links(record: Record, existing: Record | None) -> bool:
+        """A page's links are read when its body may name something it did not before: a new page, a new revision, or
+        one whose links were never read (synced before pages held links). Otherwise they stay as stored. A revision
+        saved while its links could not be read is marked (``_set_page_links``), so it never equals the revision a
+        later read gives, and that read reads the links again."""
+        return (
+            existing is None
+            or existing.link_refs_digest is None
+            or record.external_revision_id != existing.external_revision_id
+        )
+
+    @staticmethod
+    def _links_stored(record: Record) -> bool:
+        """Whether a stored page's links were read and saved, so an unchanged revision needs no re-read. A placeholder
+        holds no links and never gets a reference digest (``prepare_record_links`` writes it none): without this, every
+        re-index of an unchanged placeholder would read it in full and write it again."""
+        return record.link_refs_digest is not None or record.is_placeholder
+
+    @staticmethod
+    def _set_page_links(record: Record, links: list[RelatedExternalRecord] | None, existing: Record | None) -> None:
+        """Set the links read from a page's body; None (unread) keeps the stored ones.
+
+        Unread links on a new revision of a page that holds links are marked as owed: the stored links are the old
+        revision's, and without the mark the next read would find its revision stored and take them as read. The
+        marked revision differs from the page's own, so that read, by a sync listing it or a re-index, reads it in
+        full again. A new page or one whose links were never read is not marked: it holds no links
+        (``link_refs_digest`` stays None), so its next read reads them anyway, and a mark would make an unchanged page
+        read as changed and be indexed again."""
+        record.related_external_records = links
+        revision = record.external_revision_id
+        if (
+            links is None and revision and not revision.endswith(LINKS_UNREAD_SUFFIX)
+            and existing is not None and existing.link_refs_digest is not None
+            and revision != existing.external_revision_id
+        ):
+            record.external_revision_id = revision + LINKS_UNREAD_SUFFIX
+
+    async def _listed_body(
+        self, datasource: ConfluenceDataSource, content_type: str, item_id: str, listed_bodies: ListedBodies,
+    ) -> Any:  # noqa: ANN401 - the ADF value as the API returns it
+        """The ADF body of a listed page or blog post: from the listing page's batch read, else read on its own.
+        Raises when it cannot be read."""
+        found, adf_value = await listed_bodies.body_of(datasource, content_type, item_id, self.logger)
+        if found:
+            return adf_value
+        if content_type == "page":
+            response = await datasource.get_page_content_v2(page_id=item_id, body_format="atlas_doc_format")
+        else:
+            response = await datasource.get_blogpost_content_v2(blogpost_id=item_id, body_format="atlas_doc_format")
+        if not response or response.status != HttpStatusCode.SUCCESS.value:
+            raise Exception(f"Failed to fetch ADF content: status={response.status if response else 'None'}")
+        adf_value = _adf_value_of(response.json())
+        # Kept for the page's other reads in this listing (its links and its inline images); a failed read is not.
+        if adf_value is not None:
+            listed_bodies.bodies[str(item_id)] = adf_value
+        return adf_value
+
+    async def _page_links(
+        self, datasource: ConfluenceDataSource, content_type: str, item_id: str, listed_bodies: ListedBodies,
+    ) -> list[RelatedExternalRecord] | None:
+        """The records a page's body names, or None when they were not read: a failed read, an answer without the
+        document-format value, or one that cannot be parsed. None keeps the stored links rather than replacing them
+        with none, and the page's links stay owed. A valid document naming nothing gives an empty list."""
+        try:
+            adf_value = await self._listed_body(datasource, content_type, item_id, listed_bodies)
+        except Exception as e:
+            self.logger.warning(
+                "confluence.page_links.unread", extra={"content_type": content_type, "external_record_id": item_id, "error_class": type(e).__name__},
+            )
+            return None
+        if adf_value is None:
+            self.logger.warning(
+                "confluence.page_links.unread", extra={"content_type": content_type, "external_record_id": item_id, "error_class": "NoDocumentValue"},
+            )
+            return None
+        return page_mentions(adf_value)
+
     async def _process_webpage_with_update(
         self,
         data: dict[str, Any],
@@ -5010,6 +5285,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                             attachment_mime_types[str(attachment_id)] = media_type
 
                 # Parse to BlocksContainer
+                commenters: list[CommentersRead] = []
                 blocks_container = await self._parse_confluence_page_to_blocks(
                     page_data=page_data,
                     page_id=record.external_record_id,
@@ -5020,7 +5296,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     attachments_data=attachments_data,
                     record_type=record.record_type,
                     linked_ids=frozenset(indexed_attachment_ids),
+                    commenters_out=commenters,
                 )
+                await self._store_streamed_commenters(record, commenters)
 
                 # Serialize and stream
                 blocks_json = blocks_container.model_dump_json(indent=2)
@@ -5724,6 +6002,108 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         )
         return indexing_filters.is_enabled(key)
 
+    async def _commenter_backfill(self) -> CommenterBackfill | None:
+        """The commenter backfill over the record types whose comments the text shows; None when it shows none, so
+        nothing is read and the connector is not stamped."""
+        types = [t.value for t in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST)
+                 if await self._comments_indexed(t)]
+        if not types:
+            return None
+        return CommenterBackfill(
+            self.data_entities_processor, self.connector_id, self.connector_name, types,
+            self._read_backfill_commenters,
+            lambda: self.pages_sync_point.read_sync_point(COMMENTERS_BACKFILL_SYNC_KEY),
+            lambda point: self.pages_sync_point.update_sync_point(COMMENTERS_BACKFILL_SYNC_KEY, point),
+            self.logger,
+            # Each page's comments and names are separate calls, so one page per chunk costs no extra call.
+            read_chunk=1,
+        )
+
+    async def _stamp_commenters_if_first_sync(self) -> None:
+        """A connector with nothing stored yet owes no commenter backfill: indexing streams every page it stores and
+        writes its commenters. A failed check never fails the sync."""
+        try:
+            backfill = await self._commenter_backfill()
+            if backfill is not None:
+                await backfill.stamp_if_nothing_stored()
+        except Exception as e:
+            log_failure(self.logger, "commenter_backfill.first_sync_check_failed", e, level=logging.INFO,
+                        include_error_text=False, connector_id=self.connector_id)
+
+    async def _run_commenter_backfill(self) -> None:
+        try:
+            backfill = await self._commenter_backfill()
+        except Exception as e:
+            log_failure(self.logger, "commenter_backfill.run_failed", e, level=logging.WARNING,
+                        include_error_text=False, connector_id=self.connector_id)
+            return
+        if backfill is not None:
+            await backfill.run()
+
+    async def _read_backfill_commenters(self, records: list[Record]) -> dict[str, CommentersRead | str]:
+        """The commenters of stored pages and blog posts, for the commenter backfill, read as the indexing stream reads
+        them: the same comment listings (footer and inline, with replies), the same shown comments and the same name
+        lookup. A page Confluence answers 404 for is gone and owes nothing; one whose comments cannot be read is left
+        unread."""
+        answers: dict[str, CommentersRead | str] = {}
+        for record in records:
+            record_type = record.record_type if isinstance(record.record_type, RecordType) else RecordType(record.record_type)
+            try:
+                shown = self._comments_the_text_shows([
+                    *await self._fetch_page_comments_recursive(str(record.external_record_id), record_type, "footer"),
+                    *await self._fetch_page_comments_recursive(str(record.external_record_id), record_type, "inline"),
+                ])
+                ids = {(c.get("version") or {}).get("authorId") for c in shown} - {None, UNNAMED}
+                apps: set[str] = set()
+                names = await self._batch_fetch_user_display_names(ids, apps_out=apps)
+            except AtlassianQuotaExhausted:
+                raise
+            except CommentsGone:
+                answers[record.id] = SETTLED
+                continue
+            except Exception as e:
+                log_failure(self.logger, "commenter_backfill.comments_unread", e, level=logging.INFO,
+                            include_error_text=False, connector_id=self.connector_id, record_id=record.id)
+                continue
+            answers[record.id] = CommentersRead(*confluence_commenters(shown, names, self._comment_time, apps=apps))
+        return answers
+
+    async def _store_streamed_commenters(self, record: Record, read: list[CommentersRead]) -> None:
+        """Store the commenters the stream read with the page's text, when the stream is indexing's. A person opening
+        the page reads the same comments, and the read-only workers that serve them refuse writes. A failed write
+        leaves the stored ones and is logged; the text is still served."""
+        if not read or not is_streaming_for_indexing():
+            return
+        try:
+            await self.data_entities_processor.link_record_commenters(
+                record, read[0].commenters, unlinked=read[0].unlinked,
+            )
+        except Exception as e:
+            log_failure(self.logger, "confluence.commenters_not_written", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id, record_id=record.id)
+
+    @staticmethod
+    def _comment_adf(comment: dict[str, Any]) -> dict[str, Any] | None:
+        """A v2 comment's body as ADF, or None when it has none that parses."""
+        value = ((comment.get("body") or {}).get("atlas_doc_format") or {}).get("value")
+        if isinstance(value, str):
+            try:
+                value = json.loads(value) if value else None
+            except json.JSONDecodeError:
+                return None
+        return value if isinstance(value, dict) and value else None
+
+    @classmethod
+    def _comments_the_text_shows(cls, comments: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        """The comments a page's text shows, each under a header naming its author: those with an id and a body. A
+        Confluence comment has no audience of its own (it follows its page), so every one read counts. The text
+        builder and the commenters both take this list and nothing else."""
+        return [c for c in comments or [] if isinstance(c, dict) and c.get("id") and cls._comment_adf(c) is not None]
+
+    def _comment_time(self, value: str | None) -> int | None:
+        when = self._parse_confluence_datetime(value or "")
+        return int(when) if when else None
+
     async def _fetch_page_comments_recursive(
         self,
         page_id: str,
@@ -5792,6 +6172,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     self.logger.warning(f"Unsupported record type for comments: {record_type}")
                     break
 
+                if response and response.status == HttpStatusCode.NOT_FOUND.value:
+                    raise CommentsGone(f"{comment_type} comments of {page_id}: the page is gone")
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
                     raise CommentsUnreadable(
                         f"{comment_type} comments of {page_id} could not be read "
@@ -5997,6 +6379,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         attachments_data: list[dict[str, Any]] | None = None,
         record_type: RecordType | None = None,
         linked_ids: frozenset[str] | None = None,
+        commenters_out: list[CommentersRead] | None = None,
     ) -> BlocksContainer:
         """
         Parse Confluence page ADF content into BlocksContainer with comments.
@@ -6019,6 +6402,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             record_type: RecordType.CONFLUENCE_PAGE or RecordType.CONFLUENCE_BLOGPOST
             linked_ids: Attachments whose indexed record is linked instead of inlining the image
                 (default: every attachment in ``attachment_children_map``)
+            commenters_out: Given, receives the page's commenters when its comments were read, taken from the
+                comments the text shows and named as its headers name them
 
         Returns:
             BlocksContainer with BlockGroups and Blocks
@@ -6090,7 +6475,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         footer_comments: list[dict[str, Any]] = []
         inline_comments: list[dict[str, Any]] = []
 
-        if record_type and await self._comments_indexed(record_type):
+        comments_read = record_type is not None and await self._comments_indexed(record_type)
+        if comments_read:
             # Fetch footer comments
             footer_comments = await self._fetch_page_comments_recursive(
                 page_id=page_id,
@@ -6105,8 +6491,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 comment_type="inline"
             )
 
+        footer_comments = self._comments_the_text_shows(footer_comments)
+        inline_comments = self._comments_the_text_shows(inline_comments)
+
         # 3. Collect all unique author IDs from both inline and footer comments for batch fetching
-        # Collect unique author IDs from both inline and footer comments
         author_ids_to_fetch = {
             comment.get("version", {}).get("authorId")
             for comment in (inline_comments or []) + (footer_comments or [])
@@ -6115,9 +6503,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         author_ids_to_fetch.discard("Unknown")
 
         # Batch fetch user display names
+        app_authors: set[str] = set()
         user_display_names: dict[str, str] = await self._batch_fetch_user_display_names(
-            author_ids_to_fetch
+            author_ids_to_fetch, apps_out=app_authors,
         )
+        if commenters_out is not None and comments_read:
+            commenters_out.append(CommentersRead(*confluence_commenters(
+                [*footer_comments, *inline_comments], user_display_names, self._comment_time, apps=app_authors,
+            )))
 
         # Attach inline comments to blocks with user display names
         if inline_comments:
@@ -6164,22 +6557,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 # Create COMMENT BlockGroups for each comment in thread
                 for comment in thread_comments:
                     comment_id = str(comment.get("id", ""))
-                    comment_body_data = comment.get("body", {})
-                    atlas_doc_format = comment_body_data.get("atlas_doc_format", {})
-                    adf_value = atlas_doc_format.get("value")
-
-                    if not adf_value:
-                        continue
-
-                    # Parse ADF
-                    try:
-                        if isinstance(adf_value, str):
-                            comment_body_adf = json.loads(adf_value)
-                        else:
-                            comment_body_adf = adf_value
-                    except json.JSONDecodeError:
-                        self.logger.warning(f"Failed to parse ADF for comment {comment_id}")
-                        continue
+                    comment_body_adf = self._comment_adf(comment)
 
                     # Parse comment ADF directly to Blocks
                     self._name_linked_media(comment_body_adf, attachments_data or [], kept_as_records)
@@ -6190,9 +6568,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         page_id=page_id,
                         page_title=None  # Don't add title for comments
                     )
-
-                    if not comment_blocks and not comment_block_groups:
-                        continue
 
                     # Who wrote it, and when (and what it is on, for an inline comment): without it
                     # the model reads a comment as part of the page.
@@ -6646,9 +7021,10 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Fetch page from source using v2 API
             datasource = await self._get_fresh_datasource()
+            # The document format, which the page's links are read from (``page_mentions``).
             response = await datasource.get_page_content_v2(
                 page_id=page_id,
-                body_format="storage"
+                body_format="atlas_doc_format"
             )
 
             if response is not None and response.status == HttpStatusCode.NOT_FOUND.value:
@@ -6667,7 +7043,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Compare versions
             comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_PAGE)
-            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
+            # A page stored before its links were read (``_links_stored``) is read in full even when unchanged: a
+            # re-index of an unchanged record writes no links.
+            if self._links_stored(record) and self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Page {page_id} has not changed at source (version {current_version})")
                 return None
 
@@ -6682,6 +7060,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
             if not webpage_record:
                 return None
+            self._set_page_links(webpage_record, page_mentions(_adf_value_of(page_data)), record)
 
             # Fetch fresh permissions
             permissions = await self._fetch_page_permissions(page_id)
@@ -6715,7 +7094,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_blog_post_by_id(
                 id=int(blogpost_id),
-                body_format="storage"
+                body_format="atlas_doc_format"
             )
 
             if response is not None and response.status == HttpStatusCode.NOT_FOUND.value:
@@ -6734,7 +7113,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             # Compare versions
             comments_indexed = await self._comments_indexed(RecordType.CONFLUENCE_BLOGPOST)
-            if self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
+            # As for a page: one stored before its links were read is read in full even when unchanged.
+            if self._links_stored(record) and self._same_revision(record.external_revision_id, current_version, self._page_revision(current_version, comments_indexed=comments_indexed)):
                 self.logger.debug(f"Blogpost {blogpost_id} has not changed at source (version {current_version})")
                 return None
 
@@ -6749,6 +7129,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             )
             if not webpage_record:
                 return None
+            self._set_page_links(webpage_record, page_mentions(_adf_value_of(blogpost_data)), record)
 
             # Fetch fresh permissions
             permissions = await self._fetch_page_permissions(blogpost_id)
@@ -7270,13 +7651,17 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _batch_fetch_user_display_names(
         self, 
-        author_ids: set[str]
+        author_ids: set[str],
+        *,
+        apps_out: set[str] | None = None,
     ) -> dict[str, str]:
         """
         Batch fetch user display names for a set of author IDs.
         
         Args:
             author_ids: Set of Confluence account IDs (authorId values)
+            apps_out: Given, receives the ids the lookup names as app accounts (``accountType: app``), which the
+                commenters count as nobody, as Jira's do
             
         Returns:
             Dictionary mapping author_id -> display_name
@@ -7311,6 +7696,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     user_data = result.json()
                     display_name = user_data.get("displayName", "Unknown")
                     user_map[author_id] = display_name
+                    if apps_out is not None and user_data.get("accountType") == "app":
+                        apps_out.add(author_id)
                 else:
                     self.logger.warning(f"Failed to fetch user {author_id}: HTTP {result.status}")
                     user_map[author_id] = "Unknown"

@@ -141,6 +141,9 @@ def _prompt_tokens(call: list[BaseMessage], tools: list[dict[str, Any]]) -> int:
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
     monkeypatch.delenv("SANDBOX_MODE", raising=False)
+    # The turns pinned here are today's: no extent judge runs.
+    for name in ("PIPESHUB_PRIVATE_EXTENT_JUDGES", "PIPESHUB_PRIVATE_EXTENT_SHADOW", "PIPESHUB_PRIVATE_EXTENT_AB"):
+        monkeypatch.delenv(name, raising=False)
 
 
 class TestFirstTurn:

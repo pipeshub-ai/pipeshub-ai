@@ -94,7 +94,7 @@ async def test_a_projects_files_keep_no_owner_of_another_org(be) -> None:
             [{"from_id": UA, "from_collection": "users", "to_id": B_KB, "to_collection": "apps", "type": "USER", "role": "OWNER",
               "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], "permission")
         assert UA in [_holder(e) for e in await be.provider.get_edges_to_node(f"apps/{B_KB}", "permission", raise_on_error=True)]
-        limited = await be.provider.limit_project_files_access(B_KB, ORG_B, {"somebody": "OWNER"}, [])
+        limited = await be.provider.limit_project_files_access(B_KB, ORG_B, {"somebody": "OWNER"}, {})
         assert (limited["ownersLeft"], limited["owned"]) == (0, False), limited
         assert await be.provider.get_edges_to_node(f"apps/{B_KB}", "permission", raise_on_error=True) == []
 

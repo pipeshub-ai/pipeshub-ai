@@ -8,6 +8,7 @@ the send, a 502 or 504) to the running tool call. Reads keep kiota's retries.
 
 It also carries the vendor rate budget (G-31): a syncing connector's ``ResiliencePolicy`` takes a token per attempt
 (``ResilienceHandler``), and a throttle any caller meets (429, or 503 with Retry-After) pauses the account it spends.
+Except a 429 on a call marked ``ONE_MAILBOX``: Outlook limits each mailbox by itself, so the others go on.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from kiota_http.kiota_client_factory import (  # type: ignore
 from kiota_http.middleware import BaseMiddleware, RetryHandler  # type: ignore
 
 from app.services.rate_budget import is_throttle, note_throttled
+from app.services.rate_budget.budget import MAX_PAUSE_S
 from app.sources.client.http.send_ambiguity import (
     classify_status,
     is_unsafe,
@@ -34,9 +36,16 @@ from app.sources.client.http.send_ambiguity import (
     note_status,
     resend_permitted,
 )
-from app.sources.client.resilience import parse_retry_after, report_source_answered
+from app.sources.client.resilience import (
+    parse_retry_after,
+    report_source_answered,
+    report_source_throttled,
+)
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
+# In a request's ``extensions``: it reads one mailbox, for a client that caps its calls to each mailbox. So few calls
+# wait out that mailbox's 429 (in the retry handler, holding their places) that nothing else has to stop for it.
+ONE_MAILBOX = "pipeshub_one_mailbox"
 
 if TYPE_CHECKING:
     from azure.core.credentials_async import AsyncTokenCredential  # type: ignore
@@ -55,6 +64,12 @@ class SendSafeRetryHandler(RetryHandler):
         return cast("bool", super().should_retry(request, options, response))  # pyright: ignore[reportUnknownMemberType]
 
 
+def _throttles_the_account(request: httpx.Request, status: int, retry_after: float | None) -> bool:
+    if status == httpx.codes.TOO_MANY_REQUESTS and request.extensions.get(ONE_MAILBOX):
+        return False
+    return is_throttle(status, retry_after)
+
+
 class ResilienceHandler(BaseMiddleware):
     """Below the retry handler, so every attempt is paced, as ``ResilientHTTPTransport`` paces an httpx client."""
 
@@ -67,7 +82,7 @@ class ResilienceHandler(BaseMiddleware):
         await self._policy.acquire()
         response = cast("httpx.Response", await super().send(request, transport))  # pyright: ignore[reportUnknownMemberType]
         retry_after = parse_retry_after(response.headers)
-        if is_throttle(response.status_code, retry_after):
+        if _throttles_the_account(request, response.status_code, retry_after):
             # The retry handler above waits this attempt out; the gate holds the connector's other callers back.
             self._policy.pause(self._policy.base_delay if retry_after is None else retry_after)
         return response
@@ -86,9 +101,11 @@ class SendReportHandler(BaseMiddleware):
         note_status(request.method, response.status_code)
         report_source_answered(response.status_code)
         retry_after = parse_retry_after(response.headers)
-        if is_throttle(response.status_code, retry_after):
+        if _throttles_the_account(request, response.status_code, retry_after):
             # The account this call spends, a sync's or an agent tool call's, backs off as a whole (G-31).
             await note_throttled(retry_after)
+            # Microsoft may name hours; no call here waits longer than this before it asks again.
+            report_source_throttled(response.status_code, min(retry_after or 0, MAX_PAUSE_S))
         return response
 
 
@@ -129,6 +146,7 @@ def credential_graph_adapter(
 
 __all__ = [
     "GRAPH_DEFAULT_SCOPE",
+    "ONE_MAILBOX",
     "ResilienceHandler",
     "SendReportHandler",
     "SendSafeRetryHandler",

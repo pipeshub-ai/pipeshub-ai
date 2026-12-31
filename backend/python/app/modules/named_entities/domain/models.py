@@ -18,8 +18,9 @@ from app.modules.named_entities.keys import KEY_SCHEME
 
 SCHEMA_VERSION = 1
 # Part of the entities stage fingerprint: bump when extraction of the same text
-# changes, so the next reindex of a record re-extracts it (ner-2: value signs).
-EXTRACTOR_VERSION = "ner-2"
+# changes, so the next reindex of a record re-extracts it (ner-2: value signs;
+# ner-3: day-first dates, Italian amounts).
+EXTRACTOR_VERSION = "ner-3"
 
 logger = logging.getLogger(__name__)
 

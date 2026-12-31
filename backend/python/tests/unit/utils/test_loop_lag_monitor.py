@@ -4,9 +4,11 @@ import asyncio
 import gc
 import logging
 import re
+import sys
 import threading
 import time
 from collections import deque
+from types import CodeType
 
 import pytest
 
@@ -16,7 +18,10 @@ from app.utils.loop_lag_monitor import (
     loop_held_seconds,
     loop_lag_monitor_from_env,
 )
+from tests.support.blocked_on_lock import POLL_S, STILL_POLLS
+from tests.support.eventually import until
 from tests.support.loop_clock import holdable_loop_time
+from tests.support.settle import SETTLE_S
 
 
 class _Clock:
@@ -122,7 +127,295 @@ def test_a_stalled_loop_logs_what_its_thread_is_executing_once(logger, caplog, m
     assert warnings[0].endswith(
         "\nGarbage collection: none in progress; none of 0.1s or longer ended during this stall"
     )
+    # Never started, so no tick has a CPU time: the line says so and still carries the stack.
+    assert "\nCPU time in the 3.0s since the loop's last tick: not available\n" in warnings[0]
     assert monitor.stats()["stalls_with_stack"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("cpu_used", "shown"), [(3.0, "3.0s"), (0.04, "0.0s")])
+async def test_a_stall_reports_the_process_cpu_time_since_the_last_tick(logger, caplog, cpu_used: float, shown: str) -> None:
+    clock = _Clock()
+    cpu = _Clock(10.0)
+    monitor = LoopLagMonitor(logger, "worker", interval=0.02, stack_after=None, clock=clock, cpu_clock=cpu)
+    monitor.start()
+    try:
+        # CPU time used before the last tick is not part of the stall.
+        cpu.now = 50.0
+        seen = monitor.samples
+        assert await until(lambda: monitor.samples > seen)
+        # Set only now, so no watchdog thread runs beside this test's own check.
+        monitor.stack_after = 2.0
+        clock.now += 3.0
+        cpu.now += cpu_used
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            assert monitor.check_stalled() is True
+    finally:
+        monitor.stop()
+
+    (line,) = _warnings(caplog)
+    assert "CPU time in the 3.0s since the loop's last tick: " in line
+    assert f"whole process {shown}\n" in line
+
+
+@pytest.mark.asyncio
+async def test_a_check_during_a_tick_reads_both_times_from_the_same_tick(logger, caplog) -> None:
+    clock = _Clock()
+    cpu = _Clock(10.0)
+    check_on_next_read = False
+
+    def read_cpu() -> float:
+        nonlocal check_on_next_read
+        if check_on_next_read:
+            # The loop thread is held here, in the middle of its tick, while the watchdog checks.
+            check_on_next_read = False
+            clock.now += 3.0
+            monitor.check_stalled()
+        return cpu.now
+
+    monitor = LoopLagMonitor(logger, "worker", interval=0.02, stack_after=None, clock=clock, cpu_clock=read_cpu)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            # Set only now, so no watchdog thread runs beside this test's own check.
+            monitor.stack_after = 2.0
+            clock.now += 0.9
+            cpu.now += 5.0
+            check_on_next_read = True
+            assert await until(lambda: monitor.samples > 0)
+        finally:
+            monitor.stop()
+
+    (line,) = _warnings(caplog)
+    # Both since start(): not the interrupted tick's 3.0s beside the CPU time of the longer span.
+    assert "CPU time in the 3.9s since the loop's last tick: " in line
+    assert "whole process 5.0s\n" in line
+
+
+def test_the_watchdogs_reading_belongs_to_one_tick(logger, caplog) -> None:
+    clock = _Clock()
+    cpu = _Clock(20.0)
+    paused = False
+
+    def read_wall() -> float:
+        nonlocal paused
+        if not paused:
+            # The watchdog is paused after its CPU read: the loop ticks, then stalls for 6 s.
+            paused = True
+            monitor._cpu_at_tick = (1001.0, 21.0, None)
+            monitor._last_tick = 1001.0
+            clock.now = 1007.0
+            cpu.now = 23.0
+        # CPU time used after the wall clock was read is not counted either.
+        cpu.now += 4.0
+        return clock.now
+
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=5.0, cpu_clock=cpu)
+    monitor._clock = read_wall
+    monitor._cpu_at_tick = (clock.now, cpu.now, None)
+    monitor._last_tick = clock.now
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert monitor.check_stalled() is True
+
+    (line,) = _warnings(caplog)
+    # 23.0 and the 4.0 used after the first, discarded wall read, from 21.0 at the tick.
+    assert "CPU time in the 6.0s since the loop's last tick: " in line
+    assert "loop thread not available, whole process 6.0s\n" in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cpu_used", [0.0, 5.9])
+async def test_a_stall_line_gives_the_loop_threads_own_cpu_time(logger, caplog, monkeypatch, cpu_used: float) -> None:
+    clock = _Clock()
+    thread_cpu = _Clock(20.0)
+    monkeypatch.setattr(loop_lag_monitor, "_cpu_seconds", lambda _cpu_clock: thread_cpu.now)
+    # The test makes the watchdog's check itself.
+    monkeypatch.setattr(LoopLagMonitor, "_watch", lambda _self: None)
+    monitor = LoopLagMonitor(logger, "worker", interval=0.01, stack_after=5.0, clock=clock, cpu_clock=_Clock(0.0))
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            await _yield_to_the_monitor()
+            thread_cpu.now += 3.0  # used before the next tick: not part of the stall
+            seen = monitor.samples
+            assert await until(lambda: monitor.samples > seen)
+            clock.now += 6.0
+            thread_cpu.now += cpu_used
+            assert monitor.check_stalled() is True
+        finally:
+            monitor.stop()
+
+    (line,) = _warnings(caplog)
+    assert f"CPU time in the 6.0s since the loop's last tick: loop thread {cpu_used:.1f}s, whole process 0.0s\n" in line
+
+
+@pytest.mark.skipif(not hasattr(time, "pthread_getcpuclockid"), reason="no per-thread CPU clock on this platform")
+def test_a_threads_cpu_clock_is_read_from_another_thread() -> None:
+    clocks: list[int | None] = []
+    used: list[float] = []
+    ready = threading.Event()
+    release = threading.Event()
+
+    def burn_then_wait() -> None:
+        clocks.append(loop_lag_monitor._current_thread_cpu_clock())
+        while time.thread_time() < 0.05:
+            pass
+        used.append(time.thread_time())
+        ready.set()
+        release.wait(30)
+
+    thread = threading.Thread(target=burn_then_wait)
+    thread.start()
+    try:
+        assert ready.wait(30)
+        read = loop_lag_monitor._cpu_seconds(clocks[0])
+        assert read is not None
+        assert read >= used[0]
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_a_platform_without_thread_cpu_clocks_has_no_reading(monkeypatch) -> None:
+    monkeypatch.delattr(time, "pthread_getcpuclockid", raising=False)
+    assert loop_lag_monitor._current_thread_cpu_clock() is None
+    assert loop_lag_monitor._cpu_seconds(None) is None
+
+
+def test_a_stall_deep_inside_a_library_still_names_the_code_that_called_it(logger, caplog) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=2.0, clock=clock)
+    blocked = threading.Event()
+    release = threading.Event()
+
+    def library_frame(depth: int) -> None:
+        if depth:
+            library_frame(depth - 1)
+            return
+        blocked.set()
+        release.wait(5)
+
+    def product_code_that_made_the_call() -> None:
+        library_frame(20)  # as many frames as the graph client and its driver put below a provider method
+
+    thread = threading.Thread(target=product_code_that_made_the_call)
+    thread.start()
+    try:
+        assert blocked.wait(5)
+        monitor._loop_thread_id = thread.ident
+        monitor._last_tick = clock.now
+        clock.now += 3.0
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            assert monitor.check_stalled() is True
+    finally:
+        release.set()
+        thread.join()
+
+    (warning,) = _warnings(caplog)
+    assert "in product_code_that_made_the_call" in warning
+    assert "in library_frame" in warning
+
+
+def test_a_stall_right_after_one_still_being_reported_gets_its_own_stack(logger, caplog, monkeypatch) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, warn_after=1.0, stack_after=2.0, clock=clock)
+    monitor._loop_thread_id = threading.get_ident()
+    monitor._last_tick = clock.now
+    format_stack = loop_lag_monitor.traceback.format_stack
+
+    def format_while_the_loop_ticks(frame, limit=None) -> list[str]:
+        # Formatting reads source files: the loop can run again before the watchdog is done with the first stall.
+        monitor._last_tick = clock.now
+        return format_stack(frame, limit=limit)
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        clock.now += 3.0
+        with monkeypatch.context() as patched:
+            patched.setattr(loop_lag_monitor.traceback, "format_stack", format_while_the_loop_ticks)
+            assert monitor.check_stalled() is True
+        clock.now += 4.0
+        assert monitor.check_stalled() is True
+        assert monitor.check_stalled() is False
+
+    assert [re.search(r"has not run for \S+s", w)[0] for w in _warnings(caplog)] == [
+        "has not run for 2.5s", "has not run for 3.5s",
+    ]
+
+
+def _wait_until_blocked_in(thread: threading.Thread, code: CodeType) -> None:
+    deadline = time.monotonic() + SETTLE_S
+    last, still = None, 0
+    while time.monotonic() < deadline:
+        frame = sys._current_frames().get(thread.ident or 0)
+        here = frame.f_lineno if frame is not None and frame.f_code is code else None
+        # The same line on many polls: blocked there, not passing through.
+        still = still + 1 if here is not None and here == last else 0
+        last = here
+        if still >= STILL_POLLS:
+            return
+        time.sleep(POLL_S)
+    pytest.fail(f"the thread never blocked in {code.co_qualname}")
+
+
+def test_a_stall_line_says_where_the_other_threads_are(logger, caplog, monkeypatch) -> None:
+    # Threads other tests left running must not push this one's off the list.
+    monkeypatch.setattr(loop_lag_monitor, "_OTHER_THREADS", 1000)
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=2.0, clock=clock)
+    release = threading.Event()
+    held = threading.Lock()
+    held.acquire()
+
+    def the_loop() -> None:
+        release.wait(SETTLE_S)
+
+    def busy_elsewhere() -> None:
+        held.acquire()
+
+    def waiting_for_work() -> None:
+        release.wait(SETTLE_S)
+
+    loop_thread = threading.Thread(target=the_loop, daemon=True)
+    busy = threading.Thread(target=busy_elsewhere, name="source-connector-id", daemon=True)
+    idle = threading.Thread(target=waiting_for_work, daemon=True)
+    threads = (loop_thread, busy, idle)
+    for thread in threads:
+        thread.start()
+    try:
+        _wait_until_blocked_in(loop_thread, threading.Condition.wait.__code__)
+        _wait_until_blocked_in(busy, busy_elsewhere.__code__)
+        _wait_until_blocked_in(idle, threading.Condition.wait.__code__)
+        monitor._loop_thread_id = loop_thread.ident
+        monitor._last_tick = clock.now
+        clock.now += 3.0
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            assert monitor.check_stalled() is True
+    finally:
+        release.set()
+        held.release()
+        for thread in threads:
+            thread.join(SETTLE_S)
+
+    # The lateness line is not logged here: the loop never ran again.
+    (line,) = _warnings(caplog)
+    loop_stack, others = line.split("\nOther threads: ")
+    assert "the_loop" in loop_stack
+    assert "busy_elsewhere" not in loop_stack
+    assert f"{__file__}:" in others
+    assert "busy_elsewhere <- " in others
+    assert "the_loop" not in others
+    assert "waiting_for_work" not in others
+    # The thread that writes the line is not one of the others.
+    assert "check_stalled" not in others
+    assert "source-connector-id" not in line
+
+
+def test_the_other_threads_listed_are_capped(monkeypatch) -> None:
+    monkeypatch.setattr(loop_lag_monitor, "_OTHER_THREADS", 2)
+    text = loop_lag_monitor._describe_threads([sys._getframe()] * 3)
+    heading, *lines = text.split("\n")
+    assert heading == "Other threads: 3 not idle, 0 idle; first 2 shown"
+    assert len(lines) == 2
 
 
 @pytest.mark.asyncio
@@ -158,6 +451,56 @@ async def test_watchdog_thread_reports_a_blocked_loop(logger, caplog) -> None:
     stall_lines = [w for w in _warnings(caplog) if "has not run for" in w]
     assert len(stall_lines) == 1
     assert "test_watchdog_thread_reports_a_blocked_loop" in stall_lines[0]
+    # The loop thread stood still in one call, so its stack is not qualified.
+    assert "was running while this stack was read" not in stall_lines[0]
+
+
+def test_a_stack_read_while_the_loop_thread_moves_says_so(logger, caplog, monkeypatch) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, stack_after=2.0, clock=clock)
+    in_first, leave_first, in_second, release = (threading.Event() for _ in range(4))
+
+    def first_step() -> None:
+        in_first.set()
+        leave_first.wait(5)
+
+    def second_step() -> None:
+        in_second.set()
+        release.wait(5)
+
+    def two_steps() -> None:
+        first_step()
+        second_step()
+
+    format_stack = loop_lag_monitor.traceback.format_stack
+
+    def format_while_the_thread_moves(frame, limit=None) -> list[str]:
+        lines = format_stack(frame, limit=limit)
+        leave_first.set()
+        assert in_second.wait(5)
+        return lines
+
+    thread = threading.Thread(target=two_steps)
+    thread.start()
+    try:
+        assert in_first.wait(5)
+        monitor._loop_thread_id = thread.ident
+        monitor._last_tick = clock.now
+        clock.now += 3.0
+        with monkeypatch.context() as patched, caplog.at_level(logging.WARNING, logger=logger.name):
+            patched.setattr(loop_lag_monitor.traceback, "format_stack", format_while_the_thread_moves)
+            assert monitor.check_stalled() is True
+    finally:
+        leave_first.set()
+        release.set()
+        thread.join()
+
+    warnings = _warnings(caplog)
+    assert len(warnings) == 1
+    assert warnings[0].startswith("Event loop worker has not run for 2.5s")
+    stack = warnings[0].split("it is executing:\n")[1]
+    assert "first_step" in stack
+    assert "\n(The loop thread was running while this stack was read" in stack
 
 
 class _ScriptedStop:
@@ -320,6 +663,77 @@ async def test_the_collector_is_hooked_once_and_only_for_a_watchdog(logger, monk
         monitor.stop()
         assert gc.callbacks.count(watch.on_gc) == hooks
     await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_the_lag_line_shows_what_held_the_loop_in_a_stall_too_short_for_the_stall_report(logger, caplog) -> None:
+    monitor = LoopLagMonitor(logger, "worker", interval=0.02, warn_after=0.1, stack_after=30)
+
+    def hold_the_loop() -> None:
+        time.sleep(0.5)
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            await asyncio.sleep(0.05)
+            hold_the_loop()
+            await asyncio.sleep(0.05)
+        finally:
+            monitor.stop()
+            await asyncio.sleep(0)
+
+    warnings = _warnings(caplog)
+    assert not any("has not run for" in w for w in warnings)
+    assert any("Event loop worker lagged" in w and "in hold_the_loop" in w for w in warnings)
+    assert monitor.stats()["stalls_with_stack"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_stack_of_an_earlier_stall_is_not_shown_for_a_later_one(logger, caplog) -> None:
+    # No watchdog thread, so the only stack there is belongs to a tick long gone.
+    monitor = LoopLagMonitor(logger, "worker", interval=0.02, warn_after=0.1, stack_after=None)
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        monitor.start()
+        try:
+            assert monitor._last_tick is not None
+            monitor._stall_sample = (monitor._last_tick - 60, 0.2, "earlier_blocking_call")
+            await asyncio.sleep(0.05)
+            time.sleep(0.25)
+            await asyncio.sleep(0.05)
+        finally:
+            monitor.stop()
+            await asyncio.sleep(0)
+
+    lag_lines = [w for w in _warnings(caplog) if "Event loop worker lagged" in w]
+    assert lag_lines
+    assert all(w.endswith("not slow I/O.") for w in lag_lines)
+
+
+def test_one_stack_is_kept_per_stall_once_it_passes_the_warning_threshold(logger, caplog) -> None:
+    clock = _Clock()
+    monitor = LoopLagMonitor(logger, "worker", interval=0.5, warn_after=1.0, stack_after=5.0, clock=clock)
+    monitor._loop_thread_id = threading.get_ident()
+    monitor._last_tick = clock.now
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        clock.now += 1.0
+        assert monitor.check_stalled() is False
+        assert monitor._stall_sample is None
+        clock.now += 1.0
+        assert monitor.check_stalled() is False
+        first = monitor._stall_sample
+        assert first is not None
+        assert first[:2] == (1000.0, 1.5)
+        clock.now += 1.0
+        assert monitor.check_stalled() is False
+        assert monitor._stall_sample is first
+        # The loop ran, then stalled again: a stack of its own.
+        monitor._last_tick = clock.now
+        clock.now += 2.0
+        assert monitor.check_stalled() is False
+        assert monitor._stall_sample is not None
+        assert monitor._stall_sample[:2] == (1003.0, 1.5)
+
+    assert _warnings(caplog) == []
 
 
 async def _yield_to_the_monitor() -> None:

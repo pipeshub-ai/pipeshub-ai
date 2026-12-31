@@ -14,18 +14,26 @@ import { MongoProjectRepository } from '../../../src/libs/repositories/project/m
 import { MongoConnectorsConfigRepository } from '../../../src/libs/repositories/connectors-config/mongo';
 import { MongoSlackThreadRepository } from '../../../src/libs/repositories/slack-thread/mongo';
 import { MongoDelegationRepository } from '../../../src/libs/repositories/delegation/mongo';
+import { MongoUsedAddressRepository } from '../../../src/libs/repositories/used-address/mongo';
 import { MongoOrgMetricsJobRepository } from '../../../src/libs/repositories/org-metrics-job/mongo';
 
 /**
  * Every public method of an identity repository must appear in the contract
  * suite (`users.method(`), so a method added without a contract case fails here.
  */
-const SUITE = ['identity.contract.ts', 'rest.contract.ts']
+const SUITE = ['identity.contract.ts', 'push-hold.contract.ts', 'rest.contract.ts']
   .map((f) => fs.readFileSync(path.resolve(__dirname, '../../stores/contract', f), 'utf8'))
   .join('\n');
 
 // Methods exercised only through controllers/services, with the reason.
-const ALLOWED_UNCOVERED: Record<string, string> = {};
+const ALLOWED_UNCOVERED: Record<string, string> = {
+  'used-address.note': 'runs in every removal and change of address (push-hold.contract.ts)',
+  'user.holdRow': 'private: a read of the writes below',
+  'user.settleAfterWrite': 'private: runs settleHolds after create, updateProfile, restoreByEmails and a change of address',
+  'user.holdSwitchedOff': 'private: runs in settleOlderWrites (mongo-identity.itest.ts)',
+  'user.noteAddressOf': 'private: runs in deleteRemoved and hardDeleteIfStillDeleted',
+  'user.moveAddress': 'private: setEmail and correctEmail',
+};
 
 const repos: Array<[string, string, new () => object]> = [
   ['users', 'user', MongoUserRepository],
@@ -42,6 +50,7 @@ const repos: Array<[string, string, new () => object]> = [
   ['slack', 'slack-thread', MongoSlackThreadRepository],
   ['delegation', 'delegation', MongoDelegationRepository],
   ['metrics', 'org-metrics-job', MongoOrgMetricsJobRepository],
+  ['usedAddresses', 'used-address', MongoUsedAddressRepository],
 ];
 
 describe('repositories: every public method has a contract case', () => {

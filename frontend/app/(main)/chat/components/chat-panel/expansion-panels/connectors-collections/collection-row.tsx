@@ -86,6 +86,7 @@ export function CollectionRow({
           <Checkbox
             size="1"
             variant="classic"
+            aria-label={name}
             checked={isSelected}
             onCheckedChange={() => onToggle(id)}
             onClick={(e) => e.stopPropagation()}

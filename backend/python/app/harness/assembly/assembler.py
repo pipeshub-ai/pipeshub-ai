@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -36,6 +37,7 @@ from app.harness.activity import journals_commands
 from app.harness.adapters.content_store import LOGGER as CONTENT_LOGGER
 from app.harness.adapters.content_store import PipesHubContentStore
 from app.harness.approvals import flow_guarded, layer_ask_answers
+from app.harness.artifact_saves import with_save_review
 from app.harness.artifacts.events import presented_names
 from app.harness.assembly.bindings import durable_bindings
 from app.harness.assembly.call_effects import call_effects_for
@@ -154,7 +156,12 @@ from app.harness.labels import (
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
-from app.harness.memories import MEMORY_PACKET, MEMORY_UNAVAILABLE_NOTICE
+from app.harness.memories import (
+    MEMORY_PACKET,
+    MEMORY_PACKET_ANSWERS,
+    MEMORY_STANDING,
+    MEMORY_UNAVAILABLE_NOTICE,
+)
 from app.harness.memory_asks import memory_asks
 from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
@@ -239,6 +246,8 @@ from harness_core.memories import (
     UnavailableMemorySource,
 )
 from harness_core.memories.packet import (
+    PACKET_TOKENS,
+    SEARCH_LIMIT,
     GivenPassages,
     MemoryPacketResolver,
     MemoryPacketStep,
@@ -246,6 +255,7 @@ from harness_core.memories.packet import (
     PacketContextShaper,
     RoutedNoteResolver,
 )
+from harness_core.memories.standing import StandingGuard
 from harness_core.provenance.ledger import (
     ProvenanceFeed,
     ProvenanceLedger,
@@ -296,10 +306,12 @@ if TYPE_CHECKING:
     from harness_core.gateway.priority_gate import ProviderAdmission
     from harness_core.journal.ports import LiveSinkPort
     from harness_core.journal.types import JournalEvent, NewEvent
+    from harness_core.kernel.core.messages import Message
     from harness_core.kernel.durable.context_compiler import ContextHost
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
         AfterRunStep,
+        ModelCall,
         NoteResolver,
         PreRunStep,
         RunEnding,
@@ -674,10 +686,12 @@ class PipesHubRuntimeAssembler:
         memory_search: Callable[[], Awaitable[MemorySearch]] | None = None,
     ) -> None:
         """``admission``: where each of the run's own model calls takes its provider slot (G-45); unset, none.
-        ``memory_search``: the worker's memory index search, for the pre-run memory packet (memory v2 B1); unset, none."""
+        ``memory_search``: the memory index search, for the pre-run memory packet (memory v2 B1) and ``recall_memories``' passages (B2), given by the worker and the query service's inline claimer alike; unset, none."""
         self._services = services
         self.admission = admission
         self._memory_search = memory_search
+        # Read once at worker start: a value out of range refuses to start the worker.
+        self._packet_settings = packet_settings_from_env() if memory_search is not None else PacketSettings()
         # Where run_code's session workspace is read and saved: Node's store with the attempt, unless a test says.
         self._workspace_factory = run_code_workspace
         self.policies = policies if policies is not None else RunPolicies(services)
@@ -923,10 +937,11 @@ class PipesHubRuntimeAssembler:
                 mcp_pins=first_use_pins(tools.sources),
                 presenter=built.presenter,
                 # A /run asks no model: no goal step, no gate, nothing after the answer (SLASH3 SD9).
-                pre_run=() if command else (*built.pre_run, *packet_steps(packet, run, log)),
+                pre_run=() if command else (*built.pre_run, *packet_steps(packet, run, log, self._packet_settings)),
                 post_run=() if command else built.post_run,
                 after_run=() if command else built.after_run,
                 pre_run_gate=None if command else ClarificationGate(),
+                request_observer=packet.observe if packet is not None else None,
                 shaper=_viewed(
                     with_packet_shaper(
                         MemoryContextShaper(built.shaper, notes, log=log) if (notes := memory_notes(memory, log)) else built.shaper,
@@ -948,7 +963,7 @@ class PipesHubRuntimeAssembler:
                 )
                 if verify_gate(claim.spec) is not None
                 else None,
-                restore=_restores(built.citations, lazy_servers(tools.sources)),
+                restore=_restores(built.citations, lazy_servers(tools.sources), _ListedSkills(tools.skills, sessions, run.run_id)),
                 inputs=PipesHubInputRenderer(
                     env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
                 ),
@@ -1161,6 +1176,7 @@ class PipesHubRuntimeAssembler:
                 child=claim.spec.run_kind == "child" or run.sub_agent is not None,
                 fired=getattr(claim, "trigger_context", None) is not None,
                 log=log,
+                typed_only=claim.journal_accepts(MEMORY_STANDING),
             )),
         ]
         composed = _compose(
@@ -1668,7 +1684,7 @@ def _shape(
         [*effects, *deferred_ids], catalog.provenance(), journal=claim.journal_accepts(PROVENANCE_RECORDS),
         sources_of=call_provenance,
         late_rule=lambda name: late_rule(registry, name, lazy),
-        log=log, review=review,
+        log=log, review=with_save_review(review),
     )
     port = RegistryToolPort(
         registry,
@@ -1896,12 +1912,14 @@ def recall_memories_tool(
         from harness_core.memories.passage_recall import PassageRecall
 
         passages = PassageRecall(
-            NodePacketHost(packet.route, via="tool"), packet.search, ranker=packet.ranker, zone=packet.zone, log=log,
+            NodePacketHost(packet.route, via="tool"), packet.tool_search or packet.search, ranker=packet.ranker,
+            zone=packet.zone, log=log,
         )
     zone = memory.zone if memory is not None else packet.zone if packet is not None else None
     registry.register_tool(RecallMemoriesTool(
         memory.source if memory is not None else None, labels, zone=zone, passages=passages,
         given=packet.given if packet is not None else (),
+        held=packet.held if packet is not None else (),
     ))
     return SourcedTool(
         RECALL_MEMORIES_TOOL, f"{PLATFORM}@memory/{RECALL_MEMORIES_TOOL}", None, provenance=NO_CONTENT_RULE
@@ -1974,7 +1992,14 @@ def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory
         log.warning("memory.unavailable", reason="memory_unavailable", detail="no_memory_route")
         return None
     scopes = tuple(cast("MemoryScope", scope) for scope in pin.write_scopes if scope in MEMORY_SCOPES)
-    return _RunMemory(claim.memories, bool(pin.recalled), scopes, resolve_zone(run.timezone))
+    source: MemorySource = claim.memories
+    if claim.journal_accepts(MEMORY_STANDING):
+        # Memory v2 F: no person typed a child's or a fired run's message, so it writes no directive.
+        typed_by_person = claim.spec.run_kind != "child" and run.sub_agent is None and (
+            getattr(claim, "trigger_context", None) is None
+        )
+        source = StandingGuard(source, run.query if typed_by_person else None)
+    return _RunMemory(source, bool(pin.recalled), scopes, resolve_zone(run.timezone))
 
 
 def _context_host(
@@ -2000,6 +2025,16 @@ class _RunPacket:
     ranker: SearchRanker | None = None
     # References of the packet notes the model was sent: ``recall_memories`` does not serve them again.
     given: set[str] = dataclasses.field(default_factory=set[str])
+    # The messages of the run's current request (``observe`` replaces them per request sent, with the context compiler
+    # on or off): ``recall_memories`` does not serve a passage whose words they hold.
+    # shortcut: an attempt resumed between a journaled response and its tool call has sent no request, so a recall it
+    # dispatches then leaves out no echo (one repeated passage, no loss); journal what the request held if that matters.
+    held: list[Message] = dataclasses.field(default_factory=list["Message"])
+    # What ``recall_memories`` searches: ``search``, or both speakers where Node's gate serves answers.
+    tool_search: IndexPacketSearch | None = None
+
+    def observe(self, call: ModelCall) -> None:
+        self.held[:] = call.messages
 
 
 def run_packet(
@@ -2029,16 +2064,62 @@ def run_packet(
     )
 
     search = IndexPacketSearch(memory_search, org_id=run.org_id, actor_id=run.actor_id, logger=logging.getLogger(LOGGER))
+    # The person's answers are searched only by recall_memories, and only under a Node whose gate serves them: elsewhere
+    # a refused answer would take a candidate's place. The pushed packet stays the person's words (ADR-MEM-06 E11).
+    tool_search = search
+    if claim.journal_accepts(MEMORY_PACKET_ANSWERS):
+        tool_search = IndexPacketSearch(
+            memory_search, org_id=run.org_id, actor_id=run.actor_id, logger=logging.getLogger(LOGGER),
+            speakers=("user", "assistant"),
+        )
     ranker = SearchRanker(config_service(), run.org_id) if config_service is not None else None
-    return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone), route, ranker)
+    return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone), route, ranker, tool_search=tool_search)
 
 
-def packet_steps(packet: _RunPacket | None, run: RunContext, log: HarnessLog) -> tuple[PreRunStep, ...]:
+ENV_PACKET_TOKENS = "HARNESS_MEMORY_PACKET_TOKENS"
+ENV_PACKET_CANDIDATES = "HARNESS_MEMORY_PACKET_CANDIDATES"
+PACKET_TOKENS_RANGE = (500, 32_000)
+PACKET_CANDIDATES_RANGE = (1, 50)
+
+
+@dataclasses.dataclass(frozen=True)
+class PacketSettings:
+    """The pre-run packet's token budget and the candidates it asks the search for: a deployment's setting, never an org's."""
+
+    tokens: int = PACKET_TOKENS
+    candidates: int = SEARCH_LIMIT
+
+
+def packet_settings_from_env(env: Mapping[str, str] | None = None) -> PacketSettings:
+    """``HARNESS_MEMORY_PACKET_TOKENS`` (500 to 32,000) and ``HARNESS_MEMORY_PACKET_CANDIDATES`` (1 to 50); unset, the
+    defaults. A value that is not a whole number in its range raises, so a worker never runs on a setting it ignored."""
+    source = os.environ if env is None else env
+
+    def read(name: str, default: int, bounds: tuple[int, int]) -> int:
+        raw = source.get(name, "").strip()
+        if not raw:
+            return default
+        low, high = bounds
+        if not raw.isdigit() or not low <= int(raw) <= high:
+            raise ValueError(f"{name} must be a whole number from {low} to {high}")
+        return int(raw)
+
+    return PacketSettings(
+        tokens=read(ENV_PACKET_TOKENS, PACKET_TOKENS, PACKET_TOKENS_RANGE),
+        candidates=read(ENV_PACKET_CANDIDATES, SEARCH_LIMIT, PACKET_CANDIDATES_RANGE),
+    )
+
+
+def packet_steps(
+    packet: _RunPacket | None, run: RunContext, log: HarnessLog, settings: PacketSettings | None = None,
+) -> tuple[PreRunStep, ...]:
     if packet is None:
         return ()
+    settings = settings or PacketSettings()
     said = [t for t in user_turns(run.previous_conversations) if isinstance(t, str) and t.strip()]
     return (MemoryPacketStep(
         packet.host, packet.search, run_id=run.run_id, previous=said[-1] if said else None, zone=packet.zone, log=log,
+        budget=settings.tokens, candidates=settings.candidates,
     ),)
 
 
@@ -2108,6 +2189,7 @@ def _sub_agent_spec(
     from app.agent_loop_lib.agent.loops import ReActLoop
     from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
     from app.agent_loop_lib.tools.builtin.coordination.agent_tool import AgentTool
+    from app.agents.agent_loop.prompt_builder import sub_agent_recipient_rule
     from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
     from harness_core.tools.tags import TAG_UI_ONLY
 
@@ -2118,7 +2200,11 @@ def _sub_agent_spec(
         domain = None
         spec = AgentSpec(
             name=f"pipeshub-subagent-{sub.role}",
-            system_prompt=build_sub_agent_prompt(sub.role, env.context),
+            system_prompt=build_sub_agent_prompt(
+                sub.role, env.context, extra_instructions=sub_agent_recipient_rule(
+                    env.context, [n for n in sub.tool_names or registry.names() if registry.has(n)]
+                ),
+            ),
             tool_names=list(sub.tool_names),
             model=ModelSpec(
                 provider=_transport_provider(), model=model_name(run),
@@ -2292,12 +2378,28 @@ class _Restores:
             await restore.restore(events)
 
 
-def _restores(citations: RunRestore, lazy: LazyMcpServers | None) -> RunRestore:
+class _ListedSkills:
+    """Skills an earlier attempt or run of the session listed, for what a skill written now is stamped with
+    (``LedgerSkillManager.count_listed``). The session's ledger has the journal up to this attempt by now."""
+
+    def __init__(self, skills: SkillsSource | None, sessions: SessionSourceLedger, run_id: str) -> None:
+        self._skills = skills
+        self._sessions = sessions
+        self._run_id = run_id
+
+    async def restore(self, events: Sequence[JournalEvent]) -> None:
+        del events
+        manager = self._skills.manager if self._skills is not None else None
+        if manager is not None and self._sessions.skills_were_listed(self._run_id):
+            await manager.count_listed()  # type: ignore[attr-defined]
+
+
+def _restores(citations: RunRestore, lazy: LazyMcpServers | None, listed: RunRestore) -> RunRestore:
     if lazy is None:
-        return citations
+        return _Restores(citations, listed)
     from app.agents.agent_loop.mcp_lazy import PinRestore
 
-    return _Restores(citations, PinRestore(lazy))
+    return _Restores(citations, PinRestore(lazy), listed)
 
 
 def lazy_servers(sources: Iterable[ToolSource]) -> LazyMcpServers | None:

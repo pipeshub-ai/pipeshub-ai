@@ -14,7 +14,7 @@ import pytest
 from app.core.org_context import for_org
 from app.modules.parsers.pdf import table_hybrid_flow as flow
 from app.modules.parsers.pdf.table_hybrid_client import TableStructureClient
-from tests.support.service_tokens import SCOPED_JWT_SECRET, SecretsConfig
+from tests.support.parse_token import SCOPED_SECRET, TEST_ORG, SecretsConfig
 from tests.support.table_shadow import spool_tables
 
 if TYPE_CHECKING:
@@ -32,7 +32,7 @@ def spool_root(tmp_path, monkeypatch) -> Path:
 
 def coordinator(handler=None, **kw) -> flow.ShadowCoordinator:
     transport = httpx.MockTransport(handler or (lambda r: httpx.Response(500, json={})))
-    return flow.ShadowCoordinator(TableStructureClient("http://svc", transport, config_service=SecretsConfig()), **kw)
+    return flow.ShadowCoordinator(TableStructureClient("http://svc", transport), **kw)
 
 
 def test_the_spool_is_created_in_the_parent_with_its_owner(spool_root) -> None:
@@ -46,7 +46,9 @@ async def test_the_spool_is_removed_after_a_run_even_when_the_service_fails(spoo
     c = coordinator()
     adm = c.admit("rec", "req")
     spool_tables(adm.spool_dir, 2)
-    await c.start(adm, "rec", "req")
+    with for_org(TEST_ORG, job="test"):
+        run = c.start(adm, "rec", "req", config_service=SecretsConfig())
+    await run
     assert not os.path.exists(adm.spool_dir)
 
 
@@ -58,10 +60,11 @@ async def test_the_spool_is_removed_when_the_task_is_cancelled(spool_root) -> No
         await asyncio.sleep(60)
 
     transport = httpx.MockTransport(hang)
-    c = flow.ShadowCoordinator(TableStructureClient("http://svc", transport, config_service=SecretsConfig()))
+    c = flow.ShadowCoordinator(TableStructureClient("http://svc", transport))
     adm = c.admit("rec", "req")
     spool_tables(adm.spool_dir, 2)
-    task = c.start(adm, "rec", "req")
+    with for_org(TEST_ORG, job="test"):
+        task = c.start(adm, "rec", "req", config_service=SecretsConfig())
     await asyncio.wait_for(started.wait(), 5)
     await c.shutdown()
     assert task.cancelled() or task.done()
@@ -146,23 +149,14 @@ async def test_the_detached_run_mints_its_token_for_the_org_of_the_parse_that_st
 
     def handler(request: httpx.Request) -> httpx.Response:
         token = request.headers["Authorization"].removeprefix("Bearer ")
-        orgs.append(jwt.decode(token, SCOPED_JWT_SECRET, algorithms=["HS256"]).get("orgId"))
+        orgs.append(jwt.decode(token, SCOPED_SECRET, algorithms=["HS256"]).get("orgId"))
         return httpx.Response(500, json={})
 
     c = coordinator(handler)
     adm = c.admit("rec", "req")
     spool_tables(adm.spool_dir, 1)
     with for_org("org-7", job="test"):
-        task = c.start(adm, "rec", "req")
+        task = c.start(adm, "rec", "req", config_service=SecretsConfig())
     await task
     assert orgs == ["org-7"]
 
-
-async def test_the_process_coordinator_mints_with_the_config_service_it_was_made_with() -> None:
-    flow.set_coordinator(None)
-    try:
-        coord = flow.get_coordinator(SecretsConfig())
-        assert coord._client_or_default()._config_service is not None
-        assert flow.get_coordinator() is coord
-    finally:
-        flow.set_coordinator(None)

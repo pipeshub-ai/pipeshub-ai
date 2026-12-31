@@ -61,6 +61,7 @@ from app.connectors.sources.salesforce.connector import (
     _sanitize_soql_ids_batch,
     _ts_in_bounds,
 )
+from app.connectors.sources.salesforce.sync_notices import unreadable_list
 from app.exceptions.graph_db_exceptions import GraphQueryError
 from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
 from app.models.work_state import StateCategory
@@ -92,6 +93,8 @@ def _make_mock_deps():
     dep.on_record_metadata_update = AsyncMock()
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.skips_permission_writes = AsyncMock(return_value=False)
+    dep.get_records_by_parent = AsyncMock(return_value=[])
+    dep.get_records_by_record_type = AsyncMock(return_value=[])
 
     mock_tx = MagicMock()
 
@@ -102,6 +105,7 @@ def _make_mock_deps():
     mock_tx.delete_edge = AsyncMock()
     mock_tx.batch_create_edges = AsyncMock()
     mock_tx.get_nodes_by_field_in = AsyncMock(return_value=[])
+    mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "records/above"}])
     mock_tx.get_all_orgs = AsyncMock(return_value=[])
     mock_tx.batch_upsert_orgs = AsyncMock()
     mock_tx.batch_upsert_people = AsyncMock()
@@ -132,6 +136,8 @@ def _make_connector() -> SalesforceConnector:
     connector.records_sync_point = MagicMock(
         read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock(),
     )
+    # Everybody may see every field; test_salesforce_field_security.py has the rights.
+    connector._field_rights = AsyncMock(return_value=(frozenset(), frozenset()))
     return connector
 
 
@@ -1575,13 +1581,12 @@ class TestOnlyAccountsReadThroughTheConnector:
         assert connector.kept_unread_access is False
 
     @pytest.mark.asyncio
-    async def test_unreadable_product_readers_keep_the_stored_grants_and_the_limit(self) -> None:
+    async def test_unreadable_product_readers_keep_the_stored_grants(self) -> None:
         connector = _make_connector()
         eligibility = MagicMock()
         eligibility.product_reader_ids = AsyncMock(return_value=None)
         await connector._sync_product_readers(eligibility, [{"Id": "005S", "Email": "s@example.com", "UserType": "Standard"}])
         connector.data_entities_processor.on_new_record_groups.assert_not_called()
-        assert connector.kept_unread_access is True, "a licence gate's limit must not lift after this run"
 
 
 # ===========================================================================
@@ -2312,7 +2317,7 @@ class TestRunSync:
             connector.user_sync_point = MagicMock()
             connector.user_sync_point.read_sync_point = AsyncMock(return_value={})
             # run_sync reads the deals checkpoint first to tell a full run from an incremental one.
-            connector.records_sync_point = MagicMock()
+            connector.records_sync_point = MagicMock(update_sync_point=AsyncMock())
             connector.records_sync_point.read_sync_point = AsyncMock(return_value={})
 
             def _failing_factory(*args, **kwargs):
@@ -2552,7 +2557,7 @@ class TestSyncContacts:
         # the account an earlier sync wrote, reached by the org's own prospect edge
         mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-acme"}])
 
-        async def nodes(collection, field, values) -> list[dict]:
+        async def nodes(collection, field, values, *, raise_on_error=False) -> list[dict]:
             return [{"id": "org-acme", "name": "Acme Corp", "isExternal": True}] if collection == CollectionNames.ORGS.value else []
 
         async def first_attempt_rolled_back(func, *args) -> object:
@@ -2584,7 +2589,7 @@ class TestSyncContacts:
         # the account an earlier sync wrote, reached by the org's own prospect edge
         mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_to": "organizations/org-acme"}])
 
-        async def nodes(collection, field, values) -> list[dict]:
+        async def nodes(collection, field, values, *, raise_on_error=False) -> list[dict]:
             if collection == CollectionNames.ORGS.value:
                 return [{"id": "org-acme", "name": "Acme Corp", "isExternal": True}]
             return [{"id": "person-stored", "email": "alice@example.com", "updatedAtTimestamp": 1}]
@@ -3564,7 +3569,7 @@ class TestSyncFiles:
             {
                 "ContentDocumentId": "doc-1",
                 "LinkedEntityId": "opp-1",
-                "LinkedEntity": {"Type": "Opportunity"},
+                "LinkedEntity": {"Type": "Opportunity"}, "ContentDocument": {"SharingPrivacy": "N"},
             }
         ])
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
@@ -3952,6 +3957,42 @@ class TestSyncPermissionsEdges:
         mock_tx.batch_create_edges.assert_awaited()
 
 
+class TestSyncPermissionsEdgesConfirmsWhatItWrote:
+    """Accounts are handed to the processor without their grants; this step reads and writes them. A licence limit goes
+    only when the whole access of every account was read in the same full sync (``access_kept_unread``)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answered", [True, False])
+    async def test_accounts_are_confirmed_when_everybodys_access_was_read(self, answered: bool) -> None:
+        connector = _make_connector()
+        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
+        dep = connector.data_entities_processor
+        mock_tx = dep.data_store_provider.transaction.return_value
+        mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
+            [{"externalRecordId": "opp-1", "id": "deal-1", "connectorId": "conn-sf-1"}],
+            [{"externalGroupId": "acc-1", "id": "account-1", "connectorId": "conn-sf-1"},
+             {"externalGroupId": "acc-9", "id": "account-9", "connectorId": "another"}],
+            [{"email": "alice@example.com", "id": "user-1", "orgId": "org-sf-1"}],
+        ])
+        mock_tx.delete_edges_to = AsyncMock(return_value=1)
+        mock_tx.batch_create_edges = AsyncMock()
+        connector._sync_product_readers = AsyncMock()
+
+        async def read(*, user: dict, incomplete: set, **_: object) -> list[tuple[str, str, str, bool]]:
+            if not answered:
+                incomplete.add(user["Email"])
+            return [("alice@example.com", "acc-1", "READER", True)]
+
+        connector._sync_permissions_for_user = read
+        connector._stored_edges_of = AsyncMock(return_value=[])
+
+        await connector._sync_permissions_edges(api_version="59.0")
+
+        confirmed = [call.args for call in dep._note_access_read.call_args_list]
+        assert confirmed == ([("conn-sf-1", "recordGroups", "account-1")] if answered else [])
+        assert connector.kept_unread_access is not answered
+
+
 class TestSyncPermissionsEdgesReusedAddress:
 
     @pytest.mark.asyncio
@@ -4026,17 +4067,56 @@ class TestSyncPermissionsEdgesHolderChangesDuringTheCrawl:
 
 
 class TestSyncPermissionsEdgesFrozenUnreadable:
+    """Unknown is not empty: an active user may be frozen. Nobody is linked to the connector without that list, so whoever
+    is linked was not when it was last read."""
+
+    @staticmethod
+    def _connector(*linked: str) -> SalesforceConnector:
+        connector = _make_connector()
+        connector._soql_query_paginated = _mock_pages([
+            {"Id": "sf-user-1", "Email": "alice@example.com"}, {"Id": "sf-user-2", "Email": "bo@example.com"},
+        ])
+        connector._eligibility = MagicMock(return_value=MagicMock(frozen_user_ids=AsyncMock(return_value=None)))
+        connector._sync_permissions_for_user = AsyncMock(return_value=[("alice@example.com", "opp-1", "READER", False)])
+        connector._sync_product_readers = AsyncMock()
+        connector.data_entities_processor.get_all_app_users = AsyncMock(
+            return_value=[SimpleNamespace(source_user_id=user_id) for user_id in linked])
+        return connector
 
     @pytest.mark.asyncio
-    async def test_an_unreadable_frozen_list_writes_no_record_permission(self) -> None:
-        """Unknown is not empty: an active but frozen user would be read for and granted. Nothing is written."""
-        connector = _make_connector()
-        connector._soql_query_paginated = _mock_pages([{"Id": "sf-user-1", "Email": "alice@example.com"}])
-        connector._eligibility = MagicMock(return_value=MagicMock(frozen_user_ids=AsyncMock(return_value=None)))
-        connector._sync_permissions_for_user = AsyncMock(return_value=[])
+    async def test_nothing_is_written_while_the_list_was_never_read(self) -> None:
+        connector = self._connector()
+
         await connector._sync_permissions_edges(api_version="59.0")
+
         connector._sync_permissions_for_user.assert_not_awaited()
         connector.data_entities_processor.data_store_provider.transaction.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_access_of_the_people_already_linked_is_still_followed(self) -> None:
+        """A share that ended, a deal with another owner: Salesforce says so, and it is not kept from before."""
+        connector = self._connector("sf-user-1")
+        mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
+        mock_tx.get_nodes_by_field_in = AsyncMock(side_effect=[
+            [{"externalRecordId": i, "id": f"deal-{i}", "connectorId": "conn-sf-1"} for i in ("opp-1", "opp-2")], [],
+            [{"email": "alice@example.com", "id": "user-1", "orgId": "org-sf-1"},
+             {"email": "bo@example.com", "id": "user-2", "orgId": "org-sf-1"}],
+        ])
+        mock_tx.delete_edges_to = AsyncMock(return_value=1)
+        mock_tx.batch_create_edges = AsyncMock()
+
+        await connector._sync_permissions_edges(api_version="59.0")
+
+        [read] = connector._sync_permissions_for_user.await_args_list
+        assert read.kwargs["user"]["Id"] == "sf-user-1", "bo may be frozen by now"
+        assert {c.args[0] for c in mock_tx.delete_edges_to.await_args_list} == {"deal-opp-1", "deal-opp-2"}
+        written = [edge for c in mock_tx.batch_create_edges.await_args_list for edge in c.args[0]]
+        assert [(edge["from_id"], edge["to_id"]) for edge in written] == [("user-1", "deal-opp-1")]
+        assert connector.kept_unread_access is True, "alice may be frozen by now, so a licence limit stays"
+
+    def test_the_notice_names_the_permission(self) -> None:
+        assert "Manage Users" in unreadable_list("frozen users")
+        assert "inactive users" in unreadable_list("inactive users")
 
 
 class TestProductReaderGrants:
@@ -4139,6 +4219,7 @@ class TestSyncPermissionsEdgesPartialReads:
         await connector._sync_permissions_edges(api_version="59.0")
         self._assert_bob_keeps_his_stored_edge(tx)
         assert connector.kept_unread_access is True, "a licence gate's limit must not lift after this run"
+        connector.data_entities_processor.note_records_grants_read.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_partial_read_flagged_by_the_collector_keeps_stored_edges(self) -> None:
@@ -4161,6 +4242,7 @@ class TestSyncPermissionsEdgesPartialReads:
         await connector._sync_permissions_edges(api_version="59.0")
         tx.delete_edges_to.assert_awaited()
         assert getattr(connector, "kept_unread_access", False) is False
+        connector.data_entities_processor.note_records_grants_read.assert_called_once_with(connector.connector_id, ["deal-1"])
 
     @pytest.mark.asyncio
     async def test_a_5xx_on_a_composite_batch_marks_the_user_incomplete(self) -> None:
@@ -7544,7 +7626,7 @@ class TestSyncFilesEmailChainRemaining:
             [[{
                 "ContentDocumentId": self.DOC_ID,
                 "LinkedEntityId": self.EMAIL_ID,
-                "LinkedEntity": {"Type": "EmailMessage"},
+                "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"},
             }]],
             [[{"Id": self.EMAIL_ID, "ActivityId": self.TASK_ID}]],
         )
@@ -8412,7 +8494,7 @@ class TestSyncFilesAccountAndManualSync:
         connector._soql_query_paginated = _mock_pages([{
             "ContentDocumentId": self.DOC_ID,
             "LinkedEntityId": self.ACC_ID,
-            "LinkedEntity": {"Type": "Account"},
+            "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"},
         }])
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
 
@@ -8701,7 +8783,7 @@ class TestSyncFilesSkipInvalidLinks:
         connector._soql_query_paginated = _mock_pages([{
             "ContentDocumentId": None,
             "LinkedEntityId": "006000000000001AAA",
-            "LinkedEntity": {"Type": "Opportunity"},
+            "LinkedEntity": {"Type": "Opportunity"}, "ContentDocument": {"SharingPrivacy": "N"},
         }])
         file_row = SalesforceContentVersion(
             ContentDocumentId=self.DOC_ID,
@@ -9869,11 +9951,11 @@ class TestCoverageFinalPush:
         mock_tx.get_edges_from_node = AsyncMock(return_value=[{"_from": "records/deal-1"}])
         connector._soql_query_paginated = _sequenced_pages(
             [[
-                {"ContentDocumentId": doc_id, "LinkedEntityId": None, "LinkedEntity": {"Type": "Account"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": opp_id, "LinkedEntity": {"Type": "Opportunity"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": acc_id, "LinkedEntity": {"Type": "Account"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": email_id, "LinkedEntity": {"Type": "EmailMessage"}},
-                {"ContentDocumentId": doc_id, "LinkedEntityId": "02s000000000002AAA", "LinkedEntity": {"Type": "EmailMessage"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": None, "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": opp_id, "LinkedEntity": {"Type": "Opportunity"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": acc_id, "LinkedEntity": {"Type": "Account"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": email_id, "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"}},
+                {"ContentDocumentId": doc_id, "LinkedEntityId": "02s000000000002AAA", "LinkedEntity": {"Type": "EmailMessage"}, "ContentDocument": {"SharingPrivacy": "N"}},
             ]],
             [[{"Id": email_id, "ActivityId": task_id}]],
         )
@@ -10278,7 +10360,7 @@ class TestAuthenticatorLink:
         connector._withdraw_ineligible_users = step("withdraw")
         connector.user_sync_point = MagicMock()
         connector.user_sync_point.read_sync_point = AsyncMock(return_value={"lastSyncTimestamp": checkpoint})
-        connector.records_sync_point = MagicMock()
+        connector.records_sync_point = MagicMock(update_sync_point=AsyncMock())
         connector.records_sync_point.read_sync_point = AsyncMock(return_value={})
 
         def stream(*_a: object, q: str = "", **_k: object) -> AsyncIterator[list]:

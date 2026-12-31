@@ -172,7 +172,7 @@ class UnitShardsTest(unittest.TestCase):
                 self.assertEqual(hidden, [], f"{shard}: {path} is under its own --ignore")
 
     def test_the_harness_shards_leave_their_gate_runs_out_and_main_keeps_its_slow_modules(self) -> None:
-        for shard in ("harness", "harness-contracts"):
+        for shard in ("harness", "harness-core", "harness-contracts"):
             args = unit_shards.pytest_args(shard)
             self.assertEqual(args[-2:], ["-m", "not slow"], shard)
         for shard in set(unit_shards.SHARDS) - set(unit_shards.SHARD_MARKERS):

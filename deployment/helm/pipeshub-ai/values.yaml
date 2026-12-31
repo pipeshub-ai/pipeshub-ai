@@ -174,7 +174,7 @@ podSecurityContext:
   seccompProfile:
     type: RuntimeDefault
 
-# The app and the sandbox broker. With a read-only root filesystem (SEC-D-10)
+# The app, the parsing pods and the sandbox broker. With a read-only root filesystem (SEC-D-10)
 # what they write goes to emptyDirs (/tmp, $HOME, logs) or, for the model caches
 # the image ships, to a per-pod copy the model-cache init container seeds.
 # readOnlyRootFilesystem unset (null) follows `hardened`.
@@ -639,12 +639,27 @@ config:
   # An extraEnv entry of the same name wins.
   # "true" leaves other people's email addresses out of user lists, profiles and agent answers (HIDE_EMAIL).
   hideEmail: ""
+  # Invitation mails one person can send in an hour, counted by recipient (INVITE_MAILS_PER_HOUR; app default 5000).
+  inviteMailsPerHour: ""
+  # Images on web addresses tried in one go while a document is indexed, failed downloads included (INDEX_MAX_REMOTE_IMAGES; app default 500).
+  indexMaxRemoteImages: ""
   # Data of deleted organizations (JANITOR_ORG_PURGE_DRY_RUN): "false" erases it after the waiting period,
   # "true" only logs what would be erased. Unset leaves it to the setting stored in the app, which logs only unless
   # someone changed it: set "true" to be sure that nothing is erased.
   janitorOrgPurgeDryRun: ""
+  # Chat answers that cite a file deleted by an earlier version (JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN): "false"
+  # empties them, which cannot be undone. "true" makes the whole clean-up of deleted files' text report only. Empty
+  # follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no
+  # stored switch those answers are hidden and only counted.
+  janitorConversationRecordRedactionDryRun: ""
   # Chat and agent turns one query worker runs at once (QUERY_MAX_TURNS_PER_WORKER; app default 40, 0 for no limit).
   queryMaxTurnsPerWorker: ""
+  # Node API processes in each app pod, 1 to 8 (NODEJS_WORKERS; app default 1). Each can use one CPU and takes a few
+  # hundred MB, so raise the pod's limits with it.
+  nodejsWorkers: ""
+  # Seconds one write into Neo4j may last before it is rolled back whole (NEO4J_TRANSACTION_TIMEOUT; app default 120, 0
+  # for no limit). The first sync of a large shared folder tree can need several minutes in one write.
+  neo4jTransactionTimeout: 900
   # "on" lets a search filter by whole connectors and knowledge bases instead of listing every record
   # (SEARCH_CONTAINER_FILTER). Read the notes in backend/env.template before turning it on.
   searchContainerFilter: ""
@@ -661,11 +676,11 @@ config:
   # How tables in PDFs are read, and the shadow run that measures the table-structure model and only logs the result
   # (docs/indexing-service.md). Empty leaves the variable unset; an extraEnv entry of the same name wins.
   pdfTables:
-    extraction: ""       # PDF_TABLE_EXTRACTION: legacy (app default), shadow or evidence
+    extraction: ""       # PDF_TABLE_EXTRACTION: legacy (app default), shadow, evidence or hybrid
     hybridShadow: ""     # PDF_TABLE_HYBRID_SHADOW: "true" starts the shadow run; needs extraction: shadow (app default false)
     maxTablesPerDoc: ""  # PDF_TABLE_MODEL_MAX_TABLES_PER_DOC (app default 300)
     timeoutS: ""         # PDF_TABLE_MODEL_TIMEOUT_S, for one table (app default 120)
-    docSeconds: ""       # PDF_TABLE_MODEL_DOC_SECONDS, for one document (app default 300)
+    docSeconds: ""       # PDF_TABLE_MODEL_DOC_SECONDS, for one document (app default 300 for shadow, 600 for hybrid)
     # PIPESHUB_TABLE_SPOOL_DIR: where the shadow run keeps table images while a PDF is parsed. The app must be able to
     # write there: the chart adds no volume for it. Keep it on the pod's own disk, never on a shared volume. Empty: the
     # container's temp directory.
@@ -1009,6 +1024,10 @@ agentHarness:
   # (HARNESS_ENGINE_IMAGE_REGISTRY, `{registry}/{image}`); empty uses
   # global.imageRegistry. Once set, the bare image names are not allowed.
   engineImageRegistry: ""
+  # The largest repository an agent may clone, in MB (HARNESS_REPO_MAX_MB, at most
+  # 4096); empty uses the app's default, 1024. A copy sits in the DinD sidecar's
+  # memory while its sandbox lives.
+  repositoryMaxMb: ""
   # Before an external write (a Slack post, an email, any MCP tool) in a
   # conversation that read private content, the agent asks the user (UX1).
   # false: approvals decide by tool class alone.
@@ -1507,6 +1526,7 @@ redis:
   networkPolicy:
     enabled: false
 
+# Planned to be removed in PipesHub 3.0: for a release that already runs ArangoDB, not for a new one.
 arango:
   enabled: false
   image:

@@ -132,6 +132,20 @@ describe('readAIStreamChunk', () => {
     expect(accumulator.getParts().map((p) => p.toolCallId)).to.deep.equal(['a1'])
   })
 
+  it('keeps a call that was let through after its start, and forwards the frame', () => {
+    const accumulator = new StreamedContentAccumulator()
+    const allowed = (value: unknown) => frame('CUSTOM', { name: 'tool_call_allowed', value, runId: 'r' })
+    const raw =
+      frame('TOOL_CALL_START', { toolCallId: 'c1', toolCallName: 'jira' }) +
+      allowed({ toolCallId: 'c1', toolCallName: 'jira' }) +
+      allowed(null) +
+      allowed({ toolCallName: 'no id' })
+    expect(read(raw, makeHooks(), { accumulator }).written).to.deep.equal([raw])
+    expect(accumulator.getParts()).to.deep.equal([
+      { type: 'tool_call', toolCallId: 'c1', toolName: 'jira', status: 'completed', approved: true },
+    ])
+  })
+
   it('forwards every other frame byte for byte, and skips blank ones', () => {
     const raw = 'event: STATE_SNAPSHOT\ndata:{"a":\ndata: 1}\n\ndata: {"no":"event"}\n\nevent: complete\ndata: {}\n\n'
     const { written } = read(raw + '\n\n  \n\n')

@@ -106,7 +106,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
     path_log_fields,
 )
-from app.api.middlewares.token_policy import is_service_token
+from app.api.middlewares.token_policy import is_service_token, token_lacks_scope
 from app.api.routes.chatbot import (
     get_graph_provider,
     get_llm_for_chat,
@@ -201,6 +201,7 @@ from app.services.featureflag.platform_settings import (
     is_agent_harness_on,
     response_language,
 )
+from app.services.graph_db.common.grant_locks import LOCK_COLLECTIONS
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
     AGENT_ENGINE_PROFILE_FIELD,
@@ -228,7 +229,10 @@ from app.services.vector_db.symbol_unit_kind import (
 )
 from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.utils import error_class
-from app.utils.aimodels import model_default_reasoning_effort
+from app.utils.aimodels import (
+    model_custom_reasoning_effort,
+    model_default_reasoning_effort,
+)
 from app.utils.attachment_utils import (
     keep_accessible_attachments,
     resolve_attachments,  # noqa: F401 - re-exported, see above
@@ -411,6 +415,8 @@ class ChatQuery(BaseModel):
     historyLabel: dict[str, Any] | None = None
     # The records the answers in it used (`recordIds`) and whether they are all named (`complete`); absent, not known.
     sourcesGiven: dict[str, Any] | None = None
+    # The turn is given none of the chat's earlier turns, though it has some: nor is it told of their files (`told_files`).
+    thisRunFilesOnly: bool = False
     # What the asker brought with this question: the ids of what they named with @ and of the files they attached.
     askerSources: list[str] | None = None
     quickMode: bool = False
@@ -611,10 +617,12 @@ def _apply_user_context_gate(user_info: dict[str, Any], *, enabled: bool) -> Non
 
 
 
-async def _get_user_document(user_id: str, graph_provider: IGraphDBProvider, logger: Logger) -> dict[str, Any]:
-    """Get user document with validation"""
+async def _get_user_document(
+    user_id: str, graph_provider: IGraphDBProvider, logger: Logger, *, org_id: str | None = None
+) -> dict[str, Any]:
+    """Get user document with validation; with ``org_id``, only a user of that organization"""
     try:
-        user = await get_user_or_503(graph_provider, user_id)
+        user = await get_user_or_503(graph_provider, user_id, org_id=org_id)
         if not user or not isinstance(user, dict):
             raise HTTPException(status_code=404, detail="User not found")
 
@@ -1242,11 +1250,12 @@ async def _skills_as_the_caller_may_see_them(
 
 def _stored_default_effort(llm_config: dict[str, Any], model_key: str, logger: Logger) -> dict[str, str]:
     try:
-        effort = model_default_reasoning_effort(llm_config)
+        custom = model_custom_reasoning_effort(llm_config)
+        effort = custom or model_default_reasoning_effort(llm_config)
     except ValueError as e:
         log_event(logger, "agent.model.default_effort_ignored", model_key=model_key, error_type=type(e).__name__)
         return {}
-    return {"defaultReasoningEffort": effort} if effort else {}
+    return {"customReasoningEffort" if custom else "defaultReasoningEffort": effort} if effort else {}
 
 
 async def _enrich_agent_models(agent: dict[str, Any], config_service: ConfigurationService, logger: Logger) -> None:
@@ -1407,7 +1416,7 @@ async def create_agent_template(request: Request) -> JSONResponse:
         body = _parse_request_body(await request.body())
         _validate_required_fields(body, ["name", "description", "systemPrompt"], ("startMessage",))
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         time = get_epoch_timestamp_in_ms()
         template_key = str(uuid.uuid4())
         bind_request_log_fields(request, template_id=template_key)
@@ -1478,7 +1487,7 @@ async def get_agent_templates(request: Request) -> JSONResponse:
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         templates = await await_or_503(services["graph_provider"].get_all_agent_templates(user_doc["_key"], raise_on_error=True))
 
         return JSONResponse(
@@ -1502,7 +1511,7 @@ async def get_agent_template(request: Request, template_id: str) -> JSONResponse
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
 
         if not template:
@@ -1529,7 +1538,7 @@ async def clone_agent_template(request: Request, template_id: str) -> JSONRespon
         services = await get_services(request)
         user_context = _get_user_context(request)
         graph_provider = services["graph_provider"]
-        user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], graph_provider, services["logger"], org_id=bound_org_id())
 
         # The provider copies any template by key, so the caller's access is checked here.
         if not await get_template_or_503(graph_provider, template_id, user_doc["_key"]):
@@ -1539,7 +1548,7 @@ async def clone_agent_template(request: Request, template_id: str) -> JSONRespon
         cloned_template_id = None
         transaction_id = await graph_provider.begin_transaction(
             read=[CollectionNames.AGENT_TEMPLATES.value],
-            write=[CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value],
+            write=[CollectionNames.AGENT_TEMPLATES.value, CollectionNames.PERMISSION.value, *LOCK_COLLECTIONS],
         )
         try:
             cloned_template_id = await graph_provider.clone_agent_template(template_id, transaction=transaction_id)
@@ -1595,7 +1604,7 @@ async def delete_agent_template(request: Request, template_id: str) -> JSONRespo
         services = await get_services(request)
         user_context = _get_user_context(request)
 
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         template = await get_template_or_503(services["graph_provider"], template_id, user_doc["_key"])
         if not template:
             raise AgentTemplateNotFoundError(template_id)
@@ -1625,7 +1634,7 @@ async def update_agent_template(request: Request, template_id: str) -> JSONRespo
         user_context = _get_user_context(request)
 
         body = _parse_request_body(await request.body())
-        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"])
+        user_doc = await _get_user_document(user_context["userId"], services["graph_provider"], services["logger"], org_id=bound_org_id())
         if "memory" in body and body["memory"] is None:
             body["memory"] = {"type": []}
 
@@ -2206,8 +2215,8 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
     definition, discarding unpublished changes, and then published as the next version. History only grows, and
     runs that recorded a later version still name what they ran.
 
-    The draft is written first and published only once written, from the draft as it reads back, so the live
-    version never moves ahead of the draft and a later save cannot bring discarded edits back. A failure part-way
+    The draft is written first and the chosen version published only once it is written, so the live version
+    never moves ahead of the draft and a later save cannot bring discarded edits back. A failure part-way
     leaves the live version as it was; the rollback rewrites whole sections, so trying again finishes it."""
     try:
         services, user_context = await _agent_access(request, agent_id, edit=True)
@@ -2234,11 +2243,13 @@ async def rollback_agent_version(request: Request, agent_id: str, version: int) 
                 status_code=500,
                 detail="The rollback did not finish and the live version is unchanged. Try again.",
             ) from e
-        rewritten = await get_agent_or_503(graph, agent_id, org_key)
-        if not rewritten:
+        if not await get_agent_or_503(graph, agent_id, org_key):
             raise AgentNotFoundError(agent_id)
+        # The version chosen, not the draft read back: another editor's save landing in between stays their
+        # unpublished draft instead of being published in this caller's name.
+        chosen = {k: v for k, v in definition.items() if k != REPLACED_SKILLS_FIELD}
         published, created = await store.publish(
-            org_key, agent_id, rewritten,
+            org_key, agent_id, chosen,
             published_by=user_context["userId"], note=note,
             source=VersionSource.ROLLBACK, rolled_back_from=version,
         )
@@ -2489,10 +2500,7 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
     """
     if agent_id == UNIVERSAL_AGENT_ID:
         return
-    user = getattr(request.state, "user", None) or {}
-    if is_service_token(user) or not user.get("isOAuth", False):
-        return
-    if OAuthScopes.AGENT_EXECUTE.value not in user.get("oauthScopes", []):
+    if token_lacks_scope(getattr(request.state, "user", None), OAuthScopes.AGENT_EXECUTE):
         raise HTTPException(
             status_code=403,
             detail=f"Insufficient scope. Required: {OAuthScopes.AGENT_EXECUTE.value}",
@@ -2615,7 +2623,9 @@ async def get_agent_run_definition(
             mcp_enabled=mcp_enabled,
             web_search_provider=_parse_web_search(agent.get("webSearch")),
         )
-        definition = definition.model_copy(update={"owner": owner})
+        definition = definition.model_copy(
+            update={"owner": owner, "owner_published": owner is not None and pinned.published_by == owner}
+        )
         definition = await with_offered_skills(
             definition, graph_provider, org_key, viewers, enabled=await _skills_on(config_service),
             replaced=agent.get(REPLACED_SKILLS_FIELD) or (),
@@ -2706,6 +2716,8 @@ async def _assistant_run_definition(
         _get_user_document(user_context["userId"], graph_provider, logger),
     )
     _require_live_person(user_doc)
+    # As in the chat route: without `agent:execute` the assistant acts in no connected app.
+    actions_off = actions_off or token_lacks_scope(getattr(request.state, "user", None), OAuthScopes.AGENT_EXECUTE)
     if actions_off:
         # The turn switched Actions off (``actionsOff``): its toolsets, API toolsets and MCP servers are not granted,
         # so none of their configuration or credentials is read, and an unreadable one cannot refuse the run.
@@ -3163,6 +3175,7 @@ async def delete_agent(request: Request, agent_id: str) -> JSONResponse:
                 CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                 CollectionNames.TOOLSET_HAS_TOOL.value,
                 CollectionNames.PERMISSION.value,
+                *LOCK_COLLECTIONS,
             ],
         )
 
@@ -3344,6 +3357,7 @@ async def _resolve_toolset_configs(
     """
     from app.agents.constants.toolset_constants import get_toolset_config_path
     from app.harness.credentials.tool_credentials import toolset_reference
+    from app.modules.agents.readiness import TOOLSET_SCOPE_PERSONAL, held_sign_in
 
     async def _fetch_toolset_config(toolset: dict) -> tuple[dict, Any]:
         """Return (toolset, config_or_None) without raising.
@@ -3356,7 +3370,7 @@ async def _resolve_toolset_configs(
         toolset_name = toolset.get("name", "")
         lookup_key = instance_id
         if lookup_key in bound:
-            return toolset, {"isAuthenticated": True}
+            return toolset, await held_sign_in(config_service, lookup_key, executing_user_id, agent_owned=is_service_account)
         # `get_assistant_agent` already read this exact etcd path
         # (`/services/toolsets/{instanceId}/{userId}`) for the assistant
         # agent — reuse it rather than issuing the same read per toolset.
@@ -3396,7 +3410,9 @@ async def _resolve_toolset_configs(
             # Use instanceId as the toolset_configs key so downstream code
             # (_build_tool_to_toolset_map) can look it up correctly.
             # A reference only: the record is resolved by handle when a client is created (P2.4a).
-            toolset_configs[lookup_key] = toolset_reference(lookup_key, credential_lookup_id)
+            toolset_configs[lookup_key] = toolset_reference(
+                lookup_key, credential_lookup_id, personal=config.get("scope") == TOOLSET_SCOPE_PERSONAL,
+            )
             configured_toolsets.append(toolset)
         elif config:
             # Config saved but authentication not completed (e.g. OAuth flow pending)
@@ -3706,6 +3722,10 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                 is_user_context_enabled(config_service),
             )
             _require_live_person(user_doc)
+            # A token without `agent:execute` may chat but not act in the user's connected apps, whose write tools
+            # are allowed by default (the MCP endpoint sends such a token's turn with `tools: []`).
+            if token_lacks_scope(getattr(request.state, "user", None), OAuthScopes.AGENT_EXECUTE):
+                actions_enabled = mcp_enabled = False
             # Built inside the stream below: this is the expensive half of the
             # request (toolset + MCP + knowledge fan-out) and nothing above it
             # needs the result, so it must not delay the response headers.
@@ -4185,6 +4205,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "previous_conversations": previous_conversations,
                     "historyLabel": chat_query.historyLabel,
                     "sourcesGiven": chat_query.sourcesGiven,
+                    "thisRunFilesOnly": chat_query.thisRunFilesOnly,
                     "askerSources": chat_query.askerSources,
                     "quickMode": chat_query.quickMode,
                     "chatMode": chat_query.chatMode,
@@ -4258,6 +4279,9 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "aclVersion": chat_query.aclVersion,
                     "scheduleFiring": scheduled_turn(request.headers),
                     "nodeAuthorization": request.headers.get("authorization"),
+                    "canWriteSkills": not token_lacks_scope(
+                        getattr(request.state, "user", None), OAuthScopes.SKILL_WRITE,
+                    ),
                 }
                 query_info.update(extension_fields)
 

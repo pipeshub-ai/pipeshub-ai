@@ -257,6 +257,27 @@ functions:
           AND n.id > p_after ORDER BY hashtext((n.doc->>'connectorId') || '/' || (n.doc->>'recordGroupId') || '/' || (n.doc->>'filePath')), n.id LIMIT p_limit)
         SELECT n.id, n.doc FROM m JOIN graph.nodes n ON n.org_id = v_org AND n.coll = 'codeFiles' AND n.id = m.id ORDER BY n.id;
 
+  # A connector's code files under a path prefix, or one record group's of it (graph_0060, indexes nodes_codefile_scope_prefix and
+  # nodes_codefile_repo_prefix): the prefix read within the scope, not across the organisation's files under the prefix. '' names no group.
+  - name: graph.code_files_by_prefix
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_group_id, type: text, length: [0, 200]}
+      - {name: p_prefix, type: text, length: [0, 4096]}
+      - {name: p_limit, type: int, range: [1, 20000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true        # p_group_id = '' folds away in a custom plan, so each scope plans on its own index
+    body: |
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'codeFiles' AND n.doc->>'connectorId' = p_connector_id
+          AND (p_group_id = '' OR n.doc->>'recordGroupId' = p_group_id)
+          AND n.doc->>'filePath' ~>=~ p_prefix AND n.doc->>'filePath' ~<~ (p_prefix || chr(1114111)) LIMIT p_limit;
+
   # The record groups whose repoKey is one key (index nodes_group_repo_key_seek): the candidates a repo name can mean.
   - name: graph.record_groups_by_repo_key
     class: read
@@ -1002,6 +1023,26 @@ functions:
           AND (p_statuses IS NULL OR n.doc->>'indexingStatus' = ANY(p_statuses))
           AND (p_stamp IS NULL OR n.doc->>'orgId' = p_stamp));
 
+  # Whether any of those records exists (graph_0058): the same rows as records_count_by_group, stopping at the first. The indexing handler asks it once per
+  # finished file of a repository (is the repository still indexing?), so a count there read about N^2/2 index entries over a first index of N files.
+  - name: graph.records_exist_by_group
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_group_id, type: text, length: [1, 200]}
+      - {name: p_statuses, type: "text[]", nullable: true, default: "NULL", max_items: 64, item_not_null: true, item_length: [1, 200]}
+      - {name: p_stamp, type: text, nullable: true, default: "NULL", length: [1, 200]}
+    returns: boolean
+    no_org: "false"
+    reads: [graph.nodes]
+    custom_plan: true
+    body: |
+      RETURN EXISTS (SELECT 1 FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'recordGroupId' = p_group_id
+          AND (p_statuses IS NULL OR n.doc->>'indexingStatus' = ANY(p_statuses))
+          AND (p_stamp IS NULL OR n.doc->>'orgId' = p_stamp));
+
 # ---- the storage documents a knowledge-base push may inline (graph_0013) ------------------------------------------------------------------
 # Same reason as above. A storage document belongs to one org (the storage service reads it by org and id), so the links that matter for it are those of that org.
 
@@ -1089,15 +1130,15 @@ functions:
 # A connector's records and record groups whose name holds the pieces of a search, in order (p_pattern, ILIKE), by the trigram index nodes_record_name_trgm: the
 # candidates of the listing's own name condition, which still decides on the typed graph's rows. Row-level security keeps a trigram condition (not leakproof) out of
 # the index conditions of any statement it binds, so the read goes through this function, which applies the org itself. p_pattern is "%" and lower-case letters and
-# digits only (no i or k: a capital of another script lowercases to them in Python, and not in every PostgreSQL locale), with three in a row, so the index has a
-# trigram to look up.
+# digits only, with three in a row, so the index has a trigram to look up. A capital of another script lowercases to i or k in Python, and not in every PostgreSQL
+# locale: where the database's does not, the listing leaves those two out of the pattern (kg/listing.py name_pattern).
   - name: graph.records_by_name
     class: read
     scope: org
     grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
     args:
       - {name: p_connector_id, type: text, length: [1, 200]}
-      - {name: p_pattern, type: text, length: [5, 2000], pattern: '^(?=.*[0-9a-hjl-z]{3})%([0-9a-hjl-z]+%)+$'}
+      - {name: p_pattern, type: text, length: [5, 2000], pattern: '^(?=.*[0-9a-z]{3})%([0-9a-z]+%)+$'}
       - {name: p_limit, type: int, range: [1, 100000]}
     returns: "TABLE (coll text, node_id text)"
     reads: [graph.nodes]
@@ -1339,3 +1380,67 @@ functions:
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'indexingStatus' = ANY(p_statuses)
           AND jsonb_typeof(n.doc->'lastIndexTimestamp') = 'number' AND n.doc->'lastIndexTimestamp' > to_jsonb(p_since)
         LIMIT 1;
+
+
+# ---- the mails of one thread (graph_0052) -----------------------------------------------------------------------------------------------
+# A mail's thread is the threadId on its document, whatever connector wrote it: the reads that list a thread, and the lookup of the mail a reply
+# answers, name it (index nodes_mail_thread_seek). Row-level security keeps a plain statement from that index, so it read every mail of the org.
+  - name: graph.mails_by_thread
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_thread_id, type: text, length: [1, 1000]}
+      - {name: p_keys, type: "text[]", max_items: 32, item_not_null: true, item_length: [1, 200]}
+      - {name: p_vals, type: "jsonb[]", max_items: 32, item_not_null: true}
+      - {name: p_null_absent, type: boolean}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true        # a generic plan walks the primary key in id order to meet the LIMIT instead of using the key's index
+    body: |
+      IF cardinality(p_keys) <> cardinality(p_vals) THEN RAISE EXCEPTION 'p_keys and p_vals differ in length' USING ERRCODE = '22023'; END IF;
+      -- as code_files_by_path: the page's ids by the key's hash and id from the cursor on (graph_0024), the key rechecked, the docs fetched by key
+      RETURN QUERY WITH m AS MATERIALIZED (SELECT n.id FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'mails' AND hashtext(n.doc->>'threadId') = hashtext(p_thread_id)
+          AND n.doc->>'threadId' IS NOT DISTINCT FROM p_thread_id
+          AND NOT EXISTS (SELECT 1 FROM unnest(p_keys, p_vals) f(k, v)
+            WHERE CASE WHEN p_null_absent AND f.v = 'null' THEN coalesce(n.doc->f.k, f.v) <> f.v
+                       ELSE n.doc->f.k IS DISTINCT FROM f.v END)
+          AND n.id > p_after ORDER BY hashtext(n.doc->>'threadId'), n.id LIMIT p_limit)
+        SELECT n.id, n.doc FROM m JOIN graph.nodes n ON n.org_id = v_org AND n.coll = 'mails' AND n.id = m.id ORDER BY n.id;
+
+
+# ---- the records search cannot find (graph_0056) ----------------------------------------------------------------------------------------
+# One page of a connector's records at one such status after an id, in id order, with the caller's other equality filters (partial index
+# nodes_record_unsearchable). The statuses are the index's.
+  - name: graph.records_by_status_page
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing, pipeshub_query]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_status, type: text, length: [1, 40]}
+      - {name: p_keys, type: "text[]", max_items: 32, item_not_null: true, item_length: [1, 200]}
+      - {name: p_vals, type: "jsonb[]", max_items: 32, item_not_null: true}
+      - {name: p_null_absent, type: boolean}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      IF p_status NOT IN ('FAILED', 'FILE_TYPE_NOT_SUPPORTED', 'EMPTY', 'ENABLE_MULTIMODAL_MODELS', 'PASSWORD_PROTECTED') THEN
+        RAISE EXCEPTION 'records_by_status_page: p_status is not an indexed status' USING ERRCODE = '22023';
+      END IF;
+      IF cardinality(p_keys) <> cardinality(p_vals) THEN RAISE EXCEPTION 'p_keys and p_vals differ in length' USING ERRCODE = '22023'; END IF;
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'connectorId' = p_connector_id
+          AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
+          AND NOT EXISTS (SELECT 1 FROM unnest(p_keys, p_vals) f(k, v)
+            WHERE CASE WHEN p_null_absent AND f.v = 'null' THEN coalesce(n.doc->f.k, f.v) <> f.v
+                       ELSE n.doc->f.k IS DISTINCT FROM f.v END)
+        ORDER BY n.doc->>'connectorId', n.doc->>'indexingStatus', n.id COLLATE ucs_basic LIMIT p_limit;

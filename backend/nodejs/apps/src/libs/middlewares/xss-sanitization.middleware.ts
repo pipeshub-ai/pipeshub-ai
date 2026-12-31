@@ -8,6 +8,7 @@ import {
   containsEncodedScriptTag,
   containsHTMLTag,
   containsXSSPattern,
+  nameToCheckForXSS,
   XSS_CHECK_MAX_LENGTH,
 } from '../../utils/xss-sanitization';
 
@@ -87,6 +88,8 @@ function sanitizeString(value: string, budget?: MarkupBudget): string {
 // As the router matches: a trailing slash and any letter case reach the same handler.
 const LOCAL_REPO_PUSH_PATH =
   /^\/api\/v1\/local-repos\/[^/]+\/(files|manifest)\/?$/i;
+// A coding session is a transcript: code, HTML and shell output. It is stored as text and shown only as text.
+const CODING_SESSION_PATH = /^\/api\/v1\/coding-sessions\/[^/]+\/?$/i;
 // The license install route matches the same way.
 const LICENSE_INSTALL_PATH = /^\/api\/v1\/license\/?$/i;
 const AGENTS_LIST_PATH = /^\/api\/v1\/agents\/?$/i;
@@ -242,6 +245,60 @@ const SCHEDULES_PATH = '/api/v1/agent-harness/schedules';
  * never stored or shown, so refusing or rewriting `<` in it would only lock that operator out.
  */
 const ORG_CREATE_PATH = '/api/v1/org';
+
+/**
+ * Names people give teams, collections, folders and files, and the searches for them. The sanitizer would store the
+ * `>` of "Sales > EMEA" as `&gt;`, which the pages, showing names as text, then print, and drop what follows the `<` of
+ * "Orders < 50".
+ */
+const NAME_FIELDS: readonly (readonly [RegExp, readonly string[]])[] = [
+  [/^\/api\/v1\/teams(?:\/|$)/i, ['name', 'search']],
+  [
+    /^\/api\/v1\/knowledgeBase(?:\/|$)/i,
+    ['kbName', 'folderName', 'recordName', 'search', 'q'],
+  ],
+];
+
+function nameFields(path: string): readonly string[] {
+  return NAME_FIELDS.find(([route]) => route.test(path))?.[1] ?? [];
+}
+
+/** What `validateNoXSS` reads: each name as `nameToCheckForXSS` gives it, everything else as sent. */
+function withNamesToCheck<T extends object>(path: string, typed: T): T {
+  const fields = nameFields(path).filter((field) =>
+    Object.prototype.hasOwnProperty.call(typed, field),
+  ) as (keyof T & string)[];
+  if (fields.length === 0) return typed;
+  const checked = { ...typed };
+  for (const field of fields) {
+    checked[field] = nameToCheckForXSS(typed[field]) as T[typeof field];
+  }
+  return checked;
+}
+
+/** A `<` that could open markup. Before a space, a digit, `=` or another `<` it is text to every HTML parser. */
+const MAY_OPEN_MARKUP = /<(?![ \d=<])/;
+
+/**
+ * Puts back, in the sanitized copy, each name in which no `<` can open markup. A tag, a comment or any other markup
+ * starts with `<` and a letter, `/`, `!` or `?`, so such a name can hold none, whoever shows it; any other name keeps
+ * its sanitized form. Runs after `validateNoXSS`.
+ */
+function keepNamesAsTyped<T extends object>(
+  path: string,
+  typed: T,
+  sanitized: T,
+): T {
+  for (const field of nameFields(path) as (keyof T & string)[]) {
+    const name: unknown = Object.prototype.hasOwnProperty.call(typed, field)
+      ? typed[field]
+      : undefined;
+    if (typeof name === 'string' && !MAY_OPEN_MARKUP.test(name.trim())) {
+      sanitized[field] = name.trim() as T[typeof field];
+    }
+  }
+  return sanitized;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Object.prototype.toString.call(value) === '[object Object]';
@@ -584,6 +641,11 @@ export const xssSanitizationMiddleware = (
       return;
     }
 
+    if (CODING_SESSION_PATH.test(req.path) && req.method === 'PUT') {
+      next();
+      return;
+    }
+
     if (req.path.startsWith('/api/v1/connectors') && (req.method === 'POST' || req.method === 'PUT')) {
       next();
       return;
@@ -646,9 +708,13 @@ export const xssSanitizationMiddleware = (
         // A chat or search question made through MCP is passed through as
         // the web chat's is; every other body field is still checked.
         const question = findQuestionField(req);
-        validateNoXSS(req.body, 'body', question);
+        validateNoXSS(withNamesToCheck(req.path, req.body), 'body', question);
         // After validation passes, sanitize to ensure clean data
-        req.body = sanitizeValue(req.body, question, budget);
+        req.body = keepNamesAsTyped(
+          req.path,
+          req.body,
+          sanitizeValue(req.body, question, budget),
+        );
       }
     }
 
@@ -660,10 +726,14 @@ export const xssSanitizationMiddleware = (
       const freeSearch =
         search !== undefined && AGENTS_LIST_PATH.test(req.path);
       const checked = freeSearch ? others : req.query;
-      validateNoXSS(checked, 'query');
+      validateNoXSS(withNamesToCheck(req.path, checked), 'query');
       // After validation passes, sanitize to ensure clean data
       req.query = {
-        ...(sanitizeValue(checked, undefined, budget) as typeof req.query),
+        ...keepNamesAsTyped(
+          req.path,
+          checked,
+          sanitizeValue(checked, undefined, budget) as typeof req.query,
+        ),
         ...(freeSearch && { search }),
       };
     }

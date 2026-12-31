@@ -19,8 +19,6 @@ import {
   SCHEDULE_ERASER,
   ScheduleEraser,
 } from '../../agent-harness/ports/schedules';
-// Deactivation (isDisabled) has no repository method yet; it reads and writes the Mongo document directly.
-import { setAccountDisabled } from '../../../libs/repositories/agent-harness/org-deletion';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -117,7 +115,11 @@ import {
   assertServiceAccountRole,
   isServiceAccountEmail,
 } from '../constants/service-account.constants';
-import { assertSeatFor, getSeatGuard } from '../../../libs/edition/seat-guard';
+import {
+  addWithSeats,
+  getSeatGuard,
+  SeatsFullError,
+} from '../../../libs/edition/seat-guard';
 import type {
   GraphUserListResponse,
   UserGroupSummary,
@@ -189,16 +191,22 @@ import {
   endEarlierAccess,
   revokeUserAccess,
   revokeUserSessions,
+  rotateCreatorClientSecrets,
   runRemovalSteps,
   withActiveHeir,
   withProjectsLeft,
   userDeletedEvent,
+  removedAt,
 } from '../services/user-lifecycle.service';
 import { checkOwnedSoon } from '../../projects/services/project-access-mark';
 import {
   ProjectFileAccessService,
   type TakenAccess,
 } from '../services/project-file-access.service';
+import {
+  closeBeforeReturn,
+  RETURN_NOT_READY,
+} from '../services/account-return.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
@@ -787,8 +795,9 @@ export class UserController {
             new ServiceUnavailableError(USER_DEACTIVATE_NOT_RECORDED),
           );
         }
-        await setAccountDisabled(orgId, userId, true);
-        emitPlatformEvent('user.deactivated', { orgId, userId });
+        // False: somebody else removed or deactivated the account meanwhile.
+        if (await getUserRepository().suspend(orgId, userId))
+          emitPlatformEvent('user.deactivated', { orgId, userId });
       }
       // On every attempt, so a retry after a failed publish still reaches the graph.
       try {
@@ -858,6 +867,7 @@ export class UserController {
       await (
         this.tokenRevoker ?? oauthUserTokenRevoker
       ).revokeEveryTokenForUser(userId, OWNER_DEACTIVATED);
+      await rotateCreatorClientSecrets(orgId, userId);
       return (
         (await this.deactivation?.deactivate(orgId, userId, byUserId)) ?? {
           cancelledRuns: 0,
@@ -897,9 +907,17 @@ export class UserController {
         String(req.params.id),
       );
       if (!user) throw new NotFoundError('User not found');
+      // A stored user may lack an email, whatever the DTO type says.
+      const stored: { email?: string } = user;
+      if (isServiceAccountEmail(stored.email ?? '')) {
+        throw new BadRequestError(
+          'Service accounts are turned on from their own settings',
+        );
+      }
       if (user.isDisabled !== true) {
         throw new BadRequestError('User is not deactivated');
       }
+      await closeBeforeReturn(this.config, user.orgId, [user._id]);
       await getActivityRepository().record({
         orgId: user.orgId,
         userId: user._id,
@@ -907,7 +925,9 @@ export class UserController {
         activityType: userActivitiesType.ACCOUNT_ENABLED,
         ipAddress: req.ip ?? '',
       });
-      await setAccountDisabled(user.orgId, user._id, false);
+      // False: suspended again since it was closed above.
+      if (!(await getUserRepository().reinstate(user.orgId, user._id)))
+        throw new ServiceUnavailableError(RETURN_NOT_READY);
       try {
         await this.publishAccountDisabled(user, false);
       } catch (publishError) {
@@ -1089,16 +1109,6 @@ export class UserController {
           'email_taken',
         );
       }
-      // Before the removed sample account gives up its address: a refused or failed check must leave it for a later invite to restore.
-      await assertSeatFor();
-      if (isDemoAccountEmail(email)) {
-        // A removed sample account that gives up its address can no longer be
-        // restored by an invite, so a create the cap will refuse must not get
-        // this far. The locked check at the write stays the one that counts.
-        if (fields.role === 'admin') await assertCanPromoteAdmin(orgId);
-        await releaseRemovedSampleAddress(email, orgId);
-      }
-
       // Persist the account and its credential before anything that is hard
       // to take back (the group membership, and the event the graph side
       // acts on). If a later write fails, undo what was saved so the address
@@ -1164,6 +1174,7 @@ export class UserController {
         try {
           removed = await users.markDeleted(newUser.orgId, newUser._id, {
             onlyMember: true,
+            undoCreate: true,
           });
         } catch (removeError) {
           // A refused demotion does not make the account an admin: another
@@ -1187,7 +1198,11 @@ export class UserController {
         // it to the everyone group), or (demo addresses) a sample-account
         // cleanup already deleted it. Either way nothing more is taken.
         try {
-          if (!(await users.deleteRemoved(newUser.orgId, newUser._id))) {
+          if (
+            !(await users.deleteRemoved(newUser.orgId, newUser._id, {
+              undoCreate: true,
+            }))
+          ) {
             keepAccount('restored', false);
             return;
           }
@@ -1244,10 +1259,18 @@ export class UserController {
       };
 
       try {
-        newUser =
-          fields.role === 'admin'
-            ? await createUserEnsuringAdminCap(orgId, fields, rsAvailable)
-            : await users.create(orgId, fields);
+        newUser = await addWithSeats(1, 'admin', async () => {
+          if (isDemoAccountEmail(email)) {
+            // A removed sample account that gives up its address can no longer be
+            // restored by an invite, so a create the seats or the cap will refuse
+            // must not get this far. The locked check at the write stays the one that counts.
+            if (fields.role === 'admin') await assertCanPromoteAdmin(orgId);
+            await releaseRemovedSampleAddress(email, orgId);
+          }
+          return fields.role === 'admin'
+            ? createUserEnsuringAdminCap(orgId, fields, rsAvailable)
+            : users.create(orgId, fields);
+        });
       } catch (saveError) {
         // The check above only sees live accounts, but the unique index covers
         // every row, so the email can still collide here: two concurrent
@@ -1348,15 +1371,15 @@ export class UserController {
         'User account deleted by admin. Please contact your admin to restore your account.',
       );
     }
-    await assertSeatFor('signIn');
-
-    const newUser = await getUserRepository().create(orgId, {
-      email,
-      ...userDetails,
-      hasLoggedIn: false,
-      isDeleted: false,
-      role: 'member',
-    });
+    const newUser = await addWithSeats(1, 'signIn', () =>
+      getUserRepository().create(orgId, {
+        email,
+        ...userDetails,
+        hasLoggedIn: false,
+        isDeleted: false,
+        role: 'member',
+      }),
+    );
 
     // Add to everyone group
     await getGroupRepository().addToEveryone(orgId, newUser._id, {
@@ -2622,9 +2645,14 @@ export class UserController {
         throw new BadRequestError('Please provide an array of email addresses');
       }
 
-      const invalidEmails = emails.filter((email) => !isValidEmail(email));
-      if (invalidEmails.length > 0) {
-        throw new BadRequestError('Invalid emails are found');
+      const invalid = (emails as unknown[]).flatMap((email, i) =>
+        isValidEmail(email) ? [] : [i + 1],
+      );
+      if (invalid.length > 0) {
+        const more = invalid.length - 10;
+        throw new BadRequestError(
+          `Invalid emails are found: number ${invalid.slice(0, 10).join(', ')}${more > 0 ? ` and ${String(more)} more` : ''} in the list`,
+        );
       }
       this.refuseServiceAccountAddresses(
         this.normalizeEmails(emails as string[]),
@@ -3069,7 +3097,7 @@ export class UserController {
     inviteRole: 'admin' | 'member' = 'member',
     /** Who sends the invite. */
     _inviterUserId?: string,
-    /** Whether removed people come back: only when an admin asks. Asked when the list names one. */
+    /** Whether an admin asks: only then do removed people come back, and does a refusal speak of adding seats. */
     mayRestore: () => Promise<boolean> = () => Promise.resolve(false),
   ): Promise<InviteResult> {
     for (let retries = 3; ; retries--) {
@@ -3085,7 +3113,14 @@ export class UserController {
         );
       } catch (error) {
         // Somebody else invited one of these addresses meanwhile: read the list again, it is a pending account now.
-        if (retries === 0 || !(error instanceof UniqueConstraintError)) {
+        // Or took seats this list was counting on: the next pass refuses the addresses that no longer fit.
+        if (
+          retries === 0 ||
+          !(
+            error instanceof UniqueConstraintError ||
+            error instanceof SeatsFullError
+          )
+        ) {
           throw error;
         }
       }
@@ -3138,6 +3173,9 @@ export class UserController {
     const refused = emails
       .filter((email) => !live.has(email))
       .slice(seats.room);
+    // A member can neither remove users nor add seats, so is told whom to ask.
+    const toldAs =
+      seats.room === Infinity || (await mayRestore()) ? 'admin' : 'signIn';
     if (refused.length > 0) {
       emails = emails.filter((email) => !refused.includes(email));
     }
@@ -3188,8 +3226,14 @@ export class UserController {
       throw new ConflictError(USER_BEING_PURGED);
     }
 
+    await closeBeforeReturn(
+      this.config,
+      orgId,
+      deletedUsers.map((user) => user._id),
+    );
     // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
-    // nobody is restored and the invite can be sent again.
+    // nobody is restored and the invite can be sent again. Not in the turn below, as it waits on another service: it ends
+    // only what a removed person should not have, also when their seat is gone by then.
     const stayRemoved = new Set<string>();
     for (const removed of deletedUsers) {
       await ProjectFileAccessService.endForRestore(
@@ -3213,8 +3257,25 @@ export class UserController {
       }
     }
     const comingBack = deletedUsers.filter(({ _id }) => !stayRemoved.has(_id));
-
-    if (comingBack.length > 0) {
+    const recordRestores = async (): Promise<void> => {
+      if (comingBack.length === 0) return;
+      const now = await users.listByEmails(
+        orgId,
+        comingBack.map((user) => user.email),
+      );
+      // While this invite waited, another request may have restored one of them, or removed them anew. Read the list
+      // again then: what was ended above belongs to one removal.
+      const sameRemoval = ({ _id, deletedAt }: UserDto): boolean =>
+        now.some(
+          (user) =>
+            user._id === _id &&
+            user.isDeleted &&
+            removedAt(user.deletedAt)?.getTime() ===
+              removedAt(deletedAt)?.getTime(),
+        );
+      if (!comingBack.every(sameRemoval)) {
+        throw new UniqueConstraintError('An invited account changed meanwhile');
+      }
       // Recorded before the accounts come back, and nothing is restored without it:
       // it ends every token issued before the restore, including any minted while
       // the deletion was still running.
@@ -3227,12 +3288,28 @@ export class UserController {
           ipAddress: 'system',
         })),
       );
-    }
+    };
 
     // Every write that can make an admin, with the role granted last in one
     // statement: without a replica set, a batch that fails partway has made
     // nobody an admin.
     const grant = async (tx?: Tx): Promise<InviteGrant> => {
+      // Without a transaction, `undoGrant` demotes by the list made above. Whoever another request made an admin since is
+      // not this invite's to demote: read the list again then. Nobody else makes admins from here on, under the lease.
+      if (!tx && pendingToPromote.length > 0) {
+        const now = await users.listByEmails(
+          orgId,
+          pendingToPromote.map((user) => user.email),
+        );
+        if (
+          now.some(
+            (user) =>
+              !user.isDeleted && normalizeUserRole(user.role) === 'admin',
+          )
+        ) {
+          throw new UniqueConstraintError('An invited account is an admin now');
+        }
+      }
       // First, as the only write another invite can refuse: nothing else is done then.
       const created =
         emailsForNewAccounts.length > 0
@@ -3280,15 +3357,21 @@ export class UserController {
         await users.markDeleted(orgId, user._id);
       }
     };
-    const { restoredUsers, newUsers } =
-      additionalAdmins > 0
-        ? await writeEnsuringAdminCap(
-            orgId,
-            this.config.rsAvailable === 'true',
-            grant,
-            undoGrant,
-          )
-        : await grant();
+    const { restoredUsers, newUsers } = await addWithSeats(
+      emailsForNewAccounts.length + comingBack.length,
+      toldAs,
+      async () => {
+        await recordRestores();
+        return additionalAdmins > 0
+          ? writeEnsuringAdminCap(
+              orgId,
+              this.config.rsAvailable === 'true',
+              grant,
+              undoGrant,
+            )
+          : grant();
+      },
+    );
 
     // shortcut: the audit lines and mails below use what was read before the grant, so an account removed
     // meanwhile (or, on standalone Mongo, created by this invite and removed before the grant) still gets its
@@ -3461,7 +3544,7 @@ export class UserController {
       mailErrorCode,
       refused: [...refused, ...needAdmin],
       refusedReason: refusedBecause(
-        refused.length > 0 ? seats.refusal.admin : undefined,
+        refused.length > 0 ? seats.refusal[toldAs] : undefined,
         needAdmin.length > 0 ? RESTORE_NEEDS_ADMIN : undefined,
       ),
       notRestored: deletedUsers

@@ -16,6 +16,7 @@ from app.config.constants.arangodb import (
     ConnectorScopes,
     Connectors,
     DeleteSource,
+    EntityRelations,
     MimeTypes,
     OriginTypes,
     ProgressStatus,
@@ -36,12 +37,16 @@ from app.connectors.services.late_write_sweep import (
     LateWriteSweepIntentError,
     record_pending_late_write_sweep,
 )
+from app.connectors.services.owed_files import save_then_send
 from app.connectors.services.storage_release import (
     StorageReleaseIntentError,
     record_pending_storage_release,
     release_connector_storage,
 )
-from app.connectors.services.paid_results_cleanup import connector_record_ids
+from app.connectors.services.paid_results_cleanup import (
+    PURGE_SECONDS,
+    connector_record_ids,
+)
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
     settle_after_delete,
@@ -68,6 +73,8 @@ from app.models.source_dates import (
     parse_origin,
     upload_origin,
 )
+from app.modules.indexing.conversation_redaction import connector_container_ids
+from app.modules.pipeline.fingerprint import content_revision_of_digest
 from app.services.cache.invalidation_hooks import notify_kb_records_changed, notify_principals_changed
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
@@ -198,6 +205,15 @@ def _hidden_kb_follows_project_membership(kb_doc: dict | None) -> bool:
     return bool(kb_doc) and kb_doc.get("isHidden") is True
 
 
+# What a project may give a team on its files.
+PROJECT_FILES_TEAM_ROLES = ("READER", "WRITER")
+
+
+def _is_everybody(team_id: str) -> bool:
+    """An organization's team of everybody (``ensure_all_team_with_users``); any other team's id is a UUID."""
+    return team_id.startswith("all_")
+
+
 def _refuse_other_sharing(kb_doc: dict | None, *, by_project: bool) -> dict | None:
     """Only the project itself changes who may open its files, and it changes no other collection."""
     if by_project == _hidden_kb_follows_project_membership(kb_doc):
@@ -258,6 +274,8 @@ KB_METHOD_CLASS: dict[str, Literal["write", "read", "exempt"]] = {
     "list_kb_permissions": "read",
     "get_kb_children": "read",
     "get_folder_children": "read",
+    # Sets a level on access that is there; the delete takes that access away with the rest.
+    "set_project_files_team_level": "exempt",
     "create_knowledge_base": "exempt",
     "delete_knowledge_base": "exempt",
     "finish_delete": "exempt",
@@ -853,6 +871,7 @@ class KnowledgeBaseService:
         reader_user_ids: list[str] | None = None,
         team_ids: list[str] | None = None,
         replaces_id: str | None = None,
+        writer_team_ids: list[str] | None = None,
     ) -> Optional[Dict]:
         """Create a new knowledge base.
 
@@ -870,6 +889,8 @@ class KnowledgeBaseService:
         replaces_id (hidden KBs only) is the collection this one stands in for.
         A lookup by someone without a role on it answers "not found" as well, so
         it is refused with 409 while that collection is still in the organization.
+
+        A team in ``writer_team_ids`` may change the files; one only in ``team_ids`` reads them.
         """
         try:
             self.logger.info(f"🚀 Creating KB '{name}' for user {user_id} in org {org_id}")
@@ -880,7 +901,8 @@ class KnowledgeBaseService:
 
             extra_writers = list(writer_user_ids or [])
             extra_readers = list(reader_user_ids or [])
-            extra_teams = list(team_ids or [])
+            writer_teams = list(writer_team_ids or [])
+            extra_teams = list(dict.fromkeys([*(team_ids or []), *writer_teams]))
             if (owner_user_id or extra_writers or extra_readers or extra_teams) and not is_hidden:
                 reason = (
                     OWNER_USER_ID_HIDDEN_ONLY_REASON
@@ -920,8 +942,7 @@ class KnowledgeBaseService:
                     return {"success": False, "code": 409, "reason": REPLACED_KB_EXISTS_REASON}
 
             requester_key = user.get('id') or user.get('_key')
-            user_name = user.get('fullName') or f"{user.get('firstName', '')} {user.get('lastName', '')}".strip() or 'Unknown'
-            self.logger.info(f"✅ Found user: {user_name} (key: {requester_key})")
+            self.logger.info(f"✅ Found user (key: {requester_key})")
 
             created_by = user_id
             owner_key = requester_key
@@ -1084,6 +1105,7 @@ class KnowledgeBaseService:
                 extra_writers,
                 extra_readers,
                 extra_teams,
+                writer_teams,
             )
             if share_error:
                 # A retry would write a second knowledge base: each create makes a new kb_key.
@@ -1128,6 +1150,7 @@ class KnowledgeBaseService:
         writer_user_ids: list[str],
         reader_user_ids: list[str],
         team_ids: list[str],
+        writer_team_ids: list[str],
     ) -> dict | None:
         """Grant the rest of a project's members after create, acting as the
         owner so an editor's JWT is not required to share the new collection."""
@@ -1143,12 +1166,12 @@ class KnowledgeBaseService:
             )
             if not (result or {}).get("success"):
                 return result
-        if team_ids:
-            result = await self.create_kb_permissions(
-                kb_id, owner_user_id, [], team_ids, "", by_project=True,
-            )
-            if not (result or {}).get("success"):
-                return result
+        readers = [t for t in team_ids if t not in writer_team_ids]
+        for teams, role in ((readers, "READER"), (writer_team_ids, "WRITER")):
+            if teams:
+                result = await self.create_kb_permissions(kb_id, owner_user_id, [], teams, role, by_project=True)
+                if not (result or {}).get("success"):
+                    return result
         return None
 
     async def get_knowledge_base(
@@ -1522,6 +1545,7 @@ class KnowledgeBaseService:
                 # Before the graph rows go: nothing can list the records after.
                 redaction_keys = await record_redaction_intent(
                     self.config_service, org_id=org_id, connector_id=kb_id, record_ids=paid_result_record_ids,
+                    container_ids=await connector_container_ids(self.graph_provider, kb_id),
                 )
             except Exception:
                 if restore_status is not _KEEP_STATUS:
@@ -1539,7 +1563,9 @@ class KnowledgeBaseService:
                 await notify_principals_changed(org_id)
                 await notify_kb_records_changed(kb_id, org_id)
             # Whatever the outcome: only records the graph no longer holds are redacted and purged.
-            await settle_after_delete(self.config_service, self.graph_provider, self.logger, redaction_keys)
+            await settle_after_delete(
+                self.config_service, self.graph_provider, self.logger, redaction_keys, purge_seconds=PURGE_SECONDS,
+            )
 
             if result and result.get("success"):
                 # Vector cleanup for every record at once (one connector-scoped
@@ -1633,10 +1659,10 @@ class KnowledgeBaseService:
         org_id: Optional[str] = None,
         record_ids: Optional[List[str]] = None,
     ) -> Optional[Dict]:
-        """Publish the removal of the uploaded files a delete will take, before the delete.
+        """Save and publish the removal of the uploaded files a delete will take, before the delete.
 
-        After the graph delete nothing points at these files, so a lost event
-        would strand them for good. The consumer purges only files no record
+        After the graph delete nothing points at these files, so they are saved
+        as owed first (``owed_files``). The consumer purges only files no record
         lists any more, and retries while the records are still there. With
         ``record_ids``, only those records and what they contain count; without
         it, the whole knowledge base. Returns the 503 to send back when the
@@ -1658,22 +1684,32 @@ class KnowledgeBaseService:
                 "code": 503,
                 "reason": "We couldn't list these files, so nothing was deleted. Please try again.",
             }
-        for event in build_stored_document_cleanup_events(
-            org_id=org_id, document_ids=files, connector_id=kb_id
+        if not await self._save_and_send(
+            build_stored_document_cleanup_events(org_id=org_id, document_ids=files, connector_id=kb_id), kb_id,
         ):
-            try:
-                await self._publish_with_retry(event, kb_id)
-            except Exception as e:
-                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
-                return {
-                    "success": False,
-                    "code": 503,
-                    "reason": (
-                        "We couldn't schedule the removal of these files, so nothing was "
-                        "deleted. Please try again."
-                    ),
-                }
+            return {
+                "success": False,
+                "code": 503,
+                "reason": (
+                    "We couldn't schedule the removal of these files, so nothing was "
+                    "deleted. Please try again."
+                ),
+            }
         return None
+
+    async def _save_and_send(self, events: list[dict], kb_id: str) -> bool:
+        """``save_then_send`` for stored files. False, once logged, when that failed: nothing may be deleted then."""
+        try:
+            await save_then_send(
+                self.config_service, events, lambda event: self._publish_with_retry(event, kb_id), self.logger,
+            )
+        except Exception as e:
+            error_class.log_failure(
+                self.logger, "kb.file_removal_not_scheduled", e, include_error_text=False, connector_id=kb_id,
+                files=sum(len(event["payload"]["documentIds"]) for event in events),
+            )
+            return False
+        return True
 
     async def abandon_uploads(
         self, kb_id: str, user_id: str, org_id: str, document_ids: list[str]
@@ -1719,21 +1755,18 @@ class KnowledgeBaseService:
                 "Ignoring %d of %d abandoned upload id(s) for KB %s: gone, or not uploaded to it by the caller",
                 len(ids) - len(owned), len(ids), kb_id,
             )
-        for event in build_stored_document_cleanup_events(
+        events = build_stored_document_cleanup_events(
             org_id=org_id,
             document_ids=owned,
             connector_id=kb_id,
             reason=STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
-        ):
-            try:
-                await self._publish_with_retry(event, kb_id)
-            except Exception as e:
-                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
-                return {
-                    "success": False,
-                    "code": 503,
-                    "reason": "We couldn't schedule the removal of these files. Please try again.",
-                }
+        )
+        if not await self._save_and_send(events, kb_id):
+            return {
+                "success": False,
+                "code": 503,
+                "reason": "We couldn't schedule the removal of these files. Please try again.",
+            }
         return {"success": True, "code": 202, "count": len(owned)}
 
     async def _org_of_records(self, kb_id: str, record_ids: List[str]) -> str:
@@ -1817,7 +1850,7 @@ class KnowledgeBaseService:
     ) -> Optional[Dict]:
         """Create folder in KB root"""
         try:
-            self.logger.info(f"🚀 Creating folder '{name}' in KB {kb_id} root")
+            self.logger.info(f"🚀 Creating folder in KB {kb_id} root")
 
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
@@ -1883,7 +1916,7 @@ class KnowledgeBaseService:
     ) -> Optional[Dict]:
         """Create folder inside another folder"""
         try:
-            self.logger.info(f"🚀 Creating nested folder '{name}' in folder {parent_folder_id}")
+            self.logger.info(f"🚀 Creating nested folder in folder {parent_folder_id}")
 
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
@@ -2286,6 +2319,11 @@ class KnowledgeBaseService:
                 record.external_revision_id = str(timestamp)
                 # The old bytes' checksum would pass the record off as a copy of them; indexing sets the new one.
                 record.content_replaced()
+                # The new bytes are in storage already, so the stranded sweep may send the record again if this event is lost.
+                record.strand_republish = True
+                # Never the status read above, which may have changed since: the save keeps a stored one that still holds.
+                record.indexing_status = ProgressStatus.NOT_STARTED.value
+                record._replacing_content_rev = content_revision_of_digest(file_metadata.get("sha256Hash")) or ""
                 size = file_metadata.get("size")
                 if isinstance(size, int) and not isinstance(size, bool) and size >= 0:
                     record.size_in_bytes = size
@@ -2497,7 +2535,8 @@ class KnowledgeBaseService:
         *,
         by_project: bool = False,
     ) -> Optional[Dict]:
-        """Optimized version - single AQL query approach. ``by_project``: the project that owns the KB shares it."""
+        """Optimized version - single AQL query approach. ``by_project``: the project that owns the KB shares it.
+        Only then does ``role`` count for a team, too: READER or WRITER, and READER when none is sent."""
         try:
             self.logger.info(f"🚀 Creating {role} permissions for {len(user_ids)} users and {len(team_ids)} teams on KB {kb_id}")
 
@@ -2514,6 +2553,12 @@ class KnowledgeBaseService:
                 valid_roles = [r.value for r in GrantablePermissionRole]
                 if not role or role not in valid_roles:
                     return {"success": False, "reason": f"Invalid role: {role}. Role is required for users.", "code": 400}
+
+            team_roles: dict[str, str] | None = None
+            if by_project and unique_teams:
+                if role and role not in PROJECT_FILES_TEAM_ROLES:
+                    return {"success": False, "reason": "A project's team can edit or view its files, nothing else.", "code": 400}
+                team_roles = {t: "READER" if _is_everybody(t) else role or "READER" for t in unique_teams}
 
             self.logger.info(f"Looking up requester for create_kb_permissions: {requester_id}")
             requester_key, _, err = await self._resolve_user_and_kb_access(
@@ -2566,7 +2611,8 @@ class KnowledgeBaseService:
                 requester_id=requester_id,
                 user_ids=new_user_ids,
                 team_ids=unique_teams,
-                role=role if role else "READER"  # Default for teams (won't be used)
+                role=role if role else "READER",  # Default for teams (won't be used)
+                **({"team_roles": team_roles} if team_roles else {}),
             )
 
             if result.get("success") and role_changes:
@@ -2652,6 +2698,22 @@ class KnowledgeBaseService:
             return await self._last_owner_refusal(kb_id, owners, tx_store.txn) or await write(tx_store.txn)
 
         return await self.graph_data_store.execute_idempotent_in_transaction(change, explicit=True)
+
+    async def set_project_files_team_level(self, kb_id: str, org_id: str, team_ids: list[str], role: str) -> dict:
+        """What a project gives teams that already hold a grant on its files, for the project service itself.
+
+        WRITER goes only to a grant that names no level yet, so it can't undo what a sharing change wrote; READER to
+        any. A team without a grant gets none, and the organization's team of everybody never more than READER."""
+        try:
+            teams = [t for t in dict.fromkeys(team_ids) if role == "READER" or not _is_everybody(t)]
+            changed = await self.graph_provider.set_project_files_team_level(
+                kb_id, teams, role, org_id, only_missing=role != "READER") if teams else []
+            if changed:
+                await notify_kb_records_changed(kb_id, scope_org=org_id)
+            return {"success": True, "changedTeams": changed}
+        except Exception as e:
+            self.logger.error(f"Failed to set a team's level on project files: {str(e)}")
+            return _failed(e, action_failed("share this knowledge base"))
 
     async def update_kb_permission(
         self,
@@ -3565,9 +3627,17 @@ class KnowledgeBaseService:
 
     async def _keep_creator(self, record: FileRecord) -> FileRecord:
         """Name the record's existing creator again before an update: a reloaded
-        record carries none, and the people step would drop the creator's edge."""
+        record carries none, and the people step would drop the creator's edge.
+        Only the ``CREATED_BY`` person: anyone else the record names is not its creator."""
+        summary = await self.graph_provider.get_records_people_summary(
+            [record.id], record.org_id, author_edges=[EntityRelations.CREATED_BY.value], modifier_edges=[],
+            name_from_email=True,
+        )
+        author = (summary.get(record.id) or {}).get("author")
+        if not author:
+            return record
         for person in await self.graph_provider.get_record_people(record.id, record.org_id):
-            if person.get("email"):
+            if person["id"] == author["id"] and person.get("email"):
                 record.created_by = SourcePerson(email=person["email"], display_name=person.get("name"))
                 break
         return record

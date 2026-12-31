@@ -138,7 +138,7 @@ export interface OrgAppListQuery extends OwnedAppListQuery {
 /**
  * "Owned" means: in the org, created by the user, not deleted, and not one of the
  * internal clients (the per-org personal-token and service-token apps, the
- * first-party device app, dynamically registered clients).
+ * first-party device app, dynamically registered clients, push clients).
  *
  * `client_id` to org for a caller that does not know the org yet goes through
  * `IdentityLookup.resolveClient`, not through this repository.
@@ -160,6 +160,11 @@ export interface UpdateOwnedOptions {
   overAllowedGrantTypes?: string[];
   /** Save only while the app acts as this user (`null` for none); otherwise as with `overKnowledgeLimit`. */
   overTokenIdentityUserId?: string | null;
+  /**
+   * Save only while the stored client secret is still this ciphertext; otherwise as with `overKnowledgeLimit`. A new
+   * secret is written over the one it replaces, so a rotation that landed meanwhile (an offboarding's) is not undone.
+   */
+  overClientSecretEncrypted?: string;
   /** With any `over…` option: a stale save is skipped silently (a rollback must not overwrite a later edit). */
   ignoreStale?: boolean;
 }
@@ -197,11 +202,12 @@ export interface OAuthAppRepository {
   ): Promise<{ rows: OAuthAppDto[]; total: number }>;
   /** Not deleted. Used by the token endpoints, after the client is known. */
   findLiveByClientId(clientId: string): Promise<OAuthAppDto | null>;
-  /** The scopes, knowledge limit and client secret a live app has now, or null when the app is gone or deleted. */
+  /** The scopes, knowledge limit, client secret and service account a live app has now, or null when the app is gone or deleted. */
   findLiveAllowedScopes(clientId: string): Promise<{
     allowedScopes: string[];
     knowledgeLimit?: KnowledgeLimit;
     clientSecretEncrypted: string;
+    tokenIdentityUserId?: string;
   } | null>;
   /** Who a live app's `client_credentials` tokens act as: `tokenIdentityUserId` when set, else `createdBy`. Read per request. */
   findLiveIdentity(
@@ -235,6 +241,24 @@ export interface OAuthAppRepository {
     orgId: string,
     dynamicClientOrgId: string,
   ): Promise<number>;
+  /** Client ids of the org's live push clients, which no list of apps shows; `removed` adds the soft-deleted ones. */
+  listIngestClientIds(
+    orgId: string,
+    options?: { removed?: boolean },
+  ): Promise<string[]>;
+  /**
+   * Soft-deletes one push client of the org and clears its secret; the owned-app writes never reach it.
+   * Any other client, another org's, or an already deleted one is left as it is. `detach` also forgets the account
+   * it acted as.
+   */
+  softDeleteIngestClient(
+    orgId: string,
+    clientId: string,
+    deletedBy: string | null,
+    options?: { detach?: boolean },
+  ): Promise<void>;
+  /** Forgets the account on the org's removed push clients that acted as it; live ones are left as they are. */
+  detachIngestClients(orgId: string, userId: string): Promise<void>;
   /** Client ids of live apps whose tokens act as the given user (a service account). */
   listClientIdsActingAs(userId: string): Promise<string[]>;
   /**
@@ -245,6 +269,14 @@ export interface OAuthAppRepository {
     orgId: string,
     userId: string,
   ): Promise<string[]>;
+  /**
+   * The apps of `listOwned` the user created that allow `client_credentials`, bound to a service account or not: the
+   * ones whose secret they were given.
+   */
+  listClientCredentialsAppsCreatedBy(
+    orgId: string,
+    userId: string,
+  ): Promise<Array<{ _id: string; clientId: string }>>;
   /** Soft-deletes and revokes the apps `listClientIdsActingAsCreator` lists; `deletedBy` is null for a system actor. */
   softDeleteActingAsCreator(
     orgId: string,

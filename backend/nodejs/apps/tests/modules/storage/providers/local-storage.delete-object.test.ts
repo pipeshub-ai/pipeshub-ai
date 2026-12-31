@@ -28,7 +28,7 @@ describe('LocalStorageAdapter.deleteObject', () => {
       documentPath,
       isVersioned: false,
     })
-    return { documentName: 'notes', isVersionedFile: false, local: { url: result.data } } as any
+    return { orgId: 'org', documentName: 'notes', isVersionedFile: false, local: { url: result.data } } as any
   }
 
   it('removes the file and the folders it leaves empty, but not the mount', async () => {

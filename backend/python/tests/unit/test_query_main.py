@@ -1312,7 +1312,7 @@ class TestRunWorkersWarning:
 
         sys.executable is the app binary (its bootloader ignores "-m uvicorn") and
         uvicorn.run(workers=N) would need multiprocessing.freeze_support(). Refusing
-        beats crash-looping. backend/python/Dockerfile produces such a build.
+        beats crash-looping. A PyInstaller (sys.frozen) native build produces such a build.
         """
         import os as _os
 

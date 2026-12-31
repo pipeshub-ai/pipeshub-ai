@@ -68,6 +68,7 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from tests.support.log_capture import assert_not_logged_mock
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -142,6 +143,7 @@ def _make_tx_store():
     tx_store.get_users_by_emails = AsyncMock(return_value={})
     tx_store.get_user_group_by_external_id = AsyncMock(return_value=None)
     tx_store.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1", "id": "org-1"}])
+    tx_store.get_existing_keys = AsyncMock(side_effect=lambda _collection, keys: set(keys))
     tx_store.delete_edges_to = AsyncMock(return_value=0)
     tx_store.delete_edges_from = AsyncMock(return_value=0)
     tx_store.delete_edges_between_collections = AsyncMock(return_value=0)
@@ -467,7 +469,7 @@ class TestLinkRecordToGroupSharedNotFound:
         tx_store = _make_tx_store()
         record = _make_record()
         record.id = "rec-1"
-        record.shared_with_me_record_group_ids = ["shared-ext-group"]
+        record.shared_with_me_record_group_ids = ["0S:ana@acme.example"]  # the id Google Drive gives one
         record.inherit_permissions = True
 
         # shared_with_me group lookup returns None
@@ -478,7 +480,8 @@ class TestLinkRecordToGroupSharedNotFound:
         proc.logger.warning.assert_called()
         # Verify the warning message contains the expected text
         warning_calls = [str(c) for c in proc.logger.warning.call_args_list]
-        assert any("shared-ext-group" in w for w in warning_calls)
+        assert any("rec-1" in w for w in warning_calls)
+        assert_not_logged_mock(proc.logger, "ana@acme.example")
 
 
 # ===========================================================================
@@ -593,7 +596,7 @@ class TestOnNewRecordGroupsAdvanced:
 
         rg = RecordGroup(
             external_group_id="ext-g1",
-            name="Test Group",
+            name="Gmail - ana@acme.example",
             group_type="DRIVE",
             connector_name=ConnectorsEnum.GOOGLE_MAIL,
             connector_id="conn-1",
@@ -601,6 +604,7 @@ class TestOnNewRecordGroupsAdvanced:
 
         await proc.on_new_record_groups([(rg, [])])
 
+        assert_not_logged_mock(proc.logger, "ana@acme.example")
         # Should create 2 edges: org relation + app relation
         assert tx_store.batch_create_edges.call_count >= 2
 
@@ -5320,6 +5324,15 @@ class TestSystemFilesAreNotStored:
         assert self._stored_names(tx_store) == ["~$x"]
 
     @pytest.mark.asyncio
+    async def test_metadata_update_of_existing_records_only_adds_nothing(self) -> None:
+        proc, tx_store = self._proc_and_store()
+
+        await proc.on_record_metadata_update(_make_record(record_name="Report.docx"), existing_only=True)
+
+        tx_store.batch_upsert_records.assert_not_awaited()
+        proc.messaging_producer.send_messages.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_metadata_update_of_a_lock_file_writes_nothing(self) -> None:
         proc, tx_store = self._proc_and_store()
 
@@ -5562,7 +5575,7 @@ class TestDetachLiveChildrenOfTrashed:
         tx_store.get_records_by_parent = AsyncMock(return_value=live)
         tx_store.batch_update_nodes = AsyncMock(return_value=True)
         # c-1 inherited from the trashed parent.
-        tx_store.get_edge = AsyncMock(side_effect=lambda frm, *_: {"_from": frm} if frm == "c-1" else None)
+        tx_store.get_edge = AsyncMock(side_effect=lambda frm, *_, **_k: {"_from": frm} if frm == "c-1" else None)
         tx_store.create_inherit_permissions_relation_record = AsyncMock()
         tx_store.delete_inherit_permissions_relation_record = AsyncMock()
         return tx_store
@@ -5850,6 +5863,27 @@ class TestOnRecordMetadataUpdateAndDelete:
         assert written.indexing_status == ProgressStatus.COMPLETED.value
         assert written.storage_document_id == "live-doc"
         proc.messaging_producer.send_message.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_metadata_update_of_existing_records_only_keeps_the_stored_checksum(self) -> None:
+        """The caller's checksum is from before an indexing run stored a new one."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        existing = _make_record(external_revision_id="rev-1")
+        existing.md5_hash = "from-indexing"
+        existing.size_in_bytes = 200
+        existing.indexing_status = ProgressStatus.COMPLETED.value
+        tx_store.get_record_by_external_id.return_value = existing
+
+        record = _make_record(external_revision_id="rev-1")
+        record.md5_hash = "read-before-indexing"
+        record.size_in_bytes = 100
+
+        await proc.on_record_metadata_update(record, existing_only=True)
+
+        written = tx_store.batch_upsert_records.await_args.args[0][0]
+        assert (written.md5_hash, written.size_in_bytes) == ("from-indexing", 200)
 
     @pytest.mark.asyncio
     async def test_metadata_update_keeps_caller_supplied_md5(self):
@@ -6685,6 +6719,7 @@ def _make_code_record(
     rec.virtual_record_id = None
     rec.origin = OriginTypes.CONNECTOR.value
     rec.to_kafka_record = MagicMock(return_value={"id": record_id})
+    rec.take_from_stored = lambda name, value: setattr(rec, name, value)
     return rec
 
 
@@ -7876,9 +7911,12 @@ class TestProcessRecordCompletedReindex:
             record_name="doc",
             mime_type="text/plain",
             file_path=None,
+            md5_hash=None,
         )
         tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
         record = MagicMock()
+        record.md5_hash = None
+        record.take_from_stored = lambda name, value: setattr(record, name, value)
         # Same type and path as the stored row: only the revision decides here.
         record.mime_type = "text/plain"
         record.file_path = None
@@ -8346,6 +8384,7 @@ class TestOnRecordsMovedDuplicateGuard:
         tx_store.get_edges_from_node.assert_awaited_once_with(
             f"{CollectionNames.RECORDS.value}/rec-duplicate",
             CollectionNames.NODE_RELATIONS.value,
+            raise_on_error=True,
         )
         tx_store.create_record_relation.assert_any_await(
             "rec-original", "child-1", RecordRelations.PARENT_CHILD.value
@@ -8355,6 +8394,52 @@ class TestOnRecordsMovedDuplicateGuard:
         )
         # The duplicate must still be retired, same as before.
         tx_store.delete_record_by_key.assert_awaited_once_with("rec-duplicate")
+
+    async def test_a_failed_read_of_the_duplicates_children_retires_nothing(self) -> None:
+        """Read as empty, the failure would delete the duplicate and the edges to its children with it."""
+        tx_store = _make_tx_store()
+        old_record = _make_old_record(record_id="rec-original")
+        interloper = _make_old_record(record_id="rec-duplicate")
+        new_record = _make_code_record(record_id="fresh-uuid")
+        proc = self._setup(tx_store, old_record, interloper)
+
+        async def edges_from(node_id, collection, *, raise_on_error=False) -> list[dict]:
+            if raise_on_error:
+                raise RuntimeError("read failed")
+            return []
+
+        tx_store.get_edges_from_node = AsyncMock(side_effect=edges_from)
+
+        with pytest.raises(RuntimeError, match="read failed"):
+            await proc.on_records_moved([("/ns/-/blob/HEAD/src/old.py", new_record, [])])
+
+        tx_store.delete_record_by_key.assert_not_awaited()
+
+    async def test_a_failed_read_of_the_duplicates_inheritors_writes_no_edge(self) -> None:
+        """Both edge sets are read before any edge is written: a failed second read leaves no
+        child attached to the moving record whose move then does not happen."""
+        tx_store = _make_tx_store()
+        old_record = _make_old_record(record_id="rec-original")
+        interloper = _make_old_record(record_id="rec-duplicate")
+        new_record = _make_code_record(record_id="fresh-uuid")
+        proc = self._setup(tx_store, old_record, interloper)
+        tx_store.get_edges_from_node = AsyncMock(return_value=[{
+            "relationshipType": RecordRelations.PARENT_CHILD.value,
+            "_to": f"{CollectionNames.RECORDS.value}/child-1",
+        }])
+
+        async def edges_to(node_id, collection, *, raise_on_error=False) -> list[dict]:
+            if raise_on_error:
+                raise RuntimeError("read failed")
+            return []
+
+        tx_store.get_edges_to_node = AsyncMock(side_effect=edges_to)
+
+        with pytest.raises(RuntimeError, match="read failed"):
+            await proc.on_records_moved([("/ns/-/blob/HEAD/src/old.py", new_record, [])])
+
+        assert not any(c.args[:2] == ("rec-original", "child-1") for c in tx_store.create_record_relation.await_args_list)
+        tx_store.delete_record_by_key.assert_not_awaited()
 
     async def test_records_inheriting_from_the_duplicate_inherit_from_the_survivor(self) -> None:
         """Search reaches a record by walking INHERIT_PERMISSIONS up to its group.
@@ -8698,7 +8783,7 @@ class TestOrphansKeepTheirOwnAcl:
             return_value=[self._child("inheriting"), self._child("own-acl")],
         )
         tx_store.get_edge = AsyncMock(
-            side_effect=lambda from_id, *_a: {"_from": from_id} if from_id == "inheriting" else None,
+            side_effect=lambda from_id, *_a, **_k: {"_from": from_id} if from_id == "inheriting" else None,
         )
         tx_store.batch_update_nodes = AsyncMock()
         tx_store.delete_inherit_permissions_relation_record = AsyncMock()
@@ -8716,9 +8801,161 @@ class TestOrphansKeepTheirOwnAcl:
         await proc._reparent_orphans(tx_store, [
             {"record_id": "inheriting", "record_group_id": "rg-1", "inherits": True},
             {"record_id": "own-acl", "record_group_id": "rg-1", "inherits": False},
-        ])
+        ], "conn-1")
 
         tx_store.create_inherit_permissions_relation_record_group.assert_awaited_once_with("inheriting", "rg-1")
+
+    @pytest.mark.asyncio
+    async def test_no_orphan_inherits_while_the_connector_may_not_copy_access(self) -> None:
+        """No other write gives a record an inherit edge then: it is re-filed, and gains no readers."""
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc._unlicensed = AsyncMock(return_value=True)
+
+        await proc._reparent_orphans(
+            tx_store, [{"record_id": "inheriting", "record_group_id": "rg-1", "inherits": True}], "conn-1",
+        )
+
+        proc._unlicensed.assert_awaited_once_with("conn-1", tx_store=tx_store)
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("parent", "parent_inherits", "kept"), [
+        ({}, True, True),                               # whoever reads the group read the parent, and so the child
+        ({}, False, False),                             # the parent had its own readers only
+        ({"accessRule": "RESTRICTED"}, True, False),    # the group's readers did not all read the parent
+        ({"accessRule": "UNKNOWN"}, True, False),
+        ({"isPlaceholder": True}, True, False),
+        ({"recordGroupId": "rg-2"}, True, False),       # filed in another group than the child
+    ])
+    @pytest.mark.parametrize("path", ["single", "cascade", "detached"])
+    async def test_a_child_keeps_inheriting_while_unlicensed_only_where_nobody_gains(
+        self, path: str, parent: dict, parent_inherits: bool, kept: bool,
+    ) -> None:
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc._unlicensed = AsyncMock(return_value=True)
+        doc = {"id": "parent-1", "connectorId": "conn-1", "externalRecordId": "ext-parent", "recordGroupId": "rg-1", **parent}
+        child_doc = {"connectorId": "conn-1", "externalParentId": "ext-parent", "recordGroupId": "rg-1"}
+        tx_store.get_record_by_key = AsyncMock(side_effect=lambda key, **_k: doc if key == "parent-1" else child_doc)
+        tx_store.get_records_by_parent = AsyncMock(return_value=[self._child("child-1")])
+        stored = MagicMock(parent_external_record_id=None, record_group_id=doc["recordGroupId"], is_placeholder=False)
+        stored.id = "parent-1"
+        tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        tx_store.batch_update_nodes = AsyncMock(return_value=True)
+        tx_store.delete_inherit_permissions_relation_record = AsyncMock()
+        edges = {("child-1", "parent-1")} | ({("parent-1", doc["recordGroupId"])} if parent_inherits else set())
+        tx_store.get_edge = AsyncMock(side_effect=lambda f, _fc, t, *_a, **_k: {"_from": f} if (f, t) in edges else None)
+
+        if path == "single":
+            orphans = await proc._collect_orphans(tx_store, doc, "parent-1")
+            await proc._reparent_orphans(tx_store, orphans, "conn-1")
+        elif path == "cascade":
+            root_of_child, above_root = {"child-1": "parent-1"}, {"parent-1": None}
+            from_above = await proc._roots_with_access_from_above(tx_store, "conn-1", above_root)
+            await proc._reparent_orphans(tx_store, proc._with_surviving_parents(
+                [{"record_id": "child-1", "record_group_id": "rg-1", "inherits": True}], root_of_child, above_root, {"parent-1"}, from_above,
+            ), "conn-1")
+        else:
+            proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+            await proc.on_records_detached_from_parent(["child-1"])
+
+        inherits = tx_store.create_inherit_permissions_relation_record_group
+        assert [c.args for c in inherits.await_args_list] == ([("child-1", "rg-1")] if kept else [])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unread", ["child edge", "parent edge", "parent"])
+    @pytest.mark.parametrize("path", ["single", "cascade", "detached"])
+    async def test_a_read_that_fails_stops_the_delete_before_the_child_is_filed_without_its_readers(
+        self, path: str, unread: str,
+    ) -> None:
+        """As the stores answer a failed read: it raises when asked to, and otherwise reads as nothing there."""
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc._unlicensed = AsyncMock(return_value=True)
+        docs = {
+            "parent-1": {"id": "parent-1", "connectorId": "conn-1", "externalRecordId": "ext-parent", "recordGroupId": "rg-1"},
+            "child-1": {"connectorId": "conn-1", "externalParentId": "ext-parent", "recordGroupId": "rg-1"},
+        }
+
+        def failed(raise_on_error: bool) -> None:
+            if raise_on_error:
+                raise ConnectionError("the graph did not answer")
+
+        def edge(from_id: str, *_a: object, raise_on_error: bool = False) -> dict | None:
+            if {"child-1": "child edge", "parent-1": "parent edge"}[from_id] == unread:
+                return failed(raise_on_error)
+            return {"_from": from_id}
+
+        def document(key: str, *, raise_on_error: bool = False) -> dict | None:
+            return failed(raise_on_error) if key == "parent-1" and unread == "parent" else docs[key]
+
+        tx_store.get_edge = AsyncMock(side_effect=edge)
+        tx_store.get_record_by_key = AsyncMock(side_effect=document)
+        tx_store.get_records_by_parent = AsyncMock(return_value=[self._child("child-1")])
+        stored = MagicMock(parent_external_record_id=None, record_group_id="rg-1", is_placeholder=False)
+        stored.id = "parent-1"
+        tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        async def run() -> None:
+            if path == "single":
+                await proc._collect_orphans(tx_store, docs["parent-1"], "parent-1")
+            elif path == "cascade":
+                _, above_root = await proc._records_above_survivors(tx_store, ["parent-1"], "conn-1")
+                await proc._roots_with_access_from_above(tx_store, "conn-1", above_root)
+            else:
+                await proc.on_records_detached_from_parent(["child-1"])
+
+        # The single delete is given the parent's document, and a cascade cuts no child itself.
+        if (path, unread) in {("single", "parent"), ("cascade", "child edge")}:
+            await run()
+            return
+        with pytest.raises(ConnectionError):
+            await run()
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["single", "cascade", "reparent", "detached", "attached"])
+    async def test_whether_access_is_copied_is_read_on_the_open_transaction(self, path: str) -> None:
+        """A read beside it would hold a second connection while the first waits."""
+        proc, tx_store = _make_processor(), _make_tx_store()
+        proc._reads_licence = True
+        proc.config_service.get_config = AsyncMock(return_value={"allowed": False})
+        beside = proc.data_store_provider.graph_provider.get_document = AsyncMock()
+        apps = {"conn-1": {"id": "conn-1", "scope": "team", "type": "SLACK WORKSPACE"}}
+        tx_store.get_nodes_by_field_in = AsyncMock(side_effect=lambda _c, _f, keys, **_k: [apps[k] for k in keys])
+        doc = {"id": "parent-1", "connectorId": "conn-1", "externalRecordId": "ext-parent", "recordGroupId": "rg-1",
+               "externalParentId": "ext-parent"}
+        tx_store.get_record_by_key = AsyncMock(return_value=doc)
+        tx_store.get_records_by_parent = AsyncMock(return_value=[self._child("child-1")])
+        stored = MagicMock(parent_external_record_id=None, record_group_id="rg-1", is_placeholder=False)
+        stored.id = "parent-1"
+        tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
+        tx_store.link_record_to_group = AsyncMock(return_value=1)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        if path == "single":
+            await proc._collect_orphans(tx_store, doc, "parent-1")
+        elif path == "cascade":
+            await proc._roots_with_access_from_above(tx_store, "conn-1", {"parent-1": None})
+        elif path == "reparent":
+            await proc._reparent_orphans(
+                tx_store, [{"record_id": "child-1", "record_group_id": "rg-1", "inherits": True}], "conn-1")
+        elif path == "detached":
+            await proc.on_records_detached_from_parent(["child-1"])
+        else:
+            await proc.on_records_attached_to_parent("parent-1", ["child-1"])
+
+        tx_store.get_nodes_by_field_in.assert_awaited_once_with(
+            CollectionNames.APPS.value, "_key", ["conn-1"], raise_on_error=True)
+        beside.assert_not_awaited()
+
+    def test_a_child_inherits_past_several_deleted_parents_only_when_each_added_nothing(self) -> None:
+        above = MagicMock()
+        above.id = "b"
+        orphan = {"record_id": "c", "record_group_id": "rg-1", "inherits": True}
+        for from_above, passed in (({"a": "rg-1", "b": "rg-1"}, True), ({"a": "rg-1"}, False), ({"b": "rg-1"}, False), ({}, False)):
+            placed = DataSourceEntitiesProcessor._with_surviving_parents(
+                [orphan], {"c": "a"}, {"a": above, "b": None}, {"a", "b"}, from_above)
+            assert placed[0]["access_from_above"] is passed, from_above
 
 
 class TestCascadeDeleteWriteConflict:
@@ -9818,7 +10055,7 @@ class TestSurvivorsFollowTheDeletedRecordsParent:
             "a-1": {"id": "a-1", "connectorId": "conn-1", "externalRecordId": "ext-a"},
             "b-1": self._deleted_doc(),
         }
-        tx_store.get_record_by_key = AsyncMock(side_effect=lambda key: docs.get(key))
+        tx_store.get_record_by_key = AsyncMock(side_effect=lambda key, **_k: docs.get(key))
         tx_store.delete_records_recursive = AsyncMock(return_value={
             "success": True, "deleted_records": [{"record_id": "a-1"}, {"record_id": "b-1"}],
             "reparented": [{"record_id": "c-1", "record_group_id": "rg-1", "inherits": True}],
@@ -10034,6 +10271,10 @@ class TestMovesAgainstTheTransactionCache:
                     return row
             return None
 
+        async def get_records_by_connector_external_ids(connector_id, external_ids, transaction=None, visibility=None) -> dict:
+            found = {e: await get_record_by_external_id(connector_id, e) for e in external_ids}
+            return {e: row for e, row in found.items() if row is not None}
+
         async def batch_upsert_records(records, transaction=None, release_trashed_external_ids=False):
             for r in records:
                 row = graph.rows.get(r.id) or SimpleNamespace(id=r.id, connector_id=r.connector_id)
@@ -10045,6 +10286,7 @@ class TestMovesAgainstTheTransactionCache:
                 graph.rows.pop(key, None)
 
         graph.get_record_by_external_id = get_record_by_external_id
+        graph.get_records_by_connector_external_ids = get_records_by_connector_external_ids
         graph.batch_upsert_records = batch_upsert_records
         graph.delete_nodes = delete_nodes
         graph.get_edges_from_node = AsyncMock(return_value=[])

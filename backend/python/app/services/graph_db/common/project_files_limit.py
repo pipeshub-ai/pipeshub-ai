@@ -8,7 +8,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.models.permission import read_role
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
 HOLDERS = (CollectionNames.USERS.value, CollectionNames.TEAMS.value, CollectionNames.ORGS.value)
 _RANK = {"READER": 1, "WRITER": 2, "OWNER": 3}
@@ -30,20 +30,18 @@ class Limit(NamedTuple):
     owned: bool      # whether the owner the project names holds the role
 
 
-def limit_grants(held: Sequence[HeldGrant], users: Mapping[str, str], team_ids: Collection[str]) -> Limit:
+def limit_grants(held: Sequence[HeldGrant], users: Mapping[str, str], teams: Mapping[str, str]) -> Limit:
     owned = any(
         g.collection == CollectionNames.USERS.value and read_role(g.role) == "OWNER" and users.get(g.holder or "") == "OWNER" for g in held)
     # Without a named owner nobody is waited for.
     waits = not owned and "OWNER" in users.values()
+    gives = {CollectionNames.USERS.value: users, CollectionNames.TEAMS.value: teams}
     out = Limit([], [], 0, owned)
     left = 0
     for g in held:
-        if g.collection == CollectionNames.TEAMS.value:
-            if g.holder not in team_ids:
-                out.remove.append(g.ref)
-            continue
-        allowed = users.get(g.holder or "") if g.collection == CollectionNames.USERS.value else None
+        allowed = gives.get(g.collection, {}).get(g.holder or "")
         role = read_role(g.role)
+        # No role: a team's grant from before teams had one, which only reads.
         if allowed is not None and (not role or _RANK.get(role, 9) <= _RANK[allowed]):
             continue
         # A collection keeps an owner until the named one has the grant, but only a user of its organization.

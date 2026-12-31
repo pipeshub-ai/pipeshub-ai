@@ -27,10 +27,21 @@ describe('document write state is hidden', () => {
     expect(JSON.stringify(row.toObject())).to.not.contain('writers');
   });
 
+  const codeOf = (file: string): string =>
+    readFileSync(join(repoDir, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
   it('F15c: the Mongo repository has no raw read that would bypass select:false', () => {
-    const src = readFileSync(join(repoDir, 'mongo.ts'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    const src = codeOf('mongo.ts');
     expect(src, 'aggregate( returns documents without the schema').to.not.match(/\.aggregate\(/);
     expect(src, 'a raw collection read').to.not.match(/\.collection\b/);
+  });
+
+  it("the walk over a connector's rows reads them raw, so it names the fields it takes, and neither of these", () => {
+    const src = codeOf('connector-rows/mongo.ts');
+    expect(src, 'aggregate( returns documents without the schema').to.not.match(/\.aggregate\(/);
+    expect(src.match(/\.find\w*\b/g), 'one place reads').to.deep.equal(['.find']);
+    expect(src, 'with the fields its caller names').to.match(/\.find<ConnectorRow>\(filter, \{\s*projection: fields,/);
+    expect(src).to.not.match(/writeSeq|\bwriters\b/);
   });
 
   it('PostgreSQL: the row mapper names neither column', () => {

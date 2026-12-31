@@ -16,6 +16,7 @@ export const DATA_KEY_AND_WORKSPACE_TABLES: DocTableSpec[] = [
   {
     collection: 'agentHarnessDataKeys',
     table: 'harness.data_keys',
+    regionStamped: true,
     orgPath: 'orgId',
     key: [{ col: 'kid', path: '_id', kind: 'text' }],
     idCol: 'kid',

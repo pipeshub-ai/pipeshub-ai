@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 from app.config import file_types
 from app.modules.entity_resolution.models import ResolutionMode
+from app.modules.indexing.derived_data import text_of
 from app.modules.named_entities.coref import link_short_forms
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.domain.models import NamedEntityExtraction, model_failed
@@ -200,6 +201,7 @@ async def persist_named_entities(
         embeddable = await writer.write(
             record.org_id, record.id, resolved, retry_due=retry_due,
             connector_id=getattr(record, "connector_id", None), record_group_id=getattr(record, "record_group_id", None),
+            text=text_of(getattr(record, "connector_name", None), getattr(record, "external_revision_id", None)),
         )
         if snapshot_out is not None:
             snapshot_out.update(mention_snapshot(record.org_id, resolved, get_epoch_timestamp_in_ms()))

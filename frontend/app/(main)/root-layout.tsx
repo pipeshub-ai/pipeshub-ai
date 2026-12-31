@@ -44,6 +44,10 @@ import { useInboxLive } from '@/lib/harness-jobs/use-inbox-live'
 import ChatSidebar from './chat/sidebar'
 import { isChatRailPath } from './chat/sidebar/chat-rail-routes'
 import { LostScriptWatch, RouteLoadingCover, SidebarSlot } from './components/route-loading'
+import { pageOpens } from '@/lib/utils/page-opening'
+
+// Before anything in the app mounts, so what its first screen does not show waits (`whenPageSettled`).
+pageOpens()
 
 // Extra pixels beyond sidebarWidth needed to accommodate the "More Chats"
 // secondary panel that SidebarBase adds when open (it widens the cluster).

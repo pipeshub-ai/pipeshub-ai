@@ -45,7 +45,7 @@ ORPHAN_SWEEP_COLLECTIONS: tuple[str, ...] = (*sorted(TAXONOMY_COLLECTIONS), PEOP
 #: Node fields a provider returns for each row (plus ``id`` and ``blocking``).
 ORPHAN_FIELDS: tuple[str, ...] = (
     "createdAtTimestamp", "updatedAtTimestamp", "isActive", "connectorStub", "kind", "isDeleted", "deletedAt",
-    "mergedInto",
+    "mergedInto", "pushAddress",
 )
 
 
@@ -80,6 +80,8 @@ def pick_orphans(
     for row in rows:
         written = _last_written(row)
         if written is None or written >= older_than_ms or (row.get("blocking") or 0) > 0:
+            continue
+        if collection == PEOPLE and row.get("pushAddress"):     # a pen of a custom source (``push_rows.py``)
             continue
         if collection in TAXONOMY_COLLECTIONS and (row.get("mergedInto") or row.get("isMergeWinner")):
             continue
@@ -164,8 +166,10 @@ async def sweep_orphan_page(
     """The body of ``IGraphDBProvider.delete_orphan_nodes``: one page, see there."""
     check_orphan_collection(collection)
     filters, owned = _owned(org_id, collection)
+    # The first page is read from the empty key: with a key to start after, the (orgId, id) index gives the page in order. Without one Neo4j
+    # read and sorted every node of the organisation.
     rows = await graph.get_documents_paginated(
-        collection, limit=limit, filters=filters, sort_field="_key", after_key=after_key,
+        collection, limit=limit, filters=filters, sort_field="_key", after_key=after_key or "",
         return_fields=["_key", *ORPHAN_FIELDS], raise_on_error=True,
     )
     page = empty_page()

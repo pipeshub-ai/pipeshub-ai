@@ -1349,6 +1349,55 @@ async def test_hidden_allow_criterion_keeps_the_stored_kb_grants(servicenow_conn
     assert servicenow_connector.full_sync_coverage().complete is False
 
 
+def _hide_mtom_row(inst: Instance, table: str, kb: str) -> dict[str, list[dict[str, Any]]]:
+    """The instance's tables, with an ACL on the rows of ``table`` that belong to ``kb``."""
+    tables = inst.tables()
+    tables[table] = [{**r, "_acl_hidden": r["kb_knowledge_base"] == kb} for r in tables[table]]
+    return tables
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ["kb_uc_cannot_read_mtom", "kb_uc_cannot_contribute_mtom"])
+async def test_hidden_kb_deny_row_writes_no_grants_for_that_kb_only(servicenow_connector, table) -> None:
+    # The table still shows the other KB's row, so its listing is short, not unreadable.
+    inst = Instance()
+    _people(inst)
+    team = inst.crit("c-team", user="hr,eng")
+    deny = inst.crit("c-u-hr", user="hr")
+    for kb in ("kb-a", "kb-b"):
+        inst.kb(kb, **({"can": (team,), "cannot": (deny,)} if table == "kb_uc_cannot_read_mtom"
+                       else {"contribute": (team,), "cannot_contribute": (deny,)}))
+    graph = _connector(servicenow_connector, inst)
+    inst.fake.tables = _hide_mtom_row(inst, table, "kb-a")
+
+    await servicenow_connector.run_sync()
+
+    assert "kb-a" not in graph.group_grants
+    assert "hr" not in graph.kb_readers("kb-a")
+    assert graph.kb_readers("kb-b") == {"eng"} | PRIV
+    assert servicenow_connector.full_sync_coverage().complete is False
+
+
+@pytest.mark.asyncio
+async def test_hidden_kb_allow_row_keeps_the_stored_grants_and_opens_nothing(servicenow_connector) -> None:
+    # Without its hidden Can Read row the KB would pass for one with no criteria, open to everyone here.
+    inst = Instance()
+    _people(inst)
+    inst.kb("kb-a", can=(inst.crit("c-u-hr", user="hr"),))
+    inst.kb("kb-b", can=(inst.crit("c-u-eng", user="eng"),))
+    graph = _connector(servicenow_connector, inst, block=False)
+    await _sync(servicenow_connector, inst)
+    stored = graph.group_grants["kb-a"]
+    assert graph.kb_readers("kb-a") == {"hr"} | PRIV
+
+    inst.fake.tables = _hide_mtom_row(inst, "kb_uc_can_read_mtom", "kb-a")
+    await servicenow_connector.run_sync()
+
+    assert graph.group_grants["kb-a"] is stored
+    assert graph.kb_readers("kb-b") == {"eng"} | PRIV
+    assert servicenow_connector.full_sync_coverage().complete is False
+
+
 @pytest.mark.asyncio
 async def test_hidden_group_that_is_kept_makes_the_full_sync_incomplete(servicenow_connector) -> None:
     inst = Instance()

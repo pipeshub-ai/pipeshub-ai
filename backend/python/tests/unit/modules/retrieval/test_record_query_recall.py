@@ -13,6 +13,7 @@ import pytest
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import recall
+from app.modules.retrieval.record_query.evaluate import settle
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
 from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
@@ -32,6 +33,7 @@ def _row(key: str, *, assignee: str | None = None, status: str | None = "OPEN", 
         "virtualRecordId": vid or f"v-{key}", "createdAt": 1, "updatedAt": 1,
         "ticket": {"status": status} if status else None,
         "people": [{"role": "ASSIGNED_TO", "id": assignee, "name": assignee}] if assignee else [],
+        "assigneeStated": assignee is not None,
         "organizations": [], "links": [],
     }
 
@@ -149,6 +151,30 @@ async def test_a_hit_the_mention_did_not_find_is_possible(readable: set[str]) ->
     assert [r["_key"] for r in check.possible] == ["r2"]
 
 
+async def test_a_hit_of_a_type_that_never_has_the_field_is_no_possible_match(readable: set[str]) -> None:
+    file = {**_row("file"), "recordType": "FILE", "ticket": None}
+    rows = [file, {**file, "_key": "mail", "recordType": "MAIL"}, _row("ticket")]
+    readable.update(r["_key"] for r in rows)
+    labels = {"field": "labels", "in": ["urgent"]}
+    for where in ([labels], [{"not": labels}], [labels, {"organization": {"ids": ["o"]}}]):
+        check = await recall.reconcile(_Graph(rows), CONTEXT, _result(_query(where), set()), [r["_key"] for r in rows])
+        # A mail's labels are stored and not read, and the ticket was stored before they were: both may match.
+        assert (sorted(r["_key"] for r in check.possible), check.dropped) == (["mail", "ticket"], 1), where
+    check = await recall.reconcile(
+        _Graph(rows), CONTEXT, _result(_query([{"any_of": [labels, {"organization": {"ids": ["o"]}}]}]), set()), ["file"])
+    assert [r["_key"] for r in check.possible] == ["file"]
+
+
+async def test_a_hit_that_may_still_match_by_a_person_the_graph_did_not_link_is_possible(readable: set[str]) -> None:
+    """Labels are not kept of files, but search reads a missing person as not known, where a count reads a miss."""
+    file = {**_row("file"), "recordType": "FILE", "ticket": None}
+    readable.add("file")
+    query = _query([{"any_of": [{"field": "labels", "in": ["urgent"]}, {"person": {"role": "assignee", "ids": ["ravi"]}}]}])
+    assert settle(query.where, file).value is False
+    check = await recall.reconcile(_Graph([file]), CONTEXT, _result(query, set()), ["file"])
+    assert [r["_key"] for r in check.possible] == ["file"] and check.dropped == 0
+
+
 async def test_the_log_carries_counts_and_the_correlation_id_never_content(
     readable: set[str], caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -243,17 +269,45 @@ class TestARoleTheRecordTypeNeverCarries:
     """A hit of a type whose connector never gives that type the role cannot
     have lost the edge, so it is a miss, not a possible match for the judge."""
 
-    def _query(self) -> RecordQuery:
-        return _query([{"person": {"role": "assignee", "name": "Ravi"}}])
+    def _query(self, **person: str) -> RecordQuery:
+        return _query([{"person": {"role": "assignee", "name": "Ravi", **person}}])
 
-    async def test_a_mail_is_a_miss_and_an_unassigned_ticket_stays_possible(self, readable: set[str]) -> None:
-        rows = [_row("ticket"), _mail("mail")]
-        readable.update({"ticket", "mail"})
-        graph = _CarrierGraph(rows, {"zd": frozenset({"TICKET:ASSIGNED_TO"}), "gm": frozenset({"MAIL:AUTHORED_BY"})})
-        result = _result(self._query(), set())
+    async def _possible(self, readable: set[str], query: RecordQuery, carriers: frozenset[str] | None) -> list[str]:
+        """Of a mail, a ticket nobody is assigned to and one somebody else is, those a hit of search stays possible for."""
+        rows = [_row("nobody"), _row("other", assignee="ann"), _mail("mail")]
+        readable.update({"nobody", "other", "mail"})
+        result = _result(query, set())
         result.connector_ids = ["zd", "gm"]
-        check = await recall.reconcile(graph, CONTEXT, result, ["ticket", "mail"])
-        assert [r["_key"] for r in check.possible] == ["ticket"]
+        graph = _CarrierGraph(rows, {"zd": carriers, "gm": frozenset({"MAIL:AUTHORED_BY"})})
+        check = await recall.reconcile(graph, CONTEXT, result, ["nobody", "other", "mail"])
+        return sorted(r["_key"] for r in check.possible)
+
+    async def test_a_mail_and_a_ticket_nobody_is_assigned_to_are_misses(self, readable: set[str]) -> None:
+        # Somebody else stays possible: several people may be assigned.
+        assert await self._possible(readable, self._query(), frozenset({"TICKET:ASSIGNED_TO"})) == ["other"]
+
+    @pytest.mark.parametrize("kind", ["TICKET", "PULL_REQUEST"])
+    async def test_only_a_record_whose_own_node_names_nobody_is_dropped(self, readable: set[str], kind: str) -> None:
+        """An assignee the sync could not link (a login without an email) has no edge; a record with no such node says nothing."""
+        stated = {"unlinked": True, "nobody": False, "silent": None}
+        readable.update(stated)
+        rows = [{**_row(key), "recordType": kind, "assigneeStated": said} for key, said in stated.items()]
+        result = _result(self._query(), set())
+        result.connector_ids = ["zd"]
+        graph = _CarrierGraph(rows, {"zd": frozenset({f"{kind}:ASSIGNED_TO"})})
+        check = await recall.reconcile(graph, CONTEXT, result, list(stated))
+        assert sorted(r["_key"] for r in check.possible) == ["silent", "unlinked"]
+
+    async def test_nobody_is_a_fact_only_where_the_connector_is_known_to_write_the_role(self, readable: set[str]) -> None:
+        assert await self._possible(readable, self._query(), None) == ["nobody", "other"]
+
+    @pytest.mark.parametrize("role", ["reviewer", "mentioned"])
+    async def test_nobody_in_another_role_or_in_any_stays_possible(self, readable: set[str], role: str) -> None:
+        """A text may name a reviewer the source holds no field for, and a mention is what search looks for."""
+        pairs = frozenset({"TICKET:ASSIGNED_TO", "TICKET:REVIEWED_BY", "TICKET:MENTIONED_IN"})
+        assert await self._possible(readable, self._query(role=role), pairs) == ["nobody", "other"]
+        anyone = _query([{"person": {"name": "Ravi"}}])
+        assert "nobody" in await self._possible(readable, anyone, pairs)
 
     async def test_until_a_connector_is_backfilled_its_hits_stay_possible_and_the_backfill_starts(
         self, readable: set[str],

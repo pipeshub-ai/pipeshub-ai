@@ -20,6 +20,12 @@ secretManagement.allowSeparateStoreSecrets=true: where the chart could not read 
 bundled MongoDB and Redis get the passwords the app reads.
 {{- end }}
 
+{{- if and .Values.arango.enabled (not .Values.neo4j.enabled) }}
+
+ArangoDB is planned to be removed in PipesHub 3.0. This release keeps working on every 2.x version. This chart cannot put
+the graph on PostgreSQL yet, so there is nothing to do now; do not switch the graph database, which copies nothing.
+{{- end }}
+
 `helm uninstall` keeps:
 {{- if include "pipeshub-ai.createSecrets" . }}
   - Secret {{ include "pipeshub-ai.fullname" . }}-secrets (secretKey and the store passwords)
@@ -338,6 +344,13 @@ Neo4j:
 Your application is accessible via the configured ingress:
 {{- range .Values.ingress.hosts }}
   {{ .host }}
+{{- end }}
+{{- $access := .Values.ingress.annotations | default dict }}
+{{- if and (eq (get $access "alb.ingress.kubernetes.io/scheme" | default "" | toString) "internet-facing") (not (get $access "alb.ingress.kubernetes.io/inbound-cidrs")) (not (get $access "alb.ingress.kubernetes.io/security-groups")) }}
+
+WARNING: the load balancer accepts connections from the whole internet. Limit it to
+the address ranges that need access with the annotation
+alb.ingress.kubernetes.io/inbound-cidrs (ingress.annotations).
 {{- end }}
 
 {{- end }}

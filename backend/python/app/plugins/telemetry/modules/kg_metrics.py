@@ -67,8 +67,8 @@ READ_CLASS_CACHE = METRICS_BACKEND.counter("pipeshub_kg_class_cache_total", "Con
 
 READ_CLASS_CACHE_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_class_cache_clauses", "Clauses of connector classes this process keeps, every connector", [])
 
-READ_ROOT_FACTS = METRICS_BACKEND.counter("pipeshub_kg_root_facts_total", "Root browses judged from kg's rows, by where the rows' facts came from (hit: all kept for the epoch; partial; "
-                                          "miss), facts read but not kept (full: past the cap), and kept facts a fresh read disagreed with (differ: PG_KG_ROOT_FACTS_VALIDATE)", ["result"])
+READ_ROOT_FACTS = METRICS_BACKEND.counter("pipeshub_kg_root_facts_total", "Look-ups of the facts a root browse is judged from (those of its groups, then the rest), by where they came from "
+                                          "(hit: all kept for the epoch; partial; miss), facts read but not kept (full: past the cap), and kept facts a fresh read disagreed with (differ: PG_KG_ROOT_FACTS_VALIDATE)", ["result"])
 
 READ_ROOT_FACTS_SIZE = METRICS_BACKEND.gauge("pipeshub_kg_root_facts_entries", "Root browse facts this process keeps, every connector", [])
 

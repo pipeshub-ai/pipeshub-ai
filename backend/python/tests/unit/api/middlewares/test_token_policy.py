@@ -29,6 +29,8 @@ class TestAcceptedServiceScopes:
                 "conversation:permissions",
                 # Node's erasure job (E7): a deleted conversation's artifacts.
                 "conversation:erase",
+                # Node asks for the custom source grants of a removed or changed account to be closed.
+                "push_door:close",
                 # "Continue privately" (SS3): artifact copies into the forker's conversation.
                 "conversation:fork",
                 # Node's agent-erasure sweeper (H5): whether an agent's delete committed.
@@ -50,6 +52,7 @@ class TestAcceptedServiceScopes:
                 # Node's projects: grants on a project's files.
                 "project-files:grant",
                 "entity:user:ensure",
+                "project-files:level",
                 # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes.
                 "memory:graph",
             }

@@ -242,6 +242,7 @@ class SyncTaskManager:
             already = error_class.logged_level(exc) is not None
             error_class.log_failure(
                 self.logger, "task.failed", exc, level=logging.DEBUG if already else None,
+                error_class=error_class.google_sign_in_class(exc),      # as sync_run.end, which LOG_LEVEL may have left out
                 task_label=self._label.lower(), task_key=key,
             )
         else:
@@ -255,3 +256,5 @@ class SyncTaskManager:
 # never cancel an in-flight sync.
 reindex_task_manager = SyncTaskManager(label="Reindex")
 code_edge_build_task_manager = SyncTaskManager(label="Code edge build")
+# Keyed by org and connector (EventService._handle_delete).
+connector_delete_task_manager = SyncTaskManager(label="Connector delete")

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from app.agent_loop_lib.agent import Agent
 from app.agent_loop_lib.agent.loops import ReActLoop
@@ -50,6 +51,7 @@ from app.agents.agent_loop.tool_approvals import (
 from app.agents.mcp.models import MCPToolInfo
 from app.utils.logger import log_record_fields
 from tests.support.config_double import bridge_cas_class
+from tests.support.mcp_tool_rule_layer import FakeLayer, install
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
@@ -69,7 +71,8 @@ class _Store:
     async def get_config(
         self, key: str, default: Any = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True,  # noqa: ANN401
     ) -> Any:  # noqa: ANN401
-        assert use_cache is False and keep_in_cache is False
+        assert use_cache is False
+        assert keep_in_cache is False or "/toolset-tool-rules/" not in key  # an instance's own record may be kept
         if self.reads_fail:
             # Like the real store: a failed read is the default unless the caller asks for the error.
             if raise_on_error:
@@ -1634,6 +1637,21 @@ class TestApprovalDecisionLines:
         assert first.decision_code == second.decision_code == "rules_unavailable"
         assert len([r for r in caplog.records if r.getMessage() == "tool_approval.rules_unavailable"]) == 1
 
+    @pytest.mark.parametrize("answer", ["allow", "block"])
+    async def test_dont_ask_again_keeps_a_block_set_meanwhile(self, answer: str) -> None:
+        store, mcp = _Store(), _Server()
+        await _ask(store, mcp)
+        pending = approvals.PendingCall.model_validate(store.pending()[0])
+        context = _context(store)
+        await approvals._rules_for(context, "mcp", "inst-1")  # what the request read, before the person's edit
+        meanwhile = {"delete_issue": "block", **({"create_issue": "block"} if answer == "allow" else {})}
+        await approvals.save_own_rules(store, ToolRules(tools=meanwhile), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        assert await approvals._remember(context, pending, answer) == ("block_kept" if answer == "allow" else "saved")  # type: ignore[arg-type]
+
+        kept = await approvals.load_own_rules(store, user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert kept.tools == {"delete_issue": "block", "create_issue": "block"}
+
     async def test_what_came_of_dont_ask_again(self, caplog: pytest.LogCaptureFixture) -> None:
         store, mcp = _Store(), _Server()
         await _ask(store, mcp)
@@ -1673,3 +1691,202 @@ class TestApprovalDecisionLines:
 
         rendered = caplog.text + " ".join(str(log_record_fields(r)) for r in caplog.records)
         assert "Login is broken" not in rendered
+
+
+class TestACallNobodyWasAskedAbout:
+    async def test_a_call_the_persons_saved_answer_let_through_is_told_as_allowed(self) -> None:
+        """After "Don't ask again" the tool runs without a card: only this event says that the reply acted."""
+        store, mcp = _Store(), _Server()
+        await approvals.save_own_rules(store, ToolRules(tools={"create_issue": "allow"}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        request = await _request(_context(store), mcp, _FILE_IT, _DONE)
+
+        assert len(mcp.calls) == 1
+        assert request.events.of(EventType.TOOL_CALL_ALLOWED) == [{"tool": "mcp_jira_create_issue", "tool_call_id": "c1"}]
+
+    async def test_a_call_waiting_on_its_card_is_not_told_and_its_answer_marks_it_once(self) -> None:
+        store, mcp = _Store(), _Server()
+        asked = await _request(_context(store), mcp, _FILE_IT, _DONE)
+        assert asked.events.of(EventType.TOOL_CALL_ALLOWED) == []
+
+        (blocked,) = asked.events.of(EventType.TOOL_BLOCKED)
+        answered = await _answer(store, mcp, blocked["approval"]["approvalId"], "allow")
+
+        assert len(mcp.calls) == 1
+        assert answered.events.of(EventType.TOOL_CALL_ALLOWED) == []
+        assert [s.get("approved") for s in answered.events.of(EventType.TOOL_CALL_START)][:1] == [True]
+
+
+# ---------------------------------------------------------------------------
+# An extra rule layer (`mcp_tool_rule_layer`): strictest wins
+# ---------------------------------------------------------------------------
+
+_V = approvals.Verdict
+_KIND_DEFAULT = {"write": _V(_ASK), "destructive": _V(_BLOCK, "default")}
+# (layer, own) -> verdict, watched; None in the layer column is today's behaviour.
+_PRECEDENCE: list[tuple[str | None, str | None, _V | None]] = [
+    (None, None, None), (None, _ALLOW, _V(_ALLOW)), (None, _ASK, _V(_ASK)), (None, _BLOCK, _V(_BLOCK, "own")),
+    (_ALLOW, None, _V(_ALLOW)), (_ALLOW, _ALLOW, _V(_ALLOW)), (_ALLOW, _ASK, _V(_ASK)), (_ALLOW, _BLOCK, _V(_BLOCK, "own")),
+    (_ASK, None, _V(_ASK, "layer")), (_ASK, _ALLOW, _V(_ASK, "layer")), (_ASK, _ASK, _V(_ASK, "layer")),
+    (_ASK, _BLOCK, _V(_BLOCK, "own")),
+    (_BLOCK, None, _V(_BLOCK, "layer")), (_BLOCK, _ALLOW, _V(_BLOCK, "layer")), (_BLOCK, _ASK, _V(_BLOCK, "layer")),
+    (_BLOCK, _BLOCK, _V(_BLOCK, "layer")),
+]
+
+
+def _decide_with(layer: str | None, own: str | None, kind: str = "write", **kwargs: Any) -> approvals.Verdict:  # noqa: ANN401
+    # No layer: called as before the layer existed.
+    extra = {"layer": layer} if layer is not None else {}
+    return decide(source="mcp", own=own, kind=kind, watched=kwargs.pop("watched", True), **extra, **kwargs)  # type: ignore[arg-type]
+
+
+class TestExtraRuleLayerPrecedence:
+    @pytest.mark.parametrize("kind", ["write", "destructive"])
+    @pytest.mark.parametrize("layer,own,expected", _PRECEDENCE)
+    def test_the_stricter_rule_wins(self, kind: str, layer: str | None, own: str | None, expected: _V | None) -> None:
+        assert _decide_with(layer, own, kind) == (expected or _KIND_DEFAULT[kind])
+
+    @pytest.mark.parametrize("kind,own,expected", [
+        ("read", None, _V(_ALLOW)), ("read", _ALLOW, _V(_ALLOW)), ("read", _ASK, _V(_ASK)), ("read", _BLOCK, _V(_BLOCK, "own")),
+        ("write", None, _V(_ASK)), ("write", _ALLOW, _V(_ALLOW)), ("write", _ASK, _V(_ASK)), ("write", _BLOCK, _V(_BLOCK, "own")),
+        ("destructive", None, _V(_BLOCK, "default")), ("destructive", _ALLOW, _V(_ALLOW)), ("destructive", _ASK, _V(_ASK)),
+        ("destructive", _BLOCK, _V(_BLOCK, "own")),
+    ])
+    def test_no_layer_rule_is_todays_decision(self, kind: str, own: str | None, expected: _V) -> None:
+        assert decide(source="mcp", own=own, kind=kind, watched=True, layer=None) == expected  # type: ignore[arg-type]
+
+    def test_an_unwatched_run_turns_a_layer_ask_into_block(self) -> None:
+        assert _decide_with(_ASK, None, watched=False) == _V(_BLOCK, "unattended")
+        assert _decide_with(_ALLOW, None, "destructive", watched=False) == _V(_ALLOW)
+
+    def test_the_approved_call_answers_a_layer_ask_but_not_a_layer_block(self) -> None:
+        assert _decide_with(_ASK, None, approved_call=True) == _V(_ALLOW)
+        assert _decide_with(_BLOCK, _ALLOW, approved_call=True) == _V(_BLOCK, "layer")
+
+    def test_a_project_chat_lifts_only_the_kinds_default(self) -> None:
+        assert _decide_with(_BLOCK, None, "destructive", enabled_on_project=True) == _V(_BLOCK, "layer")
+        assert _decide_with(_ASK, None, "destructive", enabled_on_project=True) == _V(_ASK, "layer")
+        assert _decide_with(_ALLOW, None, "destructive", enabled_on_project=True) == _V(_ALLOW)
+
+
+async def _save_own(store: _Store, tool: str, rule: str) -> None:
+    await approvals.save_own_rules(store, ToolRules(tools={tool: rule}), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+
+class TestTheGateWithAnExtraRuleLayer:
+    async def test_without_a_layer_the_gate_is_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, None)
+        ctx = await _gate(_context(), _adapter(read_only=False), title="Bug")
+        assert ctx.decision == PreDecision.ASK
+        assert ctx.pending_approval is not None and ctx.pending_approval.details["canRemember"] is True
+
+    async def test_a_layer_block_stops_a_call_the_person_allowed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        layer = install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _BLOCK}}))
+        store = _Store()
+        await _save_own(store, "create_issue", _ALLOW)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False))
+
+        assert ctx.decision == PreDecision.DENY and ctx.decision_code == "rule"
+        reason = ctx.decision_reason or ""
+        assert "blocked in the organization's tool approval rules" in reason and "an admin can change its rule" in reason
+        assert store.pending() == []
+        assert layer is not None and layer.read == ["inst-1"]
+
+    async def test_a_layer_allow_runs_a_deleting_tool_nobody_else_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"delete_issue": _ALLOW}}))
+        ctx = await _gate(_context(), _adapter(read_only=False, name="delete_issue"), key="X-1")
+        assert ctx.decision == PreDecision.ALLOW
+
+    @pytest.mark.parametrize("own", [None, _ALLOW])
+    async def test_a_layer_ask_offers_no_dont_ask_again(self, monkeypatch: pytest.MonkeyPatch, own: str | None) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _ASK}}))
+        store = _Store()
+        if own:
+            await _save_own(store, "create_issue", own)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False), title="Bug")
+
+        assert ctx.decision == PreDecision.ASK
+        assert ctx.pending_approval is not None and ctx.pending_approval.details["canRemember"] is False
+
+    async def test_the_persons_ask_under_a_layer_allow_still_offers_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _ALLOW}}))
+        store = _Store()
+        await _save_own(store, "create_issue", _ASK)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False), title="Bug")
+
+        assert ctx.pending_approval is not None and ctx.pending_approval.details["canRemember"] is True
+
+    @pytest.mark.parametrize("failure", ["store_down", "malformed"])
+    async def test_a_layer_that_cant_be_read_refuses_every_tool(self, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+        if failure == "malformed":
+            with pytest.raises(ValidationError) as raised:
+                ToolRules.model_validate({"tools": {"create_issue": "sometimes"}})
+            error: Exception = raised.value
+        else:
+            error = ConnectionError("the store is down")
+        install(monkeypatch, FakeLayer(error))
+        store = _Store()
+        await _save_own(store, "create_issue", _ALLOW)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False))
+
+        assert ctx.decision == PreDecision.DENY and ctx.decision_code == "rules_unavailable"
+
+    @pytest.mark.parametrize("returned", [None, {"tools": {}}])
+    async def test_a_layer_that_returns_no_rules_refuses_every_tool(self, monkeypatch: pytest.MonkeyPatch, returned: Any) -> None:  # noqa: ANN401
+        class _Loose(FakeLayer):
+            async def rules(self, config_service: Any, instance_id: str) -> Any:  # noqa: ANN401
+                return returned
+
+        install(monkeypatch, _Loose())
+        store = _Store()
+        await _save_own(store, "create_issue", _ALLOW)
+
+        ctx = await _gate(_context(store), _adapter(read_only=False))
+
+        assert ctx.decision == PreDecision.DENY and ctx.decision_code == "rules_unavailable"
+
+
+class TestAnsweringUnderAnExtraRuleLayer:
+    async def test_a_layer_block_set_since_the_card_was_shown_stops_the_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        layer = install(monkeypatch, FakeLayer())
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        assert layer is not None
+        layer.held = {"inst-1": {"create_issue": _BLOCK}}
+
+        answered = await _answer(store, mcp, approval_id, "allow")
+
+        assert mcp.calls == []
+        assert "blocked in the organization's tool approval rules" in _result_of(answered.sent[0]).content
+        (ended,) = answered.events.of(EventType.TOOL_CALL_END, "c1")
+        assert ended["status"] == ToolCallStatus.BLOCKED
+
+    async def test_a_layer_ask_is_answered_by_the_card_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _ASK}}))
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        # A client that sends "Don't ask again" though the card offered none.
+        await _answer(store, mcp, approval_id, "allow", remember=True)
+
+        assert mcp.calls == [{"tool": "create_issue", "title": "Login is broken"}]
+        # The person's Allow is saved, and stays inert: the next call asks again.
+        rules = await approvals.load_own_rules(store, user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert rules.tools == {"create_issue": "allow"}
+        again = await _gate(_context(store), _adapter(read_only=False), title="Login is broken")
+        assert again.decision == PreDecision.ASK
+        assert len(mcp.calls) == 1
+
+    async def test_deny_and_dont_ask_again_still_saves_the_persons_block(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, FakeLayer({"inst-1": {"create_issue": _ASK}}))
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+
+        await _answer(store, mcp, approval_id, "deny", remember=True)
+
+        rules = await approvals.load_own_rules(store, user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert rules.tools == {"create_issue": "block"}

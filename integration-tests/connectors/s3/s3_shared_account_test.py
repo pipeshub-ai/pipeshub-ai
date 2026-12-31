@@ -6,10 +6,14 @@ Runs against real AWS with the suite's S3 key and writes nothing to S3. The key
 must be able to list its buckets, read at least one, and be refused on at least
 one other; otherwise the module skips.
 
-  TC-SHARED-001  Only the readable buckets get a group; every object of them has a record
+Other suites write to these buckets meanwhile, each in a run folder of its own, so
+objects are compared through ``helper.shared_bucket``: every one that was there,
+unchanged, while a sync ran is checked, whoever wrote it.
+
+  TC-SHARED-001  Only the readable buckets get a group; every object of them has one record
   TC-SHARED-002  One notice of the sync names the buckets that were skipped, and one at set-up those
                  refused before the first readable bucket; no per-bucket notices
-  TC-SHARED-003  A forced full sync of unchanged objects keeps every record at version 0
+  TC-SHARED-003  A forced full sync of unchanged objects keeps every record, once, at version 0
   TC-SHARED-004  A record streams the object's bytes; its console link encodes the key
   TC-SHARED-005  A wrong secret is refused with AWS's own reason
   TC-SHARED-006  Bucket Names options page with AWS's own token and search with its Prefix
@@ -32,6 +36,7 @@ from botocore.exceptions import ClientError
 from connectors.s3.s3_storage_helper import S3StorageHelper
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import async_poll_until
+from helper.shared_bucket import files_to_count, in_run_folder, not_one_record, record_changes, steady_files
 from pipeshub_client import PipeshubClient  # type: ignore[import-not-found]
 
 logger = logging.getLogger("s3-shared-account-test")
@@ -39,21 +44,28 @@ logger = logging.getLogger("s3-shared-account-test")
 SYNC_TIMEOUT = 600
 
 
-def _bucket_access(storage: S3StorageHelper) -> tuple[dict[str, list[str]], list[str], list[str]]:
-    """Readable bucket -> its object keys, the buckets the key may list but not read, and which of
-    those AWS lists before the first readable one."""
+def _bucket_access(storage: S3StorageHelper) -> tuple[dict[str, dict[str, Any]], list[str], list[str]]:
+    """Readable bucket -> its object keys and their states, the buckets the key may list but not
+    read, and which of those AWS lists before the first readable one."""
     client = storage._client
-    readable: dict[str, list[str]] = {}
+    readable: dict[str, dict[str, Any]] = {}
     denied: list[str] = []
     listed = [bucket["Name"] for bucket in client.list_buckets().get("Buckets", [])]
     for name in listed:
         try:
-            readable[name] = storage.list_objects(name)
+            readable[name] = storage.object_states(name)
         except ClientError as e:
             if e.response.get("Error", {}).get("Code") != "AccessDenied":
                 raise
             denied.append(name)
     return readable, sorted(denied), sorted(takewhile(lambda name: name not in readable, listed))
+
+
+def _steady_since(storage: S3StorageHelper, listed: dict[str, dict[str, Any]]) -> set[str]:
+    """The files of the ``listed`` buckets that are still there and unchanged, by external id."""
+    steady = {file for bucket, then in listed.items() for file in steady_files(bucket, then, storage.object_states(bucket))}
+    assert steady, "no file of the readable buckets stayed unchanged, so there is nothing to compare the records with"
+    return steady
 
 
 def s3_storage_key(name: str) -> str:
@@ -111,6 +123,7 @@ async def shared_account(
             "connector_id": connector.connector_id,
             "instance_name": instance_name,
             "readable": readable,
+            "synced_files": _steady_since(s3_storage, readable),
             "denied": denied,
             "refused_first": refused_first,
         }
@@ -136,12 +149,8 @@ class TestS3SharedAccount:
             f"a bucket the key cannot read must not get an empty group; groups {sorted(groups)}, "
             f"readable {sorted(shared_account['readable'])}"
         )
-        for bucket, keys in shared_account["readable"].items():
-            for key in keys:
-                if key.endswith("/"):
-                    continue
-                record = await graph_provider.get_record_by_external_id(cid, f"{bucket}/{key}")
-                assert record is not None, f"{bucket}/{key} was listed by S3 but has no record"
+        wrong = not_one_record(shared_account["synced_files"], await graph_provider.fetch_record_external_ids(cid))
+        assert not wrong, f"files in S3 throughout the sync that do not have one record (file: records): {wrong}"
 
     async def test_tc_shared_002_one_notice_names_the_skipped_buckets(
         self, shared_account, pipeshub_client: PipeshubClient,
@@ -162,23 +171,30 @@ class TestS3SharedAccount:
             assert re.findall(r"([a-z0-9.-]+) \(AccessDenied\)", messages[at_setup]) == refused_first, messages[at_setup]
 
     async def test_tc_shared_003_a_full_resync_of_unchanged_objects_keeps_version_zero(
-        self, shared_account, pipeshub_client: PipeshubClient, graph_provider: GraphProviderProtocol,
+        self, shared_account, s3_storage: S3StorageHelper, pipeshub_client: PipeshubClient,
+        graph_provider: GraphProviderProtocol,
     ) -> None:
         cid, name = shared_account["connector_id"], shared_account["instance_name"]
         told = {n["_id"] for n in await _notices_of_first_sync(pipeshub_client, name)}
-        before = await graph_provider.count_records(cid)
+        before = await graph_provider.fetch_record_external_ids(cid)
+        listed = {bucket: s3_storage.object_states(bucket) for bucket in shared_account["readable"]}
         started = int(time.time() * 1000)
         pipeshub_client.resync_connector(cid, full_sync=True, connector_name="S3")
         finished = _wait_for_sync(pipeshub_client, cid, started)
 
         assert finished.get("lastSyncOutcome") == "succeeded", finished
-        assert await graph_provider.count_records(cid) == before
-        for bucket, keys in shared_account["readable"].items():
-            for key in (k for k in keys if not k.endswith("/")):
-                record = await graph_provider.get_record_by_external_id(cid, f"{bucket}/{key}")
-                assert record is not None and record.version == 0, (
-                    f"{bucket}/{key} is at version {getattr(record, 'version', None)} with unchanged content"
-                )
+        after = await graph_provider.fetch_record_external_ids(cid)
+        unchanged = _steady_since(s3_storage, shared_account["readable"])
+        listed_throughout = _steady_since(s3_storage, listed)
+        changes = record_changes(before, after, files_to_count(before, unchanged, listed_throughout))
+        assert not changes, f"the resync changed how many records a file or folder has (before, after): {changes}"
+        wrong = not_one_record(listed_throughout, after)
+        assert not wrong, f"files in S3 throughout the resync that do not have one record (file: records): {wrong}"
+        for file in sorted(unchanged):
+            record = await graph_provider.get_record_by_external_id(cid, file)
+            assert record is not None and record.version == 0, (
+                f"{file} is at version {getattr(record, 'version', None)} with unchanged content"
+            )
         # The same skipped buckets are not announced again.
         again = [n["title"] for n in _notices(pipeshub_client, name) if n["_id"] not in told]
         assert not again, f"the resync sent {again}"
@@ -188,9 +204,10 @@ class TestS3SharedAccount:
         graph_provider: GraphProviderProtocol,
     ) -> None:
         cid = shared_account["connector_id"]
-        bucket, keys = next((b, k) for b, k in sorted(shared_account["readable"].items()) if any(not x.endswith("/") for x in k))
-        key = next(k for k in keys if not k.endswith("/"))
-        record = await graph_provider.get_record_by_external_id(cid, f"{bucket}/{key}")
+        # Not from a run folder if there is another: its suite may delete the file at any moment.
+        file = min(shared_account["synced_files"], key=lambda f: (in_run_folder(f), f))
+        bucket, _, key = file.partition("/")
+        record = await graph_provider.get_record_by_external_id(cid, file)
         assert record is not None
 
         assert record.weburl == f"https://s3.console.aws.amazon.com/s3/object/{bucket}?prefix={quote(key, safe='/')}"

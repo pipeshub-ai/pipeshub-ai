@@ -17,6 +17,7 @@ import bisect
 import importlib
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -47,7 +48,7 @@ from app.utils.env_config import env_int
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from tree_sitter import Node, Parser
+    from tree_sitter import Node, Parser, Tree
 
 __all__ = ["LINE_LANGUAGES", "LINE_SPAN_MAX_LINES", "MAX_FILE_SIZE_BYTES", "decode_source", "parse_code"]
 
@@ -62,6 +63,10 @@ DEFAULT_MAX_FILE_SIZE_MB = 5
 # One limit for everything read as code or as plain text out of a repository:
 # the tree-sitter parse here and the text fallback for files with no grammar.
 MAX_FILE_SIZE_BYTES = max(1, env_int("CODE_FILE_MAX_SIZE_MB", DEFAULT_MAX_FILE_SIZE_MB)) * 1024 * 1024
+
+# A real file takes well under a second, one of MAX_FILE_SIZE_BYTES a few; only syntax the grammar cannot recover from takes longer.
+MAX_GRAMMAR_SECONDS = 10.0
+_PIECE_BYTES = 4096
 
 # Names that would otherwise bind a call to a user symbol of the same name.
 _BUILTIN_GLOBALS: dict[str, frozenset[str]] = {
@@ -165,6 +170,33 @@ def _get_parser(cfg: LanguageConfig) -> Parser:
             language = Language(getattr(module, cfg.ts_language_fn)())
             _PARSER_CACHE[cfg.name] = language
     return Parser(language)
+
+
+class _ParseTookTooLong(Exception):
+    """The grammar did not get through the file within ``MAX_GRAMMAR_SECONDS``."""
+
+
+def _grammar_tree(cfg: LanguageConfig, src: bytes) -> Tree:
+    """Read *src* with its grammar, within ``MAX_GRAMMAR_SECONDS`` of this thread's own CPU time (so a busy machine does
+    not shorten it): recovering from broken syntax can take far longer than linear time, in one call nothing can stop.
+
+    The grammar is handed the source a piece at a time. Past the limit the next piece is an end of file, which ends the
+    parse there. Asking for a piece also lets other threads run, which a parse of plain bytes never does. (The binding's
+    own ``progress_callback`` crashes the process when it cancels.)
+    """
+    parser = _get_parser(cfg)
+    deadline = time.thread_time() + MAX_GRAMMAR_SECONDS
+    late = False
+
+    def piece(offset: int, _point: object) -> bytes:
+        nonlocal late
+        late = late or time.thread_time() > deadline
+        return b"" if late else src[offset:offset + _PIECE_BYTES]
+
+    tree = parser.parse(piece)
+    if late:
+        raise _ParseTookTooLong
+    return tree
 
 
 def decode_source(raw: bytes) -> bytes:
@@ -276,6 +308,9 @@ def _name_of(node: Node, src: bytes, cfg: LanguageConfig) -> str | None:
     if named is not None and named.type == "qualified_identifier" and cfg.unwrap_declarator:
         # `struct ApiClient::TypeInterpretation<Int8> {` is TypeInterpretation, a member of ApiClient (_owner_of).
         return _qualified_parts(named, src)[-1].split("<", 1)[0].strip()
+    if named is not None and named.type == "scope_resolution":
+        # Ruby's compact `class Billing::Invoice` is Invoice, a member of Billing (_owner_of).
+        return _text(named, src).rpartition("::")[2]
     if named is not None and named.type == "template_type":
         # A C++ explicit specialization (`struct hash<ns::Boolean>`) is the template's own class, as indexed.
         named = _field(named, "name") or named
@@ -311,7 +346,10 @@ def _owner_of(node: Node, src: bytes) -> tuple[str, ...]:
     if receiver is not None:
         names = [c for c in _walk_types(receiver) if c.type == "type_identifier"]
         return (_text(names[0], src),) if names else ()
-    named = _field(node, "name") if node.type.endswith("_specifier") else None
+    named = _field(node, "name")
+    if named is not None and named.type == "scope_resolution":   # Ruby `class Billing::Invoice`
+        return tuple(part for part in _text(named, src).lstrip(":").split("::")[:-1] if part)
+    named = named if node.type.endswith("_specifier") else None
     if named is not None and named.type == "qualified_identifier":  # C++ `struct Outer::Inner<T> {`
         return tuple(part for part in _qualified_parts(named, src)[:-1] if part)
     cur = _field(node, "declarator")
@@ -350,7 +388,8 @@ def _body_of(node: Node, cfg: LanguageConfig) -> Node | None:
     for child in node.named_children:
         if child.type in cfg.body_fallback_child_types:
             return child
-    return None
+    own = languages.BODY_HANDLERS.get(cfg.name)
+    return own(node) if own is not None else None
 
 
 # --------------------------------------------------------------------------
@@ -589,8 +628,8 @@ def _heritage_ts(node: Node, src: bytes, out: list[PendingEdgeFact], idx: int) -
 
 
 def _java_type_name(node: Node, src: bytes) -> str:
-    """`List<Owner>` -> `List`, `a.b.Base` -> `Base`, `Owner[]` -> `Owner`."""
-    return _text(node, src).split("<")[0].split("[")[0].strip().rsplit(".", 1)[-1]
+    """`List<Owner>` -> `List`, `a.b.Base` -> `a.b.Base`, `Owner[]` -> `Owner`: the qualifier is kept."""
+    return _text(node, src).split("<")[0].split("[")[0].strip()
 
 
 def _heritage_go(node: Node, src: bytes, out: list[PendingEdgeFact], idx: int) -> None:
@@ -1765,13 +1804,15 @@ def _class_bindings(cls: Node, src: bytes) -> dict[str, int]:
 
 
 def _collect_type_table_java(root: Node, src: bytes, table: dict[str, str], cfg: LanguageConfig) -> None:
-    """`Owner owner`, as a field, a parameter or a local: calls on `owner` are on Owner."""
+    """`Owner owner`, as a field, a parameter or a local: calls on `owner` are on Owner. A type written qualified
+    (`ImmutableSet.Builder b`) keeps its qualifier under `kotlin.QUALIFIED` + the name (jvm.package_types)."""
+    written: dict[str, set[str]] = {}
     for node in _nodes_of_types(root, cfg, ("field_declaration", "local_variable_declaration", "formal_parameter", "spread_parameter")):
         if node.type in ("field_declaration", "local_variable_declaration", "formal_parameter",
                          "spread_parameter"):
             type_node = _field(node, "type")
             if type_node is not None:
-                type_name = _java_type_name(type_node, src)
+                qualifier, _, type_name = _java_type_name(type_node, src).rpartition(".")
                 names = ([_field(node, "name")] if node.type != "field_declaration"
                          and node.type != "local_variable_declaration"
                          else [_field(d, "name") for d in node.named_children
@@ -1779,6 +1820,10 @@ def _collect_type_table_java(root: Node, src: bytes, table: dict[str, str], cfg:
                 for name in names:
                     if name is not None and type_name[:1].isupper():
                         table.setdefault(_text(name, src), type_name)
+                        written.setdefault(type_name, set()).add(qualifier)
+    for type_name, qualifiers in written.items():
+        if qualifiers != {""}:   # one qualifier, else "" (written several ways): the package scope gives up
+            table[f"{languages.kotlin.QUALIFIED}{type_name}"] = qualifiers.pop() if len(qualifiers) == 1 else ""
 
 
 _GO_BUILTIN_TYPES = frozenset({
@@ -1825,7 +1870,8 @@ _TYPE_TABLE_HANDLERS = _with_languages({
     "go": _collect_type_table_go,
 }, languages.TYPE_TABLE_HANDLERS, "TYPE_TABLE_HANDLERS")
 # Type-table handlers whose receivers are typed by their own function's table before the file's.
-_FUNCTION_SCOPES = {"go": ("function_declaration", "method_declaration"), "cpp": ("function_definition",)}
+_FUNCTION_SCOPES = _with_languages({"go": ("function_declaration", "method_declaration"), "cpp": ("function_definition",)},
+                                   languages.FUNCTION_SCOPES, "FUNCTION_SCOPES")
 
 
 # --------------------------------------------------------------------------
@@ -3506,16 +3552,17 @@ def parse_code(source: bytes, language: str, *, cython_source: bool = False) -> 
 
     src = decode_source(source)
     try:
-        parser = _get_parser(cfg)
+        tree = _grammar_tree(cfg, src)
+        if cython_source and cfg.name == "python" and tree.root_node.has_error:
+            # Its Cython statements are masked in place; the walker still reads names and text from the file's
+            # bytes, at the same offsets.
+            masked = cython.mask(src)
+            if masked != src:
+                tree = _grammar_tree(cfg, masked)
     except ImportError:
         return ParsedFile(language=cfg.name, skipped_reason="grammar_unavailable")
-    tree = parser.parse(src)
-    if cython_source and cfg.name == "python" and tree.root_node.has_error:
-        # Its Cython statements are masked in place; the walker still reads names and text from the file's
-        # bytes, at the same offsets.
-        masked = cython.mask(src)
-        if masked != src:
-            tree = parser.parse(masked)
+    except _ParseTookTooLong:
+        return ParsedFile(language=cfg.name, skipped_reason="too_slow")  # read as plain text instead
 
     walker = _Walker(src, cfg)
     parsed = walker.walk(tree.root_node)

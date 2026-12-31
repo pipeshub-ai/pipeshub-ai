@@ -90,6 +90,8 @@ interface IMessageMetadata {
   reason?: string;
   /** A turn of another member copied into a fork: who said it, for the memory parts registry only. */
   partAuthorId?: string | null;
+  /** An answer copied from another chat: whether it ran an action there. */
+  ranAction?: 'yes' | 'unknown';
 }
 
 // Reference data item for follow-up queries (stores IDs that were in the response)
@@ -247,7 +249,7 @@ export interface IMessagePart {
   args?: string;
   /** Human-readable summary of `args`, computed server-side (see PipesHubToolSummarizer). */
   argsSummary?: string;
-  /** The call a person approved, run when they answered. */
+  /** A call a person approved on a card, or one that acts outside the chat and ran without a card. */
   approved?: boolean;
   /** How a call that waited for approval was settled (Python `tool_approvals.Outcome.answer`). */
   approvalAnswer?: 'allowed' | 'declined' | 'expired';
@@ -392,6 +394,11 @@ export interface IMessage {
    */
   sourcesGiven?: SourcesGiven;
   /**
+   * A question sent with what its Slack thread says, of which the row keeps the typed words (`storedQuestion`). Read
+   * with a row's label only, and never leaves the server. Absent on rows written before it was recorded.
+   */
+  carriedThread?: true;
+  /**
    * The run that wrote the row: the activity panel finds a durable run after a reload (UX5), the row's archived label
    * keeps it, and a file the run wrote names it.
    */
@@ -417,6 +424,8 @@ export interface IMessage {
    * read unless selected by name (it names sources a reader may not see).
    */
   label?: PipeshubTurnLabel;
+  /** Memory v2: the answer drew on nothing and may be served as the assistant's words (`markAnswerServable`). */
+  memoryServable?: unknown;
   /** Tools the agent had but the requester could not use on this turn; the answer ran without them. */
   unavailableTools?: IUnavailableTool[];
   /**

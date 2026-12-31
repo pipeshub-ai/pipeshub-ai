@@ -121,8 +121,8 @@ describe('an answer that states what its own search returned, without citing it'
     const run = await twoTurns()
     const answers = run.messages().filter((m) => m.messageType === 'bot_response')
     expect(answers.map((m) => m.sourcesRead)).to.deep.equal([
-      { recordIds: [PRIVATE], complete: true },
-      { recordIds: [PRIVATE], complete: true },
+      { recordIds: [PRIVATE], complete: true, memories: false },
+      { recordIds: [PRIVATE], complete: true, memories: false },
     ])
     expect(answers.map((m) => m.citations)).to.deep.equal([[], []])
   })

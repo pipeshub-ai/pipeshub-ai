@@ -1,5 +1,6 @@
 """The explorer service: answers in one shape, pages with opaque cursors, caps and redacts."""
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,7 @@ from app.modules.data_explorer.service import (
     decode_cursor,
     encode_cursor,
 )
+from harness_core.testing.virtual_time import on_virtual_time
 
 from .fakes import world
 
@@ -104,9 +106,11 @@ async def test_reading_on_past_masked_matches_never_ends_in_a_timeout(monkeypatc
     assert 1 < reads < 10
 
 
+@on_virtual_time
 async def test_a_slow_first_read_leaves_less_time_to_read_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Both together stay inside the limit of the route, whose timeout is another answer."""
     monkeypatch.setattr("app.modules.data_explorer.service.READ_TIMEOUT_S", 1.3)
+    monkeypatch.setattr("app.modules.data_explorer.service.time", SimpleNamespace(monotonic=asyncio.get_running_loop().time))
     token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl"
 
     class Slow:

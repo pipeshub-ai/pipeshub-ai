@@ -6,10 +6,14 @@ The helper calls the Node.js storage service using the same scoped-JWT auth
 pattern as BlobStorage.
 """
 
-from collections.abc import Awaitable, Callable
+import asyncio
+import contextlib
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import aiohttp
 
@@ -24,6 +28,7 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.services.messaging.config import Topic
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
@@ -41,15 +46,37 @@ from app.utils.storage_path import (
 VIRTUAL_RECORD_PAGE_SIZE = 500
 RELOCATE_BATCH_SIZE = 100
 _ROUTE_ABSENT = (HttpStatusCode.NOT_FOUND.value, 405)
+# Answered by a proxy: the storage service may still be at work on the request.
+_NOT_FROM_STORAGE = (502, 504)
+
+# One entry per handover under way, ``{directory}{org}/{id}``, from before the records that hold the content are read until
+# storage has answered. A connector's release waits for the ones it finds: they may have picked a record the connector
+# still had, and a copy that arrives after the release listed the connector's storage would be deleted with it.
+HANDOVER_DIRECTORY = "/services/storageRelease/handover/"
+# An entry whose process died, or whose request was never answered, expires after this long. The request goes out within
+# the first ``HANDOVER_PREPARE_SECONDS`` and is given up after 300 s (aiohttp's default), so storage has time to end it.
+HANDOVER_TTL_SECONDS = 600
+HANDOVER_PREPARE_SECONDS = 240.0
+HANDOVER_POLL_SECONDS = 1.0
 
 
 class StorageHandoverError(Exception):
     """Shared content could not be handed over, so nothing may be deleted."""
 
 
+class StorageDeleteRunning(Exception):
+    """Storage is still deleting the connector's files. Nothing failed: it goes on by itself, and a later call joins it."""
+
+
+def _text_of(exc: Exception) -> str:
+    """What the error says, or its type: a timeout says nothing."""
+    return str(exc) or type(exc).__name__
+
+
 @dataclass
 class StorageReleaseResult:
     completed: bool = False
+    running: bool = False  # not completed and nothing failed: storage goes on deleting by itself
     listed: int = 0
     handed_over: int = 0
     failed: int = 0
@@ -57,10 +84,31 @@ class StorageReleaseResult:
     reason: str | None = None
 
 
-def choose_storage_owner(holders: list[dict]) -> dict:
-    """Live holders before trashed ones, then the smallest key, so every run
-    picks the same owner."""
-    return min(holders, key=lambda h: (bool(h.get("isDeleted")), str(h.get("id"))))
+def choose_storage_owner(holders: list[dict], leaving: Collection[str] = ()) -> dict:
+    """Holders in a connector that stays before those in one of ``leaving``, then live
+    ones before trashed ones, then the smallest key, so every run picks the same owner."""
+    return min(holders, key=lambda h: (h.get("connectorId") in leaving, bool(h.get("isDeleted")), str(h.get("id"))))
+
+
+@dataclass
+class Handover:
+    """One handover under way (``StorageCleanupHelper.handing_over``)."""
+
+    begun: float
+    unanswered: bool = False  # a request went out and storage has not answered it
+
+    def sending(self) -> None:
+        if time.monotonic() - self.begun > HANDOVER_PREPARE_SECONDS:
+            raise StorageHandoverError("the handover took too long to prepare")
+        self.unanswered = True
+
+    def answered(self, status: int) -> None:
+        self.unanswered = status in _NOT_FROM_STORAGE
+
+    def failed(self, error: Exception) -> None:
+        """The request raised: one that could not connect never reached storage."""
+        if isinstance(error, aiohttp.ClientConnectorError):
+            self.unanswered = False
 
 
 # Node's cap on one missing-documents lookup (MAX_MISSING_DOCUMENT_IDS).
@@ -253,6 +301,7 @@ class StorageCleanupHelper:
             "Storage release started | org=%s connector=%s", org_id, connector_id
         )
         try:
+            await self._let_handovers_end(org_id, connector_id)
             after: str | None = None
             while True:
                 vrids, after = await self._list_connector_virtual_records(
@@ -266,11 +315,11 @@ class StorageCleanupHelper:
                 if not after:
                     break
         except Exception as e:
-            result.reason = f"handover could not run: {e}"
+            result.reason = f"handover could not run: {_text_of(e)}"
             self.logger.error(
                 "Storage release: handover could not run; storage kept | org=%s connector=%s "
                 "listed=%d handed_over=%d: %s",
-                org_id, connector_id, result.listed, result.handed_over, e,
+                org_id, connector_id, result.listed, result.handed_over, _text_of(e),
             )
             return result
 
@@ -285,12 +334,19 @@ class StorageCleanupHelper:
 
         try:
             result.deleted = await self.delete_connector_storage(org_id, connector_id)
+        except StorageDeleteRunning as e:
+            result.running, result.reason = True, _text_of(e)
+            self.logger.info(
+                "Storage release: storage is still deleting | org=%s connector=%s handed_over=%d",
+                org_id, connector_id, result.handed_over,
+            )
+            return result
         except Exception as e:
-            result.reason = f"storage delete failed: {e}"
+            result.reason = f"storage delete failed: {_text_of(e)}"
             self.logger.error(
                 "Storage release: delete failed after handover | org=%s connector=%s "
                 "handed_over=%d: %s",
-                org_id, connector_id, result.handed_over, e,
+                org_id, connector_id, result.handed_over, _text_of(e),
             )
             return result
 
@@ -324,40 +380,91 @@ class StorageCleanupHelper:
         nxt = body.get("next")
         return vrids, nxt if isinstance(nxt, str) and nxt else None
 
-    async def _hand_over_shared(
+    @contextlib.asynccontextmanager
+    async def handing_over(self, org_id: str) -> AsyncIterator[Handover]:
+        """Announces a handover while it runs (``HANDOVER_DIRECTORY``). Who holds the content must be read inside: only
+        then does a connector found there wait for the copy before it lists and deletes its storage."""
+        key = f"{HANDOVER_DIRECTORY}{org_id}/{uuid4().hex}"
+        handover = Handover(time.monotonic())
+        # The key is new, so "already there" is this call's own entry, written by a try whose answer was lost.
+        await self.config_service.create_config_if_absent(key, {"orgId": org_id}, ttl_seconds=HANDOVER_TTL_SECONDS)
+        try:
+            yield handover
+        finally:
+            if not handover.unanswered:
+                await self.config_service.delete_config(key)
+
+    async def _let_handovers_end(self, org_id: str, connector_id: str) -> None:
+        """Wait for the handovers under way in the org. One that begins later cannot pick this connector: its records
+        have left the graph. An entry nobody removes expires, so this always ends."""
+        under_way = list(await self.config_service.list_keys_in_directory(f"{HANDOVER_DIRECTORY}{org_id}/"))
+        if under_way:
+            self.logger.info(
+                "Storage release waits for %d handover(s) under way | org=%s connector=%s",
+                len(under_way), org_id, connector_id,
+            )
+        while under_way:
+            if await self.config_service.get_config(
+                under_way[-1], use_cache=False, keep_in_cache=False, raise_on_error=True,
+            ) is None:
+                under_way.pop()
+            else:
+                await asyncio.sleep(HANDOVER_POLL_SECONDS)
+
+    async def leaving_connectors(self, holders: list[dict]) -> set[str]:
+        """Of the connectors these records are in, those being deleted or gone. Raises when the graph cannot say."""
+        ids = {str(h["connectorId"]) for h in holders if h.get("connectorId")}
+        if len(ids) < 2:
+            return set()  # nothing to choose between
+        apps = await self.graph_provider.get_nodes_by_field_in(
+            CollectionNames.APPS.value, "id", sorted(ids), raise_on_error=True,
+        )
+        return ids - {str(a.get("id") or a.get("_key")) for a in apps if not is_app_deleting(a)}
+
+    async def _held_elsewhere(
         self, org_id: str, connector_id: str, vrids: list[str]
-    ) -> tuple[int, int]:
-        """(handed over, failed) for one page of the connector's virtual records."""
+    ) -> dict[str, list[dict]]:
+        """The records in other connectors that hold these, for each virtual record that has any."""
         holders = await self.graph_provider.get_virtual_record_holders(vrids, org_id)
-        moves: list[dict] = []
-        failed = 0
+        held: dict[str, list[dict]] = {}
         for vrid in vrids:
             others = [
                 h for h in holders.get(vrid) or []
                 if h.get("id") and h.get("connectorId") and h["connectorId"] != connector_id
             ]
-            if not others:
-                continue
-            owner = choose_storage_owner(others)
-            path = await self._owner_storage_path(owner)
-            if not path:
-                failed += 1
-                self.logger.warning(
-                    "Storage release: no storage path for holder %s of VRID %s | connector=%s",
-                    owner.get("id"), vrid, connector_id,
-                )
-                continue
-            move = {"virtualRecordId": vrid, "newPath": path, "connectorId": owner["connectorId"]}
-            if owner.get("recordGroupId"):
-                move["recordGroupId"] = owner["recordGroupId"]
-            moves.append(move)
+            if others:
+                held[vrid] = others
+        return held
 
-        moved = 0
-        for i in range(0, len(moves), RELOCATE_BATCH_SIZE):
-            batch = moves[i : i + RELOCATE_BATCH_SIZE]
-            done = await self._relocate(org_id, connector_id, batch)
-            moved += done
-            failed += len(batch) - done
+    async def _hand_over_shared(
+        self, org_id: str, connector_id: str, vrids: list[str]
+    ) -> tuple[int, int]:
+        """(handed over, failed) for one page of the connector's virtual records."""
+        shared = list(await self._held_elsewhere(org_id, connector_id, vrids))
+        moved = failed = 0
+        for i in range(0, len(shared), RELOCATE_BATCH_SIZE):
+            async with self.handing_over(org_id) as handover:
+                held = await self._held_elsewhere(org_id, connector_id, shared[i : i + RELOCATE_BATCH_SIZE])
+                leaving = await self.leaving_connectors([h for others in held.values() for h in others])
+                moves: list[dict] = []
+                for vrid, others in held.items():
+                    owner = choose_storage_owner(others, leaving)
+                    path = await self._owner_storage_path(owner)
+                    if not path:
+                        failed += 1
+                        self.logger.warning(
+                            "Storage release: no storage path for holder %s of VRID %s | connector=%s",
+                            owner.get("id"), vrid, connector_id,
+                        )
+                        continue
+                    move = {"virtualRecordId": vrid, "newPath": path, "connectorId": owner["connectorId"]}
+                    if owner.get("recordGroupId"):
+                        move["recordGroupId"] = owner["recordGroupId"]
+                    moves.append(move)
+                if moves:
+                    done = await self._relocate(org_id, connector_id, moves, handover)
+                    moved += done
+                    failed += len(moves) - done
         return moved, failed
 
     async def hand_over_after_record_delete(
@@ -379,6 +486,38 @@ class StorageCleanupHelper:
         could not, or when a holder's path cannot be read: that holder may be
         where the copy already is.
         """
+        if await self._misplaced_copy(org_id, virtual_record_id, deleted_record_id) is None:
+            return False
+        async with self.handing_over(org_id) as handover:
+            found = await self._misplaced_copy(org_id, virtual_record_id, deleted_record_id)
+            if found is None:
+                return False
+            current, owner, owner_path = found
+            # Storage moves only what the named connector's delete would take; the
+            # copy sits under its filing connector, which is not always this one.
+            parts = current.split("/")
+            from_connector = parts[1] if parts[0] == "records" and len(parts) > 2 else connector_id
+            move = {
+                "virtualRecordId": virtual_record_id,
+                "newPath": owner_path,
+                "connectorId": owner["connectorId"],
+            }
+            if owner.get("recordGroupId"):
+                move["recordGroupId"] = owner["recordGroupId"]
+            if not await self._relocate(org_id, from_connector, [move], handover):
+                raise StorageHandoverError(
+                    f"storage did not move VRID {virtual_record_id} to its new holder's folder"
+                )
+        self.logger.info(
+            "Shared copy of VRID %s handed over after a record delete (holder %s)",
+            virtual_record_id, owner.get("id"),
+        )
+        return True
+
+    async def _misplaced_copy(
+        self, org_id: str, virtual_record_id: str, deleted_record_id: str | None
+    ) -> tuple[str, dict, str] | None:
+        """Where the shared copy is, and the holder and path it belongs to; None when it can stay."""
         holders = [
             h for h in (
                 await self.graph_provider.get_virtual_record_holders([virtual_record_id], org_id)
@@ -388,43 +527,24 @@ class StorageCleanupHelper:
             if h.get("id") and h.get("connectorId") and h.get("id") != deleted_record_id
         ]
         if not holders:
-            return False
+            return None
         current = await self.current_content_path(org_id, virtual_record_id)
         if not current or current == f"records/{virtual_record_id}":
-            return False
-        owner = choose_storage_owner(holders)
+            return None
+        owner = choose_storage_owner(holders, await self.leaving_connectors(holders))
         # The owner first: it is where the copy usually already is.
         owner_path = ""
         for holder in [owner, *(h for h in holders if h is not owner)]:
             path = await self._owner_storage_path(holder)
             if path == current:
-                return False
+                return None
             if not path:
                 raise StorageHandoverError(
                     f"no storage path for holder {holder.get('id')} of VRID {virtual_record_id}"
                 )
             if holder is owner:
                 owner_path = path
-        # Storage moves only what the named connector's delete would take; the
-        # copy sits under its filing connector, which is not always this one.
-        parts = current.split("/")
-        from_connector = parts[1] if parts[0] == "records" and len(parts) > 2 else connector_id
-        move = {
-            "virtualRecordId": virtual_record_id,
-            "newPath": owner_path,
-            "connectorId": owner["connectorId"],
-        }
-        if owner.get("recordGroupId"):
-            move["recordGroupId"] = owner["recordGroupId"]
-        if not await self._relocate(org_id, from_connector, [move]):
-            raise StorageHandoverError(
-                f"storage did not move VRID {virtual_record_id} to its new holder's folder"
-            )
-        self.logger.info(
-            "Shared copy of VRID %s handed over after a record delete (holder %s)",
-            virtual_record_id, owner.get("id"),
-        )
-        return True
+        return current, owner, owner_path
 
     async def _owner_storage_path(self, owner: dict) -> str | None:
         # No flat fallback: a failed path lookup is retried rather than filing
@@ -441,15 +561,17 @@ class StorageCleanupHelper:
             record, self.graph_provider, logger=self.logger
         )
 
-    async def _relocate(self, org_id: str, connector_id: str, moves: list[dict]) -> int:
+    async def _relocate(self, org_id: str, connector_id: str, moves: list[dict], handover: Handover) -> int:
         """How many of ``moves`` Node handed over (or found nothing to move for)."""
         headers, nodejs_endpoint = await self._get_auth_headers_and_endpoint(org_id)
         url = f"{nodejs_endpoint}{Routes.STORAGE_RELOCATE_RECORDS.value}"
         session = await self._get_session()
+        handover.sending()
         try:
             async with session.post(
                 url, json={"fromConnectorId": connector_id, "moves": moves}, headers=headers
             ) as resp:
+                handover.answered(resp.status)
                 if resp.status in _ROUTE_ABSENT:
                     # A storage service older than this one: nothing can be handed over.
                     raise StorageHandoverError(
@@ -465,9 +587,10 @@ class StorageCleanupHelper:
         except StorageHandoverError:
             raise
         except Exception as e:
+            handover.failed(e)
             self.logger.warning(
                 "Storage release: relocate request failed | org=%s connector=%s moves=%d: %s",
-                org_id, connector_id, len(moves), e,
+                org_id, connector_id, len(moves), _text_of(e),
             )
             return 0
         asked = {m["virtualRecordId"] for m in moves}
@@ -573,7 +696,8 @@ class StorageCleanupHelper:
     ) -> int:
         """Delete all blobs and MongoDB storage documents for a connector.
 
-        Returns the number of storage documents deleted.
+        Returns the number of storage documents deleted. Raises StorageDeleteRunning
+        when storage is not done yet: a big connector takes longer than one call.
         """
         headers, nodejs_endpoint = await self._get_auth_headers_and_endpoint(
             org_id
@@ -584,6 +708,8 @@ class StorageCleanupHelper:
         )
         session = await self._get_session()
         async with session.delete(delete_url, headers=headers) as resp:
+            if resp.status == HttpStatusCode.ACCEPTED.value:
+                raise StorageDeleteRunning("storage is still deleting the connector's files")
             if resp.status != HttpStatusCode.SUCCESS.value:
                 error_text = await resp.text()
                 raise Exception(

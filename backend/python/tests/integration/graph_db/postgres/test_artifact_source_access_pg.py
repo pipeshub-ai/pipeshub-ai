@@ -10,13 +10,16 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db import artifact_source_access_support as cases
 from tests.integration.graph_db.authenticator_link_support import failing
 
+from .test_grants import in_org
 from .test_identity import w  # noqa: F401  (the fixture)
 
 if TYPE_CHECKING:
     import contextlib
+    from collections.abc import Callable
 
     from .test_access import World
 
@@ -57,6 +60,20 @@ async def test_a_record_this_organization_does_not_hold_opens_nothing(world: cas
     await cases.a_record_of_another_organization_opens_nothing(world)
 
 
+async def test_another_organization_s_record_under_the_same_ids_opens_nothing(
+    orgs: Callable[[], World], world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch,      # `orgs` first: it cleans up last, with no org bound
+) -> None:
+    """The other organization holds the same people and records by the same ids, and the source named here only there."""
+    org = orgs().org
+    with in_org(org), monkeypatch.context() as patch:      # its file store is gone again afterwards
+        there = cases.SourceWorld(world.graph, org, world.run, patch)
+        await there.graph.batch_upsert_nodes([{"id": org, "isActive": True, "accountType": "enterprise"}], CollectionNames.ORGS.value)
+        await there.seed(with_foreign=False)
+        await there.record("foreign")
+        assert await there.opens(await there.make(["foreign"]), there.maker)      # so nothing but the organization closes it here
+    await cases.a_record_of_another_organization_opens_nothing(world)
+
+
 async def test_the_files_page_follows_the_same_rule(world: cases.SourceWorld) -> None:
     await cases.the_files_page_follows_the_same_rule(world)
 
@@ -67,3 +84,15 @@ async def test_a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_n
 
 async def test_a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world: cases.SourceWorld) -> None:
     await cases.a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world, lambda: _owner_read_fails(world))
+
+
+async def test_of_several_files_of_a_name_the_one_written_to_last_is_taken(world: cases.SourceWorld) -> None:
+    await cases.of_several_files_of_a_name_the_one_written_to_last_is_taken(world)
+
+
+async def test_a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world: cases.SourceWorld) -> None:
+    await cases.a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world)
+
+
+async def test_a_file_is_found_by_name_with_one_read_a_hundred(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.a_file_is_found_by_name_with_one_read_a_hundred(world, monkeypatch)

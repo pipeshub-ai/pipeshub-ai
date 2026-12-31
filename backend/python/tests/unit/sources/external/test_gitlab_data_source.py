@@ -9,7 +9,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+import requests
+from gitlab import Gitlab
+from gitlab.exceptions import GitlabHttpError
 
+from app.sources.client.gitlab.gitlab import GitLabReadTimeout
 from app.sources.external.gitlab.gitlab_data_source import GitLabDataSource
 from tests.support.log_capture import logged_line
 
@@ -106,6 +110,13 @@ class TestGetUser:
         assert resp.success is True
         assert resp.data is mock_sdk.user
 
+    def test_fewer_attempts_are_passed_on_to_the_request(self) -> None:
+        sdk = Gitlab("https://gitlab.example.com", private_token="t")
+        with patch.object(sdk, "http_get", return_value={"id": 7, "username": "ann"}) as http_get:
+            resp = GitLabDataSource(sdk).get_user(max_retries=2)
+        assert resp.success is True and resp.data.id == 7
+        assert http_get.call_args.args == ("/user",) and http_get.call_args.kwargs["max_retries"] == 2
+
     def test_returns_user_by_id(self, data_source: GitLabDataSource, mock_sdk: MagicMock) -> None:
         user = MagicMock(id=42)
         mock_sdk.users.get.return_value = user
@@ -135,6 +146,27 @@ class TestGetProject:
         resp = data_source.get_project("missing/repo")
         assert resp.success is False
         assert "404" in resp.error
+
+
+class TestStatusOfAFailure:
+    @pytest.mark.parametrize(
+        ("error", "status"),
+        [
+            (GitLabReadTimeout("read timed out"), 504),
+            (requests.exceptions.ConnectTimeout("connect timed out"), 504),
+            (requests.exceptions.ConnectionError("refused"), None),
+            (GitlabHttpError("503: Service Unavailable", response_code=503), 503),
+            (RuntimeError("boom"), None),
+        ],
+        ids=["read-timeout", "connect-timeout", "refused", "answered-503", "other"],
+    )
+    def test_a_client_timeout_is_a_504_and_an_answer_keeps_its_own(
+        self, data_source: GitLabDataSource, mock_sdk: MagicMock, error: Exception, status: int | None,
+    ) -> None:
+        mock_sdk.projects.get.side_effect = error
+        resp = data_source.get_project("group/repo")
+        assert resp.success is False
+        assert resp.status_code == status
 
 
 class TestListProjects:

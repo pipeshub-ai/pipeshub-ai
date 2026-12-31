@@ -127,6 +127,7 @@ from app.sources.client.zammad.zammad import (
     ZammadClient,
 )
 from app.sources.external.zammad.zammad import ZammadDataSource
+from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Config path for Zammad connector
@@ -152,6 +153,8 @@ KB_LISTING_ASSET_TYPES = (
 ATTACHMENT_ID_PARTS_COUNT = 3
 KB_ANSWER_ATTACHMENT_PARTS_COUNT = 2
 TICKET_ID_LISTING_PAGE_SIZE = 50
+# The owner Zammad shows as "-": nobody is assigned.
+NO_OWNER_ID = 1
 # Held tickets counted per call. Elasticsearch's _count is exact at any size; a chunk
 # that comes up short is listed, so bigger means fewer counts but longer listings.
 TICKET_ID_COUNT_CHUNK = 1_000
@@ -1802,7 +1805,8 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 record_ids, f"{reason}; it is in group {ticket['group_id']}, which is not synced"
             )
         if f"group_{ticket['group_id']}" == held_in_group:
-            self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
+            # Just read back in the group it is stored in, and that group is what grants a ticket.
+            self.data_entities_processor.note_kept_records(self.connector_id, record_ids, access_read=True)
             return True
         await self.data_entities_processor.on_new_records(await self._ticket_records(ticket))
         return True
@@ -2053,7 +2057,10 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                         self.connector_id, external_record_id, raise_on_error=True
                     )
                     if stored is not None:
-                        self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
+                        # It is read through its ticket, which is written.
+                        self.data_entities_processor.note_kept_records(
+                            self.connector_id, [stored.id], access_read=True
+                        )
                         if kept is not None:
                             kept.add(external_record_id)
                     self.logger.warning(
@@ -2222,6 +2229,9 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
         creator_name = customer.get("name", "") if creator_email else ""
         assignee_email = owner.get("email", "")
         assignee_name = owner.get("name", "") if assignee_email else ""
+        # An owner outside the user list (inactive, no email) is not linked, but the ticket is not unassigned.
+        owner_id = ticket_data.get("owner_id")
+        unlinked_owner = [str(owner_id)] if owner_id and owner_id != NO_OWNER_ID and not owner else []
 
         # Parse timestamps
         created_at = self._parse_zammad_datetime(ticket_data.get("created_at", ""))
@@ -2269,6 +2279,7 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             type=ItemType.ISSUE,
             assignee=assignee_name,
             assignee_email=assignee_email,
+            assignee_source_id=unlinked_owner,
             creator_email=creator_email,
             creator_name=creator_name,
             inherit_permissions=True,
@@ -3351,7 +3362,13 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             elif record.record_type == RecordType.WEBPAGE:
                 content_bytes = await self._process_kb_answer_blockgroups_for_streaming(record)
             elif record.record_type == RecordType.FILE:
-                content_bytes = await self._process_file_for_streaming(record)
+                # An attachment's own bytes, not blocks.
+                return create_stream_record_response(
+                    iter([await self._process_file_for_streaming(record)]),
+                    filename=record.record_name,
+                    mime_type=record.mime_type,
+                    fallback_filename=record.external_record_id,
+                )
             else:
                 raise HTTPException(
                     status_code=HttpStatusCode.BAD_REQUEST.value,

@@ -11,17 +11,29 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import tempfile
 import uuid
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.connectors.core.base.content_cache import layout
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 CACHE_DIR_ENV = "PIPESHUB_CONNECTOR_CACHE_DIR"
+SCRATCH_ENV = "PIPESHUB_CONNECTOR_SCRATCH_DIR"
 
 
 def default_cache_root() -> Path:
     raw = os.environ.get(CACHE_DIR_ENV, "").strip()
     return Path(raw) if raw else Path(os.path.expanduser("~")) / "pipeshub-connector-cache"
+
+
+def default_scratch_root(environ: Mapping[str, str] = os.environ) -> Path:
+    """Where a sync keeps its index. Without a configured directory a private (0700) child of the temp directory: the temp directory
+    itself is shared (mode 1777), and ``RepoIndex`` refuses a directory other users can reach."""
+    return Path(environ.get(SCRATCH_ENV) or (Path(tempfile.gettempdir()) / f"pipeshub-git-scratch-{os.getuid()}"))
 
 
 class Tombstones:
@@ -89,3 +101,10 @@ class Tombstones:
 
     async def clear_delete_marks(self, org_id: str, connector_id: str) -> None:
         await asyncio.to_thread(self.remove, org_id, connector_id)
+
+    async def remove_deleted(self, org_id: str, connector_id: str) -> None:
+        # Deferred: the sweeper imports this module.
+        from app.connectors.core.base.content_cache.sweeper import Sweeper
+
+        if await asyncio.to_thread(Sweeper(self.cache).remove_deleted, org_id, connector_id):
+            await self.clear_delete_marks(org_id, connector_id)  # last: until the files are gone it tells a fetch to stop

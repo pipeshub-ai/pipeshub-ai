@@ -234,6 +234,28 @@ async def test_a_connector_purge_removes_them(graph, caller_txn: bool) -> None:
     assert await _values_of_org(provider, org) == 0
 
 
+@pytest.mark.parametrize("graph", ["arango"], indirect=True)
+async def test_values_built_from_a_read_before_a_connectors_delete_do_not_outlive_it(graph) -> None:
+    """On ArangoDB the values are a document of their own, and a write of them only reads the record. The delete takes a
+    connector's records a page at a time: each page has to meet such a write as a conflict, as any delete of a record does."""
+    provider, org = graph
+    (key,) = await _records(provider, org, 1)
+    await provider._ensure_record_values()
+    late = await provider.begin_transaction([], [attr_rev.RECORD_VALUES])
+    try:
+        assert await provider.http_client.execute_aql("RETURN DOCUMENT(@@records, @key) != null", {"@records": RECORDS, "key": key}, txn_id=late) == [True]
+        assert await provider._remove_keys(RECORDS, [key]) == 1      # what a page of the delete does; all of it can outlast the open transaction
+        with pytest.raises(Exception) as lost:
+            await provider.http_client.execute_aql(
+                "UPSERT {_key: @key} INSERT MERGE(@v, {_key: @key, orgId: @org, connectorId: @connector}) REPLACE @v IN @@values",
+                {"@values": attr_rev.RECORD_VALUES, "key": key, "org": org, "connector": _connector(org), "v": VALUES}, txn_id=late,
+            )
+        assert provider.is_write_conflict(lost.value), lost.value
+    finally:
+        await provider.rollback_transaction(late)
+    assert await _read_values(provider, org, key) is None
+
+
 async def test_the_org_erase_removes_them(graph) -> None:
     from app.services.graph_db.common.org_delete import sweep_org_page
 

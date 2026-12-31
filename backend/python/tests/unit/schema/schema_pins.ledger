@@ -1,5 +1,5 @@
 # Append-only ledger of every schema rule hash that has shipped, one "<table> <generation> <sha256>" per line.
-# Tables: records, record_groups, apps, agent_skills, agent_skill_versions. A generation is stamped on databases once released, so its hash must never change.
+# Tables: records, record_groups, apps, users, agent_skills, agent_skill_versions, mails. A generation is stamped on databases once released, so its hash must never change.
 # Add a line for each new generation. Never edit or delete an existing line; a change here is a rewrite and needs a reason in review.
 # One entry per line, no trailing comment. The file merges with merge=union (.gitattributes) and CI fails if a line already on the base branch is changed or removed.
 records 2 53cf2c2c1dd02fc6616e59bc8d67814a25887b4debf7f26399178514fa03b829
@@ -54,4 +54,14 @@ apps 16 6840a2a5b69ae2ad7b48b7369e52c42a5f22c440fcb3754a01c499e536471e5b
 records 23 876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857
 apps 17 6a628f3866e0f6132c0ee794557d2ac9bb35a5977b81179774096584d49c13b5
 apps 18 a18a7141db7c6413ebad6f7f821b32260c274ea56d8ad6da7937af9aebe35e18
+apps 19 775998681be994d9a97d899cea30b7859cec488af3c3c0327632899608598fb1
+apps 20 f2d5a3f30aa713dcd2ae67f2d148832a408d1330ae03411c71a813369d794dc7
 records 24 edddba1fe138fe81cae83495ed14ef0a84cf8d3a3c9a81ef22a216bc83a38151
+records 25 d63eef6d1bd5401a14626fd75b9763eb2b45aad163fdd38a78518e5bbf91cce7
+record_groups 5 f071595bd793614ba9c9800663995b4e92e172ff1f1cf5421a506bb91c2af301
+apps 21 6dd2e2e0048bac3b0182bec5a2c3ed4d5cb8c215784b4cf19f11826def1628c8
+users 1 8a54a12c050205082f6aaa89db09710350a807319fdaa173a768f023577c4131
+records 26 07218bcee9231afec2e8d0a3150fbe4734eac0f004f9f097c90ae1828b0b9013
+records 27 98ac9f8f889fbf5dd29171e14a97b09ec302643582e6b689b067ff3d4a6c6a0f
+apps 22 17bb4fcbb5d93c357d3c06279514930abdb414959b45423232435d443392ea4d
+mails 1 0c7f7e79bd226b5b37e062303df7d7fe1340323b79ed30c10c851268c0b66fec

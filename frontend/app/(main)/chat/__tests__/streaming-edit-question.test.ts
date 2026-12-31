@@ -306,6 +306,16 @@ describe('regenerating with an edited question', () => {
       expect(slot(slotId).composerRestore).toBe('Edited question');
     });
 
+    it('when it was sent without a connection', async () => {
+      const slotId = newSlot();
+      vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false);
+      fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+      await streamRegenerateForSlot(slotId, 'a1', MODEL, undefined, { query: 'Edited question' });
+
+      expect(slot(slotId).composerRestore).toBe('Edited question');
+    });
+
     it('to the box they were written in, when the answer is on a slot of its own', async () => {
       const answerSlot = newSlot();
       const box = useChatStore.getState().createSlot('conv-2');
@@ -439,6 +449,8 @@ describe('regenerating with an edited question', () => {
 
       expect(slot(slotId).regenerateFailure?.text).toBe('You cannot do this here.');
       expect(shown).not.toHaveBeenCalled();
+      expect(getThreadMessagePlainText(slot(slotId).messages[1])).toBe('old answer');
+      expect(slot(slotId).isStreaming).toBe(false);
     });
 
     it('a dropped connection says nothing: the run goes on at the server, and its answer takes the old one\'s place', async () => {

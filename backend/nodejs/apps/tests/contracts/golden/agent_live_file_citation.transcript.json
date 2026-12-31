@@ -104,7 +104,8 @@
           "live:00000000000000000000000000000001"
         ],
         "complete": false,
-        "callsCounted": true
+        "callsCounted": true,
+        "memories": false
       },
       "sourcesGiven": {
         "recordIds": [],

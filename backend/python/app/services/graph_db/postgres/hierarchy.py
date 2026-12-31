@@ -56,8 +56,9 @@ def _removed(record: dict) -> dict:
     return {"record_id": record["id"], "name": record.get("recordName", "Unknown"), "counted": counted_in_stats(record)}
 
 
-async def _remove_records(tx: Tx, org: str, ids: list[str]) -> int:
-    """Remove records with their type documents, blocks and every edge touching any of them; returns the records removed."""
+async def _remove_records(tx: Tx, org: str, ids: list[str], *, find_blocks: bool = True) -> int:
+    """Remove records with their type documents, blocks and every edge touching any of them; returns the records removed. ``find_blocks`` False leaves the blocks
+    to the caller: finding them reads every block of the org."""
     if not ids:
         return 0
     # The records are locked before anything attached to them is read: a writer that is adding a block or a type document holds its record's row until it
@@ -66,8 +67,9 @@ async def _remove_records(tx: Tx, org: str, ids: list[str]) -> int:
         ORDER BY id FOR UPDATE""", org, ids)
     # A token on each key the records live at, and their link state and key edges gone, in this unit.
     await _hard_delete_marks(tx, org, ids)
-    extra = [r["id"] for r in await tx.fetch("""/* pipeshub:graph.records_remove_blocks */ SELECT id FROM graph.nodes
-        WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])""", org, ids)]
+    # custom plan: a generic one compares every block with every id in turn, one after the other
+    extra = [r["id"] for r in await tx.fetch_custom_plan("""/* pipeshub:graph.records_remove_blocks */ SELECT id FROM graph.nodes
+        WHERE org_id = $1 AND coll = 'blocks' AND doc->>'recordId' = ANY($2::text[])""", org, ids)] if find_blocks else []
     linked = [r["to_id"] for r in await tx.fetch("""/* pipeshub:graph.records_remove_types */ SELECT e.to_id FROM graph.edges e
         WHERE e.org_id = $1 AND e.coll = 'isOfType' AND e.from_id = ANY($2::text[]) AND e.to_coll = ANY($3::text[])""", org, ids, _TYPE_COLLS)]
     everything = sorted({*ids, *extra, *linked})
@@ -199,13 +201,19 @@ class HierarchyMixin(PgBase):
                         FROM graph.nodes WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) ORDER BY id FOR SHARE""", org, [source_key, target_key])}
                     if held.get(source_key) != fence.source_rev or held.get(target_key) != fence.target_rev:
                         raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
-                await tx.execute("""/* pipeshub:graph.copy_document_relationships */ INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+                # The nodes the source links are held until the commit, as batch_create_edges holds the ones it links (_hold_taxonomy_nodes): with the source being
+                # deleted, one of them could go under the copy. One that is gone gets no link.
+                await tx.execute("""/* pipeshub:graph.copy_document_relationships */ WITH s AS MATERIALIZED (SELECT * FROM graph.edges e
+                      WHERE e.org_id = $1 AND e.coll = ANY($2::text[]) AND e.from_coll = 'records' AND e.from_id = $5),
+                    held AS MATERIALIZED (SELECT n.coll, n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = ANY(ARRAY(SELECT DISTINCT s.to_coll FROM s))
+                      AND n.id = ANY(ARRAY(SELECT DISTINCT s.to_id FROM s)) ORDER BY n.coll, n.id FOR KEY SHARE)
+                    INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
                     SELECT s.org_id, s.coll, 'records', $3, s.to_coll, s.to_id, s.ekey,
                            jsonb_strip_nulls(jsonb_build_object('createdAtTimestamp', coalesce(s.doc->'createdAtTimestamp', to_jsonb($4::bigint)),
                                                                 'extractedName', s.doc->'extractedName', 'extractedNames', s.doc->'extractedNames'))
-                    FROM graph.edges s WHERE s.org_id = $1 AND s.coll = ANY($2::text[]) AND s.from_coll = 'records' AND s.from_id = $5
-                      AND EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = $1 AND d.coll = 'records' AND d.id = $3)
-                      AND NOT EXISTS (SELECT 1 FROM graph.edges t WHERE t.org_id = s.org_id AND t.coll = s.coll AND t.from_id = $3 AND t.to_id = s.to_id)
+                    FROM s JOIN held ON held.coll = s.to_coll AND held.id = s.to_id
+                    WHERE EXISTS (SELECT 1 FROM graph.nodes d WHERE d.org_id = $1 AND d.coll = 'records' AND d.id = $3)
+                      AND NOT EXISTS (SELECT 1 FROM graph.edges t WHERE t.org_id = $1 AND t.coll = s.coll AND t.from_id = $3 AND t.to_id = s.to_id)
                     ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO NOTHING""", org, colls, target_key, get_epoch_timestamp_in_ms(), source_key)
                 return True
 
@@ -369,8 +377,8 @@ class HierarchyMixin(PgBase):
         """The distinct ``virtualRecordId`` of every record in the group or in a record group nested beneath it. Raises on a query failure: an empty list
         means "holds no content", which a storage move acts on."""
         rows = await self._rows("""/* pipeshub:graph.get_record_group_virtual_record_ids */ WITH RECURSIVE sub(id, depth) AS (SELECT $2::text, 0
-              UNION SELECT e.from_id, s.depth + 1 FROM sub s JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups'
-                AND e.to_coll = 'recordGroups' AND e.to_id = s.id WHERE s.depth < 50)
+              UNION SELECT e.from_id, s.depth + 1 FROM sub s CROSS JOIN (SELECT 'recordGroups'::text AS rg OFFSET 0) t CROSS JOIN LATERAL (SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1
+                AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = t.rg AND e.to_id = s.id OFFSET 0) e WHERE s.depth < 50)
             SELECT DISTINCT r.doc->>'virtualRecordId' AS v FROM sub JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records'
               AND b.to_coll = 'recordGroups' AND b.to_id = sub.id
             JOIN graph.nodes r ON r.org_id = $1 AND r.coll = 'records' AND r.id = b.from_id WHERE r.doc->>'virtualRecordId' IS NOT NULL""",
@@ -897,10 +905,9 @@ class HubMixin(PgBase):
         has_more = len(page) > limit
         page = page[:limit] if direction == "next" else page[len(page) - limit:] if has_more else page
         if not names_only and page:
-            async def roles(tx: Tx) -> list:
-                return [await self._app_role(tx, org, user_key, r["id"]) for r in page]
-            for r, role in zip(page, await self._q(roles, transaction), strict=True):
-                r["userRole"] = role
+            roles = await self._q(lambda tx: self._app_roles(tx, org, user_key, [r["id"] for r in page]), transaction)
+            for r in page:
+                r["userRole"] = roles[r["id"]]
         return {"partitions": [{"partitionId": "__root__", "partitionKind": "ROOT", "appId": None, "rows": page,
                                 "ids": [{"id": r["id"], "nodeType": r["nodeType"]} for r in wanted] if include_ids else [], "hasMore": has_more, "exhausted": not has_more,
                                 "total": None if after is not None else total, "countsByType": None}], "scope": None}

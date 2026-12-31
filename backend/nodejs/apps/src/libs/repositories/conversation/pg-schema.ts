@@ -79,6 +79,8 @@ export const shapeMessageMetadata = (v: unknown): Obj | null =>
       'aiTransactionId',
       // A turn of another member copied into a fork: who said it, for the memory parts registry only.
       'partAuthorId',
+      // An answer copied from another chat: whether it ran an action there. Or one a failed new try of acted.
+      'ranAction',
     ]),
   ) ?? null;
 
@@ -111,6 +113,8 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'earlierResults',
     'sourcesRead',
     'sourcesGiven',
+    'carriedThread',
+    'memoryServable',
   ]);
   const v = isObj(m) ? m : {};
   if (Array.isArray(v.filesPutBy))

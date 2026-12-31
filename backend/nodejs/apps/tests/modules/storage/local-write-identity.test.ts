@@ -42,7 +42,7 @@ describe('local provider write identity', () => {
     const atomic = sinon.spy(adapter as any, 'writeFileAtomically')
 
     const up = await adapter.uploadDocumentToStorageService(payload('org/doc/current/a.txt', 'aaaa'))
-    const doc = { local: { localPath: up.data } } as any
+    const doc = { orgId: 'org', local: { localPath: up.data } } as any
     const e1 = (await adapter.statObject(doc))!.etag
 
     await adapter.updateBuffer(Buffer.from('bbbb'), doc) // same size
@@ -65,14 +65,16 @@ describe('local provider write identity', () => {
       'utf8',
     ).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')
     const writers = src.match(/\b(?:fs|fsp|fsPromises)\.(?:writeFile|appendFile|createWriteStream|truncate|copyFile)\(/g) ?? []
-    // copyFile appears in copyObject and renameObject only: they fill a destination path that holds no
-    // document yet (a clone or a move), so no fingerprint of an earlier file can be shared with it.
+    // copyFile appears in copyObject, renameObject and promoteUpload only: they fill a destination path that holds no
+    // document yet (a clone, a move or a checked upload), so no fingerprint of an earlier file can be shared with it.
+    // promoteUpload also refuses an existing destination. (writeUpload stages and renames, so it replaces the file.)
+    expect(src).to.contain('fs.copyFile(from, to, fsConstants.COPYFILE_EXCL)')
     expect(writers.filter((w) => w === 'fs.writeFile(')).to.have.length(1)
     const copies = [...src.matchAll(/fs\.copyFile\(/g)].map((m) => {
       const before = src.slice(0, m.index)
       return /async (\w+)\(/g[Symbol.matchAll](before).toArray().pop()![1]
     })
-    expect(new Set(copies)).to.deep.equal(new Set(['copyObject', 'renameObject']))
+    expect(new Set(copies)).to.deep.equal(new Set(['copyObject', 'promoteUpload', 'renameObject']))
     const inAtomic = /private async writeFileAtomically[\s\S]*?\n {2}}\n/.exec(src)![0]
     expect(inAtomic).to.contain('fs.writeFile(')
     expect(inAtomic).to.contain('fs.rename(')

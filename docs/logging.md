@@ -23,7 +23,7 @@ an unknown `LOG_FORMAT` means `text`; each logs one warning. Values are read at 
 lifespan). Per-service files keep the format they were opened with.
 
 Without a `LOG_LEVELS` entry, `opensearch` stays at `WARNING` and, when `DATA_STORE=neo4j`, `neo4j.notifications` at `ERROR`.
-The successful (2xx) request lines of httpx and httpx2 (the MCP 2.x client) are always dropped; failures are kept, with credentials cut from the URL.
+The successful (2xx) request lines of httpx and httpx2 (the MCP 2.x client) are always dropped; failures are kept, with credentials cut from the URL and email addresses masked in its path.
 
 `LOG_LEVEL` does not reach first-party loggers named outside `app` (`agent_loop.events`, `sync_point`,
 `pipeshub.attachment_audit`, `parsing_main`, `extraction_main`, `docker_proxy`); name them in `LOG_LEVELS` until they are renamed.
@@ -185,12 +185,19 @@ except Exception as e:
   A credential refresh, and the code exchange of the connector and toolset OAuth callbacks, also class a token URL that cannot
   be sent to (no `https://`), a token endpoint that answers 2xx without a token, or a token field that is not a timestamp or a
   number of seconds, as `misconfigured` (see Credential refresh).
-  `auth_expired` is a user's or a connector's grant that expired or was revoked. The first decisive exception in the chain wins,
+  `auth_expired` is a user's or a connector's grant that expired or was revoked. A connector's own error for that carries no HTTP
+  status, so its type declares `log_error_class = "auth_expired"` (`ReconnectRequiredError` does); undeclared, it reads as
+  `internal` and alerts on every sync until the owner reconnects. Google's own
+  `RefreshError` is read that way on `sync_run.end` and `task.failed` only (`google_sign_in_class`): a Vertex AI model raises it for a
+  refused service account key, which can be ours and stays `internal`. The first decisive exception in the chain wins,
   outermost first (`__cause__`, else `__context__` unless `from None`). OAuth error codes are read before the HTTP status, our
   own `HTTPException` 5xx counts as `internal`, and our programming errors (`KeyError`, `TypeError`, …) stop the walk. It never raises.
   A broker or store driver's own connection or timeout error (aiokafka, redis-py, asyncpg; none of them is a builtin
   `ConnectionError`) is `unavailable` or `timeout`, so `retry_later` accepts it. A refused Redis password or ACL stays `internal`, even when
-  raised while reconnecting (redis-py derives some of those from its `ConnectionError`).
+  raised while reconnecting (redis-py derives some of those from its `ConnectionError`). A gRPC error (Qdrant's default
+  transport) is classed by its status, as the HTTP status it stands for: `UNAVAILABLE` and `CANCELLED` (over grpc.aio, Qdrant's
+  transport, our own cancellation is `asyncio.CancelledError`, so a `CANCELLED` is the other side's) are `unavailable`, `DEADLINE_EXCEEDED` is `timeout`. A refused key
+  or permission (`UNAUTHENTICATED`, `PERMISSION_DENIED`) stays `internal`, as a refused Redis password does.
   Domain codes (`ParseErrorCode`, `MCPFailureReason`) go in their own field (`code=`, `reason=`).
 - **Levels** (`level_for(error_class)`): `internal` and `misconfigured` → ERROR, `cancelled` → INFO, every other class → WARNING.
 - `log_failure(logger, event, exc, /, *, level=None, error_class=None, include_error_text=True, **fields)` adds `error_class` (an
@@ -359,8 +366,9 @@ the auth middleware bound.
   A segment made only of letters, digits and `._:-` is shown, so a single-word name, a dotted name, a number or a name
   split across segments still appears.
 - Node: a 401 for a credential the request submitted (a sign-in code, a password, a CAPTCHA, an identity-provider token) that
-  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`; the request's own session or
-  token refused stays `auth_expired`. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
+  is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`, and so is a session token that
+  does not verify (a wrong signature, or not a token), also in `socket.auth.rejected`; any other refusal of the request's own
+  session or token stays `auth_expired`. The client is told no more than before. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
 - Node: a 401 `auth_expired` for a request that sent neither `Authorization`, `x-session-token` nor the SAML sign-in
   handoff cookie (an anonymous caller, such as the probe an MCP client sends before it starts OAuth) writes its
   `http.request.error` at INFO, with the same class. A token, session or handoff cookie that was sent and refused stays
@@ -404,7 +412,8 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
 | `sync_step.failed` | ERROR, WARNING for an optional step | `step` (`status_write`, `idle_write`, `drain`, `unlink`, …), the `log_failure` fields |
 
-`outcome` on `sync_run.end`: `success`; `partial` (a full sync that finished but did not unlink what it did not see: the connector skipped part of the source, or the group-member write or the unlink failed);
+`outcome` on `sync_run.end`: `success`; `partial` (a run, full or incremental, that went past a part of the source it could not read, or a change it gave up on, counted in `parts_unread`; or a full sync that
+finished but did not unlink what it did not see: the connector skipped part of the source, or the group-member write or the unlink failed);
 `skipped` with `reason=<code>` (the connector declined, e.g. `DESKTOP_OFFLINE`); `failure` with `error_class=cancelled` and
 `reason` = `requested`, `shutdown`, `cancelled` or `lease_lost` for a stop; `failure` with the exception's class otherwise. A
 failed run's exception is logged once there; `SyncTaskManager` then logs it at DEBUG (`task.failed`).
@@ -435,6 +444,9 @@ short: a count that is absent is 0.
   store refused. A single-record update that fails raises to the connector and is not counted.
 - `records_skipped`, the sum of `skipped_owned_elsewhere` (its id belongs to another org or connector), `skipped_in_trash`
   (a user deleted it; the delete holds until the purge) and `skipped_not_content` (a system file such as `Thumbs.db`).
+- `parts_unread`: folders, drives, spaces, mailboxes or whole listings the run could not read and went past. Any makes the run
+  `partial`. One item that failed inside a folder that was read is not counted while the connector retries it; a change it
+  gave up on, and went past, is.
 - `backoff_wait_ms`: how long this run's own calls kept the connector's `ResiliencePolicy` gate shut after a 429, a
   retryable 5xx or a network error, counted once however many calls waited behind it. Only clients built on
   `ResiliencePolicy` report it. A client that retries by itself (python-gitlab, the Google and Microsoft SDKs) does not, so
@@ -444,9 +456,10 @@ short: a count that is absent is 0.
 A write counts once its transaction commits; deletes count after theirs. Limits: on a deadlock retry,
 `retry_on_deadlock` re-runs the whole `on_new_records` call, so `records_unchanged` and `records_failed` can count again
 records an earlier attempt stored or refused; likewise a connector that sends a failed batch again counts it failed, then
-new. A slice whose transaction timed out is not a whole-call retry: `on_new_records` writes that slice's records again in
-halves and keeps the halved size for the rest of the call, so only the records of slices that never committed count
-failed. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
+new, unless it says so (`sent_again_if_failed`, as OneDrive does): then only what fails alone counts. A slice whose transaction timed out, or lost an ArangoDB write conflict, is not a whole-call retry: `on_new_records`
+writes that slice's records again in halves and keeps the halved size for the rest of the call, so only the records of
+slices that never committed count failed. A record that still loses a write conflict alone is written again up to five times
+with growing waits, then fails the call. A slice the schema refused is written again one record per transaction, and a timeout on one of those is retried
 the same way. A run retries two timed-out writes in all (`run_context.GraphTimeoutBudget`), each under a 30 s transaction limit
 on Neo4j; the next timeout fails the run, which stores `stopReason: graph_busy` in `lastSyncSummary`, as does a run whose
 writes kept colliding with other writers past their retries. A run whose start status could not be written keeps
@@ -456,6 +469,20 @@ after `run_sync` returns, is not counted. On Neo4j with `NEO4J_EXPLICIT_TRANSACT
 although some of it stayed; batch writes still run in a real transaction. Records a connector writes to the graph without
 the processor are not counted. A rename or move that the connector sends through `on_records_moved` rewrites the
 stored record in place and is not counted either, unless the old record is missing and the move falls back to a plain add.
+
+## Connector deletes (Python)
+
+A delete runs in the background (`EventService._run_delete`; [indexing-service.md](./indexing-service.md), "Deleting a
+connector"). Each line carries `org_id`, `connector_id` and the `log_failure` fields.
+
+| Event | Level | Meaning |
+| --- | --- | --- |
+| `connector_delete.request_unanswered` | WARNING | a store did not say whether the connector is marked `DELETING` or its delete recorded, so the request did not fail; if either is so, the delete goes on |
+| `connector_delete.left_marked` | WARNING | a delete was refused or failed and its `DELETING` mark could not be cleared; nothing is deleted, and the storage-release loop clears the mark within 35 minutes |
+| `connector_delete.event_not_sent` | WARNING | the delete event was not sent; the storage-release loop starts the delete |
+| `connector_delete.try_failed` | WARNING; ERROR for the last try | one try failed; `retry_in_s` is the wait before the next one, absent on the last |
+| `connector_delete.not_put_back` | the failure's level | the connector could not be put back: it stays `DELETING` and its delete goes on |
+| `connector_delete.cleanup_failed` | the failure's level | the graph rows are gone, a later step failed; the storage-release loop goes on with it |
 
 ## Crawling jobs (Node)
 
@@ -780,6 +807,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
 | `mcp.redirect_refused` | WARNING (the call fails with a blocked-URL error) | `mcp_server_id`, `target_host` |
 | `mcp.session.ended` | WARNING, when a closed connection had a recorded cause | `mcp_server_id`, `error_type` |
 | `mcp.load.end` | INFO, once per turn | `servers`, `servers_loaded`, `tools_listed`, `failed` |
+| `mcp.instance_tool_rules_not_removed` | `log_failure` at WARNING (the server's delete goes on) | `mcp_server_id`, `error_class`, `error_type` |
 | `openapi.retry` | WARNING | `status`, `reason` |
 | `tool_approval.run_failed` | DEBUG in practice: the executor already logged it | `error_class`, `error_type` |
 | `mcp.route.failed`, `toolset.route.failed` | the failure's class's level | `op` (the step), `error_class`, `error_type`, `error_message` (our own errors only; not for a provider or factory call), the bound ids |
@@ -994,7 +1022,7 @@ which every Postgres graph provider runs through) write one record per call that
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
+| `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating; a Neo4j cascade delete refused for transaction memory, which `_delete_nodes_by_keys` splits and sends again) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
 | `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
@@ -1397,7 +1425,7 @@ run. Each says why it failed on the request's lines:
   `openai_compat.request.failed` with the stack. A failure no HTTP answer stands behind, whatever its status (a `RUN_ERROR` frame, a stream
   that ended without an answer, a 204 with no body, an upload with no result), is one WARNING `openai_compat.request.failed` with `code` (a snake_case code, else
   `unknown_error`). So is our API unreachable, slow, or dropping the connection midway: `code` is `upstream_disconnected` for a
-  connection dropped after the answer started, else the class, with `network_code` (`UND_ERR_SOCKET`, `ECONNREFUSED`). A failure our own API
+  connection dropped after the answer started, else the class, with `network_code` (`UND_ERR_SOCKET`, `ECONNREFUSED`; absent when the error has no code, as for an answer cut before its last chunk). A failure our own API
   answered (a 404, a 500) adds no line: that request logged it, and it carries this request's id, because these calls go
   through `upstreamFetch` with `injectRequestHeaders` and so also write `upstream.call.end`.
 - **The skills export** (`GET /skills/:name/export`) passes the skills service's text answer through as it came. A 5xx there
@@ -1605,6 +1633,10 @@ after the open; a missing folder (an unmounted storage root) is a 500 whose line
 `cause`.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
+- A connector's storage release writes one INFO `Deleted storage documents for a connector` (`connector_id`, `deleted`) when
+  it is done, however many calls waited for it. If it fails, the requests that wait log it as any other failure; if none
+  waits any more (the last was answered 202), it writes one WARNING `A connector storage release failed after its last
+  caller left` with `connector_id`, `error_type` and the vendor's `status` and `code`.
 - The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,
   when storage takes its endpoint from an old variable (`AWS_ENDPOINT_URL_S3`, or `AWS_ENDPOINT_URL`) instead of
   `PIPESHUB_STORAGE_S3_ENDPOINT`, or when one of those is set next to it while other AWS SDKs in the container (boto3, so the

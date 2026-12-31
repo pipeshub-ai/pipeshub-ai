@@ -25,7 +25,7 @@ from app.modules.parsers.json.json_parser import JSONParser
 from app.modules.parsers.yaml.yaml_parser import YAMLParser
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.parsing.interface import ParseError, ParseErrorCode
-from tests.unit.attempt_start import attempt_start_via
+from tests.unit.attempt_start import attempt_start_via, held_write_via
 from tests.unit.events.test_orchestrator_flow import _make_event_processor
 
 
@@ -44,6 +44,7 @@ def _graph(name: str, ext: str, mime: str) -> MagicMock:
     graph.update_node_fields_if = AsyncMock(return_value=True)
     graph.update_node = AsyncMock(return_value=True)
     graph.write_attempt_start = attempt_start_via(graph)
+    graph.update_node_fields_if_match = held_write_via(graph)
     graph.find_duplicate_records = AsyncMock(return_value=[])
     graph.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
     # the records standing for a virtual record, as the scope fence reads them before a record leaves one

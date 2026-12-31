@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import List
+from typing import TYPE_CHECKING, List
 
 import boto3
 from botocore.exceptions import ClientError
 
 from helper.run_folder import require_run_folder
+
+if TYPE_CHECKING:
+    from datetime import datetime
 
 
 def _iter_files(root: Path):
@@ -46,6 +49,14 @@ class S3StorageHelper:
                 if key:
                     keys.append(key)
         return keys
+
+    def object_states(self, bucket: str) -> dict[str, tuple[str, datetime]]:
+        """Each object's key -> its ETag and last-modified time, which every write of the object changes."""
+        return {
+            obj["Key"]: (obj["ETag"], obj["LastModified"])
+            for page in self._client.get_paginator("list_objects_v2").paginate(Bucket=bucket)
+            for obj in page.get("Contents") or []
+        }
 
     def upload_directory(self, bucket: str, root: Path, prefix: str = "") -> int:
         root = root.resolve()

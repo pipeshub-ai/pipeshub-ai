@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import asyncio
 from typing import TYPE_CHECKING
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app.api.connection_limit import CANNOT_ADD_SOURCE_MESSAGE
@@ -290,6 +290,45 @@ def test_a_limited_status_is_only_of_the_repository_it_checked(repo_c1, monkeypa
     assert (res.status_code, res.json()) == ((404, {"detail": "Repository not found"}) if path else (200, {"repos": []}))
 
 
+@pytest.mark.parametrize("path", ["", f"/{KEY}"], ids=["list", "status"])
+def test_a_limited_status_restarts_the_build_of_no_other_repository(repo_c1, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    def with_a_cut_off_build() -> None:
+        _register_again(repo_c1)
+        other = store.Repo("org1", "u1", KEY)
+        other.store([{"path": "b.py", "sha256": sha("y = 2"), "content": "y = 2"}])
+        with other._db().tx() as conn:  # what a process that exits during its build leaves
+            store.ManifestDB.set_meta(conn, "commit_epoch", 1)
+            store.ManifestDB.set_meta(conn, "commit_state", "building")
+
+    started: list[str] = []
+    monkeypatch.setattr(store.Repo, "_start_build", lambda repo: started.append(repo.meta()["connectorId"]))
+    _after_the_check(monkeypatch, with_a_cut_off_build)
+    res = _limited_client(repo_c1, IN_LIMIT).get(f"/api/v1/local-repos{path}")
+    assert (res.status_code, res.json()) == ((404, {"detail": "Repository not found"}) if path else (200, {"repos": []}))
+    assert started == []
+    assert _limited_client(repo_c1, {**IN_LIMIT, "apps": ["c2"]}).get(f"/api/v1/local-repos/{KEY}").status_code == 200
+    assert started == ["c2"]
+
+
+def test_a_rename_is_of_the_repository_and_its_connector_or_of_neither(repo_c1, monkeypatch: pytest.MonkeyPatch) -> None:
+    c, url = _limited_client(repo_c1, IN_LIMIT), f"/api/v1/local-repos/{KEY}"
+    monkeypatch.setattr(local_repos, "update_connector_instance_name", AsyncMock(side_effect=HTTPException(status_code=409, detail="taken")))
+    assert c.put(url, json={"name": "renamed"}).status_code == 409
+    assert store.Repo("org1", "u1", KEY).meta()["name"] == "shop"  # so the same request, sent again, renames both
+    instance, rename = local_repos._instance, AsyncMock()
+
+    async def then_registered_again(*args: object) -> dict | None:
+        found = await instance(*args)
+        _register_again(repo_c1)
+        return found
+
+    monkeypatch.setattr(local_repos, "update_connector_instance_name", rename)
+    monkeypatch.setattr(local_repos, "_instance", then_registered_again)
+    assert c.put(url, json={"name": "renamed"}).status_code == 404
+    assert rename.await_count == 0
+    _the_other_repository_is_untouched()
+
+
 @pytest.mark.parametrize(("method", "path", "body"), [
     ("POST", "/manifest", {"files": [], "complete": True}),
     ("PUT", "/files", {"files": [{"path": "a.py", "sha256": sha("x = 1"), "content": "x = 1"}]}),
@@ -323,10 +362,10 @@ def test_a_limited_metadata_write_reaches_only_the_repository_it_checked(repo_c1
 
 def test_a_kick_stamps_only_the_repository_of_the_connector_it_started(repo_c1) -> None:
     repo = store.Repo("org1", "u1", KEY)
-    asyncio.run(local_repos._kick_org("org1", repo, "c1"))
+    asyncio.run(local_repos._kick_org("org1", repo_c1.graph, repo, "c1"))
     assert repo.meta()["kickedAt"] > 0
     _register_again(repo_c1)
-    asyncio.run(local_repos._kick_org("org1", repo, "c1"))  # a status that read the repository before it was replaced
+    asyncio.run(local_repos._kick_org("org1", repo_c1.graph, repo, "c1"))  # a status that read the repository before it was replaced
     assert {spec.connector_id for spec in repo_c1.submitted} == {"c1"}
     assert "kickedAt" not in repo.meta()
     _the_other_repository_is_untouched()

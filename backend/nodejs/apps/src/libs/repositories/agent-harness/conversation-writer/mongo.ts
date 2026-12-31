@@ -32,19 +32,38 @@ import { NotFoundError } from '../../../errors/http.errors';
 import { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import type { TurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import type { AccountedConversation } from '../../../../modules/agent-harness/domain/session-import';
+import { addedMessages } from '../../../../modules/agent-harness/domain/steering';
 import { harnessLedgerAfter } from '../history-source/mongo';
 import { failedOutcome } from '../../../../modules/agent-harness/projection/outcome-view';
 import {
   ConversationRef,
   ConversationStatus,
   ConversationWriter,
+  RetractedTurn,
   RunTranscript,
-  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
-import { isAnswerRow } from './answer-rows';
+import type { StoredAnswer } from '../../../../modules/agent-harness/domain/started-actions';
+import { isAnswerRow, withAsker } from './answer-rows';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 import { pinsHistory } from '../../../../modules/agent-harness/domain/admission';
+
+/** Who a row of a run is, when that is a collaborator: they are its sender. A row with no sender is the owner's. */
+export const senderFields = (
+  run: Pick<HarnessRun, 'actorId' | 'sessionRole'>,
+): { senderId?: string } =>
+  run.sessionRole === 'collaborator' ? { senderId: run.actorId } : {};
+
+/**
+ * Whose a failed run or a question card is, which its run's own turn does not say as an answer's does: every one names
+ * who asked the run, the owner too.
+ */
+export const askerFields = (
+  run: Pick<HarnessRun, 'actorId' | 'sessionRole'>,
+): { senderId?: string; requestedBy?: string } =>
+  run.sessionRole === 'collaborator'
+    ? senderFields(run)
+    : { requestedBy: run.actorId };
 
 /** `message` with the fields its run's host stores on it (`hostRowFields`); unchanged for any other run. */
 export const withHostFields = <M extends object>(
@@ -113,7 +132,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         >[3],
         turn.command,
       ),
-      ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
+      ...(turn.filesPutBy?.length ? { filesPutBy: turn.filesPutBy } : {}),
       _id: messageId,
       ...(turn.senderId !== undefined
         ? { senderId: new Types.ObjectId(turn.senderId) }
@@ -136,26 +155,28 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
     return messageId.toString();
   }
 
-  async hasAnswer(
+  async findAnswer(
     ref: ConversationRef,
     answerId: string,
     txHandle: Tx | ClientSession,
-  ): Promise<boolean> {
-    if (!Types.ObjectId.isValid(answerId)) return false;
+  ): Promise<StoredAnswer | null> {
+    if (!Types.ObjectId.isValid(answerId)) return null;
     const found = await getConversationRepository().findMessage(
       ref.sessionId,
       ref.orgId,
       answerId,
       asMongoTx(txHandle),
     );
-    return found != null && isAnswerRow(found.messageType);
+    return found != null && isAnswerRow(found.messageType)
+      ? withAsker(ref, found, asMongoTx(txHandle))
+      : null;
   }
 
   async retractLastAnswer(
     ref: ConversationRef,
     answerId: string,
     txHandle: Tx | ClientSession,
-  ): Promise<RetractedQuestion | null> {
+  ): Promise<RetractedTurn | null> {
     const tx = asMongoTx(txHandle);
     if (!Types.ObjectId.isValid(answerId)) return null;
     const tail = (await getMessages(
@@ -209,6 +230,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       >,
       ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
+      added: addedMessages(tail[answerAt]?.parts),
     };
   }
 
@@ -236,6 +258,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
               transcript.parts as IMessagePart[] | undefined,
               runFailureFields(run.runId, transcript),
             ),
+            ...askerFields(run),
             ...failureSources(run, transcript),
           }),
         ],
@@ -252,6 +275,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         ],
         createdAt: new Date(),
         updatedAt: new Date(),
+        ...askerFields(run),
       } as unknown as IMessage),
     );
     return this.saveAnswer(
@@ -389,9 +413,9 @@ const answerOf = (
     Object.assign(answer, {
       runId: run.runId,
       // The answer is the collaborator's turn too: history read for anyone else stubs it.
-      ...(run.sessionRole === 'collaborator'
-        ? { senderId: new Types.ObjectId(run.actorId) }
-        : {}),
+      ...(answer.messageType === 'error'
+        ? askerFields(run)
+        : senderFields(run)),
       ...(label !== undefined ? { label } : {}),
       // Its run was given what earlier turns' tools returned: shown to its asker alone.
       ...(run.earlierResults === true ? { earlierResults: true } : {}),
@@ -415,7 +439,7 @@ const answerOf = (
  * which names who asked it and is kept with the session's newest. Why a run failed can quote what it read, so a
  * collaborator's reason stays on its error message, whose reader check decides who sees it.
  */
-const runFailedOn = (
+export const runFailedOn = (
   run: HarnessRun,
   reason: string | null | undefined,
   error: NewSessionError | undefined,
@@ -433,7 +457,7 @@ const runFailedOn = (
 };
 
 /** What marking a conversation failed sets on it (markConversationFailed). */
-const failed = (
+export const failed = (
   run: HarnessRun,
   reason: string,
   code: string,

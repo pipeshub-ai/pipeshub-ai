@@ -150,6 +150,7 @@ export class InMemoryConversations
                     other.attachments?.some((a) => a.recordId === recordId),
                 ),
               ),
+            null,
           );
     this.sessions.delete(sessionId);
     const counts = this.counts(conversation);

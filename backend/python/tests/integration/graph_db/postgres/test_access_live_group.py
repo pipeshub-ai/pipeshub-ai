@@ -72,6 +72,21 @@ async def test_a_membership_whose_group_no_longer_exists_grants_nothing(pg_db, m
     assert set(checked.node_ids) == {"r1"}
 
 
+@pytest.mark.parametrize("kg", ["0", "1"])
+async def test_a_record_shared_on_its_own_opens_only_with_its_app(pg_db, monkeypatch, kg) -> None:
+    """Whoever opens one record of an App opens the App itself: a grant on a record opens nothing for someone outside its App."""
+    p, org = PostgresGraphProvider(logging.getLogger("live-group"), pg_db), new_org()
+    monkeypatch.setenv("PG_KG_READ", kg)
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "app1", "name": "Drive", "type": "DRIVE", "orgId": org}], "apps")
+        await p.batch_upsert_nodes([{"_key": k, "recordName": k, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR"} for k in ("r1", "r2")], "records")
+        await p.batch_upsert_nodes([{"_key": u, "orgId": org, "email": f"{u}@example.com"} for u in ("inside", "outside")], "users")
+        await p.batch_create_edges([edge("inside", "users", "app1", "apps")], "userAppRelation")
+        await p.batch_create_edges([_perm(u, "users", "r1", "records") for u in ("inside", "outside")], "permission")
+        opened = {u: set((await p.check_access(u, org, node_ids={"app1", "r1", "r2"})).node_ids) for u in ("inside", "outside")}
+    assert opened == {"inside": {"app1", "r1"}, "outside": set()}
+
+
 @pytest.mark.usefixtures("marks_have_aged")
 @pytest.mark.parametrize("member", ["groups", "roles", "teams"])
 async def test_the_collaborator_reaper_keeps_only_whom_an_existing_group_still_grants(pg_db, member) -> None:

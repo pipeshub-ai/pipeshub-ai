@@ -13,6 +13,7 @@ from collections import Counter
 from typing import Any
 
 from app.config.constants.arangodb import CollectionNames, OriginTypes, ProgressStatus
+from app.services.graph_db.conditions import Cond, holds
 
 __all__ = ["FakeConnectorGraph"]
 
@@ -127,6 +128,20 @@ class FakeConnectorGraph:
         self._apply(doc, node_updates)
         return True
 
+    async def update_node_fields_if(
+        self, key: str, collection: str, updates: dict[str, Any], conditions: list[Cond], transaction: str | None = None
+    ) -> bool:
+        """As the providers do: ``update_node`` while every condition holds."""
+        doc = self._collection(collection).get(key)
+        return doc is not None and all(holds(cond, doc) for cond in conditions) and await self.update_node(key, collection, updates)
+
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any], transaction: str | None = None
+    ) -> bool:
+        """As the providers do: ``update_node`` while the fields hold these values (None: absent)."""
+        doc = self._collection(collection).get(key)
+        return doc is not None and all(doc.get(f) == v for f, v in expected.items()) and await self.update_node(key, collection, updates)
+
     async def compare_and_set_indexing_status(
         self, record_ids: list[str], expected: str, new_status: str, transaction: str | None = None
     ) -> list[str]:
@@ -143,6 +158,16 @@ class FakeConnectorGraph:
                 swapped.append(record_id)
         return swapped
 
+    async def find_next_queued_duplicate(self, record_id: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        mine = self.records[record_id]
+        if not mine.get("orgId") or not mine.get("md5Checksum"):
+            return None
+        return next((
+            doc for key, doc in self.records.items()
+            if key != record_id and doc.get("indexingStatus") == ProgressStatus.QUEUED.value
+            and (doc.get("md5Checksum"), doc.get("orgId")) == (mine.get("md5Checksum"), mine.get("orgId"))
+        ), None)
+
     async def update_queued_duplicates_status(
         self,
         record_id: str,
@@ -150,13 +175,15 @@ class FakeConnectorGraph:
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
         entities_owed: bool = False,
         promoted_ids: list[str] | None = None,
+        run_md5: str | None,
     ) -> int:
         """Promote the QUEUED records with the same md5 in the same org."""
         self.calls["update_queued_duplicates_status"] += 1
         primary = self.records.get(record_id)
-        if primary is None or not primary.get("orgId"):
+        if primary is None or not primary.get("orgId") or run_md5 is None or run_md5 != primary.get("md5Checksum"):
             return 0
         promoted = 0
         for key, doc in self.records.items():

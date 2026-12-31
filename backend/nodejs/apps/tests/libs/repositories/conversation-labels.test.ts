@@ -150,7 +150,7 @@ describe('conversation repository: answer labels', () => {
       const before = { ...(kernel.rows.get(first?._id as string) as Row) }
       const replaced = await repo.replaceMessage(first?._id as string, ORG, labelled('Two.'), unitOf(kernel))
       const row = kernel.rows.get(first?._id as string) as Row
-      expect(row.label_history).to.deep.equal([{ ver: before.label_ver, provenance: before.provenance }])
+      expect(row.label_history).to.deep.equal([{ ver: before.label_ver, provenance: before.provenance, steps: [{ type: 'text' }] }])
       expect(row.label_ver).to.not.equal(before.label_ver)
       expect((row.provenance as Row).ver).to.equal(row.label_ver)
       expect(replaced).to.not.have.any.keys('provenance', 'labelHistory')
@@ -218,7 +218,7 @@ describe('conversation repository: answer labels', () => {
       const replaced = await inOrg(session.orgId, () => repo.replaceMessage(first?._id as string, String(session.orgId), labelled('Two.')))
       expect(replaced).to.not.have.any.keys('provenance', 'labelHistory')
       const after = store.messagesOf(session._id)[0] as Row
-      expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance }])
+      expect(after.labelHistory).to.deep.equal([{ ver: before.labelVer, provenance: before.provenance, steps: [{ type: 'text' }] }])
       expect((after.provenance as Row).ver).to.equal(after.labelVer)
     })
 
@@ -240,9 +240,8 @@ describe('conversation repository: answer labels', () => {
       expect(tokens.some((t) => !/^[+-]/.test(t)), 'names the fields it returns').to.equal(true)
       expect(tokens.filter((t) => t.startsWith('-'))).to.deep.equal([])
       const names = tokens.map((t) => t.replace(/^\+/, ''))
-      // The sender beside them: in a chat that was handed over it says whose the row is.
-      expect(names).to.have.members([...MESSAGE_LABEL_FIELDS, 'senderId'])
-      expect(names).to.include.members(['content', 'parts', 'labelVer', 'provenance', 'labelHistory', 'requestedBy', 'authorUserId', 'sessionId'])
+      expect(names).to.have.members([...MESSAGE_LABEL_FIELDS])
+      expect(names).to.include.members(['content', 'parts', 'labelVer', 'provenance', 'labelHistory', 'requestedBy', 'authorUserId', 'senderId', 'sessionId'])
       for (const unread of ['citations', 'referenceData', 'attachments', 'reasoning', 'tools', 'feedback', 'followUpQuestions', 'modelInfo', 'mentions', 'shareRequests']) {
         expect(names, unread).to.not.include(unread)
       }

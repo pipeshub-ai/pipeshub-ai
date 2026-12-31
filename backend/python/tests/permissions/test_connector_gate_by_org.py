@@ -9,7 +9,8 @@ degree through an added grant, and back through its revocation, between two asks
 viewers with no grant, users of another org or none, deleted, limited and other-org Apps, Apps with no orgId of their own (their org is
 the one linking them), knowledge bases reached with and without a knowledge-base role, user-app relations, linked source accounts, and
 grantees holding many grants on records. Every world also holds a user above the switch with a role-less grant on a knowledge base
-and a team membership whose team holds an App, and a user whose only membership edge has no type. Needs the throwaway stores of ``tests/integration/graph_permissions/docker-compose.yml``.
+and a team membership whose team holds an App, a user whose only membership edge has no type, and one App for each other fault the
+broken gates below have, so that every one of them shows in every world whatever the seed. Needs the throwaway stores of ``tests/integration/graph_permissions/docker-compose.yml``.
 """
 
 from __future__ import annotations
@@ -27,7 +28,6 @@ from app.config.constants.arangodb import CollectionNames, Connectors
 from app.services.graph_db.arango import arango_http_provider
 from app.services.graph_db.arango.arango_http_provider import (
     _aql_kb_edge_role_ok,
-    _aql_limit_admits,
     aql_app_in_org,
     aql_app_not_deleting,
     aql_has_org,
@@ -36,7 +36,6 @@ from app.services.graph_db.arango.arango_http_provider import (
 from app.services.graph_db.interface.graph_db_provider import GATE_GRANTEE_SCAN_MAX
 from app.services.graph_db.neo4j import neo4j_provider
 from app.services.graph_db.neo4j.neo4j_provider import (
-    _cypher_limit_admits,
     _kb_edge_role_ok,
     cypher_app_in_org,
     cypher_app_not_deleting,
@@ -96,10 +95,14 @@ class GateWorld:
             self.degree[src] = self.degree.get(src, 0) + 1
 
     def _build(self) -> None:
+        self.node("Organization", self.ns.org, name="Org", accountType="individual", isActive=True)
+        self.node("Organization", f"{self.ns.org}-elsewhere", name="Other", accountType="individual", isActive=True)
+        self._random_part()
+        self._fixed_part()
+
+    def _random_part(self) -> None:
         rng, org = self.rng, self.ns.org
         other = f"{org}-elsewhere"
-        self.node("Organization", org, name="Org", accountType="individual", isActive=True)
-        self.node("Organization", other, name="Other", accountType="individual", isActive=True)
         users = []
         for i in range(6):
             own = rng.choices([org, other, ""], [8, 1, 1])[0]
@@ -148,6 +151,12 @@ class GateWorld:
             # grants on records set the PERMISSION degree, the gate's switch
             for _ in range(rng.choice([0, 1, SWITCH - 2, SWITCH - 1, SWITCH, SWITCH + 1, SWITCH + 3])):
                 self.edge("PERMISSION", who, rng.choice(self.records), type="USER", role="READER")
+        if rng.random() < 0.6:
+            src = self.node("User", "src", orgId=org, userId=self._id("src"), email="src@x.example", fullName="src")
+            self.edge("AUTHENTICATED_AS", users[0], src, connectorId=rng.choice(apps), orgId=org)
+
+    def _fixed_part(self) -> None:
+        rng, org = self.rng, self.ns.org
         # Above the switch in every world: a role-less grant on a knowledge base (the gate refuses it to a user) and a team
         # membership whose team holds an App, so both rules are asked on the org's side too.
         heavy = self.node("User", "heavy", orgId=org, userId=self._id("heavy"), email="heavy@x.example", fullName="heavy")
@@ -164,6 +173,23 @@ class GateWorld:
         self.edge("PERMISSION", team, team_app, type="USER", role="READER")
         for _ in range(SWITCH + 1):
             self.edge("PERMISSION", heavy, rng.choice(self.records), type="USER", role="READER")
+        # In every world, one case per broken gate of `_mutants` that the random part shows only in some worlds. Each App is reached
+        # one way only: found by its own orgId, by the org's link, held while it is being deleted, through a user-app relation, and
+        # through a group with exactly SWITCH grants.
+        def held(name: str, org_id: Any = org, status: Any = ...) -> str:  # noqa: ANN401
+            return self.node("App", name, name=name, type="DRIVE", orgId=org_id, status=status, isActive=True, appGroup="Group",
+                             scope="team", createdAtTimestamp=TS)
+
+        for app in (held("own-orgid"), linked := held("linked-only", org_id=...), held("going", status="DELETING")):
+            self.edge("PERMISSION", heavy, app, type="USER", role="READER")
+        self.edge("ORG_APP_RELATION", org, linked)
+        self.edge("USER_APP_RELATION", heavy, held("related"), syncState="COMPLETED", lastSyncUpdate=TS)
+        at_switch = self.node("Group", "g-at-switch", orgId=org, name="g-at-switch")
+        self.edge("PERMISSION", heavy, at_switch, type="USER", role="READER")
+        self.memberships.append((heavy, at_switch))
+        self.edge("PERMISSION", at_switch, held("at-switch"), type="USER", role="READER")
+        for _ in range(SWITCH - 1):
+            self.edge("PERMISSION", at_switch, rng.choice(self.records), type="USER", role="READER")
         # In every world: a user whose only membership edge has no type, to a group of the org that holds an App. It makes no member.
         untyped = self.node("User", "untyped", orgId=org, userId=self._id("untyped"), email="untyped@x.example", fullName="untyped")
         self.users.append(untyped)
@@ -172,9 +198,6 @@ class GateWorld:
         self.edge("PERMISSION", untyped, untyped_group, role="READER")
         self.memberships.append((untyped, untyped_group))
         self.edge("PERMISSION", untyped_group, team_app, type="USER", role="READER")
-        if rng.random() < 0.6:
-            src = self.node("User", "src", orgId=org, userId=self._id("src"), email="src@x.example", fullName="src")
-            self.edge("AUTHENTICATED_AS", users[0], src, connectorId=rng.choice(apps), orgId=org)
 
     def viewers(self) -> list[str]:
         return [*self.users, self._id("nobody")]
@@ -189,6 +212,16 @@ class GateWorld:
         return [g for g, d in self.degree.items() if d == SWITCH]
 
 
+class _FixedWorld(GateWorld):
+    """Only what every world holds: nothing in it depends on the seed but which record a grant is on."""
+
+    def _random_part(self) -> None:
+        self.records.append(self.node(
+            "Record", "r0", orgId=self.ns.org, connectorId=self._id("team-app"), recordName="r0", externalRecordId="ext-r0",
+            recordType="FILE", origin="CONNECTOR", createdAtTimestamp=TS, virtualRecordId=self._id("v-r0"), isDeleted=False,
+            isPlaceholder=False, isInternal=False, indexingStatus="COMPLETED"))
+
+
 async def _load(layer: GraphCheckLayer, world: GateWorld) -> None:
     graph = layer.shape({"nodes": world.nodes, "edges": world.edges})
     await layer._load(graph["nodes"], graph["edges"])
@@ -200,6 +233,15 @@ _ARANGO_GATE = arango_http_provider.ArangoHTTPProvider._kh_gate_aql
 
 
 # The gate as it read before it chose a side (main at 005182484a), frozen: a change to the gate cannot reach its own reference.
+# What an access limit does is written out here too, not asked of the live helpers, so a fault in one of them is caught.
+def _neo4j_link_counts(app: str) -> str:
+    return f"({app}.accessLimit IS NULL OR ({app}.accessLimit = 'CREATOR' AND {app}.createdBy = u.userId))"
+
+
+def _arango_link_counts(app: str) -> str:
+    return f'({app}.accessLimit == null OR ({app}.accessLimit == "CREATOR" AND {app}.createdBy != null AND {app}.createdBy == u.userId))'
+
+
 def _neo4j_gate_before(org: str = "$org_id", carry: str = "") -> str:
     keep = f"u, {carry}" if carry else "u"
     return f"""
@@ -213,22 +255,23 @@ def _neo4j_gate_before(org: str = "$org_id", carry: str = "") -> str:
         UNWIND CASE WHEN size(granteeIds) = 0 THEN [null] ELSE granteeIds END AS granteeId
         OPTIONAL MATCH (grantee:User|Group|Role|Teams|Organization {{id: granteeId}})
         OPTIONAL MATCH (grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)
-        WHERE {cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL
+        WHERE {cypher_app_in_org('gatedApp', org)} AND {_neo4j_link_counts('gatedApp')}
           AND {cypher_app_not_deleting("gatedApp")}
           AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB')
                OR {_kb_edge_role_ok('gateRel')})
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
-        WHERE {cypher_app_in_org('kh_linkedApp', org)} AND kh_linkedApp.accessLimit IS NULL AND {cypher_user_in_org('u', org)}
+        WHERE {cypher_app_in_org('kh_linkedApp', org)} AND {_neo4j_link_counts('kh_linkedApp')} AND {cypher_user_in_org('u', org)}
           AND {cypher_app_not_deleting("kh_linkedApp")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
-        WHERE kh_limitedApp.accessLimit IS NOT NULL AND {cypher_user_in_org('u', org)}
+        WHERE {cypher_user_in_org('u', org)}
           AND {cypher_app_in_org("kh_limitedApp", org)}
           AND {cypher_app_not_deleting("kh_limitedApp")}
-          AND {_cypher_limit_admits("kh_limitedApp", "u")}
+          AND kh_limitedApp.accessLimit = 'ORG'
+          AND EXISTS {{ MATCH (u)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(o:Organization) WHERE o.id = kh_limitedApp.orgId }}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_limitedApp.id) AS kh_limitedApps
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps
         """
@@ -259,15 +302,19 @@ def _arango_gate_before(org: str = "@org_id") -> str:
             FOR kh_link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER kh_link._from == u._id
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
-                FILTER linked != null AND {aql_app_in_org("linked", org)} AND linked.accessLimit == null
+                FILTER linked != null AND {aql_app_in_org("linked", org)} AND {_arango_link_counts("linked")}
                     AND {aql_app_not_deleting("linked")}
                 RETURN linked._key
         )
         LET kh_limited_apps = !kh_user_ok ? [] : (
             FOR kh_lim IN {CollectionNames.APPS.value}
-                FILTER kh_lim.accessLimit != null AND {aql_app_in_org("kh_lim", org)}
+                FILTER {aql_app_in_org("kh_lim", org)}
                     AND {aql_app_not_deleting("kh_lim")}
-                FILTER {_aql_limit_admits("kh_lim", "u")}
+                FILTER kh_lim.accessLimit == "ORG" AND kh_lim.orgId != null
+                FILTER LENGTH(FOR m IN {CollectionNames.BELONGS_TO.value}
+                    FILTER m._from == u._id AND m._to == CONCAT("{CollectionNames.ORGS.value}/", kh_lim.orgId)
+                        AND m.entityType == "ORGANIZATION" AND DOCUMENT(m._to) != null
+                    LIMIT 1 RETURN 1) > 0
                 RETURN kh_lim._key
         )
         LET kh_gated_apps = UNION_DISTINCT(kh_linked_apps, kh_limited_apps,
@@ -281,7 +328,7 @@ def _arango_gate_before(org: str = "@org_id") -> str:
                         FILTER r._from == g
                         RETURN r._to))
                     LET gated = DOCUMENT(app_handle)
-                    FILTER gated != null AND {aql_app_in_org("gated", org)} AND gated.accessLimit == null
+                    FILTER gated != null AND {aql_app_in_org("gated", org)} AND {_arango_link_counts("gated")}
                         AND {aql_app_not_deleting("gated")}
                     RETURN gated._key
         )
@@ -311,13 +358,14 @@ async def _gate(provider: Any, user: str, org: str, scan_max: int, monkeypatch: 
     }
 
 
-async def run(layer: GraphCheckLayer, monkeypatch: pytest.MonkeyPatch, *, seed: int | None = None) -> dict[str, int]:
+async def run(layer: GraphCheckLayer, monkeypatch: pytest.MonkeyPatch, *, seed: int | None = None, kind: type[GateWorld] = GateWorld,
+              worlds: int = WORLDS) -> dict[str, int]:
     seed = _seed() if seed is None else seed
     rng = random.Random(seed)
     tally = {"worlds": 0, "asks": 0, "gated": 0, "empty": 0, "near_switch": 0, "crossings": 0, "heavy_grantees": 0, "revoked_memberships": 0}
     provider = layer._provider
-    for w in range(WORLDS):
-        world = GateWorld(rng, f"gate{seed % 10_000}w{w}")
+    for w in range(worlds):
+        world = kind(rng, f"gate{seed % 10_000}w{w}")
         org = world.ns.org
         await _load(layer, world)
         try:
@@ -415,6 +463,7 @@ def _mutants() -> list[tuple[str, str, str, str]]:
         ("neo4j", "org-side-reversed", "MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)\n", "MATCH (grantee)<-[gateRel:PERMISSION]-(gatedApp)\n"),
         ("neo4j", "org-side-without-the-gate", "WITH grantee, u, kh_ga AS gatedApp\n            MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)\n            WHERE ",
          "WITH grantee, u, kh_ga AS gatedApp\n            MATCH (grantee)-[gateRel:PERMISSION]->(gatedApp)\n            WHERE true OR "),
+        ("neo4j", "held-apps-not-tested", "WHERE gatedApp.id IN kh_heldIds AND ", "WHERE gatedApp.id IN kh_heldIds OR gatedApp.id IN kh_heldIds AND "),
         ("arango", "no-user-app-relation", "FILTER r._from == g\n", "FILTER false AND r._from == g\n"),
         ("arango", "membership-any-type", 'FILTER DOCUMENT(p._id).type == "USER"', "FILTER true"),
         ("arango", "no-teams", 'OR STARTS_WITH(p._to, "teams/")', ""),
@@ -423,8 +472,16 @@ def _mutants() -> list[tuple[str, str, str, str]]:
     ]
 
 
+async def test_the_gate_reads_the_same_apps_in_the_fixed_part_alone(graph_layers, monkeypatch) -> None:
+    for layer in graph_layers:
+        tally = await run(layer, monkeypatch, kind=_FixedWorld, worlds=1)
+        assert tally["gated"] and tally["near_switch"] and tally["crossings"], tally
+
+
+@pytest.mark.parametrize("fixed_alone", [False, True], ids=["random-worlds", "fixed-part-alone"])
 @pytest.mark.parametrize(("store", "name", "fragment", "mutated"), _mutants(), ids=[f"{m[0]}-{m[1]}" for m in _mutants()])
-async def test_the_differential_catches_a_broken_gate(graph_layers, monkeypatch, store, name, fragment, mutated) -> None:
+async def test_the_differential_catches_a_broken_gate(graph_layers, monkeypatch, store, name, fragment, mutated, fixed_alone) -> None:
+    """The fixed part alone must show each broken gate at the first ask, so whether one is noticed does not hang on the seed."""
     layer = next((lay for lay in graph_layers if lay.name == store), None)
     assert layer is not None, f"no {store} layer"
     client, method = (layer._provider.client, "execute_query") if store == "neo4j" else (layer._provider.http_client, "execute_aql")
@@ -439,8 +496,12 @@ async def test_the_differential_catches_a_broken_gate(graph_layers, monkeypatch,
         return await real(query, *args, **kwargs)
 
     monkeypatch.setattr(client, method, mutant)
-    with pytest.raises(AssertionError, match="differs by where|crossed the switch|came back under|lost its grant|lost a membership"):
-        await run(layer, monkeypatch)
+    if fixed_alone:
+        with pytest.raises(AssertionError, match="differs by where"):
+            await run(layer, monkeypatch, kind=_FixedWorld, worlds=1)
+    else:
+        with pytest.raises(AssertionError, match="differs by where|crossed the switch|came back under|lost its grant|lost a membership"):
+            await run(layer, monkeypatch)
     assert applied, f"the mutant {name} never matched the gate"
 
 

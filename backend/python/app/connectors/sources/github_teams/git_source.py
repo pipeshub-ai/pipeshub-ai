@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import IO, TYPE_CHECKING, Final, Protocol, TypeVar
 
@@ -731,6 +731,8 @@ class ListingCounts:
     kept: int = 0
     excluded: int = 0
     gitlinks: int = 0
+    # Nested `.gitattributes` seen (path as git has it -> blob sha), whatever the policy: the connector reads the changed ones.
+    nested_gitattributes: dict[str, str] = field(default_factory=dict)
 
 
 def index_listing(
@@ -758,6 +760,8 @@ def index_listing(
             counts.folders += 1
             folders.append((stored.decode("utf-8"), entry.sha.decode("ascii")))
         elif entry.kind == b"blob" and entry.mode in _BLOB_MODES:
+            if entry.path.endswith(b"/.gitattributes"):
+                counts.nested_gitattributes[entry.path.decode("utf-8", "surrogateescape")] = entry.sha.decode("ascii")
             if keep_path(entry.path):
                 kept.append(KeptEntry(stored, entry.sha.decode("ascii"), _BLOB_MODES[entry.mode]))
                 counts.kept += 1

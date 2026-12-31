@@ -9,6 +9,9 @@ open. It is the rule of the sources a prompt names (`named_sources`), for the ch
 
 A run whose knowledge is read as a service agent's own identity is told of no file that identity can't open the sources
 of, picked or not: what it says is judged by what the agent can open.
+
+A turn that is given none of the chat's earlier turns is told of none of their files either: only what its own run made,
+and what the request picked.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ if TYPE_CHECKING:
 PICKED_FILES_KEY = "picked_file_ids"
 #: The turn's `ToldFiles`, written by its context once worked out.
 TOLD_FILES_KEY = "told_files"
+#: Set when the turn is given none of the chat's earlier turns, though the chat has some.
+THIS_RUN_FILES_KEY = "this_run_files_only"
 
 # The keys of a request's filters that pick records themselves, rather than a source to search.
 _RECORD_PICKS = ("records", "recordsExact")
@@ -38,13 +43,14 @@ class ToldFiles:
 
     ``every_member_only``: only those every member of the chat may open, and the ``picked`` ones. Unset, every file the
     asker may open. ``read_as``: the service agent the run reads as, which must be able to open what the file was made
-    from as well; None when it reads as its asker. ``run_ids``: what such a run's own files name it by (their
-    ``run_id``).
+    from as well; None when it reads as its asker. ``this_run_only``: of the files not ``picked``, only those the run
+    made. ``run_ids``: for the last two, what the run's own files name it by (their ``run_id``).
     """
 
     every_member_only: bool = False
     picked: frozenset[str] = field(default_factory=frozenset)
     read_as: Actor | None = None
+    this_run_only: bool = False
     run_ids: frozenset[str] = field(default_factory=frozenset)
 
 
@@ -71,14 +77,18 @@ def told_files_for(context: AgentContext) -> ToldFiles:
     read_as = Actor(org_id=context.org_id, user_id=knowledge_user_id_of(state)) if read_as_agent(state) else None
     # Never the conversation, which names its earlier runs' files too.
     own = {state.get("harness_run_id"), context.durable_run_id, context.run_id} - {context.conversation_id}
-    run_ids = frozenset(str(run_id) for run_id in own if run_id) if read_as is not None else frozenset[str]()
-    if not context.read_by_others:
+    this_run_only = bool(state.get(THIS_RUN_FILES_KEY))
+    run_ids = (
+        frozenset(str(run_id) for run_id in own if run_id) if read_as is not None or this_run_only else frozenset[str]()
+    )
+    if not context.read_by_others and not this_run_only:
         return ToldFiles(read_as=read_as, run_ids=run_ids)
     picked = context.tool_state.get(PICKED_FILES_KEY)
     return ToldFiles(
-        every_member_only=True,
+        every_member_only=context.read_by_others,
         picked=frozenset(p for p in (picked or []) if isinstance(p, str)),
         read_as=read_as,
+        this_run_only=this_run_only,
         run_ids=run_ids,
     )
 
@@ -89,4 +99,20 @@ def told_files_in(state: Mapping[str, Any]) -> ToldFiles | None:
     return told if isinstance(told, ToldFiles) else None
 
 
-__all__ = ["PICKED_FILES_KEY", "TOLD_FILES_KEY", "ToldFiles", "picked_file_ids", "told_files_for", "told_files_in"]
+def own_files_only(state: Mapping[str, Any]) -> ToldFiles | None:
+    """The turn's `ToldFiles` where they keep it to its own run's files, for a tool that sends, links or changes a file it
+    is named; None for any other turn."""
+    told = told_files_in(state)
+    return told if told is not None and told.this_run_only else None
+
+
+__all__ = [
+    "PICKED_FILES_KEY",
+    "THIS_RUN_FILES_KEY",
+    "TOLD_FILES_KEY",
+    "ToldFiles",
+    "own_files_only",
+    "picked_file_ids",
+    "told_files_for",
+    "told_files_in",
+]

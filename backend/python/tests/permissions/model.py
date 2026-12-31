@@ -22,6 +22,12 @@ HIERARCHY_RELATIONS = ("PARENT_CHILD", "ATTACHMENT")
 ORG_ID = "org"  # the reserved id of the world's Organization node in grants
 
 
+def opens_every_record(model: object, access_limit: object, app_type: object) -> bool:
+    """R12 as the oracle reads it: an app that opens every record of it, by its APP_LEVEL model or as a KB. Limited to its creator
+    it opens nothing by the model, whatever is still stored. The one spelling of the rule beside the oracle's own."""
+    return (model == "APP_LEVEL" and access_limit != "CREATOR") or app_type == "KB"
+
+
 @dataclass(frozen=True)
 class Principal:
     """Something that can hold a grant or be a member: a user, group, role or team."""
@@ -33,6 +39,7 @@ class Principal:
     deleted: bool = False  # groups only: Group.isDeleted; the access check does not read it
     org: str | None = None  # users only: label of a foreign org their own orgId field names; None: the world's org; "": a blank orgId
     member_of: tuple[str, ...] = ()  # users only: labels of foreign orgs they hold a membership edge (BELONGS_TO, ORGANIZATION) to
+    door: bool = True  # users only: a custom source has matched them to their account; while it has not, its grants give them nothing
 
 
 @dataclass(frozen=True)
@@ -72,6 +79,11 @@ class Node:
     # The combining rule a projector should stamp this node with: "container" when its access equals its record
     # group's, else its own rule ("intersection", "override", "union"). Documentation for tests, not read by the oracle.
     stamp: str | None = None
+
+    @property
+    def opens(self) -> bool:
+        """An app that opens every record of it."""
+        return self.kind == "app" and opens_every_record(self.model, self.access_limit, self.app_type)
 
 
 @dataclass(frozen=True)

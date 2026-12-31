@@ -20,7 +20,7 @@ your own values file layered on top).
 | Preset | File | Use for | Footprint |
 |--------|------|---------|-----------|
 | Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app (slim image), single-node Mongo replica set, 1× Redis (also the message broker, Redis Streams)/Qdrant/Neo4j, RWO storage. No Kafka or ZooKeeper unless `--set messageBroker.type=kafka` |
-| AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
+| AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION --inbound-cidrs RANGES`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
 | Google GKE | `values-gke.yaml` | GKE Standard, routed by a GKE Gateway. Guide: [docs/deployment/gke.md](../../../docs/deployment/gke.md) | persistent disk per database, MongoDB ×3, Redis primary+replica, Qdrant ×3, Neo4j ×1, Filestore for the app |
 | Azure AKS | `values-aks.yaml` | AKS Standard, routed by the application routing Gateway API. Guide: [docs/deployment/aks.md](../../../docs/deployment/aks.md) | managed disk per database, MongoDB ×3, Redis primary+replica, Qdrant ×3, Neo4j ×1, Azure Files for the app |
 | Cloud HA | `values-cloud.yaml` | Any other cluster that already has RWX storage | 2× app, Bitnami Mongo ×3 data members (no arbiter), Redis master + replica as the message broker. Not for EKS |
@@ -662,6 +662,13 @@ The crawl scheduler is not named: unless you set `CRAWL_SCHEDULER`, it follows `
 `PIPESHUB_STORE=postgres` it is `postgres`.
 Do not change which store a running release uses without moving its data first.
 
+The app does not start an existing install on a Redis that holds none of its settings (no `/services/secretKeys`, while
+the database holds an organisation): a changed `REDIS_DB` or `REDIS_KV_PREFIX`, another Redis, settings still in an etcd
+that was not reached, lost Redis data, or a database restored without it. The log says how to go on in each case. To
+start with empty settings on purpose, set the printed `PIPESHUB_STORES_CHANGE=empty-...` through `extraEnv` (where the
+store record says the settings are in etcd, the printed `move-...` code instead). Scale the app to 0 pods before that upgrade,
+and remove the setting after the start: a pod that does not share the data volume accepts the same code again.
+
 The app also records the stores it runs on in `stores.record` on its data volume, once an organisation exists, and
 refuses to start on others, printing a code. After moving the data, set `PIPESHUB_STORES_CHANGE` to that code through
 `extraEnv`. This does not notice a move to another, empty server of the same kind, and with
@@ -729,7 +736,15 @@ for step in v1.16.3-unprivileged@sha256:9dfabc51ededc48158899a288a19a04de1ab54a1
 done
 ```
 
-Use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
+On EKS, for a release that `deploy.sh` or `install.sh` installed, use
+`FLAGS=(--reset-then-reuse-values --set qdrant.storageGuard.checkRunningImage=true)` (Helm 3.14 or later). The second flag
+turns the check below on again after a step back that turned it off, which would otherwise stay stored. The scripts also set values that are in no file, and `values-eks.yaml` alone would undo
+`values-eks-single-az.yaml`, which keeps the load balancer internal. The two `qdrant.image` values then stay stored:
+clear them after the last step with `--set qdrant.image.tag=null --set qdrant.image.digest=null` on the next upgrade.
+If you kept the app stopped with `replicaCount=0`, that stays stored as well: set `replicaCount` to your usual number in
+that upgrade, and check that the app pods start.
+
+Otherwise use your values files, not `--reuse-values`: that flag replaces this chart's defaults with the previous chart's,
 so settings this chart added are missing (Helm 3.14+ has `--reset-then-reuse-values`, which keeps them). After the
 last step, later upgrades need no `qdrant.image` flags. The app is upgraded at the first step and runs against each
 release in between; it reads the server's version and uses only what that release supports.
@@ -797,6 +812,8 @@ Two checks keep a release from skipping a step:
   StatefulSet now names the newer image and the check refuses the step back as a downgrade: pass
   `--set qdrant.storageGuard.checkRunningImage=false` for that one upgrade. The init container still checks the
   volume itself.
+  With `--reset-then-reuse-values` the `false` stays stored: add `--set qdrant.storageGuard.checkRunningImage=true` to the
+  next upgrade.
 
   Recovery mode (`QDRANT__STORAGE__RECOVERY_MODE` in `qdrant.env`, or `QDRANT_ALLOW_RECOVERY_MODE: "true"`, with
   which the image's entrypoint enters it on its own after an out-of-memory kill during start-up) reports the pod
@@ -1443,7 +1460,10 @@ Compose they do, since sandboxes and indexing share the host).
 If the proxy cannot serve the sidecar's counters (a custom `sandbox.dind.image`
 without `/bin/sh`, or a node whose cgroup view is not the sidecar's), the app
 falls back to the summed stats of its own sandbox containers, and failing that
-to the fixed cap. `sandbox.dind.liveLimit.enabled=false` removes the loop and
+to the fixed cap. Expect the fallback on clusters that run containerd: it gives
+a privileged container, as `dind` is, the node's cgroup view. `dockerd` itself
+and the page cache are then not counted, and `memoryOvercommit` has no effect.
+`sandbox.dind.liveLimit.enabled=false` removes the loop and
 restores the plain `dind` container.
 
 | Value | Default | Meaning |
@@ -1592,7 +1612,9 @@ encrypted. Two ways, one of which is required where pod-to-pod traffic is not al
   endpoint then serves HTTPS, and the parsing pods call `https://<fullname>-paid-calls:8094` and verify its certificate
   against `ca.crt` (verification is never off). The certificate must name the Service (`<fullname>-paid-calls`,
   `<fullname>-paid-calls.<namespace>.svc`). An HTTPS endpoint is verified against its configured host name, never a
-  pod's address. Rotate by replacing the Secret and restarting the application and parsing pods.
+  pod's address. The application pods mount only `tls.crt` and `tls.key`, the parsing pods only `ca.crt`; a pod does
+  not start while a file it mounts is missing from the Secret, so check that all three are there before you upgrade. Rotate by
+  replacing the Secret and restarting the application and parsing pods.
 - Leave it empty (plain HTTP, as the chart's other internal Services) only on a cluster whose pod network is encrypted: a
   service mesh with mTLS between the parsing and application pods, or an encrypting CNI. NetworkPolicy limits who can
   connect; it does not encrypt.
@@ -1682,13 +1704,18 @@ not waited for. An image without the ready route answers it 404 and never turns 
 
 ## Search reranker and other app settings
 
-These values are empty by default, which leaves the variable unset. An `extraEnv` entry of the same name wins over the value.
+These values are empty by default, which leaves the variable unset, except where the table names a default. An `extraEnv` entry of the same name wins over the value.
 
 | Value | Variable |
 | --- | --- |
 | `config.hideEmail` | `HIDE_EMAIL` |
+| `config.inviteMailsPerHour` | `INVITE_MAILS_PER_HOUR` |
+| `config.indexMaxRemoteImages` | `INDEX_MAX_REMOTE_IMAGES` |
 | `config.janitorOrgPurgeDryRun` | `JANITOR_ORG_PURGE_DRY_RUN` (`false` erases the data of deleted organizations; `true` only logs. Empty follows the setting stored in the app, so clearing the value does not by itself stop an erase) |
+| `config.janitorConversationRecordRedactionDryRun` | `JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN` (`false` empties chat answers that cite a file deleted by an earlier version; `true` makes the whole clean-up of deleted files' text report only. Empty follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no stored switch they are only counted) |
 | `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
+| `config.nodejsWorkers` | `NODEJS_WORKERS` |
+| `config.neo4jTransactionTimeout` | `NEO4J_TRANSACTION_TIMEOUT` (seconds one write into Neo4j may last; 900 by default, as with Compose, `0` for no limit) |
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |
 | `config.reranker.apiKeySecret.name`, `.key` | `RERANKER_API_KEY`, from your own Secret |
@@ -1757,7 +1784,7 @@ tell), so:
 | Value (unset follows `hardened`) | `hardened=false` (compatibility) | `hardened=true` |
 |---|---|---|
 | `networkPolicy.enabled`, `networkPolicy.namespaceDefaultDeny` | no NetworkPolicy, as before ADR-OPS-04 | default-deny plus one allow per component pair |
-| `securityContext.readOnlyRootFilesystem` (app, sandbox broker) | `false` | `true` |
+| `securityContext.readOnlyRootFilesystem` (app, parsing pods, sandbox broker) | `false` | `true` |
 | `storeSecurity.readOnlyRootFilesystem` (Neo4j, Qdrant, ArangoDB, etcd, builtin MongoDB and Redis) | writable root, as before | read-only root; an emptyDir at each path the store writes outside its data volume (values.yaml `storeSecurity`). The `securityContext.readOnlyRootFilesystem` of Neo4j, Qdrant, ArangoDB or etcd wins for that store; builtin MongoDB and Redis follow `storeSecurity` alone. Kafka and ZooKeeper keep their own `securityContext`. The Bitnami subcharts are read-only on both profiles |
 | `config.sandboxMode` | `docker` (app-pod DinD behind the policy proxy) | `broker` (a separate sandbox-broker pod) |
 | `kafka.auth.enabled` | PLAINTEXT listeners, no login in the app | SCRAM-SHA-512 on both listeners (SEC-D-06) |

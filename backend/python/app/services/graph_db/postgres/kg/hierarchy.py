@@ -42,8 +42,10 @@ class Fallback(Exception):
 # equality would leave the order to any index on the org). OFFSET 0 keeps each read on its row. JIT is off: the cost a disabled sort adds would compile every statement (half a second).
 # Sequential scans are off too: a seek is every read's plan, and a table whose statistics say one key holds most of an org's rows must not tip a read to a scan of it
 # (PostgreSQL 18 planned one for the nest after an ANALYZE in CI).
-PROFILE = ("/* pipeshub:kg.hier_profile */ SELECT set_config('enable_sort', 'off', true), set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), "
-           "set_config('jit', 'off', true)")
+# The incremental sort is off as well: with the full one off alone, a read ordered by two columns can still take an index that holds only the first and sort the rest. The trash
+# count did, over all of a connector's records for each batch, once an earlier trash had left its own index with many pages and few rows.
+PROFILE = ("/* pipeshub:kg.hier_profile */ SELECT set_config('enable_sort', 'off', true), set_config('enable_incremental_sort', 'off', true), "
+           "set_config('enable_bitmapscan', 'off', true), set_config('enable_seqscan', 'off', true), set_config('jit', 'off', true)")
 
 
 def _sk(x: str, table: str = "kg.records") -> str:

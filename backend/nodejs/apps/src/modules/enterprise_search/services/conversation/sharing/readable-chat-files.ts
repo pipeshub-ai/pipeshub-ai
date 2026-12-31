@@ -19,6 +19,10 @@ const ASKED_AT_ONCE = 8;
  * file they attach is theirs and counts in that chat. A message names its attachments as its sender sent them, so an id
  * someone else puts in a chat opens nothing. `undecided`: files in more chats than are looked at, none of which opened
  * them: one not looked at may, so "no" would be a guess.
+ *
+ * A file made in a chat follows the sources of the turn that made it. Where a question of the chat came with what its
+ * Slack thread says, the chat opens such a file to nobody else, as it does the answers, unless its maker attached it
+ * there (`ChatHoldingFiles.attached`).
  */
 export async function filesReadableThroughChats(
   guards: Pick<IConversationGuards, 'readersAmong'>,
@@ -29,6 +33,9 @@ export async function filesReadableThroughChats(
     orgId,
     files,
   );
+  const madeInChat = new Set(
+    files.filter((f) => f.conversationId !== undefined).map((f) => f.recordId),
+  );
   const teams = new Map([[readerId, teamIds]]);
   const readable = new Set<string>();
   const looked = new Map<string, number>();
@@ -37,7 +44,7 @@ export async function filesReadableThroughChats(
     const opened = await Promise.all(
       chats
         .slice(start, start + ASKED_AT_ONCE)
-        .map(async ({ sessionId, agentKey, recordIds }) => {
+        .map(async ({ sessionId, agentKey, recordIds, attached }) => {
           const held = recordIds.filter((id) => {
             if (readable.has(id)) return false;
             const count = looked.get(id) ?? 0;
@@ -54,7 +61,18 @@ export async function filesReadableThroughChats(
             [readerId],
             teams,
           );
-          return readers?.includes(readerId) ? held : [];
+          if (!readers?.includes(readerId)) return [];
+          // A file made there follows the turn that made it, and its own list of sources can't say that one had them.
+          const onlyMade = new Set(
+            held.filter((id) => madeInChat.has(id) && !attached.includes(id)),
+          );
+          return onlyMade.size > 0 &&
+            (await getConversationRepository().threadTextReached(
+              orgId,
+              sessionId,
+            ))
+            ? held.filter((id) => !onlyMade.has(id))
+            : held;
         }),
     );
     opened.flat().forEach((id) => readable.add(id));

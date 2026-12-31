@@ -1297,7 +1297,7 @@ class TestJiraCloudSyncOrder:
             JiraConnector, data_source=MagicMock(), config_service=MagicMock(),
             _authenticated_jira_email="admin@corp.com", _authenticated_jira_account_id="acc-admin",
             _deactivated_account_ids=set(), _shown_inactive_ids=set(), _user_listing=None,
-            _user_read_unfinished=False, _listed_account_ids={"acc-1"},
+            _user_read_unfinished=False, _app_roles_forbidden=False, _listed_account_ids={"acc-1"},
         )
         conn.scope = ConnectorScope.TEAM.value
         conn.drop_authenticator_link_if_listed = step("drop")
@@ -1435,7 +1435,7 @@ class TestJiraDataCenterSyncOrder:
         step = _steps(order)
         conn = _connector(
             JiraDataCenterConnector, data_source=MagicMock(), config_service=MagicMock(), _user_listing=None,
-            _user_read_unfinished=False, _listed_user_keys={"key-1"}, _seen_user_keys={"key-1"},
+            _user_read_unfinished=False, _app_roles_forbidden=False, _listed_user_keys={"key-1"}, _seen_user_keys={"key-1"},
         )
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._read_own_account = step("own", ("admin@corp.com", "key-admin"))
@@ -1463,6 +1463,9 @@ class TestJiraDataCenterSyncOrder:
         conn._eligible_users = step("eligible", [MagicMock()])
         conn._note_newly_listed = step("noted", set())
         conn._withdraw_unlisted_app_users = step("withdraw")
+        conn._own_account_unlicensed = MagicMock(return_value=False)
+        conn._tell_mass_withdrawal = AsyncMock()
+        conn._own_access_unconfirmed = False
         conn.register_authenticated_source_user = step("register", error=_AtlassianStop())
         return conn
 

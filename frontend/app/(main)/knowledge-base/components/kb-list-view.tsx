@@ -31,7 +31,6 @@ import { idsInRange, isPlainRowClick } from '@/app/components/data-display/table
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { rowRevealDelay, rowRevealEndMs } from '../utils/row-reveal';
 import { getIndexStatusIcon } from '@/lib/utils/index-status-icon';
-import { isRateLimitPause } from '@/lib/utils/rate-limit-pause';
 import { isWaitReasonShown, isWaitReasonText } from '@/lib/utils/wait-reason';
 import { LapTimerIcon } from '@/app/components/ui/lap-timer-icon';
 import {
@@ -136,7 +135,8 @@ export function getKbItemStatusLabel(
       case 'FAILED': baseLabel = t('kb.indexingStatus.failed'); break;
       case 'FILE_TYPE_NOT_SUPPORTED': baseLabel = t('kb.indexingStatus.fileTypeNotSupported'); break;
       case 'NOT_STARTED': baseLabel = t('kb.indexingStatus.notStarted'); break;
-      case 'QUEUED': baseLabel = t('kb.indexingStatus.queued'); showReason = isRateLimitPause(item.indexingStatus, item.reason) || isWaitReasonShown(item.indexingStatus, item.reason); break;
+      // The list has no retry time to tell a wait from a requeue by, so a queued record shows whatever reason it carries.
+      case 'QUEUED': baseLabel = t('kb.indexingStatus.queued'); break;
       case 'AUTO_INDEX_OFF': baseLabel = t('kb.indexingStatus.manualIndexing'); break;
       case 'EMPTY':
         // The bare word "Empty" did not say why nothing was indexed.

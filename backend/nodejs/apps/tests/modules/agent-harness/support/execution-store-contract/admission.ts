@@ -332,6 +332,51 @@ export function describeAdmissionCases(
     });
   });
 
+  describe('a turn whose host gives it none of the earlier turns of its chat', () => {
+    beforeEach(() => h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const }));
+
+    for (const pinned of [true, false]) {
+      it(pinned ? 'carries nothing of them, in its input, its spec or its history' : 'and one whose host says nothing is given them, as before', async () => {
+        const input = (query: string) => ({ query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } });
+        const first = await h.admit({ input: input('asked webonly') });
+        const claimed = await h.claim(first.run);
+        await h.service.commit({
+          commandId: `complete-${first.run.runId}`,
+          orgId: first.run.orgId,
+          runId: first.run.runId,
+          workerId: 'worker-a',
+          attemptId: claimed.attemptId as string,
+          fence: claimed.fence,
+          events: [],
+          legacyEvents: [],
+          transition: { status: 'completed', outcome: 'answer' },
+          outbox: [],
+        });
+        const next = await h.admit({ sessionId: first.sessionId, input: input('the next question'), ...(pinned && { pinnedHistory: [] }) });
+        await h.claim(next.run);
+        const subject = await h.backend.executionStore.readClaimSubject(next.run.orgId, next.run.runId);
+        const given = JSON.stringify([subject, await admittedHistory(h.backend, next.run)]);
+        // The in-memory backend keeps no chat to read earlier turns from.
+        expect(given.includes('webonly')).to.equal(!pinned && h.backend.history !== undefined);
+      });
+    }
+  });
+
+  it('a turn whose host pinned its earlier turns is refused, and the refusal says which run it was', async () => {
+    h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const });
+    const first = await h.admit();
+    const refusal = await h.admit({ sessionId: first.sessionId, pinnedHistory: [] }).then(() => undefined, (e: unknown) => e);
+    expect(refusal).to.include({ code: 'RUN_ACTIVE', blockedBy: first.run.runId });
+  });
+
+  it("a message sent only to steer is refused by the sender's own run whose turns its host pinned, and waits for nothing", async () => {
+    h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const });
+    const first = await h.admit({ pinnedHistory: [] });
+    expect(await conflictCode(h.admit({ sessionId: first.sessionId, steerOnly: true }, 'never'))).to.equal('RUN_NOT_ACTIVE');
+    expect(await h.service.get(h.tenant.orgId, 'never')).to.equal(null);
+    expect((await h.admit({ sessionId: first.sessionId })).nextRun).to.deep.include({ position: 1 });
+  });
+
   describe('SLASH2 C2: the /compact waiting on a session', () => {
     const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
     beforeEach(() => h.setRollout(V2));

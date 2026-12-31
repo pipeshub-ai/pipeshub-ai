@@ -78,6 +78,14 @@ export async function expectCardsFit(cards: Locator, label: string): Promise<voi
   const count = await cards.count();
   expect(count, `${label}: a card to measure`).toBeGreaterThan(0);
   for (let index = 0; index < count; index += 1) {
+    // A chevron still turning after a click is wider than it is at rest, and at a card's edge it reads as an overflow.
+    await cards.nth(index).evaluate((card) =>
+      Promise.all(
+        card.getAnimations({ subtree: true })
+          .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+          .map((a) => a.finished.catch(() => undefined)),
+      ),
+    );
     const problems = await cards.nth(index).evaluate(cardFitProblems, MIN_FIELD_PX);
     expect(problems, `${label} (card ${index + 1} of ${count}) fits`).toEqual([]);
   }

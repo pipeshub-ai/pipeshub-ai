@@ -69,12 +69,13 @@ def protects_release_tags(rulesets: object) -> bool:
 
 
 def chart_version_problems(version: str, repo: Path = REPO) -> list[str]:
-    """The chart in the tagged tree names the release: its `version` and `appVersion` are the PipesHub version."""
+    """The chart in the tagged tree names the release: its `version` and `appVersion` are the PipesHub version. A pre-release
+    may find the final version there (`package_chart` writes its own), so one preparation serves every candidate and the release."""
     text = (repo / CHART / "Chart.yaml").read_text(encoding="utf-8")
     wrong = []
     for key in ("version", "appVersion"):
         found = re.search(rf"""^{key}:[ \t]*["']?([^"'\s#]*)""", text, re.M)
-        if not found or found[1] != version:
+        if not found or found[1] not in (version, version.split("-", 1)[0]):
             wrong.append(f"{key} is '{found[1] if found else ''}'")
     if not wrong:
         return []
@@ -83,10 +84,39 @@ def chart_version_problems(version: str, repo: Path = REPO) -> list[str]:
             "(deployment/docker-compose/RELEASE.md)."]
 
 
+def limited_to_releases(refs: object, branches: bool = True) -> bool:
+    """Whether the refs an environment accepts are v* tags, with at most main and release/ branches beside them (`branches`)."""
+    policies = refs.get("branch_policies") if isinstance(refs, dict) else None
+    if not isinstance(policies, list) or refs.get("total_count") != len(policies):
+        return False
+    named = {(p.get("type"), str(p.get("name"))) for p in policies if isinstance(p, dict)}
+    return ("tag", "v*") in named and all(
+        name.startswith("v") if kind == "tag" else branches and kind == "branch" and (name == "main" or name.startswith("release/"))
+        for kind, name in named)
+
+
+def publishing_problems(environment: object, refs: object, build_refs: object, token_outside: bool) -> list[str]:
+    """Why this run may not have the Docker Hub push token; empty when only a v* tag or a reviewer gives it to a job."""
+    problems = []
+    if not (has_required_reviewer(environment) and limited_to_releases(refs)):
+        problems.append("The environment 'dockerhub-publish' does not exist, cannot be read, has no required reviewer, "
+                        "or accepts other refs than releases use. Create it with a maintainer as required reviewer, "
+                        "limited to the tags v* and the branches main and release/* (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    if not limited_to_releases(build_refs, branches=False):
+        problems.append("The environment 'release-build' does not exist, cannot be read, or accepts other refs than v* tags. "
+                        "It has no reviewer, so the tag is what protects its Docker Hub token. Create it limited to the "
+                        "tags v* (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    if token_outside:
+        problems.append("DOCKERHUB_TOKEN is set as a repository or organization secret. Keep it only in "
+                        "the environments 'release-build', 'dockerhub-publish' and 'release-signing' and delete that copy "
+                        "(docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    return problems
+
+
 def preflight(version: str, promote: bool, ref_type: str, ref_name: str, signing: str,
               environment: object, rulesets: object, repository: str = "") -> list[str]:
     """Why this run may not go ahead; empty when it may. A stable release that publishes moves :latest, so it must be
-    signed; any run that signs must wait for a person."""
+    signed; any run from a tag must wait for a person."""
     stable = promote and "-" not in version
     signs = ref_type == "tag" and signing in ("keyless", "key")
     problems = []
@@ -99,14 +129,14 @@ def preflight(version: str, promote: bool, ref_type: str, ref_name: str, signing
             problems.append("Release signing is not configured: set the repository variable RELEASE_SIGNING to "
                             "keyless or key (docs/agent-harness-v2/RELEASE-CHECKLIST.md). A stable release is never "
                             "published unsigned.")
-    if (signs or (stable and signing in ("keyless", "key"))) and not has_required_reviewer(environment):
+    if ref_type == "tag" and not has_required_reviewer(environment):
         problems.append("The environment 'release-signing' does not exist, cannot be read, or has no required "
                         "reviewer. Create it with a maintainer as required reviewer before releasing "
                         "(docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
-    if signs and not protects_release_tags(rulesets):
-        problems.append("Nothing is signed: no active tag ruleset that restricts creating and updating v* tags "
-                        f"({', '.join(TAG_PATTERNS)}) can be read. Without one, anyone who can push a tag can sign as "
-                        "this workflow. Create it first (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
+    if ref_type == "tag" and not protects_release_tags(rulesets):
+        problems.append("Nothing is built or signed: no active tag ruleset that restricts creating and updating v* tags "
+                        f"({', '.join(TAG_PATTERNS)}) can be read. Without one, anyone who can push a tag can build "
+                        "and sign as this workflow. Create it first (docs/agent-harness-v2/RELEASE-CHECKLIST.md).")
     # An unknown repository is treated as this one.
     if signing == "key" and (signs or stable) and repository in ("", THIS_REPOSITORY):
         problems.append(f"Releases of {THIS_REPOSITORY} are signed keyless: set RELEASE_SIGNING to keyless. Installers "
@@ -135,6 +165,10 @@ def _preflight_command() -> int:
     problems = preflight(env["VERSION"], env.get("PROMOTE") == "true", env.get("REF_TYPE", ""), env.get("REF_NAME", ""),
                          env.get("SIGNING", ""), environment, _json_values(env.get("TAG_RULESETS_JSON", "")),
                          env.get("GITHUB_REPOSITORY", ""))
+    publishing = (_json_values(env.get("PUBLISH_ENVIRONMENT_JSON", "")) or [None])[0]
+    refs = (_json_values(env.get("PUBLISH_REFS_JSON", "")) or [None])[0]
+    build_refs = (_json_values(env.get("BUILD_REFS_JSON", "")) or [None])[0]
+    problems += publishing_problems(publishing, refs, build_refs, env.get("HUB_TOKEN_OUTSIDE") != "false")
     if env.get("REF_TYPE") == "tag":
         problems += chart_version_problems(env["VERSION"])
     for problem in problems:
@@ -341,7 +375,7 @@ def chart_check(version: str, out: Path, registry: str | None, unreleased: bool)
 
 # --- release notes ---------------------------------------------------------------------------------------------
 
-_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 
 
 _NOT_TEXT = re.compile(
@@ -370,7 +404,7 @@ def has_deployment_changes(notes: str) -> bool:
         heading = None if fenced else _HEADING.match(line)
         if heading and level and len(heading[1]) <= level:
             level = 0
-        if heading and heading[2].strip(" *:").lower() == "deployment changes":
+        if heading and heading[2].rstrip().rstrip("#").rstrip().strip(" *:").lower() == "deployment changes":
             level = len(heading[1])
         elif level and not heading and _says_something(line):
             return True

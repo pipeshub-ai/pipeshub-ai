@@ -40,6 +40,10 @@ def _twin(identity: str | None = "inproc:txt@1", *, source: str = pi.SOURCE_PARS
     return twin
 
 
+#: (organisation, id) of the finished copies these tests take as given: each is of the content its record names.
+FINISHED_COPIES = {(twin["orgId"], twin["virtualRecordId"]) for twin in (_twin(),)}
+
+
 def _world(*, markdown: bool) -> World:
     world = World(node={"contentRev": "older", "virtualRecordId": TWIN_VRID})
     if markdown:
@@ -91,6 +95,7 @@ async def test_a_record_renamed_behind_a_same_bytes_twin_is_not_attached_to_the_
     world.ep._attach_to_finished_twin.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_a_known_equal_twin_is_attached_with_its_identity_and_the_attach_writes_own_timestamp() -> None:
     world = _world(markdown=False)
@@ -108,6 +113,7 @@ async def test_a_known_equal_twin_is_attached_with_its_identity_and_the_attach_w
     assert pi.known_identity(world.state) == "inproc:txt@1"
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_an_adopted_identity_stays_adopted_when_it_travels() -> None:
     world = _world(markdown=False)
@@ -119,6 +125,7 @@ async def test_an_adopted_identity_stays_adopted_when_it_travels() -> None:
     assert world.state[pi.IDENTITY_SOURCE_FIELD] == pi.SOURCE_ADOPTED
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_an_unknown_twin_of_the_same_graph_type_is_attached_and_writes_no_identity() -> None:
     world = _world(markdown=False)
@@ -144,6 +151,7 @@ async def test_an_unknown_twin_of_another_graph_type_is_not_attached() -> None:
     world.ep._attach_to_finished_twin.assert_not_awaited()
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_an_attach_to_an_unknown_twin_leaves_the_records_previous_identity_fields_as_they_are() -> None:
     """Not unset: unset, the next update would adopt the record's type over a copy nothing confirmed."""
@@ -171,6 +179,7 @@ async def test_a_record_nothing_tracked_reads_is_not_attached_to_a_twin(record: 
     assert decision.skip_indexing is False
 
 
+@pytest.mark.usefixtures("finished_copies_are_of_the_content")
 @pytest.mark.asyncio
 async def test_a_twin_with_nothing_tracked_is_attached_as_before() -> None:
     world = _world(markdown=False)

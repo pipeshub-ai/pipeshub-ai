@@ -396,16 +396,18 @@ def begin_record(
     broker: str | None = None,
     topic: str = "",
     published_at_ms: object = None,
+    not_before: object = None,
 ) -> tuple[RecordTimeline, Token]:
     """Open a timeline and make it current for this task and the tasks it spawns.
 
     ``connector``: the message's connector type, for the stage events. ``broker`` (kafka, redis), ``topic`` and the
-    broker's own timestamp of the message: given them, the end of the record is also announced as ``message.consumed``."""
+    broker's own timestamp of the message: given them, the end of the record is also announced as ``message.consumed``.
+    ``not_before``: the payload's ``_retry_not_before``, so that a planned wait does not count as delivery lag."""
     timeline = RecordTimeline(record_id, event_type, tier, started=started)
     timeline.connector = connector
     timeline.broker = broker
     timeline.topic = topic
-    timeline.lag_ms = broker_events.lag_ms(published_at_ms)
+    timeline.lag_ms = broker_events.lag_ms(published_at_ms, not_before)
     if graph_call_metrics.metrics_enabled():
         timeline._graph_token = graph_call_metrics.bind_counters(timeline.graph)
     return timeline, _current.set(timeline)
@@ -457,9 +459,26 @@ def _consumed_outcome(outcome: str, disposition: object, reason: object) -> str:
 
 def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object, object]) -> None:
     """The record's stages as ``indexing.stage.completed`` events and, for a timeline opened with its broker, the
-    delivery as ``message.consumed``. Nothing is built when nobody listens."""
+    delivery as ``message.consumed``. The stages come first: a listener closes the delivery on ``message.consumed``,
+    with the stages it heard of before it. Nothing is built when nobody listens."""
     outcome, disposition, reason, record_id = settled
     now = time.perf_counter()
+    if platform_events.has_listeners(STAGE_COMPLETED):
+        org = org_context.peek()
+        org_id = org.org_id if org is not None else None
+        connector = connector_type(timeline.connector)
+        record_id = str(record_id) if record_id else None
+        for name, seconds, steps, ok in timeline.stage_facts(now):
+            platform_events.emit(
+                "indexing.stage.completed",
+                stage=name,
+                connector=connector,
+                org_id=org_id,
+                record_id=record_id,
+                duration_seconds=seconds,
+                count=steps,
+                outcome="success" if ok else "failure",
+            )
     if timeline.broker is not None:
         broker_events.consumed(
             timeline.broker,
@@ -468,23 +487,6 @@ def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object, 
             outcome=_consumed_outcome(outcome, disposition, reason),
             duration_seconds=now - timeline.started,
             lag=timeline.lag_ms,
-        )
-    if not platform_events.has_listeners(STAGE_COMPLETED):
-        return
-    org = org_context.peek()
-    org_id = org.org_id if org is not None else None
-    connector = connector_type(timeline.connector)
-    record_id = str(record_id) if record_id else None
-    for name, seconds, steps, ok in timeline.stage_facts(now):
-        platform_events.emit(
-            "indexing.stage.completed",
-            stage=name,
-            connector=connector,
-            org_id=org_id,
-            record_id=record_id,
-            duration_seconds=seconds,
-            count=steps,
-            outcome="success" if ok else "failure",
         )
 
 
@@ -503,7 +505,7 @@ def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) 
     outcome = _outcome(internal, disposition, reason, exc, noted_outcome)
     # Deleted while it was being indexed: nobody acts on it.
     level = logging.INFO if is_record_deleted(exc) else _level(outcome, disposition, reason, cls)
-    if isinstance(end_level, int) and outcome == "skipped" and reason in ("requeued", "rate_limited"):
+    if isinstance(end_level, int) and outcome == "skipped" and reason in ("requeued", "rate_limited", "source_settling"):
         # A hand-back's own level: a wake that repeats an earlier pause, or a record of a connector its source paused,
         # is DEBUG.
         level = end_level

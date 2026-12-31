@@ -16,7 +16,7 @@ from app.web.ports import HopCheck
 from app.web.titles import plain_title
 
 MAX_BLOCK_CHARS = 2000
-_HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
+_HEADING = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 
 
 async def ensure_final_allowed(requested: str, final: str, allow_hop: HopCheck | None) -> None:
@@ -62,5 +62,6 @@ def markdown_page(url: str, markdown: str, title: str, fetched_by: str) -> WebPa
         raise NoText(f"No readable content could be extracted from {url}", source=fetched_by)
     if not title:
         heading = _HEADING.search(markdown)
-        title = heading.group(1).strip() if heading else ""
+        text = heading.group(1) if heading else ""
+        title = (text.rstrip().rstrip("#") or text[:1]).strip()  # without the closing #s; a title of only #s keeps one
     return WebPage(url=url, title=plain_title(title)[:300], blocks=tuple(blocks), fetched_by=fetched_by, landed=False)

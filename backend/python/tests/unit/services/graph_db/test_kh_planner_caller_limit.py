@@ -1,8 +1,9 @@
 """The access check keeps its own statement limit inside the Neo4j knowledge-hub planner.
 
 Listing statements share one planner per statement text and may wait a minute for it. An access check passes its
-own limit (2 s on a read): its wait for another request's plan, and every statement it runs, stay within that limit,
-so the check answers or fails closed in time. A request without a limit keeps the planner's defaults.
+own limit (2 s on a read): its wait for a plan, its own or another request's, and the read it runs stay within that
+limit, so the check answers or fails closed in time. The planning itself keeps the planner's limit, so that a statement
+slower to plan than one check may wait is planned for the next. A request without a limit keeps the planner's defaults.
 """
 
 import asyncio
@@ -45,16 +46,52 @@ def provider(client: HeldClient, wait_s: float = 5.0) -> Neo4jProvider:
 
 
 @pytest.mark.asyncio
-async def test_a_check_plans_a_cold_statement_under_its_own_limit() -> None:
-    client = HeldClient()
+async def test_a_check_plans_a_cold_statement_under_the_planners_limit_and_reads_under_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+
+    class Client(HeldClient):
+        async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+            now[0] += 0.5
+            return await super().execute_query(query, parameters, txn_id, **kw)
+
+    client = Client()
     client.release.set()
     p = provider(client)
+    monkeypatch.setattr("app.services.graph_db.neo4j.neo4j_provider.time", SimpleNamespace(monotonic=lambda: now[0]))
 
     await p._kh_query(STATEMENT, timeout=2.0)
 
     planning, read = [call.get("timeout") for call in client.calls]
-    assert planning == 2.0
-    assert 0 < read < 2.0  # what the planning left of the limit: the two together stay within it
+    assert planning == Neo4jProvider._KH_QUERY_TIMEOUT_S
+    assert read == 1.5  # what the wait for the planning left of the limit: the two together stay within it
+
+
+@pytest.mark.asyncio
+async def test_a_statement_slower_to_plan_than_a_checks_limit_is_planned_for_the_next_check() -> None:
+    class Ended(Exception):
+        code = "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration"
+
+    class SlowPlanner(HeldClient):
+        """A server that needs 3 s to plan: it ends a planning sent with a shorter limit."""
+
+        async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+            if "EXPLAIN" in query and kw["timeout"] < 3.0:
+                self.calls.append({"query": query, "txn_id": txn_id, **kw})
+                raise Ended
+            return await super().execute_query(query, parameters, txn_id, **kw)
+
+    client = SlowPlanner()
+    p = provider(client)
+
+    with pytest.raises(KnowledgeHubListingBusy) as busy:  # the first check fails closed at its own limit
+        await settle(p._kh_query(STATEMENT, timeout=0.05))
+    assert busy.value.timed_out
+
+    client.release.set()  # the plan is made
+    assert await settle(p._kh_query(STATEMENT, timeout=2.0))
+    assert ["EXPLAIN" in call["query"] for call in client.calls] == [True, False]  # planned once, then read
 
 
 @pytest.mark.asyncio
@@ -100,7 +137,7 @@ async def test_a_check_is_answered_at_its_limit_whatever_its_client_call_is_wait
 
 
 @pytest.mark.asyncio
-async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit() -> None:
+async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     client = HeldClient()
     # The planner's own wait outlasts the hang backstop: a check that waited for it would never settle.
     p = provider(client, wait_s=3600.0)
@@ -116,8 +153,10 @@ async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit(
     client.release.set()
     await listing
     assert client.calls[0]["timeout"] == Neo4jProvider._KH_QUERY_TIMEOUT_S
+    # The look for a restarted server is taken off the limit: on a clock that stands still, nothing is.
+    monkeypatch.setattr("app.services.graph_db.neo4j.neo4j_provider.time", SimpleNamespace(monotonic=lambda: 100.0))
     await p._kh_query(STATEMENT, timeout=2.0)
-    assert client.calls[-1]["timeout"] == 2.0
+    assert 0 < client.calls[-1]["timeout"] <= 2.0  # what the read of the server's start time left of it
     assert len(client.calls) == 3  # one planning, two reads
 
 

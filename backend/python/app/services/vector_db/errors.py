@@ -42,10 +42,11 @@ class UnsupportedStorageLayout(NonRetryableError, ValueError):
 
 
 class ServerVersionUnknown(RuntimeError):
-    """A layout that needs a minimum server release was asked of a server whose release could not be read.
+    """A layout or a search that depends on the server's release was asked of a server whose release could not be read.
 
     Retryable, unlike ``UnsupportedStorageLayout``: the release is unknown, not too old. Building anyway could make a
-    server that ignores the requested settings build another layout and report success.
+    server that ignores the requested settings build another layout and report success; searching anyway could count
+    term rarity over points outside the search's filter.
     """
 
 

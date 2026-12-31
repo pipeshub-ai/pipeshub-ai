@@ -13,14 +13,19 @@ import type { AddressInfo } from 'net';
 import sinon from 'sinon';
 import { PUBLIC_URL_ENV } from '../../../../src/ee/modules/license/license-binding';
 import {
+  collectPurchases,
   createLicenseRouter,
   encryptedLicenseStore,
   encryptedUpdate,
+  FIRST_REPORT_RECHECK_MS,
+  startLicenseCheck,
+  stopLicenseCheck,
 } from '../../../../src/ee/modules/license/license-boot';
 import {
   BILLING_URL_ENV,
   changeSeats,
   CHECKOUT_KEY,
+  COLLECT_FOR_MS,
   EMAIL_TOKEN_KEY,
   REFRESH_RETRY_MS,
   REGISTRATION_KEY,
@@ -35,10 +40,12 @@ import {
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
   CLOCK_KEY,
+  INSTALL_AFFECTED_KEY,
   installedLicenses,
   installId,
   LICENSE_FILES_KEY,
   licenseNow,
+  licenseStatus,
   setInstallId,
   type LicenseStore,
 } from '../../../../src/ee/modules/license/license.service';
@@ -431,6 +438,40 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(await installId(store)).to.equal(kept.installId);
     });
 
+    it("gives an install refused another install's key the ID support asks for, and still refuses when it can't", async () => {
+      const post = (license: SignedLicense) =>
+        serve((url) => send('POST', url, { license }));
+      const status = () => serve((url) => send('GET', url));
+      const refusal = 'HTTP_LICENSE_WRONG_INSTALL';
+      // The billing service can't be reached (it answers 500 here): the refusal is the same, with no ID to show yet.
+      expect((await post(signed())).json.code).to.equal(refusal);
+      expect((await status()).json.installId).to.equal(null);
+
+      replies['POST /v1/installs/register'] = registration(OTHER_INSTALL);
+      expect((await post(signed())).json.code).to.equal(refusal);
+      expect((await status()).json.installId).to.equal(OTHER_INSTALL);
+      // Any other refusal registers nothing.
+      const seen = calls.length;
+      await post(signed({ installId: OTHER_INSTALL, licensee: '' }));
+      expect(calls).to.have.length(seen);
+      // Support moved it: the key naming this install is accepted.
+      const moved = await post(signed({ installId: OTHER_INSTALL }));
+      expect(moved.status).to.equal(200);
+      expect(moved.json.status.installId).to.equal(OTHER_INSTALL);
+    });
+
+    it("keeps the ID an install has when another install's key is pasted, even with its registration lost", async () => {
+      await setInstallId(store, INSTALL);
+      await installed(signed());
+      replies['POST /v1/installs/register'] = registration(OTHER_INSTALL);
+      const answer = await serve((url) =>
+        send('POST', url, { license: signed({ installId: OTHER_INSTALL }) }),
+      );
+      expect(answer.json.code).to.equal('HTTP_LICENSE_WRONG_INSTALL');
+      expect(calls).to.deep.equal([]);
+      expect(await installId(store)).to.equal(INSTALL);
+    });
+
     it('answers 502 unreachable when the billing service is down or fails, and keeps nothing', async () => {
       process.env[BILLING_URL_ENV] = 'http://127.0.0.1:9/';
       const down = await route('trial/start', { email: 'li@globex.com' });
@@ -756,6 +797,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       for (const over of [
         { ...read, body: { ...(read.body as object), status: 'canceled' } },
         refusal(410, 'LICENSE_REVOKED'),
+        refusal(404, 'LICENSE_NOT_FOUND'),
       ]) {
         replies['GET /v1/subscription'] = over;
         expect((await route('checkout', order)).status).to.equal(200);
@@ -792,6 +834,8 @@ describe('licence: trial, development key, purchase and renewal through the bill
         seats: 5,
       });
       expect(noAddress.json.reasonCode).to.equal('no_address');
+      // The buy form reads the prices when it opens, and hears it there.
+      expect((await getRoute('plans')).json.reasonCode).to.equal('no_address');
       process.env[PUBLIC_URL_ENV] = ADDRESS;
       for (const body of [
         { plan: 'business_annual', seats: 1001 },
@@ -927,6 +971,33 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(ids).to.include(fresh.license.licenseId);
     });
 
+    it('passes on a seat charge that is not paid, or that none is, but only a link that is safe to open', async () => {
+      const current = signed();
+      await installed(current);
+      const reply = subscriptionAnswer(current);
+      for (const [paymentUrl, safe] of [
+        ['https://invoice.stripe.com/i/1', true],
+        ['javascript:alert(1)', false],
+        ['http://invoice.stripe.com/i/1', false],
+      ] as const) {
+        const unpaidSeats = { seats: 30, paymentUrl };
+        replies['GET /v1/subscription'] = {
+          ...reply,
+          body: { ...(reply.body as object), unpaidSeats },
+        };
+        const answer = await getRoute('subscription');
+        expect(answer.json.subscription.unpaidSeats).to.deep.equal(
+          safe ? unpaidSeats : undefined,
+        );
+      }
+      replies['GET /v1/subscription'] = {
+        ...reply,
+        body: { ...(reply.body as object), unpaidSeats: null },
+      };
+      const { json } = await getRoute('subscription');
+      expect(json.subscription.unpaidSeats).to.equal(null);
+    });
+
     it('says revoked, and installs nothing, when the billing service answers 410', async () => {
       await installed(signed());
       replies['GET /v1/subscription'] = refusal(410, 'LICENSE_REVOKED');
@@ -948,13 +1019,17 @@ describe('licence: trial, development key, purchase and renewal through the bill
       replies['GET /v1/subscription'] = subscriptionAnswer(current);
       replies['POST /v1/subscription/seats'] = subscriptionAnswer(more, 30);
       replies['POST /v1/licenses/activate'] = { status: 200, body: {} };
-      const answer = await route('subscription/seats', { seats: 30 });
+      const answer = await route('subscription/seats', {
+        seats: 30,
+        paidSeats: 25,
+      });
       expect(answer.status).to.equal(200);
       expect(answer.json.subscription.seats).to.equal(30);
       expect(answer.json.status.license.seats).to.equal(30);
       expect(calls[1]?.body).to.deep.equal({
         registrationToken: REGISTRATION_TOKEN,
         seats: 30,
+        paidSeats: 25,
       });
       expect(keyIn(calls[1]?.authorization)).to.deep.equal(current);
     });
@@ -1028,11 +1103,30 @@ describe('licence: trial, development key, purchase and renewal through the bill
       };
       // With 22 people it is still let through, as any seats added are.
       calls = [];
-      await changeSeats(store, { seats: 20 }, async () => 22);
+      await changeSeats(store, { seats: 20, paidSeats: 10 }, async () => 22);
       expect(calls.map((c) => c.method)).to.deep.equal(['GET', 'POST']);
       expect(
-        (await route('subscription/seats', { seats: 30 })).status,
+        (await route('subscription/seats', { seats: 30, paidSeats: 10 }))
+          .status,
       ).to.equal(200);
+    });
+
+    it('leaves the count the admin was shown to the billing service to check, even for what looks like fewer', async () => {
+      const current = signed();
+      await installed(current);
+      // 25 were shown; a waiting decrease to 5 has started since, which only the billing service knows yet.
+      replies['GET /v1/subscription'] = subscriptionAnswer(current);
+      replies['POST /v1/subscription/seats'] = refusal(
+        409,
+        'PAID_SEATS_CHANGED',
+      );
+      const answer = await route('subscription/seats', {
+        seats: 10,
+        paidSeats: 25,
+      });
+      expect(answer.status).to.equal(409);
+      expect(answer.json.reasonCode).to.equal('paid_seats_changed');
+      expect(calls[1]?.body).to.include({ seats: 10, paidSeats: 25 });
     });
 
     it('keeps the seats paid for, to take a decrease back, with more people here than seats', async () => {
@@ -1050,9 +1144,39 @@ describe('licence: trial, development key, purchase and renewal through the bill
       await installed(signed());
       replies['GET /v1/subscription'] = subscriptionAnswer(signed());
       replies['POST /v1/subscription/seats'] = refusal(402, 'PAYMENT_FAILED');
-      const answer = await route('subscription/seats', { seats: 30 });
+      const answer = await route('subscription/seats', {
+        seats: 30,
+        paidSeats: 25,
+      });
       expect(answer.status).to.equal(402);
       expect(answer.json.reasonCode).to.equal('payment_failed');
+    });
+
+    it('answers with the page to finish a charge on, and never with one that is not https', async () => {
+      await installed(signed());
+      replies['GET /v1/subscription'] = subscriptionAnswer(signed());
+      const unpaid = (paymentUrl: string) =>
+        refusal(402, 'PAYMENT_FAILED', { paymentUrl });
+      const more = { seats: 30, paidSeats: 25 };
+      const paymentUrl = 'https://invoice.stripe.com/i/acct_1/live_abc';
+      replies['POST /v1/subscription/seats'] = unpaid(paymentUrl);
+      const answer = await route('subscription/seats', more);
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.deep.equal({ paymentUrl });
+
+      // Nor a link to the billing service's own origin without https, which its other links may be.
+      const base =
+        process.env.PIPESHUB_BILLING_URL ?? 'https://pay.pipeshub.com';
+      for (const unsafe of [
+        'javascript:alert(1)',
+        `blob:${base}/x`,
+        'http://invoice.stripe.com/i/1',
+      ]) {
+        replies['POST /v1/subscription/seats'] = unpaid(unsafe);
+        const refused = await route('subscription/seats', more);
+        expect(refused.status, unsafe).to.equal(402);
+        expect(JSON.stringify(refused.json)).to.not.include(unsafe);
+      }
     });
 
     it('answers the billing portal link, and refuses one that is not https', async () => {
@@ -1144,6 +1268,15 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(await installedLicenses(store)).to.have.length(1);
     });
 
+    it('takes a key signed for an order paid another way as having no subscription, not as a failure', async () => {
+      await installed(signed());
+      replies['GET /v1/subscription'] = refusal(404, 'LICENSE_NOT_FOUND');
+      expect(
+        (await refreshSubscriptionIfDue(store, install([]), new Date()))
+          .outcome,
+      ).to.equal('none');
+    });
+
     it('keeps the key held when the billing service fails, and tries again an hour later', async () => {
       await installed(signed());
       const now = new Date();
@@ -1170,6 +1303,131 @@ describe('licence: trial, development key, purchase and renewal through the bill
           )
         ).outcome,
       ).to.equal('unchanged');
+    });
+  });
+
+  it('a new install learns within seconds that it needs no upgrade grace, not at the next five-minute check', async () => {
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      toFake: ['Date', 'setInterval', 'clearInterval'],
+    });
+    const settle = () =>
+      new Promise<void>((resolve) => setTimeout(resolve, 50));
+    try {
+      // The first check fails, so no upgrade record is written: it goes on looking.
+      const read = sinon.stub(store, 'read').rejects(new Error('not up yet'));
+      startLicenseCheck(store);
+      await settle();
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      read.restore();
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      expect((await licenseStatus(store)).upgradeGrace).to.deep.include({
+        affected: null,
+      });
+      // The connectors start after this process, and report.
+      await store.write(INSTALL_AFFECTED_KEY, {
+        affected: false,
+        checkedAt: new Date().toISOString(),
+      });
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      expect((await licenseStatus(store)).upgradeGrace).to.deep.equal({
+        endsAt: null,
+        affected: false,
+      });
+      // It has its answer: only the regular check goes on.
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      expect(clock.countTimers()).to.equal(1);
+    } finally {
+      stopLicenseCheck();
+      clock.restore();
+    }
+  });
+
+  describe('a purchase whose buyer never came back', () => {
+    const PAID = `/v1/checkouts/${CHECKOUT}`;
+    const NOW = new Date();
+    const started = (ageMs: number) =>
+      store.write(CHECKOUT_KEY, {
+        checkouts: [
+          {
+            checkoutId: CHECKOUT,
+            pollToken: POLL_TOKEN,
+            startedAt: new Date(NOW.getTime() - ageMs).toISOString(),
+          },
+        ],
+      });
+    const answer = (status: string, license: unknown = null): Answer => ({
+      status: 200,
+      body: { status, license, emailedTo: null, revoked: false },
+    });
+    const polls = (): number => calls.filter((c) => c.path === PAID).length;
+    const collect = (after = 0): Promise<void> =>
+      collectPurchases(store, new Date(NOW.getTime() + after));
+    beforeEach(registered);
+
+    it('installs its key at the next check once paid, and still answers a buyer who comes back days later', async () => {
+      await started(60_000);
+      replies[`GET ${PAID}`] = answer('open');
+      await collect();
+      expect(await installedLicenses(store)).to.deep.equal([]);
+      const key = signed();
+      replies[`GET ${PAID}`] = answer('paid', key);
+      await collect(5 * 60_000);
+      expect((await installedLicenses(store)).map((l) => l.file)).to.deep.equal(
+        [key],
+      );
+      await collect(5 * DAY_MS);
+      expect(polls()).to.equal(2);
+      // The return page, open since the bank debit was started, asks again.
+      const back = await route('checkout/poll', { checkoutId: CHECKOUT });
+      expect([back.status, back.json.checkout]).to.deep.equal([200, 'paid']);
+      expect(await store.read(CHECKOUT_KEY)).to.deep.equal({ checkouts: [] });
+    });
+
+    it('waits for a bank debit once an hour, and gives up after two weeks', async () => {
+      await started(DAY_MS);
+      replies[`GET ${PAID}`] = answer('processing');
+      await collect();
+      await collect(5 * 60_000);
+      expect(polls()).to.equal(1);
+      await collect(REFRESH_RETRY_MS);
+      expect(polls()).to.equal(2);
+      await collect(COLLECT_FOR_MS);
+      expect(polls()).to.equal(2);
+    });
+
+    it('stops asking about one that closed unpaid', async () => {
+      await started(60_000);
+      replies[`GET ${PAID}`] = answer('expired');
+      await collect();
+      await collect(5 * 60_000);
+      expect(polls()).to.equal(1);
+    });
+
+    it('keeps the checkout when the billing service fails or its key is refused, and tries again an hour later', async () => {
+      await started(60_000);
+      await collect();
+      await collect(5 * 60_000);
+      expect(polls()).to.equal(1);
+      replies[`GET ${PAID}`] = answer(
+        'paid',
+        signed({}, generateKeyPairSync('ed25519').privateKey),
+      );
+      await collect(REFRESH_RETRY_MS);
+      expect(await installedLicenses(store)).to.deep.equal([]);
+      const key = signed();
+      replies[`GET ${PAID}`] = answer('paid', key);
+      await collect(2 * REFRESH_RETRY_MS);
+      expect(await installedLicenses(store)).to.have.length(1);
+    });
+
+    it('calls nobody when no purchase was started here', async () => {
+      await collect();
+      expect(calls).to.deep.equal([]);
     });
   });
 

@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
 
     from app.harness.sandbox.docker_broker import DockerSandboxBroker
+    from harness_core.repos.hand_off import HandedCopy
     from harness_core.sandbox.ports import SandboxHandle
     from tests.unit.harness.engines.real_stack import RealStack
 
@@ -304,8 +305,8 @@ class _SandboxShelf:
         self.endpoint.repos = REPOS
         self.endpoint.repos_left = max(0, repos_mb - HAND_OFF_SLACK_MB) * MIB if repos_mb > HAND_OFF_SLACK_MB else repos_mb * MIB // 2
 
-    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int) -> str | None:
-        return await self.endpoint.hand_off(archive, size_bytes)
+    async def hand_off(self, archive: AsyncIterator[bytes], size_bytes: int, *, copy: HandedCopy | None = None) -> str | None:
+        return await self.endpoint.hand_off(archive, size_bytes, copy=copy)
 
 
 class _Volume:
@@ -541,7 +542,7 @@ async def test_gitf_d8_wp98_fu1_a_clone_lives_on_the_references_mount_and_a_save
         image_digest=IMAGE, mode=mode, labels={"pxh.test": "gitf"},
         mounts=(
             MountSpec(WORKSPACE), MountSpec(SESSION, read_only=True), MountSpec(REPOS, read_only=True, size_mb=32),
-            references_mount_for(MountSpec(WORKSPACE), REFERENCES_DIR, 64),
+            references_mount_for(MountSpec(WORKSPACE), REFERENCES_DIR, 64, 1024),
         ),
     )
     sandbox = await broker.acquire(spec, lease=LeaseRef("worker-1", 1), idempotency_key=f"gitf-{uuid.uuid4().hex[:8]}")

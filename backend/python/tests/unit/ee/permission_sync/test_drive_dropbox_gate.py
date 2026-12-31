@@ -35,6 +35,7 @@ def _connector(mixin: type, *, gated: bool) -> object:
     connector._load_limited_pending = AsyncMock(return_value={})
     connector._save_limited_pending = AsyncMock()
     connector._upgrade_drives = set()
+    connector._checks_to_list = {}
     connector.drive_data_source = MagicMock()
     connector.drive_delta_sync_point = MagicMock()
     return connector
@@ -71,6 +72,7 @@ ENTRY_POINTS = [
     (GoogleDriveWorkspacePermissionsMixin, "_reconcile_drive_restrictions", ({"id": "sd-1"},), {}, None),
     (GoogleDriveWorkspacePermissionsMixin, "_drop_reporters_grant", (MagicMock(), MagicMock(), {}, None), {}, None),
     (GoogleDriveWorkspacePermissionsMixin, "_recheck_parked_holders", (), {}, None),
+    (GoogleDriveWorkspacePermissionsMixin, "_check_stored_root_items_once", (), {}, None),
 ]
 
 

@@ -53,7 +53,7 @@
    "writer": "node",
    "visibility": "owner",
    "data": {
-    "specDigest": "sha256:2f57d0816eae42c1ed12263b802d8b8ce009d669271e6d707a781f11cdbdee46",
+    "specDigest": "sha256:adad6975c79408c759c0ac7cf0f1a4fc89d5e283829d7720b3a16eda73476f7f",
     "spec": {
      "schemaVersion": 2,
      "harnessMajor": 2,
@@ -79,7 +79,7 @@
       "maxTokens": 1000000,
       "maxCostUsd": 5.0,
       "activeTimeS": 3600,
-      "calendarDeadline": "2027-01-01T00:00:00Z",
+      "calendarDeadline": "2099-01-01T00:00:00Z",
       "maxChildren": 0
      },
      "capabilitiesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
@@ -269,10 +269,10 @@
       "react": {
        "ref": {
         "ref": "sealed:memory/1",
-        "hash": "sha256:1cda19a0363ff10e25f39a711abfa57c42c2b51cd420b229b09f5f2a5cd08887",
-        "size": 19124
+        "hash": "sha256:df8cda1e48bb9769ab500857e47b0a165ebc5567133c02a5e27eef38ee353479",
+        "size": 19168
        },
-       "digest": "sha256:a2439cce70a6fe39d1e89c3960767b62e05ba4e2725cad1131ec14ec1c460729",
+       "digest": "sha256:3eb28efa1bfe3c26efb2663fad63ae31b083e6b4f2ff8714384ed753f14ce837",
        "count": 16
       }
      }
@@ -543,6 +543,7 @@
       "is_vlm_ocr_processed": false,
       "is_deleted": false,
       "owners": [],
+      "commenters_unlinked": 0,
       "people_unknown": [],
       "block_containers": {
        "block_groups": [],

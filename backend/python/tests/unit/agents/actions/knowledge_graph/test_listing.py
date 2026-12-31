@@ -20,6 +20,7 @@ from app.agents.actions.knowledge_graph.ops.scope import (
     browsable_app_ids,
     turn_picked_sources,
 )
+from app.agents.actions.knowledge_graph.views import NOT_THE_WHOLE_LIST
 
 
 def _item(node_type: str, item_id: str = "id-1", name: str = "Item", sub_type: str | None = None, web_url: str | None = None) -> SimpleNamespace:
@@ -901,7 +902,7 @@ class TestListFilesPagingAndErrors:
             pagination=SimpleNamespace(hasNext=True),
         )
         _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["kb-a"], page=2)
-        assert "(More items follow: call again with page=3.)" in text
+        assert text.splitlines()[-1].startswith(NOT_THE_WHOLE_LIST) and "page=3) for more" in text
 
     @pytest.mark.asyncio
     async def test_last_page_has_no_next_call(self) -> None:
@@ -910,7 +911,7 @@ class TestListFilesPagingAndErrors:
             items=[_item("record", "rec-1")], pagination=SimpleNamespace(hasNext=False),
         )
         _, text = await _list_files(_JIRA_AND_KB, response=response, source_ids=["kb-a"])
-        assert "More items follow" not in text
+        assert NOT_THE_WHOLE_LIST not in text
 
     @pytest.mark.asyncio
     async def test_too_large_listing_asks_to_narrow(self) -> None:

@@ -334,6 +334,11 @@ describe('es_controller pin: a chat the owner pins is listed first, and only the
     it('keeps pinned chats first when the caller sorts by another field', async () => {
       const store = fresh()
       seed(store)
+      // The page in order is an aggregate's: its match, sort, skip and limit, as the store's own find gives them.
+      sinon.stub(ChatSession, 'aggregate').callsFake(((stages: Array<Record<string, never>>) => {
+        const of = (stage: string) => stages.find((s) => stage in s)?.[stage]
+        return ChatSession.find(of('$match')).sort(of('$sort')).skip(of('$skip') ?? 0).limit(of('$limit') ?? 0).lean()
+      }) as never)
 
       const out = await call<{ conversations: Array<{ title: string }> }>(list, {
         query: { source: 'owned', sortBy: 'title', sortOrder: 'asc' },

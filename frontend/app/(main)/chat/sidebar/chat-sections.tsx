@@ -25,17 +25,28 @@ import { waitsInScope } from '@/chat/interactions';
 import { ChatDotMark, markWords } from './chat-section-element';
 
 /**
- * A section's chats for the rail: every pinned one, newest activity first, then its `limit` newest others,
- * and whether it needs "More" for the rest of those: past the cap here, or another page on the server. The store keeps
- * more, so the realtime watches still see every chat; only the rail shows fewer. `hasNextPage` is this section's own
- * pagination. `hidden`: the loaded chats past the cap, which More stands for.
+ * A section's first `limit` chats, and after them the open one when it is past the cap: the chat in front of the person
+ * keeps its row, the only place its menu is, while others move up past it. `hidden`: the rest, which More stands for.
  */
-function railRows(conversations: Conversation[], hasNextPage: boolean, limit: number) {
+export function capRows(conversations: Conversation[], limit: number, openId: string | null) {
+  const past = conversations.slice(limit);
+  const open = past.filter((c) => c.id === openId);
+  return { rows: [...conversations.slice(0, limit), ...open], hidden: past.filter((c) => c.id !== openId) };
+}
+
+/**
+ * A section's chats for the rail: every pinned one, newest activity first, then its `limit` newest others and the open
+ * one (`capRows`), and whether it needs "More" for the rest of those: past the cap here, or another page on the server.
+ * The store keeps more, so the realtime watches still see every chat; only the rail shows fewer. `hasNextPage` is this
+ * section's own pagination. `hidden`: the loaded chats More stands for.
+ */
+function railRows(conversations: Conversation[], hasNextPage: boolean, limit: number, openId: string | null) {
   const { pinned, rest } = splitPinned(conversations);
+  const { rows, hidden } = capRows(rest, limit, openId);
   return {
-    rows: [...pinned, ...rest.slice(0, limit)],
-    hidden: rest.slice(limit),
-    hasMore: rest.length > limit || (conversations.length > 0 && hasNextPage),
+    rows: [...pinned, ...rows],
+    hidden,
+    hasMore: hidden.length > 0 || (conversations.length > 0 && hasNextPage),
   };
 }
 
@@ -97,8 +108,8 @@ const YOUR_CHATS_SKELETON_COUNT = 3;
  * a way to start one (`useSharedChatsStart`): then it stays while empty, with a + and a line. Your chats files its
  * unpinned rows under the day of their last activity (Today, Yesterday, Last 7 days, Older), showing only the days that
  * have one, under its pins. Each lists all its pins and at most RAIL_SHARED_UNPINNED_ROWS (Shared chats) or
- * RAIL_UNPINNED_ROWS (Your chats) others, then "More", which opens the rest of that section and carries the strongest
- * mark of the chats it hides.
+ * RAIL_UNPINNED_ROWS (Your chats) others, and the open chat, then "More", which opens the rest of that section and
+ * carries the strongest mark of the chats it hides.
  *
  * Wrapped in React.memo to prevent parent-cascade re-renders.
  */
@@ -157,12 +168,12 @@ export const ChatSections = React.memo(function ChatSections({
 
   // Each section ORs in only its own pagination, and only when it has items.
   const shared = useMemo(
-    () => railRows(sharedConversations, sharedPagination?.hasNextPage ?? false, RAIL_SHARED_UNPINNED_ROWS),
-    [sharedConversations, sharedPagination],
+    () => railRows(sharedConversations, sharedPagination?.hasNextPage ?? false, RAIL_SHARED_UNPINNED_ROWS, currentConversationId),
+    [sharedConversations, sharedPagination, currentConversationId],
   );
   const your = useMemo(
-    () => railRows(conversations, pagination?.hasNextPage ?? false, RAIL_UNPINNED_ROWS),
-    [conversations, pagination],
+    () => railRows(conversations, pagination?.hasNextPage ?? false, RAIL_UNPINNED_ROWS, currentConversationId),
+    [conversations, pagination, currentConversationId],
   );
   // Days from the viewer's local midnight, which moves on by itself: a rail left open overnight regroups at midnight.
   // The pins come first, with no label of their own.

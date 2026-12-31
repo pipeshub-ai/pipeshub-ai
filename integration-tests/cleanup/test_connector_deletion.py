@@ -112,7 +112,8 @@ async def connector_delete(
             mongo_store, test_org_id, shared_vrid, within=records_folder(test_org_id, doomed)
         )
 
-        doomed_graph = await fp.graph_footprint_of_connector(graph_provider, doomed)
+        shared_states = fp.processing_states(await graph_provider.connector_node_handles(doomed), shared_vrid)
+        doomed_graph = await fp.graph_footprint_of_connector(graph_provider, doomed, shared_content=[shared_vrid])
         doomed_unique = [doomed_records[names["doomed_unique"]]]
         doomed_before = await fp.capture_when_stable(
             doomed_graph, vector_store, blob_store, mongo_store,
@@ -161,6 +162,7 @@ async def connector_delete(
             "twin_id": twin,
             "holder": holder,
             "shared_before": shared_before,
+            "shared_states": shared_states,
             "vendor": vendor,
         }
     finally:
@@ -242,6 +244,9 @@ class TestWhatSurvivesAConnectorDelete:
             org_id=test_org_id, connector_id=connector_delete["twin_id"],
             holder=connector_delete["holder"], vendor=connector_delete["vendor"],
             what="the content shared with the other MinIO connector",
+        )
+        await fp.assert_states_handed_over(
+            graph_provider, connector_delete["shared_states"], connector_delete["twin_id"]
         )
 
     @pytest.mark.asyncio(loop_scope="session")

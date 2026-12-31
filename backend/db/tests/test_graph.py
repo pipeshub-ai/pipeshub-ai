@@ -247,6 +247,9 @@ HOT = {
     "blocks_by_record": ("blocks", "n.doc->>'recordId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "blocks_by_name": ("blocks", "n.doc->>'connectorId' = %s AND n.doc->>'nameFolded' = %s", "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),
     "code_files_by_path": ("codeFiles", "n.doc->>'filePath' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
+    "records_by_status_page": ("records", "n.doc->>'connectorId' = %s AND n.doc->>'indexingStatus' = %s",
+                               "(%s, %s, %s::text[], %s::jsonb[], %s, '', 1000)"),                             # graph_0056
+    "mails_by_thread": ("mails", "n.doc->>'threadId' = %s", "(%s, %s::text[], %s::jsonb[], %s, '', 1000)"),
 }
 
 
@@ -258,11 +261,15 @@ def _seed_small(c):
     as_role(c, "pipeshub_connectors", A)
     rows = [_block(1, A), _block(2, A), _block(3, A, rec="r2"), _block(4, A, conn="c2"), _block(5, A, deprecated=None), _block(6, A, deprecated=False),
             (A, "blocks", "b7", json.dumps({"orgId": A, "recordId": "r1", "connectorId": "c1"})),                    # no nameFolded, qualifiedName
-            (A, "codeFiles", "f1", json.dumps({"orgId": A, "filePath": "src/a.py"})), (A, "codeFiles", "f2", json.dumps({"orgId": A, "filePath": "src/b.py"}))]
+            (A, "codeFiles", "f1", json.dumps({"orgId": A, "filePath": "src/a.py"})), (A, "codeFiles", "f2", json.dumps({"orgId": A, "filePath": "src/b.py"})),
+            *((A, "mails", f"m{i}", json.dumps({"threadId": "t1" if i < 3 else "t2", "conversationIndex": f"i{i}"})) for i in range(1, 4))]
+    rows += [(A, "records", f"r{i}", json.dumps({"orgId": A, "connectorId": conn, "indexingStatus": status}))
+             for i, (conn, status) in enumerate((("c1", "FAILED"), ("c1", "EMPTY"), ("c1", "COMPLETED"), ("c2", "FAILED"), ("c1", "FAILED")))]
     for r in rows:
         c.execute(NODE, r)
     as_role(c, "pipeshub_connectors", B)                                           # another org with the same ids and keys
-    for r in [_block(1, B), _block(2, B), (B, "codeFiles", "f1", json.dumps({"orgId": B, "filePath": "src/a.py"}))]:
+    for r in [_block(1, B), _block(2, B), (B, "codeFiles", "f1", json.dumps({"orgId": B, "filePath": "src/a.py"})), (B, "mails", "m1", json.dumps({"threadId": "t1"})),
+              (B, "records", "r0", json.dumps({"orgId": B, "connectorId": "c1", "indexingStatus": "FAILED"}))]:
         c.execute(NODE, r)
 
 
@@ -282,6 +289,13 @@ CASES = [
     ("code_files_by_path", ("src/a.py",), {"orgId": A, "filePath": "src/a.py"}),
     ("code_files_by_path", ("src/a.py",), {"filePath": "src/a.py", "orgId": B}),
     ("code_files_by_path", ("src/zz.py",), {"filePath": "src/zz.py"}),
+    ("records_by_status_page", ("c1", "FAILED"), {"orgId": A, "connectorId": "c1", "indexingStatus": "FAILED"}),
+    ("records_by_status_page", ("c1", "EMPTY"), {"connectorId": "c1", "indexingStatus": "EMPTY"}),
+    ("records_by_status_page", ("c1", "FAILED"), {"orgId": B, "connectorId": "c1", "indexingStatus": "FAILED"}),
+    ("records_by_status_page", ("nope", "FAILED"), {"connectorId": "nope", "indexingStatus": "FAILED"}),
+    ("mails_by_thread", ("t1",), {"threadId": "t1"}),                                                       # a mail's document carries no org of its own
+    ("mails_by_thread", ("t1",), {"threadId": "t1", "conversationIndex": "i2"}),
+    ("mails_by_thread", ("none",), {"threadId": "none"}),
 ]
 
 
@@ -347,12 +361,21 @@ def _uses(plan, index):
     return re.search(rf"Index (?:Only )?Scan(?: Backward)? using \S*{index}\b|Bitmap Index Scan on \S*{index}\b", plan) is not None
 
 
-@pytest.mark.parametrize(("fn", "params", "index"), [
-    ("graph.blocks_by_record(%s, %s::text[], %s::jsonb[], true)", ("rec7", ["recordId", "qualifiedName"], ['"rec7"', '"q777"']), "nodes_block_record_seek"),
-    ("graph.blocks_by_name(%s, %s, %s::text[], %s::jsonb[], true)", ("c1", "n7", ["connectorId"], ['"c1"']), "nodes_block_name_seek"),
-    ("graph.code_files_by_path(%s, %s::text[], %s::jsonb[], true)", ("src/p7/f7.py", ["orgId"], ['"' + "a" * 24 + '"']), "nodes_codefile_path_seek"),
-], ids=["blocks_by_record", "blocks_by_name", "code_files_by_path"])
-def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, params, index):
+def _seeks(plan, key):
+    return re.search(rf"Index Cond: .*'{key}'", plan) is not None
+
+
+@pytest.mark.parametrize(("fn", "params", "index", "plain"), [
+    ("graph.blocks_by_record(%s, %s::text[], %s::jsonb[], true)", ("rec7", ["recordId", "qualifiedName"], ['"rec7"', '"q777"']), "nodes_block_record_seek",
+     ("blocks", "recordId", "rec7")),
+    ("graph.blocks_by_name(%s, %s, %s::text[], %s::jsonb[], true)", ("c1", "n7", ["connectorId"], ['"c1"']), "nodes_block_name_seek", ("blocks", "nameFolded", "n7")),
+    ("graph.code_files_by_path(%s, %s::text[], %s::jsonb[], true)", ("src/p7/f7.py", ["orgId"], ['"' + "a" * 24 + '"']), "nodes_codefile_path_seek",
+     ("codeFiles", "filePath", "src/p7/f7.py")),
+    ("graph.mails_by_thread(%s, %s::text[], %s::jsonb[], true)", ("t7", ["threadId"], ['"t7"']), "nodes_mail_thread_seek", ("mails", "threadId", "t7")),
+    ("graph.code_files_by_prefix(%s, %s, %s, 20000)", ("c1", "", "src/"), "nodes_codefile_scope_prefix", ("codeFiles", "connectorId", "c1")),
+    ("graph.code_files_by_prefix(%s, %s, %s, 20000)", ("c1", "g1", "src/"), "nodes_codefile_repo_prefix", ("codeFiles", "recordGroupId", "g1")),
+], ids=["blocks_by_record", "blocks_by_name", "code_files_by_path", "mails_by_thread", "code_files_by_prefix", "code_files_by_prefix_group"])
+def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, params, index, plain):
     """Row-level security keeps the planner from the expression index of a plain statement (the `->>` operator is not leakproof); the vetted function
     applies the org itself. Seven calls: the plpgsql plan cache goes generic after five."""
     cluster, name = rdb
@@ -360,18 +383,22 @@ def test_a_hot_lookup_uses_its_index_where_the_plain_statement_cannot(rdb, fn, p
         as_role(c, "pipeshub_connectors", A)
         c.execute("INSERT INTO graph.nodes SELECT %s, 'blocks', 'b' || i, jsonb_build_object('orgId', %s::text, 'recordId', 'rec' || (i %% 100), 'connectorId', 'c' || (i %% 2),"
                   " 'nameFolded', 'n' || (i %% 500), 'qualifiedName', 'q' || i) FROM generate_series(1, 6000) i", (A, A))
-        c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || (i %% 100) || '/f' || i || '.py')"
+        # 30 files of connector c1 (10 in group g1) among 3,000 under src/: a scoped prefix is a short range of its own index, a long one of the org's
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'codeFiles', 'f' || i, jsonb_build_object('orgId', %s::text, 'filePath', 'src/p' || (i %% 100) || '/f' || i || '.py',"
+                  " 'connectorId', CASE WHEN i <= 30 THEN 'c1' ELSE 'c0' END, 'recordGroupId', CASE WHEN i <= 10 THEN 'g1' ELSE 'g2' END)"
                   " FROM generate_series(1, 3000) i", (A, A))
+        c.execute("INSERT INTO graph.nodes SELECT %s, 'mails', 'm' || i, jsonb_build_object('threadId', 't' || (i %% 1000)) FROM generate_series(1, 3000) i", (A,))
         c.execute("RESET ROLE")
         c.execute("ANALYZE graph.nodes")
         plans = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, f"SELECT node_id FROM {fn}", params)
-        assert all(_uses(p, index) for p in plans[:1] + plans[-1:]), plans[0] + "\n" + plans[-1]
+        coll, key, value = plain
+        assert all(_uses(p, index) and _seeks(p, key) for p in plans[:1] + plans[-1:]), plans[0] + "\n" + plans[-1]
         assert all("Seq Scan on" not in p for p in plans), "a sequential scan of graph.nodes"
-        # the same read as a plain statement, which is what the provider sent before: no key index
-        coll, hot = ("codeFiles", "n.doc->>'filePath' = %s") if index == "nodes_codefile_path_seek" else ("blocks", "n.doc->>'recordId' = %s")
-        plain = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, "SELECT n.id FROM graph.nodes n WHERE n.org_id = current_setting('app.org_id') AND n.coll = %s AND " + hot,
-                                                  (coll, "src/p7/f7.py" if coll == "codeFiles" else "rec7"))
-        assert not any(_uses(p, index) for p in plain), "the plain statement used the index: the function is not needed on this server"
+        # The same read as a plain statement, which is what the provider sent before. It may walk the whole collection through the partial index
+        # (the planner's estimate decides), but it never seeks by the key.
+        plans = vetted_harness.plans_auto_explain(c, "pipeshub_connectors", A, "SELECT n.id FROM graph.nodes n WHERE n.org_id = current_setting('app.org_id') AND n.coll = %s"
+                                                  f" AND n.doc->>'{key}' = %s", (coll, value))
+        assert not any(_seeks(p, key) for p in plans), "the plain statement used the index: the function is not needed on this server"
 
 
 # ---- the lookups of graph_0004 -----------------------------------------------------------------------------------------------------------
@@ -739,14 +766,15 @@ TICKETS = {      # id -> (connector, recordType, webUrl): the issue ENG-1 in the
     "tlow": ("c1", "TICKET", "https://x.atlassian.net/browse/eng-1"), "tdup": ("c1", "TICKET", "https://h/browse/browse/ENG-1"),
     "tc2": ("c2", "TICKET", "https://y.atlassian.net/browse/ENG-1"), "tfile": ("c1", "FILE", "https://x.atlassian.net/browse/ENG-1"),
     "tnone": ("c1", "TICKET", None), "tmid": ("c1", "TICKET", "https://x.atlassian.net/jira/browse/ENG-1"),
+    "tlin": ("c1", "TICKET", "https://linear.app/acme/issue/ENG-1/a-title"), "tlin12": ("c1", "TICKET", "https://linear.app/acme/issue/ENG-12/of-ENG-1"),
 }
 OLD_ISSUE = ("SELECT n.id FROM graph.nodes n WHERE n.org_id = current_setting('app.org_id') AND n.coll = 'records' AND n.doc->>'connectorId' = %s "
              "AND n.doc->>'recordType' = 'TICKET' AND n.doc->>'webUrl' ~ %s")
 
 
 def _issue_pattern(key: str) -> str:
-    """jira_issue_browse_url_regex of the provider (re.escape of '/browse/<key>' between the same anchors)."""
-    return f".*{re.escape(f'/browse/{key}')}(?:[/?#].*)?$"
+    """jira_issue_browse_url_regex of the provider (the key behind Jira's or Linear's path, between the same anchors)."""
+    return f".*/(?:browse|issue)/{re.escape(key)}(?:[/?#].*)?$"
 
 
 def test_the_issue_lookup_returns_a_record_the_plain_statement_matched_for_the_org_alone(rdb):
@@ -766,7 +794,7 @@ def test_the_issue_lookup_returns_a_record_the_plain_statement_matched_for_the_o
                     new = [r[0] for r in c.execute("SELECT node_id FROM graph.record_by_issue_url(%s, %s)", (conn, _issue_pattern(key)))]
                     assert len(new) <= 1 and set(new) <= old and bool(new) == bool(old), (org, conn, key, new, old)
         as_role(c, "pipeshub_connectors", A)
-        assert {r[0] for r in c.execute(OLD_ISSUE, ("c1", _issue_pattern("ENG-1")))} == {"t1", "t1s", "t1q", "t1h", "tdup", "tmid"}
+        assert {r[0] for r in c.execute(OLD_ISSUE, ("c1", _issue_pattern("ENG-1")))} == {"t1", "t1s", "t1q", "t1h", "tdup", "tmid", "tlin"}
         as_role(c, "pipeshub_connectors", B)
         assert c.execute("SELECT count(*) FROM graph.record_by_issue_url('c1', %s)", (_issue_pattern("ENG-12"),)).fetchone()[0] == 1
         for org in ("", "c" * 24):
@@ -952,7 +980,7 @@ BAD_KG = [
                                                                   (["users"], [""]), (["users"], ["e" * 1001]), (["users"], ["e"] * 1001))] + [
     ("people_by_name", "(%s, %s)", a) for a in ((None, 10), ("", 10), ("n" * 401, 10), ("n", 0), ("n", 1001), ("n", None))] + [
     ("records_by_name", "(%s, %s, %s)", a) for a in ((None, "%abc%", 1), ("", "%abc%", 1), ("c" * 201, "%abc%", 1), ("c", None, 1), ("c", "%ab%", 1), ("c", "%a%b%c%", 1),
-                                                     ("c", "%Abc%", 1), ("c", "%item%", 1), ("c", "%kel%", 1), ("c", "%a_c%", 1), ("c", "%a\\%", 1), ("c", "abc%", 1), ("c", "%abc", 1),
+                                                     ("c", "%Abc%", 1), ("c", "%\u0131tem%", 1), ("c", "%\u212ael%", 1), ("c", "%a_c%", 1), ("c", "%a\\%", 1), ("c", "abc%", 1), ("c", "%abc", 1),
                                                      ("c", "%%abc%", 1), ("c", "%" + "a" * 2000 + "%", 1), ("c", "%abc%", 0), ("c", "%abc%", 100001), ("c", "%abc%", None))]
 
 
@@ -1677,7 +1705,7 @@ ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_
           "nodes_record_classify_owed_due", "nodes_record_entities_owed_due", "nodes_stage_followers_due",
           "nodes_record_extraction_queued", "nodes_record_extraction_deferred",
           "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change", "nodes_record_md5", "nodes_record_ext_revision", "nodes_record_group_page",
-          "nodes_link_state_owed", "nodes_link_key_owed")
+          "nodes_link_state_owed", "nodes_link_key_owed", "nodes_record_unsearchable")
 ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_grantee", "edges_by_record_group", "edges_group_parent")      # graph_0026, graph_0033, graph_0042 and graph_0043, on graph.edges, which holds no rows here
 RETIRED_EDGES = ("edges_app_by_holder",)      # graph_0032 builds it, graph_0033 retires it
 RETIRED = ("nodes_block_record", "nodes_block_name")
@@ -2165,8 +2193,10 @@ NAMED_NODES = {   # id -> (coll, connector, document): names in every field a li
     "r4": ("records", "c1", {"recordName": "jam printer"}), "r5": ("records", "c2", {"recordName": "printer jam elsewhere"}),
     "r6": ("records", "c1", {"name": 12345, "recordName": "item"}), "r7": ("records", "c1", {}), "f1": ("files", "c1", {"recordName": "printer jam file"}),
     "r8": ("records", "c1", {"recordName": "Café crème 2026"}), "r9": ("records", "c1", {"recordName": "x" * 3000 + " printer jam"}),
+    "r10": ("records", "c1", {"recordName": "Kite TICKET"}), "r11": ("records", "c1", {"recordName": "\u212aite t\u0130cket"}),      # the Kelvin sign and the I with a dot
 }
-PATTERNS = ["%pr%nter%jam%", "%jam%pr%nter%", "%jam%", "%123%", "%caf%cr%2026%", "%zzz%", "%nter%", "%jams%"]      # as name_pattern spells them (no i or k)
+# as name_pattern spells them, without i and k and with them
+PATTERNS = ["%pr%nter%jam%", "%jam%pr%nter%", "%jam%", "%123%", "%caf%cr%2026%", "%zzz%", "%nter%", "%jams%", "%printer%jam%", "%item%", "%kite%", "%ticket%", "%kite%ticket%"]
 
 
 def _seed_names(c):
@@ -2189,6 +2219,7 @@ def test_the_name_search_answers_what_the_plain_statement_answered_for_the_org_a
         as_role(c, "pipeshub_query", A)
         assert sorted(_ids(c, BY_NAME, "c1", "%pr%nter%jam%", 1000)) == [("recordGroups", "g1"), ("records", "r1"), ("records", "r2"), ("records", "r3"), ("records", "r9")]
         assert _ids(c, BY_NAME, "c1", "%123%", 1000) == [("records", "r6")] and len(_ids(c, BY_NAME, "c1", "%nter%", 2)) == 2
+        assert ("records", "r10") in _ids(c, BY_NAME, "c1", "%kite%ticket%", 1000)
         as_role(c, "pipeshub_query", B)
         assert ("records", "r2") not in _ids(c, BY_NAME, "c1", "%pr%nter%jam%", 1000)
 
@@ -2211,6 +2242,189 @@ def test_the_name_search_reads_by_the_trigram_index_where_the_plain_statement_ca
         assert not any(_uses(p, "nodes_record_name_trgm") for p in plain), plain[0]
         as_role(c, "pipeshub_query", A)
         assert _ids(c, BY_NAME, "c1", "%tem%12345%", 10001) == [("records", "r12345")]
+
+
+def test_a_development_downgrade_restores_the_name_search_without_i_and_k_and_an_upgrade_brings_the_new_one_back(rdb):
+    from pathlib import Path
+
+    from .conftest import run_migrate
+    from .test_integration import MIGRATE
+    cluster, name = rdb
+    url = cluster.url(name, MIGRATE)
+    src = "SELECT prosrc FROM pg_proc WHERE oid = 'graph.records_by_name(text, text, int)'::regprocedure"
+    with connect(cluster, name) as c:
+        new = c.execute(src).fetchone()[0]
+    r = run_migrate(url, "downgrade", "graph_0054", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        old = c.execute(src).fetchone()[0]
+        assert old != new and old.strip() in (Path(__file__).resolve().parents[1] / "versions/graph/previous/records_by_name_graph_0022.sql").read_text(encoding="utf-8"), old
+        assert c.execute("SELECT count(*) FROM kernel.function_registry WHERE proc = 'graph.records_by_name(text, text, int)'::regprocedure").fetchone()[0] == 1
+        as_role(c, "pipeshub_query", A)
+        with pytest.raises(psycopg.errors.InvalidParameterValue):
+            c.execute(BY_NAME, ("c1", "%item%", 1))
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert c.execute(src).fetchone()[0] == new
+
+
+# ---- the indexing status of each record in a row of its own (graph_0053) -----------------------------------------------------------------
+STATUS_TIMES = [(100, 5), (0, 5), (None, 150), ("absent", 150), (None, None), ("absent", "absent"), (200.5, 5), (-7.5, 5), (1e3, 5), (2 ** 63 - 1, 5), (-(2 ** 63), 5), (2 ** 63, 5), (10 ** 25, 5),
+                (True, 5), ("soon", 5), (None, "soon")]      # (sourceLastModifiedTimestamp, updatedAtTimestamp) of a record
+
+
+def _status_doc(source: object, ingest: object, **more: object) -> dict:
+    times = {"sourceLastModifiedTimestamp": source, "updatedAtTimestamp": ingest}
+    return {"connectorId": "c1", "indexingStatus": "QUEUED", **{k: v for k, v in times.items() if v != "absent"}, **more}
+
+
+def _status_row(doc: dict) -> tuple:
+    """What the row of a record says: its time as the listing reads it (kg/model.py listing_ts), the source's, else the platform's, else 0; one that is no number, or that no bigint holds, is missing."""
+    at = next((doc[k] for k in ("sourceLastModifiedTimestamp", "updatedAtTimestamp") if doc.get(k) is not None), 0)
+    whole = isinstance(at, (int, float)) and not isinstance(at, bool) and -(2 ** 63) <= at < 2 ** 63
+    return tuple((doc.get(k) or "")[:200] or None for k in ("connectorId", "indexingStatus")) + (int(at) if whole else None,)
+
+
+@pytest.mark.parametrize("role", ["pipeshub_connectors", "pipeshub_indexing", "pipeshub_query"])
+def test_every_write_of_a_record_by_a_writer_of_the_graph_keeps_its_status_row(rdb, role):
+    cluster, name = rdb
+    docs = {f"r{i:02d}": _status_doc(*at) for i, at in enumerate(STATUS_TIMES)}
+    with connect(cluster, name) as c:
+        as_role(c, role, B)
+        c.execute(NODE, (B, "records", "r00", json.dumps(_status_doc(1, 2, connectorId="cb"))))      # another organisation's record of one of the ids
+
+        def put(changed: dict[str, dict]) -> None:      # one statement, as the provider's upsert
+            c.execute("INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT %s, 'records', key, value FROM jsonb_each(%s::jsonb) ON CONFLICT (org_id, coll, id) DO UPDATE SET doc = excluded.doc",
+                      (A, json.dumps(changed)))
+
+        def versions() -> dict[str, str]:
+            return dict(c.execute("SELECT id, xmin || ' ' || ctid FROM graph.record_status").fetchall())
+
+        def same() -> None:
+            assert {r[0]: tuple(r[1:]) for r in c.execute("SELECT id, connector_id, status, updated_ms FROM graph.record_status")} == {k: _status_row(d) for k, d in docs.items()}
+        as_role(c, role, A)
+        put(docs)
+        same()
+        was = versions()
+        more = {"r00": _status_doc(100, 5, indexingStatus="COMPLETED"), "r01": _status_doc(0, 5, recordName="renamed"), "r02": _status_doc(None, 151), "r90": _status_doc(9, 9),
+                "r91": {}, "r92": _status_doc(9, 9, connectorId="c" * 3000, indexingStatus="S" * 3000)}      # existing and new ones in one statement; nothing of a record known; longer than an index takes
+        docs |= more
+        put(more)
+        same()
+        assert {k for k, v in versions().items() if was.get(k) != v} == {"r00", "r02", "r90", "r91", "r92"}      # a row that would say the same is not written again
+        for i, patch in (("r03", {"updatedAtTimestamp": 152}), ("r04", {"connectorId": "c2"}), ("r05", {"indexingStatus": None}), ("r06", {"sourceLastModifiedTimestamp": None})):
+            docs[i] = docs[i] | patch
+            c.execute("UPDATE graph.nodes SET doc = doc || %s::jsonb WHERE org_id = %s AND coll = 'records' AND id = %s", (json.dumps(patch), A, i))
+        same()
+        c.execute("UPDATE graph.nodes SET id = 'r94' WHERE org_id = %s AND coll = 'records' AND id = 'r06'", (A,))      # another id: a row of its own (the old one's record is gone)
+        docs["r94"] = docs["r06"]
+        same()
+        c.execute("DELETE FROM graph.record_status WHERE org_id = %s AND id = %s", (A, "r06"))      # no later write of a record takes it away
+        del docs["r06"]
+        same()
+        c.execute("BEGIN")
+        put({"r07": _status_doc(1, 1, indexingStatus="FAILED"), "r93": _status_doc(1, 1)})
+        c.execute("ROLLBACK")
+        same()
+        c.execute(NODE, (A, "files", "r08", json.dumps(_status_doc(7, 7, indexingStatus="FAILED"))))      # only records have a row
+        c.execute("DELETE FROM graph.nodes WHERE org_id = %s AND coll = 'files'", (A,))
+        same()
+        for gone in (["r00", "r08", "r91"], list(docs)):
+            c.execute("DELETE FROM graph.nodes WHERE org_id = %s AND coll = 'records' AND id = ANY(%s)", (A, gone))
+            docs = {k: d for k, d in docs.items() if k not in gone}
+            same()
+        as_role(c, role, B)
+        assert [tuple(r) for r in c.execute("SELECT id, connector_id FROM graph.record_status")] == [("r00", "cb")]
+
+
+def test_a_restore_brings_the_status_rows_of_its_backup_and_has_the_records_read_in_again(rdb):
+    """The trigger leaves the restore role alone, whose backup holds the rows; one older than the table holds none, so the mark that every record is in the table is not restored."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        c.execute("INSERT INTO kernel.restore_window (org, until) VALUES (%s, now() + interval '1 hour')", (A,))
+        as_role(c, "pipeshub_restore")
+        c.execute(NODE, (A, "records", "r1", json.dumps(_status_doc(1, 2))))
+        c.execute("INSERT INTO graph.record_status VALUES (%s, 'r1', 'c1', 'QUEUED', 1)", (A,))
+        c.execute("INSERT INTO graph.record_status_sweeps VALUES (%s, 'r1', true)", (A,))
+        c.execute("RESET ROLE")
+        assert c.execute("SELECT (SELECT count(*) FROM graph.record_status), (SELECT count(*) FROM graph.record_status_sweeps)").fetchone() == (1, 0)
+
+
+def test_a_development_downgrade_takes_the_status_rows_away_and_the_graph_is_written_as_before(rdb):
+    from .conftest import run_migrate
+    from .test_integration import MIGRATE
+    cluster, name = rdb
+    url = cluster.url(name, MIGRATE)
+    r = run_migrate(url, "downgrade", "graph_0049", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT to_regclass('graph.record_status')").fetchone()[0] is None
+        as_role(c, "pipeshub_connectors", A)
+        c.execute(NODE, (A, "records", "r1", json.dumps(_status_doc(1, 2))))
+    r = run_migrate(url)
+    assert r.returncode == 0, r.stdout
+    with connect(cluster, name) as c:
+        as_role(c, "pipeshub_connectors", A)
+        assert c.execute("SELECT count(*) FROM graph.record_status").fetchone()[0] == 0      # a record of before: the kg worker reads it in (record_status.py)
+        c.execute("UPDATE graph.nodes SET doc = doc || '{\"indexingStatus\": \"FAILED\"}' WHERE id = 'r1'")
+        assert tuple(c.execute("SELECT id, status FROM graph.record_status").fetchone()) == ("r1", "FAILED")
+
+
+def test_the_planner_is_told_how_many_ids_the_graph_holds(rdb):
+    """graph_0054: every leaf and both partitioned levels carry the share of different ids, and an ANALYZE keeps it in place of what it counted (here two ids in 3,000 edges)."""
+    cluster, name = rdb
+    with connect(cluster, name) as c:
+        for table, col, ratio in (("edges", "from_id", -0.2), ("edges", "to_id", -0.2), ("nodes", "id", -0.5)):
+            rows = c.execute("SELECT t.isleaf, a.attoptions FROM pg_partition_tree(%s::regclass) t JOIN pg_attribute a ON a.attrelid = t.relid AND a.attname = %s", (f"graph.{table}", col)).fetchall()
+            assert len(rows) == 18 and all(f"n_distinct{'' if leaf else '_inherited'}={ratio}" in (o or ()) for leaf, o in rows), (table, col, rows)
+        as_role(c, "pipeshub_connectors", A)
+        c.execute("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) "
+                  "SELECT %s, 'recordLinks', 'blocks', 'p' || (i %% 2), 'blocks', 'q' || (i %% 2), i::text, '{}' FROM generate_series(1, 3000) i", (A,))
+        c.execute("RESET ROLE")
+        c.execute("ANALYZE graph.edges")
+        got = c.execute("SELECT tablename, n_distinct FROM pg_stats WHERE schemaname = 'graph' AND tablename LIKE 'edges%%' AND attname IN ('from_id', 'to_id')").fetchall()
+        assert len(got) == 6 and {n for _, n in got} == {-0.2}, got          # the org's leaf and the two levels above it, both columns
+
+
+def test_an_upgrade_analyzes_the_graph_after_its_commit_and_its_writers_do_not_wait_for_it(rdb):
+    """graph_0053 gives graph.nodes triggers, whose lock lasts to the commit; graph_0054's ANALYZE, minutes on a large graph on a slow disk, must not be inside it.
+    A revision's expression index (graph_0056) has graph.nodes analyzed too, before the upgrade's transaction. Writers wait for neither.
+    A session that keeps every ANALYZE from storing its result stands in for the long one; one that holds the schema epochs lets the first ANALYZE end while the upgrade
+    stays uncommitted."""
+    from .conftest import run_migrate, start_migrate
+    from .test_integration import MIGRATE, _holder, _upgrade_waits_on
+    cluster, name = rdb
+    url = cluster.url(name, MIGRATE)
+    epoch = "SELECT epoch FROM kernel.schema_epoch WHERE branch = 'graph'"
+    with connect(cluster, name) as c:
+        head = c.execute(epoch).fetchone()[0]
+        c.execute(NODE, (A, "records", "r1", "{}"))      # ANALYZE stores nothing of an empty table
+        c.execute(EDGE, (A, "USER"))
+    r = run_migrate(url, "downgrade", "graph_0052", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout
+    stats = "LOCK TABLE pg_catalog.pg_statistic IN SHARE MODE"
+    with _holder(cluster, name, stats) as h, connect(cluster, name) as c:
+        p = start_migrate(url)
+        try:
+            c.execute("SET lock_timeout = '500ms'")
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)      # the ANALYZE for the expression index, before the transaction
+            c.execute(NODE, (A, "records", "r2", "{}"))
+            assert c.execute(epoch).fetchone()[0] < head
+            with _holder(cluster, name, "SELECT 1 FROM kernel.schema_epoch FOR UPDATE") as gate:
+                h.rollback()
+                _upgrade_waits_on(cluster, name, gate.info.backend_pid)
+                h.execute(stats)
+                gate.rollback()
+            _upgrade_waits_on(cluster, name, h.info.backend_pid)      # the ANALYZE after the commit
+            c.execute(NODE, (A, "records", "r3", "{}"))
+            assert c.execute(epoch).fetchone()[0] == head
+        finally:
+            h.rollback()
+            out = p.communicate(timeout=300)[0]
+    assert p.returncode == 0 and "table graph.nodes: analyzed in" in out and "graph.nodes (id): analyzed in" in out, out
+    with connect(cluster, name) as c:
+        assert c.execute("SELECT count(*) FROM pg_stats WHERE schemaname = 'graph' AND tablename = 'nodes' AND attname = 'id' AND inherited AND n_distinct = -0.5").fetchone()[0] == 1
 
 
 GEN_EDGE = ("INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc) "

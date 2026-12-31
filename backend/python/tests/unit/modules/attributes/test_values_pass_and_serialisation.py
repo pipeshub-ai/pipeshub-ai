@@ -80,6 +80,27 @@ def test_a_chunk_read_before_the_source_changed_is_stale() -> None:
     assert not vp.chunk_is_current(_node({}, {}, version=9), 2)
 
 
+def test_a_clear_removes_every_claim_and_stamps_the_chunk_so_its_keys_read_absent() -> None:
+    out = vp.clear_claims(_node({"a": 1, "z": 2}, {"1": 9, "2": 4}), 1, read_at=9)
+    assert out[SOURCE_ATTRIBUTES] is None
+    assert json.loads(out[VALUES_AS_OF]) == {"1": 9, "2": 4}
+
+
+def test_a_clear_writes_nothing_over_a_record_without_claims_or_over_a_newer_read() -> None:
+    assert vp.clear_claims(_node(), 1, read_at=9) is None
+    assert vp.clear_claims(_node({}, {"1": 9}), 1, read_at=9) is None
+    assert vp.clear_claims(_node({"a": 1}, {"1": 10}), 1, read_at=9) is None
+    assert json.loads(vp.clear_claims(_node({}, {"1": 8}), 1, read_at=9)[VALUES_AS_OF]) == {"1": 9}
+
+
+def test_a_clear_read_in_a_chunk_write_is_cleared_beside_the_merged_ones() -> None:
+    graph = _Graph({"r1": _node({"a": 1}, {"1": 5}, version=5), "r2": _node({"a": 1}) | {"_key": "r2"}})
+    reads = [vp.ChunkRead("r1", {}, read_at=5, clears=True), vp.ChunkRead("r2", {"a": 2}, read_at=5)]
+    asyncio.run(vp.write_chunk(graph, "records", 1, ["a"], reads, connector_id="c1"))
+    assert SOURCE_ATTRIBUTES not in graph.nodes["r1"] and vp.chunk_is_current(graph.nodes["r1"], 1)
+    assert json.loads(graph.nodes["r2"][SOURCE_ATTRIBUTES]) == {"a": 2}
+
+
 # ---- the write and its budget ------------------------------------------------------------------------------------
 
 
@@ -149,10 +170,31 @@ _CLAIM_READERS = {
     "services/graph_db/postgres/records.py", "services/graph_db/postgres/record_query.py",
     # names the claim fields a whole-record replacement keeps and refuses; reads no value
     "services/graph_db/attr_rev.py",
+    # empties the map when the text it was read from is replaced; hands no value on
+    "modules/indexing/replaced_content.py",
+    # compares a record's stored map with the one just read from Salesforce, to skip an unchanged row; returns only a yes or no
+    "connectors/sources/salesforce/connector.py",
+}
+#: The one statement of each of these modules that may name a claim map: it takes the map out of a copy and reads no value.
+_TAKES_OUT = {
+    "agents/actions/knowledge_graph/listing_citations.py": "listed[record_id].pop('sourceAttributes', None)",
+    "utils/pattern_match.py": "graph_rec.pop('sourceAttributes', None)",
 }
 
 
 _CLAIM_MAPS = ("sourceAttributes", "extractedAttributes")
+
+
+def _claim_maps_named(text: str, takes_out: str | None = None) -> set[str]:
+    """The claim maps ``text`` holds as a string anywhere but in the statement ``takes_out``."""
+    tree = ast.parse(text)
+    allowed = {
+        id(inner) for node in ast.walk(tree) if takes_out and isinstance(node, (ast.Expr, ast.Assign))
+        and ast.unparse(node) == takes_out for inner in ast.walk(node)
+    }
+    return {
+        n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value in _CLAIM_MAPS and id(n) not in allowed
+    }
 
 
 @functools.cache
@@ -164,8 +206,7 @@ def _claim_map_readers() -> dict[str, tuple[str, ...]]:
         rel = path.relative_to(APP).as_posix()
         if rel in _CLAIM_READERS:
             continue
-        named = {n.value for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Constant) and n.value in found}
-        for name in named:
+        for name in _claim_maps_named(text, _TAKES_OUT.get(rel)):
             found[name].append(rel)
     return {name: tuple(rels) for name, rels in found.items()}
 
@@ -177,6 +218,15 @@ def test_no_other_module_reads_a_claim_map(name: str) -> None:
     """A route or tool that reads a claim map by name would send it past ``strip_claims``: a new reader is added
     here only with the reason it is safe."""
     assert _claim_map_readers()[name] == ()
+
+
+@pytest.mark.parametrize(("rel", "takes_out"), _TAKES_OUT.items())
+def test_a_module_that_takes_a_claim_map_out_may_not_read_one(rel: str, takes_out: str) -> None:
+    text = (APP / rel).read_text(encoding="utf-8")
+    assert _claim_maps_named(text) == {"sourceAttributes"}  # the statement is still there
+    assert _claim_maps_named(text, takes_out) == set()
+    for read in (f"value = {takes_out}", "x = doc['sourceAttributes']", "x = doc.get('extractedAttributes')"):
+        assert _claim_maps_named(f"{text}\n{read}\n", takes_out), read
 
 
 def test_a_pass_pages_through_the_source_one_call_a_page_and_writes_each_page() -> None:

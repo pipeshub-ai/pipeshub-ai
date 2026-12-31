@@ -155,6 +155,7 @@ class PermissionResponse(BaseModel):
     email: Optional[str] = Field(None, description="User email")
     name: Optional[str] = Field(None, description="User name")
     role: Optional[PermissionRole] = Field(None, description="Permission role (None for team permissions)")
+    teamRole: Optional[PermissionRole] = Field(None, description="What a project gives this team on its files; None for a person and on any other knowledge base")
     type: str = Field(..., description="Permission type")
     createdAtTimestamp: int = Field(..., description="Creation timestamp")
     updatedAtTimestamp: int = Field(..., description="Update timestamp")

@@ -577,7 +577,7 @@ def test_a_line_shows_the_months_its_sentence_promises(quiet: tuple[int, ...]) -
     rows = [_row(f"{y}-{m}-{i}", created=_ms(y, m)) for n, (y, m) in enumerate(months) for i in range(1 if n in quiet else 2)]
     names = [f"{y}-{m:02d}" for y, m in months]
     promised = names[-GROUPS:] if "latest" in said else [name for n, name in enumerate(names) if n not in quiet]
-    kept, _ = bounded_groups(asked, rows)
+    kept = bounded_groups(asked, rows).shown
     assert sorted(g.key for g in kept) == promised, said
 
 
@@ -613,7 +613,7 @@ def test_a_bar_shows_the_groups_its_sentence_promises() -> None:
     assert said.endswith(f"; at most the {GROUPS} with the most records; a record with several is counted under each")
     labels = [f"label-{n:02d}" for n in range(GROUPS + 4)]
     # Record i carries every label from the i-th on, so the last label has the most records.
-    kept, _ = bounded_groups(asked, [_row(f"r{i}", labels=labels[i:]) for i in range(len(labels))])
+    kept = bounded_groups(asked, [_row(f"r{i}", labels=labels[i:]) for i in range(len(labels))]).shown
     assert [(g.key, g.count) for g in kept] == [(labels[n], n + 1) for n in reversed(range(4, len(labels)))]
 
 

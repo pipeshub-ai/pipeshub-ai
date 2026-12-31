@@ -99,7 +99,7 @@ const ADMIN_WORKSPACE = [
   '/workspace/general', '/workspace/labs', '/workspace/users', '/workspace/teams',
   '/workspace/groups', '/workspace/tenants', '/workspace/enterprise/scim',
   '/workspace/ai-models', ...FLAGGED.ai, '/workspace/prompts', '/workspace/web-search',
-  '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots',
+  '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots', '/workspace/enterprise/webhooks',
   '/workspace/authentication', '/workspace/service-accounts', '/workspace/mcp-access',
   '/workspace/enterprise/audit-logs', '/workspace/enterprise/agent-activity',
   '/workspace/license', '/workspace/mail', '/workspace/storage', '/workspace/services',
@@ -170,6 +170,9 @@ function workspacePageRoutes(): string[] {
   return routes.sort();
 }
 
+// These cases walk the whole workspace page tree, which is disk-bound when the file cache is cold, so they get more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('WorkspaceSidebar: no entry lost or misplaced', () => {
   it.each([
     ['on', true],
@@ -209,7 +212,7 @@ describe('WorkspaceSidebar: no entry lost or misplaced', () => {
   it('gives every settings page a way in', () => {
     const linked = new Set([...entriesOn(WORKSPACE_PAGE), ...entriesOn(PERSONAL_PAGE)]);
     expect(unreachableOf(workspacePageRoutes(), linked, NOT_IN_SIDEBAR)).toEqual([]);
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('adds no pages reached from elsewhere by default', () => {
     expect(noPagesElsewhere).toEqual({});
@@ -228,7 +231,7 @@ describe('WorkspaceSidebar: no entry lost or misplaced', () => {
       expect(pages.has(route), `${route} is not a page`).toBe(true);
       expect(linked.has(route), `${route} is in the sidebar`).toBe(false);
     }
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it.each([['local', true], ['remote', false]] as const)(
     'in the desktop app, links its own page only while it runs PipesHub here (mode %s)',

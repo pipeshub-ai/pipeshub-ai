@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
+from itertools import count
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.connectors.core.base.data_processor.storage_cleanup import StorageReleaseResult
 from app.connectors.services.late_write_sweep import (
     GIVE_UP_MS,
     GRACE_MS,
@@ -87,15 +90,55 @@ class Graph:
         self.processor_orgs: list[str] = []
         self.forgotten: list[str] = []
         self.forget_error: Exception | None = None
+        self.nodes: dict[str, list[str]] = {}  # late nodes that are not records, by collection
+        self.nodes_fail_in: str | None = None
+        self.sync_points: list[str] = []  # their keys; one named "kept..." is spared by the bulk delete
+        self.late_links, self.links = 0, [ORG]
+
+    async def get_documents_paginated(self, collection, limit, filters=None, sort_field=None, after_key=None, **kw) -> list:
+        assert filters == {"connectorId": CONNECTOR} and sort_field == "_key" and kw["raise_on_error"] is True
+        return [{"_key": k} for k in sorted(self.nodes.get(collection, [])) if k > after_key][:limit]
+
+    async def delete_nodes_and_edges(self, keys, collection, **_kw) -> None:
+        if collection == self.nodes_fail_in:
+            raise RuntimeError("timeout")
+        self.nodes[collection] = [k for k in self.nodes[collection] if k not in keys]
+
+    async def delete_sync_points_by_connector_id(self, connector_id, **_kw) -> tuple[int, bool]:
+        assert connector_id == CONNECTOR
+        if self.nodes_fail_in == "syncPoints":
+            return 0, False
+        spared = [k for k in self.sync_points if k.startswith("kept")]
+        deleted, self.sync_points = len(self.sync_points) - len(spared), spared
+        return deleted, True
+
+    async def remove_sync_point(self, key, collection, **_kw) -> None:
+        self.sync_points.remove(key)
+
+    async def delete_edges_of_nodes(self, node_ids, edge_collections, **_kw) -> tuple[int, list[str]]:
+        assert node_ids == [f"apps/{CONNECTOR}"] and edge_collections == ["userAppRelation"]
+        links, self.late_links = self.late_links, 0
+        return links, []
+
+    async def remove_authenticated_as(self, connector_id, **_kw) -> bool:
+        assert connector_id == CONNECTOR
+        return False
 
     async def get_document(self, key, collection, **_kw) -> object:
+        if collection == "linkStates":
+            return None
         self.read_in.append(current_org_id())
         if isinstance(self.app, Exception):
             raise self.app
         return self.app
 
+    async def get_edges_to_node(self, *_a: object, **_kw: object) -> list:
+        return [{"from_id": org} for org in self.links]
+
     async def get_nodes_by_filters(self, collection, filters, return_fields=None, transaction=None, **_kw) -> list:
         assert filters == {"connectorId": CONNECTOR}
+        if collection == "syncPoints":
+            return [{"syncPointKey": k} for k in self.sync_points]
         if collection == "records":
             return [{"_key": r} for r in self.records if r not in self.record_deletes]
         assert collection == "recordGroups"
@@ -191,6 +234,23 @@ async def test_a_retried_delete_keeps_the_groups_the_first_attempt_read(monkeypa
     await record_pending_late_write_sweep(config, Graph(groups=["rg2"]), org_id=ORG, connector_id=CONNECTOR)
     [pending] = await list_pending_late_write_sweeps(config)
     assert sorted(pending["recordGroupIds"]) == ["rg1", "rg2"]
+
+
+@pytest.mark.asyncio
+async def test_the_groups_of_a_large_connector_are_saved_in_entries_every_settings_store_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """etcd refuses a request over 1.5 MB: in one entry, the groups of 20,000 chat threads stopped every delete."""
+    request = count()
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=f"r{next(request)}"))
+    groups = [f"{i:08x}-1111-4222-8333-444455556666" for i in range(20_000)]
+    config = Config()
+
+    await record_pending_late_write_sweep(config, Graph(groups=groups), org_id=ORG, connector_id=CONNECTOR, now_ms=NOW - GRACE_MS - 1)
+
+    # Values are stored encrypted, as hex: twice their size.
+    assert max(2 * len(json.dumps(value)) for value in config.kv.values()) < 1_000_000
+    graph = Graph(passes=[(0, 0)])
+    assert await sweeper(graph, config).tick() == {"swept": 1}
+    assert [sorted(swept) for swept in graph.swept_groups] == [groups]
 
 
 @pytest.mark.asyncio
@@ -357,9 +417,11 @@ def test_passes_back_off_to_an_hour() -> None:
     assert [retry_delay_ms(n) for n in range(6)] == [RETRY_MS * 2 ** n for n in range(4)] + [RETRY_CAP_MS] * 2
 
 
+@pytest.mark.parametrize("names", ["org2", None])
 @pytest.mark.asyncio
-async def test_an_intent_never_sweeps_or_settles_another_orgs_connector() -> None:
-    graph = Graph(app={"_key": CONNECTOR, "orgId": "org2", "status": "DELETING"})
+async def test_an_intent_never_sweeps_or_settles_another_orgs_connector(names: str | None) -> None:
+    graph = Graph(app={"_key": CONNECTOR, "orgId": names, "status": "DELETING"})
+    graph.links = [ORG, "org2"]
     config = await recorded(age_ms=STALE_MS - 1)
     assert await sweeper(graph, config).tick() == {}
     assert graph.swept_in == [] and intent(config) is not None
@@ -426,13 +488,62 @@ async def test_records_a_straggling_sync_wrote_after_the_delete_are_removed_befo
 
 
 @pytest.mark.asyncio
-async def test_a_late_record_not_deleted_keeps_the_intent_for_retry() -> None:
-    config, graph = await recorded(age_ms=GRACE_MS + 1), Graph(passes=[(0, 0)])
+async def test_a_late_record_not_deleted_keeps_the_intent_and_holds_nothing_else_back() -> None:
+    config, graph = await recorded(age_ms=QUIET_MS * 2), Graph(passes=[(0, 0)])
     graph.records, graph.record_delete_fails = ["late1"], True
+    graph.nodes = {"groups": ["g1"]}
 
     assert await sweeper(graph, config).tick() == {"retrying": 1}
 
-    assert graph.swept_in == [] and intent(config) is not None
+    assert graph.swept_in == [ORG] and graph.nodes == {"groups": []} and intent(config) is not None
+
+
+LATE_NODES = ("recordGroups", "groups", "roles", "sourceAccounts")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collection", LATE_NODES)
+async def test_what_a_straggling_sync_wrote_beside_its_records_is_removed_page_by_page(
+    collection: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing else removes them once the app is gone, and finding any restarts the quiet clock."""
+    monkeypatch.setattr("app.connectors.services.late_write_sweep._DELETE_BATCH", 2)
+    config, graph = await recorded(age_ms=QUIET_MS * 2), Graph(passes=[(0, 0)])
+    graph.nodes = {collection: [f"n{i}" for i in range(5)]}
+    s = sweeper(graph, config)
+
+    assert await s.tick() == {"swept": 1}
+
+    assert graph.nodes == {collection: []}
+    assert intent(config)["lastFoundAt"] == NOW and s.logger.warning.call_args.args[1] == 5
+
+
+@pytest.mark.asyncio
+async def test_late_sync_points_go_with_the_ones_a_full_sync_carries_over() -> None:
+    config, graph = await recorded(age_ms=QUIET_MS * 2), Graph(passes=[(0, 0)])
+    graph.sync_points = ["cursor-1", "cursor-2", "kept-engine"]
+    s = sweeper(graph, config)
+    assert await s.tick() == {"swept": 1}
+    assert graph.sync_points == [] and s.logger.warning.call_args.args[1] == 3
+
+
+def test_the_link_reconcilers_row_has_the_name_the_sweep_looks_for() -> None:
+    link_catchup = pytest.importorskip("app.connectors.core.base.data_processor.link_catchup")
+    assert link_catchup.cursor_id(CONNECTOR) == f"catchup:{CONNECTOR}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["groups", "syncPoints"])
+async def test_nodes_that_cannot_be_deleted_keep_the_intent_and_hold_nothing_else_back(failing: str) -> None:
+    config, graph = await recorded(age_ms=QUIET_MS * 2), Graph(passes=[(0, 0)])
+    graph.nodes, graph.sync_points = {c: ["n1"] for c in LATE_NODES}, ["cursor"]
+    graph.nodes_fail_in, graph.late_links = failing, 1
+
+    assert await sweeper(graph, config).tick() == {"retrying": 1}
+
+    left = {c for c, keys in {**graph.nodes, "syncPoints": graph.sync_points}.items() if keys}
+    assert left == {failing} and graph.late_links == 0
+    assert graph.swept_in == [ORG] and graph.forgotten == [CONNECTOR] and intent(config) is not None
 
 
 @pytest.mark.asyncio
@@ -468,6 +579,16 @@ async def test_stored_files_written_after_the_release_are_released_and_the_watch
 
 
 @pytest.mark.asyncio
+async def test_each_pass_settles_the_conversation_text_the_delete_left() -> None:
+    """After a crash nothing else would before a day has passed. It says nothing about writers: the clock goes on."""
+    config, graph = await recorded(age_ms=QUIET_MS), Graph(passes=[(0, 0)])
+    s = sweeper(graph, config)
+    s.settle_conversations = AsyncMock(return_value=None)
+    assert await s.tick() == {"cleared": 1}
+    s.settle_conversations.assert_awaited_once_with(ORG, CONNECTOR)
+
+
+@pytest.mark.asyncio
 async def test_a_late_storage_release_waits_for_the_pending_one_and_a_failed_one_is_retried() -> None:
     from app.connectors.services import late_write_sweep
     from app.connectors.services.storage_release import (
@@ -475,13 +596,13 @@ async def test_a_late_storage_release_waits_for_the_pending_one_and_a_failed_one
     )
 
     calls: list[tuple[str, str]] = []
-    outcome = SimpleNamespace(completed=True, deleted=3, reason=None)
+    outcome = StorageReleaseResult(completed=True, deleted=3)
 
     class Helper:
         def __init__(self, *_a: object) -> None:
             pass
 
-        async def release_connector_storage(self, org_id: str, connector_id: str) -> SimpleNamespace:
+        async def release_connector_storage(self, org_id: str, connector_id: str) -> StorageReleaseResult:
             calls.append((org_id, connector_id))
             return outcome
 
@@ -498,9 +619,70 @@ async def test_a_late_storage_release_waits_for_the_pending_one_and_a_failed_one
         config.kv.clear()
         assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 3
         assert calls == [(ORG, CONNECTOR)]
-        outcome.completed = False
+        outcome.completed, outcome.running = False, True
+        assert await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR) == 1
+        outcome.running = False
         with pytest.raises(RuntimeError):
             await late_write_sweep.release_late_storage(MagicMock(), Graph(), config, ORG, CONNECTOR)
+
+
+@pytest.mark.asyncio
+async def test_what_a_late_sync_kept_in_the_connectors_settings_is_a_late_write_too() -> None:
+    config, graph = await recorded(age_ms=QUIET_MS * 2), Graph(passes=[(0, 0)])
+    s = sweeper(graph, config)
+    s.forget_settings = AsyncMock(return_value=2)
+    assert await s.tick() == {"swept": 1}
+    s.forget_settings.assert_awaited_once_with(ORG, CONNECTOR)
+    assert intent(config)["lastFoundAt"] == NOW
+
+
+@pytest.mark.asyncio
+async def test_the_loop_takes_late_settings_from_the_orgs_own_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where a connector keeps its state. The lease of a delete whose last steps still run is not a late setting."""
+    from app.connectors.services import late_write_sweep, storage_release
+
+    monkeypatch.setattr(storage_release, "_revoke_vendor_grants", AsyncMock())
+    monkeypatch.setattr(late_write_sweep, "exists_in_any_org", AsyncMock(return_value=False))
+    monkeypatch.setattr(late_write_sweep.MessagingUtils, "_get_redis_config", AsyncMock())
+    monkeypatch.setattr(late_write_sweep, "VectorMembershipBackfillLeaderLock", MagicMock(return_value=AsyncMock()))
+    monkeypatch.setattr(late_write_sweep, "LateWriteSweeper", made := MagicMock(return_value=AsyncMock()))
+    shared, orgs_own = Config(), Config()
+    mine, others = f"/services/connectors/{CONNECTOR}/", "/services/connectors/another/syncState"
+    owed = f"/services/connectors/gitlab/owed/account/{ORG}/{CONNECTOR}/repository"
+    orgs_own.kv = {f"{mine}syncState": {"at": 1}, f"{mine}deleteLease": {"owner": "x"}, others: {"at": 1}, owed: {"snapshot": 1}}
+    settings_of = AsyncMock(return_value=orgs_own)
+    with pytest.raises(StopAsyncIteration):
+        await late_write_sweep.run_late_write_sweep_loop(
+            SimpleNamespace(logger=MagicMock, config_service=lambda: shared, messaging_producer=AsyncMock()), Graph(),
+            config_service_for=settings_of, sleep=AsyncMock(side_effect=[None]),
+        )
+    forget = made.call_args.kwargs["forget_settings"]
+    assert await forget(ORG, CONNECTOR) == 2
+    settings_of.assert_awaited_once_with(ORG)
+    assert f"{mine}syncState" not in orgs_own.kv and owed not in orgs_own.kv and others in orgs_own.kv
+    orgs_own.kv[f"{mine}deleteLease"] = {"owner": "x"}
+    assert await forget(ORG, CONNECTOR) == 0 and f"{mine}deleteLease" in orgs_own.kv
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept_by", ["its release is pending", "another org holds the id", "the store keeps the key"])
+async def test_settings_are_left_to_whoever_owns_them(kept_by: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.services import late_write_sweep, storage_release
+
+    monkeypatch.setattr(storage_release, "_revoke_vendor_grants", AsyncMock())
+    monkeypatch.setattr(late_write_sweep, "exists_in_any_org", AsyncMock(return_value="another org" in kept_by))
+    config, state = Config(), f"/services/connectors/{CONNECTOR}/syncState"
+    if "pending" in kept_by:
+        await storage_release.record_pending_storage_release(config, org_id=ORG, connector_id=CONNECTOR, now_ms=NOW)
+    config.kv[state] = {"at": 1}
+    forget = late_write_sweep.forget_late_settings(MagicMock(), Graph(), config, None, ORG, CONNECTOR)
+    if "store" in kept_by:
+        config.delete_config = AsyncMock(return_value=False)
+        with pytest.raises(RuntimeError, match="late settings"):
+            await forget
+    else:
+        assert await forget == 0
+    assert state in config.kv
 
 
 @pytest.mark.asyncio
@@ -579,9 +761,9 @@ async def test_a_late_storage_release_waits_while_the_delete_recorded_its_releas
         def __init__(self, *_a: object) -> None:
             pass
 
-        async def release_connector_storage(self, org_id: str, connector_id: str) -> SimpleNamespace:
+        async def release_connector_storage(self, org_id: str, connector_id: str) -> StorageReleaseResult:
             calls.append((org_id, connector_id))
-            return SimpleNamespace(completed=True, deleted=2, reason=None)
+            return StorageReleaseResult(completed=True, deleted=2)
 
         async def close(self) -> None:
             pass

@@ -360,6 +360,8 @@ class MessagingFactory:
         worker: "WorkerLoop | None" = None,
         fairness: IndexingFairness | None = None,
         stream_ages: "Callable[[], Awaitable[Mapping[str, int]]] | None" = None,
+        *,
+        dedupe: bool = True,
     ) -> IMessagingConsumer:
         """Create a messaging consumer based on broker type.
 
@@ -368,6 +370,8 @@ class MessagingFactory:
             config: Consumer configuration (Kafka or Redis Streams)
             broker_type: Message broker type (auto-detected if None)
             consumer_type: Consumer type (SIMPLE or INDEXING)
+            dedupe: A simple consumer skips an event id it already finished (the shared inbox). False for a topic whose
+                    handler is a stateless hint (the memory wake-ups): recording its unsigned ids would buy nothing.
             retry_manager: Optional RetryManager for persistent failure retry tracking.
                            If provided, the consumer will use failure-based retry semantics.
                            Otherwise, it may use broker-native retry mechanisms.
@@ -462,7 +466,7 @@ class MessagingFactory:
                 worker=worker if consumer_type == ConsumerType.INDEXING else None,
                 precision_filter=precision_filter if consumer_type == ConsumerType.INDEXING else None,
                 fairness=fairness,
-                inbox=None if consumer_type == ConsumerType.INDEXING else shared_inbox(),
+                inbox=None if consumer_type == ConsumerType.INDEXING or not dedupe else shared_inbox(),
             )
         if broker_type == MessageBrokerType.KAFKA:
             if config is None:
@@ -498,7 +502,7 @@ class MessagingFactory:
                     worker=worker,
                     fairness=fairness,
                 )
-            return KafkaMessagingConsumer(logger, config, retry_manager, inbox=shared_inbox())
+            return KafkaMessagingConsumer(logger, config, retry_manager, inbox=shared_inbox() if dedupe else None)
         else:
             if config is None:
                 raise ValueError("Redis Streams config is required")
@@ -531,4 +535,4 @@ class MessagingFactory:
                 # Neither a retry manager nor an inbox: both answer redeliveries, and a broadcast
                 # subscriber reads from a position it keeps in memory, so nothing is delivered twice.
                 return RedisStreamsBroadcastConsumer(logger, config)
-            return RedisStreamsConsumer(logger, config, retry_manager, inbox=shared_inbox())
+            return RedisStreamsConsumer(logger, config, retry_manager, inbox=shared_inbox() if dedupe else None)

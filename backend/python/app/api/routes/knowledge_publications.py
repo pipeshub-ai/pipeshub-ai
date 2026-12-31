@@ -8,7 +8,8 @@ caller and their admin role come from the credential (and Node's live role), nev
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Literal
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,6 +21,7 @@ from app.api.connection_limit import (
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
 from app.config.constants.arangodb import CollectionNames
+from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
 from app.harness.knowledge.directory import PublicationStoreError
 from app.harness.knowledge.graph import doc, text
@@ -36,6 +38,9 @@ from harness_core.knowledge.publications import (
     Publication,
     PublicationDraft,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +121,19 @@ async def _context(request: Request) -> tuple[KnowledgePublications, Caller]:
     return KnowledgePublications(graph_provider, config_service), Caller(user_id, org_id, is_admin=role.is_admin)
 
 
+@contextmanager
+def _limit_reads() -> Iterator[None]:
+    """A limit that could not be checked answers like every other failed read here, and nothing is done."""
+    try:
+        yield
+    except HTTPException as error:
+        if error.status_code != HttpStatusCode.SERVICE_UNAVAILABLE.value:
+            raise
+        raise PublicationStoreError("the limit was not checked") from error
+    except Exception as error:
+        raise PublicationStoreError("the limit was not checked") from error
+
+
 async def _container_outside_limit(
     request: Request, publications: KnowledgePublications, caller: Caller, qualified: str,
 ) -> bool:
@@ -141,7 +159,9 @@ async def _keep_container_inside_limit(
     if connection_limit(request.state.user) is None:
         return
     await publications.require_enabled()
-    if await _container_outside_limit(request, publications, caller, qualified):
+    with _limit_reads():
+        outside = await _container_outside_limit(request, publications, caller, qualified)
+    if outside:
         raise PublicationNotFound("no such container in this org")
 
 
@@ -152,8 +172,10 @@ async def _keep_publication_inside_limit(
     if connection_limit(request.state.user) is None:
         return
     await publications.require_enabled()
-    found = await publications.directory.get(caller.org_id, publication_id)
-    if found is not None and await _container_outside_limit(request, publications, caller, found.container_id):
+    with _limit_reads():
+        found = await publications.directory.get(caller.org_id, publication_id)
+        outside = found is not None and await _container_outside_limit(request, publications, caller, found.container_id)
+    if outside:
         raise PublicationNotFound("no such publication in this org")
 
 
@@ -162,7 +184,8 @@ def _http(error: Exception) -> HTTPException:
         logger.warning("publications.refused reason=%s", error.reason_code)
         return HTTPException(status_code=error.http_status, detail={"code": error.reason_code, "message": str(error)})
     logger.warning("publications.store_failed errorType=%s", type(error).__name__)
-    return HTTPException(status_code=503, detail={"code": "publications_unavailable", "message": "Try again shortly"})
+    return HTTPException(status_code=503, detail={"code": "publications_unavailable", "message": "Try again shortly"},
+                         headers={"Retry-After": "5"})
 
 
 @router.post(

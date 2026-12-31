@@ -7,9 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from app import edition
 from app.modules.memory_index import host as host_module
+from app.modules.memory_index.authority import ChangeFeed
 from app.modules.memory_index.host import MemoryIndexHost
 from app.modules.memory_index.items import PartitionKey
+from app.modules.memory_index.node_authority import MemoryAuthorityUnavailable
 from app.modules.memory_index.projector import PassResult
 from tests.support.settle import settle
 
@@ -39,6 +42,12 @@ class FakeIndex:
     def __init__(self, *a: object) -> None:
         pass
 
+    async def indexed(self, org_id: str, partition: PartitionKey) -> list:
+        return []
+
+    async def partitions_held(self, org_id: str) -> set[PartitionKey]:
+        return set()
+
 
 class FakeEmbeddings:
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
@@ -58,8 +67,22 @@ class FakeConfig:
 
 
 class FakeAuthority:
+    def __init__(self) -> None:
+        self.seq: dict[PartitionKey, int] = {P: 1}   # Node marked P; any other partition was never marked
+        self.calls: list[str] = []
+        self.down = False
+
     async def orgs(self) -> list[str]:
         return [ON, OFF]
+
+    async def deleted_orgs(self) -> list[str]:
+        return []
+
+    async def changes_since(self, org_id: str, partition: PartitionKey, after_seq: int) -> ChangeFeed | None:
+        self.calls.append("changes_since")
+        if self.down:
+            raise MemoryAuthorityUnavailable("down")
+        return ChangeFeed(self.seq.get(partition, 0), ())
 
 
 @pytest.fixture
@@ -93,9 +116,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         return "bm25"
 
     config = FakeConfig()
-    host = MemoryIndexHost(retrieval=retrieval, config_service=config, authority=FakeAuthority(),  # type: ignore[arg-type]
+    authority = FakeAuthority()
+    host = MemoryIndexHost(retrieval=retrieval, config_service=config, authority=authority,  # type: ignore[arg-type]
                            logger=logging.getLogger("t"), sparse=sparse)
-    return SimpleNamespace(host=host, built=built, config=config, retrievals=retrievals, sparse_made=sparse_made, ticked=ticked)
+    return SimpleNamespace(host=host, built=built, config=config, retrievals=retrievals, sparse_made=sparse_made, ticked=ticked,
+                           authority=authority)
 
 
 async def _async(value: object) -> object:
@@ -105,7 +130,7 @@ async def _async(value: object) -> object:
 async def test_nothing_is_built_until_a_wake_up_of_an_org_with_the_harness(world: SimpleNamespace) -> None:
     assert world.built == []
     assert await world.host.catch_up(OFF, P) == PassResult(complete=True)
-    assert world.built == [] and world.retrievals == []
+    assert world.built == [] and world.sparse_made == []  # no projector, so no embedding model either
     assert (await world.host.catch_up(ON, P)).projected == 1
     [projector] = world.built
     assert projector.caught == [(ON, P)]
@@ -198,7 +223,10 @@ async def test_a_model_changed_while_its_client_was_built_is_read_again(world: S
     assert len(calls) == 2 and world.built[0].embedder.model == "azureOpenAI:m1"
 
 
-async def test_the_round_reaches_an_org_the_registry_no_longer_lists_while_the_index_holds_its_watermarks(world: SimpleNamespace) -> None:
+async def test_the_round_reaches_an_org_the_registry_no_longer_lists_while_the_index_holds_its_watermarks(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(edition, "settings_kept_per_org", lambda: False)  # a build whose settings can be listed across orgs
     # Its last conversation was erased and the mark of that change was lost: only its own reconcile can remove its points.
     from app.modules.memory_index.watermarks import WATERMARK_DIRECTORY
 
@@ -209,3 +237,30 @@ async def test_the_round_reaches_an_org_the_registry_no_longer_lists_while_the_i
     world.config.watermark_keys = [f"{WATERMARK_DIRECTORY}{ON}/memory/p/person/u1", f"{WATERMARK_DIRECTORY}{OFF}/memory/generation"]
     await world.host.round()
     assert [p.ticks for p in world.built] == [[[ON]]]
+
+
+UNMARKED = PartitionKey("person", "made-up")
+
+
+async def test_a_hint_for_a_partition_node_never_marked_builds_nothing_and_spends_nothing(world: SimpleNamespace) -> None:
+    """No retrieval service, embedder, dimension probe or projector for a partition with seq 0: one Node read, then done."""
+    assert await world.host.catch_up(ON, UNMARKED) == PassResult(complete=True)
+    assert world.retrievals == [] and world.built == [] and world.sparse_made == []
+    assert world.authority.calls == ["changes_since"]
+
+
+async def test_a_hint_for_an_unmarked_partition_is_acknowledged_even_when_the_projector_cannot_be_built(
+    world: SimpleNamespace,
+) -> None:
+    async def broken() -> object:
+        raise RuntimeError("no embedding model")
+
+    world.host._retrieval = broken
+    assert await world.host.catch_up(ON, UNMARKED) == PassResult(complete=True)
+
+
+async def test_a_hint_whose_authority_is_down_is_retried_and_builds_nothing(world: SimpleNamespace) -> None:
+    world.authority.down = True
+    with pytest.raises(MemoryAuthorityUnavailable):
+        await world.host.catch_up(ON, UNMARKED)
+    assert world.retrievals == [] and world.built == []

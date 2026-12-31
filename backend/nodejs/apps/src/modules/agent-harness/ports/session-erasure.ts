@@ -96,7 +96,12 @@ export interface SessionRunLookup {
     orgId: string,
     sessionId: string,
   ): Promise<
-    Array<Pick<HarnessRun, 'runId' | 'status' | 'revision' | 'harnessMajor'>>
+    Array<
+      Pick<
+        HarnessRun,
+        'runId' | 'status' | 'revision' | 'harnessMajor' | 'requires'
+      >
+    >
   >;
 }
 
@@ -219,6 +224,8 @@ export interface ConversationEraser {
 export interface ConversationAttachment {
   recordId: string;
   ownerId: string;
+  /** Another message still shows it as put there by somebody else: it goes only when its record names the uploader. */
+  onlyIfRecorded?: true;
 }
 
 /** What one call of the query service's attachment erasure did. */
@@ -276,13 +283,17 @@ export interface UnsentAttachments {
   ): Promise<void>;
 }
 
-/** Which conversation's message carries each upload (CLEANUP-G5); an id no message carries is absent. */
+/**
+ * Which conversation's message carries each upload (CLEANUP-G5); an id no message carries is absent. With its uploader
+ * in `ownerOf`, a message someone else is noted to have put it on does not carry it, unless it is a copy.
+ */
 export interface AttachmentCarriers {
   /** Orgs whose uploads the collector looks at. */
   orgs(): Promise<string[]>;
   carriedBy(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf?: ReadonlyMap<string, string>,
   ): Promise<Map<string, string>>;
 }
 

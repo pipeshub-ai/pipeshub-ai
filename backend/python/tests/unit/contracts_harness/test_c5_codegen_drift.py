@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from .support import NODE_APP, REPO, generator, node_available
+from .support import CODEGEN_TIMEOUT_S, NODE_APP, REPO, generator, node_available
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -53,6 +53,7 @@ def _skip_or_fail(reason: str) -> None:
 
 
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
+@pytest.mark.timeout(CODEGEN_TIMEOUT_S)
 def test_python_models_are_up_to_date(tmp_path: Path) -> None:
     GENERATE.main(["--skip-ts", "--skip-vectors", "--into", str(tmp_path)])
     assert len(GENERATE.GROUPS) == 4
@@ -71,6 +72,7 @@ _REVERSED_WALK = (
 
 
 @pytest.mark.skipif(importlib.util.find_spec("datamodel_code_generator") is None, reason="datamodel-code-generator not installed")
+@pytest.mark.timeout(CODEGEN_TIMEOUT_S)
 def test_python_models_do_not_depend_on_the_order_the_file_system_lists_schemas(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

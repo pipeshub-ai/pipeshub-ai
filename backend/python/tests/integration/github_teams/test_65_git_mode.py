@@ -130,6 +130,34 @@ async def test_a_renamed_repository_is_fetched_again_under_its_new_name(world, o
     assert not rest_code_reads(world, mark)
 
 
+async def test_files_read_one_by_one_have_a_size_and_a_full_sync_fills_in_a_missing_one(world, org) -> None:
+    """Left to itself (``auto``) the connector reads a few files one REST call each when they are indexed. No fetch measures them, so
+    the Trees API does. A file stored without its size gets it from the next full sync and is not indexed again."""
+    gh, repo = world.gh, org["repo"]
+    files = code_files(6)
+    gh.commit(repo, files)
+    connector = await world.start()
+    connector.repos.git.mode = "auto"
+    await world.sync()
+    assert connector.repos.git.stats.source == "api", "the scenario did not happen: the content came from git"
+    sizes = {f"/{repo.id}/blob/{path}": len(text.encode()) for path, text in files.items()}
+    stored = await world.by_type("CODE_FILE")
+    assert {ext: stored[ext].get("sizeInBytes") for ext in sizes} == sizes
+
+    lost = min(sizes)
+    await world.graph.update_node(stored[lost]["id"], "records", {"sizeInBytes": None})
+    assert (await world.by_type("CODE_FILE"))[lost].get("sizeInBytes") is None
+    sent = len(world.producer.history)
+    await world.sync(full=True)
+    after = (await world.by_type("CODE_FILE"))[lost]
+    assert (after.get("sizeInBytes"), after["indexingStatus"]) == (sizes[lost], "COMPLETED")
+    asked = [m["eventType"] for _, m in world.producer.history[sent:]
+             if (m.get("payload") or {}).get("recordId") == stored[lost]["id"] and m.get("eventType") in ("newRecord", "updateRecord", "reindexRecord")]
+    assert not asked, "a file whose content did not change was indexed again"
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+
 async def test_full_sync_keeps_unchanged(world, org) -> None:
     """A platform full sync with nothing changed in the repository still leaves every code record visible to a reader: the
     unlink after a full sync removes what the sync did not write, so a record git skips as unchanged must be noted kept."""

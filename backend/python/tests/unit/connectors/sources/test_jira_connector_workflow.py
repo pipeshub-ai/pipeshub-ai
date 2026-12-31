@@ -5,6 +5,7 @@ project sync, issue sync, deletion handling, permission schemes, ADF parsing,
 and error handling. Each test covers many code paths to maximize statement coverage.
 """
 
+import contextlib
 import logging
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -746,9 +747,15 @@ class TestJiraFullSync:
             connector._update_issues_sync_checkpoint = AsyncMock()
             connector._handle_issue_deletions = AsyncMock()
             connector.notify = AsyncMock()
-            await connector.run_sync()
+            # Product access read without the account: the sync stops after the unlink, before any content.
+            stops = licensed is not None and "a1" not in licensed
+            with pytest.raises(ReconnectRequiredError) if stops else contextlib.nullcontext():
+                await connector.run_sync()
         assert len(_links(dep)) == (1 if linked else 0)
         assert dep.unlink_authenticator.await_args_list == ([] if linked else [call("conn-jira-1")])
+        if stops:
+            connector._sync_user_groups.assert_not_awaited()
+            connector._fetch_projects.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_an_account_this_process_never_read_keeps_the_link(self) -> None:
@@ -946,7 +953,8 @@ class TestJiraFullSync:
         with patch("app.connectors.sources.atlassian.jira_cloud.connector.load_connector_filters",
                    new_callable=AsyncMock, return_value=(FilterCollection(), FilterCollection())), \
                 patch("app.connectors.sources.atlassian.jira_cloud.connector.absent_accounts_due",
-                      new_callable=AsyncMock, return_value=(False, False)):
+                      new_callable=AsyncMock, return_value=(False, False)), \
+                (pytest.raises(ReconnectRequiredError) if decision == "unlink" else contextlib.nullcontext()):
             await connector.run_sync()
         assert len(_links(dep)) == (1 if decision == "link" else 0)
         assert dep.unlink_authenticator.await_count == (1 if decision == "unlink" else 0)

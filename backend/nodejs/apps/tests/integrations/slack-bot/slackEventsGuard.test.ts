@@ -1,6 +1,7 @@
 /// <reference types="mocha" />
 import 'reflect-metadata'
 import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import crypto from 'node:crypto'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -17,6 +18,7 @@ import {
   registerSlackEventGuards,
   resetSlackEventGuardsForTests,
 } from '../../../src/integrations/slack-bot/src/receiver'
+import { MAX_SLACK_EVENT_BODY_BYTES } from '../../../src/integrations/slack-bot/src/utils/event-body'
 import { setSlackAuthTestForTests } from '../../../src/integrations/slack-bot/src/identity/home'
 
 const SIGNING_SECRET = 'test-signing-secret'
@@ -180,6 +182,60 @@ describe('Slack event guards', () => {
 
     expect([...statuses]).to.deep.equal([200])
     expect(handled).to.equal(305)
+  })
+
+  // The request is never ended, so an answer proves that the guard stopped reading at the limit.
+  const postUnfinished = (headers: http.OutgoingHttpHeaders, body?: Buffer): Promise<number | undefined> =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port: (server.address() as AddressInfo).port,
+          path: '/slack/events',
+          method: 'POST',
+          agent: false,
+          headers: {
+            'x-slack-request-timestamp': String(Math.floor(Date.now() / 1000)),
+            'x-slack-signature': 'v0=wrong',
+            ...headers,
+          },
+        },
+        (res) => {
+          res.resume()
+          res.on('end', () => {
+            resolve(res.statusCode)
+            req.destroy()
+          })
+        },
+      )
+      req.setTimeout(2000, () => req.destroy(new Error('no answer')))
+      req.on('error', reject)
+      if (body) req.write(body)
+      else req.flushHeaders()
+    })
+
+  it('refuses a chunked body once it passes the limit, before looking up a bot', async () => {
+    expect(await postUnfinished({}, Buffer.alloc(MAX_SLACK_EVENT_BODY_BYTES + 1, 'a'))).to.equal(413)
+    expect(refresh.called).to.equal(false)
+    expect(handled).to.equal(0)
+  })
+
+  it('refuses a declared length over the limit without reading the body', async () => {
+    expect(await postUnfinished({ 'content-length': MAX_SLACK_EVENT_BODY_BYTES + 1 })).to.equal(413)
+    expect(refresh.called).to.equal(false)
+    expect(handled).to.equal(0)
+  })
+
+  it('still handles a signed body of exactly the limit', async () => {
+    const event = { type: 'event_callback', team_id: 'T1', event_id: 'Ev-limit', event: { type: 'app_mention' }, pad: '' }
+    event.pad = 'a'.repeat(MAX_SLACK_EVENT_BODY_BYTES - JSON.stringify(event).length)
+    const body = JSON.stringify(event)
+    expect(Buffer.byteLength(body)).to.equal(MAX_SLACK_EVENT_BODY_BYTES)
+
+    const response = await post(server, body, String(Math.floor(Date.now() / 1000)))
+
+    expect(response.status).to.equal(200)
+    expect(handled).to.equal(1)
   })
 
   it('logs only the error message when registry verification fails', async () => {

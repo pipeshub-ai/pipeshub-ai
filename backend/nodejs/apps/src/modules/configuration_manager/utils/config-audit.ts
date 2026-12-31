@@ -68,7 +68,7 @@ type ConfigWrites = Pick<
  */
 export const auditedConfigStore = <S extends ConfigWrites>(store: S): S => {
   const writes: ConfigWrites = {
-    set: async (key: string, value: unknown): Promise<void> => {
+    set: async (key: string, value: string): Promise<void> => {
       await store.set(key, value);
       auditConfigChange(key, 'update');
     },

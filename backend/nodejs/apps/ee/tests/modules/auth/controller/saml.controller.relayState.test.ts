@@ -115,6 +115,17 @@ describe('ee/auth/SamlController.signInViaSAML: what a started sign-in keeps', (
     expect(relayState).to.deep.equal({ client: 'desktop', state: 'phd.abc' });
   });
 
+  it('keeps the address typed on the sign-in page, which RelayState never carries', async () => {
+    const { saved, relayState } = await start({
+      client: 'web',
+      code_challenge: CHALLENGE,
+      email: ' Ada@OrgA.com ',
+    });
+    expect(saved).to.include({ email: 'Ada@OrgA.com' });
+    expect(relayState).to.deep.equal({ client: 'web' });
+    expect((await start({ email: ' ' })).saved).to.not.have.property('email');
+  });
+
   it('records a plain start too, so the callback knows this server sent it', async () => {
     const { saved, relayState } = await start({});
     expect(saved).to.deep.equal({ orgId: ORG, sessionToken: 'sess' });

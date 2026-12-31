@@ -1425,6 +1425,8 @@ class TestFetchUsersPhases:
         mapping = await connector._fetch_application_roles_to_groups_mapping()
         assert connector._app_roles_read is read
         users = self._three(connector)
+        # The connector's own account drops out, so /myself is asked too: it agrees, holding no role.
+        connector._own_application_roles = AsyncMock(return_value=False)
         assert await connector._keep_licensed_users(users, mapping) == ([] if read else users[:2])
 
     @pytest.mark.asyncio
@@ -1456,8 +1458,10 @@ class TestFetchUsersPhases:
         assert connector._app_roles_read is True
         connector._fetch_group_members = AsyncMock(return_value=(["linked", "new"], True))
         users = self._three(connector)
+        # The connector's own account drops out, so /myself is asked and the roles are read twice: both agree.
+        connector._own_application_roles = AsyncMock(return_value=False)
         assert await connector._keep_licensed_users(users, mapping) == [users[0], users[2]]
-        connector._fetch_group_members.assert_awaited_once_with("g1", "g1")
+        assert [c.args for c in connector._fetch_group_members.await_args_list] == [("g1", "g1"), ("g1", "g1")]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("role", [
@@ -4662,7 +4666,7 @@ class TestFallbackPermissionsForForbiddenSchemeCloud:
         assert result[0].email == "dev@jira.com"
 
     @pytest.mark.asyncio
-    async def test_no_notify_and_no_grant_when_myself_email_not_cached(self):
+    async def test_notifies_but_grants_nobody_when_myself_email_not_cached(self):
         conn = _make_connector()
         conn.creator_email = "admin@pipes.com"
         conn._authenticated_jira_email = None
@@ -4670,7 +4674,8 @@ class TestFallbackPermissionsForForbiddenSchemeCloud:
         conn.notify = AsyncMock()
         result = await conn._fallback_permissions_for_forbidden_scheme("PROJ", 403, "permission scheme")
         assert result is None
-        conn.notify.assert_not_called()
+        conn.notify.assert_called_once()
+        assert "admin@pipes.com" not in conn.notify.call_args.kwargs["message"]
 
     @pytest.mark.asyncio
     async def test_init_caches_myself_email(self):

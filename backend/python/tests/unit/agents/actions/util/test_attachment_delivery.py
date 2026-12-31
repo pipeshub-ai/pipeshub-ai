@@ -24,6 +24,7 @@ from app.agents.actions.util.attachment_upload import (
 from app.agents.actions.util.attachments import AttachmentBundle
 from app.core.org_context import OrgContext, bind
 from app.services.record_content.models import AttachmentFailure, ResolvedRecordContent
+from tests.support.cpu_budget import thread_cpu
 
 _RESOLVE = "app.agents.actions.util.attachment_delivery.resolve_attachments"
 _AUDIT = "app.agents.actions.util.attachment_delivery.emit_attachment_audit"
@@ -247,3 +248,10 @@ class TestUploadResultCompat:
         assert _ok("r").is_image
         assert not _ok("r", mime="application/pdf").is_image
         assert not AttachmentUploadResult(record_id="r", filename="f", success=True).is_image
+
+
+def test_an_unclosed_placeholder_is_read_in_linear_time() -> None:
+    text = "{{attachment:" + " " * 3_500
+    with thread_cpu() as cpu:
+        assert strip_placeholders(text) == text
+    assert cpu.seconds < 5, "splitting the spaces in every way takes over 10 s"

@@ -5,6 +5,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import * as orgUtils from '../../../../src/modules/user_management/utils/org.utils';
 import * as userAdmin from '../../../../src/modules/user_management/services/user-admin.service';
 import { HarnessActorAuthority } from '../../../../src/libs/repositories/agent-harness/actor-authority/mongo';
+import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
 import { setSessionClockSource } from '../../../../src/libs/utils/session-clock';
 import { ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 
@@ -140,6 +141,20 @@ describe('HarnessActorAuthority', () => {
     } finally {
       setSessionClockSource(async () => Date.now());
     }
+  });
+
+  it('starts its session after whatever last ended the sessions of the account', async () => {
+    stubUser(person);
+    sinon
+      .stub(orgUtils, 'findActiveOrgById')
+      .resolves({ accountType: 'individual' } as never);
+    const ended = Date.now() + 60; // the last ending of the account
+    sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves({ activityType: 'ROLE CHANGED', createdAt: new Date(ended) } as never);
+    const result = (await authority().authorize(ORG, ACTOR)) as {
+      authorization: string;
+    };
+    const claims = jwt.decode(result.authorization.slice(7)) as jwt.JwtPayload;
+    expect(claims.sst).to.be.greaterThan(ended);
   });
 
   it('asks the user-admin service with (userId, orgId) in that order', async () => {

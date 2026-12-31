@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+from app.modules.attributes.claims import Unreadable, unreadable
+from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import (
     AttributeCatalog,
     AttributeDefinition,
@@ -62,7 +66,7 @@ def test_derived_deal_fields_come_from_the_deal() -> None:
 def test_catalog_attributes_are_written_by_type_and_unknown_or_restricted_ones_are_not() -> None:
     catalog = _catalog(_attr("c_pts", "Story points", AttributeType.NUMBER),
                        _attr("c_date", "Go-live", AttributeType.DATE),
-                       _attr("c_tags", "Teams", AttributeType.KEYWORD),
+                       _attr("c_tags", "Teams", AttributeType.KEYWORD, cardinality=Cardinality.MANY),
                        _attr("c_secret", "Margin", AttributeType.NUMBER, visibility=Visibility.RESTRICTED))
     notes = BuildNotes()
     doc = build_document(_row(), org_id="org", record_version=3, access=ACCESS, catalog=catalog, notes=notes,
@@ -94,14 +98,36 @@ def test_a_value_too_large_for_a_float_is_counted_unreadable_not_raised() -> Non
     assert notes.unreadable_values == 2
 
 
-def test_a_long_multi_select_is_cut_and_counted() -> None:
+def _many(field_id: str, t: AttributeType) -> AttributeDefinition:
+    return _attr(field_id, field_id, t, cardinality=Cardinality.MANY)
+
+
+@pytest.mark.parametrize(("definition", "raw"), [
+    (_many("c_tags", AttributeType.KEYWORD), [f"v{i}" for i in range(MAX_VALUES_PER_ATTRIBUTE + 7)]),
+    (_many("c_pts", AttributeType.NUMBER), [3, "lots", 5]),
+    (_many("c_tags", AttributeType.KEYWORD), unreadable(Unreadable.CUT)),
+    (_attr("c_pts", "Story points", AttributeType.NUMBER), unreadable(Unreadable.READ_FAILED)),
+    (_attr("c_tags", "Team", AttributeType.KEYWORD), ["Core", "Web"]),
+], ids=["past-the-bound", "an-item-not-of-the-type", "marker-list", "marker-single", "list-on-a-single-key"])
+def test_a_catalog_value_not_read_whole_writes_no_term_and_is_counted(definition: AttributeDefinition, raw: object) -> None:
+    """As the projector's resolution reads it: unknown, so no part of it is indexed as the whole, nor cut to the bound."""
     notes = BuildNotes()
-    values = [f"v{i}" for i in range(MAX_VALUES_PER_ATTRIBUTE + 7)]
     doc = build_document(_row(), org_id="org", record_version=1, access=ACCESS, notes=notes,
-                         catalog=_catalog(_attr("c_tags", "Teams", AttributeType.KEYWORD)),
-                         source_attributes={"jira-1/c_tags": values})
-    assert sum(t.startswith("jira-1/c_tags=") for t in doc.attr_kw) == MAX_VALUES_PER_ATTRIBUTE
-    assert notes.values_cut == 7
+                         catalog=_catalog(definition), source_attributes={definition.key: raw})
+    terms = [*doc.attr_kw, *(e["k"] for e in [*doc.attr_num, *doc.attr_date])]
+    assert not any(t.startswith(definition.key) for t in terms), terms
+    assert (notes.values_not_whole, notes.values_cut, notes.unreadable_values) == (1, 0, 0)
+
+
+def test_a_whole_list_within_the_bound_and_one_holding_only_empty_items_are_values() -> None:
+    notes = BuildNotes()
+    values = [f"v{i}" for i in range(MAX_VALUES_PER_ATTRIBUTE - 2)]
+    doc = build_document(_row(), org_id="org", record_version=1, access=ACCESS, notes=notes,
+                         catalog=_catalog(_many("c_tags", AttributeType.KEYWORD), _many("c_none", AttributeType.KEYWORD)),
+                         source_attributes={"jira-1/c_tags": [*values, None, " "], "jira-1/c_none": [None, ""]})
+    assert sum(t.startswith("jira-1/c_tags=") for t in doc.attr_kw) == MAX_VALUES_PER_ATTRIBUTE - 2
+    assert not any(t.startswith("jira-1/c_none=") for t in doc.attr_kw)
+    assert (notes.values_not_whole, notes.values_cut) == (0, 0)
 
 
 def test_the_payload_carries_identity_version_and_access() -> None:

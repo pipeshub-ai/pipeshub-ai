@@ -608,6 +608,26 @@ class TestZammadTransformTicket:
         assert result.external_record_group_id is None
 
 
+class TestZammadPriorityAsStoredToday:
+    """Pinned: what Zammad stores for no priority or an unmapped one. Changing Linear's "No priority" must not move it."""
+
+    @pytest.mark.parametrize(("priority_map", "priority_id", "stored"), [
+        ({}, None, None), ({2: "2 normal"}, 2, Priority.MEDIUM), ({2: "4 urgent"}, 2, Priority.HIGHEST),
+        ({2: "none"}, 2, Priority.UNKNOWN), ({2: "whatever"}, 2, Priority.MEDIUM),
+    ])
+    async def test_priority(self, zammad_connector, priority_map, priority_id, stored) -> None:
+        zammad_connector.base_url = "https://zammad.example.com"
+        zammad_connector._state_map = {}
+        zammad_connector._priority_map = priority_map
+        zammad_connector._user_id_to_data = {}
+        mock_ds = MagicMock()
+        mock_ds.list_links = AsyncMock(return_value=_make_response(success=True, data={"links": [], "assets": {}}))
+        zammad_connector._get_fresh_datasource = AsyncMock(return_value=mock_ds)
+
+        result = await zammad_connector._transform_ticket_to_ticket_record({"id": 1, "title": "T", "priority_id": priority_id})
+        assert result.priority == stored
+
+
 class TestZammadTransformAttachment:
     async def test_transform_attachment_basic(self, zammad_connector):
         """Transforms a ticket attachment to FileRecord."""
@@ -2167,6 +2187,8 @@ class TestStreamRecord:
         record = MagicMock(spec=FileRecord)
         record.record_type = RecordType.FILE
         record.external_record_id = "42_1_99"
+        record.record_name = "notes.txt"
+        record.mime_type = "text/plain"
 
         resp = await connector.stream_record(record)
         assert resp.status_code == 200
@@ -3822,7 +3844,7 @@ class TestFetchTicketAttachmentsAutoResponse:
         )
         if stored:
             connector.data_entities_processor.note_kept_records.assert_called_once_with(
-                connector.connector_id, ["att-rec-1"]
+                connector.connector_id, ["att-rec-1"], access_read=True
             )
             assert kept == {"42_1_10"}
         else:
@@ -4207,9 +4229,21 @@ class TestTransformTicketEdgeCases:
         })
         assert result is not None
         assert (result.creator_email, result.creator_name) == ("user@test.com", "Una User")
-        # An owner not in the listing (a system user, or one left out) gives no assignee.
-        assert (result.assignee_email, result.assignee) == ("", "")
+        # An owner not in the listing (inactive, or without an email) is linked to nobody, but the ticket still says it has one.
+        assert (result.assignee_email, result.assignee, result.assignee_source_id) == ("", "", ["999"])
         ds.get_user.assert_not_awaited()
+
+    @pytest.mark.parametrize("owner_id", [None, 1, 100])
+    async def test_no_owner_and_a_linked_owner_leave_no_unlinked_one(self, connector, owner_id: int | None) -> None:
+        connector.base_url = "https://z.example.com"
+        connector._state_map = {}
+        connector._priority_map = {}
+        connector._user_id_to_data = {100: {"email": "user@test.com", "name": "Una User", "role_ids": []}}
+        ds = _mock_ds()
+        ds.list_links = AsyncMock(return_value=_resp(success=True, data={"links": [], "assets": {}}))
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)
+        result = await connector._transform_ticket_to_ticket_record({"id": 1, "title": "Test", "owner_id": owner_id})
+        assert result.assignee_source_id == []
 
     async def test_link_fetch_failure(self, connector):
         """Writing the ticket replaces its link edges, so a ticket whose links weren't read is not written."""

@@ -13,6 +13,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from tests.support.in_memory_config import InMemoryConfigService
 
 from .test_access import APP, World, rec
 from .test_identity import member, w  # noqa: F401  (the fixture)
@@ -22,7 +23,7 @@ pytestmark = pytest.mark.integration
 
 def _processor(world: World) -> DataSourceEntitiesProcessor:
     log = logging.getLogger("t")
-    processor = DataSourceEntitiesProcessor(log, GraphDataStore(log, world.p), MagicMock())
+    processor = DataSourceEntitiesProcessor(log, GraphDataStore(log, world.p), InMemoryConfigService())
     processor.org_id = world.org
     processor.messaging_producer = MagicMock(send_message=AsyncMock(return_value=True), send_messages=AsyncMock(return_value=[]))
     return processor

@@ -1,6 +1,7 @@
 """Knowledge Hub Unified Browse Service"""
 
 import asyncio
+import contextlib
 import inspect
 import logging
 import math
@@ -48,6 +49,7 @@ from app.connectors.sources.localKB.handlers.kh_listing_ext import (
 from app.connectors.sources.localKB.handlers.kh_search import (
     SearchPage,
     at_least_shown,
+    exact_turn,
     search_page,
 )
 from app.core.org_context import for_org
@@ -81,6 +83,7 @@ from app.utils.kh_cursor import (
     derive_cursor_secret,
     encode,
 )
+from app.utils.request_deadline import seconds_left
 from app.utils.user_lookup import get_caller_user
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
@@ -310,6 +313,21 @@ class KnowledgeHubService:
             return None
         value = (issued.filters or {}).get("ext")
         return value if isinstance(value, str) else None
+
+    async def cursor_origins(self, cursor: str | None, user_id: str, org_id: str) -> list[str] | None:
+        """The origins filter a presented cursor of this service carries, ``[]`` when it carries none (it lists every
+        origin), or None: no cursor, or one that does not verify (the listing refuses it itself, with its own answer)."""
+        if not cursor:
+            return None
+        try:
+            secret = await self._get_cursor_secret()
+            if secret is None:
+                return None
+            issued = decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id)
+        except CursorError:
+            return None
+        value = (issued.filters or {}).get("origins")
+        return [o for o in value if isinstance(o, str)] if isinstance(value, list) else []
 
     async def renewed_cursor(self, cursor: str, user_id: str, org_id: str) -> str:
         """``cursor`` stamped as issued now, nothing else changed: the same boundary, filters (and ``ext``), parent, user, org
@@ -647,10 +665,10 @@ class KnowledgeHubService:
     ) -> RootGate | None:
         """The root gate of a root search for ``user_id`` (None when the viewer is unknown), settled as ``get_nodes`` settles it:
         the same reads in the same order, ``root_gate`` and then ``flatten_gate``."""
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         if not user:
             return None
-        excluded = await self._excluded_apps(user_id, org_id)
+        excluded = await self._in_time(self._excluded_apps(user_id, org_id))
         gate = await self.root_gate(
             user_key=user.get("_key"), org_id=org_id, excluded=excluded, parent_id=None,
             within_app_ids=within_app_ids, connector_ids=connector_ids,
@@ -673,6 +691,7 @@ class KnowledgeHubService:
         filters: dict[str, Any],
         flatten: bool,
         want_counts: bool,
+        exact_total: bool = False,
         max_depth: int = 50,
         access: dict[str, list[str]],
         excluded: frozenset[str] = frozenset(),
@@ -688,6 +707,8 @@ class KnowledgeHubService:
         Three modes, one shape: a global search is partitioned and merged, while
         a root listing and a scoped browse or flatten are each a single query
         that also returns `currentNode`, `parentNode` and the breadcrumb trail.
+        `exact_total` (a provider with `kh_exact_totals`): the total is counted
+        whole, and again when the cursor carries it as a lower bound.
         """
         secret = await self._get_cursor_secret()
         # Nothing can verify it, so it cannot be trusted to say where to resume.
@@ -753,6 +774,7 @@ class KnowledgeHubService:
                     # Depth counts from the root, and each App is one hop below it.
                     max_depth=max_depth - 1 if max_depth < 50 else 50,
                     skip=skip,
+                    **({"exact_total": True} if exact_total else {}),
                 )
             try:
                 global_page = await self._walk_pages(fetch_global, cursor, page, limit, placing=True)
@@ -768,8 +790,9 @@ class KnowledgeHubService:
                 token, secret, user_id, org_id,
                 mode=mode, parent_id=parent_id, parent_type=parent_type,
             )
-            if want_counts and page_cursor is not None and page_cursor.total is not None and page_cursor.counts_by_type is None:
-                # The listing was counted without per-type counts, so the cursor carries the total alone: counted again as if it had aged out.
+            if page_cursor is not None and page_cursor.total is not None and (
+                    (want_counts and page_cursor.counts_by_type is None) or (exact_total and page_cursor.total_capped)):
+                # The listing was counted without per-type counts, so the cursor carries the total alone (or only up to its cap): counted again as if it had aged out.
                 page_cursor = replace(page_cursor, total=None, total_capped=False, counted_at_ms=0)
             # The cursor decides sort and filters, so a page cannot resume a
             # keyset from an order that no longer applies.
@@ -790,29 +813,32 @@ class KnowledgeHubService:
                         after=after, direction=going, include_ids=want_counts and counting,
                     )
                 start_type = _start_type(parent_type)
-                page = await self.graph_provider.get_knowledge_hub_connector_page_v3(
-                    app_id=parent_id if start_type == "app" else "",
-                    org_id=org_id,
-                    grantee_ids=access["grantee_ids"],
-                    gated_app_ids=access["gated_app_ids"],
-                    # Browsing stays inside one connector: the page reads that
-                    # connector's grants, not every grant the user holds.
-                    granted_ids=None,
-                    user_key=user_key,
-                    limit=rows,
-                    flatten=flatten,
-                    sort_field=field,
-                    sort_dir=order,
-                    after=after,
-                    direction=going,
-                    filters=_for_provider(active),
-                    include_total=counting,
-                    start_id=parent_id,
-                    start_type=start_type,
-                    include_scope=True,
-                    via_parent_id=page_cursor.via_parent_id if page_cursor else None,
-                    max_depth=max_depth,
-                )
+                exact = exact_total and counting
+                async with exact_turn() if exact else contextlib.nullcontext():
+                    page = await self.graph_provider.get_knowledge_hub_connector_page_v3(
+                        app_id=parent_id if start_type == "app" else "",
+                        org_id=org_id,
+                        grantee_ids=access["grantee_ids"],
+                        gated_app_ids=access["gated_app_ids"],
+                        # Browsing stays inside one connector: the page reads that
+                        # connector's grants, not every grant the user holds.
+                        granted_ids=None,
+                        user_key=user_key,
+                        limit=rows,
+                        flatten=flatten,
+                        sort_field=field,
+                        sort_dir=order,
+                        after=after,
+                        direction=going,
+                        filters=_for_provider(active),
+                        include_total=counting,
+                        start_id=parent_id,
+                        start_type=start_type,
+                        include_scope=True,
+                        via_parent_id=page_cursor.via_parent_id if page_cursor else None,
+                        max_depth=max_depth,
+                        **({"exact_total": True} if exact else {}),
+                    )
                 return {
                     "partitions": [{
                         "rows": page["rows"],
@@ -874,7 +900,7 @@ class KnowledgeHubService:
         ids = sorted(set(app_ids) & set(gate.access.get("gated_app_ids") or ()))
         if not ids:
             return []
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         if not user:
             return []
         user_key = user.get("_key")
@@ -998,6 +1024,23 @@ class KnowledgeHubService:
         doc = await self.graph_provider.get_document(node_id, collection)
         return bool(doc) and doc.get("connectorId") in app_ids
 
+    @staticmethod
+    async def _in_time(read: Awaitable[_T]) -> _T:
+        """``read``, answered busy at the request's deadline: a store that hangs would hold it until the gateway gives up."""
+        left = seconds_left()
+        if left is None:
+            return await read
+        try:
+            return await asyncio.wait_for(read, max(left, 0))
+        except TimeoutError:
+            if (seconds_left() or 0) > 0:
+                raise  # the store's own
+            raise KnowledgeHubListingBusy(timed_out=True) from None
+
+    async def _viewer(self, user_id: str, org_id: str) -> dict[str, Any] | None:
+        """The graph user of this request, read once for the requests of one click and within the request's deadline."""
+        return await self._shared(("user", user_id, org_id), lambda: self._in_time(self._resolve_user(user_id, org_id)))
+
     async def _resolve_user(self, user_id: str, org_id: str) -> Any | None:
         """Resolve the graph user node from the external userId, in the request's org: a person in two orgs has one
         in each, and the browse's access context is built from it. An edition may override."""
@@ -1090,7 +1133,7 @@ class KnowledgeHubService:
             limit = min(max(1, limit), 200)  # Max 200
 
             # Get user key
-            user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+            user = await self._viewer(user_id, org_id)
             if not user:
                 return KnowledgeHubNodesResponse(
                     success=False,
@@ -1107,7 +1150,7 @@ class KnowledgeHubService:
             user_key = user.get('_key')
             # Switched-off demo data leaves the gate, so a deep link into it
             # answers like a missing node, in any mode.
-            excluded = await self._excluded_apps(user_id, org_id)
+            excluded = await self._in_time(self._excluded_apps(user_id, org_id))
 
             # `flattened`, when explicitly passed by the caller, always wins.
             # Otherwise fall back to computing it from which filters are present
@@ -1164,6 +1207,8 @@ class KnowledgeHubService:
                     user_key, org_id, parent_id, parent_type, is_org_admin=is_org_admin,
                 ))
             preparing = False
+            can_count = await self.graph_provider.kh_exact_totals() is True
+            exact_total = can_count and bool(include and 'exactTotal' in include)
             try:
                 page_result, scope = await self._v2_nodes(
                     user_id=user_id,
@@ -1181,6 +1226,7 @@ class KnowledgeHubService:
                     filters=filters,
                     flatten=use_search_mode,
                     want_counts=bool(include and 'counts' in include),
+                    exact_total=exact_total,
                     max_depth=max(1, depth) if depth else 50,
                     within=within,
                     limit_apps=limit_apps,
@@ -1259,6 +1305,7 @@ class KnowledgeHubService:
                     limit=limit,
                     totalItems=total_count,
                     totalCapped=page_result.total_capped,
+                    exactTotalAvailable=page_result.total_capped and can_count and not exact_total,
                     hasNext=has_next,
                     hasPrev=has_prev,
                     startIndex=page_result.start_index,
@@ -1583,7 +1630,7 @@ class KnowledgeHubService:
     async def named_node_items(self, user_id: str, org_id: str, nodes: Iterable[NamedNode]) -> list[NodeItem]:
         """The record groups, folders and files among ``nodes`` as listing rows.
         Apps are left out: the root listing reads them with their grants."""
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         user_email = (user or {}).get("email")
         rows: list[dict[str, Any]] = []
         extras: list[Mapping[str, Any]] = []
@@ -1636,7 +1683,7 @@ class KnowledgeHubService:
     async def apply_named_fields(self, items: list[NodeItem], fields: Mapping[str, Mapping[str, Any]], user_id: str, org_id: str) -> None:
         """The fields a listing row carries beyond the document of its node (the connector, the size and extension, the parent it is listed under), set on the rows of a page assembled
         outside :meth:`get_nodes`, as the providers' own rows hold them."""
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         user_email = (user or {}).get("email")
         for item in items:
             row = fields.get(item.id)
@@ -1655,7 +1702,7 @@ class KnowledgeHubService:
 
     async def attach_people_for_user(self, items: list[NodeItem], user_id: str, org_id: str) -> None:
         """:meth:`attach_people` for a page assembled outside :meth:`get_nodes`, by the token's ``userId``."""
-        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        user = await self._viewer(user_id, org_id)
         await self.attach_people(items, org_id, (user or {}).get("_key"))
 
     async def attach_people(self, items: list[NodeItem], org_id: str, user_key: str | None) -> None:

@@ -24,13 +24,15 @@ _COLLECTED = {
 
 def _neo4j() -> Neo4jProvider:
     provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
-    provider.client = AsyncMock()
+    provider.client = AsyncMock(execute_query=AsyncMock(return_value=[]))
     provider.get_document = AsyncMock(return_value={"id": "c1", "type": "WEB"})
     provider.collect_connector_entities = AsyncMock(return_value=dict(_COLLECTED))
     provider._get_all_edge_collections = AsyncMock(return_value=[])
     provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
     provider._collect_connector_taxonomy_targets = AsyncMock(return_value=([], True))
     provider._stash_connector_delete_handles = AsyncMock(return_value=(["rg1"], None))
+    provider._read_notes = AsyncMock(return_value=[])
+    provider._write_notes = AsyncMock()
     provider.delete_blocks_by_connector_id = AsyncMock(return_value=0)
     provider.rollback_transaction = AsyncMock()
     return provider
@@ -38,10 +40,13 @@ def _neo4j() -> Neo4jProvider:
 
 def _arango() -> ArangoHTTPProvider:
     provider = ArangoHTTPProvider(MagicMock(), MagicMock())
-    provider.http_client = AsyncMock()
+    provider.http_client = AsyncMock(execute_aql=AsyncMock(return_value=[]))
+    provider._read_notes = AsyncMock(return_value=[])
+    provider._write_notes = AsyncMock()
     provider.get_document = AsyncMock(return_value={"_key": "c1", "type": "WEB"})
     provider.collect_connector_entities = AsyncMock(return_value=dict(_COLLECTED))
     provider._get_all_edge_collections = AsyncMock(return_value=["permission"])
+    provider._node_edge_collections = AsyncMock(return_value=[])
     provider._collect_isoftype_targets = AsyncMock(return_value=([], True))
     provider._collect_connector_taxonomy_targets = AsyncMock(return_value=([], True))
     provider._delete_edges_by_connector_id = AsyncMock(return_value=(3, []))
@@ -58,7 +63,7 @@ class TestNeo4jPartialDelete:
 
         result = await provider.delete_connector_instance("c1", "org1")
 
-        provider.delete_blocks_by_connector_id.assert_awaited_once_with("c1")
+        provider.delete_blocks_by_connector_id.assert_any_await("c1")
         assert result["success"] is False
         assert result["partial"] is True
 
@@ -69,12 +74,12 @@ class TestNeo4jPartialDelete:
 
         result = await provider.delete_connector_instance("c1", "org1")
 
-        assert result == {"success": False, "partial": True, "error": "Failed to delete connector instance: memory limit"}
+        assert result == {"success": False, "partial": True, "error_class": "internal", "error": "Failed to delete connector instance: memory limit"}
 
     @pytest.mark.asyncio
     async def test_delete_failure_before_blocks_not_partial(self) -> None:
         provider = _neo4j()
-        provider._stash_connector_delete_handles = AsyncMock(side_effect=RuntimeError("stash failed"))
+        provider._write_notes = AsyncMock(side_effect=RuntimeError("note refused"))
 
         result = await provider.delete_connector_instance("c1", "org1")
 
@@ -107,7 +112,7 @@ class TestArangoPartialDelete:
     @pytest.mark.asyncio
     async def test_delete_failure_after_edge_phase_reports_partial(self) -> None:
         provider = _arango()
-        provider.delete_blocks_by_connector_id = AsyncMock(side_effect=RuntimeError("arango gone"))
+        provider.delete_blocks_by_connector_id = AsyncMock(side_effect=[0, RuntimeError("arango gone")])
 
         result = await provider.delete_connector_instance("c1", "org1")
 
@@ -128,13 +133,52 @@ class TestArangoPartialDelete:
     @pytest.mark.asyncio
     async def test_delete_failure_before_edge_phase_not_partial(self) -> None:
         provider = _arango()
-        provider.collect_connector_entities = AsyncMock(side_effect=RuntimeError("read failed"))
+        provider._write_notes = AsyncMock(side_effect=RuntimeError("note refused"))
+        provider.delete_blocks_by_connector_id = AsyncMock()
 
         result = await provider.delete_connector_instance("c1", "org1")
 
+        provider.delete_blocks_by_connector_id.assert_not_awaited()
         provider._delete_edges_by_connector_id.assert_not_awaited()
         assert result["success"] is False
         assert result["partial"] is False
+
+
+class TestAnEarlierCallMayHaveDeletedSomething:
+    """A retry that fails before it deletes anything must not say that the connector is whole: it would be put back in half."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("make", [_neo4j, _arango], ids=["neo4j", "arango"])
+    async def test_a_retry_that_fails_at_its_first_step_is_partial(self, make) -> None:
+        provider = make()
+        provider._read_notes = AsyncMock(return_value=[{"id": "n1", "kind": "started", "ids": []}])
+        provider.delete_blocks_by_connector_id = AsyncMock(side_effect=RuntimeError("refused"))
+
+        result = await provider.delete_connector_instance("c1", "org1")
+
+        provider._write_notes.assert_not_awaited()
+        assert (result["success"], result["partial"]) == (False, True) and "refused" in result["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("make", [_neo4j, _arango], ids=["neo4j", "arango"])
+    async def test_a_read_that_fails_after_the_steps_is_partial(self, make) -> None:
+        provider = make()
+        provider._collect_isoftype_targets = AsyncMock(return_value=([], False))
+
+        result = await provider.delete_connector_instance("c1", "org1")
+
+        assert (result["success"], result["partial"]) == (False, True) and "isOfType" in result["error"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("make", [_neo4j, _arango], ids=["neo4j", "arango"])
+    async def test_a_store_that_cannot_say_is_partial(self, make) -> None:
+        for step in ("get_document", "_read_notes"):
+            provider = make()
+            setattr(provider, step, AsyncMock(side_effect=ConnectionError("store away")))
+
+            result = await provider.delete_connector_instance("c1", "org1")
+
+            assert (result["success"], result["partial"]) == (False, True) and "store away" in result["error"], step
 
 
 class TestGateExcludesDeletingApps:

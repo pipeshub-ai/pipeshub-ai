@@ -5,7 +5,7 @@ import {
   PreparedJournalAppend,
 } from '../domain/journal';
 import { AuditChainStore } from '../ports/audit';
-import { JournalStore } from '../ports/journal-store';
+import { JournalStore, RunReadOptions } from '../ports/journal-store';
 
 /**
  * Chains the audit-relevant events of every append into the org's audit
@@ -74,7 +74,8 @@ export class AuditedJournalStore<Tx> implements JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx>,
   ): Promise<JournalEvent[]> {
-    return this.inner.readRun(orgId, runId, afterSeq, limit);
+    return this.inner.readRun(orgId, runId, afterSeq, limit, options);
   }
 }

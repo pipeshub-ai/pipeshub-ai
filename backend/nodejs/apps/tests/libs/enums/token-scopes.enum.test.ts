@@ -101,8 +101,12 @@ describe('TokenScopes', () => {
     expect(TokenScopes.RECORD_DOWNLOAD).to.equal('record:download');
   });
 
-  it('should have exactly 33 scopes', () => {
-    expect(Object.keys(TokenScopes)).to.have.lengthOf(33);
+  it('should have CUSTOM_SOURCE_REMOVE as "custom-source:remove"', () => {
+    expect(TokenScopes.CUSTOM_SOURCE_REMOVE).to.equal('custom-source:remove');
+  });
+
+  it('should have exactly 38 scopes', () => {
+    expect(Object.keys(TokenScopes)).to.have.lengthOf(38);
   });
 
   it('should contain only the expected keys', () => {
@@ -122,6 +126,9 @@ describe('TokenScopes', () => {
       'CITATION_VERIFY',
       'VALIDATE_EMAIL',
       'ENTITY_USER_WRITE',
+      'PUSH_DOOR_CLOSE',
+      'PUSH_ADDRESS_READ',
+      'PUSH_HOLD_CONFIRM',
       'ORG_EMAIL_VERIFY',
       'EMAIL_VERIFIED',
       'DESKTOP_COMMAND',
@@ -131,8 +138,10 @@ describe('TokenScopes', () => {
       'CONTROL_PLANE_BINDINGS',
       'CAPABILITIES_READ',
       'DIRECTORY_READ',
+      'CUSTOM_SOURCE_REMOVE',
       'CAPABILITIES_SYNC',
       'PRINCIPAL_ERASE',
+      'PROJECT_FILES_LEVEL',
       'PROJECT_FILES_GRANT',
       'MEMORY_GRAPH',
       'CONVERSATION_ATTACHMENT_REFS',
@@ -188,6 +197,11 @@ describe('isUserActionScope', () => {
       TokenScopes.CONTROL_PLANE_BINDINGS,
       TokenScopes.ENTITY_USER_WRITE,
       TokenScopes.PRINCIPAL_ERASE,
+      TokenScopes.PUSH_DOOR_CLOSE,
+      TokenScopes.PUSH_ADDRESS_READ,
+      TokenScopes.CUSTOM_SOURCE_REMOVE,
+      TokenScopes.PUSH_HOLD_CONFIRM,
+      TokenScopes.PROJECT_FILES_LEVEL,
       TokenScopes.PROJECT_FILES_GRANT,
       TokenScopes.MEMORY_GRAPH,
       TokenScopes.CONVERSATION_ATTACHMENT_REFS,

@@ -23,6 +23,11 @@ from app.harness.knowledge.directory import (
 )
 from app.harness.knowledge.graph import Doc, doc, docs, graph_of, text
 from app.services.featureflag.platform_settings import is_knowledge_publications_enabled
+from app.services.graph_db.common.push_door import is_custom_source
+from app.services.graph_db.common.record_visibility import (
+    INDEXED_REVISION,
+    holds_replaced_text,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     _unsupported_container_filters,  # pyright: ignore[reportPrivateUsage]
@@ -148,6 +153,8 @@ class KnowledgePublications:
         if found is None:
             return None
         if collection == CollectionNames.APPS.value:
+            if (org_of(found) or org_id) != org_id:
+                return None
             edge = await self._graph.get_edge(
                 org_id, CollectionNames.ORGS.value, key, collection, CollectionNames.ORG_APP_RELATION.value,
                 raise_on_error=True,  # read as absent, a live container would lose its publications (``admitting``)
@@ -288,13 +295,35 @@ class KnowledgePublications:
             logger.warning("publications.records_capped orgId=%s containerId=%s cap=%d", org_id, container.id, cap)
         return dict(list(found.items())[:cap])
 
+    async def _current(self, container: Container, records: dict[str, str]) -> dict[str, str]:
+        """``records`` without the items of a custom source whose stored text is of an earlier push, each under the copy it
+        names now. Decided at every read, because an audience also grows without a write here: by a new account or a new
+        member of a team."""
+        if not records:
+            return records
+        app = doc(await self._graph.get_document(container.connector_id, CollectionNames.APPS.value, raise_on_error=True))
+        if not is_custom_source((app or {}).get("type")):
+            return records
+        rids = list(records.values())
+        current: dict[str, str] = {}
+        for start in range(0, len(rids), _PAGE):
+            for record in docs(await self._graph.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "id", rids[start:start + _PAGE],
+                return_fields=["id", "connectorName", "externalRevisionId", INDEXED_REVISION, "virtualRecordId"],
+                raise_on_error=True,
+            )):
+                vid, rid = text(record, "virtualRecordId"), text(record, "id", "_key")
+                if vid is not None and rid is not None and not holds_replaced_text(record):
+                    current[vid] = rid
+        return current
+
     async def published_records(
         self, org_id: str, publication: Publication, container: Container, cap: int
     ) -> dict[str, str]:
         """The container's records ``publication`` discloses: only those its creator may read now, so a publication
         never shares more than its creator could open (a narrowing after it was made applies; a creator gone shares
-        nothing)."""
-        records = await self.container_records(org_id, container, cap)
+        nothing), and of a pushed item no earlier text while its new one waits to be indexed."""
+        records = await self._current(container, await self.container_records(org_id, container, cap))
         key = await self._user_key(publication.created_by, org_id) if records else None
         if key is None:
             return {}

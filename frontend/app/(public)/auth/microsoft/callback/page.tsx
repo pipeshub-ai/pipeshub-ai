@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { buildDesktopDeepLink, isDesktopOAuthState } from '@/lib/auth/desktop-oauth';
 import DesktopHandoffNotice from '@/app/(public)/auth/desktop-handoff-notice';
+import { takeSignInState } from '@/lib/auth/sign-in-state';
 import SignInNotCompleted from '@/app/(public)/auth/sign-in-not-completed';
 
 const MS_OAUTH_CB_PREFIX = 'ms_oauth_cb_';
@@ -57,11 +58,8 @@ export default function MicrosoftCallbackPage() {
       // sessionStorage unavailable — opener still dedupes via PKCE verifier consumption
     }
 
-    const expectedState = localStorage.getItem('microsoft_oauth_state');
-    localStorage.removeItem('microsoft_oauth_state');
-
-    // None stored: this browser started no sign-in, so whose answer this is cannot be told.
-    if (!expectedState || state !== expectedState) {
+    // Not remembered: this browser did not start this sign-in, so whose answer this is cannot be told.
+    if (!takeSignInState('microsoft', state)) {
       if (window.opener) {
         window.opener.postMessage(
           {

@@ -154,12 +154,20 @@ async function openKbNewMenu(page: Page): Promise<void> {
 
 /** Opens the "…" menu on the row (or card) that shows `text`. */
 async function openRowMenu(page: Page, text: string | RegExp): Promise<void> {
-  const row = page.getByRole('row').filter({ hasText: text }).filter({ visible: true }).first();
+  // A table shows as a list of cards on a phone.
+  const row = page.getByRole('row').or(page.getByRole('listitem')).filter({ hasText: text }).filter({ visible: true }).first();
   await row.waitFor({ timeout: ACTION_TIMEOUT });
   if (!(await page.evaluate(() => matchMedia('(hover: none)').matches))) await row.hover({ timeout: ACTION_TIMEOUT });
   // People tables name the trigger "More options", knowledge base rows "More options for <name>";
   // other tables still expose the icon ligature.
   await row.getByRole('button', { name: /^(more_horiz|More options( for .+)?)$/ }).click({ timeout: ACTION_TIMEOUT });
+}
+
+/** Opens the audit MCP server from the list, then the menu on its own page. */
+async function openMcpServerMenu(page: Page): Promise<void> {
+  await page.getByRole('link', { name: SEED_MCP_SERVER_NAME, exact: true }).click({ timeout: ACTION_TIMEOUT });
+  await page.getByRole('button', { name: 'More actions', exact: true }).click({ timeout: ACTION_TIMEOUT });
+  await page.getByRole('menu').filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
 }
 
 /** Opens the mobile drawer, like drawer-open, on any page. */
@@ -312,8 +320,6 @@ export const ROUTES: AuditRoute[] = [
     action: async (page) => {
       await openNavIfMobile(page);
       const row = page.getByRole('link', { name: CONV_TITLE }).filter({ visible: true }).first();
-      // Recents may start collapsed.
-      if (!(await row.isVisible())) await page.getByText('Recents', { exact: true }).click({ timeout: ACTION_TIMEOUT });
       await row.waitFor({ timeout: ACTION_TIMEOUT });
       // A touch screen cannot hover, so there the menu button must already show.
       if (!(await page.evaluate(() => matchMedia('(hover: none)').matches))) await row.hover({ timeout: ACTION_TIMEOUT });
@@ -389,7 +395,7 @@ export const ROUTES: AuditRoute[] = [
     action: async (page) => {
       await openRowMenu(page, SEED_KB_NAME);
       await page.getByRole('menuitem', { name: /Delete/ }).click({ timeout: ACTION_TIMEOUT });
-      await page.getByRole('dialog', { name: 'Delete Confirmation' }).waitFor({ timeout: ACTION_TIMEOUT });
+      await page.getByRole('dialog', { name: 'Delete collection?' }).waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
   {
@@ -397,7 +403,7 @@ export const ROUTES: AuditRoute[] = [
     path: '/workspace/connectors/team/',
     // The first step of the setup wizard of the first connector in the catalog.
     action: async (page) => {
-      await page.getByRole('button', { name: 'add Set up' }).first().click({ timeout: ACTION_TIMEOUT });
+      await page.getByRole('button', { name: 'Set up', exact: true }).first().click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('tab', { name: 'Authenticate' }).waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -406,7 +412,7 @@ export const ROUTES: AuditRoute[] = [
     path: '/workspace/developer-settings/personal-access-tokens/',
     action: async (page) => {
       // With no tokens yet the empty state repeats the header's button.
-      await page.getByRole('button', { name: 'add New token' }).first().click({ timeout: ACTION_TIMEOUT });
+      await page.getByRole('button', { name: 'New token', exact: true }).first().click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('dialog', { name: 'New personal access token' }).waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -414,7 +420,7 @@ export const ROUTES: AuditRoute[] = [
     id: 'dialog-ai-model-add',
     path: '/workspace/ai-models/',
     action: async (page) => {
-      await page.getByRole('button', { name: 'add Configure' }).first().click({ timeout: ACTION_TIMEOUT });
+      await page.getByRole('button', { name: 'Configure', exact: true }).first().click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('dialog').filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -424,7 +430,7 @@ export const ROUTES: AuditRoute[] = [
     // Where the API refuses MCP servers, the page is not offered either.
     skip: NO_MCP_SERVER,
     action: async (page) => {
-      await page.getByRole('button', { name: 'add New server' }).click({ timeout: ACTION_TIMEOUT });
+      await page.getByRole('button', { name: 'New server', exact: true }).click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('dialog', { name: 'New MCP server' }).waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -433,8 +439,8 @@ export const ROUTES: AuditRoute[] = [
     path: '/workspace/mcp-servers/team/',
     skip: NO_MCP_SERVER,
     action: async (page) => {
-      const card = page.locator('div').filter({ hasText: SEED_MCP_SERVER_NAME }).filter({ has: page.getByRole('button', { name: 'delete Delete' }) }).last();
-      await card.getByRole('button', { name: 'delete Delete' }).click({ timeout: ACTION_TIMEOUT });
+      await openMcpServerMenu(page);
+      await page.getByRole('menuitem', { name: /Delete server/ }).click({ timeout: ACTION_TIMEOUT });
       await page.getByRole('alertdialog').or(page.getByRole('dialog')).filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
     },
   },
@@ -509,10 +515,7 @@ export const ROUTES: AuditRoute[] = [
     path: '/workspace/mcp-servers/team/',
     skip: NO_MCP_SERVER,
     action: async (page) => {
-      const card = page.locator('div').filter({ hasText: SEED_MCP_SERVER_NAME }).filter({ has: page.getByRole('button', { name: 'settings Manage' }) }).last();
-      await card.getByRole('button', { name: 'settings Manage' }).click({ timeout: ACTION_TIMEOUT });
-      await page.getByRole('button', { name: 'More actions' }).click({ timeout: ACTION_TIMEOUT });
-      await page.getByRole('menu').filter({ visible: true }).first().waitFor({ timeout: ACTION_TIMEOUT });
+      await openMcpServerMenu(page);
     },
   },
 

@@ -14,6 +14,7 @@ from app.connectors.core.base.data_processor.record_people import (
     _NEW_EDGE_TYPES,
     link_record_people,
     person_links,
+    stored_people,
 )
 from app.models.entities import (
     CommentRecord,
@@ -118,6 +119,40 @@ class TestOtherRecordTypes:
             (EntityRelations.ASSIGNED_TO, "src-ann"), (EntityRelations.REPORTED_BY, "src-dan"),
         }
         assert all(link.email is None for link in links)
+
+    async def test_pull_request_named_by_source_id_links_by_it(self) -> None:
+        """A source that shows no emails names a PR's people by account id; the email lists are then not read."""
+        store = _store()
+        pr = PullRequestRecord(
+            record_type=RecordType.PULL_REQUEST, review_email=["cat@acme.com"],
+            author_person=SourcePerson(source_id="src-ann", display_name="ann"),
+            assignee_people=[SourcePerson(source_id="src-dan")],
+            reviewer_people=[SourcePerson(source_id="src-ann"), SourcePerson(source_id="bot", is_service_account=True)],
+            **BASE,
+        )
+        await link_record_people(pr, store, logging.getLogger("t"))
+        assert _edges(store) == {
+            ("users/u-ann", "CREATED_BY"), ("users/u-dan", "ASSIGNED_TO"), ("users/u-ann", "REVIEWED_BY"),
+        }
+
+    def test_a_rebuilt_record_keeps_the_roles_its_stored_fields_name_nobody_in(self) -> None:
+        """The person fields are not stored on the node: a ticket rebuilt from storage rewrites the roles its stored
+        emails name and keeps the edges of every other role (its author, its last editor)."""
+        ticket = TicketRecord(record_type=RecordType.TICKET, assignee_email="ann@acme.com", **BASE)
+        rebuilt, unrebuilt = stored_people(ticket)
+        assert EntityRelations.ASSIGNED_TO.value not in rebuilt.people_unknown
+        assert {EntityRelations.AUTHORED_BY.value, EntityRelations.LAST_MODIFIED_BY.value} <= set(rebuilt.people_unknown)
+        assert unrebuilt == []
+
+    def test_a_pull_request_role_with_names_but_no_emails_is_not_rebuilt(self) -> None:
+        pr = PullRequestRecord(
+            record_type=RecordType.PULL_REQUEST, creator_name="ann", creator_email="ann@acme.com",
+            assignee=["dan", "eve"], assignee_email=["eve@acme.com"], review_name=["cat"], **BASE,
+        )
+        rebuilt, unrebuilt = stored_people(pr)
+        assert unrebuilt == [EntityRelations.ASSIGNED_TO.value, EntityRelations.REVIEWED_BY.value]
+        assert {EntityRelations.ASSIGNED_TO.value, EntityRelations.REVIEWED_BY.value} <= set(rebuilt.people_unknown)
+        assert EntityRelations.CREATED_BY.value not in rebuilt.people_unknown
 
     async def test_ticket_and_project_keep_their_edges(self) -> None:
         store = _store()
@@ -699,14 +734,15 @@ class TestSharedWith:
         store = _person_store()
         await link_record_people(_file(shared_with=[]), store, logging.getLogger("t"))
         assert not any(e["edgeType"] == "SHARED_WITH" for e in _written(store))
-        assert _kept(store) == []
+        # A connector that does not write commenters keeps the stored ones, whatever else it reads.
+        assert _kept(store) == ["COMMENTED_BY"]
 
     async def test_unknown_shared_with_keeps_stored_edges(self) -> None:
         store = _person_store()
         record = _file(owners=[SourcePerson(email="ann@acme.com")])
         assert record.shared_with is None
         await link_record_people(record, store, logging.getLogger("t"))
-        assert _kept(store) == ["SHARED_WITH"]
+        assert _kept(store) == ["SHARED_WITH", "COMMENTED_BY"]
         assert _edges(store) == {("users/u-ann", "OWNED_BY")}
 
     async def test_the_fallback_replace_keeps_them_too(self) -> None:
@@ -718,7 +754,7 @@ class TestSharedWith:
         )
         await link_record_people(ticket, store, logging.getLogger("t"))
         calls = store.replace_record_entity_relations.await_args_list
-        assert [c.kwargs["keep_edge_types"] for c in calls] == [["SHARED_WITH"], ["SHARED_WITH"]]
+        assert [c.kwargs["keep_edge_types"] for c in calls] == [["SHARED_WITH", "COMMENTED_BY"]] * 2
         assert {e["edgeType"] for e in calls[1].args[-1]} == {"ASSIGNED_TO"}
 
     def test_shared_with_is_a_new_edge_type(self) -> None:
@@ -773,7 +809,7 @@ class TestUnknownPeople:
 
         await link_record_people(record, store, logging.getLogger("t"))
 
-        assert _kept(store) == ["OWNED_BY"]
+        assert _kept(store) == ["OWNED_BY", "COMMENTED_BY"]
         assert _edges(store) == {("users/u-ann", "LAST_MODIFIED_BY")}
         store.upsert_person_by_source_key.assert_not_awaited()
 
@@ -783,4 +819,4 @@ class TestUnknownPeople:
 
         await link_record_people(record, store, logging.getLogger("t"))
 
-        assert _kept(store) == ["LAST_MODIFIED_BY", "SHARED_WITH"]
+        assert _kept(store) == ["LAST_MODIFIED_BY", "SHARED_WITH", "COMMENTED_BY"]

@@ -768,7 +768,7 @@ export function describeCommitCases(
       expect(written.map((m) => m['messageType'])).to.deep.equal(['error']);
       expect(String(written[0]!['content'])).to.include('no longer available');
       // It says what it read, as an answer does: here nothing.
-      expect(written[0]!['sourcesRead']).to.deep.equal({ recordIds: [], complete: true });
+      expect(written[0]!['sourcesRead']).to.deep.equal({ recordIds: [], memories: false, complete: true });
     });
 
     it("a later turn's answer keeps what the earlier answers it was given used", async () => {
@@ -816,7 +816,7 @@ export function describeCommitCases(
           outbox: [],
         });
         const failed = (await h.backend.transcripts!.written(run)).find((m) => m['messageType'] === 'error');
-        expect(failed?.['sourcesRead']).to.deep.equal({ recordIds: ['rec-1'], complete: true });
+        expect(failed?.['sourcesRead']).to.deep.equal({ recordIds: ['rec-1'], memories: false, complete: true });
         expect(failed?.['sourcesGiven']).to.deep.equal(given);
       } finally {
         h.setSenderHistory(undefined);

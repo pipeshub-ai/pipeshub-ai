@@ -141,6 +141,22 @@ class PaidCalls(unittest.TestCase):
             mount = next(m for m in spec["containers"][0]["volumeMounts"] if m["name"] == "paid-calls-tls")
             self.assertEqual((mount["mountPath"], mount["readOnly"]), ("/etc/paid-calls-tls", True))
 
+    def test_each_side_mounts_only_its_own_tls_files(self) -> None:
+        """The parsing pods check the endpoint's certificate and never hold its private key."""
+        rendered = docs(*ON, "--set", "parsing.paidCalls.tlsSecretName=paid-calls-tls")
+        parsing = next(d for d in rendered if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("-parsing"))
+        for side, pod, files in (
+            ("parsing", parsing["spec"]["template"], ["ca.crt"]),
+            ("application", app_pod(rendered), ["tls.crt", "tls.key"]),
+        ):
+            with self.subTest(side):
+                # every volume of the Secret, so a second one without items is caught too
+                volumes = [v["secret"] for v in pod["spec"]["volumes"] if v.get("secret", {}).get("secretName") == "paid-calls-tls"]
+                self.assertEqual(
+                    [[(i["key"], i["path"]) for i in v.get("items", [])] for v in volumes],
+                    [[(name, name) for name in files]],
+                )
+
     def test_without_a_tls_secret_the_hop_is_plain_http_and_mounts_nothing(self) -> None:
         rendered = docs(*ON)
         pod = app_pod(rendered)

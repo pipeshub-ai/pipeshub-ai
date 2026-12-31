@@ -19,12 +19,16 @@ import { getProjectRepository } from '../../../libs/repositories/project';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { sameSharing } from '../../../libs/repositories/project/expected';
 import { Logger } from '../../../libs/services/logger.service';
+import { AuthTokenService } from '../../../libs/services/authtoken.service';
+import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { ProjectDto } from '../types/project.interfaces';
 import { grantToken, markAccess, whenNotChecked } from './project-access-mark';
 
 const logger = Logger.getInstance({ service: 'ProjectKnowledgeBase' });
 
 type KbRole = 'OWNER' | 'WRITER' | 'READER';
+/** What a project gives a team on its files. */
+type TeamLevel = 'WRITER' | 'READER';
 const KB_ROLE_RANK: Record<string, number> = { READER: 1, WRITER: 2, OWNER: 3 };
 
 /** The project's sharing changed while its collection was being made. */
@@ -90,14 +94,17 @@ function allOrgTeamId(orgId: string): string {
 function memberGrantBuckets(project: ProjectDto): {
   editorUserIds: string[];
   viewerUserIds: string[];
-  teamIds: string[];
+  teams: Map<string, TeamLevel>;
 } {
   const editorUserIds: string[] = [];
   const viewerUserIds: string[] = [];
-  const teamIds: string[] = [];
+  const teams = new Map<string, TeamLevel>();
   for (const member of project.members) {
     if (member.principalType === 'team') {
-      teamIds.push(member.principalId);
+      teams.set(
+        member.principalId,
+        member.role === 'editor' ? 'WRITER' : 'READER',
+      );
       continue;
     }
     if (member.principalId === project.userId) {
@@ -106,7 +113,11 @@ function memberGrantBuckets(project: ProjectDto): {
     const bucket = member.role === 'editor' ? editorUserIds : viewerUserIds;
     bucket.push(member.principalId);
   }
-  return { editorUserIds, viewerUserIds, teamIds };
+  // Everybody in the organization reads a project open to it; its members' own rows say who may change it.
+  if (project.visibility === 'org') {
+    teams.set(allOrgTeamId(project.orgId), 'READER');
+  }
+  return { editorUserIds, viewerUserIds, teams };
 }
 
 /** POST /api/v1/kb/ body: project owner is createdBy/OWNER. */
@@ -116,11 +127,10 @@ function hiddenKbCreateBody(
 ): Record<string, unknown> {
   // Own grants follow the member rows only. A role that comes from a team must
   // not become an own grant: it would outlive the team's access.
-  const { editorUserIds, viewerUserIds, teamIds } = memberGrantBuckets(project);
-  const teams =
-    project.visibility === 'org'
-      ? [...teamIds, allOrgTeamId(project.orgId)]
-      : teamIds;
+  const { editorUserIds, viewerUserIds, teams } = memberGrantBuckets(project);
+  const editorTeams = [...teams]
+    .filter(([, level]) => level === 'WRITER')
+    .map(([id]) => id);
   const body: Record<string, unknown> = {
     name: `project:${projectId}`,
     isHidden: true,
@@ -132,8 +142,12 @@ function hiddenKbCreateBody(
   if (viewerUserIds.length > 0) {
     body.readerUserIds = viewerUserIds;
   }
-  if (teams.length > 0) {
-    body.teamIds = teams;
+  // Every team is in `teamIds`, where a team reads the files; those that may change them are named again.
+  if (teams.size > 0) {
+    body.teamIds = [...teams.keys()];
+  }
+  if (editorTeams.length > 0) {
+    body.writerTeamIds = editorTeams;
   }
   return body;
 }
@@ -207,19 +221,15 @@ export class ProjectKnowledgeBaseService {
     projectId: string,
     kbId: string,
     teamId: string,
+    role: TeamLevel,
   ): Promise<boolean> {
     await markAccess(projectId);
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.POST,
       grantHeaders(appConfig, headers),
-      // No `role` — the KB permission model has no concept of a team role
-      // (`update_kb_permission` rejects one outright); every team
-      // PERMISSION edge grants the same read access via
-      // `_get_kb_virtual_ids`, regardless of the project's editor/viewer
-      // distinction for that team. A known platform-level limitation, not
-      // something this service can fix.
-      { userIds: [], teamIds: [teamId], byProject: true },
+      // On a project's files the role counts for a team too: what the project gives it, for every member alike.
+      { userIds: [], teamIds: [teamId], role, byProject: true },
       { timeoutMs: ProjectKnowledgeBaseService.REVOKE_TIMEOUT_MS },
     );
     if (response.statusCode === 404) {
@@ -384,14 +394,25 @@ export class ProjectKnowledgeBaseService {
     });
   }
 
-  /** Everybody who holds a grant on the collection: users with their role, and teams. */
+  /**
+   * Everybody who holds a grant on the collection: users with their role, and teams with what the project gives
+   * them (`null`: the grant names no level yet; `undefined`: the connector service is older and doesn't say).
+   */
   private static async listGrants(
     appConfig: AppConfig,
     headers: Record<string, string>,
     kbId: string,
-  ): Promise<{ users: Map<string, string>; teams: Set<string> }> {
+  ): Promise<{
+    users: Map<string, string>;
+    teams: Map<string, TeamLevel | null | undefined>;
+  }> {
     const response = await executeConnectorCommand<{
-      permissions?: Array<{ id: string; userId?: string; role?: string }>;
+      permissions?: Array<{
+        id: string;
+        userId?: string;
+        role?: string;
+        teamRole?: TeamLevel | null;
+      }>;
     }>(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.GET,
@@ -410,10 +431,10 @@ export class ProjectKnowledgeBaseService {
       );
     }
     const users = new Map<string, string>();
-    const teams = new Set<string>();
+    const teams = new Map<string, TeamLevel | null | undefined>();
     for (const p of permissions) {
       if (p.userId) users.set(p.userId, p.role ?? '');
-      else teams.add(p.id);
+      else teams.set(p.id, p.teamRole);
     }
     return { users, teams };
   }
@@ -424,11 +445,13 @@ export class ProjectKnowledgeBaseService {
   /**
    * Brings access to the collection to what the *stored* project says: the
    * project owner as KB `OWNER`, editor/viewer users as `WRITER`/`READER`,
-   * every team member (regardless of role, see `grantTeam`) as a role-less
-   * team PERMISSION, and the synthetic `all_{orgId}` team when `visibility` is
-   * `'org'`. Every other grant is taken away. Call it after the project is
-   * stored: both are read again after each write, so of two saves at once the
-   * one stored last decides. Only a KB owner may do this; a caller who is not
+   * every team member as a team PERMISSION with the same levels, and the
+   * synthetic `all_{orgId}` team as `READER` when `visibility` is `'org'`. A
+   * team grant that names no level reads as `READER`; one the project says may
+   * only view is written as such, so that nothing raises it later. Every other
+   * grant is taken away. Call it after the project is stored: both are read
+   * again after each write, so of two saves at once the one stored last
+   * decides. Only a KB owner may do this; a caller who is not
    * the project owner keeps their own grant, which they need to finish. Somebody
    * whose access can't be taken away does not hold up the others.
    *
@@ -437,7 +460,9 @@ export class ProjectKnowledgeBaseService {
    * organization's only when its sharing is saved, and nothing at all in the
    * background or after a removal. Only what this call took away itself is
    * given back when the project, read again, gives it: the save that gave it
-   * meanwhile found it there and sent nothing.
+   * meanwhile found it there and sent nothing. A team listed as reading that
+   * the project says may edit is raised by every call: a lowering that arrived
+   * after a newer save may have left it so.
    *
    * When it fails, what the project doesn't give is taken away in the
    * background, see `project-access-mark.ts`.
@@ -481,14 +506,15 @@ export class ProjectKnowledgeBaseService {
     const given = new Map<string, KbRole>();
     // Whose access this call closed or lowered.
     const reduced = new Set<string>();
-    // Asked for once: a deleted team is never listed. Any other the list lacks again lost its grant since, and gets it
-    // while the project, read before and after, still names it.
+    // Asked for once, also when its old grant is still listed. Any other the list lacks again lost its grant since, and
+    // gets it while the project, read before and after, still names it.
     const deletedTeams = new Set<string>();
     // Given by this call, taken back when it can't finish. `raised` had access before.
     const added = {
       userIds: new Set<string>(),
       raised: new Set<string>(),
       teamIds: new Set<string>(),
+      raisedTeams: new Set<string>(),
     };
     // Whose access could not be taken away or lowered in the last pass, and why.
     const left = new Map<string, BaseError>();
@@ -522,15 +548,13 @@ export class ProjectKnowledgeBaseService {
         owners.add(stored.userId);
         const has = await this.listGrants(appConfig, headers, linked);
 
-        const { editorUserIds, viewerUserIds, teamIds } =
+        const { editorUserIds, viewerUserIds, teams } =
           memberGrantBuckets(stored);
         const users = new Map<string, KbRole>([
           ...viewerUserIds.map((id) => [id, 'READER'] as const),
           ...editorUserIds.map((id) => [id, 'WRITER'] as const),
           [stored.userId, 'OWNER'],
         ]);
-        const teams = new Set(teamIds);
-        if (stored.visibility === 'org') teams.add(allOrgTeamId(stored.orgId));
 
         const above = (id: string, role: KbRole): number =>
           (KB_ROLE_RANK[has.users.get(id) ?? ''] ?? 0) -
@@ -539,7 +563,7 @@ export class ProjectKnowledgeBaseService {
           userIds: [...has.users.keys()].filter(
             (id) => !users.has(id) && id !== callerUserId,
           ),
-          teamIds: [...has.teams].filter((id) => !teams.has(id)),
+          teamIds: [...has.teams.keys()].filter((id) => !teams.has(id)),
         };
         const lower = [...users].filter(
           ([id, role]) => above(id, role) > 0 && id !== callerUserId,
@@ -550,18 +574,36 @@ export class ProjectKnowledgeBaseService {
             above(id, role) < 0 &&
             given.get(id) !== role,
         );
+        const lowerTeams = [...teams.keys()].filter((id) => {
+          const level = has.teams.get(id);
+          return (
+            teams.get(id) === 'READER' &&
+            (level === 'WRITER' ||
+              (level === null && given.get(id) !== 'READER'))
+          );
+        });
         const openTeams = [...teams].filter(
-          (id) =>
-            (gives === 'all' ||
-              reduced.has(id) ||
-              (gives === 'members' && id !== allOrgTeamId(stored.orgId))) &&
-            !has.teams.has(id) &&
-            !deletedTeams.has(id),
+          ([id, level]) =>
+            !deletedTeams.has(id) &&
+            (has.teams.has(id)
+              ? level === 'WRITER' &&
+                (has.teams.get(id) === 'READER' ||
+                  (has.teams.get(id) === null &&
+                    gives !== 'nothing' &&
+                    given.get(id) !== level))
+              : gives === 'all' ||
+                reduced.has(id) ||
+                (gives === 'members' && id !== allOrgTeamId(stored.orgId))),
         );
         if (
-          [close.userIds, close.teamIds, lower, open, openTeams].every(
-            (list) => list.length === 0,
-          )
+          [
+            close.userIds,
+            close.teamIds,
+            lower,
+            lowerTeams,
+            open,
+            openTeams,
+          ].every((list) => list.length === 0)
         ) {
           return;
         }
@@ -641,6 +683,19 @@ export class ProjectKnowledgeBaseService {
           });
           closed(ids);
         });
+        // Not as a grant: one taken away since the list was read stays away.
+        const lowered = await this.setTeamLevel(
+          appConfig,
+          stored.orgId,
+          linked,
+          lowerTeams,
+          'READER',
+          this.REVOKE_TIMEOUT_MS,
+        );
+        for (const id of lowered) {
+          given.set(id, 'READER');
+          reduced.add(id);
+        }
         await each(
           lower.map(([id]) => id).filter((id) => !wasOwner(id)),
           (ids) => setRole(ids, 'READER'),
@@ -660,19 +715,23 @@ export class ProjectKnowledgeBaseService {
           ids.filter((id) => !left.has(id)).length;
         taken.users += done(close.userIds);
         taken.teams += done(close.teamIds);
-        taken.lowered += done(lower.map(([id]) => id));
+        taken.lowered +=
+          done(lower.map(([id]) => id)) +
+          lowerTeams.filter((id) => has.teams.get(id) === 'WRITER').length;
         // One the collection can't find holds up nobody else.
         await each(due('READER'), (ids) => grant(ids, 'READER'));
         await each(due('WRITER'), (ids) => grant(ids, 'WRITER'));
-        for (const id of openTeams) {
-          added.teamIds.add(id);
+        for (const [id, level] of openTeams) {
+          (has.teams.has(id) ? added.raisedTeams : added.teamIds).add(id);
           const exists = await this.grantTeam(
             appConfig,
             headers,
             project._id,
             linked,
             id,
+            level,
           );
+          given.set(id, level);
           if (!exists) deletedTeams.add(id);
         }
       }
@@ -680,7 +739,7 @@ export class ProjectKnowledgeBaseService {
       throw refusal ?? new Error('The access kept changing');
     } catch (error) {
       if (kbId) {
-        await this.takeBackAdded(appConfig, headers, project._id, kbId, added);
+        await this.takeBackAdded(appConfig, headers, project, kbId, added);
       }
       throw filesNotUpToDate(project, error, kbId);
     } finally {
@@ -703,45 +762,77 @@ export class ProjectKnowledgeBaseService {
   private static async takeBackAdded(
     appConfig: AppConfig,
     headers: Record<string, string>,
-    projectId: string,
+    { _id: projectId, orgId }: ProjectDto,
     kbId: string,
-    added: Record<'userIds' | 'raised' | 'teamIds', Set<string>>,
+    added: Record<
+      'userIds' | 'raised' | 'teamIds' | 'raisedTeams',
+      Set<string>
+    >,
   ): Promise<void> {
-    const { userIds, raised, teamIds } = added;
-    if (userIds.size + raised.size + teamIds.size === 0) return;
+    const { userIds, raised, teamIds, raisedTeams } = added;
+    if (userIds.size + raised.size + teamIds.size + raisedTeams.size === 0)
+      return;
     const stored = await getProjectRepository()
       .getLive(projectId)
       .catch(() => null);
     const keep = new Set<string>();
+    const teamsNow = stored ? memberGrantBuckets(stored).teams : undefined;
     if (stored) {
       const now = memberGrantBuckets(stored);
       for (const id of [
         stored.userId,
         ...now.editorUserIds,
         ...now.viewerUserIds,
-        ...now.teamIds,
+        ...now.teams.keys(),
       ]) {
         keep.add(id);
       }
-      if (stored.visibility === 'org') keep.add(allOrgTeamId(stored.orgId));
     }
     const drop = (ids: Set<string>): string[] =>
       [...ids].filter((id) => !keep.has(id));
     // One by one: a person who is gone refuses the whole request, and must not keep the others' access.
     const people = [...drop(userIds), ...(stored ? drop(raised) : [])];
     const requests = [
-      { userIds: [], teamIds: drop(teamIds) },
+      {
+        userIds: [],
+        teamIds: [...drop(teamIds), ...(stored ? drop(raisedTeams) : [])],
+      },
       ...people.map((id) => ({ userIds: [id], teamIds: [] })),
     ];
     await this.takeBack(appConfig, headers, projectId, kbId, requests);
+    // A team that keeps its access keeps only what the project gives it now; read it, when that isn't known.
+    const lowerTeams = [...raisedTeams, ...(stored ? teamIds : [])].filter(
+      (id) => (stored ? teamsNow?.get(id) === 'READER' : true),
+    );
+    let lowered: string[] = [];
+    try {
+      lowered = await this.setTeamLevel(
+        appConfig,
+        orgId,
+        kbId,
+        lowerTeams,
+        'READER',
+        this.REVOKE_TIMEOUT_MS,
+      );
+    } catch {
+      this.notTakenBack(projectId, kbId);
+    }
     await this.giveToThoseNamedMeanwhile(
       appConfig,
       headers,
       projectId,
       kbId,
       people,
-      drop(teamIds),
+      requests[0]?.teamIds ?? [],
+      lowered,
     );
+  }
+
+  private static notTakenBack(projectId: string, kbId: string): void {
+    logger.error('Access just given to project files could not be taken back', {
+      projectId,
+      knowledgeBaseId: kbId,
+    });
   }
 
   /** Each request on its own, so that one refused holds up no other. Doesn't throw. */
@@ -756,13 +847,7 @@ export class ProjectKnowledgeBaseService {
       try {
         await this.closeTo(appConfig, headers, kbId, body);
       } catch {
-        logger.error(
-          'Access just given to project files could not be taken back',
-          {
-            projectId,
-            knowledgeBaseId: kbId,
-          },
-        );
+        this.notTakenBack(projectId, kbId);
       }
     }
   }
@@ -772,6 +857,8 @@ export class ProjectKnowledgeBaseService {
    * none. Each alone, so that one who is refused holds up no other. The project is read again after the grants, and who it
    * gives less by then is taken off again; it ends with taking away, never with a grant that nobody compared. Noted first,
    * as every grant, so that one the project doesn't give later is taken away. Doesn't throw.
+   *
+   * `loweredTeams` still read the files: of them only those that may edit by now get anything.
    */
   private static async giveToThoseNamedMeanwhile(
     appConfig: AppConfig,
@@ -779,17 +866,17 @@ export class ProjectKnowledgeBaseService {
     projectId: string,
     kbId: string,
     userIds: string[],
-    teamIds: string[],
+    closedTeams: string[],
+    loweredTeams: string[],
   ): Promise<void> {
+    const reads = new Set(loweredTeams);
+    const teamIds = [...closedTeams, ...loweredTeams];
     const namedNow = async (): Promise<Map<string, KbRole>> => {
       const stored = await getProjectRepository().getLive(projectId);
       if (!stored || stored.linkedKnowledgeBaseId !== kbId) return new Map();
       const now = memberGrantBuckets(stored);
       return new Map<string, KbRole>([
-        ...now.teamIds.map((id) => [id, 'READER'] as const),
-        ...(stored.visibility === 'org'
-          ? [[allOrgTeamId(stored.orgId), 'READER'] as const]
-          : []),
+        ...now.teams,
         ...now.viewerUserIds.map((id) => [id, 'READER'] as const),
         ...now.editorUserIds.map((id) => [id, 'WRITER'] as const),
         [stored.userId, 'OWNER'],
@@ -813,12 +900,20 @@ export class ProjectKnowledgeBaseService {
         const named = await namedNow();
         for (const id of due) {
           const role = named.get(id);
-          if (!role) continue;
+          if (!role || (role === 'READER' && reads.has(id))) continue;
           // Before it is sent: one whose answer is lost may stand.
           given.set(id, role);
+          reads.delete(id);
           try {
             if (isTeam(id)) {
-              await this.grantTeam(appConfig, headers, projectId, kbId, id);
+              await this.grantTeam(
+                appConfig,
+                headers,
+                projectId,
+                kbId,
+                id,
+                role === 'WRITER' ? 'WRITER' : 'READER',
+              );
             } else {
               await this.grantUsers(
                 appConfig,
@@ -933,6 +1028,127 @@ export class ProjectKnowledgeBaseService {
       await this.checkLater(project, owners);
       throw failure;
     }
+  }
+
+  /** Collections, with the teams that may change them, whose grants were seen to name a level since this server started. */
+  private static readonly levelledTeams = new Set<string>();
+  /** For opening a project: the page waits for it, so it is short. Lowering in a save waits as long as any other removal. */
+  private static readonly TEAM_LEVEL_TIMEOUT_MS = 3_000;
+  /** The most the connectors service takes in one request (`ProjectFilesTeamLevelRequest`). */
+  private static readonly TEAMS_A_REQUEST = 500;
+
+  /**
+   * Gives a team that the stored project says may edit what it is due, where its
+   * grant on the files names no level yet: such a grant, made before levels were
+   * stored, only reads. Anybody opening the project starts it, and it is made with
+   * the service's own right for this organization, so it needs no owner who is
+   * active; what it gives comes from the stored project alone. It adds no grant,
+   * changes none that names a level, and leaves the organization's team alone.
+   * Never throws: on a failure the team goes on reading, and the next opening
+   * tries again.
+   */
+  static async giveTeamsTheirLevel(
+    appConfig: AppConfig,
+    project: ProjectDto,
+  ): Promise<void> {
+    const editorTeams = (p: ProjectDto): string[] =>
+      [...memberGrantBuckets(p).teams]
+        .filter(([, level]) => level === 'WRITER')
+        .map(([id]) => id)
+        .sort();
+    const keyOf = (p: ProjectDto): string =>
+      [p.linkedKnowledgeBaseId, ...editorTeams(p)].join(' ');
+    if (
+      (project.linkedKnowledgeBaseId ?? '') === '' ||
+      editorTeams(project).length === 0
+    )
+      return;
+    if (this.levelledTeams.has(keyOf(project))) return;
+    try {
+      // This raises a level: noted first, so that one a later save doesn't give is lowered also after a restart.
+      await markAccess(project._id);
+      const stored = await getProjectRepository().getLive(project._id);
+      const kbId = stored?.linkedKnowledgeBaseId ?? '';
+      if (!stored || kbId === '' || stored.orgId !== project.orgId) return;
+      const teamIds = editorTeams(stored);
+      if (teamIds.length === 0) return;
+      const changed = await this.setTeamLevel(
+        appConfig,
+        stored.orgId,
+        kbId,
+        teamIds,
+        'WRITER',
+      );
+      if (changed.length > 0) {
+        // A sharing change stored meanwhile may have read the grants before this one was made.
+        const now = await getProjectRepository()
+          .getLive(project._id)
+          .catch(() => null);
+        const still = now ? editorTeams(now) : [];
+        const lost = changed.filter((id) => !still.includes(id));
+        if (lost.length > 0) {
+          await this.setTeamLevel(
+            appConfig,
+            stored.orgId,
+            kbId,
+            lost,
+            'READER',
+          );
+        }
+        logger.info('Teams were given their access to project files', {
+          projectId: project._id,
+          knowledgeBaseId: kbId,
+          teams: changed.length - lost.length,
+        });
+        if (lost.length > 0) return;
+      }
+      this.levelledTeams.add(keyOf(stored));
+    } catch (error) {
+      logger.warn('Teams of a project keep reading its files for now', {
+        projectId: project._id,
+        knowledgeBaseId: project.linkedKnowledgeBaseId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** The teams whose grant it changed. */
+  private static async setTeamLevel(
+    appConfig: AppConfig,
+    orgId: string,
+    kbId: string,
+    teamIds: string[],
+    role: TeamLevel,
+    timeoutMs = this.TEAM_LEVEL_TIMEOUT_MS,
+  ): Promise<string[]> {
+    const token = new AuthTokenService(
+      appConfig.jwtSecret,
+      appConfig.scopedJwtSecret,
+    ).generateScopedToken(
+      { orgId, scopes: [TokenScopes.PROJECT_FILES_LEVEL] },
+      '1m',
+    );
+    const changed: string[] = [];
+    for (let i = 0; i < teamIds.length; i += this.TEAMS_A_REQUEST) {
+      const response = await executeConnectorCommand<{
+        changedTeams?: string[];
+      }>(
+        `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/internal/team-level`,
+        HttpMethod.POST,
+        { authorization: `Bearer ${token}` },
+        { teamIds: teamIds.slice(i, i + this.TEAMS_A_REQUEST), role },
+        { timeoutMs, retries: 1 },
+      );
+      if (response.statusCode !== 200) {
+        throw handleBackendError(
+          response,
+          'update team access to project files',
+          { credential: 'service' },
+        );
+      }
+      changed.push(...(response.data?.changedTeams ?? []));
+    }
+    return changed;
   }
 
   /** Owners whose projects' grants were checked since this server started. */

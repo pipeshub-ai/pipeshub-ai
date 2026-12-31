@@ -81,10 +81,12 @@ FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 # Hindi model, which reads the Devanagari lines of scans (checked by hash at the end of the build). OCRmyPDF never uses
 # Ghostscript (AGPL); the check keeps it out.
 # Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
+# A newer published base has npm already: it is removed first, so that files of two versions never mix.
+RUN rm -rf /usr/local/lib/node_modules/npm
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
-    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
     node --version
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
@@ -96,7 +98,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # -----------------------------------------------------------------------------
 # Stage 1: Node.js Backend Build
 # -----------------------------------------------------------------------------
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS nodejs-backend
+# Compiled once, on the builder's own architecture: under emulation this stage took half an hour. Only the modules
+# below differ by architecture.
+FROM --platform=$BUILDPLATFORM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS nodejs-backend
 WORKDIR /app/backend
 
 COPY backend/nodejs/apps/package*.json ./
@@ -104,7 +108,8 @@ COPY backend/nodejs/apps/tsconfig.json ./
 
 # No install scripts on any architecture: the lock ships every native part prebuilt (sharp, msgpackr-extract),
 # and what the scripts would add is telemetry (@scarf/scarf), a bun binary nothing runs, or a version notice
-# (contracts/supply-chain/install-scripts.json). An allowlisted `npm rebuild` would run here if one were needed.
+# (contracts/supply-chain/install-scripts.json). A package that needed an
+# `npm rebuild` could not be built in this stage: it needs one on the image's own architecture.
 RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --ignore-scripts
 
@@ -115,11 +120,7 @@ ARG PIPESHUB_LICENSE_PUBLIC_KEYS=""
 ARG PIPESHUB_LICENSE_KEYS_REQUIRED=""
 COPY backend/nodejs/apps/docker/pin-license-keys.js ./docker/
 RUN node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts
-RUN npm run build && \
-    # Prune dev dependencies after build
-    npm prune --production && \
-    # Clean npm cache
-    npm cache clean --force
+RUN npm run build
 
 # tsc does not emit .hbs, and emailTemplates.ts reads them from ${process.cwd()}/src
 # at runtime, so every template under src is staged here with its path kept.
@@ -127,11 +128,19 @@ RUN npm run build && \
 # its directory).
 RUN mkdir -p /app/templates && cd src && find . \( -name '*.hbs' -o -path './plugins/*/openapi-overlay.yaml' \) -exec cp --parents {} /app/templates/ \;
 
+# The modules the image runs with: no dev dependencies, and the prebuilt native parts of the image's architecture.
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.npm,sharing=locked \
+    rm -rf node_modules && \
+    npm ci --omit=dev --ignore-scripts --os=linux --libc=glibc --cpu="$(echo "$TARGETARCH" | sed 's/^amd64$/x64/')"
+
 # -----------------------------------------------------------------------------
 # Stage 2: Frontend Build (Next.js in `frontend/`)
 # -----------------------------------------------------------------------------
 # Static export so the Node.js API can serve files from `backend/dist/public`.
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-build
+# The files are the same for every architecture, so they are built once, on the builder's own: under emulation this
+# stage took an hour.
+FROM --platform=$BUILDPLATFORM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend-build
 WORKDIR /app/frontend
 
 COPY frontend/package*.json ./
@@ -218,6 +227,17 @@ COPY --link --from=docling-models /out/opt /opt
 
 # Copy Playwright browser binaries
 COPY --chown=1000:1000 --from=python-deps /root/.cache/ms-playwright /root/.cache/ms-playwright
+# The system libraries the browser links against (libatk, libnss3, ...): the copy above brings only its own files. The
+# list is the installed Playwright's, for this Debian release. The build fails when a library is still missing: at run
+# time the web connector would only fall back to plain HTTP and store pages built by scripts nearly empty.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    set -e; \
+    python -m playwright install-deps chromium; \
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*; \
+    browsers=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome-headless-shell -o -name headless_shell -o -name chrome \)); \
+    test -n "$browsers" || { echo "no Chromium under $PLAYWRIGHT_BROWSERS_PATH" >&2; exit 1; }; \
+    missing=$(ldd $browsers | grep 'not found' || true); \
+    test -z "$missing" || { echo "Chromium cannot start, libraries missing: $missing" >&2; exit 1; }
 
 # Copy Node.js backend (already pruned)
 COPY --from=nodejs-backend /app/backend/dist ./backend/dist

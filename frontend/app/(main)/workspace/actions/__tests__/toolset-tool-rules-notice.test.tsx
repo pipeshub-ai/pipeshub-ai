@@ -15,7 +15,7 @@ afterEach(() => cleanup());
 describe('ToolsetToolRulesNotice', () => {
   it("says what a toolset's tools do by default, and that organization rules aren't set here", () => {
     // The notice is the configured one (`@/config`), whatever it renders.
-    const configured = renderInTheme(<EnterpriseFeatureNotice title="t" description="d" />);
+    const configured = renderInTheme(<EnterpriseFeatureNotice availableIn="enterprise" title="t" description="d" />);
     const shown = configured.queryAllByTestId('enterprise-feature-notice').length;
     configured.unmount();
 

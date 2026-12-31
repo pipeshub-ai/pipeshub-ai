@@ -69,8 +69,10 @@ import { ApproverDirectory } from './ports/approver-directory';
 import { RunWakeup } from './ports/run-wakeup';
 import { noRunReady, RunReadyNotifier } from './ports/run-ready';
 import { RunAdmissionService } from './application/run-admission-service';
+import type { ActionJournal } from './application/started-actions';
 import { RunSweeper } from './application/run-sweeper';
 import { createRunAdmissionStore } from '../../libs/repositories/agent-harness/run-admission-store';
+import { harnessRunExists } from '../../libs/repositories/agent-harness/execution';
 import { createDispatchOutbox } from '../../libs/repositories/agent-harness/dispatch-outbox';
 import { createLeaderLease } from '../../libs/repositories/agent-harness/leader-lease';
 import { createPendingReaps } from '../../libs/repositories/agent-harness/pending-reaps';
@@ -1680,6 +1682,17 @@ export function agentErasureQueue(
     : null;
 }
 
+/** What the conversation module asks about the run an answer names; without its journal where the harness was never bound. */
+export function runJournal(container: Container): ActionJournal<StoreSession> {
+  const journal = container.isBound(AGENT_HARNESS_DATA_KEYS)
+    ? container.get<HarnessJournal>(AGENT_HARNESS_DATA_KEYS).store
+    : undefined;
+  return {
+    hasRun: harnessRunExists,
+    ...(journal && { readRun: (...read) => journal.readRun(...read) }),
+  };
+}
+
 /** G-15: where the conversation module's feedback routes link a rating to its run; absent: not linked. */
 export function runFeedback(
   container: Container,
@@ -1983,6 +1996,15 @@ export function sharedCitations(
   return container.isBound(AGENT_HARNESS_SHARED_CITATIONS)
     ? container.get<SharedCitationService>(AGENT_HARNESS_SHARED_CITATIONS)
     : undefined;
+}
+
+/** Whether a memory reached an ended run (`ExecutionService.memoryReached`); undefined where no run service is bound. */
+export function runMemoryCheck(
+  container: Container,
+): ((orgId: string, runId: string) => Promise<boolean>) | undefined {
+  if (!container.isBound(AGENT_HARNESS_EXECUTION_SERVICE)) return undefined;
+  const runs = container.get<ExecutionService>(AGENT_HARNESS_EXECUTION_SERVICE);
+  return (orgId, runId) => runs.memoryReached(orgId, runId);
 }
 
 /**

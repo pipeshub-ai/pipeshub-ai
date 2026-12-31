@@ -30,8 +30,8 @@ export interface SeedConversation {
   runs?: number;
   /** The session owner's user id (hex); random when absent. */
   ownerId?: string;
-  /** One user turn per attachment; `senderId` (hex) is a collaborator's turn, absent the owner's. */
-  attachments?: Array<{ recordId: string; senderId?: string }>;
+  /** One user turn per attachment; `senderId` (hex) is a collaborator's turn, absent the owner's; `putBy`: who is noted to have put it there. */
+  attachments?: Array<{ recordId: string; senderId?: string; putBy?: string }>;
 }
 
 /** The seeded citations' record ids name their conversation, so a probe can count them after the messages go. */
@@ -101,7 +101,7 @@ export async function seedMongoConversations(conversations: SeedConversation[]):
         citations: citations.map((citation) => ({ citationId: citation._id })),
       });
     }
-    for (const [index, { recordId, senderId }] of (c.attachments ?? []).entries()) {
+    for (const [index, { recordId, senderId, putBy }] of (c.attachments ?? []).entries()) {
       await ChatSessionMessage.create({
         sessionId: session._id,
         orgId: new Types.ObjectId(c.orgId),
@@ -110,6 +110,7 @@ export async function seedMongoConversations(conversations: SeedConversation[]):
         content: CONVERSATION_SENTINEL,
         attachments: [{ recordId, recordName: `${CONVERSATION_SENTINEL}.txt`, mimeType: 'text/plain' }],
         ...(senderId !== undefined ? { senderId: new Types.ObjectId(senderId) } : {}),
+        ...(putBy !== undefined ? { filesPutBy: [{ recordId, userId: putBy }] } : {}),
       });
     }
     for (let copy = 0; copy < (c.legacyCopies ?? 0); copy += 1) {

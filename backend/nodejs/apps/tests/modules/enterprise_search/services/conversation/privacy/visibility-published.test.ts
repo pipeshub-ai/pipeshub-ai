@@ -53,8 +53,14 @@ const answer = (over: Record<string, unknown> = {}): ReaderRow & Record<string, 
   }
 }
 
+/** The answers a test's page was read from, and their versions as the store gives them. */
+let stored: ReaderRow[] = []
+const listLabelledAnswers = async () =>
+  stored.flatMap((r) => (r.messageType === 'bot_response' || r.messageType === 'error' ? [{ seq: r.seq as number, labelVer: r.labelVer as string }] : []))
+
 /** What the page gives `userId` of the answer: that it is shown, or why not. */
-const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[]; agents?: boolean }, row = answer(), before: ReaderRow[] = []) => {
+const seenBy = async (userId: string, said: { open?: string[]; published?: string[]; publishedUnread?: string[]; agents?: boolean }, row = answer(), before: ReaderRow[] = [], asked: object = question) => {
+  stored = [...before, row]
   const deps: Partial<VisibilityDeps> = {
     readable: async (_who, ids) => ({
       readable: new Set(said.open),
@@ -82,7 +88,7 @@ const seenBy = async (userId: string, said: { open?: string[]; published?: strin
     published: new Set(said.published),
     publishedUnread: new Set(said.publishedUnread),
   }
-  const { rows } = await readerView(reader, session, [question, row], { deps, member: true, known })
+  const { rows } = await readerView(reader, session, [asked as typeof question, row], { deps, member: true, known })
   const shown = rows[1] as { content?: string; citations?: unknown[]; answerHidden?: { reason?: string } }
   if (shown.answerHidden === undefined) {
     expect(shown.content).to.equal(TEXT)
@@ -97,7 +103,7 @@ const LOST = 'no_longer_accessible'
 const UNCONFIRMED = 'access_check_unavailable'
 
 describe('a labelled answer made from a published record', () => {
-  beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [] } as never))
+  beforeEach(() => setConversationRepository({ listLabelledAnswers, listRedactedRecordIds: async () => [] } as never))
   afterEach(() => {
     setConversationRepository()
     resetVisibility()
@@ -106,6 +112,20 @@ describe('a labelled answer made from a published record', () => {
   it('its asker reads it while the record is published to them, and not after', async () => {
     expect(await seenBy(ASKER, { published: ['rec-1'] })).to.equal('shown')
     expect(await seenBy(ASKER, {})).to.equal(LOST)
+  })
+
+  it('one to a question kept with what its Slack thread said is its asker’s alone, and nobody’s in a copy that may be anyone’s', async () => {
+    const asked = { ...question, content: 'Slack thread context:\nBob: 40.\n\nCurrent slack message/query: And now?' }
+    const open = { open: ['rec-1'] }
+    const inChat = (metadata: object) =>
+      setConversationRepository({ listLabelledAnswers, listRedactedRecordIds: async () => [], findById: async (_id: string) => ({ _id, orgId: ORG, metadata }) } as never)
+    inChat({})
+    expect(await seenBy(OTHER, open)).to.equal('shown')
+    expect(await seenBy(OTHER, open, answer(), [], asked)).to.not.equal('shown')
+    expect(await seenBy(ASKER, open, answer(), [], asked)).to.equal('shown')
+    inChat({ forkedFromConversationId: 'e'.repeat(24), forkedMessageCount: 2 })
+    expect(await seenBy(ASKER, open, answer(), [], asked)).to.equal(LOST)
+    expect(await seenBy(ASKER, open)).to.equal('shown')
   })
 
   it('another reader does not, though it is published to them too', async () => {
@@ -207,6 +227,10 @@ describe('a labelled answer made from a published record', () => {
       const uses = { ...open, agents: true }
       expect(await seenBy(OTHER, uses, made(calls, SHORT, { ...agent, tagset: 3 }))).to.equal('shown')
       expect(await seenBy(OTHER, { ...open, agents: false }, made(calls, SHORT, { ...agent, tagset: 3 }))).to.equal('agent')
+      // A call that failed is on no list, and no label speaks for it.
+      const failed = made([live('jira__search_issues', 'failed')], SHORT, { ...agent, tagset: 3 })
+      expect(await seenBy(OTHER, uses, failed)).to.equal('personal')
+      expect(await seenBy(ASKER, uses, failed)).to.equal('shown')
       // An older label, or one of no service agent, does not say for certain.
       expect(await seenBy(OTHER, uses, made(calls, SHORT, { ...agent, tagset: 2 }))).to.equal('personal')
       expect(await seenBy(OTHER, uses, made(calls, SHORT, { tagset: 3 }))).to.equal('personal')

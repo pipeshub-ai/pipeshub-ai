@@ -176,7 +176,8 @@ settings.load_profile("ci")
 # ``patch.dict(os.environ)`` scope puts back the patched value once the patch has undone itself, and every later test
 # of the process then runs with that deployment. A module may hold such a world for all its tests (a module-scoped
 # fixture), so the check is at the module's edges: what the module found is what it must leave.
-_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS")
+_DEPLOYMENT_SWITCHES = ("PIPESHUB_ENABLE_SKILLS", "PIPESHUB_ENABLE_CODE_EXECUTION", "MCP_TOOL_APPROVALS",
+                        "REFRESH_INTENT_WRITE")
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -205,6 +206,15 @@ def _no_pinned_profile_epoch() -> Iterator[None]:
     module = sys.modules.get("app.core.db.uow")
     if module is not None:
         module._boot_epoch.clear()
+
+
+@pytest.fixture(autouse=True)
+def _custom_sources_were_listed_at_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A push is refused until start-up has listed the custom sources (``credentials.sources_listed``), and no test
+    goes through start-up. One that is about that check sets the flag itself. Only when the module is loaded."""
+    credentials = sys.modules.get("app.connectors.sources.custom_source.credentials")
+    if credentials is not None:
+        monkeypatch.setattr(credentials, "sources_listed", True)
 
 
 @pytest.fixture(autouse=True)
@@ -567,6 +577,9 @@ def _clear_gone_state() -> None:
     stats = sys.modules.get("app.services.graph_db.postgres.connector_stats")
     if stats is not None:
         stats._tidied.clear()
+    status = sys.modules.get("app.services.graph_db.postgres.record_status")
+    if status is not None:
+        status._whole.clear()
     gone = sys.modules.get("app.services.graph_db.postgres.kg.gone")
     if gone is not None:
         gone._cursor.clear()
@@ -576,7 +589,7 @@ def _clear_gone_state() -> None:
 
 @pytest.fixture(autouse=True)
 def _gone_cleanup_state_is_per_test() -> Iterator[None]:
-    """The connector stats keep the orgs they have tidied, and kg.gone each org's sweep cursor and pace, per process: one test must not decide
+    """The connector stats keep the orgs they have tidied, record_status those read whole, and kg.gone each org's sweep cursor and pace, per process: one test must not decide
     whether a later one, reusing an org against fresh storage, tidies or sweeps."""
     _clear_gone_state()
     yield
@@ -653,6 +666,29 @@ def _reset_narrow_access_memo() -> Iterator[None]:
     retrieval = sys.modules.get("app.modules.retrieval.retrieval_service")
     if retrieval is not None:
         retrieval.narrow_access_memo.clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_reply_ends() -> Iterator[None]:
+    """The transports remember, per process, which model endpoints say why a reply ended. What one test's fake server
+    taught must not make another test's reply, which says nothing about its end, read as cut off."""
+    reply_end = sys.modules.get("harness_core.models.transports.reply_end")
+    if reply_end is not None:
+        reply_end.REPLY_ENDS.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _reset_code_repo_cache() -> Iterator[None]:
+    """The code-graph routes remember, per process, connectors' repos and who may read them. One test's
+    entries must not resolve a repo in another."""
+    module = sys.modules.get("app.agents.actions.code_graph.repo_cache")
+    if module is not None:
+        module.CACHE.reset()
+    yield
+    module = sys.modules.get("app.agents.actions.code_graph.repo_cache")
+    if module is not None:
+        module.CACHE.reset()
 
 
 @pytest.fixture(autouse=True)

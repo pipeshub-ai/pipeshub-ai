@@ -39,6 +39,9 @@ class TestAcpQwenOnTheRealBinary(AcpChatLane):
     # R31JFIX-FU-2: about one command in thirty-five reports no output (5 of 180 on the real binary under gVisor); 40
     # commands find that at least once in about two runs of three.
     COMMANDS: ClassVar[int] = 40
+    # The same loss in cf8, which runs one command: three in a row without any output are no longer that (about 1 in 47,000).
+    # The repeat itself was checked with stand-in turns, not on the real binary.
+    output_tries = 3
 
     @pytest.mark.xfail(
         strict=False,

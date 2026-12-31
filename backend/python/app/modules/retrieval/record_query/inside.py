@@ -154,11 +154,11 @@ async def resolve_hierarchy(roots: list[Row], depth: int, ctx: ResolveContext) -
     return Resolution(walk=_walk_for(membership, ids, depth), note=note, qualifier=qualifier, when_empty=when_empty)
 
 
-def _plural(n: int, word: str) -> str:
+def plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def _named(names: tuple[str, ...]) -> str:
+def named_roots(names: tuple[str, ...]) -> str:
     shown = ", ".join(names[:_NAMED_ROOTS])
     return shown if len(names) <= _NAMED_ROOTS else f"{shown} and {len(names) - _NAMED_ROOTS} more"
 
@@ -190,19 +190,19 @@ class Inside:
         if not isinstance(note, HierarchyNote):
             return None
         if note.kind is MembershipKind.PROPERTY:
-            return f"Within {_named(note.names)}: members are the records whose own field names it."
+            return f"Within {named_roots(note.names)}: members are the records whose own field names it."
         if walk is None:
             return None
         if note.content:
-            parts = [f"Inside {_named(note.names)}: {_plural(walk.items, 'record')} found, "
-                     f"{_plural(walk.levels, 'level')} down"]
+            parts = [f"Inside {named_roots(note.names)}: {plural(walk.items, 'record')} found, "
+                     f"{plural(walk.levels, 'level')} down"]
             if walk.deeper:
-                parts.append(f"content more than {_plural(walk.depth, 'level')} down is not counted")
+                parts.append(f"content more than {plural(walk.depth, 'level')} down is not counted")
         else:
-            parts = [f"Within {_named(note.names)}: {_plural(walk.items, 'sub-item')} found, "
-                     f"{_plural(walk.levels, 'level')} down"]
+            parts = [f"Within {named_roots(note.names)}: {plural(walk.items, 'sub-item')} found, "
+                     f"{plural(walk.levels, 'level')} down"]
             if walk.deeper:
-                parts.append(f"sub-items more than {_plural(walk.depth, 'level')} down are not counted")
+                parts.append(f"sub-items more than {plural(walk.depth, 'level')} down are not counted")
         if walk.approximate:
             parts.append("approximate: the walk stopped at its limit")
         if value.depth > 1:

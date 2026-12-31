@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.services.owed_files import save_owed_files, withdraw_owed_files
 from app.connectors.services.vector_cleanup_events import (
     STORED_DOCUMENTS_REASON_ABANDONED_UPLOAD,
     STORED_DOCUMENTS_RECHECK_ANY_LINK,
@@ -150,18 +151,21 @@ class KbAbandonedUploads:
             recheck=STORED_DOCUMENTS_RECHECK_ANY_LINK,
         )
         try:
+            await save_owed_files(ctx.raw_config_service, events)
             results = await producer.send_messages(RECORD_EVENTS_TOPIC, [(org_id, e) for e in events])
         except Exception as exc:
             ctx.logger.warning(
                 "janitor %s: could not publish the removal of %d upload(s) of org %s: %s",
                 self.name, len(document_ids), org_id, error_text(exc),
             )
+            await withdraw_owed_files(ctx.raw_config_service, events, ctx.logger)
             return False
         if not all(results):
             ctx.logger.warning(
                 "janitor %s: the broker refused %d of %d removal event(s) for org %s; the page is read again",
                 self.name, sum(1 for ok in results if not ok), len(events), org_id,
             )
+            await withdraw_owed_files(ctx.raw_config_service, events, ctx.logger)
             return False
         return True
 

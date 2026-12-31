@@ -11,6 +11,7 @@ from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, Pr
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.ee.permission_sync.onedrive import GraphReadFailedError, _FolderWalk
 from app.connectors.sources.microsoft.onedrive.connector import (
+    NOT_REINDEXED,
     DrivePageIncompleteError,
     OneDriveConnector,
     OneDriveCredentials,
@@ -247,6 +248,23 @@ class TestProcessDeltaItem:
         assert result.record is not None
         assert result.record.record_name == "report.docx"
         assert result.record.is_file is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("read", [True, False])
+    async def test_an_item_whose_permissions_were_not_read_keeps_the_stored_ones(self, read: bool) -> None:
+        """Saved as a new record or as an update, the empty list must not replace what is stored, nor count as read."""
+        connector = _make_connector()
+        connector.msgraph_client = MagicMock()
+        connector.msgraph_client.get_signed_url = AsyncMock(return_value="https://signed.url")
+        connector.msgraph_client.get_file_permission = AsyncMock(side_effect=None if read else RuntimeError("503"), return_value=[])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        connector.data_entities_processor.get_file_record_by_id = AsyncMock(return_value=None)
+
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(return_value=False)
+
+        result = await connector._process_delta_item(
+            _make_drive_item(name="report.docx", mime_type="text/plain"), hold_page_on_incomplete_walk=False)
+        assert result.record.adds_permissions is not read
 
     @pytest.mark.asyncio
     async def test_folder_item(self):
@@ -587,7 +605,7 @@ class TestHandleRecordUpdates:
         )
 
         await connector._handle_record_updates(update)
-        connector.data_entities_processor.on_record_metadata_update.assert_awaited_once_with(mock_record)
+        connector.data_entities_processor.on_record_metadata_update.assert_awaited_once_with(mock_record, content_follows=False)
 
     @pytest.mark.asyncio
     async def test_handle_content_update(self):
@@ -2238,6 +2256,7 @@ class TestProcessDeltaItemCoverage:
         """Item skipped because of date filters."""
         connector = _make_connector_cov()
         connector._pass_date_filters = MagicMock(return_value=False)
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
 
         item = _make_drive_item()
         result = await connector._process_delta_item(item)
@@ -2249,6 +2268,7 @@ class TestProcessDeltaItemCoverage:
         connector = _make_connector_cov()
         connector._pass_date_filters = MagicMock(return_value=True)
         connector._pass_extension_filter = MagicMock(return_value=False)
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
 
         item = _make_drive_item()
         result = await connector._process_delta_item(item)
@@ -3640,6 +3660,22 @@ class TestHandleReindexEvent:
         await connector._handle_reindex_event("item-1")
 
     @pytest.mark.asyncio
+    async def test_a_record_out_of_scope_is_removed_and_not_sent_for_indexing(self):
+        connector = _make_connector_cov()
+        record = _make_existing_record()
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=record)
+        connector.msgraph_client = MagicMock()
+        connector.msgraph_client.rate_limiter.__aenter__ = AsyncMock()
+        connector.msgraph_client.rate_limiter.__aexit__ = AsyncMock(return_value=False)
+        items = connector.msgraph_client.client.drives.by_drive_id.return_value.items
+        items.by_drive_item_id.return_value.get = AsyncMock(return_value=_make_drive_item(name="document"))
+
+        await connector._handle_reindex_event("item-1")
+
+        connector.data_entities_processor.on_record_deleted.assert_awaited_once_with(record_id="rec-1")
+        connector.data_entities_processor.on_record_content_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_process_delta_item_returns_none(self):
         connector = _make_connector_cov()
         record = _make_existing_record()
@@ -4034,7 +4070,7 @@ class TestCheckAndFetchUpdatedRecord:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_deleted_returns_none(self):
+    async def test_deleted_is_removed_and_not_reindexed(self):
         connector = _make_connector_cov()
         connector.msgraph_client = MagicMock()
         connector.msgraph_client.rate_limiter = MagicMock()
@@ -4054,6 +4090,7 @@ class TestCheckAndFetchUpdatedRecord:
             external_record_id="item-1",
         )
         connector._process_delta_item = AsyncMock(return_value=mock_update)
+        connector.data_entities_processor.get_records_by_parent = AsyncMock(return_value=[])
 
         record = MagicMock()
         record.id = "r1"
@@ -4061,7 +4098,8 @@ class TestCheckAndFetchUpdatedRecord:
         record.external_record_id = "item-1"
 
         result = await connector._check_and_fetch_updated_record("org-1", record)
-        assert result is None
+        assert result is NOT_REINDEXED
+        connector.data_entities_processor.on_record_deleted.assert_awaited_once_with("r1")
 
     @pytest.mark.asyncio
     async def test_exception_returns_none(self):

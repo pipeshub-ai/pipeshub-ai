@@ -66,6 +66,7 @@ from app.config.constants.arangodb import (  # type: ignore[import-not-found]  #
     MimeTypes,
     ProgressStatus,
 )
+from app.connectors.sources.gitlab.item_keys import merge_request_key  # type: ignore[import-not-found]  # noqa: E402
 from app.models.entities import RecordType  # type: ignore[import-not-found]  # noqa: E402
 from helper.authenticated_identity import assert_authenticated_identity_link  # noqa: E402
 from helper.graph_provider import GraphProviderProtocol  # noqa: E402
@@ -358,7 +359,7 @@ class TestGitLabSyncAndStructure:
                 f"issue #{issue['iid']} missing from the graph (external id {external_id})"
             )
         for mr in gitlab_connector["primary_mrs"]:
-            external_id = str(mr["id"])
+            external_id = merge_request_key(mr["id"])
             assert await graph_provider.get_record_by_external_id(connector_id, external_id), (
                 f"MR !{mr['iid']} missing from the graph (external id {external_id})"
             )
@@ -920,7 +921,7 @@ class TestGitLabMergeRequests:
         full = await get_merge_request(
             gitlab_connector["_rest"], gitlab_connector["primary_path"], mr["iid"],
         )
-        external_id = str(full["id"])
+        external_id = merge_request_key(full["id"])
         actual = await graph_provider.get_typed_record_by_external_id(
             connector_id, external_id,
         )
@@ -949,7 +950,7 @@ class TestGitLabMergeRequests:
         _require_stream_access(gitlab_connector)
         connector_id = gitlab_connector["connector_id"]
         mr = gitlab_connector["blocks_mr"]
-        external_id = str(mr["id"])
+        external_id = merge_request_key(mr["id"])
 
         record = await graph_provider.get_record_by_external_id(connector_id, external_id)
         assert record is not None, (
@@ -1374,7 +1375,7 @@ class TestGitLabCheckpointsAndIndexing:
             (str(gitlab_connector["reference_issue"]["id"]), "reference issue"),
         ]
         if gitlab_connector["merged_mr"]:
-            targets.append((str(gitlab_connector["merged_mr"]["id"]), "merged MR"))
+            targets.append((merge_request_key(gitlab_connector["merged_mr"]["id"]), "merged MR"))
 
         path = gitlab_connector["nested_code_path"]
         if path:
@@ -1739,7 +1740,7 @@ class TestGitLabIncremental:
             filters=_mutation_filters(gitlab_connector),
         ) as connector_id:
             try:
-                external_id = str(pinned["id"])
+                external_id = merge_request_key(pinned["id"])
                 before = await wait_for_record_by_external_id(
                     graph_provider, connector_id, external_id,
                     timeout=GL_SYNC_WAIT_SEC, description="pinned MR",

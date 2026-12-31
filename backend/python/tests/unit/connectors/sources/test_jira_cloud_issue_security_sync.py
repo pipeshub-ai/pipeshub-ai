@@ -277,6 +277,7 @@ class TestLevelChangeOnIncrementalSync:
         c._keeps_stored_grants = lambda _record: True
         await c._process_new_records([(record, [], False)], "PROJ", {"new_count": 0, "updated_count": 0})
         c.data_entities_processor.on_record_content_update.assert_awaited_once_with(record, content_changed=False)
+        assert c.kept_unread_access is True, "its grants were kept without being read: an access limit stays"
 
 
 class TestLoadIssueSecurity:
@@ -1560,6 +1561,8 @@ class TestStoredOnlyPass:
     async def test_the_security_pass_rewrites_stored_issues_only(self) -> None:
         """An issue the filters never stored stays unread, and a stub is not promoted to a record."""
         c = _connector()
+        c.sync_filters = MagicMock()
+        c.sync_filters.get.return_value.get_value.return_value = (c._parse_jira_timestamp("2030-01-01T00:00:00.000+0000"), None)
         c._issue_security[PROJECT_ID] = _present()
         stored = MagicMock(id="rid", version=2, source_updated_at=c._parse_jira_timestamp("2024-06-15T10:00:00.000+0000"),
                            is_placeholder=False)

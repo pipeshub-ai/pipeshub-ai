@@ -1,5 +1,7 @@
-import { RequestHandler, Router } from 'express';
+import { shownTitle } from '../../../../libs/utils/quoted-selection';
+import { Request, RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
+import { ownersFailures } from '../../../../libs/repositories/conversation/chat-files';
 import type { SessionRoleLookup } from '../../../agent-harness/ports/session-roles';
 import { z, ZodRawShape } from 'zod';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
@@ -10,6 +12,7 @@ import { IUserDirectory } from '../../../user_management/services/user-directory
 import { AppConfig } from '../../../tokens_manager/config/config';
 import { TurnSession, IMessagePart } from '../../types/conversation.interfaces';
 import { sanitizeAnswerMessage } from '../../utils/answer-sanitizer';
+import type { DefaultChatModel } from '../../utils/default-chat-model';
 import { AccessView } from './domain/types';
 import {
   ConversationAccessGrant,
@@ -199,9 +202,18 @@ export interface ConversationDetailExtension {
   /**
    * The detail's rows as the reader check shows them (`shown`), beside the same rows as they were handed to it
    * (`before`, in the same order): an extension gives back what the check's per-record view cleared and the reader may
-   * read. The default keeps `shown`.
+   * read. The default keeps `shown`. `detail`: what they go out in, with the rows as `stored`; an extension may set its
+   * `rev` back, so that the client's next read of changes brings a row the check could not settle once more.
    */
-  afterReaderCheck<M extends object>(before: readonly M[], shown: M[]): M[];
+  afterReaderCheck<M extends object>(
+    before: readonly M[],
+    shown: M[],
+    detail?: {
+      req: AuthenticatedUserRequest;
+      response: { rev?: number };
+      stored: readonly object[];
+    },
+  ): M[];
   /**
    * More conditions on the detail's rows, for its count and pages: rows the caller is given none of are left out of
    * both, so its pages and totals are what the caller reads. Left out, none.
@@ -404,6 +416,16 @@ export interface ConversationRouteExtension {
    * from the org's own stored key; undefined (the default) reads the stored key.
    */
   aiModelsReader(): AiModelsReader | undefined;
+  /**
+   * For a build with its own models reader: the model to record on a chat whose named model is not in `llms`, given the
+   * one the list says stands in for it; null keeps the name as sent. Left out, every such name is kept.
+   */
+  standInModel?(
+    keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+    req: Request,
+    standIn: DefaultChatModel,
+    llms: readonly unknown[],
+  ): Promise<DefaultChatModel | null>;
 }
 
 /** `orgId` is the caller's org from `req.user`, for a request that reached the route with no org bound. */
@@ -460,8 +482,9 @@ const withoutPeople = <T extends object>(
 /**
  * A chat's own copy of why its runs failed, as one viewer may see it. Only the owner's own runs copy their reason onto
  * the chat (`failReason`, `conversationErrors`: `failsOnConversation`, and the harness's writer alike), so those go to
- * the owner alone; whose run failed (`failedRunBy`) goes to that person alone. Anyone else reads a failed run as its
- * error row tells them, which says only that it failed. With no viewer named, as stored.
+ * the owner alone, and only what names them (`ownersFailures`); whose run failed (`failedRunBy`) goes to that person
+ * alone. Anyone else reads a failed run as its error row tells them, which says only that it failed. With no viewer
+ * named, as stored.
  */
 export const ownersRunFailures = <T extends object>(
   conversation: T,
@@ -479,23 +502,21 @@ export const ownersRunFailures = <T extends object>(
   const owner = idText(fields.userId) ?? idText(fields.initiator);
   const ownsChat = owner !== undefined && owner === viewerId;
   const ranIt = idText(fields.failedRunBy) === viewerId;
-  const hidesReason =
-    !ownsChat && ('failReason' in fields || 'conversationErrors' in fields);
   const hidesAsker = !ranIt && 'failedRunBy' in fields;
+  const saysWhy = 'failReason' in fields || 'conversationErrors' in fields;
+  if (!hidesAsker && !saysWhy) return conversation;
   const errors = fields.conversationErrors;
-  const namesAskers = !hidesReason && Array.isArray(errors);
-  if (!hidesReason && !hidesAsker && !namesAskers) return conversation;
-  // A copy without them, the rest in the order it has.
+  const theirs = ownersFailures(
+    ownsChat ? viewerId : undefined,
+    Array.isArray(errors) ? (errors as object[]) : [],
+    fields.failReason,
+  );
+  // A copy without the others', the rest in the order it has.
   const shown: Record<string, unknown> = { ...fields };
-  if (hidesReason) {
-    delete shown['failReason'];
-    delete shown['conversationErrors'];
-  }
+  if (theirs.failReason === undefined) delete shown['failReason'];
+  if (!ownsChat) delete shown['conversationErrors'];
+  else if (Array.isArray(errors)) shown['conversationErrors'] = theirs.errors;
   if (hidesAsker) delete shown['failedRunBy'];
-  if (namesAskers)
-    shown['conversationErrors'] = errors.map((entry: object) =>
-      withoutPeople(entry, ['requestedBy'], viewerId),
-    );
   return shown as T;
 };
 
@@ -600,8 +621,24 @@ const defaults = (): ConversationExtensions => ({
 
 let current: ConversationExtensions | undefined;
 
+/** `next` in place of the defaults, whose titles are shown by the one rule (`shownTitle`). */
+const extended = (
+  next: Partial<ConversationExtensions> = {},
+): ConversationExtensions => {
+  const all = { ...defaults(), ...next };
+  const { views } = all;
+  return {
+    ...all,
+    views: {
+      ...views,
+      displayTitle: (title, conversation, viewerId) =>
+        views.displayTitle(shownTitle(title), conversation, viewerId),
+    },
+  };
+};
+
 export function conversationExtensions(): ConversationExtensions {
-  current ??= defaults();
+  current ??= extended();
   return current;
 }
 
@@ -621,7 +658,7 @@ export function extensionRelays(eventName: string): boolean {
 export function useConversationExtensions(
   next: Partial<ConversationExtensions> | undefined,
 ): void {
-  current = next === undefined ? defaults() : { ...defaults(), ...next };
+  current = extended(next);
 }
 
 /** For a message list. */

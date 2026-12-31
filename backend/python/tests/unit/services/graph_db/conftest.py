@@ -21,5 +21,5 @@ def arango_grant_locks_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(module.ArangoHTTPProvider, "_app_lock_aql", staticmethod(lambda *_a, **_k: ("", {})))
     monkeypatch.setattr(module.ArangoHTTPProvider, "lock_grant_apps", AsyncMock())
-    monkeypatch.setattr(module.ArangoHTTPProvider, "_in_grant_transaction", lambda _self, _writes, run: run(None))
+    monkeypatch.setattr(module.ArangoHTTPProvider, "_in_grant_transaction", lambda _self, _writes, run, **_wait: run(None))
     monkeypatch.setattr(module, "_holder_targets", AsyncMock(return_value=[]))

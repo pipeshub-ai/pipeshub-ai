@@ -20,7 +20,10 @@ import {
   markClientSafe,
   serverFailureMessage,
 } from '../../../libs/errors/reader-friendly';
-import { withoutOwnerOnlyFields } from '../../enterprise_search/utils/utils';
+import {
+  withDisplayTitle,
+  withoutOwnerOnlyFields,
+} from '../../enterprise_search/utils/utils';
 import {
   CreateProjectInput,
   ProjectService,
@@ -273,6 +276,8 @@ export const getProjectById =
         'viewer',
         callerTeamIds,
       );
+      // Before the answer: the page offers what the project says, so the files must too.
+      await ProjectKnowledgeBaseService.giveTeamsTheirLevel(appConfig, project);
       // The Files area opens with the project. In the background: the owner must
       // not wait for it, and a failure is logged there.
       if (role === 'owner') {
@@ -692,9 +697,13 @@ export const getProjectConversations =
           return decorate({
             ...lists.redactRecipients(
               ctx,
-              row.userId === userId
-                ? conversationExtensions().views.viewRunFailures(row, userId)
-                : withoutOwnerOnlyFields(row),
+              withDisplayTitle(
+                row.userId === userId
+                  ? conversationExtensions().views.viewRunFailures(row, userId)
+                  : withoutOwnerOnlyFields(row),
+                row,
+                userId,
+              ),
             ),
             ...(view && { access: view }),
           });

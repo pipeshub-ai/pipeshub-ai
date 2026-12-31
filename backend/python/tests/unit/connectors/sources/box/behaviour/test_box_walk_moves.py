@@ -38,6 +38,7 @@ from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.box import connector as box_connector_module
 from app.connectors.sources.box.state import OwedWalk, WalkCheckpoint, WalkState
+from tests.support.log_capture import logged_line
 
 PEOPLE = ["u-ann", "u-bob", "u-dee"]
 
@@ -956,7 +957,7 @@ class TestReturningAccounts:
     async def test_a_file_deleted_while_its_owner_could_not_be_read_stays_until_a_complete_full_sync(self, box_api, db, checkpoints) -> None:
         """ann is deactivated (hidden); while she is, own.txt is deleted with no event, and a walk cannot read her
         records. Reactivated, ann is linked anew: the walk of her root does not find own.txt, and her own 404 leaves it
-        as it is, so she reads it again with her drive, as on base, until the platform full sync unlinks it."""
+        stored; her drive grant does not reach it, so nobody reads it until the platform full sync unlinks it."""
         add(box_api, db, "u-ann")
         add(box_api, db, "u-bob")
         box_api.add_folder("fold-t", "Team", "u-ann")
@@ -976,7 +977,7 @@ class TestReturningAccounts:
         await connector.run_sync()
 
         assert db.live("own") and db.deleted_records == []
-        assert extra(box_api, db, ["u-ann", "u-bob"]) == {"u-ann": {"own"}}
+        assert extra(box_api, db, ["u-ann", "u-bob"]) == {}
         assert await complete_full_sync(connector, checkpoints, db) == [True]
         assert unlinked(db, {"own", "doc", "fold-t"}) == {"own"}
         assert differences(box_api, db, ["u-ann", "u-bob"]) == {}
@@ -1080,12 +1081,12 @@ class TestMovedTrees:
         root. ann comes back: her restore walks her root and asks by the sweep's rule about what it did not reach.
         Every record is kept, under the same id. Kept available, the sweep asks dee and writes the tree where it is.
         Hidden, the hide step took dee's grants with ann's, so nobody the sweep asks sees the tree: it stays as stored,
-        read by ann and bob and not by dee, as on base, until Box's move event or the next walk writes it.
-        Box itself stays for ann and bob until the platform full sync unlinks it.
+        not read by dee, until Box's move event or the next walk writes it. What ann's walk did not list and nobody
+        showed (Box, and the tree when hidden) is not hers in Box: her drive grant does not reach it, so ann and bob
+        do not read it.
 
-        With Box's move event, the move is applied from the graph (the folder is read again, what is under it joins
-        cat's drive with no Box call): ann and bob lose the tree at once. Hidden, dee's grant that the hide step took
-        stays taken until the next walk reads Team again: an under-admit only."""
+        With Box's move event, the records left out of ann's drive grant are read again in the same run, and dee, who
+        sees Team at her root, is asked: she reads the tree again."""
         big_moved_tree(box_api, db, size, access_only=False)
         connector = await ready_connector(db, checkpoints)
         if size == 2:
@@ -1104,15 +1105,8 @@ class TestMovedTrees:
 
         assert {k: db.records[k].id for k in before} == before and db.deleted_records == []
         withheld = away == "hidden" and not event
-        if withheld:
-            assert missing(box_api, db, ["u-dee"]) == {"u-dee": tree_of(size)}
-            assert extra(box_api, db, PEOPLE) == {u: tree_of(size) | {"fold-b"} for u in ("u-ann", "u-bob")}
-        elif away == "hidden":
-            assert missing(box_api, db, ["u-dee"]) == {"u-dee": tree_of(size)}
-            assert extra(box_api, db, PEOPLE) == {}
-        else:
-            assert missing(box_api, db, ["u-dee"]) == {}
-            assert extra(box_api, db, PEOPLE) == ({} if event else BOX_FOR_ITS_READERS)
+        assert missing(box_api, db, ["u-dee"]) == ({"u-dee": tree_of(size)} if withheld else {})
+        assert extra(box_api, db, PEOPLE) == {}
         checkpoints.sync_points.clear()
         await connector.run_sync()
         assert missing(box_api, db, PEOPLE) == {}
@@ -1148,7 +1142,9 @@ class TestMovedTrees:
 
         await connector.run_sync()
 
-        assert missing(box_api, db, ["u-dee"]) == {} and extra(box_api, db, PEOPLE) == BOX_FOR_ITS_READERS
+        # The restore's sweep leaves Box out of ann's drive grant: her walk did not list it, and nobody showed it.
+        assert missing(box_api, db, ["u-dee"]) == {}
+        assert extra(box_api, db, PEOPLE) == (BOX_FOR_ITS_READERS if access_only else {})
         assert await complete_full_sync(connector, checkpoints, db) == [True]
         assert differences(box_api, db, PEOPLE) == {}
 
@@ -1156,7 +1152,8 @@ class TestMovedTrees:
         self, box_api, db, checkpoints,
     ) -> None:
         """Team is shared with a Box group dee is in. The grantees the sweep asks include the members of a group
-        holding a grant (by the run's group lists), so dee is asked, and sees Team."""
+        holding a grant (by the run's group lists), so dee is asked, and sees Team. Box, which ann's walk did not
+        list and nobody showed, is left out of her drive grant."""
         box_api.resolves_groups = True
         box_api.reports_has_collaborations = True
         for user_id in PEOPLE:
@@ -1181,7 +1178,35 @@ class TestMovedTrees:
         await connector.run_sync()
 
         assert {k: db.records[k].id for k in before} == before and db.deleted_records == []
-        assert missing(box_api, db, ["u-dee"]) == {} and extra(box_api, db, PEOPLE) == BOX_FOR_ITS_READERS
+        assert missing(box_api, db, ["u-dee"]) == {} and extra(box_api, db, PEOPLE) == {}
+        assert await complete_full_sync(connector, checkpoints, db) == [True]
+        assert differences(box_api, db, PEOPLE) == {} and {k: db.records[k].id for k in before} == before
+
+    async def test_a_returning_owners_moved_tree_whose_reader_cannot_be_asked_keeps_what_she_reads(
+        self, box_api, db, checkpoints, governor_clock,
+    ) -> None:
+        """ann is away (kept available) while Box moves into cat's folder; she comes back in a run where every read of
+        the tree as dee fails with a 503. The restore's sweep cannot say who sees the tree, so it is left as it is:
+        dee keeps Team and doc.txt by her stored grant, and the next walk writes them where they are."""
+        big_moved_tree(box_api, db, 1, access_only=False)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        before = {k: db.records[k].id for k in tree_of(1)}
+        box_api.set_status("u-ann", "inactive", keep_available=True)
+        await connector.run_sync()
+        move_across_owners(box_api, "fold-b", "fold-c")
+        box_api.set_status("u-ann", "active")
+        reads = [("folders", "fold-t"), ("folders", "sub-000"), ("files", "doc")]
+        for kind, item in reads:
+            box_api.fail("GET", f"/2.0/{kind}/{item}", 503, times=100, as_user="u-dee")
+
+        await connector.run_sync()
+
+        assert all(f.remaining < 100 for f in box_api.faults)                   # dee was asked, and each ask failed
+        assert {k: db.records[k].id for k in before} == before and db.deleted_records == []
+        assert missing(box_api, db, ["u-dee"]) == {}
+        box_api.faults.clear()
+        governor_clock.now += 3600                                              # past the pause those errors opened
         assert await complete_full_sync(connector, checkpoints, db) == [True]
         assert differences(box_api, db, PEOPLE) == {} and {k: db.records[k].id for k in before} == before
 
@@ -1224,7 +1249,7 @@ class TestKeptPlaces:
         assert differences(box_api, db, PEOPLE) == {}
 
     async def test_an_item_whose_new_place_is_unknown_leaves_its_old_folder_and_the_full_sync_is_incomplete(
-        self, box_api, db, checkpoints,
+        self, box_api, db, checkpoints, caplog,
     ) -> None:
         """s.txt (in ann's G1, under Outer, shared with bob; s.txt shared with dee) moves alone into the folder of an
         account outside the enterprise. The walk reaches it through dee's root and cannot read its owner: no listing of
@@ -1242,12 +1267,15 @@ class TestKeptPlaces:
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         move_across_owners(box_api, "s", "fold-x")
+        caplog.set_level(logging.INFO)
+        caplog.clear()
 
         graph = await platform_full_sync(connector, checkpoints, db)
 
         assert db.records["s"].parent_external_record_id is None
         assert differences(box_api, db, PEOPLE) == {}
         graph.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+        assert logged_line(caplog.records, logging.INFO, "box.walk.done").place_unknown == 1, "the log says why"
         graph = await platform_full_sync(connector, checkpoints, db)
         assert graph.unlink_nodes_missed_by_full_sync.await_count == 1
         assert differences(box_api, db, PEOPLE) == {}

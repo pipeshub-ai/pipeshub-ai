@@ -3,7 +3,7 @@
 /**
  * Theme-aware static brand / connector artwork.
  *
- * - Local same-origin SVG (`/` path, not `http`): may be inlined when the file uses
+ * - Same-origin SVG under `/icons/` or `/assets/`: sanitized and inlined when the file uses
  *   `currentColor`, so the parent `color` CSS prop controls the glyph (same idea as file-type icons).
  * - Otherwise: plain `<img>` in a neutral box (no tile) by default. Use `variant="tiled"` for a padded
  *   square behind the image when needed.
@@ -12,52 +12,37 @@
  */
 
 import React, { useEffect, useState } from 'react';
+import DOMPurify from 'dompurify';
 
 // ---------------------------------------------------------------------------
 // URL + SVG helpers (pure)
 // ---------------------------------------------------------------------------
 
-function isHttpOrHttpsUrl(src: string): boolean {
-  return /^https?:\/\//i.test(src.trim());
-}
+/** Folders of static artwork whose SVGs may be fetched and inlined. */
+const STATIC_ASSET_PREFIXES = ['/icons/', '/assets/'];
 
-function isLocalPath(src: string): boolean {
+/** Stands in for the page origin, so the server render and the browser give the same answer. */
+const PLACEHOLDER_ORIGIN = 'http://page.invalid';
+
+/**
+ * The path to fetch when `src` is static artwork of this app, else null. The URL parser decides, as it does for
+ * `fetch`: `//host/x.svg` and `/\host/x.svg` name another host, and `/icons/../x` leaves the folder.
+ */
+function localAssetPath(src: string): string | null {
   const t = src.trim();
-  return t.startsWith('/') && !isHttpOrHttpsUrl(t);
+  if (!t.startsWith('/')) return null;
+  try {
+    const url = new URL(t, PLACEHOLDER_ORIGIN);
+    if (url.origin !== PLACEHOLDER_ORIGIN) return null;
+    if (!STATIC_ASSET_PREFIXES.some((prefix) => url.pathname.startsWith(prefix))) return null;
+    return url.pathname + url.search;
+  } catch {
+    return null;
+  }
 }
 
 function isSvgPath(src: string): boolean {
   return src.trim().toLowerCase().endsWith('.svg');
-}
-
-function stripScriptsRegex(s: string): string {
-  const re = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
-  let prev: string;
-  do {
-    prev = s;
-    s = s.replace(re, '');
-  } while (s !== prev);
-  return s;
-}
-
-function stripScripts(s: string): string {
-  if (typeof DOMParser === 'undefined') {
-    return stripScriptsRegex(s);
-  }
-  try {
-    const doc = new DOMParser().parseFromString(s, 'image/svg+xml');
-    if (doc.querySelector('parsererror')) {
-      return stripScriptsRegex(s);
-    }
-    doc.querySelectorAll('script').forEach((el) => el.remove());
-    const root = doc.documentElement;
-    if (!root || root.tagName.toLowerCase() !== 'svg') {
-      return stripScriptsRegex(s);
-    }
-    return new XMLSerializer().serializeToString(root);
-  } catch {
-    return stripScriptsRegex(s);
-  }
 }
 
 function svgMarkupUsesCurrentColor(svgText: string): boolean {
@@ -65,13 +50,26 @@ function svgMarkupUsesCurrentColor(svgText: string): boolean {
 }
 
 function buildInlineSvgMarkup(svgText: string, size: number): string | null {
-  let t = stripScripts(svgText).trim();
-  if (!t.toLowerCase().startsWith('<svg')) return null;
-  t = t.replace(/\swidth="[^"]*"/gi, '').replace(/\sheight="[^"]*"/gi, '');
-  return t.replace(
-    /<svg\b/i,
-    `<svg width="${size}" height="${size}" focusable="false" aria-hidden="true" style="display:block" `
-  );
+  // An HTML page answered in place of a missing icon can hold an <svg> too; only an SVG file is inlined.
+  const source = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+  if (source.documentElement?.tagName.toLowerCase() !== 'svg') return null;
+
+  const clean = DOMPurify.sanitize(svgText, {
+    USE_PROFILES: { svg: true },
+    // Not needed for a glyph: page-wide CSS, a picture loaded from elsewhere, a link.
+    FORBID_TAGS: ['style', 'image', 'a'],
+    RETURN_DOM_FRAGMENT: true,
+  });
+  const root = clean.firstElementChild;
+  if (root?.tagName.toLowerCase() !== 'svg') return null;
+
+  // Set on the sanitized element: editing the markup as text afterwards could undo the sanitizing.
+  root.setAttribute('width', String(size));
+  root.setAttribute('height', String(size));
+  root.setAttribute('focusable', 'false');
+  root.setAttribute('aria-hidden', 'true');
+  root.setAttribute('style', 'display:block');
+  return root.outerHTML;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,7 +200,7 @@ function InlineSvgMarkUp({ html, size, color, className }: InlineSvgProps) {
         width: size,
         height: size,
       }}
-      // Same-origin `/assets/...` only; callers must not pass untrusted remote SVG text.
+      // Sanitized by `buildInlineSvgMarkup`.
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
@@ -220,8 +218,8 @@ export type ThemeableAssetIconProps = {
   className?: string;
   fallbackSrc?: string;
   /**
-   * `auto` — local `/` SVG: try `currentColor` inline, else `<img>`. Non-SVG or `bitmap`: `<img>` only (no fetch).
-   * Remote `http(s)` is treated as `bitmap` internally.
+   * `auto` — SVG under `/icons/` or `/assets/`: try `currentColor` inline, else `<img>`.
+   * Any other `src`, or `bitmap`: `<img>` only (no fetch).
    */
   mode?: ThemeableAssetIconMode;
   /** `flat` (default): no square behind the glyph. `tiled`: padded square + border (legacy). */
@@ -232,6 +230,8 @@ export type ThemeableAssetIconProps = {
 };
 
 type AutoSvgBodyProps = Omit<ThemeableAssetIconProps, 'mode'> & {
+  /** `src` as resolved by `localAssetPath`; the only thing that is fetched. */
+  assetPath: string;
   variant: ThemeableAssetIconVariant;
   tilePadding: number;
   tileBackground: string;
@@ -240,6 +240,7 @@ type AutoSvgBodyProps = Omit<ThemeableAssetIconProps, 'mode'> & {
 
 function AutoLocalSvg({
   src,
+  assetPath,
   size,
   color,
   className,
@@ -257,7 +258,7 @@ function AutoLocalSvg({
     setPhase('loading');
     setInlineHtml(null);
 
-    loadSvgTextOnce(src)
+    loadSvgTextOnce(assetPath)
       .then((text) => {
         if (cancelled) return;
         if (svgMarkupUsesCurrentColor(text)) {
@@ -277,7 +278,7 @@ function AutoLocalSvg({
     return () => {
       cancelled = true;
     };
-  }, [src, size]);
+  }, [assetPath, size]);
 
   if (phase === 'loading') {
     return (
@@ -347,10 +348,9 @@ export function ThemeableAssetIcon({
   tileBackground = DEFAULT_TILE_BG,
   tileBorder = DEFAULT_TILE_BORDER,
 }: ThemeableAssetIconProps) {
-  const useBitmapOnly =
-    mode === 'bitmap' || isHttpOrHttpsUrl(src) || !isSvgPath(src) || !isLocalPath(src);
+  const assetPath = mode === 'bitmap' || !isSvgPath(src) ? null : localAssetPath(src);
 
-  if (useBitmapOnly) {
+  if (assetPath === null) {
     return (
       <BitmapImg
         src={src}
@@ -368,6 +368,7 @@ export function ThemeableAssetIcon({
   return (
     <AutoLocalSvg
       src={src}
+      assetPath={assetPath}
       size={size}
       color={color}
       className={className}

@@ -75,7 +75,7 @@ def test_a_member_is_named_with_their_email_while_the_install_shows_emails() -> 
 
 @pytest.mark.usefixtures("emails_hidden")
 async def test_find_records_by_person_prints_no_member_email_with_email_hidden(listing) -> None:  # noqa: F811 - the imported fixture
-    listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor="cur-2")
+    listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=1)
     ok, text = await execute_find_records_by_person(_state([DARSHAN]), "Darshan Godase")
     assert ok is True and text.startswith("Records linked to Darshan Godase ")
     # Neither the header nor the continuation call (which pinned the person by email) prints the address.
@@ -85,7 +85,7 @@ async def test_find_records_by_person_prints_no_member_email_with_email_hidden(l
 
 @pytest.mark.usefixtures("emails_hidden")
 async def test_a_members_email_is_not_a_match_key_with_email_hidden(listing) -> None:  # noqa: F811 - the imported fixture
-    listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+    listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
     state = _state([DARSHAN])
 
     async def find_users(org_id: str, query: str, *, limit: int = 10, match_email: bool = True) -> list[dict]:
@@ -98,7 +98,7 @@ async def test_a_members_email_is_not_a_match_key_with_email_hidden(listing) -> 
 
 @pytest.mark.usefixtures("emails_hidden")
 async def test_me_still_resolves_with_email_hidden(listing) -> None:  # noqa: F811 - the imported fixture
-    listing.pages["ukey"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
+    listing.pages["ukey"] = EntityRecordPage(records=[_row("r1")], next_offset=None)
     ok, text = await execute_find_records_by_person(_state(), "me")
     assert ok is True and "Ticket r1" in text and "me@x.io" not in text
 

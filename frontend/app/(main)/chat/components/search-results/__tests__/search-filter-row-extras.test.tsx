@@ -22,6 +22,7 @@ vi.mock('@/chat/api', () => ({ ChatApi: { search } }));
 vi.mock('@/config', async () => {
   const defaults = await import('../search-filter-row-extras');
   return {
+    SearchResultCardExtras: () => null,
     SearchResultsExtras: () => null,
     useSearchFilterRowExtras: (searchAgain: () => void) =>
       (rowExtras.hook ?? defaults.useSearchFilterRowExtras)(searchAgain),

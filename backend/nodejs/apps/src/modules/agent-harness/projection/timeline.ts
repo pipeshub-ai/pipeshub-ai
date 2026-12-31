@@ -1,3 +1,4 @@
+import { typedQuestion } from '../../../libs/utils/thread-text';
 import { notApprovableOf } from '../domain/not-approvable';
 import type { NotApprovableReason } from '../contracts/generated/core/enums';
 import {
@@ -19,6 +20,7 @@ import {
   ruleLayer,
 } from '../domain/interactions';
 import { JournalEvent } from '../domain/journal';
+import { startsAction } from '../domain/started-actions';
 import { displaySafe } from '../domain/display-safe';
 import { jobTitle } from '../domain/job-brief';
 import type { AdmittedRunKind } from '../domain/run-kind';
@@ -110,6 +112,8 @@ export interface CallView {
   detail?: string;
   /** The call's intent was a write or an execute (`tool.intent` effect). */
   writes?: boolean;
+  /** The call's intent was an action's (`startsAction`): asking for the answer again could repeat it. */
+  acts?: boolean;
   /** A dry run's call (G-03): recorded as what the run would have done, never made; whether it would have asked. */
   shadow?: { wouldAsk: boolean };
   /** The plan step in progress when the model made the call (UXR-B1). */
@@ -1157,7 +1161,7 @@ export class TimelineBuilder {
       }
       case 'x.pipeshub.goal.presented': {
         const goal = str(data['description']);
-        if (goal !== undefined) this.timeline.goal = goal;
+        if (goal !== undefined) this.timeline.goal = typedQuestion(goal);
         return;
       }
       case 'x.pipeshub.message.presented': {
@@ -1186,6 +1190,7 @@ export class TimelineBuilder {
         const effect = str(data['effect']);
         if (view !== undefined && (effect === 'write' || effect === 'execute'))
           view.writes = true;
+        if (view !== undefined && startsAction(data)) view.acts = true;
         return;
       }
       case 'tool.denied':

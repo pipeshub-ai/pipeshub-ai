@@ -90,18 +90,18 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@node-saml/node-saml": "^5.2.0",
     "@node-saml/passport-saml": "^5.1.1",
-    "@pipeshub-ai/mcp": "5.0.0",
+    "@pipeshub-ai/mcp": "5.1.0",
     "@qdrant/js-client-rest": "^1.20.0",
     "@slack/bolt": "^5.1.0",
     "@socket.io/redis-adapter": "^8.3.0",
     "arangojs": "^10.6.0",
     "async-mutex": "^0.5.0",
-    "axios": "^1.20.0",
+    "axios": "1.22.0",
     "axios-retry": "^4.5.0",
     "bcryptjs": "^3.0.3",
     "bullmq": "^5.81.5",
     "cors": "^2.8.6",
-    "cron-parser": "4.9.0",
+    "cron-parser": "5.10.1",
     "crypto": "^1.0.1",
     "dotenv": "^18.0.9",
     "etcd3": "^1.1.2",
@@ -120,7 +120,7 @@
     "kysely": "^0.29.7",
     "marked": "^18.1.1",
     "mongodb": "^7.9.0",
-    "mongoose": "^9.13.0",
+    "mongoose": "^9.13.6",
     "multer": "^2.5.0",
     "nodemailer": "^10.2.1",
     "passport": "^0.7.0",
@@ -141,14 +141,16 @@
     "bun": "1.4.5",
     "qs": "6.16.1",
     "fast-xml-parser": "5.12.1",
-    "glob": "^14.0.6",
-    "minimatch": "^11.0.8",
+    "glob": "14.0.7",
+    "minimatch": "11.0.31",
+    "hono": "4.13.26",
     "@pipeshub-ai/mcp": {
       "@modelcontextprotocol/sdk": "1.32.0"
     },
     "undici": "^7.30.1",
     "aws-sdk": {
       "uuid": "^11.1.1"
-    }
+    },
+    "semver": "^7.8.6"
   }
 }

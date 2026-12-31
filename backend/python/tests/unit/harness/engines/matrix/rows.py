@@ -214,6 +214,8 @@ def observe(events: Sequence[Mapping[str, Any]], *, status: str, effects: int, e
         outcome = ("written" if effects else "answered") if status == "completed" else f"{status}:{error_type}"
     elif status == "failed" and error_type == "deadline_exceeded" and decisions <= {"expired"}:
         outcome = "expired:approval_expired"
+    elif status == "completed" and decisions == {"expired"} and not effects:
+        outcome = "expired:answered"
     elif decisions == {"denied"}:
         outcome = "denied:user"
     elif decisions == {"approved"} and effects:

@@ -498,6 +498,12 @@ class IVectorDBService(ABC):
         """
         raise NotImplementedError
 
+    async def delete_points_for_model_change(self, collection_name: str, filter: FilterExpression) -> None:  # noqa: A002
+        """Delete matching points of the filter's one org for an embedding-model change made in a service whose own login only
+        reads the vector store (the query service). The filter pins ``metadata.orgId`` as for ``delete_points``. A provider with
+        database roles (pgvector) deletes with its maintenance (jobs) login, bound to that org; the others delete as usual."""
+        await self.delete_points(collection_name, filter, refresh=True)
+
     @abstractmethod
     async def overwrite_payload(
         self,

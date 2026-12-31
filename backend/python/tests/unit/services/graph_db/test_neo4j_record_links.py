@@ -67,6 +67,41 @@ class TestWritesRouteByType:
         assert len(queries) == 1 and "MERGE (from)-[r:RECORD_LINK " in queries[0][0]
 
 
+class TestAnEdgeWriteRefreshesTheEndItChanges:
+    """A node's listing labels are read from the hierarchy edges into it and the inheritance edges out of it, so one end of a written
+    edge can change. A rewrite of the other end does nothing but double the statement the server plans."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["batch_create_edges", "create_edges_if_absent"])
+    @pytest.mark.parametrize("count_created", [False, True], ids=["plain", "counted"])
+    @pytest.mark.parametrize(("collection", "relation_type", "changed", "unchanged"), [
+        (CollectionNames.INHERIT_PERMISSIONS.value, None, "from", "to"),
+        (CollectionNames.NODE_RELATIONS.value, "PARENT_CHILD", "to", "from"),
+    ], ids=["inheritance", "hierarchy"])
+    async def test_create(self, method, count_created, collection, relation_type, changed, unchanged) -> None:
+        provider, queries = _provider()
+        await getattr(provider, method)([_edge("b", relation_type)], collection, count_created=count_created)
+        (query, _params), = queries
+        assert query.count(f"CALL ({changed}) {{") == 1
+        assert f"CALL ({unchanged}) {{" not in query
+
+    @pytest.mark.asyncio
+    async def test_hierarchy_upsert(self) -> None:
+        provider, queries = _provider()
+        await provider.batch_upsert_node_relations([_edge("b", "PARENT_CHILD")])
+        (query, _params), = queries
+        assert query.count("CALL (to) {") == 1
+        assert "CALL (from) {" not in query
+
+    @pytest.mark.asyncio
+    async def test_an_edge_that_changes_no_label_refreshes_neither_end(self) -> None:
+        provider, queries = _provider()
+        await provider.batch_create_edges([_edge("b", None)], CollectionNames.BELONGS_TO.value)
+        await provider.batch_create_edges([_edge("b", "BLOCKS")], CollectionNames.NODE_RELATIONS.value)
+        assert len(queries) == 2
+        assert all("CALL (" not in query for query, _params in queries)
+
+
 class TestReadsCoverBoth:
     def test_node_relations_reads_cover_links(self) -> None:
         assert Neo4jProvider._rel_pattern(CollectionNames.NODE_RELATIONS.value) == "NODE_RELATION|RECORD_LINK"
@@ -79,6 +114,25 @@ class TestReadsCoverBoth:
             "a", "records", CollectionNames.NODE_RELATIONS.value, ["BLOCKS"],
         )
         assert deleted == 2 and "NODE_RELATION|RECORD_LINK" in queries[0][0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("collection", "types", "rewrites"), [
+        (CollectionNames.NODE_RELATIONS.value, ["BLOCKS", "LINKED_TO"], False),
+        (CollectionNames.NODE_RELATIONS.value, ["MODIFIES"], False),
+        (CollectionNames.NODE_RELATIONS.value, ["PARENT_CHILD"], True),
+        (CollectionNames.NODE_RELATIONS.value, ["BLOCKS", "ATTACHMENT"], True),
+        (CollectionNames.INHERIT_PERMISSIONS.value, ["BLOCKS"], True),
+    ], ids=["links", "modifies", "hierarchy", "mixed", "inherit-edges"])
+    async def test_only_a_delete_that_can_change_the_tree_rewrites_the_listing_labels(
+        self, collection: str, types: list[str], rewrites: bool,
+    ) -> None:
+        """The rewrite is most of the statement, and a link is no part of the tree: a link delete does not carry it."""
+        provider, queries = _provider(rows=[[{"deleted_count": 1}]])
+        assert await provider.delete_edges_by_relationship_types("a", "records", collection, types) == 1
+        (query, params), = queries
+        assert params == {"from_id": "a", "relationship_types": types}
+        assert "DELETE rel" in query and "AS deleted_count" in query
+        assert ("KhInherits" in query, "khOrd" in query) == (rewrites, rewrites)
 
     @pytest.mark.asyncio
     async def test_a_failed_link_cleanup_raises_when_asked_and_reads_as_zero_otherwise(self) -> None:

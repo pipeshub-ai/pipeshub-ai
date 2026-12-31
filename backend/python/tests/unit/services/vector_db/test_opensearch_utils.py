@@ -717,13 +717,13 @@ class TestIndexMaxTermsCount:
     @staticmethod
     def _request(n: int) -> HybridSearchRequest:
         return HybridSearchRequest(
-            text_query="x", limit=5,
+            dense_query=[0.1, 0.2], limit=5,
             filter=FilterExpression(must=[FieldCondition(key="metadata.virtualRecordId", values=_vrids(n))]),
         )
 
     @staticmethod
     def _sent(client, call: int = -1) -> list[int]:
-        flt = client.search.await_args_list[call].kwargs["body"]["query"]["bool"]["filter"][0]["bool"]["must"][0]
+        flt = client.search.await_args_list[call].kwargs["body"]["query"]["knn"]["dense_embedding"]["filter"]["bool"]["must"][0]
         return [len(flt["terms"]["metadata.virtualRecordId"])] if "terms" in flt else [len(c) for c in _chunks(flt)]
 
     @pytest.mark.asyncio
@@ -924,6 +924,24 @@ class TestShardFailures:
         service, _ = self._service(self._reply(1, []))
         with pytest.raises(PartialResult):
             await getattr(service, method)("idx", FilterExpression(must=[FieldCondition(key="metadata.orgId", value="o1")]), limit=10)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["scroll", "scroll_with_vectors", "count_points"])
+    @pytest.mark.parametrize("reply", [
+        {"timed_out": False, "_shards": {"total": 2, "successful": 1, "skipped": 0, "failed": 0}},
+        {"timed_out": True, "_shards": {"total": 1, "successful": 1, "skipped": 0, "failed": 0}},
+    ], ids=["a shard no node holds", "a time limit of the cluster"])
+    async def test_a_walk_does_not_end_on_an_answer_without_some_of_the_points(self, method, reply) -> None:
+        """OpenSearch names no failure for either; a purge took the missing points for gone."""
+        from unittest.mock import AsyncMock
+
+        from app.services.vector_db.errors import PartialResult
+
+        service, client = self._service({**reply, "hits": {"hits": []}})
+        client.count = AsyncMock(return_value={**reply, "count": 0})
+        flt = FilterExpression(must=[FieldCondition(key="metadata.orgId", value="o1")])
+        with pytest.raises(PartialResult):
+            await (service.count_points("idx", flt) if method == "count_points" else getattr(service, method)("idx", flt, limit=10))
 
     @pytest.mark.asyncio
     async def test_a_hit_fused_from_a_partial_leg_stays_partial(self) -> None:

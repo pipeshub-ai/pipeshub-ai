@@ -178,6 +178,7 @@ services:
       - MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE=${MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE:-1000}
       - MAX_AUTH_REQUESTS_PER_MINUTE=${MAX_AUTH_REQUESTS_PER_MINUTE:-10}
       - ADDRESS_RATE_LIMIT_PER_MINUTE=${ADDRESS_RATE_LIMIT_PER_MINUTE:-60}
+      - INVITE_MAILS_PER_HOUR=${INVITE_MAILS_PER_HOUR:-}
       - TRUST_PROXY=${TRUST_PROXY:-}
 
       # Set to true to replace secrets in config API responses with **** markers
@@ -206,6 +207,8 @@ services:
       - MAX_PENDING_INDEXING_TASKS=${MAX_PENDING_INDEXING_TASKS:-}
       - QUERY_UVICORN_WORKERS=${QUERY_UVICORN_WORKERS:-}
       - QUERY_MAX_TURNS_PER_WORKER=${QUERY_MAX_TURNS_PER_WORKER:-}
+      # API processes behind the same ports. Empty is 1; see env.template before raising it.
+      - NODEJS_WORKERS=${NODEJS_WORKERS:-}
       # Query-service runtime tuning. Defaults reproduce current behaviour:
       # langchain transport, accessible-records cache on, signed-URL cache off.
       - PIPESHUB_AGENT_TRANSPORT=${PIPESHUB_AGENT_TRANSPORT:-langchain}
@@ -273,7 +276,8 @@ services:
       - PDF_TABLE_HYBRID_SHADOW=${PDF_TABLE_HYBRID_SHADOW:-false}
       - PDF_TABLE_MODEL_MAX_TABLES_PER_DOC=${PDF_TABLE_MODEL_MAX_TABLES_PER_DOC:-300}
       - PDF_TABLE_MODEL_TIMEOUT_S=${PDF_TABLE_MODEL_TIMEOUT_S:-120}
-      - PDF_TABLE_MODEL_DOC_SECONDS=${PDF_TABLE_MODEL_DOC_SECONDS:-300}
+      # Blank: 300 s for a shadow run, 600 s for a hybrid parse.
+      - PDF_TABLE_MODEL_DOC_SECONDS=${PDF_TABLE_MODEL_DOC_SECONDS:-}
       - PIPESHUB_TABLE_SPOOL_DIR=${PIPESHUB_TABLE_SPOOL_DIR:-}
       # CONNECTOR_SYNC_MAX_CONCURRENT caps how many syncs run at once.
       - CONNECTOR_SYNC_MAX_CONCURRENT=${CONNECTOR_SYNC_MAX_CONCURRENT:-8}
@@ -283,6 +287,7 @@ services:
       - INDEXING_TABLE_ROW_BATCH_SIZE=${INDEXING_TABLE_ROW_BATCH_SIZE:-50}
       - EXCEL_MAX_TABLE_ROWS_TO_INDEX=${EXCEL_MAX_TABLE_ROWS_TO_INDEX:-20000}
       - EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT=${EXCEL_HEADER_GENERATION_SAMPLE_SCAN_LIMIT:-500}
+      - INDEX_MAX_REMOTE_IMAGES=${INDEX_MAX_REMOTE_IMAGES:-}
       - EMBEDDING_SERVER_ALLOW_REMOTE_CODE=${EMBEDDING_SERVER_ALLOW_REMOTE_CODE:-false}
 
       # Slack Bot config
@@ -514,6 +519,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -540,6 +546,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -555,10 +562,12 @@ services:
         hard: 65536
     container_name: etcd
     restart: always
+    # Without compaction etcd keeps every old version of a key, deleted secrets too, until its file is full.
     command: >
       etcd
       --name etcd-node
       --data-dir /etcd-data
+      --auto-compaction-retention 1h
       --listen-client-urls http://0.0.0.0:2379
       --advertise-client-urls http://etcd:2379
       --listen-peer-urls http://0.0.0.0:2380
@@ -571,6 +580,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -631,7 +641,7 @@ services:
       interval: 10s
       timeout: 10s
       retries: 5
-      start_period: 40s
+      start_period: 240s
     deploy:
       resources:
         limits:
@@ -856,7 +866,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 30s
+      start_period: 240s
 
   # Pull-only helper: ensures the sandbox image exists before pipeshub-ai starts.
   # Release: the release workflow (.github/workflows/release-publish.yml) builds

@@ -58,7 +58,13 @@ NOT_SOURCE_ACCOUNTS = frozenset({
     # accounts in the graph the grant sits on the source account and would stay, so Box keeps its users until those
     # paths read accounts too.
     Connectors.BOX,
+    # Its pushes name PipesHub users by address; it has no accounts of its own.
+    Connectors.CUSTOM_SOURCE,
 })
+
+
+class SourceAccountModeUnread(RuntimeError):
+    """The connector's source-account setting could not be read, so what its accounts hold was left as stored: try again."""
 
 
 BUCKETS = 256     # the state is split by address so no one config value grows with the directory
@@ -127,7 +133,7 @@ def _merged(span: Span | None, other: Span) -> Span:
 
 
 def _span(value: object) -> Span:
-    return list(value) if isinstance(value, list) and len(value) == 2 else [None, None]  # noqa: PLR2004
+    return list(value) if isinstance(value, list) and len(value) == 2 else [None, None]
 
 
 def _follows(span: Span, other: Span) -> bool:
@@ -271,9 +277,9 @@ class SourceAccounts:
     it lists.
 
     The value at the base key (the marker) says whether the stored links were noted once (``seeded``), whether the
-    source's deleted accounts were read (``deletedChecked``, absent for a connector that reads none) and a
-    ``version`` that every change replaces, so a loaded copy older than STATE_MAX_AGE_SECONDS is read again only when
-    something changed."""
+    source's deleted accounts were read (``deletedChecked``, absent for a connector that reads none), which changes
+    still have to ask for their full sync (``owesFullSync``, a token each) and a ``version`` that every change replaces, so
+    a loaded copy older than STATE_MAX_AGE_SECONDS is read again only when something changed."""
 
     def __init__(
         self, processor: "DataSourceEntitiesProcessor", connector_id: str, config_service: "ConfigurationService",
@@ -286,6 +292,9 @@ class SourceAccounts:
         # Optional: address -> source id of each deleted account the source still lists (Microsoft's deleted items),
         # read once to find addresses an earlier version linked to their new account before this state was kept.
         self.deleted_users = deleted_users
+        # Told before an address changes hands: (address, the accounts that hold it from now on, empty for nobody). The
+        # processor sets it, for connectors that keep their accounts as nodes (``SourceAccountGraph.hand_over``).
+        self.on_hand_over: "Callable[..., Awaitable[None]] | None" = None
         self.loaded = False                   # every bucket read; until a bucket is read, no grant to it is written
         self.loaded_at = 0.0                  # when the marker was last checked
         self.admission_failed = False         # the stored links could not be read this run: no grant is written
@@ -451,13 +460,15 @@ class SourceAccounts:
 
     async def _update_marker(
         self, *, changed: bool, deleted_checked: bool | None, fresh: Iterable[int], saving: bool = False,
-        seeded: bool = True, open_touched: Iterable[int] = (),
+        seeded: bool = True, open_touched: Iterable[int] = (), owes: str | None = None, asked: Iterable[str] = (),
     ) -> None:
         """Merge this run into the marker by compare-and-set against what is stored now, not what the run read at its
         start: another replica may have written a newer version meanwhile, and writing an older one back would stop
         other processes from reloading. A change writes a new version; otherwise the stored one stands. The flags
         only ever turn on. ``saving`` flags the marker before a run saves its buckets: if the save after them fails,
-        the next run still writes a new version, though the buckets then already hold what it would save."""
+        the next run still writes a new version, though the buckets then already hold what it would save. ``owes``: the token of
+        a change that needs a full sync, kept until a run that asked for it names it in ``asked``; the next listing asks. Only
+        tokens the run read or wrote itself: a change noted meanwhile may be saved after the full sync this run asked for."""
         key = source_accounts_key(self.connector_id)
         for _ in range(_SAVE_ATTEMPTS):
             raw = await self.config_service.get_config(key, use_cache=False, raise_on_error=True)
@@ -479,6 +490,9 @@ class SourceAccounts:
                 held = (set(stored.get("openBuckets") or ()) - touched) | {b for b in touched if self._open.get(b)}
                 if held:
                     noted["openBuckets"] = sorted(held)
+            noted.pop("owesFullSync", None)
+            if open_requests := (set(stored.get("owesFullSync") or ()) - set(asked)) | ({owes} if owes else set()):
+                noted["owesFullSync"] = sorted(open_requests)
             if noted == stored or await self.config_service.compare_and_set_config(key, raw, noted):
                 self._take_marker(noted, fresh)
                 return
@@ -781,7 +795,10 @@ class SourceAccounts:
                     grant_fence().unsettled.add(self)
         # Asserted pairs from a source that dates them: (account, address) -> when it was shown with it.
         shown: dict[tuple[str, str], Span] = {}
-        owed = False      # whether data already read has to be read again for its grants to be written
+        # Whether data already read has to be read again for its grants to be written; also when an earlier change
+        # could not ask for it.
+        requests = set(marker.get("owesFullSync") or ())
+        owed = bool(requests)
         if asserted:
             pairs: list[tuple[str | None, str]] = list(dict.fromkeys(listed))
             for u in users:
@@ -840,7 +857,7 @@ class SourceAccounts:
                 moved = False
             if moved and not fenced:
                 raise _NeedsFence
-            await self._judge(email, live, moved=moved, changed=changed, dated=at is not None)
+            await self._judge(email, live, moved=moved, changed=changed, dated=at is not None, by_pair=asserted)
             if at is not None:
                 self._seen.setdefault(bucket, {})[email] = {
                     **self._seen_of(email), account: _merged(self._seen_of(email).get(account), at)}
@@ -848,13 +865,24 @@ class SourceAccounts:
             self._pending.discard(email)
         if owed:
             await self.processor.owe_full_sync(self.connector_id)
+        before, after = uuid.uuid4().hex, uuid.uuid4().hex
         if changed:
-            await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
+            await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True, owes=before if owed else None)
         await self._save(changed, deleted)
+        if owed:
+            # Again, after the save: a full sync that started since the first request cleared it, and may have read before
+            # the change was saved. At worst one more full sync than needed. When this fails, the marker still says so, by a
+            # token written after the save: a run that read the earlier one may have asked, and dropped it, before the save.
+            # shortcut: that, and this run ending between the save and the new token, loses the request.
+            if changed:
+                await self._update_marker(
+                    changed=True, deleted_checked=None, fresh=touched, saving=True, owes=after, asked=[before])
+            await self.processor.owe_full_sync(self.connector_id)
+            requests |= {before, after}
         await self._update_marker(
             changed=bool(changed),
             deleted_checked=None if self.deleted_users is None else read_deleted is not None,
-            fresh=touched, open_touched=touched,
+            fresh=touched, open_touched=touched, asked=requests,
         )
         return True
 
@@ -899,10 +927,13 @@ class SourceAccounts:
         if (winner is not None or not nobody) and not (stays and email in reused):
             if not fenced:
                 raise _NeedsFence
-            rewrite = nobody or stays
+            # Whoever held it until now may have another address, known only when the content is read again.
+            rewrite = nobody or bool(winner)
             if winner and not stays:
-                await self._judge(email, winner, moved=True, changed=changed, dated=True)
+                await self._judge(email, winner, moved=True, changed=changed, dated=True, by_pair=True)
             else:
+                if not stays:
+                    await self._hand_over(email, set(), by_pair=True)
                 removed = await self.processor.remove_user_access_to_connector(
                     self.connector_id, email, also=sorted(self._link_users.get(email, ())))
                 reused[email] = _holder_value(holders) if stays else []
@@ -914,15 +945,21 @@ class SourceAccounts:
         if spans != before:
             self._seen.setdefault(bucket, {})[email] = spans
             changed.add(bucket)
-        if winner is None:
-            if self._shared.get(bucket, {}).pop(email, None) is not None:
-                changed.add(bucket)
+        if winner is None and self._shared.get(bucket, {}).pop(email, None) is not None:
+            changed.add(bucket)
         retired = self._retired.setdefault(bucket, {})
         if (still := sorted((self._retired_of(email) | set(spans) | holders) - (winner or set()))) != retired.get(email, []):
             retired[email] = still
             changed.add(bucket)
         self._pending.discard(email)
         return rewrite
+
+    async def _hand_over(self, email: str, live: set[str], *, by_pair: bool) -> None:
+        """Before an address goes to ``live`` (empty: to nobody), and before anything of the change is noted. A failure
+        raises: nothing is saved then, so what next says who holds the address makes the change again. ``by_pair``: the source
+        names ``live`` now (``before_grants``); a listing may be one an earlier run left open, and one of them gone since."""
+        if self.on_hand_over is not None:
+            await self.on_hand_over(email, live, revive=by_pair)
 
     def _retired_of(self, email: str) -> set[str]:
         return set(self._retired.get(_bucket(email), {}).get(email) or ())
@@ -938,10 +975,13 @@ class SourceAccounts:
         linked = self._linked.get(bucket, {}).get(email)
         return set(self._shared.get(bucket, {}).get(email) or ()) or ({linked} if linked else set())
 
-    async def _judge(self, email: str, live: set[str], *, moved: bool, changed: set[int], dated: bool = False) -> None:
+    async def _judge(self, email: str, live: set[str], *, moved: bool, changed: set[int], dated: bool = False,
+                     by_pair: bool = False) -> None:
         """Note that ``live`` are listed with ``email``; when the address ``moved`` (the caller holds the grant fence),
         first take the earlier accounts' grants from its PipesHub user, fail-closed. Unless ``dated``, the source said
         who holds the address now, so the times it was shown with earlier are settled and go."""
+        if moved:
+            await self._hand_over(email, live, by_pair=by_pair)
         bucket = _bucket(email)
         if not dated and self._seen.get(bucket, {}).pop(email, None) is not None:
             changed.add(bucket)
@@ -1157,6 +1197,11 @@ class SourceAccounts:
         holder = self._holder(email.lower())
         return _holder_set(holder) if holder is not None else set()
 
+    def other_id(self, email: str, account: str) -> str | None:
+        """For a loaded bucket: the second id noted for ``account`` at a re-used address (``note_other_ids``)."""
+        email = email.lower()
+        return self._other.get(_bucket(email), {}).get(email, {}).get(account)
+
     def _holder(self, email: str) -> str | list[str] | None:
         part = self._reused.get(_bucket(email), {})
         return part[email] if email in part else self._legacy.get(email)
@@ -1277,3 +1322,20 @@ class SourceAccountGraph:
         await tx_store.batch_upsert_nodes(
             [{"id": d.get("_key") or d.get("id"), "state": "withdrawn", "updatedAtTimestamp": now} for d in stored], ACCOUNTS)
         await self.relink(tx_store, sorted({e for d in stored for e in (d.get("email"), *(d.get("previousEmails") or [])) if e}))
+
+    async def hand_over(self, tx_store: "TransactionStore", address: str, live: set[str], *, revive: bool) -> None:
+        """``address`` belongs to the accounts ``live`` from now on (none: to nobody). Every other account stored with it links
+        nobody any more (``withdrawn``), also one that left the source long ago and was never withdrawn: once the others are
+        gone it would be the only one with the address. One of ``live`` that was withdrawn links again only with ``revive``; else
+        it stays as stored, and a listing that shows it sets its state. An account that has another address by now, also one
+        that got it after it was read here, keeps its state."""
+        holders = {self.node_id(sid) for sid in live}
+        here = {node: a.get("state") for a in await tx_store.get_nodes_by_field_in(ACCOUNTS, "email", [address], raise_on_error=True)
+                if (node := a.get("_key") or a.get("id")) == self.node_id(a.get("sourceUserId"))}
+        for node, state in sorted(here.items()):
+            if node not in holders and state != "withdrawn":
+                await tx_store.set_source_account_state_if(node, "withdrawn", {"email": address})
+            elif node in holders and state == "withdrawn" and revive:
+                await tx_store.set_source_account_state_if(node, "unlisted", {"email": address, "state": "withdrawn"})
+        if here:    # also when the states were written already: a try that failed in between may have left the link
+            await self.relink(tx_store, [address])

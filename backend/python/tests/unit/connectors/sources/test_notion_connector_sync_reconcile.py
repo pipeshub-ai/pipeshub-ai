@@ -1,6 +1,7 @@
 """Notion connector: reconciliation with the source, checkpoint safety, capability checks, token refresh,
 revisions and the workspace (sync side)."""
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,6 +14,12 @@ from app.connectors.core.base.connector.source_user_listing import (
     SourceUserListing,
 )
 from app.connectors.core.registry.connector_builder import CommonFields
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    note_unread_parts,
+    unread_parts,
+)
 from app.connectors.sources.notion.connector import (
     NotionConnector,
     _DatabaseUnavailable,
@@ -23,6 +30,8 @@ from app.models.blocks import Block, BlockSubType, BlockType, DataFormat
 from app.models.entities import Record, RecordType
 from app.services.notification.types import NotificationType
 from app.sources.client.notion.notion import NotionRESTClientViaOAuth
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_event_absent, logged_line
 from tests.unit.connectors.sources.test_notion_connector import (
     _make_api_response,
     _make_connector,
@@ -173,6 +182,35 @@ async def test_users_some_without_email_keep_only_their_own_access() -> None:
     assert conn._sync_incomplete is False
 
 
+@pytest.mark.asyncio
+async def test_a_run_whose_listing_did_not_finish_is_not_logged_as_a_success(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    conn = _connector_with(MagicMock())
+    conn.logger = logging.getLogger("test.notion")
+    for step in (
+        "drop_authenticator_link_if_listed", "_assert_required_capabilities", "_ensure_workspace_from_bot", "_create_workspace_record_group",
+        "_sync_users", "_register_authenticated_identity", "_sync_objects_by_type", "_refresh_touched_data_sources",
+        "_sweep_placeholder_records", "_retire_leftover_database_records",
+    ):
+        setattr(conn, step, AsyncMock())
+    conn._load_access_mode = AsyncMock(return_value=False)
+    conn._list_visible_objects = AsyncMock(return_value=None)
+
+    with patch("app.connectors.sources.notion.connector.load_connector_filters", AsyncMock(return_value=(MagicMock(), MagicMock()))):
+        bind_run_stats(SyncRunStats())
+        await conn._run_sync_once()
+        assert unread_parts() == 2, "the pages and the data sources"
+        logged_line(caplog.records, logging.INFO, "✅ Notion sync finished in part: parts not read 2")
+        assert_event_absent(caplog.records, "✅ Notion sync completed successfully")
+        caplog.clear()
+
+        conn._reconcile_with_source = AsyncMock()
+        bind_run_stats(SyncRunStats())
+        await conn._run_sync_once()
+        assert unread_parts() == 0
+        logged_line(caplog.records, logging.INFO, "✅ Notion sync completed successfully")
+
+
 # ---- search walk: watermark and checkpoint ------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -211,8 +249,92 @@ async def test_failed_page_is_not_saved_and_holds_the_checkpoint() -> None:
     assert conn._failed_pages == {"b"} and conn.full_sync_coverage().complete is False
 
 
+# ---- what a run reports: a walk from a checkpoint is not a failure --------------------------------------
+
+def _run_shows_incomplete(conn: NotionConnector) -> bool:
+    """What the sync runner shows for a run that is not a full sync (``sync_runner._sync_run``)."""
+    coverage = conn.full_sync_coverage()
+    return not coverage.complete if coverage.read_failed is None else coverage.read_failed
+
+
+@pytest.mark.asyncio
+async def test_a_clean_walk_from_a_checkpoint_is_not_shown_as_incomplete(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    ds = MagicMock()
+    ds.search = AsyncMock(return_value=_search([_page("a", "2026-01-02T10:00:00.000Z")]))
+    conn = _connector_with(ds)
+    conn.logger = logging.getLogger("test.notion")
+    conn.pages_sync_point.read_sync_point = AsyncMock(return_value={"last_sync_time": OLD})
+    await conn._sync_objects_by_type("page")
+    conn._report_incomplete_reasons()
+    coverage = conn.full_sync_coverage()
+    assert coverage.complete is False, "a full sync from a checkpoint still must not unlink what it did not read"
+    assert coverage.read_failed is False and _run_shows_incomplete(conn) is False
+    assert conn.last_sync_summary is None
+    assert_event_absent(caplog.records, "notion.sync.part_unread")
+
+
+@pytest.mark.asyncio
+async def test_a_page_unread_in_a_walk_from_a_checkpoint_is_shown_with_its_reason(caplog) -> None:
+    caplog.set_level(logging.INFO)
+    ds = MagicMock()
+    ds.search = AsyncMock(return_value=_search([_page("a", "2026-01-02T10:00:00.000Z"),
+                                                _page("b", "2026-01-02T09:00:00.000Z")]))
+    conn = _connector_with(ds)
+    conn.logger = logging.getLogger("test.notion")
+    conn.pages_sync_point.read_sync_point = AsyncMock(return_value={"last_sync_time": OLD})
+
+    async def attachments(page_id: str, url: str = "") -> tuple[list, dict]:
+        if page_id == "b":
+            raise RuntimeError("HTTP 429 after retries")
+        return [], {}
+
+    conn._fetch_page_attachments_and_comments = attachments
+    await conn._sync_objects_by_type("page")
+    conn._report_incomplete_reasons()
+    coverage = conn.full_sync_coverage()
+    assert coverage.complete is False and coverage.read_failed is True and _run_shows_incomplete(conn) is True
+    reason = "Some changed pages could not be read in full."
+    assert conn.last_sync_summary == {"skipped": reason}, "the connector's card shows it"
+    fields = log_record_fields(logged_line(caplog.records, logging.WARNING, "notion.sync.part_unread"))
+    assert (fields["reason"], fields["count"]) == (reason, 1)
+
+
+def test_a_reason_met_more_than_once_is_counted_on_the_card() -> None:
+    conn = _make_connector()
+    conn._mark_incomplete("The comments of some pages could not be checked again.")
+    conn._mark_incomplete("The comments of some pages could not be checked again.")
+    conn._mark_incomplete("Notion's list of workspace members stopped before the end.")
+    conn._report_incomplete_reasons()
+    assert conn.last_sync_summary == {"skipped": (
+        "The comments of some pages could not be checked again. (2 times) "
+        "Notion's list of workspace members stopped before the end."
+    )}
+
+
+@pytest.mark.asyncio
+async def test_a_first_walk_that_read_everything_is_complete() -> None:
+    ds = MagicMock()
+    ds.search = AsyncMock(return_value=_search([_page("a")]))
+    conn = _connector_with(ds)
+    await conn._sync_objects_by_type("page")
+    coverage = conn.full_sync_coverage()
+    assert coverage.complete is True and coverage.read_failed is False
+
+
+def test_a_new_run_forgets_the_last_runs_checkpoint_walk_and_reasons() -> None:
+    conn = _make_connector()
+    conn._walked_from_checkpoint = True
+    conn._mark_incomplete("Notion's list of workspace members stopped before the end.")
+    conn._forget_last_run()
+    coverage = conn.full_sync_coverage()
+    assert coverage.complete is True and coverage.read_failed is False
+    assert conn._incomplete_reasons == {}
+
+
 @pytest.mark.parametrize("response", [
     _search([], has_more=True, next_cursor="c1"),
+    _search([_page("a")], has_more=True, next_cursor=None),
     _search([_page("a")], request_status={"type": "incomplete", "incomplete_reason": "query_result_limit_reached"}),
 ])
 @pytest.mark.asyncio
@@ -223,7 +345,24 @@ async def test_incomplete_walk_does_not_move_the_checkpoint(response) -> None:
     conn.pages_sync_point.read_sync_point = AsyncMock(return_value={"last_sync_time": OLD})
     await conn._sync_objects_by_type("page")
     conn.pages_sync_point.update_sync_point.assert_not_awaited()
-    assert conn.full_sync_coverage().complete is False
+    coverage = conn.full_sync_coverage()
+    # A walk from a checkpoint that was cut short is a read failure, not just a partial walk by design.
+    assert (coverage.complete, coverage.read_failed) == (False, True)
+    assert conn._incomplete_reasons == {"Notion's list of changed pages stopped before the end.": 1}
+
+
+@pytest.mark.parametrize(("has_more", "next_cursor", "listed"), [
+    (False, None, {"a"}),  # the end of the list
+    (True, None, None),  # more follows but cannot be reached: cut short
+    (True, "c0", None),  # the cursor did not advance
+])
+@pytest.mark.asyncio
+async def test_the_visible_listing_is_whole_only_when_it_reaches_the_end(has_more, next_cursor, listed) -> None:
+    ds = MagicMock()
+    ds.search = AsyncMock(side_effect=[_search([_page("z")], has_more=True, next_cursor="c0"),
+                                       _search([_page("a")], has_more=has_more, next_cursor=next_cursor)])
+    found = await _connector_with(ds)._list_visible_objects("page")
+    assert (None if found is None else set(found) - {"z"}) == listed
 
 
 @pytest.mark.asyncio
@@ -339,11 +478,19 @@ async def test_reindex_deletes_a_page_notion_no_longer_shows() -> None:
 @pytest.mark.asyncio
 async def test_401_on_oauth_refreshes_once_and_reruns() -> None:
     conn = _make_connector()
-    conn._run_sync_once = AsyncMock(side_effect=[RuntimeError("Notion API error: HTTP 401: unauthorized"), None])
+
+    async def refused_after_a_gap() -> None:
+        if conn._run_sync_once.await_count == 1:
+            note_unread_parts()
+            raise RuntimeError("Notion API error: HTTP 401: unauthorized")
+
+    bind_run_stats(SyncRunStats())
+    conn._run_sync_once = AsyncMock(side_effect=refused_after_a_gap)
     conn._refresh_after_unauthorized = AsyncMock(return_value=True)
     conn.notify = AsyncMock()
     await conn.run_sync()
     assert conn._run_sync_once.await_count == 2
+    assert unread_parts() == 0, "the second attempt read everything"
     conn.notify.assert_not_awaited()
 
 
@@ -626,6 +773,7 @@ async def test_a_page_that_says_more_without_a_cursor_leaves_the_creator_unknown
     await conn._sync_users()
 
     assert conn._user_listing.presence(CREATOR) is Presence.UNKNOWN
+    assert conn._bot_ids_complete is False
 
 
 @pytest.mark.asyncio

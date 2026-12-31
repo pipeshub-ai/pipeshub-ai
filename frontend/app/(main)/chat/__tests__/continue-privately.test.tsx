@@ -47,7 +47,8 @@ describe('ContinuePrivately (SS3)', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Your own messages and the answers to them');
     expect(dialog.textContent).toContain('The sources and files of those answers that you can open');
-    expect(dialog.textContent).toContain("Other people's messages: each becomes a placeholder");
+    expect(dialog.textContent).toContain("Other people's messages and answers, where you can open all the sources the answer used");
+    expect(dialog.textContent).toContain("Other people's messages with a source that can't be checked, or that you can't open outside this conversation: each becomes a placeholder");
     expect(dialog.textContent).toContain('Tool results, reasoning and attachments');
     expect(dialog.textContent).not.toContain("workspace");
   });

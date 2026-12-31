@@ -112,6 +112,7 @@ import {
   namesARead,
   readNothingOf,
   sourcesReadOfRun,
+  withMemories,
   withAllNamed,
   withCallsCounted,
 } from '../domain/sources-read';
@@ -1885,12 +1886,11 @@ export class ExecutionService {
       run.runId,
     );
     const label = labelWithRead(await this.turnLabel(run, events, work), own);
-    const read =
-      own !== undefined &&
-      ((label.memories?.length ?? 0) > 0 ||
-        (await this.hasMemory(run.orgId, events, run.runId)))
-        ? { ...own, memories: true as const }
-        : own;
+    const read = withMemories(
+      own,
+      (label.memories?.length ?? 0) > 0 ||
+        (await this.hasMemory(run.orgId, events, run.runId)),
+    );
     const stored = read !== undefined ? { sourcesRead: read } : {};
     // Not known in full: nobody could be shown the kept answers, and a record's delete would not find them.
     const storable = (part: Record<string, unknown>): boolean =>
@@ -1959,7 +1959,22 @@ export class ExecutionService {
           null,
       );
     }
+    // A call that failed without a record counts as one that names nothing, like one with a record.
+    const own = events.filter((event) => event.runId === runId);
+    if (new AttemptMarks().note(own).failedUnrecorded) children.push(null);
     return sourcesReadOfRun(events, runId, children);
+  }
+
+  /**
+   * For an ended run whose answer was kept before its lists said so (`SourcesRead.memories`): whether a memory reached
+   * it. Yes for one whose journal is gone; rejects when that can't be read now. A run this service doesn't have is an
+   * ordinary chat's, which is given no memory: a run's own record goes only when its whole org is erased, chats too
+   * (a chat's erasure and the retention sweep keep it), and is carried with its chat to another store or a backup.
+   */
+  async memoryReached(orgId: string, runId: string): Promise<boolean> {
+    if ((await this.store.get(orgId, runId)) === null) return false;
+    const events = await this.runEvents(orgId, runId);
+    return events.length === 0 || (await this.hasMemory(orgId, events, runId));
   }
 
   /** Whether a memory reached `runId` or a sub-agent of it; yes where that can't be read. */
@@ -2582,7 +2597,9 @@ export class ExecutionService {
       after = read[read.length - 1]?.seq ?? last.seq;
     }
     return (
-      marks.lacking || this.childrenLackReads(orgId, seen, 0, namesNothing)
+      marks.lacking ||
+      marks.failedUnrecorded ||
+      this.childrenLackReads(orgId, seen, 0, namesNothing)
     );
   }
 
@@ -2596,16 +2613,40 @@ export class ExecutionService {
       for (const child of spawnedChildren(events, parent)) {
         if (depth >= MAX_LABEL_CHILD_DEPTH) return true;
         const own = await this.runEvents(orgId, child);
+        const marks = new AttemptMarks().note(own);
         if (
           mayLackReads(own) ||
           (namesNothing && namesARead(own)) ||
-          new AttemptMarks().note(own).lacking ||
+          marks.lacking ||
+          marks.failedUnrecorded ||
           (await this.childrenLackReads(orgId, own, depth + 1, namesNothing))
         )
           return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Whether memory reached any run of the conversation (`memoryHolders`: kept memories, the pre-run packet, recall):
+   * its turns can carry what it gave them, whatever a later run's own label says. Read in full, payloads resolved;
+   * rejects when the journal cannot be read.
+   */
+  async sessionMemoryReached(
+    orgId: string,
+    sessionId: string,
+  ): Promise<boolean> {
+    for (let after = 0; ;) {
+      const from = after;
+      const page = await this.journals.readResolved(() =>
+        this.journal.readStream(orgId, sessionId, from, MAX_JOURNAL_PAGE),
+      );
+      const runs = new Set(page.flatMap(({ runId }) => runId ?? []));
+      if ([...runs].some((runId) => memoryHolders(page, runId).length > 0))
+        return true;
+      if (page.length < MAX_JOURNAL_PAGE) return false;
+      after = page[page.length - 1]?.seq ?? after;
+    }
   }
 
   /** A stream's whole journal, paged. */

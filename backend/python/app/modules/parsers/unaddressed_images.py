@@ -15,7 +15,9 @@ if TYPE_CHECKING:
 # text and not an image (``image_references.extract_and_replace_images``).
 _NOT_A_MISSING_ADDRESS = ("http://", "https://", "data:", "[unknown reference:")
 
-_HTML_IMAGE_LABEL = re.compile(r'<img\b[^>]*\balt="(Image_\d+)"', re.IGNORECASE)
+# The run stops at "<" as well as ">", so tags that are never closed do not each read the rest of the text (quadratic, in
+# one call that holds the GIL). No labelled tag is missed: ``extract_and_replace_images`` writes "<" in a value as "&lt;".
+_HTML_IMAGE_LABEL = re.compile(r'<img\b[^<>]*\balt="(Image_\d+)"', re.IGNORECASE)
 
 
 def lacks_web_address(url: str) -> bool:
@@ -28,8 +30,10 @@ def _drawn_images(markdown: str) -> set[str]:
     """The labels in *markdown* a reader sees as images: not a code sample's, in a table cell or a list as anywhere else."""
     from markdown_it import MarkdownIt  # noqa: PLC0415
 
+    from app.modules.parsers.markdown.inline_html import with_linear_inline_html
+
     drawn: set[str] = set()
-    for block in MarkdownIt("commonmark").enable("table").parse(markdown):
+    for block in with_linear_inline_html(MarkdownIt("commonmark").enable("table")).parse(markdown):
         for token in (block, *(block.children or ())):
             if token.type == "image":
                 drawn.add(token.content)

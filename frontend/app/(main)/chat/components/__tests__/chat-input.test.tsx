@@ -63,13 +63,20 @@ const org = vi.hoisted(() => ({
   value: { org: null as null | { shortName?: string; registeredName?: string }, logoUrl: null },
   calls: 0,
 }));
-vi.mock('@/chat/api', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  fetchOrgWithLogo: () => {
-    org.calls += 1;
-    return Promise.resolve(org.value);
-  },
-}));
+vi.mock('@/app/(main)/workspace/general/use-org', async () => {
+  const { useEffect, useState } = await import('react');
+  return {
+    useOrg: (wanted: boolean) => {
+      const [data, setData] = useState<unknown>();
+      useEffect(() => {
+        if (!wanted) return;
+        org.calls += 1;
+        void Promise.resolve(org.value).then((read) => setData(read.org ?? undefined));
+      }, [wanted]);
+      return { data: wanted ? data : undefined };
+    },
+  };
+});
 
 vi.mock('@/chat/streaming', () => ({
   cancelStreamForSlot: (...args: unknown[]) => streaming.cancelStreamForSlot(...args),
@@ -221,6 +228,7 @@ import { DRAFT_SAVE_DEBOUNCE_MS } from '@/chat/hooks/use-composer-draft';
 import { loadDraft, saveDraft } from '@/chat/utils/composer-draft';
 import { giveBackText } from '@/chat/utils/queued-send';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
+import { editQueued, heldSendsOf, queueOf, queueSend } from '@/chat/utils/queued-send';
 import type { AttachmentRef } from '@/chat/types';
 import { ChatApi } from '@/chat/api';
 import { useBuiltinResults } from '@/chat/builtin-results';
@@ -254,6 +262,7 @@ beforeEach(() => {
   useChatStore.setState(initialChatState, true);
   useChatStore.setState({ settings: { ...initialChatState.settings, queryMode: 'chat' } });
   useToastStore.setState({ toasts: [] });
+  window.sessionStorage.clear();
   router.push.mockReset();
   streaming.cancelStreamForSlot.mockReset();
   streaming.streamRegenerateForSlot.mockReset();
@@ -491,6 +500,22 @@ describe('ChatInput — typing and sending', () => {
       expect(toastTitles()).toContain("Couldn't add this to the running task. Send it again when the task finishes.");
     });
 
+    it('a refusal that comes when the next message is typed already: that one stays, the refused one waits above it for Retry', async () => {
+      const answer = deferred<{ status: 'refused'; code: null }>();
+      steering.steerRunningTask.mockReturnValueOnce(answer.promise);
+      const slotId = startStreamingSlot({ durableRun });
+      renderInput();
+      type('One more thing');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      type('and then');
+
+      await act(async () => answer.resolve({ status: 'refused', code: null }));
+      expect(composer().value).toBe('and then');
+      expect(useChatStore.getState().slots[slotId]?.queue).toMatchObject([
+        { query: 'One more thing', failed: "Couldn't add this to the running task. Send it again when the task finishes." },
+      ]);
+    });
+
     it('sends it as the next turn when the task ended meanwhile', async () => {
       steering.steerRunningTask.mockResolvedValueOnce({ status: 'not_active' });
       startStreamingSlot({ durableRun });
@@ -725,6 +750,25 @@ describe('ChatInput — typing and sending', () => {
     expect(useChatStore.getState().slots[slotId].composerHasText).toBe(true);
   });
 
+  it('has its file back too, and the caret behind it, to go on typing', async () => {
+    const slotId = startStreamingSlot();
+    useChatStore.getState().updateSlot(slotId, { convId: 'conv-queue' });
+    const file = { recordId: 'r1', recordName: 'q3.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' };
+    const { onSend } = renderInput({ queueDuringRun: true, persistDraft: true });
+    // The keyboard of a phone stays up while the pencil is tapped.
+    act(() => composer().focus());
+    act(() => {
+      queueSend(slotId, { query: 'What changed in Q3', attachments: [file] });
+      editQueued(slotId, queueOf(useChatStore.getState().slots[slotId])[0].clientMessageId);
+    });
+    expect(composer().value).toBe('What changed in Q3');
+    expect(screen.getByText('q3.pdf')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(composer()));
+    type('What changed in Q3 this year');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('What changed in Q3 this year', [file], undefined);
+  });
+
   it('puts a question given back before what was typed since, and only once an edit is over', () => {
     const slotId = startStreamingSlot({ isStreaming: false });
     renderInput();
@@ -741,7 +785,7 @@ describe('ChatInput — typing and sending', () => {
     giveBack('Refused during the edit');
     expect(composer().value).toBe('Original question');
     fireEvent.keyDown(composer(), { key: 'Escape' });
-    expect(composer().value).toBe('Refused during the edit');
+    expect(composer().value).toBe('Refused during the edit\nRefused question\nTyped since');
   });
 
   it('lets a follow-up through once the stopped run is winding down', () => {
@@ -841,6 +885,108 @@ describe('ChatInput — typing and sending', () => {
       input.mockRestore();
       slots.ComposerField = ownField;
     }
+  });
+
+  describe('a message that needs a look-up first', () => {
+    /** The first try asks and sends nothing; `answered` is the look-up coming back, which tries again. */
+    function withLookUp() {
+      const plain = chatSlots.useComposerInput;
+      const look = { answered: () => {}, done: false };
+      const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({
+        ...plain(opts),
+        resolveSend: (text, tryAgain) => {
+          if (look.done) return { text };
+          look.answered = () => {
+            look.done = true;
+            tryAgain();
+          };
+          return null;
+        },
+      }));
+      return { look, input };
+    }
+    function openChat(convId: string) {
+      const store = useChatStore.getState();
+      const slotId = store.createSlot(convId);
+      act(() => {
+        store.updateSlot(slotId, { isInitialized: true });
+        store.setActiveSlot(slotId);
+      });
+      return slotId;
+    }
+
+    it('goes by itself when the look-up is back, in a chat, in a new one, and in a new one that gets its slot meanwhile', async () => {
+      for (const chat of ['conv-1', null, 'slot meanwhile']) {
+        const { look, input } = withLookUp();
+        try {
+          if (chat === 'conv-1') openChat(chat);
+          else act(() => useChatStore.getState().clearActiveSlot());
+          const { onSend, unmount } = renderInput();
+          type('ask @someone');
+          fireEvent.keyDown(composer(), { key: 'Enter' });
+          expect(onSend).not.toHaveBeenCalled();
+          if (chat === 'slot meanwhile') act(() => useChatStore.getState().setActiveSlot(useChatStore.getState().createSlot(null)));
+
+          await act(async () => look.answered());
+          expect(onSend).toHaveBeenCalledExactlyOnceWith('ask @someone', undefined, undefined);
+          unmount();
+        } finally {
+          input.mockRestore();
+        }
+      }
+    });
+
+    it('never goes out in a chat opened meanwhile, even before the box holds that chat\'s own text', async () => {
+      for (const from of ['conv-1', null]) {
+        const { look, input } = withLookUp();
+        try {
+          if (from) openChat(from);
+          else act(() => useChatStore.getState().clearActiveSlot());
+          const { onSend, unmount } = renderInput();
+          type('ask @someone');
+          fireEvent.keyDown(composer(), { key: 'Enter' });
+          // The other chat, and the look-up's answer, in one moment.
+          await act(async () => {
+            const store = useChatStore.getState();
+            const slotId = store.createSlot('conv-2');
+            store.updateSlot(slotId, { isInitialized: true });
+            store.setActiveSlot(slotId);
+            look.answered();
+          });
+          expect(onSend).not.toHaveBeenCalled();
+          unmount();
+        } finally {
+          input.mockRestore();
+        }
+      }
+    });
+
+    it('never sends the unfinished text of a chat opened meanwhile, and is still in its own box', async () => {
+      const { look, input } = withLookUp();
+      // An unsent text is kept per chat for the person signed in.
+      allowChatDraftWrites();
+      useAuthStore.setState({ user: { id: 'u1' } });
+      try {
+        const first = openChat('conv-1');
+        const { onSend } = renderInput({ persistDraft: true });
+        type('ask @someone');
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+
+        openChat('conv-2');
+        type('half a thou');
+        await act(async () => look.answered());
+        expect(onSend).not.toHaveBeenCalled();
+        expect(composer().value).toBe('half a thou');
+
+        act(() => useChatStore.getState().setActiveSlot(first));
+        expect(composer().value).toBe('ask @someone');
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('ask @someone', undefined, undefined);
+      } finally {
+        input.mockRestore();
+        useAuthStore.setState({ user: null, accessToken: null });
+      }
+    });
   });
 
   it('clears the box once a confirmed send lands on an untouched draft', async () => {
@@ -1808,7 +1954,10 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       }
     });
 
-    it.each([['none', ''], ['the first', 'First\n']])('has each question once that came back during an edit and after the chat was left, with %s in the draft already', (_label, saved) => {
+    it.each([
+      ['none', '', 'First\nSecond\nThird\nTyped before'],
+      ['the first', 'First\n', 'Second\nThird\nFirst\nTyped before'],
+    ])('has each question once that came back during an edit and after the chat was left, with %s in the draft already', (_label, saved, kept) => {
       const key = 'pipeshub-chat-draft:u1:-:conv-1';
       window.localStorage.clear();
       allowChatDraftWrites();
@@ -1824,9 +1973,9 @@ describe('ChatInput — regenerate and edit a previous message', () => {
         act(() => giveBackText(slotId, 'Second'));
         act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
         act(() => giveBackText(slotId, 'Third'));
-        expect(loadDraft(key)).toBe('Third\nSecond\nFirst\nTyped before');
+        expect(loadDraft(key)).toBe(kept);
         act(() => useChatStore.setState({ activeSlotId: slotId }));
-        expect(composer().value).toBe('Third\nSecond\nFirst\nTyped before');
+        expect(composer().value).toBe(kept);
       } finally {
         useAuthStore.setState({ user: null });
         window.localStorage.clear();
@@ -2033,6 +2182,25 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       // No longer an edit: the same words and files go as a question of their own.
       fireEvent.keyDown(composer(), { key: 'Enter' });
       expect(onSend).toHaveBeenCalledWith('Edited question', [ref('rec-a'), ref('rec-c')], undefined);
+    });
+
+    it("puts a refused edit's words before the text the reader had in the box, and its files after theirs", async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-mine')), onDeleteFile: vi.fn() });
+      await act(async () => pick(pdf()));
+      type('half a follow-up');
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3', text: 'Original question', appliedFilters: LOST, attachments: [ref('rec-a')],
+        });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(composer().value).toBe('Edited question\nhalf a follow-up');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      expect(onSend).toHaveBeenCalledWith('Edited question\nhalf a follow-up', [ref('rec-mine'), ref('rec-a')], undefined);
     });
 
     it('counts the stored files toward the limit of ten', () => {
@@ -4098,6 +4266,49 @@ describe('ChatInput — SLASH1 /commands', () => {
     await act(async () => {});
     expect(onSend).toHaveBeenCalledWith('/triage INC-1');
   });
+
+  it('ones that wait for a task are never sent in a chat opened meanwhile: they wait their turn in their own, beside a text typed there', async () => {
+    const slotId = startStreamingSlot({ durableRun: { agentId: 'agent-1', sessionId: 'conv-1', runId: 'run-1' } });
+    const { onSend } = renderInput();
+    for (const command of ['/triage INC-1', '/triage INC-2']) {
+      type(command);
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      await act(async () => {});
+    }
+    type('and then');
+
+    const store = useChatStore.getState();
+    act(() => {
+      const other = store.createSlot('conv-2');
+      store.updateSlot(other, { isInitialized: true });
+      store.setActiveSlot(other);
+    });
+    act(() => store.updateSlot(slotId, { isStreaming: false }));
+    await act(async () => {});
+    expect(onSend).not.toHaveBeenCalled();
+    expect(useChatStore.getState().slots[slotId]?.queue?.map((q) => q.query)).toEqual(['/triage INC-1', '/triage INC-2']);
+  });
+
+  it('a command, and a message its task refused, are kept for their chat when that is dropped from memory meanwhile', async () => {
+    const answer = deferred<{ status: 'refused'; code: null }>();
+    steering.steerRunningTask.mockReset();
+    steering.steerRunningTask.mockReturnValueOnce(answer.promise);
+    const slotId = startStreamingSlot({ durableRun: { agentId: 'agent-1', sessionId: 'conv-1', runId: 'run-1' } });
+    const { onSend } = renderInput();
+    for (const text of ['/triage INC-1', 'Also check 2025']) {
+      type(text);
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      await act(async () => {});
+    }
+
+    act(() => useChatStore.getState().evictSlot(slotId));
+    await act(async () => answer.resolve({ status: 'refused', code: null }));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(heldSendsOf('conv-1')).toMatchObject([
+      { query: '/triage INC-1' },
+      { query: 'Also check 2025', failed: "Couldn't add this to the running task. Send it again when the task finishes." },
+    ]);
+  });
 });
 
 describe('ChatInput — keeping an unsent message', () => {
@@ -4187,6 +4398,21 @@ describe('ChatInput — keeping an unsent message', () => {
     pause();
 
     expect(loadDraft(KEY_CONV_1)).toBe('Which vendors renew in Q4?');
+  });
+
+  it('a send refused after another chat was opened is the draft of the chat it was asked in', async () => {
+    openConversation('conv-1');
+    let finishSend!: (ok: boolean) => void;
+    renderInput({ persistDraft: true, onSend: vi.fn(() => new Promise<boolean>((resolve) => (finishSend = resolve))) });
+    type('Asked in the first chat');
+    fireEvent.click(sendButton());
+    act(() => openConversation('conv-2'));
+    await act(async () => finishSend(false));
+    pause();
+
+    expect(composer().value).toBe('');
+    act(() => openConversation('conv-1'));
+    expect(composer().value).toBe('Asked in the first chat');
   });
 
   it('keeps the message across a reload of the page', () => {
@@ -5155,6 +5381,85 @@ describe('ChatInput — quote selected text', () => {
       undefined,
       undefined,
     );
+  });
+
+  it('has the message that was being written back, with its quote, once the edit is cancelled or sent', () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-1');
+    store.updateSlot(slotId, { isInitialized: true });
+    store.setActiveSlot(slotId);
+    const { onSend } = renderInput();
+    const edit = (messageId: string, text: string) =>
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId, text });
+      });
+    const mine = () => [composer().value, screen.queryByTestId('quoted-excerpt-chip')?.textContent?.includes('the SLA is 99.9%')];
+    act(() => {
+      useCommandStore.getState().dispatch('showQuoteBar', { text: 'the SLA is 99.9%' });
+    });
+    type('half a follow-up');
+
+    edit('msg-3', 'Original question');
+    expect(mine()).toEqual(['Original question', undefined]);
+    // On to another question's pencil: that one's text is not the person's own either.
+    edit('msg-5', 'A later question');
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(mine()).toEqual(['half a follow-up', true]);
+
+    edit('msg-3', 'Original question');
+    type('Original question, put better');
+    fireEvent.click(sendButton());
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(slotId, 'msg-3', undefined, undefined, {
+      query: 'Original question, put better',
+    });
+    expect(mine()).toEqual(['half a follow-up', true]);
+    fireEvent.click(sendButton());
+    expect(onSend).toHaveBeenCalledWith(formatQuotedSelection('the SLA is 99.9%', 'half a follow-up'), undefined, undefined);
+  });
+
+  it('takes a refused message back on a line of its own; one that comes during an edit waits for its end', () => {
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-1');
+    store.updateSlot(slotId, { isInitialized: true });
+    store.setActiveSlot(slotId);
+    renderInput();
+    const giveBack = (composerRestore: string) => act(() => useChatStore.getState().updateSlot(slotId, { composerRestore }));
+    act(() => composer().focus());
+    giveBack('line 4');
+    expect(composer().value).toBe('line 4\n');
+    type('line 4\nline 6');
+    giveBack('line 5');
+    expect(composer().value).toBe('line 4\nline 5\nline 6');
+
+    type('half a follow-up');
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    giveBack('line 7');
+    expect(composer().value).toBe('Original question');
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(composer().value).toBe('line 7\nhalf a follow-up');
+  });
+
+  it('takes a message that came back to a chat opened during an edit into the box there', () => {
+    useAuthStore.setState({ user: { id: 'u1' } });
+    const store = useChatStore.getState();
+    const [first, second] = ['conv-1', 'conv-2'].map((convId) => {
+      const slotId = store.createSlot(convId);
+      store.updateSlot(slotId, { isInitialized: true });
+      return slotId;
+    });
+    store.setActiveSlot(first);
+    renderInput({ persistDraft: true });
+    type('half a follow-up');
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+    });
+    act(() => useChatStore.getState().updateSlot(second, { composerRestore: 'did not go' }));
+    act(() => useChatStore.getState().setActiveSlot(second));
+    expect(composer().value).toBe('did not go');
+    expect(useChatStore.getState().slots[second].composerRestore).toBeNull();
+    useAuthStore.setState({ user: null });
   });
 
   it('restores a stored quote when editing that question', () => {

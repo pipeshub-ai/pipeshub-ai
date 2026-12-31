@@ -32,8 +32,9 @@ describe('agent-harness journal store decorators: reads pass through', () => {
       expect(inner.lastSeq.calledOnceWithExactly('org-1', ['s-1', 's-2'], 'tx-1')).to.equal(true);
       expect(await store.readStream('org-1', 's-1', 3, 50)).to.equal(events);
       expect(inner.readStream.calledOnceWithExactly('org-1', 's-1', 3, 50)).to.equal(true);
-      expect(await store.readRun('org-1', 'run-1', 0, 10)).to.equal(events);
-      expect(inner.readRun.calledOnceWithExactly('org-1', 'run-1', 0, 10)).to.equal(true);
+      const options = { types: ['tool.intent'], tx: 'tx-1' };
+      expect(await store.readRun('org-1', 'run-1', 0, 10, options)).to.equal(events);
+      expect(inner.readRun.calledOnceWithExactly('org-1', 'run-1', 0, 10, options)).to.equal(true);
       expect(effect.called).to.equal(false);
       expect(inner.append.called).to.equal(false);
     });

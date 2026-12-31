@@ -138,12 +138,19 @@ export class SessionRepositoryService {
     await this.assertEngine(caller, scope.sessionId);
     await this.assertUsable(caller, repository);
     // Back with an owner whose choice a hand-over cleared: their workspace still holds the repository they cloned.
-    const held = cloned ? await this.heldRepository(scope) : null;
-    if (
-      held !== null &&
-      held.toLowerCase() !== githubRepository(repository.url)?.toLowerCase()
-    )
-      throw this.locked(held);
+    if (cloned) {
+      const held = await this.heldRepository(scope);
+      // No run still says which one: any choice could name another repository than the one the engine works in.
+      if (held === null)
+        throw refused(
+          'REPOSITORY_LOCKED',
+          "This chat's workspace already holds a repository that can't be confirmed. Start a new chat to choose one.",
+        );
+      if (
+        held.toLowerCase() !== githubRepository(repository.url)?.toLowerCase()
+      )
+        throw this.locked(held);
+    }
     await this.persist(
       caller.orgId,
       caller.actorId,

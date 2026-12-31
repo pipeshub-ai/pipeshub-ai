@@ -7,12 +7,14 @@ answers the same cases. Storage is the unit tests' fake: what is asked here is w
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.models.entities import ArtifactType
+from app.modules.agents.context.told_files import ToldFiles
 from app.modules.authz.chat_content_access import resolve_read_access
 from app.services.artifact_registry.access import (
     ARTIFACT_SHARE_GRANT,
@@ -25,6 +27,7 @@ from app.services.artifact_registry.gallery import (
 )
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.unit.services.artifact_registry.fakes import FakeBlobStore
 
 if TYPE_CHECKING:
@@ -280,3 +283,79 @@ async def a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(
                 _ = await read()
             assert not isinstance(failed.value, (AccessDeniedError, ArtifactNotFoundError))
     assert await w.opens(await copy(), w.maker)
+
+
+async def of_several_files_of_a_name_the_one_written_to_last_is_taken(w: SourceWorld) -> None:
+    async def write(artifact_id: str, content: bytes) -> None:
+        nonlocal now
+        now += 1000     # no two are written in one millisecond
+        with patch("app.services.artifact_registry.versioning.get_epoch_timestamp_in_ms", return_value=now):
+            _ = await w.registry.add_version(actor=w.maker, artifact_id=artifact_id, content=content)
+
+    async def taken() -> str:
+        return (await w.registry.resolve(actor=w.maker, ref="report.md", conversation_id=w.conversation)).artifact_id
+
+    several = [await w.make([]) for _ in range(7)]      # more than one page was once read, in no order
+    now = get_epoch_timestamp_in_ms()
+    for n in (4, 0, 6, 2):
+        await write(several[n], f"by {n}".encode())
+        assert await taken() == several[n]
+    assert await w.graph.update_node(several[2], C.RECORDS.value, {"isDeleted": True})
+    assert await taken() == several[6]
+
+
+async def a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(w: SourceWorld) -> None:
+    told = ToldFiles(this_run_only=True, run_ids=frozenset({"this-run"}))
+    turn = w.maker.model_copy(update={"run_id": "this-run"})
+
+    async def save(content: bytes) -> tuple[str, int]:
+        saved, _ = await w.registry.register_output(
+            actor=turn, name="report.md", artifact_type=ArtifactType.DOCUMENT, mime_type="text/markdown", content=content,
+            conversation_id=w.conversation, told=told,
+        )
+        w.artifacts.append(saved.artifact_id)
+        return saved.artifact_id, saved.version
+
+    others = [await w.make([]) for _ in range(6)]
+    own, first = await save(b"one")
+    others += [await w.make([]) for _ in range(6)]
+    assert own not in others and first == 1
+    assert await save(b"two") == (own, 2)
+    # Another turn writes to it: the next save makes a separate file, which is then the turn's own.
+    _ = await w.registry.add_version(actor=w.maker, artifact_id=own, content=b"theirs")
+    separate, first = await save(b"three")
+    assert separate not in {own, *others} and first == 1
+    assert await save(b"four") == (separate, 2)
+
+
+async def a_file_is_found_by_name_with_one_read_a_hundred(w: SourceWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reads that look the name up: one for a single file; for 300, four pages and one of when they were written."""
+    reads: list[str] = []
+
+    def counted(name: str) -> None:
+        read = getattr(w.graph, name)
+
+        async def counting(collection: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            reads.append(name)
+            return await read(collection, *args, **kwargs)
+
+        monkeypatch.setattr(w.graph, name, counting)
+
+    async def look_up() -> tuple[str, list[str]]:
+        reads.clear()
+        found = await w.registry._files_named(w.maker, "report.md", w.conversation, None, first_made=False)
+        return found[0].get("_key") or found[0]["id"], list(reads)
+
+    only = await w.make([])
+    counted("get_documents_paginated")
+    counted("get_nodes_by_field_in")
+    assert await look_up() == (only, ["get_documents_paginated"])
+    more = [w.id(f"more-{n:03}") for n in range(299)]
+    for collection in (C.ARTIFACTS.value, C.RECORDS.value):
+        doc = {k: v for k, v in (await w.graph.get_document(only, collection) or {}).items() if k not in ("_id", "_rev", "_key")}
+        assert await w.graph.batch_upsert_nodes(
+            [{**doc, "id": key, "externalRecordId": f"doc-{key}", "createdAtTimestamp": 1} if collection == C.RECORDS.value
+             else {**doc, "id": key, "versions": None} for key in more], collection,
+        )
+    w.artifacts.extend(more)
+    assert await look_up() == (only, ["get_documents_paginated"] * 4 + ["get_nodes_by_field_in"])

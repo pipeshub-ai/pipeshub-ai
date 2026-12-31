@@ -328,6 +328,29 @@ async def test_deletes_run_in_batches(store, monkeypatch) -> None:
     assert await live(store, A) == 0 and await postings(store, A) == 0 and await count_delta(store, A) == 0
 
 
+async def test_a_delete_spares_a_file_another_connector_joined_while_it_waited_for_a_row(store) -> None:
+    """The delete of everything that is c1's alone waits for a point somebody writes; c2 joins a file further down meanwhile."""
+    await store.upsert_points("records", [point(A, "p1", "r1", conn=["c1"]), point(A, "p2", "r2", conn=["c1"])])
+    only_c1 = await store.filter_collection(must={"orgId": A, "connectorIds": "c1"}, max_values={"connectorIds": 1})
+    writer = await store.env.admin()
+    try:
+        async with writer.transaction():
+            await writer.execute("SELECT 1 FROM retrieval.points WHERE org_id = $1 AND vrid = 'r1' FOR UPDATE", A)
+            deleting = asyncio.create_task(store.delete_points("records", only_c1))
+            waits = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%pgvector.delete_lock%'"
+            async with asyncio.timeout(30):
+                while not (await sql(store, waits))[0][0]:
+                    assert not deleting.done(), "the delete never waited"
+                    await asyncio.sleep(0.02)
+            await store.set_payload("records", {"connectorIds": ["c1", "c2"]}, flt(A, virtualRecordId="r2"))
+        await deleting
+    finally:
+        await writer.close()
+    kept = await sql(store, "SELECT p.vrid FROM retrieval.points p WHERE org_id = $1 AND NOT EXISTS "
+                            "(SELECT 1 FROM retrieval.point_tombstones t WHERE t.org_id = $1 AND t.point_sk = p.point_sk)", A)
+    assert [r["vrid"] for r in kept] == ["r2"]
+
+
 async def test_a_point_deleted_in_safe_mode_comes_back_when_written_again(store) -> None:
     await store.upsert_points("records", [point(A, "p1")])
     await store.delete_points("records", flt(A, virtualRecordId="r1"))

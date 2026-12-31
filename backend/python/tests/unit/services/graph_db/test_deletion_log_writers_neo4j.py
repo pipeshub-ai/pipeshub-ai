@@ -30,23 +30,29 @@ APP = Path(__file__).resolve().parents[4] / "app"
 PROVIDER = "services/graph_db/neo4j/neo4j_provider.py"
 #: Every module under app/ that runs a Cypher delete (``test_no_other_module_runs_a_cypher_delete`` keeps this true).
 LINK_KEYS = "services/graph_db/neo4j/link_keys.py"
-MODULES = (PROVIDER, LINK_KEYS, "services/graph_db/neo4j/kh_scope.py", "modules/named_entities/graph_ops.py",
-           "scripts/connector_deletion_integration_test.py")
+STEPS = "services/graph_db/neo4j/connector_delete.py"
+MODULES = (PROVIDER, LINK_KEYS, STEPS, "services/graph_db/neo4j/kh_scope.py", "modules/named_entities/graph_ops.py",
+           "scripts/connector_deletion_integration_test.py",
+           "services/graph_db/neo4j/ingest_rows.py", "services/graph_db/neo4j/push_rows.py")
 HELPER = "_cypher_log_deletion"
 SUBJECT_LABELS = frozenset({"Record", "RecordGroup", "App"})
 #: Constants a statement names a label with (``(s:{LINK_STATE_LABEL})``), read from their module so the value cannot drift.
 #: Any other f-string value in a label is built at run time.
 LABEL_CONSTANTS = {"LINK_STATE_LABEL": LINK_STATE_LABEL}
+_ONE_ROW = "a step of a connector delete: the connector has one row of its own, written before the first step (test_connector_delete_steps.py)"
 
 #: (module, function, variable) a delete statement removes that the scan cannot type, and why it is never a record, group or
 #: app. ``"*"`` covers every variable of the function's statements.
 NOT_A_SUBJECT: dict[tuple[str, str, str], str] = {
+    **{("services/graph_db/neo4j/ingest_rows.py", fn, "*"): "a custom source's own rows, not graph nodes"
+       for fn in ("delete_rows", "delete_uploads", "delete_sessions", "delete_source_page")},
+    ("services/graph_db/neo4j/push_rows.py", "delete_waiting", "*"): "a custom source's waiting rows, not graph nodes",
     (PROVIDER, "_taxonomy_aliases_go_with", "*"): "taxonomy alias nodes of a deleted taxonomy node",
     (PROVIDER, "_remove_duplicate_stage_states", "*"): "stage state nodes",
     (PROVIDER, "_remove_duplicate_sync_points", "*"): "sync point nodes",
     (PROVIDER, "remove_sync_point", "*"): "a sync point node",
     (PROVIDER, "_delete_type_docs_matching_record_keys", "*"): "type nodes with a deleted record's id",
-    (PROVIDER, "_sweep_orphan_type_docs_for_org", "*"): "type nodes no record links",
+    (PROVIDER, "sweep", "*"): "type nodes no record links (_sweep_orphan_type_docs_for_org)",
     (PROVIDER, "_delete_stage_states_by_connector_id", "*"): "stage state nodes",
     (PROVIDER, "delete_sync_points_by_connector_id", "*"): "sync point nodes",
     (PROVIDER, "_delete_blocks_where", "*"): "block nodes",
@@ -59,7 +65,9 @@ NOT_A_SUBJECT: dict[tuple[str, str, str], str] = {
     (PROVIDER, "reap_stale_external_app_relations", "*"): "app membership relationships, gathered into a list before the DELETE",
     (PROVIDER, "trim_deletion_log", "d"): "deletion log rows",
     (PROVIDER, "purge_deletion_log", "d"): "deletion log rows",
-    (PROVIDER, "_delete_connector_with_its_delete_handles", "h"): "the connector's delete handle nodes (its app is logged)",
+    (STEPS, "_drop_notes", "h"): "the notes of a connector's delete",
+    (STEPS, "_remove_page", "*"): _ONE_ROW,
+    (STEPS, "_remove_where", "n"): _ONE_ROW + "; and block nodes",
     (PROVIDER, "_delete_records_with_their_types", "t"): "the type nodes of the records the statement deletes and logs",
     (PROVIDER, "delete_records_recursive", "t"): "the type nodes of the records the statement deletes and logs",
     (PROVIDER, "delete_single_record", "t"): "the type nodes of the record the statement deletes and logs",

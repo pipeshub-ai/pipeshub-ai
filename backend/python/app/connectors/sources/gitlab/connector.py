@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from logging import WARNING, Logger
 from typing import TYPE_CHECKING, Any
 
+import requests
 from fastapi.responses import StreamingResponse
 
 from app.config.configuration_service import ConfigurationService
@@ -56,6 +57,7 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    generated_files_filter_field,
     include_paths_filter_field,
     pinned_revisions_filter_field,
 )
@@ -94,10 +96,18 @@ from app.utils.oauth_config import resolve_instance_url
 
 from .attachments import AttachmentsHelper
 from .comments import CommentsHelper
-from .constants import GITLAB_CLOUD_URL
+from .constants import (
+    CONNECTION_TEST_RETRIES,
+    CONNECTION_TEST_TIMEOUT_S,
+    GITLAB_CLOUD_URL,
+    INIT_USER_RETRIES,
+    INIT_USER_TIMEOUT_S,
+)
 from .deleted_work_items import ISSUES, MERGE_REQUESTS, DeletedWorkItems, DeletionChecks
+from .deletion_index import book_of
 from .filters import FiltersHelper
 from .issues import IssuesSync
+from .item_keys import ItemKeys
 from .listing import UpdateOrderedListing
 from .merge_requests import MergeRequestsSync
 from .projects import ProjectsSync
@@ -115,6 +125,11 @@ if TYPE_CHECKING:
     from app.models.permission import Permission
 
 _GITLAB_EXECUTOR_MAX_WORKERS = 8
+
+
+def _token_role(me: Any) -> tuple[bool, bool]:  # noqa: ANN401
+    """Whether the account the token signs in as is an administrator, and an auditor (GitLab leaves out a flag that is not set)."""
+    return bool(getattr(me, "is_admin", False)), bool(getattr(me, "is_auditor", False))
 
 
 class GitLabSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
@@ -269,6 +284,7 @@ class GitLabSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
             display_name="Index Test Files",
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=False,
         ))
+        .add_filter_field(generated_files_filter_field())
         .add_filter_field(CommonFields.enable_manual_sync_filter())
         .with_admin_access_required(True, personal_connector_type="GitLab Personal")
         .with_agent_support(False)
@@ -436,18 +452,20 @@ class GitLabConnector(BaseConnector):
         if self.data_source is None:
             return
         try:
-            me_res = await self.runtime.ds_call(self.data_source.get_user)
+            me_res = await self.runtime.ds_call(
+                self.data_source.get_user, max_retries=INIT_USER_RETRIES, _gitlab_timeout=INIT_USER_TIMEOUT_S,
+                _max_rate_limit_wait=0,
+            )
             if me_res.success and me_res.data is not None:
-                self._is_admin = bool(getattr(me_res.data, "is_admin", False))
-                self._is_auditor = bool(getattr(me_res.data, "is_auditor", False))
+                self._is_admin, self._is_auditor = _token_role(me_res.data)
                 uid = getattr(me_res.data, "id", None)
                 if isinstance(uid, int):
                     self._gitlab_user_id = uid
                     self._gitlab_user_addresses = fold_addresses(
                         (getattr(me_res.data, "email", None), getattr(me_res.data, "public_email", None)))
                     self.logger.info(
-                        "GitLab creator resolved: pipeshub_email=%r, gitlab_user_id=%s, is_admin=%s, is_auditor=%s",
-                        self.creator_email, self._gitlab_user_id, self._is_admin, self._is_auditor,
+                        "GitLab creator resolved: gitlab_user_id=%s, is_admin=%s, is_auditor=%s",
+                        self._gitlab_user_id, self._is_admin, self._is_auditor,
                     )
                     return
             self.logger.warning(
@@ -462,10 +480,16 @@ class GitLabConnector(BaseConnector):
             return False
         try:
             await self.runtime.refresh_token_if_needed()
-            response = await self.runtime.call_with_auth_retry(lambda: self.data_source.get_user())
+            response = await self.runtime.call_with_auth_retry(
+                lambda: self.data_source.get_user(max_retries=CONNECTION_TEST_RETRIES), timeout=CONNECTION_TEST_TIMEOUT_S,
+                max_rate_limit_wait=0,
+            )
             if response.success and response.data:
                 self.logger.info("GitLab connection test successful.")
                 return True
+            if isinstance(response.cause, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+                # No answer at all, which is an outage. requests has a ConnectionError of its own, unknown to is_source_outage.
+                raise ConnectionError(response.error) from response.cause
             # GitLabResponse keeps GitLab's status: raised, so an outage escapes below and anything else answers False.
             raise ApiCallError(
                 response.error or "GitLab answered no user",
@@ -498,6 +522,7 @@ class GitLabConnector(BaseConnector):
         self._token_account_read = True
         if not me_res.success or me_res.data is None:
             return
+        self._is_admin, self._is_auditor = _token_role(me_res.data)  # start-up may not have reached GitLab
         # `email` is the account's own address; `public_email` is all a restricted token sees.
         email = getattr(me_res.data, "email", None) or getattr(me_res.data, "public_email", None)
         source_user_id = getattr(me_res.data, "id", None)
@@ -515,6 +540,10 @@ class GitLabConnector(BaseConnector):
         if self._token_account_id is not None:
             return {self._token_account_id}
         return {str(self._gitlab_user_id)} if self._gitlab_user_id is not None else set()
+
+    def current_token_addresses(self, gitlab_id: str) -> set[str]:
+        """The addresses GitLab shows this run for the account the token signs in as; empty for any other id."""
+        return self._token_account_addresses if gitlab_id == self._token_account_id else set()
 
     def token_ids_known(self) -> bool:
         """Whether this run knows every GitLab id the token signs in as now and signed in as before."""
@@ -589,13 +618,14 @@ class GitLabConnector(BaseConnector):
         await self.drop_authenticator_link_if_listed()
         try:
             await self.repos.cancel_timestamp_backfill()
+            await self.bring_item_keys_in_line()
             self.sync_problems = []
             self.planned_pauses = set()
             self.deletion_checks.clear()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitLab sync")
             self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "gitlab", self.connector_id, self.logger
+                self.config_service, "gitlab", self.connector_id, self.logger, required=True
             )
             self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each project runs
             self._gitlab_included_group_paths = None
@@ -621,6 +651,12 @@ class GitLabConnector(BaseConnector):
                 # Only a walk that stopped on purpose and continues next run: the run is incomplete, but nothing went wrong.
                 self.logger.warning("GitLab sync paused: %s", e)
             raise
+
+    async def bring_item_keys_in_line(self) -> None:
+        """Before issues or merge requests are written (``ItemKeys``). First in a sync: it needs nothing from GitLab."""
+        keys = ItemKeys(self.data_entities_processor, self.connector_id, self.record_sync_point, self.logger)
+        if await keys.bring_in_line():
+            book_of(self).items.clear()     # the deletion check read what is stored before this
 
     async def run_incremental_sync(self) -> None:
         """Incremental sync delegates to the same full sync (GitLab handles deltas via checkpoints)."""

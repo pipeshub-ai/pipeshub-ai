@@ -96,7 +96,7 @@ def _stores(monkeypatch: pytest.MonkeyPatch) -> None:
         )]
 
     async def listing(_graph: object, context: EntityAccessContext, **_: object) -> EntityRecordPage:
-        return EntityRecordPage(records=[row] if context.app_ids else [], next_cursor=None)
+        return EntityRecordPage(records=[row] if context.app_ids else [], next_offset=None)
 
     monkeypatch.setattr(entity_discovery, "search_entities_for_user", hits)
     monkeypatch.setattr(entity_records, "count_accessible_entity_records", AsyncMock(

@@ -8,6 +8,8 @@ routers, so neither can import that.
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # annotations only: nothing is imported at run time
+    from collections.abc import Callable
+
     from app.config.configuration_service import ConfigurationService
     from app.config.providers.postgres_store import PostgresKeyValueStore
 
@@ -84,6 +86,12 @@ def db_org_limits() -> object:
     return None
 
 
+def settings_kept_per_org() -> bool:
+    """Whether this build keeps an org's settings under a key prefix of its own. A job that has no org bound cannot list such
+    settings across orgs, so it must find its orgs another way. Here settings belong to the whole install."""
+    return False
+
+
 def kv_key_binds_org(key: str) -> bool:
     """Whether the PostgreSQL key-value store binds the ambient org (``app.org_id``) while it reads or writes ``key`` (for a
     listing, the prefix it lists). This build's keys belong to the whole install, so it binds none."""
@@ -99,6 +107,14 @@ def check_runtime_settings() -> None:
     """
 
 
+def extra_file_types() -> "dict[str, Callable[[bytes], str]]":
+    """Files a build indexes besides the ones ``app/config/file_types.py`` lists: extension -> what writes such a file as
+    Markdown, which is then indexed like any .md. It runs in a worker thread, and raises ``UnsupportedFormatError`` with the
+    sentence people read for a file it does not take. An extension that table already reads stops the start. None here.
+    """
+    return {}
+
+
 def extra_edge_schemas() -> dict[str, dict[str, Any]]:
     """ArangoDB schemas (collection name -> schema) of edge collections this build adds to the shared edge registry in
     ``app.schema.node_schema_registry`` and to the edge collections ``ensure_schema`` creates. Here there are none.
@@ -112,6 +128,13 @@ def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:
     ``ensure_schema`` creates them on ArangoDB (each collection and its persistent indexes) and on Neo4j (a unique
     ``id`` constraint per collection, which keeps ``MERGE`` an index seek, and each declared index; a node keeps its
     key as ``id`` there, so a declared ``_key`` is indexed as ``id``). Here there are none."""
+    return {}
+
+
+def extra_record_describing_nodes() -> dict[str, tuple[tuple[str, ...], str]]:
+    """Document collections this build adds whose nodes only describe records, as the taxonomy's do: name -> (the edge
+    collections that run from such a node to its records, the key of their count in the answer of
+    ``delete_connector_instance``). A connector's delete takes the ones that describe no record any more. Here there are none."""
     return {}
 
 

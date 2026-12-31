@@ -59,6 +59,7 @@ SUPPORT: dict[str, str] = {
     "GET /api/v2/organizations/{organization_id}/users": r"^/api/v2/organizations/\d+/users(\.json)?$",
     "GET /api/v2/incremental/tickets/cursor": r"^/api/v2/incremental/tickets/cursor(\.json)?$",
     "GET /api/v2/tickets/{ticket_id}/comments": r"^/api/v2/tickets/\d+/comments(\.json)?$",
+    "GET /api/v2/ticket_fields": r"^/api/v2/ticket_fields(\.json)?$",
 }
 # Read when a record is streamed (a person opens it, or the indexer fetches it): FAIL-012.
 STREAMED = {

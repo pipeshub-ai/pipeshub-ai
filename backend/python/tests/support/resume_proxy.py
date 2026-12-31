@@ -1,4 +1,5 @@
-"""A TCP front for a test server that delays every reply, drops every connection for a while (a failover) or swallows everything."""
+"""A TCP front for a test server that delays every reply, drops every connection for a while (a failover), swallows everything or lets
+the open connections go silent."""
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +15,7 @@ class DelayProxy:
         self.delay, self.dark = delay, dark
         self._server: asyncio.AbstractServer | None = None
         self._writers: list[asyncio.StreamWriter] = []
+        self._muted: set[asyncio.StreamWriter] = set()
         self._refusing_until = 0.0
 
     def kill(self) -> None:
@@ -26,6 +28,10 @@ class DelayProxy:
         self._refusing_until = time.monotonic() + down
         for w in self._writers:
             w.close()
+
+    def mute(self) -> None:
+        """The connections open now stay open and never answer again (a lost NAT or service entry); later ones work."""
+        self._muted.update(self._writers)
 
     async def __aenter__(self) -> int:
         self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
@@ -48,7 +54,7 @@ class DelayProxy:
         async def pipe(src: asyncio.StreamReader, dst: asyncio.StreamWriter, reply: bool) -> None:
             try:
                 while data := await src.read(65536):
-                    if self.dark:
+                    if self.dark or dst in self._muted:
                         continue
                     if reply and self.delay:
                         await asyncio.sleep(self.delay)

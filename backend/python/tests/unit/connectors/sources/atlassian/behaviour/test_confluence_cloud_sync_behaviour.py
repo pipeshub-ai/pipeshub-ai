@@ -48,6 +48,11 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
@@ -75,7 +80,11 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
-from tests.support.log_capture import assert_not_logged
+from tests.support.log_capture import (
+    assert_event_absent,
+    assert_not_logged,
+    logged_line,
+)
 
 CONNECTOR_ID = "confluence-cloud-1"
 V2 = f"/ex/confluence/{CLOUD_ID}/wiki/api/v2"
@@ -1159,7 +1168,7 @@ class TestPlaceholderSweep:
         )
         db.placeholders = [page_stub]
         api.on("GET", f"{V2}/pages/10", {
-            "id": "10", "title": "Design doc", "spaceId": "77",
+            "id": "10", "title": "Design doc", "spaceId": "77", "body": {"atlas_doc_format": {"value": EMPTY_DOC}},
             "version": {"number": 4, "createdAt": "2024-05-01T10:00:00.000Z"}, "_links": {"base": WIKI, "webui": "/x/10"},
         })
         api.on("GET", f"{V1}/content/10/restriction", read_restricted_to("acc-ana"))
@@ -1275,6 +1284,18 @@ def in_space(*ids: str, archived: tuple[str, ...] = (), cursor: str | None = Non
     return {"results": items, "_links": links}
 
 
+EMPTY_DOC = '{"type":"doc","content":[]}'
+
+
+def serve_bodies(api: AtlassianApiStub) -> None:
+    """Answer the batch read of listed pages' bodies, so their links are read. A page whose body cannot be read stays
+    owed and is read again by id on every later sync, which adds calls a test counting them did not mean to count."""
+    def bodies(request: httpx.Request) -> httpx.Response:
+        ids = [i for v in request.url.params.get_list("id") for i in v.split(",") if i]
+        return json_response({"results": [{"id": i, "body": {"atlas_doc_format": {"value": EMPTY_DOC}}} for i in ids]})
+    api.on("GET", f"{V2}/pages", bodies)
+
+
 def in_space_under(parents: dict[str, str | None]) -> dict[str, Any]:
     """A v2 space listing of current pages with their parent ids."""
     items = [{"id": i, "status": "current", "title": f"Page {i}", **({"parentId": p} if p else {})}
@@ -1315,6 +1336,7 @@ class TestMovedPages:
         search.by_cursor = {None: search_page([v1_page("10"), v1_page("11")])}
         api.on("GET", f"{V2}/spaces/77/pages", in_space_under({"10": None, "11": None}))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
         search.by_cursor = {None: search_page([])}
@@ -1642,8 +1664,10 @@ class TestContentGoneFromSource:
             search.indexed = {"11": v1_page("11")}
             db.fail_record_scan = True
 
+        bind_run_stats(SyncRunStats())
         await connector._sync_spaces_content([ENG])
 
+        assert unread_parts() == (1 if failure == "search" else 0)
         assert "11" in db.records
         assert self._checkpoint(checkpoints) is None, "the next sync is a full one again"
 
@@ -1943,7 +1967,9 @@ class TestRetriesAndRateLimit:
 
         connector._sync_spaces = quota_runs_out
 
+        bind_run_stats(SyncRunStats())
         await connector.run_sync()  # not raised: the next sync resumes
+        assert unread_parts(), "the run stopped early, so it does not end as a success"
 
         (note,) = connector._notification_service.sent
         assert "quota used up" in note["title"]
@@ -1976,6 +2002,24 @@ class TestSyncProblemsNotice:
         assert [r.value for r in note["recipient_roles"]] == ["admin"]
         assert "finished with problems" in note["title"]
         assert connector.full_sync_coverage().complete is False, "a full sync unlinks nothing it did not see"
+
+    async def test_a_run_that_could_not_list_the_spaces_is_not_logged_as_a_success(self, api, db, checkpoints, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        api.on("GET", f"{V2}/spaces", json_response({"message": "busy"}, status=503))
+        connector, _ = await ready_connector(db, checkpoints)
+
+        bind_run_stats(SyncRunStats())
+        await self._run(connector)
+        assert unread_parts() == 1
+        logged_line(caplog.records, logging.INFO, "✅ Confluence sync finished in part: parts not read 1")
+        assert_event_absent(caplog.records, "✅ Confluence sync completed successfully")
+        caplog.clear()
+
+        api.on("GET", f"{V2}/spaces", {"results": [], "_links": {"base": WIKI}})
+        bind_run_stats(SyncRunStats())
+        await self._run(connector)
+        assert unread_parts() == 0
+        logged_line(caplog.records, logging.INFO, "✅ Confluence sync completed successfully")
 
     async def test_the_same_failure_is_reported_on_every_run(self, api, db, checkpoints) -> None:
         api.on("GET", f"{V2}/spaces", json_response({"message": "busy"}, status=503))
@@ -2871,7 +2915,9 @@ class TestCommentsReindexTheirPage:
         before = self._checked_at(checkpoints)
         search.comments = json_response({"message": "busy"}, status=503)
 
+        bind_run_stats(SyncRunStats())
         await connector._reindex_pages_with_changed_comments("ENG")
+        assert unread_parts() == 1, "the changes were not read, though a full sync may still unlink"
 
         assert self._checked_at(checkpoints) == before
         assert any("changed comments" in p for p in connector._sync_problems)
@@ -3262,6 +3308,26 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
         assert unlink.unlinked(connector) & {"10", "11", "att2", "c1"} == set()
         assert unlink.removed(connector) & {"12"} == {"12"}
+
+    @pytest.mark.parametrize("answers", [True, False])
+    async def test_a_full_sync_reads_an_archived_pages_access_again(self, api, db, checkpoints, search, answers: bool) -> None:
+        """The search leaves archived pages out, so nothing else reads it. Unread, the stored access stays."""
+        await self._space_synced(api, db, checkpoints, search, [v1_page("10"), v1_page("11")])
+        before = list(db.record_permissions["11"])
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        search.by_cursor = {None: search_page([v1_page("10")])}
+        api.on("GET", f"{V1}/content/11/restriction",
+               read_restricted_to("acc-ana") if answers else json_response({"message": "busy"}, status=503))
+
+        connector, unlink = await self._full_sync(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        assert unlink.unlinked(connector) & {"10", "11"} == set()
+        if answers:
+            assert db.records["11"].access_rule == AccessRule.RESTRICTED
+            assert db.record_permissions["11"] != before
+        else:
+            assert db.record_permissions["11"] == before
 
     async def test_comment_records_of_an_unchanged_html_page_stay_readable(self, api, db, checkpoints, search) -> None:
         await self._space_synced(api, db, checkpoints, search, [v1_page("10"), v1_page("11")])
@@ -3872,6 +3938,7 @@ class TestContentState:
         search.by_cursor = {None: search_page([v1_page("10"), v1_page("11")])}
         api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
         connector, _ = await ready_connector(db, checkpoints)
         await connector._sync_spaces_content([ENG])
         search.by_cursor = {None: search_page([])}

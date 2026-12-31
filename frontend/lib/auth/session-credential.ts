@@ -159,18 +159,30 @@ export function abandonSessionRequests(): void {
 /**
  * Whether this answer to a refresh ends the session: a 401, or the 400, 403 and 404 this server gives a locked,
  * refused or unknown account. Those name the server's own error code; without one they come from something in front
- * of it (a proxy, a deploy) and say nothing about the session.
+ * of it (a proxy, a deploy) and say nothing about the session. `refused` is told what the server said when it ends; a
+ * 401's body is read only for it.
  */
-async function endsSession(response: Response): Promise<boolean> {
-  if (response.status === 401) return true;
-  if (![400, 403, 404].includes(response.status)) return false;
+async function endsSession(response: Response, refused: RefusalReader | null): Promise<boolean> {
+  if (response.status === 401 && !refused) return true;
+  if (![400, 401, 403, 404].includes(response.status)) return false;
+  let error: RefreshRefusal | undefined;
   try {
-    const body = (await response.json()) as { error?: { code?: unknown } } | null;
-    const code = body?.error?.code;
-    return typeof code === 'string' && code.startsWith('HTTP_');
+    error = ((await response.json()) as { error?: RefreshRefusal } | null)?.error;
   } catch {
-    return false;
+    // No body to read.
   }
+  const ends = response.status === 401 || (typeof error?.code === 'string' && error.code.startsWith('HTTP_'));
+  if (ends && error) {
+    // The session has ended whatever the reader did: thrown on, this would read as no answer and keep it. A
+    // rejection is caught without waiting for the reader, which would hold the refresh lock.
+    const failed = (readerError: unknown) => console.error('[session] the refusal reader failed', readerError);
+    try {
+      void Promise.resolve(refused?.(error)).catch(failed);
+    } catch (readerError) {
+      failed(readerError);
+    }
+  }
+  return ends;
 }
 
 /**
@@ -196,10 +208,12 @@ let refreshGeneration = 0;
 /**
  * `keepLate` stores a replacement refresh token whose body arrived after REFRESH_BODY_TIMEOUT_MS, when the attempt has
  * already settled as no answer. Only a bearer client needs it; the cookie path gets its replacement as a header.
+ * `refused` is passed only by an edition's refresh: a refusal of any other credential says nothing about its session.
  */
 async function postRefresh(
   init: RequestInit,
   keepLate?: (refreshToken: string) => Promise<void>,
+  refused: RefusalReader | null = null,
 ): Promise<AccessTokenAnswer> {
   const waiter = new AbortController();
   const ready = whenApiBaseUrlReady(waiter.signal);
@@ -233,7 +247,7 @@ async function postRefresh(
         ...(response.status === 429 ? {} : { sentAt }),
       };
     }
-    if (!response.ok) return (await endsSession(response)) ? { outcome: 'refused' } : { outcome: 'unreachable', sentAt };
+    if (!response.ok) return (await endsSession(response, refused)) ? { outcome: 'refused' } : { outcome: 'unreachable', sentAt };
     // The server said yes and has already replaced the refresh token; a bearer client gets the replacement only in
     // this body, so cutting the read off would leave it holding the spent token, and its next refresh ends the session.
     // A separate, longer bound keeps a stalled body from holding the refresh lock; past it the read goes on.
@@ -330,24 +344,34 @@ export type EditionRefreshCredential = () => Record<string, string> | null | Pro
  */
 export type EditionRefreshKeeper = (refreshToken: string) => void | Promise<void>;
 
+/** The server's own words for ending the session. */
+export type RefreshRefusal = { code?: unknown; message?: unknown; reasonCode?: unknown };
+
+type RefusalReader = (refusal: RefreshRefusal) => void | Promise<void>;
+
+let editionRefusalReader: RefusalReader | null = null;
 let editionRefreshCredential: EditionRefreshCredential | null = null;
 let editionRefreshKeeper: EditionRefreshKeeper | null = null;
 
 /**
  * Called once by an edition's auth store as it loads; null restores the default. An edition that sends a bearer
  * refresh token passes `keep`, which receives each replacement; one whose headers ask for the cookie
- * (`x-pipeshub-session: cookie`) gets the replacement as the cookie and needs none.
+ * (`x-pipeshub-session: cookie`) gets the replacement as the cookie and needs none. `refused` is told what the server
+ * said when it ended the session of the credential these headers carry, so the reason can be shown after the sign-out.
  */
 export function installEditionRefreshCredential(
   credential: EditionRefreshCredential | null,
   keep: EditionRefreshKeeper | null = null,
+  refused: RefusalReader | null = null,
 ): void {
+  editionRefusalReader = credential ? refused : null;
   editionRefreshCredential = credential;
   editionRefreshKeeper = credential ? keep : null;
 }
 
 /** The edition's refresh: its headers are read under the lock, so they carry the replacement the last refresh kept. */
 async function editionRefresh(credential: EditionRefreshCredential): Promise<AccessTokenAnswer> {
+  const changes = sessionChanges;
   let headers: Record<string, string> | null;
   try {
     headers = await credential();
@@ -357,7 +381,10 @@ async function editionRefresh(credential: EditionRefreshCredential): Promise<Acc
   if (!headers) return { outcome: 'refused' };
   // Credentials too: an edition whose headers ask for the cookie (naming the org, `x-pipeshub-session-org`) is
   // answered from it, and the from-source split is another origin.
-  const answer = await postRefresh({ credentials: 'include', headers }, keepEditionToken);
+  // A sign-out or a sign-in since the headers were asked for: a refusal of them is not the current session's.
+  const reader = editionRefusalReader;
+  const refused: RefusalReader | null = reader && ((refusal) => (changes === sessionChanges ? reader(refusal) : undefined));
+  const answer = await postRefresh({ credentials: 'include', headers }, keepEditionToken, refused);
   if (answer.outcome === 'issued' && answer.refreshToken) await keepEditionToken(answer.refreshToken);
   return answer;
 }

@@ -246,6 +246,7 @@ class TestFifoLoop:
         lines = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == FIFO_LOGGER]
         assert [lvl for lvl, msg in lines if msg.startswith(ENGAGED)] == [logging.WARNING]
         assert [lvl for lvl, msg in lines if msg.startswith(CLEARED)] == [logging.INFO]
+        assert all(msg.endswith("; consumer group g") for _, msg in lines if msg.startswith((ENGAGED, CLEARED)))
         assert not consumer.read_paused_for_admission()
 
 
@@ -271,3 +272,18 @@ class TestTheLineNamesWhatStoppedTheReads:
         _held_by_budget(consumer, {"now": True})
         line = await self._line(consumer, caplog_info)
         assert "too many tasks waiting for indexing admission" in line and "total 1/1" in line
+
+    async def test_both_lines_name_the_consumer_group(
+        self, clock: _Clock, caplog_info: pytest.LogCaptureFixture
+    ) -> None:
+        """The consumers of one process share a logger, so only the group tells whose reads are held."""
+        for group in ("records", "stage"):
+            load = _Load(_unit_consumer(group=group), clock)
+            await load.turn(True)
+            await load.settle()
+
+        lines = [r.getMessage() for r in caplog_info.records if r.getMessage().startswith((ENGAGED, CLEARED))]
+        assert [(line.startswith(ENGAGED), line.rsplit("; ", 1)[1]) for line in lines] == [
+            (True, "consumer group records"), (False, "consumer group records"),
+            (True, "consumer group stage"), (False, "consumer group stage"),
+        ]

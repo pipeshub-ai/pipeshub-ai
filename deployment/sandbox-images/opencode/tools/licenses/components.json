@@ -154,7 +154,7 @@
   },
   {
    "name": "pypdf",
-   "version": "6.21.4",
+   "version": "7.2.0",
    "licence": "BSD-3-Clause",
    "ecosystem": "pypi",
    "note": "SK-03, added 2026-10-30 for the pdf skill pack"
@@ -775,7 +775,7 @@
   },
   {
    "name": "@isaacs/nonrecursive-glob-match",
-   "version": "1.1.0",
+   "version": "1.1.14",
    "licence": "BlueOak-1.0.0",
    "ecosystem": "npm"
   },
@@ -895,7 +895,7 @@
   },
   {
    "name": "brace-expansion",
-   "version": "5.1.2",
+   "version": "5.1.6",
    "licence": "MIT",
    "ecosystem": "npm"
   },
@@ -1200,7 +1200,7 @@
   },
   {
    "name": "minimatch",
-   "version": "11.0.10",
+   "version": "11.0.31",
    "licence": "BlueOak-1.0.0",
    "ecosystem": "npm"
   },

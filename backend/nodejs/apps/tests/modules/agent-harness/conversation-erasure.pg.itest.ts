@@ -13,6 +13,8 @@ import {
   getConversationRepository,
   setConversationRepository,
 } from '../../../src/libs/repositories/conversation';
+import { setUserRepository } from '../../../src/libs/repositories/user';
+import { PgUserRepository } from '../../../src/libs/repositories/user/pg';
 import { PgNotificationRepository } from '../../../src/libs/repositories/notification/pg';
 import {
   getNotificationRepository,
@@ -72,10 +74,12 @@ for (const bin of pgBins()) {
       before(async () => {
         stack = await startHarnessPg(bin, 'harness_conversation_erasure');
         setConversationRepository(new PgConversationRepository());
+        setUserRepository(new PgUserRepository());
         setNotificationRepository(new PgNotificationRepository());
       });
       after(async () => {
         setConversationRepository();
+        setUserRepository();
         setNotificationRepository();
         await stack?.stop();
       });
@@ -128,7 +132,7 @@ for (const bin of pgBins()) {
                 } as NewMessage,
               ]);
             }
-            for (const { recordId, senderId } of c.attachments ?? []) {
+            for (const { recordId, senderId, putBy } of c.attachments ?? []) {
               await repo().appendMessages(c.sessionId, c.orgId, [
                 {
                   messageType: 'user_query',
@@ -141,6 +145,7 @@ for (const bin of pgBins()) {
                     },
                   ],
                   ...(senderId !== undefined ? { senderId } : {}),
+                  ...(putBy !== undefined ? { filesPutBy: [{ recordId, userId: putBy }] } : {}),
                 } as NewMessage,
               ]);
             }

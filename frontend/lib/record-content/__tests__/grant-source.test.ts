@@ -18,6 +18,9 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+// This case reads the whole source tree, which is disk-bound when the file cache is cold, so it gets more than vitest's 5 s default.
+const SCAN_TIMEOUT_MS = 60_000;
+
 describe('grants', () => {
   it('mintGrant is referenced only by its module and getRecordDetailsForOpen', () => {
     const users = [...walk(join(root, 'app')), ...walk(join(root, 'lib'))]
@@ -33,7 +36,7 @@ describe('grants', () => {
     const next = api.indexOf('\n  async ', start + 10);
     const body = api.slice(start, next === -1 ? undefined : next);
     expect(body).toContain('mintGrant(');
-  });
+  }, SCAN_TIMEOUT_MS);
 
   it('openRecordContent takes no details object', () => {
     const index = readFileSync(join(root, 'lib/record-content/index.ts'), 'utf8');

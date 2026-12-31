@@ -6,14 +6,15 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from enum import Enum
 from inspect import isawaitable, isclass
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 import anyio
 from fastapi import HTTPException
 
-from app import platform_events
+from app import edition_services, platform_events
 from app.config.constants.arangodb import (
+    AccessLimit,
     CollectionNames,
     Connectors,
     PermissionModel,
@@ -31,12 +32,15 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     personal_cap_reached,
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
+from app.connectors.sources.custom_source.model import PUSH_MODE, is_custom_source
 from app.containers.connector import ConnectorAppContainer
 from app.core.db.errors import ConnectionLost
+from app.core.org_context import spawn_detached
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
 from app.services.graph_db.common.app_visibility import (
     HIDE_WHEN_OFF,
+    KEEP_WHEN_OFF,
     RECORDS_WHEN_OFF,
     records_when_off,
 )
@@ -54,6 +58,11 @@ from app.utils.error_class import chain_link, log_failure
 from app.services.vector_db.rebuild_state import RebuildJobLock, redis_from_config_service
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import await_or_503, get_document_or_503
+
+if TYPE_CHECKING:
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
 
 
 # KB app documents store type == Connectors.KNOWLEDGE_BASE.value ("KB"), but the
@@ -92,6 +101,16 @@ def _parsed_action_items(raw: object) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         return []
     return [cast(dict[str, Any], item) for item in cast(list[object], value) if isinstance(item, dict)]
+
+
+def _shown_action_items(app: dict[str, Any]) -> list[dict[str, Any]]:
+    """The stored items, and why the connector is still limited once a full sync could not lift its limit."""
+    from app.connectors.core.base.connector.connector_service import (
+        access_limit_kept_item,
+    )
+
+    kept = app.get('accessLimit') and app.get(ConnectorStateKeys.ACCESS_LIMIT_KEPT) is True
+    return _parsed_action_items(app.get('actionItems')) + ([access_limit_kept_item(app.get(ConnectorStateKeys.ACCESS_LIMIT_HELD_BY))] if kept else [])
 
 
 class Origin(str, Enum):
@@ -258,6 +277,7 @@ class ConnectorRegistry:
 
         # In-memory storage for connector metadata
         self._connectors: dict[str, dict[str, Any]] = {}
+        self._retries: set[asyncio.Task] = set()  # held so that they are not collected
 
     async def _get_graph_provider(self) -> IGraphDBProvider:
         """
@@ -393,7 +413,8 @@ class ConnectorRegistry:
         Instances are fetched by id alone, so without this a TEAM connector's
         gate reduces to `is_admin` — and an administrator of one organization
         who learns an id belonging to another would pass it. Instances created
-        before August 2026 carry no ``orgId``, so for those the org edge decides.
+        before August 2026 carry no ``orgId``, so for those the org edge decides:
+        one that several organizations link belongs to none of them.
         """
         instance_org_id = connector_instance.get("orgId") or await self._org_id_from_edge(
             connector_instance
@@ -409,7 +430,7 @@ class ConnectorRegistry:
         return True
 
     async def _org_id_from_edge(self, connector_instance: dict[str, Any]) -> str | None:
-        """The org on the app's org-app edge; an edge read the store could not answer just now is a 503 (other
+        """The one org on the app's org-app edges; an edge read the store could not answer just now is a 503 (other
         failures are raised as they are)."""
         connector_id = connector_instance.get("_key") or connector_instance.get("id")
         if not connector_id:
@@ -755,6 +776,10 @@ class ConnectorRegistry:
                 'createdAtTimestamp': current_timestamp,
                 'updatedAtTimestamp': current_timestamp
             }
+            if push_source := is_custom_source(instance_document):
+                # Nothing turns a push source on and off to sync it: it is live at once, takes content only once a
+                # credential is bound to it, and a pause leaves its records readable.
+                instance_document |= {'ingestMode': PUSH_MODE, 'isActive': True, RECORDS_WHEN_OFF: KEEP_WHEN_OFF}
 
             # Create instance in database
             node_sent = True
@@ -779,6 +804,8 @@ class ConnectorRegistry:
                 raise Exception(
                     f"Failed to create organization relationship for {connector_type}"
                 )
+            if push_source:
+                await edition_services.custom_source_edition().on_create(graph_provider, org_id, instance_key)
 
             self.logger.info(
                 f"Created connector instance '{instance_name}' of type {connector_type} "
@@ -899,6 +926,30 @@ class ConnectorRegistry:
             )
             return False
 
+    async def check_custom_sources(self) -> None:
+        """``custom_source.connector.check_every_source``: its own pass, so that nothing else in the registry sync can
+        keep it from running. What it cannot do is tried again in the background. Never raises."""
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+        from app.connectors.sources.custom_source.connector import (
+            check_every_source,
+            check_until_done,
+        )
+
+        async def open_processor(org_id: str) -> DataSourceEntitiesProcessor:
+            processor = DataSourceEntitiesProcessor(
+                self.logger, await self.container.data_store(), self.container.config_service()
+            )
+            processor.org_id = org_id
+            return processor
+
+        if not await check_every_source(self._get_graph_provider, open_processor):
+            task = spawn_detached(
+                check_until_done(self._get_graph_provider, open_processor), name="custom-source-check")
+            self._retries.add(task)
+            task.add_done_callback(self._retries.discard)
+
     async def sync_with_database(self) -> bool:
         """
         Synchronize registry with database.
@@ -909,6 +960,7 @@ class ConnectorRegistry:
         Returns:
             True if successful, False otherwise
         """
+        await self.check_custom_sources()
         try:
             graph_provider = await self._get_graph_provider()
             # Org by org: on PostgreSQL every read and write runs under one org.
@@ -1007,17 +1059,25 @@ class ConnectorRegistry:
                 registered = self._connectors.get(
                     _KB_REGISTRY_KEY if is_kb else connector_type
                 )
+                access_limit = document.get('accessLimit')
+                stored_model = document.get('permissionModel')
+                if (
+                    not registered and doc_key
+                    and access_limit == AccessLimit.CREATOR.value
+                    and stored_model == PermissionModel.APP_LEVEL.value
+                ):
+                    # Its type's model is not known here: check each record until it is.
+                    stale_permission_models.append((doc_key, PermissionModel.RECORD_LEVEL.value, access_limit))
                 if registered and doc_key:
-                    # A limited instance (accessLimit, see AccessLimit) is held at
-                    # APP_LEVEL: putting its type's model back here would undo
-                    # the limit on every start.
+                    # An instance limited to its creator keeps its type's model
+                    # (AccessLimit); one limited to the org is held at APP_LEVEL.
                     expected = (
                         PermissionModel.APP_LEVEL.value
-                        if document.get('accessLimit')
+                        if access_limit == AccessLimit.ORG.value
                         else self._permission_model_for(registered)
                     )
-                    if document.get('permissionModel') != expected:
-                        stale_permission_models.append((doc_key, expected, document.get('accessLimit')))
+                    if stored_model != expected:
+                        stale_permission_models.append((doc_key, expected, access_limit))
 
                     # Instances synced before rootRecordGroupId existed have no
                     # roots on their vector points, and search scopes these
@@ -1044,16 +1104,25 @@ class ConnectorRegistry:
                 self.logger.info(f"Batch deactivated {updated_count} connector instances")
 
             # Backfill instances created before the flag existed, and pick up
-            # reclassifications. Best-effort: a failure here only costs the
-            # query service some cache sharing, never correctness.
+            # reclassifications. A failure leaves the model it had; the next
+            # start tries again.
             for doc_key, expected, access_limit in stale_permission_models:
                 try:
                     # Only while the limit is the one the model was chosen from: a limit
-                    # set or cleared since then wrote its own model with it.
-                    if not await graph_provider.update_node_fields_if_match(
-                        doc_key, self._collection_name, {'permissionModel': expected},
-                        {'accessLimit': access_limit},
-                    ):
+                    # set or cleared since then settled its own model.
+                    if access_limit:
+                        # Decides what the people it is limited to read, so its scope
+                        # stamps and search access lists are refreshed with it.
+                        processor = await self._limit_processor(org_id)
+                        written = await processor.set_model_under_limit(
+                            doc_key, access_limit, PermissionModel(expected)
+                        )
+                    else:
+                        written = await graph_provider.update_node_fields_if_match(
+                            doc_key, self._collection_name, {'permissionModel': expected},
+                            {'accessLimit': access_limit},
+                        )
+                    if not written:
                         self.logger.info(
                             f"Left permissionModel of connector instance {doc_key}: its access limit changed"
                         )
@@ -1092,14 +1161,23 @@ class ConnectorRegistry:
             self.logger.error(f"Error syncing registry with database org={org_id}: {e}")
             raise
 
+    async def _limit_processor(self, org_id: str) -> "DataSourceEntitiesProcessor":
+        """A processor for the access-limit writes and their refreshes only; never initialized, so it publishes nothing."""
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        processor = DataSourceEntitiesProcessor(
+            self.logger, await self.container.data_store(), self.container.config_service()
+        )
+        processor.org_id = org_id
+        return processor
+
     async def _limit_unlicensed_connectors(self, org_id: str, documents: list[dict[str, Any]]) -> None:
         """The startup half of the licence gate (``permission_sync_gate``): an unlicensed company-wide connector that
         never syncs again is limited here, by the same rule as at sync start (``limit_unlicensed``): one already
         limited has only its refreshes run again, so a limit whose refresh failed before a restart is made good. A failure is logged and leaves the rest of startup alone: the connector's next sync start raises instead,
         and does not run."""
-        from app.connectors.core.base.data_processor.data_source_entities_processor import (
-            DataSourceEntitiesProcessor,
-        )
         from app.connectors.core.base.data_processor.permission_sync_gate import (
             gated,
             permission_sync_licensed,
@@ -1109,12 +1187,9 @@ class ConnectorRegistry:
         if not limited:
             return
         try:
-            config_service = self.container.config_service()
-            if await permission_sync_licensed(config_service):
+            if await permission_sync_licensed(self.container.config_service()):
                 return
-            # Built only for the write and its refreshes (set_access_limit); never initialized, so it publishes nothing.
-            processor = DataSourceEntitiesProcessor(self.logger, await self.container.data_store(), config_service)
-            processor.org_id = org_id
+            processor = await self._limit_processor(org_id)
         except Exception as e:
             self.logger.error(f"Could not apply the licence gate at startup for org={org_id}: {e}")
             return
@@ -1203,7 +1278,7 @@ class ConnectorRegistry:
                 'lastSyncFinishedAtTimestamp': instance_data.get('lastSyncFinishedAtTimestamp'),
                 'lastSyncOutcome': instance_data.get('lastSyncOutcome'),
                 'lastSyncSummary': _parsed_summary(instance_data.get('lastSyncSummary')),
-                'actionItems': _parsed_action_items(instance_data.get('actionItems')),
+                'actionItems': _shown_action_items(instance_data),
                 # A first sync whose content is not all searchable yet; search and chat say so.
                 'awaitingFirstSync': bool(instance_data.get('awaitingFirstSync')),
                 '_key': instance_data.get('_key') or instance_data.get('id'),

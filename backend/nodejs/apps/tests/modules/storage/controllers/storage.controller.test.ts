@@ -524,38 +524,37 @@ describe('StorageController', () => {
   })
 
   describe('deleteByConnector', () => {
-    const cursorOf = (docs: any[]) => ({
-      select: () => ({
-        lean: () => ({
-          cursor: () => ({
-            async *[Symbol.asyncIterator]() {
-              yield* docs
-            },
-          }),
-        }),
-      }),
-    })
-
-    it('deletes the files of tagged documents outside the connector prefixes before their rows', async () => {
+    const elsewhere = (...docs: { _id: string; documentPath?: string }[]) =>
+      sinon.stub().callsFake(async function* () { yield* docs })
+    const release = async (repo: Record<string, sinon.SinonStub>, connectorId: string) => {
+      setDocumentRepository(repo as any)
       const orgId = makeOrgId()
-      const flatDoc = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-1` }
-      const findStub = sinon.stub(DocumentModel, 'find').returns(cursorOf([flatDoc]) as any)
-      const deleteManyStub = sinon.stub(DocumentModel, 'deleteMany').resolves({ deletedCount: 4 } as any)
-      adapter.deleteTree = sinon.stub().resolves({ statusCode: 200 })
       const res = makeRes()
       const next = sinon.stub()
+      const answered = controller.deleteByConnector(makeReq({ orgId, params: { connectorId } }), res, next)
+      return { orgId, res, next, answered }
+    }
 
-      await controller.deleteByConnector(
-        makeReq({ orgId, params: { connectorId: 'conn-1' } }), res, next,
-      )
+    afterEach(() => setDocumentRepository())
+
+    it('deletes the files of tagged documents outside the connector prefixes before their rows', async () => {
+      const repo = {
+        streamTaggedOutsidePrefixes: elsewhere({ _id: 'd1', documentPath: 'org/PipesHub/records/vr-1' }),
+        deleteByConnector: sinon.stub().resolves(4),
+      }
+      adapter.deleteTree = sinon.stub().resolves({ statusCode: 200 })
+      const { orgId, res, next, answered } = await release(repo, 'conn-1')
+      await answered
 
       expect(next.called).to.be.false
-      const deleted = adapter.deleteTree.getCalls().map((c: any) => c.args[0])
-      expect(deleted).to.include(`${flatDoc.documentPath}/${flatDoc._id}`)
-      expect(deleted).to.have.length(4)
-      // Only documents outside every prefix are looked up one by one.
-      expect(findStub.firstCall.args[0]).to.have.property('$nor')
-      expect(deleteManyStub.calledAfter(adapter.deleteTree)).to.be.true
+      expect(adapter.deleteTree.getCalls().map((c: any) => c.args[0])).to.deep.equal([
+        `${orgId}/PipesHub/records/conn-1`,
+        `${orgId}/PipesHub/WebConnector/conn-1`,
+        `${orgId}/PipesHub/local-fs/${orgId}/conn-1`,
+        'org/PipesHub/records/vr-1/d1',
+      ])
+      expect(repo.deleteByConnector.calledAfter(adapter.deleteTree)).to.be.true
+      expect(res.statusCode).to.equal(200)
       expect(res.body).to.deep.equal({ deleted: 4 })
       // A static message; the connector and the count are fields.
       expect(mockLogger.info.args).to.deep.equal([
@@ -564,30 +563,59 @@ describe('StorageController', () => {
     })
 
     it('keeps every row and fails when a tagged document cannot be deleted from storage', async () => {
-      const orgId = makeOrgId()
-      const failing = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-2` }
-      const other = { _id: new mongoose.Types.ObjectId(), documentPath: `${orgId}/PipesHub/records/vr-3` }
-      sinon.stub(DocumentModel, 'find').returns(cursorOf([failing, other]) as any)
-      const deleteManyStub = sinon.stub(DocumentModel, 'deleteMany').resolves({ deletedCount: 2 } as any)
+      const repo = {
+        streamTaggedOutsidePrefixes: elsewhere({ _id: 'd2', documentPath: 'p/vr-2' }, { _id: 'd3', documentPath: 'p/vr-3' }),
+        deleteByConnector: sinon.stub().resolves(2),
+      }
       adapter.deleteTree = sinon.stub().callsFake(async (path: string) => {
-        if (path.endsWith(String(failing._id))) throw new Error('AccessDenied')
+        if (path === 'p/vr-2/d2') throw new Error('AccessDenied')
         return { statusCode: 200 }
       })
-      const res = makeRes()
-      const next = sinon.stub()
-
-      await controller.deleteByConnector(
-        makeReq({ orgId, params: { connectorId: 'conn-1' } }), res, next,
-      )
+      const { res, next, answered } = await release(repo, 'conn-1')
+      await answered
 
       // The other document's files are still deleted; no row goes, so a retry finds the failed one.
-      const deleted = adapter.deleteTree.getCalls().map((c: any) => c.args[0])
-      expect(deleted).to.include(`${other.documentPath}/${other._id}`)
-      expect(deleteManyStub.called).to.be.false
+      expect(adapter.deleteTree.getCalls().map((c: any) => c.args[0])).to.include('p/vr-3/d3')
+      expect(repo.deleteByConnector.called).to.be.false
       expect(res.body).to.equal(null)
       expect(next.calledOnce).to.be.true
       expect(next.firstCall.args[0].statusCode).to.equal(HTTP_STATUS.SERVICE_UNAVAILABLE)
       expect(mockLogger.warn.calledOnce).to.be.true
+    })
+
+    it('answers 202 before the caller hangs up, and the repeated call gets the count of the same release', async () => {
+      const clock = sinon.useFakeTimers()
+      try {
+        let finish: (deleted: number) => void = () => undefined
+        const repo = {
+          streamTaggedOutsidePrefixes: elsewhere(),
+          deleteByConnector: sinon.stub().returns(new Promise<number>((resolve) => { finish = resolve })),
+        }
+        adapter.deleteTree = sinon.stub().resolves({ statusCode: 200 })
+        setDocumentRepository(repo as any)
+        const req = makeReq({ orgId: makeOrgId(), params: { connectorId: 'conn-1' } })
+        const [first, second] = [makeRes(), makeRes()]
+        const next = sinon.stub()
+
+        const waiting = controller.deleteByConnector(req, first, next)
+        // The connectors service gives up after 300 s.
+        await clock.tickAsync(299_000)
+        await waiting
+        expect(first.statusCode).to.equal(202)
+        expect(first.body).to.deep.equal({ running: true })
+
+        const again = controller.deleteByConnector(req, second, next)
+        await clock.tickAsync(1000)
+        finish(7)
+        await again
+        expect(second.statusCode).to.equal(200)
+        expect(second.body).to.deep.equal({ deleted: 7 })
+        expect(next.called).to.be.false
+        expect(adapter.deleteTree.callCount, 'one release, not two').to.equal(3)
+        expect(repo.deleteByConnector.callCount).to.equal(1)
+      } finally {
+        clock.restore()
+      }
     })
   })
 

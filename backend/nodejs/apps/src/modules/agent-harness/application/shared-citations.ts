@@ -19,7 +19,7 @@ import {
   MAX_LABEL_MEMORIES,
   TurnLabel,
 } from '../domain/turn-labels';
-import type { MemoryEntry } from '../domain/memory';
+import { namesAllTo, type MemoryEntry } from '../domain/memory';
 import type { MemoryStore } from '../ports/memory-store';
 import type { ChatSessionRepository } from '../ports/chat-session-repository';
 import {
@@ -78,6 +78,20 @@ const DECISION_OF: Record<SourceStatus, CitationDecision> = {
   unresolved: 'unverifiable',
 };
 
+/**
+ * Told, with the reason, when a check could not be made: for a caller that must not read that as "does not pass". One
+ * whose answer is for good throws from it.
+ */
+export type CheckUnavailable = (reason: string) => void;
+
+/** Reasons a check was not made that trying again does not change. */
+export const NEVER_SETTLED: ReadonlySet<string> = new Set([
+  'not_configured',
+  'no_credential',
+  'no_identity',
+  'too_deep',
+]);
+
 /** The suffix of a per-kind count field: `liveUnverifiable`, `indexedAllowed`. */
 const KIND_FIELD: Record<keyof Tally, string> = {
   allowed: 'Allowed',
@@ -115,6 +129,7 @@ export class SharedCitationService {
   async decide(
     viewer: CitationViewer,
     sources: Iterable<CheckedSource>,
+    unavailable: CheckUnavailable = () => undefined,
   ): Promise<CitationAccess> {
     const distinct = new Map<string, CheckedSource>();
     for (const source of sources) {
@@ -135,6 +150,7 @@ export class SharedCitationService {
           choice: 'hide_record_citations',
         }),
       );
+      unavailable(statuses);
       return CitationAccess.denyRecords(true);
     }
     const decisions = new Map<string, CitationDecision>();
@@ -168,14 +184,17 @@ export class SharedCitationService {
    * source readable with the viewer's own credential, in one batch over every
    * label. Nothing is remembered between calls, so a revoked permission is
    * seen by the next one. Fails closed: when the check cannot be made no turn
-   * passes, and the failure is logged once.
+   * passes, `unavailable` is told, and the failure is logged once.
    */
   async passingTurns(
     viewer: CitationViewer,
     turns: readonly LabelledTurn[],
+    unavailable: CheckUnavailable = () => undefined,
   ): Promise<Set<string>> {
     const checked = await this.checkTurns(viewer, turns, 'stub_turns');
-    return checked instanceof Set ? checked : new Set();
+    if (checked instanceof Set) return checked;
+    unavailable(checked.unavailable);
+    return new Set();
   }
 
   /**
@@ -242,16 +261,14 @@ export class SharedCitationService {
    * viewer wrote it or may open the conversation it was learned in now; one learned in no conversation passes for its
    * author alone. Callers pass only turns the viewer did not write: an actor always sees their own answers. Fails
    * closed: when the memories cannot be checked, no answer that names one passes, and the failure is logged once.
-   * `unavailable` is told when a check could not be made, for a caller that must not read that as "does not pass".
+   * `unavailable` as in `decide`.
    */
   async passingAnswers(
     viewer: CitationViewer,
     turns: readonly LabelledTurn[],
-    unavailable: () => void = () => undefined,
+    unavailable: CheckUnavailable = () => undefined,
   ): Promise<Set<string>> {
-    const checked = await this.checkTurns(viewer, turns, 'stub_turns');
-    if (!(checked instanceof Set)) unavailable();
-    const passed = checked instanceof Set ? checked : new Set<string>();
+    const passed = await this.passingTurns(viewer, turns, unavailable);
     const holding = turns.filter(
       (turn) => passed.has(turn.id) && (turn.label?.memories?.length ?? 0) > 0,
     );
@@ -267,7 +284,6 @@ export class SharedCitationService {
       ms: elapsedMs(started),
     };
     if (typeof failing === 'string') {
-      unavailable();
       this.logger.warn(
         'memory_holders.check_failed',
         harnessLogMeta('memory_holders.check_failed', {
@@ -276,6 +292,7 @@ export class SharedCitationService {
           choice: 'stub_turns',
         }),
       );
+      unavailable(failing);
       for (const turn of holding) passed.delete(turn.id);
       return passed;
     }
@@ -309,23 +326,19 @@ export class SharedCitationService {
     if (this.holders === null) return 'not_configured';
     const userId = viewer.userId;
     if (userId === undefined || userId === '') return 'no_identity';
-    const entries = new Map<string, MemoryEntry | null>();
     const failingIds = new Set<string>();
     const labelled: LabelledTurn[] = [];
-    let wave = [...memoryIds];
+    let entries: Map<string, MemoryEntry | null> | undefined;
     try {
-      for (let depth = 0; wave.length > 0; depth += 1) {
-        if (depth >= MAX_HOLDER_DEPTH || entries.size > MAX_LABEL_MEMORIES)
-          return 'too_deep';
-        const found = await this.holders.memories.byIds(viewer.orgId, wave);
-        const byId = new Map(found.map((entry) => [entry.memoryId, entry]));
-        for (const id of wave) entries.set(id, byId.get(id) ?? null);
-        wave = [
-          ...new Set(wave.flatMap((id) => byId.get(id)?.label?.memories ?? [])),
-        ].filter((id) => !entries.has(id));
-      }
+      entries = await this.heldEntries(viewer.orgId, memoryIds);
+      if (entries === undefined) return 'too_deep';
+      const opened = new Map<string, boolean>();
       for (const [id, entry] of entries) {
-        if (entry === null || !(await this.mayOpen(viewer, userId, entry))) {
+        if (
+          entry === null ||
+          !namesAllTo(entry, userId) ||
+          !(await this.mayOpen(viewer, userId, entry, opened))
+        ) {
           failingIds.add(id);
         } else labelled.push({ id, label: sourcesOnly(entry.label) });
       }
@@ -348,23 +361,97 @@ export class SharedCitationService {
     return new Set([...memoryIds].filter((id) => fails(id, new Set())));
   }
 
-  /** The viewer wrote the memory, or may open now the conversation it was learned in. */
+  /**
+   * For a view that asks about records itself: the sources each of `memoryIds` was learned from, with those of the
+   * memories it carries, or null for one the viewer may not have whatever its sources (`passingAnswers` says which).
+   * Rejects when that can't be read or they go too deep to follow. Past `deadline` (epoch ms) nothing more is asked.
+   */
+  async heldSources(
+    viewer: Pick<CitationViewer, 'orgId' | 'sessionId'> & { userId: string },
+    memoryIds: readonly string[],
+    deadline?: number,
+  ): Promise<Map<string, CheckedSource[] | null>> {
+    if (this.holders === null) throw new Error('not_configured');
+    const entries = await this.heldEntries(viewer.orgId, memoryIds, deadline);
+    // Not followed to their end: nobody has said that the viewer may not have them.
+    if (entries === undefined) throw new Error('too_deep');
+    const opened = new Map<string, boolean>();
+    const own = new Map<string, CheckedSource[] | null>();
+    for (const [id, entry] of entries)
+      own.set(
+        id,
+        entry?.label?.complete === true &&
+          namesAllTo(entry, viewer.userId) &&
+          (await this.mayOpen(viewer, viewer.userId, entry, opened, deadline))
+          ? entry.label.sources
+          : null,
+      );
+    return new Map(
+      memoryIds.map((id) => {
+        const carried = new Set([id]);
+        for (const at of carried)
+          for (const next of entries.get(at)?.label?.memories ?? [])
+            carried.add(next);
+        const sources = [...carried].map((at) => own.get(at) ?? null);
+        return [
+          id,
+          sources.includes(null) ? null : sources.flatMap((s) => s ?? []),
+        ];
+      }),
+    );
+  }
+
+  /** The memories with those their labels carry, null for one that is gone; undefined when they go too deep to follow. */
+  private async heldEntries(
+    orgId: string,
+    memoryIds: Iterable<string>,
+    deadline?: number,
+  ): Promise<Map<string, MemoryEntry | null> | undefined> {
+    const entries = new Map<string, MemoryEntry | null>();
+    let wave = [...new Set(memoryIds)];
+    for (let depth = 0; wave.length > 0; depth += 1) {
+      // No id of a wave is in `entries` yet, so this is what they would hold with it.
+      if (
+        depth >= MAX_HOLDER_DEPTH ||
+        entries.size + wave.length > MAX_LABEL_MEMORIES
+      )
+        return undefined;
+      refusePast(deadline);
+      const found = (await this.holders?.memories.byIds(orgId, wave)) ?? [];
+      const byId = new Map(found.map((entry) => [entry.memoryId, entry]));
+      for (const id of wave) entries.set(id, byId.get(id) ?? null);
+      wave = [
+        ...new Set(wave.flatMap((id) => byId.get(id)?.label?.memories ?? [])),
+      ].filter((id) => !entries.has(id));
+    }
+    return entries;
+  }
+
+  /** The viewer wrote the memory, or may open now the conversation it was learned in; `opened` holds those asked before. */
   private async mayOpen(
-    viewer: CitationViewer,
+    viewer: Pick<CitationViewer, 'orgId' | 'sessionId'>,
     userId: string,
     entry: MemoryEntry,
+    opened: Map<string, boolean>,
+    deadline?: number,
   ): Promise<boolean> {
     if (entry.ownerId === userId) return true;
     if (entry.sessionId === null) return false;
     // The conversation being shown: the route that shows it has already found the viewer among its readers.
     if (entry.sessionId === viewer.sessionId) return true;
+    const key = JSON.stringify([entry.sessionId, entry.agentKey]);
+    const before = opened.get(key);
+    if (before !== undefined) return before;
+    refusePast(deadline);
     const access = await this.holders?.sessions.findStreamAccess({
       orgId: viewer.orgId,
       actorId: userId,
       sessionId: entry.sessionId,
       ...(entry.agentKey !== null ? { agentKey: entry.agentKey } : {}),
     });
-    return access !== null && access !== undefined;
+    const isOpen = access !== null && access !== undefined;
+    opened.set(key, isOpen);
+    return isOpen;
   }
 
   /** The record authorization's answer with the viewer's own credential, or why it could not be asked. */
@@ -395,6 +482,12 @@ export class SharedCitationService {
     return access.messages(messages);
   }
 }
+
+/** Nobody waits for the answer any more: what is not asked yet stays unasked. */
+const refusePast = (deadline: number | undefined): void => {
+  if (deadline !== undefined && Date.now() >= deadline)
+    throw new Error('past_deadline');
+};
 
 /** A memory's label without the memories it carries, which the holder walk checks on its own. */
 const sourcesOnly = (label: TurnLabel | null): TurnLabel | null => {

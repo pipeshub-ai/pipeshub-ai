@@ -8,7 +8,7 @@ import {
   OrgAuthConfig,
 } from '../../../modules/auth/schema/orgAuthConfiguration.schema';
 import { UserCredentials } from '../../../modules/auth/schema/userCredentials.schema';
-import { BadRequestError } from '../../errors/http.errors';
+import { BadRequestError, NotFoundError } from '../../errors/http.errors';
 import { Logger } from '../../services/logger.service';
 import { sessionOf } from '../mongo';
 import { isDuplicateKeyError } from '../../utils/mongo.utils';
@@ -50,6 +50,29 @@ async function refuseSecondOrg(
   const live = await Org.countDocuments({ isDeleted: { $ne: true } }, opts);
   if (live > allowed)
     throw new BadRequestError('There is already an organization');
+}
+
+/**
+ * The live organisations (at most 1) of the database at `uri`, on a connection of its own that creates and writes
+ * nothing: asked before the app has connected (libs/config/organisations.ts).
+ */
+export async function countLiveOrgsAt(
+  uri: string,
+  options: mongoose.ConnectOptions,
+): Promise<number> {
+  const connection = mongoose.createConnection(uri, {
+    ...options,
+    autoCreate: false,
+    autoIndex: false,
+  });
+  try {
+    await connection.asPromise();
+    return await connection
+      .collection(Org.collection.name)
+      .countDocuments({ isDeleted: { $ne: true } }, { limit: 1 });
+  } finally {
+    await connection.close().catch(() => undefined);
+  }
 }
 
 export class MongoOrgRepository implements OrgRepository {
@@ -150,6 +173,26 @@ export class MongoOrgRepository implements OrgRepository {
     return dto(org);
   }
 
+  async noteCustomSource(orgId: string): Promise<void> {
+    const { matchedCount } = await Org.updateOne(
+      { _id: orgId },
+      { $set: { hadCustomSource: true } },
+    );
+    if (matchedCount === 0) throw new NotFoundError('Organisation not found');
+  }
+
+  async forgetNoCustomSource(orgId: string): Promise<void> {
+    await Org.updateOne(
+      { _id: orgId, hadCustomSource: false },
+      { $unset: { hadCustomSource: '' } },
+    );
+  }
+
+  async hadCustomSource(orgId: string): Promise<boolean | null> {
+    const org = await Org.findById(orgId, 'hadCustomSource').lean();
+    return org?.hadCustomSource ?? null;
+  }
+
   async softDelete(
     orgId: string,
     opts: { deletedByUser?: string } = {},
@@ -182,6 +225,7 @@ export class MongoOrgRepository implements OrgRepository {
       _id: input.ids.orgId,
       isDeleted: true,
       pendingCreate: true,
+      hadCustomSource: false,
     });
     const adminUser = new Users({
       _id: input.ids.adminUserId,

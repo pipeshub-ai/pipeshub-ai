@@ -61,7 +61,8 @@ DEFAULT_ADMITTED_MAX_AGE_SECONDS = 86400  # how long an admission of a delivery 
 # recordTitle: names a record whose name entry may be out of date. Its handler reads the record again and writes the
 # entry from what is stored, or removes it only when the record is gone or in the trash; never from the event.
 # An event whose effect depends on when or in what order it runs (a delete, a purge hop, a membership sync)
-# keeps the plain age check.
+# keeps the plain age check. A connector's delete is not lost with its event: the request recorded it, and the
+# storage-release loop runs it.
 WAIT_TOLERANT_EVENT_TYPES = frozenset(
     {"newRecord", "updateRecord", "reindexRecord", "stageJob", "followerJob", "recordTitle"}
 )

@@ -30,13 +30,16 @@ SINK_CALLS: dict[tuple[str, str], str] = {
     ("events/processor.py", "_process_blockgroup_images"): "guarded",
     ("events/processor.py", "_process_single_blockgroup_html"): "guarded",
     ("events/processor.py", "process_html_document"): "guarded",  # False for a mail's HTML (.msg), True otherwise
-    ("events/processor.py", "process_md_document"): "file",
+    # Stricter than a plain file: a pushed or deleted record fetches nothing.
+    ("events/processor.py", "process_md_document"): "guarded",
     ("modules/parsers/blocks/blocks_parser.py", "_process_blockgroup_images"): "guarded",
     ("modules/parsers/blocks/blocks_parser.py", "_process_single_blockgroup_html"): "guarded",
     ("modules/parsers/html_parser/docling_html_parser.py", "parse"): "guarded",  # False for a mail's HTML (.msg), True otherwise
     ("modules/parsers/html_parser/selectolax_html_parser.py", "parse"): "guarded",  # False for a mail's HTML (.msg), True otherwise
-    ("modules/parsers/markdown/docling_markdown_parser.py", "parse"): "file",
-    ("modules/parsers/markdown/markdown_it_parser.py", "parse"): "file",
+    # Stricter: config["allow_remote_fetch"] is False when the parse request is for pushed content.
+    ("modules/parsers/markdown/docling_markdown_parser.py", "parse"): "guarded",
+    # Stricter: config["allow_remote_fetch"] is False when the parse request is for pushed content.
+    ("modules/parsers/markdown/markdown_it_parser.py", "parse"): "guarded",
     # The sink handing the keyword to its own single-URL worker.
     ("modules/parsers/image_parser/image_parser.py", "fetch"): "guarded",
 }
@@ -56,6 +59,7 @@ NETWORK_IMPORTERS = {
     # DOCLING_SERVICE_URL, never one read from a document; it sends crops and word boxes of the PDF being parsed to that
     # service and fetches nothing a document names.
     "modules/parsers/pdf/table_hybrid_client.py": "the Docling service's own table-structure endpoint (DOCLING_SERVICE_URL), not a document URL",
+    "modules/parsers/pdf/table_hybrid_sync_client.py": "the same endpoint, called from the parse worker (DOCLING_SERVICE_URL), not a document URL",
 }
 
 

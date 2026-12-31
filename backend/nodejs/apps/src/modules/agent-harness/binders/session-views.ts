@@ -17,6 +17,7 @@ import type {
 } from '../ports/tool-rules';
 import type { WaitingRunNotices } from '../ports/approval-links';
 import { QuestionInboxService } from '../application/question-inbox';
+import { ApprovalSourceCheck } from '../application/approval-source-check';
 import { ExecutionService } from '../application/execution-service';
 import { ConversationGrantReach } from '../application/conversation-grant-reach';
 import { InteractionService } from '../application/interaction-service';
@@ -34,6 +35,7 @@ import { SharedArtifactService } from '../application/shared-artifacts';
 import { SharedCitationService } from '../application/shared-citations';
 import { WorkspaceService } from '../application/workspace-service';
 import { createSessionRunLookup } from '../../../libs/repositories/agent-harness/session-erasure';
+import { createJournalRecordIndex } from '../../../libs/repositories/agent-harness/journal-record-index';
 import type { ErasureJobStore } from '../ports/session-erasure';
 import type { RunAdmissionStore } from '../domain/admission';
 import { HistoryUncheckedError } from '../domain/errors';
@@ -136,7 +138,7 @@ export const bindSessionRuns: HarnessBinder = ({
           ),
           ledger: budgets,
           usage: { access: runs, runs: createSessionRunLookup() },
-          ownRuns: ownRunViewsOf(context.container),
+          ownRuns: ownRunViewsOf(context.container, journal),
           citations: context.container.get<SharedCitationService>(
             AGENT_HARNESS_SHARED_CITATIONS,
           ),
@@ -242,9 +244,21 @@ export const bindInteractions: HarnessBinder = ({
           dependencies.wakeup ?? undefined,
           logger,
         );
+        const sources = new ApprovalSourceCheck({
+          executions,
+          runs: context.container.get<ExecutionStore>(
+            AGENT_HARNESS_EXECUTION_STORE,
+          ),
+          held: createJournalRecordIndex(),
+          access: context.container.get<SharedCitationService>(
+            AGENT_HARNESS_SHARED_CITATIONS,
+          ),
+          actors: dependencies.schedules?.actors,
+        });
         return new SessionInteractionService({
           executions,
           interactions,
+          sources,
           grants: new ConversationGrantReach<StoreSession>(
             executions,
             interactions,
@@ -252,6 +266,7 @@ export const bindInteractions: HarnessBinder = ({
             journal.service,
             inDurableTransaction,
             logger,
+            sources,
           ),
           sessions: dependencies.sessions,
           roles: dependencies.roles,
@@ -383,7 +398,7 @@ export const bindRunViews: HarnessBinder = ({
             citations: context.container.get<SharedCitationService>(
               AGENT_HARNESS_SHARED_CITATIONS,
             ),
-            ownRuns: ownRunViewsOf(context.container),
+            ownRuns: ownRunViewsOf(context.container, journal),
             logger,
           }),
       )
@@ -434,12 +449,17 @@ export const bindRunViews: HarnessBinder = ({
         AGENT_HARNESS_SHARED_ARTIFACTS,
       ),
       spend: new RunSpendReader(budgets),
-      ownRuns: ownRunViewsOf(container),
+      ownRuns: ownRunViewsOf(container, journal),
       ownSources: (asked) =>
         boundOrNull<OwnSourceCheck>(
           container,
           AGENT_HARNESS_OWN_SOURCE_CHECK,
-        )?.(asked) ?? Promise.resolve(new Set()),
+        )?.(asked) ??
+        // Nothing can say it: no source is open and none is known to be closed.
+        Promise.resolve({
+          open: new Set(),
+          denied: new Set(),
+        }),
       ownBrought: (asked) =>
         boundOrNull<OwnBroughtCheck>(
           container,

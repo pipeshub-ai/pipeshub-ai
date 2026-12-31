@@ -213,8 +213,6 @@ class FileContentParser:
             return True
 
         model_config, _ = await get_model_config(configuration_service, model_key, model_name)
-        if isinstance(model_config, list):
-            model_config = model_config[0] if model_config else {}
         context_length = (model_config or {}).get("contextLength") or 128_000
         max_allowed_tokens = int(context_length * _TOKEN_LIMIT_SAFETY_FACTOR)
 

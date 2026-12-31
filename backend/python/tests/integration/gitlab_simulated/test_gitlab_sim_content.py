@@ -3,6 +3,7 @@
 import pytest
 from fastapi import HTTPException
 
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 from tests.integration.gitlab_simulated.helpers import ends, fail, pid
 
 
@@ -25,7 +26,7 @@ async def test_merge_request_content_has_description_comments_commits_and_diffs(
     gl.add_note(mr, "looks good", author=org["maya"])
     gl.add_note(mr, "nit: rename", author=org["maya"], position={"new_path": "src/app.py", "old_path": "src/app.py"})
     await world.sync()
-    text = await world.stream_text(str(mr.id))
+    text = await world.stream_text(merge_request_key(mr.id))
     for part in ("adds the feature", "looks good", "nit: rename", "feature')", "commit body"):
         assert part in text, part
 
@@ -44,7 +45,7 @@ async def test_large_merge_requests_are_capped(world, org) -> None:
     mr.commits = shas                                       # newest first
     await world.sync()
     since = len(gl.calls)
-    text = await world.stream_text(str(mr.id))
+    text = await world.stream_text(merge_request_key(mr.id))
 
     calls = world.api_calls(since=since)
     commit_calls = [c for c in calls if c.path.endswith(f"/merge_requests/{mr.iid}/commits")]

@@ -110,6 +110,7 @@ class PgRig(Rig):
         self.consumers: list[Any] = []
 
     async def start(self, world: World, replicas: int = 1, *, priority: bool = True) -> None:
+        from app.services.messaging.consumer_concurrency import PriorityLane
         from app.services.messaging.postgres.consumer import PgMessagingConsumer
         from app.services.messaging.postgres.producer import PgMessagingProducer
         from app.services.pg_runtime import RuntimeDb
@@ -132,6 +133,7 @@ class PgRig(Rig):
             c = PgMessagingConsumer(
                 LOG, RedisStreamsConfig(topics=[self.priority_topic], group_id=self.group, client_id=f"recev-{self.sfx}-p", batch_size=20, block_ms=100),
                 indexing=True, queue=q, concurrency_manager=None if NO_LEASE else Lossy(PgLeaseManager(PgState(q.rt)), self.revoked),
+                priority_lane=PriorityLane(heavy_limit=2, light_limit=4, workers=1),  # its own slots, as in production and the other two rigs
             )
             self.consumers.append(c)
             await c.start(world.message_handler())

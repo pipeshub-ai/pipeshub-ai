@@ -137,7 +137,8 @@ export interface LabelHistoryEntry {
 /**
  * Row fields that hold label data: the label, its archive, and the fields stored beside it about who an answer was
  * shared with, who asked for it, who passed its check and, on rows stored while an earlier release's suggestions ran (since
- * taken out), whom it suggested its asker mention or share it with. None of them is ever returned to a client.
+ * taken out), whom it suggested its asker mention or share it with; and, of a question, that it came with what its
+ * thread says. None of them is ever returned to a client.
  */
 export const LABEL_ROW_FIELDS = [
   'provenance',
@@ -146,4 +147,5 @@ export const LABEL_ROW_FIELDS = [
   'consentTo',
   'shareRequests',
   'suggestions',
+  'carriedThread',
 ] as const;

@@ -1447,3 +1447,111 @@ describe('XSS Sanitization Middleware: prototype keys', () => {
     expect(Object.keys(req.params)).to.deep.equal(['id'])
   })
 })
+
+describe('xssSanitizationMiddleware - names of teams, collections, folders and files', () => {
+  const NAMES: [string, string][] = [
+    ['/api/v1/teams', 'name'],
+    ['/api/v1/teams/team-1', 'name'],
+    ['/api/v1/knowledgeBase', 'kbName'],
+    ['/api/v1/knowledgeBase/kb-1/folder', 'folderName'],
+    ['/api/v1/knowledgeBase/record/r-1', 'recordName'],
+  ]
+  const send = (path: string, field: string, value: unknown, part = 'body') => {
+    const req = createMockRequest({ path, method: part === 'body' ? 'POST' : 'GET', [part]: { [field]: value } })
+    const next = sinon.stub()
+    xssSanitizationMiddleware(req, createMockResponse(), next)
+    return { stored: req[part][field], error: next.firstCall.args[0] }
+  }
+
+  for (const [path, field] of NAMES) {
+    it(`keeps > as typed in ${field} of ${path}`, () => {
+      expect(send(path, field, ' Sales > EMEA & "R" ').stored).to.equal('Sales > EMEA & "R"')
+      expect(send(path, 'search', 'Sales > E', 'query').stored).to.equal('Sales > E')
+    })
+
+    it(`lets no markup through in ${field} of ${path}`, () => {
+      const hostile = [
+        '<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '"><svg onload=alert(1)>', '--><b>x</b>',
+        '<img src=x onerror=alert(1)//', '< script >alert(1)</ script >', '<<b>>', 'a > b <i', '<!-- x -->', '<',
+        '></title><script', '&lt;script&gt;alert(1)&lt;/script&gt;', '\u0000<b\u0000>', '<a\n href=x>', '<?x?>', '<![CDATA[x]]>',
+      ]
+      for (const value of hostile) {
+        const { stored, error } = send(path, field, value)
+        // Refused outright, or stored with nothing that can open a tag.
+        if (error === undefined) expect(stored, value).to.not.include('<')
+        else expect(error, value).to.be.instanceOf(BadRequestError)
+      }
+    })
+  }
+
+  for (const [path, field] of NAMES) {
+    it(`keeps a < that cannot open a tag as typed in ${field} of ${path}`, () => {
+      for (const name of ['Orders < 50', 'Orders <50', 'c > a < b', 'I <3 docs', 'x <= y', 'a << b']) {
+        expect(send(path, field, ` ${name} `).stored).to.equal(name)
+        expect(send(path, 'search', name, 'query').stored).to.equal(name)
+      }
+    })
+  }
+
+  it('leaves a name to the sanitizer, whole, when one < in it could open a tag', () => {
+    for (const name of ['a < b <i', 'a < b </i', 'a < b <!--', 'a < b <?x', 'a < b <\tb', 'a < b <\u0000b', 'a <<b', 'a <']) {
+      expect(send('/api/v1/teams', 'name', name).stored, name).to.not.include('<')
+    }
+  })
+
+  it('still refuses a name with a tag beside a harmless <', () => {
+    expect(send('/api/v1/teams', 'name', 'a < b <i>').error).to.be.instanceOf(BadRequestError)
+    expect(send('/api/v1/teams', 'name', '< script >x').error).to.be.instanceOf(BadRequestError)
+  })
+
+  // `<` before a digit or `=`, with or without spaces, is text to every parser, also with a `>` later on.
+  const COMPARISONS = ['x <5 & y> 3', 'x < 5 & y > 3', 'x <= y and y >= z', '<5>', 'a > b <5 c> d', 'p <  5 or q <= 2 > r', 'one<=two', 'one <= 5 > 3']
+
+  for (const [path, field] of NAMES) {
+    it(`keeps a comparison with both < and > as typed in ${field} of ${path}`, () => {
+      for (const name of COMPARISONS) {
+        expect(send(path, field, ` ${name} `), name).to.deep.equal({ stored: name, error: undefined })
+        expect(send(path, 'search', name, 'query'), name).to.deep.equal({ stored: name, error: undefined })
+      }
+    })
+
+    it(`refuses a comparison that holds, or could become, markup in ${field} of ${path}`, () => {
+      const hostile = [
+        'x <5 & y> <b>', 'x <5 & y> 3 <b', '<5 <ScRiPt>alert(1)</sCrIpT>', '<5> <!-- x -->', '<5> </b>', '<5> <?x?>', '<5> <!DOCTYPE x>',
+        // Taking the `<5>` out leaves a tag behind.
+        '<<5>script>alert(1)</script>', '< <5>script>', '<<5>b>', '<<5>/script>',
+        // Whitespace and control characters before a tag's name.
+        'a < b > c', '<\t5>', '<\n5>', '<\u00005>', '<5> <\tb>', '<5> <\u0000b>', '<\u00a05>', '<\u200b5>', '<\uff15>',
+        // Nothing but < and > is loosened.
+        '<5 onclick=alert(1)>', '<5> ONERROR =alert(1)', '<5> javascript:alert(1)', '<5> data:text/html,x',
+        '<5> &lt;script&gt;', '<5> &#60;script', '<5> &#x3C;script', '<5> %3Cscript%3E',
+        `<5> ${' '.repeat(20000)}<b>`, `<5>${'<'.repeat(50000)}`, `<5>${'x'.repeat(10000)} javascript:alert(1)`,
+        // Lowercasing makes this letter two characters long, which moves the rest past the checked part.
+        `<5>${'\u0130'.repeat(5000)} javascript:alert(1)`,
+      ]
+      for (const name of hostile) {
+        expect(send(path, field, name).error, name.slice(0, 60)).to.be.instanceOf(BadRequestError)
+        expect(send(path, 'search', name, 'query').error, name.slice(0, 60)).to.be.instanceOf(BadRequestError)
+      }
+    })
+  }
+
+  it('refuses a comparison with both < and > everywhere else, as before', () => {
+    expect(send('/api/v1/teams', 'description', 'x <5 & y> 3').error).to.be.instanceOf(BadRequestError)
+    expect(send('/api/v1/org', 'name', 'x <5 & y> 3').error).to.be.instanceOf(BadRequestError)
+    expect(send('/api/v1/teams', 'name', { nested: 'x <5 & y> 3' }).error).to.be.instanceOf(BadRequestError)
+  })
+
+  it('changes no other field and no other route: a password must reach its check as it was stored', () => {
+    expect(send('/api/v1/teams', 'description', 'a > b').stored).to.equal('a &gt; b')
+    expect(send('/api/v1/userAccount/authenticate', 'name', 'a > b').stored).to.equal('a &gt; b')
+    expect(send('/api/v1/teamsters', 'name', 'a > b').stored).to.equal('a &gt; b')
+  })
+
+  it('is not led by an inherited or a non-text name', () => {
+    expect(send('/api/v1/teams', 'name', { nested: 'a > b' }).stored).to.deep.equal({ nested: 'a &gt; b' })
+    const req = createMockRequest({ path: '/api/v1/teams', method: 'POST', body: JSON.parse('{"__proto__":{"name":"a > b"}}') })
+    xssSanitizationMiddleware(req, createMockResponse(), sinon.stub())
+    expect(req.body.name).to.equal(undefined)
+  })
+})

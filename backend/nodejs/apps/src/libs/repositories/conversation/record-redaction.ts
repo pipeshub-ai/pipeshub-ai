@@ -54,6 +54,38 @@ export function redactedCitationMetadata(m: unknown): Obj {
   };
 }
 
+const TOOL_RESULT_KEYS = ['resultPreview', 'resultSummary', 'resultView'];
+/** The same in an engine's `tool_result` line, whose text itself is `result`. */
+const FRAME_RESULT_KEYS = new Set(['result', ...TOOL_RESULT_KEYS]);
+
+/**
+ * An engine task's lines without what its tools and commands gave back: each line stays with its kind, its call and
+ * what the call was asked. Null when nothing changes.
+ */
+function framesWithoutResults(frames: unknown): unknown[] | null {
+  if (!Array.isArray(frames)) return null;
+  const before = frames as unknown[];
+  const out = before.map((frame): unknown => {
+    if (!isObj(frame)) return frame;
+    if (frame.kind === 'output' && frame.text !== '')
+      return { ...frame, text: '' };
+    const data = frame.data;
+    if (
+      frame.kind !== 'tool_result' ||
+      !isObj(data) ||
+      !Object.keys(data).some((k) => FRAME_RESULT_KEYS.has(k))
+    )
+      return frame;
+    return {
+      ...frame,
+      data: Object.fromEntries(
+        Object.entries(data).filter(([k]) => !FRAME_RESULT_KEYS.has(k)),
+      ),
+    };
+  });
+  return out.some((frame, i) => frame !== before[i]) ? out : null;
+}
+
 /** The parts without any tool result, sub-agents' included; null when there was none to remove. */
 export function partsWithoutToolResults(parts: unknown): unknown[] | null {
   if (!Array.isArray(parts)) return null;
@@ -68,8 +100,11 @@ export function partsWithoutToolResults(parts: unknown): unknown[] | null {
     } = part;
     const nested = partsWithoutToolResults(part.parts);
     if (nested !== null) kept.parts = nested;
+    const frames = framesWithoutResults(part.frames);
+    if (frames !== null) kept.frames = frames;
     if (
       nested === null &&
+      frames === null &&
       !('resultPreview' in part) &&
       !('resultSummary' in part) &&
       !('resultView' in part)
@@ -194,7 +229,6 @@ export const withoutRemovedNotes = <T extends object>(row: T): T => {
     : kept;
 };
 
-const TOOL_RESULT_KEYS = ['resultPreview', 'resultSummary', 'resultView'];
 /** What a step holds of what it read or was asked: the call's arguments and what it says it did. */
 const STEP_KEYS = ['args', 'argsSummary', 'step', 'frames'];
 /** Steps whose `content` is the model's own words about what it read. */
@@ -211,12 +245,13 @@ const pendingApproval = (part: Obj): boolean =>
 /**
  * The parts without their tool results; when `reads`, without what each step was asked and said too; when `clearText`,
  * with every `text` part (a sub-agent's included) emptied and without its notes, or, for `earlier`, every one but the
- * final. Null when nothing changes.
+ * final; when `unread`, with every `reasoning` part emptied and no notes. Null when nothing changes.
  */
 function partsWithout(
   parts: unknown,
   reads: boolean,
   clearText: boolean | 'earlier',
+  unread: boolean,
 ): unknown[] | null {
   if (!Array.isArray(parts)) return null;
   const before = parts as unknown[];
@@ -232,12 +267,17 @@ function partsWithout(
     const dropped = new Set<string>([
       ...TOOL_RESULT_KEYS,
       ...(reads ? [...STEP_KEYS, ...APPROVAL_ARG_KEYS] : []),
-      ...(clearsText ? NOTE_KEYS : []),
+      ...(clearsText || (unread && part.type === 'text') ? NOTE_KEYS : []),
     ]);
     const next: Obj = Object.fromEntries(
       Object.entries(part).filter(([k]) => !dropped.has(k)),
     );
     let touched = Object.keys(next).length < Object.keys(part).length;
+    const frames = framesWithoutResults(next.frames);
+    if (frames !== null) {
+      next.frames = frames;
+      touched = true;
+    }
     if (reads && pendingApproval(part)) {
       if (part.type === 'approval') next.status = 'expired';
       else {
@@ -259,14 +299,16 @@ function partsWithout(
       touched = true;
     }
     if (
-      (clearsText || (reads && WORDED_STEPS.has(String(part.type)))) &&
+      (clearsText ||
+        (reads && WORDED_STEPS.has(String(part.type))) ||
+        (unread && part.type === 'reasoning')) &&
       typeof part.content === 'string' &&
       part.content !== ''
     ) {
       next.content = '';
       touched = true;
     }
-    const nested = partsWithout(part.parts, reads, clearText);
+    const nested = partsWithout(part.parts, reads, clearText, unread);
     if (nested !== null) {
       next.parts = nested;
       touched = true;
@@ -284,9 +326,24 @@ const strings = (list: unknown): string[] =>
 const nonEmpty = (list: unknown): boolean =>
   Array.isArray(list) && list.length > 0;
 
+/** Whether a reference of the row is one of the records, by id. */
+const namesByReference = (
+  row: RedactableFields,
+  records: ReadonlySet<string>,
+): boolean =>
+  Array.isArray(row.referenceData) &&
+  (row.referenceData as unknown[]).some(
+    (ref) =>
+      isObj(ref) &&
+      (records.has(String(ref.id)) ||
+        (isObj(ref.metadata) && records.has(String(ref.metadata.recordId)))),
+  );
+
 /**
  * The fields of a row that change once `gone`'s records are deleted; null when none does. `reads`: the row read one of
- * them (`sourcesRead`), or cannot say what it read and sits beside a row that cites one.
+ * them (`sourcesRead`). A row that cannot say what it read used a record it cites or references by id; naming none, it is
+ * any other row, but loses its reasoning too, which may quote what it read, and its notes, which may name it: removing
+ * its text could not be undone, and nothing shows that it used the record.
  *
  * - An answer that used a deleted record (cites it, or `reads`) is removed whole: a kept fragment can change what the
  *   rest means, and text the model wrote from the record without citing it cannot be told apart. Its text (`content`
@@ -308,22 +365,30 @@ export function rowWithoutRecords(
     (row.citations as unknown[]).some(
       (c) => isObj(c) && gone.citations.has(String(c.citationId)),
     );
-  const removed = row.messageType === 'bot_response' && (reads || cites);
+  const names =
+    row.sourcesRead === undefined && namesByReference(row, gone.records);
+  const removed =
+    row.messageType === 'bot_response' && (reads || cites || names);
   const out: RowRedaction = {};
   if (removed && typeof row.content === 'string' && row.content !== '')
     out.content = '';
   // A failure keeps its own words, not the answers its run gave before it.
-  const failedAfter = row.messageType === 'error' && (reads || cites);
+  const failedAfter = row.messageType === 'error' && (reads || cites || names);
+  // What it thought may quote what it read, which it cannot say, and its notes may name it.
+  const unread =
+    (row.messageType === 'bot_response' || row.messageType === 'error') &&
+    row.sourcesRead === undefined;
   const parts = partsWithout(
     row.parts,
     reads || removed,
     removed || (failedAfter && 'earlier'),
+    unread,
   );
   if (parts !== null) out.parts = parts;
-  if (reads || removed) {
-    if (nonEmpty(row.reasoning)) out.reasoning = [];
-    if (nonEmpty(row.followUpQuestions)) out.followUpQuestions = [];
-  }
+  if ((reads || removed || unread) && nonEmpty(row.reasoning))
+    out.reasoning = [];
+  if ((reads || removed) && nonEmpty(row.followUpQuestions))
+    out.followUpQuestions = [];
   if (removed && row.sourceRemoved !== true && Array.isArray(row.citations)) {
     // Only the links to the deleted records' citations stay (marked deleted, ids only): how the run-history pass and a
     // retried redaction still find the row. The rest of its sources list goes with the answer. A later delete of another
@@ -333,8 +398,9 @@ export function rowWithoutRecords(
     );
     if (linked.length < row.citations.length) out.citations = linked;
   }
-  if (removed) {
+  if (removed || unread)
     for (const k of NOTE_KEYS) if (row[k] != null) out[k] = null;
+  if (removed) {
     if (nonEmpty(row.referenceData)) out.referenceData = [];
   } else if (Array.isArray(row.referenceData)) {
     // An entry names what a tool returned by the tool's own id, name and address, rarely by the record's: in a row that

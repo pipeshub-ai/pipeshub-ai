@@ -14,6 +14,7 @@ from app.services.graph_db.neo4j.neo4j_provider import (
     _RECORD_TYPE_COLLECTIONS,
     collection_to_label,
 )
+from tests.support.function_sources import segment, split_lines
 from tests.unit.connectors.graph_provider_classes import (
     HARMLESS,
     PATCH,
@@ -41,13 +42,15 @@ _WRITES_A_PROPERTY = re.compile(
 
 #: Neo4j functions the scan flags whose statements write no property of a Record, or one no reader of the feed sees.
 NO_RECORD_PROPERTY: dict[str, str] = {
+    "_carry_role_carriers_forward": "an App's role carriers; its Record match only reads, in the probe",
     "_kh_stamp_unstamped_children_order": "children order stamps on NODE_RELATION relationships",
     "_copy_relationships_of_type_fenced": "`SET record.id = record.id` takes the record's write lock and changes nothing",
     "batch_upsert_node_relations": "relationship properties",
     "stash_external_memberships": "PERMISSION relationship properties",
     "restore_external_memberships": "PERMISSION relationship properties",
     "move_taxonomy_edges": "relationship properties",
-    "replace_record_entity_relations": "relationship properties",
+    "replace_record_entity_relations": "relationship properties; `SET rec.orgId = rec.orgId` takes the record's write lock and changes nothing",
+    "delete_record_entity_relations": "`SET rec.orgId = rec.orgId` takes the record's write lock and changes nothing; relationships go",
     "purge_trashed_records": "its purge lock, set and removed in the statement that deletes the record",
     "purge_trash_kept_record_groups": "RecordGroup lock properties; its Records are only read",
     "_app_lock_cypher": "an App's or Organization's lock, set and removed",
@@ -59,6 +62,7 @@ NO_RECORD_PROPERTY: dict[str, str] = {
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "create_sync_point_if_absent": "SyncPoint nodes",
+    "_delete_stage_states_by_connector_id": "StageState nodes; the Record is only read",
     "delete_node_if_match": "a lock set and removed in the statement that deletes the node",
     "ensure_app_membership": "membership relationships",
     "heal_taxonomy_alias_nodes": "taxonomy alias nodes",
@@ -113,10 +117,11 @@ def test_a_writer_that_takes_a_node_collection_is_a_node_writer_or_says_why_not(
 def _functions(source: str) -> list[tuple[str, str, set[str]]]:
     """``(name, source without its docstring and comments, names it uses)``: the source, so an f-string keeps ``{label}``."""
     tree = ast.parse(source)
+    lines = split_lines(source)
     out = []
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            text = ast.get_source_segment(source, fn) or ""
+            text = segment(lines, fn)
             doc = ast.get_docstring(fn, clean=False)
             if doc:
                 text = text.replace(doc, "", 1)

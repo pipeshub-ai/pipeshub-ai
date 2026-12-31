@@ -20,6 +20,12 @@ import {
   StoredId,
 } from '../types/conversation.interfaces';
 import { AppConfig } from '../../tokens_manager/config/config';
+import { joinLabels } from '../../agent-harness/domain/turn-labels';
+import { withUnnamedWords } from '../../agent-harness/domain/sources-given';
+import {
+  isThreadTurn,
+  repeatsThread,
+} from '../services/conversation/http/thread-turn';
 import { conversationGrantOf } from '../services/conversation/http/conversation-context';
 import {
   inShortTransaction,
@@ -168,6 +174,7 @@ export async function appendPlainFollowUp(
       ...(input.gate.beside && { beside: true }),
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
+      ...(repeatsThread(req) && { unnamedWords: true as const }),
       ...sentRunId(body),
     },
   };
@@ -239,15 +246,23 @@ export async function plainFollowUpContext(
       ownerProjectOptions(req, deps, conversation._id),
     ),
   ]);
-  const turns = formatPreviousConversations(history);
+  // A thread's turn is given none of them, nor their files. What the thread says can still repeat them, so its answer
+  // is labelled as made from them, and of more than they name.
+  const unnamedWords = repeatsThread(req);
+  if (unnamedWords) label = joinLabels([label ?? null, null]);
+  const fromThread = isThreadTurn(req);
+  const turns = fromThread ? [] : formatPreviousConversations(history);
   return {
     // In a chat others read, the earlier answers' text only: what their tools returned is never given again.
     previousConversations: readByOthers(conversation)
       ? answersOnlyTurns(turns)
       : turns,
     ...(label !== undefined ? { historyLabel: label } : {}),
-    sourcesGiven,
-    project,
+    sourcesGiven: unnamedWords ? withUnnamedWords(sourcesGiven) : sourcesGiven,
+    // Its access and scope hold; what its people wrote for its chats is no part of the thread.
+    project:
+      fromThread && project ? { ...project, instructions: undefined } : project,
+    ...(fromThread && { aiPayload: { thisRunFilesOnly: true } }),
   };
 }
 
@@ -265,7 +280,11 @@ export const historyForSender = async <M extends IMessage>(
   deps: ConversationTurnDeps,
   turn: AppendedTurn,
   rows: M[],
-  opts: { replyTargetId?: string; identity?: unknown } = {},
+  opts: {
+    replyTargetId?: string;
+    identity?: unknown;
+    onRequest?: (messageId: string) => boolean;
+  } = {},
 ): Promise<M[]> => {
   const senderId = String(turn.run.requestedBy ?? turn.conversation.userId);
   const orgId = String(turn.conversation.orgId);
@@ -279,8 +298,9 @@ export const historyForSender = async <M extends IMessage>(
     rows,
     known,
     {
+      agentKey:
+        typeof agentKey === 'string' && agentKey !== '' ? agentKey : undefined,
       ownerId: String(turn.conversation.userId),
-      ...(typeof agentKey === 'string' && agentKey !== '' && { agentKey }),
     },
   );
   return includableRows(
@@ -306,6 +326,7 @@ export const historyForSender = async <M extends IMessage>(
       ...(opts.replyTargetId !== undefined && {
         replyTargetId: opts.replyTargetId,
       }),
+      ...(opts.onRequest !== undefined && { onRequest: opts.onRequest }),
       // A turn that holds the chat writes what it is kept to: a row kept to anyone else is no part of its history.
       ...(turn.run.lease !== undefined && {
         keptTo: turn.run.agentUsersOnly ?? [],

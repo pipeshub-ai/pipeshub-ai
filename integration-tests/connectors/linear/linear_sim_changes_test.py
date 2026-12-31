@@ -22,14 +22,20 @@ A first sync, a change at the source, a second sync: PipesHub must equal the sou
                     next one picks up the rest [H]
   TC-LNSIM-CHG-010  An issue re-parented and renamed, a comment edited and deleted, a label changed: names and parents follow [D]
   TC-LNSIM-CHG-011  A document deleted and one moved off its issue's list; a project's milestone renamed [D]
-  TC-LNSIM-CHG-012  An issue's text edited (version moves), then edited back: the record's version only moves forward [D]
+  TC-LNSIM-CHG-012  An issue's text edited (version moves, revision is Linear's update time), then edited back: the
+                    record's version only moves forward [D]
   TC-LNSIM-CHG-013  Changes that touch a record's readers and not its update time (a private team's member removed, a
                     project's team removed with touch off) are still seen by the next sync [E]
+  TC-LNSIM-CHG-014  A comment written after its issue was indexed, which leaves the issue's update time alone, reaches the
+                    issue's vectors [D, K]
 """
 
 import pytest
+from connectors.linear.linear_expected import LinearExpected
 from connectors.linear.sim_instances import small, many, workspace
 from connectors.linear.sim_world import LinearWorld, succeeded
+from helper.graph_provider_utils import async_poll_until
+from helper.vector_store import VectorStoreProbe
 
 
 async def synced(w: LinearWorld, label: str, *, full: bool = False) -> None:
@@ -186,6 +192,8 @@ class TestLinearSimChanges:
         await synced(w, "edited")
         v1 = (await w.record_for(key))["version"]
         assert v1 > v0, (v0, v1)
+        edited = await LinearExpected.ticket_record(key, connector_id=w.connector_id, datasource=w.sim.datasource())
+        assert (await w.graph.get_record_by_external_id(w.connector_id, key)).external_revision_id == edited.external_revision_id
         w.ops({"op": "edit_issue", "issue": "e2", "description": ""})
         await synced(w, "edited back")
         assert (await w.record_for(key))["version"] > v1
@@ -197,3 +205,26 @@ class TestLinearSimChanges:
         await synced(w, "a private team's member removed")
         w.ops({"op": "set_project_teams", "project": "p3", "teams": ["SEC"], "touch": False})
         await synced(w, "a project's team removed without touching the project")
+
+    async def test_tc_lnsim_chg_014_a_later_comment_is_indexed(
+        self, linear_world: LinearWorld, vector_store: VectorStoreProbe,
+    ) -> None:
+        w, remark = linear_world, "the remark that came later"
+        assert succeeded(await w.start(small()))
+        key = w.ident("issues", "e2")
+
+        async def indexed_text() -> str:
+            record = await w.graph.get_record_by_external_id(w.connector_id, key)
+            done = record.indexing_status == "COMPLETED" and record.virtual_record_id
+            return "\n".join(await vector_store.content_texts(record.virtual_record_id)) if done else ""
+
+        async def holds(text: str) -> bool:
+            return text in await indexed_text()
+
+        # Indexed before the comment exists, so only a second indexing can bring it in. A stream would prove nothing: it
+        # reads Linear live.
+        await async_poll_until(lambda: holds("Second"), timeout=300, interval=2, description="the issue's first indexing")
+        assert remark not in await indexed_text()
+        w.ops({"op": "add_comment", "issue": "e2", "user": "alice", "body": remark})
+        await synced(w, "after a later comment")
+        await async_poll_until(lambda: holds(remark), timeout=300, interval=2, description="the later comment in the issue's vectors")

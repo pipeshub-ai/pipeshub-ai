@@ -114,6 +114,23 @@ def withdrawals_held(withdrawing: int, linked: int) -> bool:
     return withdrawing > max(WITHDRAW_FLOOR, int(linked * WITHDRAW_SHARE))
 
 
+def holds_application_role(myself: object) -> bool | None:
+    """Whether ``GET /myself?expand=applicationRoles`` shows the account holding any application role, or None when
+    the answer does not say. Jira answers ``applicationRoles`` as a list bean, ``{"size": n, "items": [...]}``, on
+    Cloud and Data Center; an account with no product access gets ``items`` empty."""
+    roles = myself.get("applicationRoles") if isinstance(myself, dict) else None
+    items = roles.get("items") if isinstance(roles, dict) else None
+    if not isinstance(items, list):
+        return None
+    return bool(items)
+
+
+def product_access_needs_confirming(licensed: set[str], linked: set[str], own: str | None) -> bool:
+    """A product access read that would take the connector's own account out, or more linked accounts than
+    ``withdrawals_held`` lets go at once, is confirmed inside the same sync before anyone loses access."""
+    return (bool(own) and own not in licensed) or withdrawals_held(len(linked - licensed), len(linked))
+
+
 async def absent_accounts_due(sync_point: SyncPoint, absent: set[str], linked: int, now: int) -> tuple[bool, bool]:
     """Whether the linked accounts a complete user list no longer shows lose the connector now, and whether they were
     just held (the connector's owner is told once). Absence is the only evidence for them, and the user list's end is

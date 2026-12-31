@@ -26,9 +26,9 @@ from app.models.blocks import (
     GroupType,
 )
 from app.modules.code_graph.subtokens import subtokenise
-from app.modules.code_graph.version import EMBED_UNITS_VERSION, PARSER_VERSION
+from app.modules.code_graph.version import EMBED_UNITS_VERSION, parser_version_for
 from app.modules.parsers import parse_pool
-from app.modules.parsers.code_parser.engine import parse_code
+from app.modules.parsers.code_parser.engine import MAX_FILE_SIZE_BYTES, parse_code
 from app.modules.parsers.code_parser.lang_config import (
     SUPPORTED_CODE_EXTENSIONS,
     config_for_extension,
@@ -36,6 +36,8 @@ from app.modules.parsers.code_parser.lang_config import (
     detect_language,
 )
 from app.modules.parsers.code_parser.models import DECLARATION, READ, WRITE, Relation
+from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+from app.modules.parsers.text_decoding import decode_text
 from app.services.parsing.interface import ParseResult, ParserProvider
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.env_config import env_int
@@ -210,10 +212,14 @@ class CodeFileParser:
         # An explicit .pyx/.pxd extension marks Cython even when the name carries none.
         cython_source = (cfg.get("extension") or "").lower().lstrip(".") in ("pyx", "pxd")
         container = await self.parse_to_blocks_off_loop(content, record_name, file_path, language, cython_source=cython_source)
+        skipped = container is None
+        if skipped and len(content) <= MAX_FILE_SIZE_BYTES:
+            # As the in-process route does: still searchable, as its own lines.
+            container = await asyncio.to_thread(plain_text_to_blocks, decode_text(content), DataFormat.CODE)
         return ParseResult(
             block_container=container or BlocksContainer(),
             provider_used=ParserProvider.DEFAULT,
-            metadata={"language": language, "file_path": file_path, "skipped": container is None},
+            metadata={"language": language, "file_path": file_path, "skipped": skipped},
         )
 
     async def parse_to_blocks_off_loop(
@@ -248,8 +254,8 @@ class CodeFileParser:
         *,
         cython_source: bool = False,
     ) -> BlocksContainer | None:
-        """Return blocks, or ``None`` when the file was skipped (oversized, or
-        more than ``MAX_BLOCKS_PER_FILE`` definitions).
+        """Return blocks, or ``None`` when the file was skipped (oversized, too
+        slow for its grammar, or more than ``MAX_BLOCKS_PER_FILE`` definitions).
 
         Callers receiving ``None`` should fall back to an alternative parser
         rather than treating the file as empty.
@@ -388,7 +394,7 @@ class CodeFileParser:
             )
         )
 
-        return BlocksContainer(blocks=blocks, block_groups=groups, code_facts_version=PARSER_VERSION)
+        return BlocksContainer(blocks=blocks, block_groups=groups, code_facts_version=parser_version_for(parsed.language))
 
     @staticmethod
     def _nearest_group(parent: int | None, symbols: list[ParsedSymbol],

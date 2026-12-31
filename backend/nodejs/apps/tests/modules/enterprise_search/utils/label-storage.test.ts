@@ -155,7 +155,7 @@ describe('answer labels in storage', () => {
         const run = await startStream(labelled)
         await finish(run, labelledAnswer('A better answer.'))
         const answer = run.answer() as Row
-        expect(answer.labelHistory).to.deep.equal([{ ver: 'aaaaaaaaaaaaaaaaaaaaaaaa', runId: 'run-before', provenance: oldLabel }])
+        expect(answer.labelHistory).to.deep.equal([{ ver: 'aaaaaaaaaaaaaaaaaaaaaaaa', runId: 'run-before', provenance: oldLabel, steps: [] }])
         expect(answer.labelVer).to.not.equal('aaaaaaaaaaaaaaaaaaaaaaaa')
         expect((answer.provenance as Row).ver).to.equal(answer.labelVer)
         expect(leaksLabel(run.res.body), run.res.body).to.equal(false)

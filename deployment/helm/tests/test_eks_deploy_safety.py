@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(os.environ.get("EKS_SCRIPTS_ROOT") or Path(__file__).resolve().parents[3])
@@ -74,7 +75,7 @@ with open(os.environ["STUB_LOG"], "a") as handle:
 def note_unpinned():
     # A kubeconfig that only deploy.sh writes holds the word the update-kubeconfig stub puts there. Any other one is
     # the caller's, whose current context another session can switch at any moment.
-    if args[:1] in (["version"], ["repo"], ["show"], ["dependency"], ["config"]):
+    if args[:1] in (["version"], ["repo"], ["show"], ["dependency"], ["config"], ["template"]):
         return
     path = os.environ.get("KUBECONFIG", "")
     if os.path.isfile(path):
@@ -277,6 +278,12 @@ def kubectl():
         key, value = args[-1].split("=", 1)
         state.setdefault("k8s_annotations", {})[key] = value
         finish("secret annotated")
+    if args[:2] == ["get", "ingress"] and any("inbound-cidrs" in a for a in args):
+        if state.get("access_changes_later") and any(c[:2] == ["helm", "dependency"] for c in map(
+                json.loads, open(os.environ["STUB_LOG"]))):
+            state["inbound_cidrs"] = state["access_changes_later"]
+        finish("|".join(["pipeshub-ai", state.get("live_scheme", "internet-facing"), state.get("inbound_cidrs", ""),
+                         state.get("live_groups", "")]) if state["release"] and state["alb"] else "")
     if args[:2] == ["get", "ingress"]:
         finish(state["alb"] if state["release"] and "-o" in args else "")
     if args[:2] == ["get", "deployment"] and args[2] == "pipeshub-ai":
@@ -284,7 +291,7 @@ def kubectl():
     if args[:2] == ["get", "storageclass"]:
         finish("WaitForFirstConsumer" if any("volumeBindingMode" in a for a in args) else "gp3")
     if args[:2] == ["get", "nodes"]:
-        finish("node1 Ready <none> 1d v1.34")
+        finish("\n".join("node%d Ready <none> 1d v1.34" % n for n in range(1, state.get("nodes", 1) + 1)))
     if args[:2] == ["get", "pods"]:
         finish("pod/app-0" if "-o" in args and "name" in args else "")
     if args[0] == "exec":
@@ -292,8 +299,28 @@ def kubectl():
     finish()
 
 
+def ingress_annotations(path):
+    """The load balancer annotations of a JSON or a plainly indented values file. ValuesFiles runs the real Helm."""
+    text = open(path).read()
+    if text.startswith("{"):
+        return json.loads(text)["ingress"]["annotations"]
+    block = re.search(r"^ingress:\n  annotations:\n((?:    .*\n)*)", text, re.M)
+    pairs = re.findall(r'^    ([a-z./-]+): *"?([^"#\n]*?)"?(?: +#.*)?$', block.group(1) if block else "", re.M)
+    return dict(pairs)
+
+
+def extra_values():
+    return [args[n + 1] for n, a in enumerate(args) if a == "-f" and "/values-eks" not in args[n + 1]]
+
+
 def helm():
     note_unpinned()
+    if args[0] == "template":
+        found = {}
+        for path in extra_values():
+            found.update(ingress_annotations(path))
+        finish("\n".join('  %s: "%s"' % (key, found.get("alb.ingress.kubernetes.io/" + key, ""))
+                         for key in ("scheme", "inbound-cidrs", "security-groups")))
     if args[0] == "version":
         finish("v4.3.2")
     if args[0] == "list":
@@ -303,6 +330,8 @@ def helm():
         finish("\n".join(["NAME\tNAMESPACE\tREVISION\tUPDATED\tSTATUS\tCHART\tAPP VERSION"] + [
             "%s\t%s\t1\t2026-01-01 00:00:00 +0000 UTC\tdeployed\tpipeshub-ai-0.2.1\t1.0.0" % (n, ns)
             for n, ns in releases]))
+    if args[0] == "status" and state.get("status_error"):
+        finish(code=1, err="Error: Kubernetes cluster unreachable: connection refused")
     if args[0] == "status":
         finish() if state["release"] else finish(code=1, err="Error: release: not found")
     if args[0] == "upgrade":
@@ -312,11 +341,18 @@ def helm():
                 and notes.get("helm.sh/resource-policy") != "keep":
             state["k8s"] = None
         state["release"] = True
+        state["applied"] = [ingress_annotations(path) for path in extra_values()]
         state["alb"] = state.get("alb_after_upgrade", state["alb"])
     if args[0] == "uninstall":
         state["release"] = False
     finish()
 
+
+edit = state.get("edit_values")
+if edit and [tool] + args[:len(edit["on"]) - 1] == edit["on"]:
+    del state["edit_values"]
+    with open(edit["path"], "a") as handle:
+        handle.write(edit["text"])
 
 if tool == "aws":
     aws()
@@ -1146,6 +1182,325 @@ class Bucket(EksCase):
         self.assertNotEqual(result.returncode, 0, self.output)
         self.assertEqual(self.state["bucket_writes"], [])
         self.assertFalse(self.upgraded())
+
+
+ANNOTATION = "ingress.annotations.alb\\.ingress\\.kubernetes\\.io/"
+INBOUND = ANNOTATION + "inbound-cidrs="
+
+
+class InboundRanges(EksCase):
+    """Anyone who reaches a new install can create its first administrator: it must not be open unasked."""
+
+    def setUp(self):
+        super().setUp()
+        self.state["nodes"] = 4
+
+    def install(self, extra="", **env):
+        self.state_file.write_text(json.dumps(self.state))
+        self.log_file.write_text("")
+        if extra:
+            values = self.tmp / "extra.yaml"
+            values.write_text(extra if extra.startswith("{") else "ingress:\n  annotations:\n" + extra)
+            env["PIPESHUB_EXTRA_VALUES"] = str(values)
+        result = subprocess.run(
+            ["/bin/bash", str(DEPLOY.parent / "install.sh")], capture_output=True, text=True, timeout=300,
+            env={**self.env(), "PIPESHUB_HOST": DOMAIN, "FRONTEND_PUBLIC_URL": "https://" + DOMAIN, **env})
+        self.state = json.loads(self.state_file.read_text())
+        self.calls = [json.loads(line) for line in self.log_file.read_text().splitlines()]
+        self.output = result.stdout + result.stderr
+        return result
+
+    def passed(self, name="inbound-cidrs"):
+        """The annotation handed to `helm upgrade`, by default the ranges, or None."""
+        upgrade = next(c for c in self.calls if c[:2] == ["helm", "upgrade"])
+        found = [a[len(ANNOTATION + name) + 1:] for a in upgrade if a.startswith(ANNOTATION + name + "=")]
+        return found[0] if found else None
+
+    def assert_refused(self, result):
+        self.assertNotEqual(result.returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+        self.assertIsNone(self.state["k8s"], "nothing may be created before the refusal")
+
+    def test_a_new_release_without_ranges_is_refused(self):
+        self.assert_refused(self.install())
+        self.assertIn("PIPESHUB_INBOUND_CIDRS", self.output)
+
+    def test_the_ranges_reach_helm(self):
+        self.assert_ok(self.install(PIPESHUB_INBOUND_CIDRS="203.0.113.0/24, 198.51.100.7/32"))
+        self.assertEqual(self.passed(), "203.0.113.0/24\\,198.51.100.7/32")
+
+    def test_open_ranges_need_the_opt_in(self):
+        for ranges in ("0.0.0.0/0", "::/0", "203.0.113.0/24,0.0.0.0/0", "0.0.0.0/1,128.0.0.0/1"):
+            with self.subTest(ranges):
+                self.assert_refused(self.install(PIPESHUB_INBOUND_CIDRS=ranges))
+        self.assert_ok(self.install(PIPESHUB_INBOUND_CIDRS="0.0.0.0/0", PIPESHUB_ALLOW_PUBLIC_ACCESS="true"))
+        self.assertEqual(self.passed(), "0.0.0.0/0")
+
+    def test_the_opt_in_alone_opens_it(self):
+        self.assert_ok(self.install(PIPESHUB_ALLOW_PUBLIC_ACCESS="true"))
+        self.assertEqual(self.passed(), "0.0.0.0/0")
+
+    def test_malformed_ranges_are_refused(self):
+        for ranges in ("203.0.113.0", "203.0.113.300/24", "203.0.113.0/33", "203.0.113.0/24,,10.0.0.0/8", "office",
+                       "2001:::1/64", "12345::/64", ":/64", "2001:db8:1/64", "2001:db8::1::/64", "1:2:3:4:5:6:7:8:9/64"):
+            with self.subTest(ranges):
+                self.assert_refused(self.install(PIPESHUB_INBOUND_CIDRS=ranges))
+
+    def test_ipv6_ranges_are_accepted(self):
+        for ranges in ("2001:db8::/64", "2001:db8:0:1:2:3:4:5/128", "::1/128"):
+            with self.subTest(ranges):
+                self.assert_ok(self.install(PIPESHUB_INBOUND_CIDRS=ranges))
+
+    def test_an_existing_open_release_keeps_its_access_with_a_warning(self):
+        self.installed(KEY_A)
+        self.assert_ok(self.install())
+        self.assertIsNone(self.passed())
+        self.assertIn("WARNING: the load balancer", self.output)
+
+    def test_a_rerun_keeps_the_ranges_in_use(self):
+        self.installed(KEY_A)
+        self.state["inbound_cidrs"] = "203.0.113.0/24,198.51.100.7/32"
+        self.assert_ok(self.install())
+        self.assertEqual(self.passed(), "203.0.113.0/24\\,198.51.100.7/32")
+
+    def test_an_ingress_added_to_an_existing_release_needs_ranges(self):
+        self.installed(KEY_A)
+        self.state["alb"] = ""
+        self.assertNotEqual(self.install().returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+
+    def test_no_ingress_or_an_internal_one_needs_no_ranges(self):
+        self.assert_ok(self.install(PIPESHUB_INGRESS="false"))
+        self.state.update(release=False, k8s=None)
+        self.assert_ok(self.install(PIPESHUB_TOPOLOGY="single-az", PIPESHUB_ZONE="us-east-1a"))
+        self.assertIsNone(self.passed())
+
+    def test_an_extra_values_file_is_read(self):
+        key = "    alb.ingress.kubernetes.io/"
+        self.assert_refused(self.install(extra="    # " + key.strip() + "inbound-cidrs: 203.0.113.0/24\n"))
+        self.assert_refused(self.install(extra=key + 'inbound-cidrs: "0.0.0.0/0"\n'))
+        for line in ('inbound-cidrs: "203.0.113.0/24"  # office\n', "security-groups: sg-1\n", "scheme: internal\n"):
+            with self.subTest(line):
+                self.state.update(release=False, k8s=None)
+                self.assert_ok(self.install(extra=key + line))
+                self.assertIsNone(self.passed(), "the file already sets it")
+
+    KEY = "    alb.ingress.kubernetes.io/"
+
+    def test_ranges_that_security_groups_would_override_are_refused(self):
+        groups, ranges = self.KEY + "security-groups: sg-1\n", self.KEY + "inbound-cidrs: 203.0.113.0/24\n"
+        self.assert_refused(self.install(extra=groups, PIPESHUB_INBOUND_CIDRS="203.0.113.0/24"))
+        self.assertIn("would have no effect", self.output)
+        self.assert_refused(self.install(extra=groups + ranges))
+        self.installed(KEY_A)
+        self.state["live_groups"] = "sg-1"
+        self.assertNotEqual(self.install(PIPESHUB_INBOUND_CIDRS="203.0.113.0/24").returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+        self.assertIn("security-groups- alb.ingress.kubernetes.io/inbound-cidrs=203.0.113.0/24", self.output)
+
+    def test_an_existing_release_with_both_is_told_that_the_groups_decide(self):
+        self.installed(KEY_A)
+        self.state.update(inbound_cidrs="203.0.113.0/24", live_groups="sg-1")
+        both = self.KEY + "security-groups: sg-1\n" + self.KEY + "inbound-cidrs: 203.0.113.0/24\n"
+        for extra in (both, self.KEY + "inbound-cidrs: 203.0.113.0/24\n", self.KEY + "security-groups: sg-1\n", ""):
+            with self.subTest(extra):
+                self.assert_ok(self.install(extra=extra))
+                self.assertNotIn("open to 203.0.113.0/24", self.output)
+                self.assertIn("security groups", self.output)
+                self.assertEqual(self.passed(), None if "inbound-cidrs" in extra else "203.0.113.0/24")
+
+    def test_a_rerun_without_the_values_file_keeps_groups_and_scheme(self):
+        self.installed(KEY_A)
+        self.state.update(live_groups="sg-1, sg-2", live_scheme="internal")
+        self.assert_ok(self.install())
+        self.assertEqual(self.passed("security-groups"), "sg-1\\, sg-2")
+        self.assertEqual(self.passed("scheme"), "internal")
+        self.assertIn("internal load balancer, behind the security groups sg-1, sg-2", self.output)
+
+    def test_a_values_file_replaces_the_groups_and_scheme_in_use(self):
+        self.installed(KEY_A)
+        self.state.update(live_groups="sg-1", live_scheme="internal")
+        self.assert_ok(self.install(extra=self.KEY + "security-groups: sg-2\n" + self.KEY + "scheme: internet-facing\n"))
+        self.assertIsNone(self.passed("security-groups"))
+        self.assertIsNone(self.passed("scheme"))
+
+    def test_an_internal_load_balancer_does_not_become_public_unasked(self):
+        self.installed(KEY_A)
+        self.state["live_scheme"] = "internal"
+        public = self.KEY + "scheme: internet-facing\n"
+        for ranges in ("", "0.0.0.0/0"):
+            with self.subTest(ranges):
+                self.state["inbound_cidrs"] = ranges
+                self.assertNotEqual(self.install(extra=public).returncode, 0, self.output)
+                self.assertFalse(self.upgraded())
+        self.assert_ok(self.install(extra=public, PIPESHUB_INBOUND_CIDRS="203.0.113.0/24"))
+
+    def test_new_ranges_in_a_file_are_checked_on_an_existing_release(self):
+        self.installed(KEY_A)
+        self.state["inbound_cidrs"] = "203.0.113.0/24"
+        for ranges in ("0.0.0.0/0", "office"):
+            with self.subTest(ranges):
+                self.assertNotEqual(self.install(extra=self.KEY + "inbound-cidrs: " + ranges + "\n").returncode, 0)
+                self.assertFalse(self.upgraded())
+        self.assert_ok(self.install(extra=self.KEY + "inbound-cidrs: 0.0.0.0/0\n", PIPESHUB_ALLOW_PUBLIC_ACCESS="true"))
+        self.state["inbound_cidrs"] = "0.0.0.0/0"
+        self.assert_ok(self.install(extra=self.KEY + "inbound-cidrs: 0.0.0.0/0\n"))
+
+    def test_access_changed_during_the_run_is_not_written_back(self):
+        self.installed(KEY_A)
+        self.state.update(inbound_cidrs="203.0.113.0/24", access_changes_later="203.0.113.7/32")
+        self.assertNotEqual(self.install().returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+        self.assertIn("was changed while this script ran", self.output)
+
+    def test_a_release_that_cannot_be_read_is_not_taken_for_a_new_one(self):
+        self.installed(KEY_A)
+        self.state.update(live_scheme="internal", inbound_cidrs="10.0.0.0/8", status_error=True)
+        self.assertNotEqual(self.install(PIPESHUB_INBOUND_CIDRS="203.0.113.0/24").returncode, 0, self.output)
+        self.assertFalse(self.upgraded())
+        self.assertIn("cluster unreachable", self.output)
+
+    def test_a_json_values_file_is_read(self):
+        values = {"ingress": {"annotations": {"alb.ingress.kubernetes.io/inbound-cidrs": "203.0.113.0/24"}}}
+        self.assert_ok(self.install(extra=json.dumps(values)))
+        self.assertIsNone(self.passed(), "the file already sets it")
+
+    def test_a_file_changed_after_the_check_does_not_change_the_access(self):
+        values, checked = self.tmp / "extra.yaml", {"alb.ingress.kubernetes.io/inbound-cidrs": "203.0.113.0/24"}
+        late = self.KEY + "scheme: internet-facing\n" + self.KEY + "security-groups: sg-1\n"
+        self.state["edit_values"] = {"on": ["helm", "dependency"], "path": str(values), "text": late}
+        self.assert_ok(self.install(extra=self.KEY + "inbound-cidrs: 203.0.113.0/24\n"))
+        self.assertIn("sg-1", values.read_text())
+        self.assertEqual(self.state["applied"], [checked])
+        self.state.update(release=False, k8s=None, applied=None, edit_values={
+            "on": ["aws", "s3api", "create-bucket"], "path": str(values), "text": late})
+        values.write_text("ingress:\n  annotations:\n" + self.KEY + "inbound-cidrs: 203.0.113.0/24\n")
+        with unittest.mock.patch.object(self, "env", lambda env=self.env(): {**env, "PIPESHUB_EXTRA_VALUES": str(values)}):
+            self.assert_ok(self.deploy())
+        self.assertIn("sg-1", values.read_text())
+        self.assertEqual(self.state["applied"], [checked], "what the plan showed is what is installed")
+        self.assertEqual(list(self.tmp.glob("tmp.*")), [], "the copies are removed")
+
+    def test_a_missing_values_file_stops_before_anything_is_created(self):
+        self.assert_refused(self.install(PIPESHUB_EXTRA_VALUES=str(self.tmp / "absent.yaml")))
+        self.assertIn("not found", self.output)
+
+    def test_deploy_stops_before_it_creates_a_cluster(self):
+        self.state["cluster"] = False
+        result = self.deploy(existing=False)
+        self.assertNotEqual(result.returncode, 0, self.output)
+        self.assertIn("--inbound-cidrs", self.output)
+        self.assertFalse(any(c[:2] == ["eksctl", "create"] for c in self.calls))
+        self.assertEqual(self.state["bucket_writes"], [])
+
+    def test_deploy_refuses_open_ranges_before_any_call(self):
+        result = self.deploy("--inbound-cidrs", "0.0.0.0/0", existing=False)
+        self.assertNotEqual(result.returncode, 0, self.output)
+        self.assertEqual(self.calls, [])
+
+    def test_deploy_forwards_the_ranges(self):
+        self.assert_ok(self.deploy("--inbound-cidrs", "10.0.0.0/8,192.168.0.0/16"))
+        self.assertEqual(self.passed(), "10.0.0.0/8\\,192.168.0.0/16")
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class ValuesFiles(unittest.TestCase):
+    """ingress-access.sh reads the values files with the real Helm."""
+
+    def read(self, *files):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for number, text in enumerate(files):
+                paths.append(Path(tmp) / f"{number}.yaml")
+                paths[-1].write_text(text)
+            script = ('die() { echo "$*" >&2; exit 1; }; . "$0"; read_file_access; '
+                      'printf "%s|%s|%s" "$FILE_SCHEME" "$FILE_CIDRS" "$FILE_GROUPS"; '
+                      '[ "$FILE_INGRESS" != false ] || { PIPESHUB_ALLOW_PUBLIC_ACCESS= resolve_inbound_cidrs dedicated new; '
+                      'printf "%s" "$INGRESS_ACCESS"; }')
+            return subprocess.run(
+                ["/bin/bash", "-euc", script, str(DEPLOY.parent / "ingress-access.sh")], capture_output=True, text=True,
+                timeout=60, env={"PATH": os.environ["PATH"], "HOME": tmp, "TMPDIR": tmp, "KUBECONFIG": "/dev/null",
+                                 "PIPESHUB_EXTRA_VALUES": ":".join(map(str, paths))})
+
+    def assert_read(self, expected, *files):
+        result = self.read(*files)
+        self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
+
+    def test_every_way_to_write_an_annotation_is_read(self):
+        key = "alb.ingress.kubernetes.io/"
+        for text in ('{"ingress":{"annotations":{"%sinbound-cidrs":"203.0.113.0/24,10.0.0.0/8"}}}' % key,
+                     "ingress: {annotations: {%sinbound-cidrs: '203.0.113.0/24, 10.0.0.0/8'}}\n" % key,
+                     "ingress:\n  annotations:\n    ? %sinbound-cidrs\n    : 203.0.113.0/24,10.0.0.0/8 # office\n" % key,
+                     "ingress:\n  annotations:\n    %sinbound-cidrs: >-\n      203.0.113.0/24,\n      10.0.0.0/8\n" % key,
+                     "x: &a {%sinbound-cidrs: '203.0.113.0/24,10.0.0.0/8'}\ningress:\n  annotations: *a\n" % key):
+            with self.subTest(text):
+                self.assert_read("|203.0.113.0/24,10.0.0.0/8|", text)
+
+    def test_other_maps_do_not_count(self):
+        self.assert_read("||", "service:\n  annotations:\n    alb.ingress.kubernetes.io/inbound-cidrs: 203.0.113.0/24\n")
+        self.assert_read("||", "ingress:\n  enabled: true\n")
+
+    def test_files_are_merged_as_helm_merges_them(self):
+        first = ("ingress:\n  annotations:\n    alb.ingress.kubernetes.io/scheme: internal\n"
+                 "    alb.ingress.kubernetes.io/inbound-cidrs: 203.0.113.0/24\n")
+        second = "ingress:\n  annotations:\n    alb.ingress.kubernetes.io/%s\n"
+        self.assert_read("internal||", first, second % "inbound-cidrs: null")
+        self.assert_read("internal|203.0.113.0/24|sg-1, sg-2", first, second % 'security-groups: "sg-1, sg-2"')
+
+    def test_a_file_that_turns_the_ingress_off_needs_no_ranges(self):
+        self.assert_read("||no load balancer (PIPESHUB_EXTRA_VALUES sets ingress.enabled to false)",
+                         "ingress:\n  enabled: false\n")
+
+    def test_a_file_helm_cannot_read_stops(self):
+        self.assertNotEqual(self.read("ingress: [").returncode, 0)
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class DirectHelmInstall(unittest.TestCase):
+    """`helm install -f values-eks.yaml` without install.sh. The guard asks the cluster whether it is a live one, which
+    helm template cannot, so the chart is rendered from a copy where that question is answered yes."""
+
+    @classmethod
+    def setUpClass(cls):
+        chart = ROOT / "deployment/helm/pipeshub-ai"
+        subprocess.run(["helm", "dependency", "build", str(chart)], check=True, capture_output=True)
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
+        cls.plain, cls.live = chart, cls.tmp / "chart"
+        shutil.copytree(chart, cls.live)
+        template = cls.live / "templates/ingress.yaml"
+        question = 'lookup "v1" "Namespace" "" "default"'
+        text = template.read_text()
+        assert question in text, "the guard of templates/ingress.yaml is gone"
+        template.write_text(text.replace(question, 'dict "kind" "Namespace"'))
+
+    def render(self, chart, *args):
+        return subprocess.run(
+            ["helm", "template", "pipeshub-ai", str(chart), "-f", str(chart / "values-eks.yaml"),
+             "--set", "secretManagement.existingSecrets.enabled=true",
+             "--set", "secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets",
+             "--set", "config.frontendPublicUrl=https://" + DOMAIN, "--set", "config.allowedOrigins=https://" + DOMAIN,
+             "--set", "ingress.hosts[0].host=" + DOMAIN, "--set", "ingress.hosts[0].paths[0].path=/", *args],
+            capture_output=True, text=True, timeout=300)
+
+    def test_a_first_install_without_ranges_is_refused(self):
+        result = self.render(self.live)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("inbound-cidrs", result.stderr)
+
+    def test_ranges_an_internal_scheme_or_no_ingress_pass(self):
+        for args in (["--set-string", INBOUND + "203.0.113.0/24"], ["--set", "ingress.enabled=false"],
+                     ["-f", str(self.live / "values-eks-single-az.yaml")]):
+            with self.subTest(args):
+                result = self.render(self.live, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_upgrade_and_an_offline_render_are_not_refused(self):
+        for chart, args in ((self.live, ["--is-upgrade"]), (self.plain, [])):
+            with self.subTest(args):
+                result = self.render(chart, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("kind: Ingress", result.stdout)
 
 
 if __name__ == "__main__":

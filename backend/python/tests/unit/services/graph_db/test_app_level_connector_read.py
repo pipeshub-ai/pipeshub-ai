@@ -32,6 +32,8 @@ def _neo4j(*answers: object) -> tuple[Neo4jProvider, list[tuple[str, dict]]]:
     left = list(answers)
 
     async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
+        if "EXPLAIN " in query or "queryJmx" in query:
+            return []  # a cold statement being planned, or the server's start time: neither is a read of the graph
         seen.append((query, dict(parameters or {})))
         answer = left.pop(0) if left else []
         if isinstance(answer, Exception):
@@ -86,7 +88,7 @@ async def test_an_app_level_app_is_read_whole_with_the_walks_filters_and_dates(m
     assert found == {"v1": "r0", "v2": "r2"}
     assert walked == []
     (seed, _), (query, parameters) = seen
-    assert "$appLevel" in seed
+    assert "AS appWide" in seed
     assert query.startswith("OPTIONAL MATCH (kh_app:App {id: $connectorId}) WITH kh_app LIMIT 1 MATCH (r:Record {connectorId: $connectorId}) "
                             "WHERE elementId(r) > $after AND r.orgId = $orgId AND")
     assert "BELONGS_TO_CATEGORY" in query and "sourceCreatedAtTimestamp >= $sourceCreatedAfterMs" in query
@@ -138,7 +140,7 @@ async def test_an_app_level_app_refused_for_memory_is_read_again_in_smaller_page
     pages: list[tuple[str, int]] = []
 
     async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
-        if "$appLevel" in query:
+        if "AS appWide" in query:
             return WIDE_SEED
         after, page = parameters["after"], parameters["page"]
         pages.append((after, page))
@@ -228,7 +230,7 @@ async def test_arango_reads_an_app_level_app_whole_and_runs_only_the_arm_that_ap
     await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", {"categories": ["Legal"]}, raise_on_error=True)
 
     ((query, bind_vars),) = seen
-    assert bind_vars["appLevel"] == "APP_LEVEL"
+    assert "appLevel" not in bind_vars and 'appDoc.permissionModel == "APP_LEVEL" AND appDoc.accessLimit != "CREATOR"' in query
     whole, walk = query.split("FILTER appWide\n", 1)[1].split("FILTER NOT appWide", 1)
     # a ternary's subqueries both run, so each arm must stop before it reads anything when it does not apply
     assert whole.lstrip().startswith("FOR record IN records") and walk.lstrip().startswith("FOR seed IN UNION_DISTINCT")
@@ -410,8 +412,10 @@ def _neo4j_reach(rows: list[list], reach: dict[tuple[str, ...], list[str]], *, f
         return None if r[0] else [f"e-{r[4]}", r[1], plain, not r[2] and not r[1]]      # grant-only: no parent, no record group
 
     async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
+        if "EXPLAIN " in query or "queryJmx" in query:
+            return []  # a cold statement being planned, or the server's start time: neither is a read of the graph
         sent.append(query)
-        if "$appLevel" in query:
+        if "AS appWide" in query:
             return WIDE_SEED
         if query.startswith("OPTIONAL MATCH (kh_app"):
             return [{"leaves": [[r[0], non_member(r), *r[3:5]] for r in rows], "count": len(rows), "last": "e"}]

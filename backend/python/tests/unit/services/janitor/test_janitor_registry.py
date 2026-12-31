@@ -40,18 +40,21 @@ def test_default_tasks_start_with_the_heartbeat() -> None:
     assert names[0] == "heartbeat"
     assert "kbAbandonedUploads" in names
     assert {"streamGroups", "orgRedisKeys"} <= set(names)
-    assert names[-4:] == ["orphanGraphNodes", "ungrantedPerUserRecords", "orphanVectorPoints", "danglingGraphEdges"]
+    assert names[-5:] == [
+        "orphanGraphNodes", "ungrantedPerUserRecords", "orphanVectorPoints", "danglingGraphEdges", "orphanCodeBlocks",
+    ]
     assert all(isinstance(t, JanitorTask) for t in tasks)
 
 
-def test_python_task_names_are_listed_for_node() -> None:
+def test_the_shared_tasks_are_the_ones_listed_for_node() -> None:
     import re
     from pathlib import Path
 
     ts = Path(__file__).parents[5] / "nodejs/apps/src/libs/janitor/data-retention.ts"
     listed = re.search(r"PYTHON_JANITOR_TASKS[^=]*=\s*\[(.*?)\]", ts.read_text(), re.S)
     assert listed is not None
-    assert {t.name for t in registry.default_tasks(MagicMock(), None)} <= set(re.findall(r"'(\w+)'", listed.group(1)))
+    # Both ways: a task that is dropped from the list here runs nowhere, and nothing else says so.
+    assert {t.name for t in registry.default_tasks(MagicMock(), None)} == set(re.findall(r"'(\w+)'", listed.group(1)))
 
 
 async def test_seam_tasks_are_appended(monkeypatch) -> None:

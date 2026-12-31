@@ -38,7 +38,7 @@ async def _dispatch(ext: str | None, mime: str, content: bytes, *, record_type: 
     gp.get_document.return_value = {"_key": "rec-1", "recordType": record_type}
     for method in ("process_docx_document", "process_pptx_document", "process_excel_document",
                    "process_msg_document", "process_libreoffice_document", "process_plain_text_document",
-                   "process_txt_document", "process_code_document", "process_html_document"):
+                   "process_txt_document", "process_code_document", "process_html_document", "process_md_document"):
         setattr(processor, method, MagicMock(side_effect=_mock_processor_gen))
     processor._mark_record = AsyncMock()
     with patch.object(ep, "_check_duplicate_by_md5", new_callable=AsyncMock,

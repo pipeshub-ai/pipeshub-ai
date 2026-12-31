@@ -27,6 +27,7 @@ from web_behaviour_fakes import (
 from app.config.constants.arangodb import MimeTypes, ProgressStatus
 from app.connectors.sources.web import crawl4ai_fetcher
 from app.connectors.sources.web.browser_supervisor import BrowserUnavailableError
+from app.connectors.sources.web.connector import BROWSER_STILL_MISSING
 from app.models.entities import FileRecord, RecordType
 
 SHELL = b"<html><head><title>App</title></head><body><div id='root'></div></body></html>"
@@ -223,6 +224,186 @@ async def test_without_a_working_browser_a_plain_site_still_syncs(
     await connector.run_sync()
 
     assert set(db.pages()) == {START_URL, "http://site.test/next"}
+
+
+async def test_a_sync_whose_browser_cannot_start_says_so_until_the_browser_works_again(
+    browser: FakeWeb, db: FakeRecordsDb, notifications: RecordingNotifications, make_connector: MakeConnector
+) -> None:
+    browser.browser_broken = True
+    browser.add(START_URL, Page(body=SHELL, rendered=html_page("App", "/inside", text=LONG_TEXT), pre_render_text_len=0))
+    browser.add("http://site.test/inside", Page(body=SHELL, rendered=html_page("Inside", text=LONG_TEXT)))
+    connector = await make_connector()
+
+    # The second sync reuses the connector, which no longer has the rendering check to run.
+    for _ in range(2):
+        await connector.run_sync()
+        notice = (await notifications.delivered())[-1]
+        assert notice["title"] == "Web crawl completed"
+        assert "could not start, so the text of those pages may be incomplete" in notice["message"]
+        assert "Ask an administrator" in notice["message"]
+        assert "BrowserType.launch" not in notice["message"]
+
+    browser.browser_broken = False
+    await connector.run_sync()
+
+    assert "could not start" not in (await notifications.delivered())[-1]["message"]
+    assert db.pages()["http://site.test/inside"].record_name == "Inside"
+
+
+def _sitemap_only_site(browser: FakeWeb, *, start: Page, inside: str) -> None:
+    """A site whose sitemap says nothing changed since long before the first crawl."""
+    browser.add("http://site.test/robots.txt", Page(
+        body=b"User-agent: *\nAllow: /\nSitemap: http://site.test/sm.xml\n", content_type="text/plain",
+    ))
+    browser.add("http://site.test/sm.xml", Page(body=(
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"<url><loc>{inside}</loc><lastmod>2020-01-01</lastmod></url></urlset>"
+    ).encode(), content_type="application/xml"))
+    browser.add(START_URL, start)
+
+
+async def test_pages_saved_while_the_browser_was_missing_are_read_again_once_it_works(
+    browser: FakeWeb, db: FakeRecordsDb, checkpoints: FakeCheckpointStore, make_connector: MakeConnector
+) -> None:
+    """Review finding: with sitemap-only discovery an old ``<lastmod>`` kept the empty copies for good,
+    although the notice says that syncing again brings the text."""
+    inside = "http://site.test/inside"
+    _sitemap_only_site(browser, inside=inside, start=Page(
+        body=SHELL, rendered=html_page("App", text=LONG_TEXT), pre_render_text_len=0,
+    ))
+    browser.add(inside, Page(body=SHELL, rendered=html_page("Inside", text=LONG_TEXT)))
+    browser.browser_broken = True
+    await (await make_connector(discovery="sitemap")).run_sync()
+    db.mark_indexed()
+    fetched = browser.gets(inside)
+
+    # Still no browser: fetching the page again would bring the same empty copy.
+    await (await make_connector(discovery="sitemap")).run_sync()
+    db.mark_indexed()
+    assert browser.gets(inside) == fetched
+    assert next(iter(checkpoints.sync_points.values()))["browserFailedAt"] == BROWSER_STILL_MISSING
+
+    # A new connector, as after the restart that an image with a working browser needs.
+    browser.browser_broken = False
+    await (await make_connector(discovery="sitemap")).run_sync()
+    db.mark_indexed()
+    assert db.pages()[inside].record_name == "Inside"
+    assert next(iter(checkpoints.sync_points.values()))["browserFailedAt"] == 0
+
+    visits = browser.browser_visits.count(inside)
+    await (await make_connector(discovery="sitemap")).run_sync()
+    assert browser.browser_visits.count(inside) == visits, "settled, so its lastmod counts again"
+
+
+async def test_a_page_saved_just_before_a_crash_is_read_again_once_the_browser_works(
+    browser: FakeWeb, db: FakeRecordsDb, checkpoints: FakeCheckpointStore, make_connector: MakeConnector,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review finding: a process that died in the outage saved nothing after its last checkpoint."""
+    inside = "http://site.test/app/inside"
+    shell = SHELL.replace(b"</body>", b"<script src='/app.js'></script></body>")
+    home = Page(body=html_page("Home", text=LONG_TEXT))
+    _sitemap_only_site(browser, inside=START_URL, start=home)
+    connector = await make_connector(discovery="sitemap")
+    await connector.run_sync()  # not the first sync, which reads every page anyway
+
+    _sitemap_only_site(browser, inside=inside, start=home)
+    browser.add(inside, Page(body=shell, rendered=html_page("Inside", text=LONG_TEXT)))
+    browser.kill_browser()
+    browser.browser_broken = True
+
+    async def dead(*_: object, **__: object) -> None:
+        raise ConnectionError("the process is gone")
+
+    save, real_note = checkpoints.update_sync_point, connector._note_browser_failed
+
+    async def note_then_die() -> None:
+        await real_note()
+        monkeypatch.setattr(checkpoints, "update_sync_point", dead)
+
+    monkeypatch.setattr(connector, "_note_browser_failed", note_then_die)
+    with pytest.raises(ConnectionError):
+        await connector.run_sync()
+    db.mark_indexed()
+    assert db.pages()[inside].record_name != "Inside"
+
+    monkeypatch.setattr(checkpoints, "update_sync_point", save)
+    browser.browser_broken = False
+    await (await make_connector(discovery="sitemap")).run_sync()
+
+    assert db.pages()[inside].record_name == "Inside"
+
+
+async def test_an_outage_is_not_settled_by_a_sync_that_could_not_read_the_sitemap(
+    browser: FakeWeb, db: FakeRecordsDb, checkpoints: FakeCheckpointStore, make_connector: MakeConnector
+) -> None:
+    inside = "http://site.test/inside"
+    start = Page(body=SHELL, rendered=html_page("App", text=LONG_TEXT), pre_render_text_len=0)
+    _sitemap_only_site(browser, inside=inside, start=start)
+    browser.add(inside, Page(body=SHELL, rendered=html_page("Inside", text=LONG_TEXT)))
+    browser.browser_broken = True
+    await (await make_connector(discovery="sitemap")).run_sync()
+    db.mark_indexed()
+
+    browser.browser_broken = False
+    browser.add("http://site.test/sm.xml", Page(status=503))
+    await (await make_connector(discovery="sitemap")).run_sync()
+    assert db.pages()[inside].record_name != "Inside"
+    assert next(iter(checkpoints.sync_points.values()))["browserFailedAt"] > 0
+
+    _sitemap_only_site(browser, inside=inside, start=start)
+    await (await make_connector(discovery="sitemap")).run_sync()
+    assert db.pages()[inside].record_name == "Inside"
+
+
+async def test_a_single_page_connector_settles_an_outage(
+    browser: FakeWeb, db: FakeRecordsDb, checkpoints: FakeCheckpointStore, make_connector: MakeConnector
+) -> None:
+    browser.add(START_URL, Page(body=SHELL, rendered=html_page("App", text=LONG_TEXT), pre_render_text_len=0))
+    browser.browser_broken = True
+    await (await make_connector(crawl_type="single")).run_sync()
+
+    browser.browser_broken = False
+    await (await make_connector(crawl_type="single")).run_sync()
+
+    assert db.pages()[START_URL].record_name == "App"
+    assert next(iter(checkpoints.sync_points.values()))["browserFailedAt"] == 0
+
+
+async def test_an_unchanged_answer_does_not_keep_a_page_saved_without_the_browser(
+    browser: FakeWeb, db: FakeRecordsDb, make_connector: MakeConnector
+) -> None:
+    """The start page is served whole, so only the check of a short page asks for the browser; a 304
+    for that page would have no body to check."""
+    inside = "http://site.test/app/inside"
+    shell = SHELL.replace(b"</body>", b"<script src='/app.js'></script></body>")
+    home = Page(body=html_page("Home", text=LONG_TEXT))
+    _sitemap_only_site(browser, inside=START_URL, start=home)
+    browser.add(inside, Page(body=shell, rendered=html_page("Inside", text=LONG_TEXT), etag='"v1"'))
+    connector = await make_connector(discovery="sitemap", depth=1)
+    await connector.run_sync()  # finds that the site is served whole
+
+    _sitemap_only_site(browser, inside=inside, start=home)
+    browser.kill_browser()
+    browser.browser_broken = True
+    await connector.run_sync()
+    db.mark_indexed()
+    assert db.pages()[inside].record_name != "Inside"
+
+    browser.browser_broken = False
+    await connector.run_sync()
+
+    assert db.pages()[inside].record_name == "Inside"
+
+
+async def test_a_sync_with_a_working_browser_says_nothing_about_it(
+    browser: FakeWeb, notifications: RecordingNotifications, make_connector: MakeConnector
+) -> None:
+    browser.html(START_URL, "Home", text=LONG_TEXT)
+
+    await (await make_connector()).run_sync()
+
+    assert "browser" not in (await notifications.delivered())[-1]["message"]
 
 
 async def test_robust_mode_without_a_working_browser_fails_the_sync(

@@ -72,8 +72,8 @@ def _setup(
 
 
 def _writes(gp: AsyncMock) -> list[dict[str, Any]]:
-    # a write of the revision is first tried conditional on the stored revision (the count rule), then written plain
-    return [call.args[2] for call in [*gp.update_node.await_args_list, *gp.update_node_fields_if_match.await_args_list]]
+    # a conditional write lands here too (``held_write_via``)
+    return [call.args[2] for call in gp.update_node.await_args_list]
 
 
 def _event(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401

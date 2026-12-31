@@ -16,6 +16,7 @@ import {
   HarnessNotFoundError,
   HarnessSessionRoleRefusedError,
 } from '../../../../src/modules/agent-harness/domain/errors';
+import type { JournalStore } from '../../../../src/modules/agent-harness/ports/journal-store';
 import type { ChatSessionRepository } from '../../../../src/modules/agent-harness/ports/chat-session-repository';
 import {
   RunAdmissionResult,
@@ -57,6 +58,7 @@ import {
 } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
 import { getConversationRepository, type NewMessage } from '../../../../src/libs/repositories/conversation';
+import type { Tx } from '../../../../src/libs/repositories/uow';
 import { createCompareBranch, replaceTurnWithBranch } from '../../../../src/modules/enterprise_search/utils/fork-conversation';
 import { asRequestUser } from '../../../helpers/request-org-context';
 import { workerEvent } from './journal-fixtures';
@@ -88,6 +90,8 @@ export interface CollaboratorBackend extends ContractBackend {
   unshare(orgId: string, sessionId: string, userId: string): Promise<void>;
   /** Opens the conversation to a project of its own, shared with nobody; absent where no conversation is kept. */
   openToProject?(orgId: string, sessionId: string): Promise<void>;
+  /** Runs `work` in a transaction of the store as `orgId`; absent where a journal is appended to without one. */
+  transact?<T>(work: (tx: Tx) => Promise<T>, orgId: string): Promise<T>;
   /** The conversation's messages with their sender; absent where no conversation is kept. */
   messages?(sessionId: string): Promise<Array<{ messageType: string; senderId?: string }>>;
 }
@@ -971,6 +975,34 @@ export function describeCollaboratorTurnsContract(
           const second = await next(sessionId);
           expect(await givenToBob(sessionId)).to.deep.equal([first, second].sort());
         });
+
+        // The sub-agent here was never pinned: what it ran on can't be told, so its open call counts.
+        for (const [status, how] of [['ok', 'answered passes'], ['error', 'failed without a record is kept back'], ['cancelled', 'was still open at its end is kept back']] as const)
+          it(`S2-1n: a turn whose sub-agent's call ${how}, by the answer as it is stored`, async () => {
+            const failed = status !== 'ok';
+            const { sessionId, first } = await chat();
+            clock.set(clock.now() + 10);
+            const second = await send(alice, { sessionId });
+            const childRunId = `child-of-${second.run.runId}`;
+            const write = (streamId: string, runId: string, events: ReturnType<typeof workerEvent>[]) =>
+              (backend.transact ?? ((work) => work(undefined as never)))(
+                (tx) => (backend.journal as JournalStore<Tx>).append({ orgId, sessionId, streamId, runId, writer: 'worker', events }, tx),
+                orgId,
+              );
+            await write(sessionId, second.run.runId, [workerEvent('child.spawned', { childRunId }), workerEvent('child.completed', { childRunId, status: 'ok' })]);
+            await write(childRunId, childRunId, [
+              workerEvent('tool.intent', { invocationId: 'i1', toolId: 'pipeshub@sql/execute_sql_query' }),
+              workerEvent('tool.outcome', { invocationId: 'i1', status }),
+              workerEvent('x.pipeshub.answer.finalized', { label: labelOf() }),
+            ]);
+            await answer(second, labelOf('r1'));
+            const stored = (await as(() => getConversationRepository().listMessages(sessionId, { orgId })))
+              .map(({ dto }) => dto as unknown as Record<string, unknown>)
+              .find((row) => row['runId'] === second.run.runId && row['messageType'] === 'bot_response');
+            expect((stored?.['sourcesRead'] as { complete?: unknown }).complete, 'its list').to.equal(!failed);
+            expect((stored?.['parts'] as Array<Record<string, unknown>>).filter((part) => part['type'] === 'sub_agent').map((part) => part['parts'])).to.deep.equal([[]]);
+            expect(await givenToBob(sessionId)).to.deep.equal(failed ? [first] : [first, second.run.runId].sort());
+          });
 
         it('S2-1e: none after a removed answer passes, asked before or after its removal', async () => {
           const { sessionId } = await chat();

@@ -12,6 +12,7 @@ key a company-wide connector reads none of this (the processor's licence gate).
 """
 
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from itertools import groupby
 from typing import Any, NamedTuple, Optional
@@ -190,14 +191,11 @@ class JiraDataCenterPermissionsMixin:
         status: int,
         stage: str,
     ) -> Optional[list[Permission]]:
-        """Build a single-user BROWSE permission for the configuring user when
-        the permission-scheme endpoints return 401/403 for this project.
+        """Jira refused (401/403) to share who may open this project: the connected account isn't a project admin.
 
-        Mirrors the ``_app_roles_forbidden`` fallback in
-        ``_fetch_application_roles_to_groups_mapping``: rather than indexing
-        the project with no ACLs (which would silently hide it from search
-        results across the org), give the configuring user direct READ access
-        so they can still discover their own data.
+        The project is noted, so ``_keep_stored_project_access`` keeps the access already stored on it. What is
+        returned is for a project with nothing stored: direct READ for the configuring user, never the organisation.
+        None when that user's email is unknown: nothing is written for the project then.
         """
         if status == HttpStatusCode.UNAUTHORIZED.value and not await self._stop_if_signed_out():
             # The sign-in may be dead: it must not replace stored access with the owner's alone.
@@ -206,39 +204,33 @@ class JiraDataCenterPermissionsMixin:
                 stage, project_key,
             )
             return None
-        if self.creator_email:
-            self.logger.warning(
-                "%s for %s returned %s — configuring user lacks Administer "
-                "Projects. Granting the configuring user direct BROWSE access "
-                "instead of dropping all ACLs for this project.",
-                stage, project_key, status,
-            )
-            await self.notify(
-                type=NotificationType.CONNECTOR_WARNING,
-                severity=NotificationSeverity.WARNING,
-                title=self._notification_title(f"couldn't read permissions for project {project_key}"),
-                message=(
-                    f"The connector's Jira account can't read the permission scheme for "
-                    f"{project_key}. Grant it project admin access; until then, only the "
-                    "connector owner can access this project's issues in PipesHub."
-                ),
-            )
-            # The authenticated account's user key (``/myself``) names it, so after its address passes to another
-            # account this grant reaches only the account the connector signs in as.
-            return [Permission(
-                entity_type=EntityType.USER,
-                email=self.creator_email,
-                external_id=self._own_key,
-                type=PermissionType.READ,
-            )]
-
-        # A 403 doesn't say the project grants no one; saving [] would replace its stored access.
+        self._projects_scheme_refused.add(project_key)
         self.logger.warning(
-            "%s for %s returned %s and no configuring user email resolved — "
-            "keeping the project's stored access.",
+            "%s for %s returned %s: the connected Jira account needs Administer Projects. Keeping the project's "
+            "stored access; with nothing stored, only the configuring user is granted, when their email is known",
             stage, project_key, status,
         )
-        return None
+        await self.notify(
+            type=NotificationType.CONNECTOR_WARNING,
+            severity=NotificationSeverity.WARNING,
+            title=self._notification_title(f"couldn't read permissions for project {project_key}"),
+            message=(
+                f"Jira refused to share who can open {project_key}, so the sync can finish only in part. PipesHub "
+                "keeps the access it last read, even for someone since removed from the project in Jira. If it has "
+                "never read this project's access, nobody but the connector owner can open it. Give the connector's "
+                f"Jira account project admin on {project_key}; the next sync then updates access."
+            ),
+        )
+        if not self.creator_email:
+            return None
+        # The authenticated account's user key (``/myself``) names it, so after its address passes to another
+        # account this grant reaches only the account the connector signs in as.
+        return [Permission(
+            entity_type=EntityType.USER,
+            email=self.creator_email,
+            external_id=self._own_key,
+            type=PermissionType.READ,
+        )]
 
     async def _fetch_project_permission_scheme(
         self,
@@ -295,10 +287,8 @@ class JiraDataCenterPermissionsMixin:
                 # get a 401/403 with ``"You cannot edit the configuration of
                 # this project."`` — same shape as the applicationroles 403
                 # handled in ``_fetch_application_roles_to_groups_mapping``.
-                # Mirror that fallback: rather than silently dropping all
-                # BROWSE holders (which leaves the project indexed with empty
-                # ACLs), grant the configuring user direct BROWSE so they can
-                # at least see their own project content.
+                # Same rule as there: the stored access is kept, and a project
+                # with nothing stored is granted to the configuring user only.
                 if scheme_response.status in (
                     HttpStatusCode.UNAUTHORIZED.value,
                     HttpStatusCode.FORBIDDEN.value,
@@ -393,8 +383,17 @@ class JiraDataCenterPermissionsMixin:
                 elif holder_type == "applicationRole":
                     role_key = holder_param
 
-                    if role_key and app_roles_mapping and role_key in app_roles_mapping:
-                        role_groups = app_roles_mapping[role_key]
+                    # A bare holder is "any logged-in user": an account with product access, so the union of the
+                    # groups of every application role, as on Cloud. Never a new ORG grant.
+                    if role_key:
+                        role_groups = (app_roles_mapping or {}).get(role_key)
+                    else:
+                        role_groups = [g for groups in (app_roles_mapping or {}).values() for g in groups] or None
+                        if role_groups is not None and self._app_roles_unread:
+                            # One role could not be read, so the union is partial: run_sync keeps the stored access.
+                            self._projects_naming_unread_roles.add(project_key)
+
+                    if role_groups is not None:
                         for group_info in role_groups:
                             # The group's name, as ``AppUserGroup.source_user_group_id``
                             # (``_normalize_jira_dc_group_row``), so ``on_new_record_groups`` resolves the edge.
@@ -408,38 +407,44 @@ class JiraDataCenterPermissionsMixin:
                                         external_id=group_key_value,
                                         type=PermissionType.READ
                                     ))
-                    elif not role_key:
-                        # Bare applicationRole (no parameter) = "any licensed user"
-                        permissions.append(Permission(
-                            entity_type=EntityType.ORG,
-                            external_id="all_licensed_users",
-                            type=PermissionType.READ
-                        ))
-                    elif self._app_roles_forbidden and self.creator_email:
-                        # API returned 403 — can't resolve role to groups,
-                        # grant only the configuring user instead of over-granting to ORG
-                        user_key = f"user:{self.creator_email.lower()}"
-                        if user_key not in seen_holders:
-                            seen_holders.add(user_key)
-                            permissions.append(Permission(
-                                entity_type=EntityType.USER,
-                                email=self.creator_email,
-                                external_id=self._own_key,
-                                type=PermissionType.READ,
-                            ))
-                            self.logger.info(
-                                "applicationRole '%s' unresolvable (403) — granting the configuring user direct access on %s",
-                                role_key, project_key
-                            )
-                    elif self._app_roles_unread:
-                        # The role's groups are unknown, not none: run_sync keeps this project's
-                        # stored access, or saves what was read when nothing is stored.
+                    elif self._app_roles_unread or self._app_roles_forbidden:
+                        # Unread or refused (403): the role's groups are unknown, not none. run_sync keeps this
+                        # project's stored access (after a refusal, its stored groups and organisation grant), or saves what was read when
+                        # nothing is stored.
                         self._projects_naming_unread_roles.add(project_key)
-                        self.logger.warning(
+                        if not role_key:
+                            self._projects_open_to_any_user.add(project_key)
+                        self.logger.log(
+                            # A refused list has already been logged as this run's one warning.
+                            logging.INFO if self._app_roles_forbidden else logging.WARNING,
                             "Cannot resolve applicationRole '%s' for project %s: the application roles "
                             "could not be read",
                             role_key, project_key,
                         )
+                        if self._creator_roles and (not role_key or role_key in self._creator_roles) and "creator" not in seen_holders:
+                            seen_holders.add("creator")
+                            permissions.append(Permission(
+                                entity_type=EntityType.USER,
+                                email=self.creator_email,
+                                external_id=self._creator_key,
+                                type=PermissionType.READ,
+                            ))
+                        # A creator whose roles Jira shows has their own grant above: the stand-in is then only the
+                        # connected account's, under its own address.
+                        own_email = self._own_email if self._creator_roles else self.creator_email
+                        user_key = f"user:{(own_email or '').lower()}"
+                        if self._app_roles_forbidden and own_email and not seen_holders & {user_key, "fallback"}:
+                            # For a project with nothing stored: only the configuring user, never ORG. Not noted as
+                            # their own holder, which would skip a real grant that names them further down.
+                            seen_holders.add("fallback")
+                            fallback = Permission(
+                                entity_type=EntityType.USER,
+                                email=own_email,
+                                external_id=self._own_key,
+                                type=PermissionType.READ,
+                            )
+                            self._refused_role_grants[project_key] = fallback
+                            permissions.append(fallback)
                     else:
                         self.logger.warning(
                             "Cannot resolve applicationRole '%s' for project %s — skipping",

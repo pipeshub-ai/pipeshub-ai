@@ -1,4 +1,4 @@
-"""Part of a record, or a whole Slack thread, read within a character budget.
+"""Part of a record, or a whole Slack or email thread, read within a character budget.
 
 The record-content API used to return a record whole. A pull request with its
 diffs or a long document comes to hundreds of thousands of characters, which no
@@ -14,9 +14,9 @@ no rendering or ranking of its own:
 * `read_record` reads one record from `start_block`, or the blocks relevant to
   `query` when the record does not fit, and reports the offset that continues
   it.
-* `read_thread` reads the records of one Slack thread in order, as returned by
-  `fetch_slack_thread`'s permission-checked listing, and reports the record
-  that continues it.
+* `read_thread` reads the records of one Slack or email thread in order, as
+  returned by the permission-checked listing of `fetch_slack_thread` or
+  `mail_thread`, and reports the record that continues it.
 
 Hints in the text use the API's own parameters (`API_READ_HINTS`), not the
 assistant's tool name, and the citation labels the assistant needs (`[ref3]`)
@@ -115,7 +115,7 @@ MIN_READ_CHARS = 2_000
 # The assistant's own ceiling for one fetch.
 MAX_READ_CHARS = FETCH_MAX_CHARS
 # A thread read already shows the replies, so its records do not point to it.
-_THREAD_READ_HINTS = replace(API_READ_HINTS, thread="")
+_THREAD_READ_HINTS = replace(API_READ_HINTS, thread="", mail_thread="")
 
 class _LabelMapper(CitationRefMapper):
     """Mints citation refs no document can contain, so the labels the renderer
@@ -402,13 +402,14 @@ def _widest_block(records: list[dict[str, Any]]) -> int:
 
 
 async def read_thread(
-    records: list[dict[str, Any]],
+    records: list[dict[str, Any] | None],
     *,
     max_chars: int = DEFAULT_READ_CHARS,
     start_record: int = 0,
     start_block: int = 0,
+    loaded_to: int | None = None,
 ) -> dict[str, Any]:
-    """The records of one Slack thread, oldest first, within `max_chars`.
+    """The records of one Slack or mail thread, oldest first, within `max_chars`.
 
     The cursor is a record and a block in it: `start_block` applies to the
     record at `start_record`, and every later record is read from its start.
@@ -418,13 +419,18 @@ async def read_thread(
     of this read, which is read as far as it fits so that every read makes
     progress. The cursor then stays on that record, at the block where it
     stopped, and moves on only once the record has been read to its end.
+
+    A caller that loaded only some of the thread says where they end with
+    `loaded_to`: the read stops there. A record that could not be loaded is
+    None; it keeps its place and is passed over.
     """
     total = len(records)
+    loaded = [r for r in records if r]
     budget = RenderBudget(max_chars=max_chars, max_blocks=FETCH_SAFETY_MAX_BLOCKS)
     widest_record = 10 ** len(str(total + 1)) - 1
-    widest_block = 10 ** len(str(_widest_block(records))) - 1
+    widest_block = 10 ** len(str(_widest_block(loaded))) - 1
     # Held back so the closing note always fits.
-    widest_id = max((len(str(r.get("id") or "")) for r in records), default=0)
+    widest_id = max((len(str(r.get("id") or "")) for r in loaded), default=0)
     budget.charge_framing_chars(
         len(_thread_note(widest_record, widest_record, total, widest_record, widest_block))
         + len(_oversized_note("x" * widest_id, widest_block, 1))
@@ -435,7 +441,13 @@ async def read_thread(
     next_record: int | None = None
     next_block = 0
     oversized = ""
+    last = start_record
     for position in range(start_record, total):
+        if position == loaded_to:
+            next_record, next_block = position, 0
+            break
+        if not records[position]:
+            continue
         record = lean_read_header(records[position])
         key = _record_key(record)
         offset = start_block if position == start_record else 0
@@ -460,6 +472,7 @@ async def read_thread(
                 resume = clipped
             else:
                 oversized = _oversized_note(record.get("id"), clipped, max_chars)
+        last = position
         shown.append({
             "recordId": record.get("id"),
             "recordName": record.get("record_name"),
@@ -481,7 +494,7 @@ async def read_thread(
     text = "\n".join(parts) + oversized
     if next_record is not None and shown:
         text += _thread_note(
-            start_record, start_record + len(shown) - 1, total, next_record, next_block,
+            start_record, last, total, next_record, next_block,
         )
     elif start_record >= total:
         text = f"[No records at startRecord={start_record}: this thread has {total}.]\n"

@@ -227,6 +227,35 @@ async def test_a_delete_records_its_ids_in_chunks_before_the_graph_and_refuses_t
         await intents.record_redaction_intent(Kv(refuse_writes=True), org_id=ORG, connector_id="c1", record_ids=["r1"])
 
 
+async def test_a_delete_names_the_connector_and_its_record_groups_and_asks_for_those_the_graph_no_longer_holds(node_call: list[dict]) -> None:
+    kv, node = Kv(), Node()
+    held = {"apps": {"c1"}, "recordGroups": {"g-left"}, "records": set()}
+    graph = AsyncMock()
+    graph.get_documents_paginated.side_effect = [[{"_key": "g-gone"}, {"_key": "g-left"}]]
+    graph.get_existing_keys.side_effect = lambda collection, keys: held[collection] & set(keys)
+    graph.get_document.return_value = {"_key": "c1", "status": "DELETING"}
+    ids = await mod.connector_container_ids(graph, "c1")
+    assert ids == ["c1", "g-gone", "g-left"]
+
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[], container_ids=ids)
+    # Another attempt of the same delete stores none of them again.
+    assert await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[], container_ids=ids) == keys
+    purge = AsyncMock(return_value=[])
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact), patch.object(intents.paid_results_cleanup, "purge_paid_results", purge):
+        # The cascade stopped part way: only what went is asked for.
+        await intents.settle_after_delete(kv, graph, MagicMock(), keys)
+        assert [c[1]["recordIds"] for c in node.calls] == [["g-gone"]]
+        assert kv.kv[keys[0]]["recordIds"] == ["c1", "g-left"]
+        held["apps"], held["recordGroups"], graph.get_document.return_value = set(), set(), None
+        await intents.settle_after_delete(kv, graph, MagicMock(), keys)
+    assert [c[1]["recordIds"] for c in node.calls] == [["g-gone"], ["c1", "g-left"]] and kv.kv == {}
+    purge.assert_not_awaited()  # no container has model results
+
+
 async def test_after_the_cascade_the_gone_records_are_redacted_and_the_intent_goes(node_call: list[dict]) -> None:
     kv, node = Kv(), Node()
     keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["gone", "kept"])
@@ -298,6 +327,92 @@ async def test_a_settle_that_fails_leaves_the_intent_armed_for_the_janitor_and_n
 
     assert kv.kv[keys[0]]["armed"] is True and kv.kv[keys[0]]["recordIds"] == ["gone"]
     assert logger.warning.call_count == 2
+
+
+async def test_a_new_attempt_settles_what_the_one_before_it_left_and_stores_no_id_twice(node_call: list[dict]) -> None:
+    """The first run was killed in its cascade: its entry was never armed, and the next run's listing no longer has the
+    records it did delete."""
+    kv, node = Kv(), Node()
+    first = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r1", "r2", "r3"])
+    other = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c2", record_ids=["x"])
+    given_up = await intents.record_redaction_intent(
+        kv, org_id=ORG, connector_id="c1", record_ids=["r0"], armed=True, confirmed=True)
+
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r3", "r4"])
+    assert keys[:1] == first and [kv.kv[k]["recordIds"] for k in keys] == [["r1", "r2", "r3"], ["r4"]]
+    assert await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r3", "r4"]) == sorted(keys)
+    assert await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[]) == sorted(keys)
+
+    async def redact(c: Any, o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        return await mod.redact_record_text(c, o, ids, node)
+
+    with patch.object(intents, "redact_record_text", new=redact), \
+            patch.object(intents.paid_results_cleanup, "purge_paid_results", AsyncMock(return_value=[])) as purge:
+        await intents.settle_after_delete(kv, _graph(), MagicMock(), keys)
+    assert sorted(i for c in node.calls for i in c[1]["recordIds"]) == ["r1", "r2", "r3", "r4"]
+    assert sorted(i for c in purge.await_args_list for i in c.args[2]) == ["r1", "r2", "r3", "r4"]
+    assert sorted(kv.kv) == sorted([*other, *given_up])
+
+
+@pytest.mark.parametrize("somebody_waits", [True, False])
+async def test_the_purges_share_one_limit_only_when_somebody_waits_for_them(somebody_waits: bool) -> None:
+    """In the background each entry has its own, or a large connector's stored results would wait for the daily task."""
+    kv = Kv()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[f"r{i}" for i in range(5001)])
+    with patch.object(intents, "redact_record_text", new=AsyncMock(return_value=1)), \
+            patch.object(intents.paid_results_cleanup, "purge_paid_results", AsyncMock(return_value=[])) as purge:
+        await intents.settle_after_delete(kv, _graph(), MagicMock(), keys, **({"purge_seconds": 60.0} if somebody_waits else {}))
+    limits = [c.kwargs["until"] for c in purge.await_args_list]
+    assert len(limits) == 2 and len(set(limits)) == 1 and (limits[0] is not None) is somebody_waits
+
+
+async def test_an_earlier_entry_that_cannot_be_read_never_stops_a_delete() -> None:
+    """Its ids are stored again, and it stays."""
+    kv = Kv()
+    [broken] = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r1"])
+    real_get = kv.get_config
+
+    async def get_config(key: str, *args: Any, **kw: Any) -> Any:  # noqa: ANN401
+        if key == broken:
+            raise ValueError("written with another key")
+        return await real_get(key, *args, **kw)
+
+    kv.get_config = get_config  # type: ignore[method-assign]
+    [key] = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=["r1"])
+    assert key != broken and set(kv.kv) == {broken, key} and kv.kv[key]["recordIds"] == ["r1"]
+
+
+async def test_every_entry_is_armed_before_the_first_call_to_node() -> None:
+    """A stop during the calls, which can take minutes, leaves none to wait a day."""
+    kv = Kv()
+    keys = await intents.record_redaction_intent(kv, org_id=ORG, connector_id="c1", record_ids=[f"r{i}" for i in range(5001)])
+    seen: list[set[bool]] = []
+
+    async def redact(*_a: Any) -> int:  # noqa: ANN401
+        seen.append({e["armed"] for e in kv.kv.values()})
+        return 1
+
+    with patch.object(intents, "redact_record_text", new=redact):
+        await intents.settle_after_delete(kv, _graph(), MagicMock(), keys)
+    assert seen == [{True}, {True}] and kv.kv == {}
+
+
+async def test_what_a_gone_connector_s_delete_left_is_settled_whatever_its_age_within_the_time_it_has() -> None:
+    kv, redacted = Kv(), []
+
+    async def redact(_c: Any, _o: str, ids: list[str], _t: Any = None) -> int:  # noqa: ANN401
+        redacted.extend(ids)
+        return 1
+
+    for record in ("r1", "r2"):
+        assert await kv.set_config(f"{intents.DIRECTORY}{ORG}/c1/{record}", {
+            "orgId": ORG, "connectorId": "c1", "recordIds": [record], "requestedAt": intents.get_epoch_timestamp_in_ms(), "armed": False})
+    with patch.object(intents, "redact_record_text", new=redact):
+        with patch.object(intents, "LEFT_SECONDS", 0.0):
+            await intents.settle_left_entries(kv, _graph(), MagicMock(), ORG, "c1")
+        assert redacted == [] and {e["armed"] for e in kv.kv.values()} == {True}  # the janitor's, if nothing else comes
+        await intents.settle_left_entries(kv, _graph(), MagicMock(), ORG, "c1")
+    assert redacted == ["r1", "r2"] and kv.kv == {}
 
 
 async def test_the_janitor_settles_armed_intents_and_unarmed_ones_a_day_old() -> None:

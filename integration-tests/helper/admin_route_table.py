@@ -386,6 +386,24 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         "connectors/api/user_access_router.py::list_connected_users", refusal_status=404, refusal_words="not found"),
     _py("DELETE", "/api/v1/connectors/:connectorId/user-access/users/:userId",
         "connectors/api/user_access_router.py::remove_connected_user", refusal_status=404, refusal_words="not found"),
+    # A custom source, for a signed-in admin of its organization: anyone else, its creator included, gets the 404 of
+    # a source that does not exist, before the body is read. The admin's request names no source, so it gets the same
+    # 404 and nothing is written: here a member and an admin look alike. The two are told apart on a source that exists
+    # in backend/python/tests/unit/connectors/sources/custom_source/test_admin_router.py.
+    *(_py(method, f"/api/v1/connectors/:connectorId/ingest-admin{path}",
+          f"connectors/sources/custom_source/admin_router.py::{handler}",
+          refusal_status=404, refusal_words="There is no such source")
+      for method, path, handler in (
+          ("GET", "/settings", "read_settings"),
+          ("PUT", "/settings", "save_settings"),
+          ("POST", "/readers", "read_readers"),
+          ("POST", "/explain", "explain_access"),
+          ("GET", "/held-emails", "list_held_emails"),
+          ("POST", "/held-emails/confirm", "confirm_held_email"),
+          ("GET", "/problems", "list_problems"),
+          ("POST", "/credentials/:clientId/revoke-and-close", "revoke_and_close"),
+          ("POST", "/reopen", "reopen"),
+      )),
     # Moves every skill of one user to another. The admin's request names users that do not exist, so it is
     # answered 404 and nothing moves.
     _py("POST", "/api/v1/skills/_transfer", "api/routes/skills.py::transfer_skills",
@@ -577,6 +595,14 @@ _CHAT_IS_A_PROMPT = (
     "it only changes what the model is told, and the gateway reaches it only under "
     "/api/v1/agents/:agentKey/conversations, not at the route it serves"
 )
+_PER_USER_NEEDS_NOTION = (
+    "it answers only for a team connector in per-user mode, which only Notion has, "
+    "and switching one on needs a Notion account"
+)
+_PER_USER_BY_ID_TEST = (
+    "backend/python/tests/unit/connectors/api/test_connector_names_under_access_limit.py"
+    "::test_by_id_those_the_limit_admits_and_an_admin_are_answered"
+)
 PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY: dict[str, tuple[str, str, str]] = {
     # A limited source a member cannot open reaches the model by its id only,
     # with no connector config; an admin's turn names it.
@@ -608,6 +634,15 @@ PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY: dict[str, tuple[str, str, str]] = {
         "backend/python/tests/unit/connectors/api/test_connector_names_under_access_limit.py"
         "::test_the_per_user_connector_list_follows_the_same_rule",
     ),
+    # The same connector asked for by id is not found for a member its limit refuses.
+    **{
+        f"connectors/api/user_access_router.py::{handler}": (
+            "a limited connector is not found for members it refuses", _PER_USER_NEEDS_NOTION, _PER_USER_BY_ID_TEST,
+        )
+        for handler in (
+            "get_my_connection", "connect_my_account", "start_my_sign_in", "disconnect_my_account", "set_my_reminders",
+        )
+    },
 }
 
 
@@ -686,3 +721,20 @@ def served(calls: tuple[tuple[Any, ...], ...]) -> tuple[tuple[Any, ...], ...]:
     return tuple(call for call in calls if (call[0], call[1]) not in unserved)
 PYTHON_BEHIND_NODE_ADMIN = frozenset(suite_extensions.add_rows(
     PYTHON_BEHIND_NODE_ADMIN, "PYTHON_BEHIND_NODE_ADMIN", _extensions, key=lambda handler: handler))
+
+
+# Custom sources are not supported on ArangoDB yet: their Labs flag cannot be turned on there, and every signed-in
+# caller of a route that would change one is told so, whether the source exists or not.
+_CUSTOM_SOURCE = "/api/v1/connectors/:connectorId/ingest-admin"
+CUSTOM_SOURCE_CHANGES = frozenset({
+    ("PUT", f"{_CUSTOM_SOURCE}/settings"),
+    ("POST", f"{_CUSTOM_SOURCE}/reopen"),
+    ("POST", f"{_CUSTOM_SOURCE}/held-emails/confirm"),
+})
+
+
+def member_refusal(route: AdminRoute, graph_db: str) -> tuple[int, str]:
+    """The status and the words a member is refused with on this graph store (``neo4j`` or ``arango``)."""
+    if graph_db == "arango" and route.key in CUSTOM_SOURCE_CHANGES:
+        return 409, "not supported on ArangoDB yet"
+    return route.refusal_status, route.refusal_words

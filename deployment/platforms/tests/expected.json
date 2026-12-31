@@ -162,7 +162,7 @@
     "healthcheck": {
      "interval": "15s",
      "retries": "5",
-     "start_period": "1m0s",
+     "start_period": "4m0s",
      "test": [
       "CMD",
       "mongosh",
@@ -171,7 +171,7 @@
       "--eval",
       "db.adminCommand('ping')"
      ],
-     "timeout": "10s"
+     "timeout": "30s"
     },
     "image": "mongo:8.0.17@sha256:9814652e33f0cf8b9fddea8b46dfc9d8e19b130dcfdd7b510ca58bb0d40c8b71",
     "logging": {
@@ -219,7 +219,7 @@
     "healthcheck": {
      "interval": "10s",
      "retries": "12",
-     "start_period": "1m0s",
+     "start_period": "4m0s",
      "test": [
       "CMD-SHELL",
       "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"
@@ -290,7 +290,7 @@
     "healthcheck": {
      "interval": "10s",
      "retries": "10",
-     "start_period": "30s",
+     "start_period": "4m0s",
      "test": [
       "CMD-SHELL",
       "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"
@@ -348,6 +348,7 @@
     "healthcheck": {
      "interval": "5s",
      "retries": "10",
+     "start_period": "4m0s",
      "test": [
       "CMD-SHELL",
       "redis-cli ping | grep -q PONG"

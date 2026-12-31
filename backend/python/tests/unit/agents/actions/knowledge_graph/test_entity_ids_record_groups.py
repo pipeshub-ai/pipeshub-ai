@@ -125,7 +125,7 @@ class TestTimeline:
     async def test_a_selected_group_the_user_cannot_read_finds_nothing(self) -> None:
         """The selection is the client's; the resolver's access check decides."""
         corpus = _Corpus(_THREE_MONTHS)
-        page = MagicMock(records=[], next_cursor=None, capped=False)
+        page = MagicMock(records=[], next_offset=None, capped=False)
         listing = AsyncMock(return_value=page)
         with patch.object(entity_records, "load_entity_access_context", AsyncMock(return_value=MagicMock())), \
                 patch.object(entity_records, "list_accessible_entity_records", listing):
@@ -202,7 +202,7 @@ class TestEntityToolsOff:
 
     @staticmethod
     def _listing(*vrids: str) -> AsyncMock:
-        page = MagicMock(records=[{"virtualRecordId": v} for v in vrids], next_cursor=None, capped=False)
+        page = MagicMock(records=[{"virtualRecordId": v} for v in vrids], next_offset=None, capped=False)
         return AsyncMock(return_value=page)
 
     @pytest.mark.asyncio

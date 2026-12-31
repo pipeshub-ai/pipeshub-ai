@@ -441,7 +441,8 @@ def set_supervisor(sup: TableSupervisor | None) -> None:
     _holder["s"] = sup
 
 
-Acquire = Callable[[float], contextlib.AbstractAsyncContextManager[None]]
+# (wait seconds, threads the table asks for) -> the threads its permit covers, which the table then runs with
+Acquire = Callable[[float, int], contextlib.AbstractAsyncContextManager[int]]
 
 
 async def run_tables(
@@ -481,10 +482,11 @@ async def run_tables(
                         if not_started is not None:
                             raw = {"status": "error", "err": not_started}
                             break
-                        async with acquire(remaining):
+                        async with acquire(remaining, spec.threads or supervisor.threads) as granted:
                             try:
                                 raw = await supervisor.run_unlocked(
-                                    spec.model_dump(exclude={"image"}), images[spec.image], may_start=False,
+                                    {**spec.model_dump(exclude={"image"}), "threads": granted}, images[spec.image],
+                                    may_start=False,
                                 )
                             except _NotStarted:
                                 continue
@@ -511,5 +513,5 @@ async def run_tables(
 
 
 @contextlib.asynccontextmanager
-async def no_gate(_wait_s: float) -> AsyncIterator[None]:
-    yield
+async def no_gate(_wait_s: float, threads: int) -> AsyncIterator[int]:
+    yield threads

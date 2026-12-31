@@ -69,6 +69,8 @@ function editFlow(options: {
   unansweredQuestion?: string
   /** The card's answers sent a second time, after the reply to the first send. */
   answersSentTwice?: boolean | string
+  /** A message added while the reply that asked the card was written. */
+  addedBeforeCard?: string
   /** Whose the chat was until it was handed to the one who asks now. */
   handedOverFrom?: string
   /** Changed answers to the card, sent in place of an edit. */
@@ -119,6 +121,7 @@ function editFlow(options: {
           messageType: 'bot_response',
           content: 'Which one do you enjoy?',
           ...(turn === 'card-on-reply' ? { tools: [{ toolName: 'ask_user_question' }] } : {}),
+          ...(options.addedBeforeCard ? { parts: [{ type: 'user_input', content: options.addedBeforeCard, messageSeq: 1 }] } : {}),
         } as never)
         if (turn !== 'card-on-reply') {
           store.addMessage(session, {
@@ -645,6 +648,25 @@ describe('es_controller editing the last question', () => {
       })
     })
 
+    for (const edit of [undefined, 'What changed in v2?']) {
+      it(`keeps the turn when a message was added before its card, ${edit ? 'edited' : 'not edited'}`, async () => {
+        const run = await startStream(editFlow({ edit, turn: 'card', addedBeforeCard: 'And the older ones?' }), controllerModule, undefined, { wait: false })
+        await run.done
+        await settle()
+
+        expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/You added messages while this answer was being written/)
+        expect(run.ai.streamCalls).to.deep.equal([])
+        expect(rowsOf(run)).to.deep.equal([
+          `user_query: ${FIRST_QUESTION}`,
+          'bot_response: Which one do you enjoy?',
+          'tool_call: ',
+          `user_query: ${CARD_ANSWERS}`,
+          'bot_response: An older answer.',
+        ])
+        expect(run.messages()[1]?.parts).to.deep.equal([{ type: 'user_input', content: 'And the older ones?', messageSeq: 1 }])
+      })
+    }
+
     it('refuses an edit when the turn also answered an approval card', async () => {
       const run = await startStream(editFlow({ edit: 'What changed in v2?', turn: 'card-after-approval' }), controllerModule, undefined, { wait: false })
       await run.done
@@ -1069,17 +1091,18 @@ describe('es_controller editing the last question', () => {
       expect(run.answer()?.content).to.equal('Two ')
     })
 
-    it('puts the question, files and title back when the new answer cannot be saved', async () => {
+    it('leaves the question, files and title as they were when the new answer cannot be saved', async () => {
       sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
       const storedPutBy = [{ recordId: 'rec-a', userId: 'someone-else' }]
-      const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B], storedPutBy })
+      const WRITER = 'ca71ca71ca71ca71ca71ca71'
+      const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B], storedPutBy, questionFields: { metadata: { partAuthorId: WRITER } } })
 
       run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
       await end(run)
 
       expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
-      // By name: a new owner the chat gets in between must not take the words over.
-      expect(lastQuestionSaidBy(run)).to.equal(String(OWNER))
+      // The edit is stored with its answer, or not at all: the question still names its writer, not who edited it.
+      expect(lastQuestionSaidBy(run)).to.equal(WRITER)
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
       expect(lastQuestionPutBy(run), 'as they had been put').to.deep.equal(storedPutBy)
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
@@ -1174,13 +1197,19 @@ describe('es_controller editing the last question', () => {
             expect(String(run.conversation().failedRunBy)).to.equal(String(OWNER))
           })
 
-      it('puts a question back as its writer\'s when the new answer cannot be saved', async () => {
+      it('leaves a question its writer\'s when the new answer cannot be saved', async () => {
         sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
-        const run = await start({ edit: 'What changed in v2?', handedOverFrom: BOB })
+        const CARL = 'ca71ca71ca71ca71ca71ca71'
+        const storedPutBy = [{ recordId: 'rec-a', userId: BOB }]
+        const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B], storedPutBy, handedOverFrom: BOB, questionFields: { metadata: { partAuthorId: CARL } } })
         run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
         await end(run)
 
-        expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: BOB, asker: null })
+        expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: null, asker: null })
+        expect(lastQuestionSaidBy(run)).to.equal(CARL)
+        expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
+        expect(lastQuestionPutBy(run)).to.deep.equal(storedPutBy)
+        expect(run.conversation().title).to.equal(FIRST_QUESTION)
       })
     })
 

@@ -14,9 +14,17 @@ export interface InboxViewer {
   isAdmin: boolean;
   /** The caller's own bearer credential, for sources another service decides (skill proposals, memory labels). */
   authorization?: string;
+  /** A token's knowledge limit: the sources it names (`NotificationScope.onlySources`); absent: no limit. */
+  onlySources?: readonly string[];
   /** A token limited to certain knowledge: what its person's runs ask of them is neither listed nor counted. */
   withoutRuns?: true;
 }
+
+/** Whose notices a call reads or changes, and which of them the caller's token reaches. */
+export type NoticeViewer = Pick<
+  InboxViewer,
+  'orgId' | 'userId' | 'onlySources' | 'withoutRuns'
+>;
 
 /**
  * A person's Inbox settings (ADR-INBOX-01): muted workflows, the pause, and which channels beyond the Inbox carry
@@ -110,9 +118,6 @@ export type NoticeSelection =
   | { all: true }
   /** Every unread finished-run notice of one conversation (the person opened it). */
   | { conversationId: string };
-
-/** Whose notices; `withoutRuns` leaves out those of runs and workflows, in lists, counts and changes. */
-type NoticeViewer = Pick<InboxViewer, 'orgId' | 'userId' | 'withoutRuns'>;
 
 /**
  * The person's stored notices (main's notification repository, on either document store). Every call is the

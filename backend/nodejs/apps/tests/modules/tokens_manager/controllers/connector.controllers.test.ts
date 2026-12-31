@@ -1,4 +1,5 @@
 import 'reflect-metadata'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Response } from 'express'
@@ -41,9 +42,13 @@ import {
   getActiveAgentInstances,
   reindexConnector,
 } from '../../../../src/modules/tokens_manager/controllers/connector.controllers'
+import { setOrgRepository } from '../../../../src/libs/repositories/org'
+import { setActivityRepository } from '../../../../src/libs/repositories/activity'
+import { ConnectorServiceCommand } from '../../../../src/libs/commands/connector_service/connector.service.command'
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum'
+import { answerScheduleRepairs, idleScheduler, scheduleRepairsRead } from '../../../helpers/schedule-repairs'
 
 describe('tokens_manager/controllers/connector.controllers', () => {
   let mockAppConfig: any
@@ -77,7 +82,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     next = sinon.stub()
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await scheduleRepairsRead()
     sinon.restore()
   })
 
@@ -453,6 +459,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // updateConnectorInstanceConfig
   // =========================================================================
   describe('updateConnectorInstanceConfig', () => {
+    beforeEach(() => answerScheduleRepairs(req.user.orgId))
+
     it('should return an async handler function', () => {
       const handler = updateConnectorInstanceConfig(mockAppConfig)
       expect(handler).to.be.a('function')
@@ -467,7 +475,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should update connector config for valid request', async () => {
-      const handler = updateConnectorInstanceConfig(mockAppConfig)
+      const handler = updateConnectorInstanceConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'c1' }
       req.body = { auth: { type: 'oauth' }, sync: { interval: 60 } }
       sinon.stub(UserGroups, 'find').returns({
@@ -536,6 +544,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // updateConnectorInstanceFiltersSyncConfig
   // =========================================================================
   describe('updateConnectorInstanceFiltersSyncConfig', () => {
+    beforeEach(() => answerScheduleRepairs(req.user.orgId))
+
     it('should return an async handler function', () => {
       const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
       expect(handler).to.be.a('function')
@@ -555,7 +565,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should update filters-sync config when sync is provided', async () => {
-      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
+      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'c1' }
       req.body = { sync: { interval: 30 } }
       sinon.stub(UserGroups, 'find').returns({
@@ -2103,6 +2113,53 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // =========================================================================
   // Branch coverage: createConnectorInstance - connectorType/instanceName
   // =========================================================================
+  describe('createConnectorInstance - the organisation has had a custom source', () => {
+    const create = async (connectorType: string) => {
+      req.body = { connectorType, instanceName: 'Mine', config: {}, scope: 'team' }
+      sinon.stub(UserGroups, 'find').returns({ select: sinon.stub().resolves([]) } as any)
+      await inRequestOrg(createConnectorInstance(mockAppConfig))(req, res, next)
+    }
+
+    it('is noted before the connector is created, however the type is written', async () => {
+      for (const type of ['Custom Source', 'CUSTOM_SOURCE', 'customsource', ' custom  source ']) {
+        const order: string[] = []
+        setActivityRepository({ openChanges: async () => [] } as never)
+        setOrgRepository({ hadCustomSource: async () => null, noteCustomSource: async (org: string) => void order.push(`noted ${org}`) } as never)
+        const exec = sinon.stub(ConnectorServiceCommand.prototype, 'execute').callsFake(async () => {
+          order.push('created')
+          return { statusCode: 200, data: { connector: { connectorId: 'c1' } } } as never
+        })
+        try {
+          await create(type)
+          expect(order, type).to.deep.equal([`noted ${req.user.orgId}`, 'created'])
+        } finally {
+          exec.restore()
+          ;(UserGroups.find as sinon.SinonStub).restore()
+          setOrgRepository()
+          setActivityRepository()
+        }
+      }
+    })
+
+    it('is not noted for another connector, and a source is not created when it cannot be noted', async () => {
+      const note = sinon.stub().rejects(new Error('no database'))
+      setActivityRepository({ openChanges: async () => [] } as never)
+      setOrgRepository({ hadCustomSource: async () => null, noteCustomSource: note } as never)
+      const exec = sinon.stub(ConnectorServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as never)
+      try {
+        await create('google_drive')
+        expect([note.callCount, exec.callCount]).to.deep.equal([0, 1])
+        ;(UserGroups.find as sinon.SinonStub).restore()
+        next.resetHistory()
+        await create('Custom Source')
+        expect([note.callCount, exec.callCount, next.callCount]).to.deep.equal([1, 1, 1])
+      } finally {
+        setOrgRepository()
+        setActivityRepository()
+      }
+    })
+  })
+
   describe('createConnectorInstance - validation branches', () => {
     it('should throw when connectorType is missing', async () => {
       const handler = createConnectorInstance(mockAppConfig)
@@ -2127,6 +2184,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
   // Branch coverage: updateConnectorInstanceFiltersSyncConfig - validation
   // =========================================================================
   describe('updateConnectorInstanceFiltersSyncConfig - validation branches', () => {
+    beforeEach(() => answerScheduleRepairs(req.user.orgId))
+
     it('should throw when both sync and filters are missing', async () => {
       const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
       req.params = { connectorId: 'conn-1' }
@@ -2141,7 +2200,7 @@ describe('tokens_manager/controllers/connector.controllers', () => {
     })
 
     it('should succeed when only sync is provided', async () => {
-      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig)
+      const handler = updateConnectorInstanceFiltersSyncConfig(mockAppConfig, idleScheduler())
       req.params = { connectorId: 'conn-1' }
       req.body = { sync: { interval: 60 } }
       sinon.stub(UserGroups, 'find').returns({
@@ -2294,9 +2353,11 @@ describe('toggleConnectorInstance - Local FS desktop presence guard', () => {
     next = sinon.stub()
     mockAppConfig = createToggleAppConfig()
     mockScheduler = sinon.createStubInstance(CrawlingSchedulerService)
+    answerScheduleRepairs(String(req.user?.orgId))
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await scheduleRepairsRead()
     sinon.restore()
     registerDesktopPresence(null)
   })
@@ -2522,9 +2583,11 @@ describe('toggleConnectorInstance - requested state, timeout and retries', () =>
     next = sinon.stub()
     mockAppConfig = createToggleAppConfig()
     mockScheduler = sinon.createStubInstance(CrawlingSchedulerService)
+    answerScheduleRepairs(String(req.user?.orgId))
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await scheduleRepairsRead()
     sinon.restore()
     registerDesktopPresence(null)
   })

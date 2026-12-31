@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db import artifact_source_access_support as cases
 from tests.integration.graph_db.authenticator_link_support import failing
 from tests.integration.real_graph import (
@@ -53,11 +54,15 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         w = cases.SourceWorld(graph, f"org-artsrc-{run}", run, monkeypatch)
 
         async def remove() -> None:
-            for collection, keys in w.seeded().items():
+            for collection, keys in {**w.seeded(), CollectionNames.ORGS.value: [w.org_id]}.items():
                 with contextlib.suppress(Exception):
                     await graph.delete_nodes_and_edges(keys, collection)
 
         cleanup.push_async_callback(remove)      # before seeding: a seed that fails partway is cleaned up too
+        # A grant on a file that belongs to no connector is written under its organization's document.
+        assert await graph.batch_upsert_nodes(
+            [{"id": w.org_id, "name": "Acme", "accountType": "individual", "isActive": True}], CollectionNames.ORGS.value,
+        )
         await w.seed(with_foreign=True)
         yield w
 
@@ -99,3 +104,15 @@ async def test_a_source_lost_while_the_run_works_is_named_and_a_deleted_one_is_n
 
 async def test_a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world: cases.SourceWorld) -> None:
     await cases.a_failed_owner_read_is_no_answer_and_no_copy_is_made_on_it(world, partial(_owner_read_fails, world))
+
+
+async def test_of_several_files_of_a_name_the_one_written_to_last_is_taken(world: cases.SourceWorld) -> None:
+    await cases.of_several_files_of_a_name_the_one_written_to_last_is_taken(world)
+
+
+async def test_a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world: cases.SourceWorld) -> None:
+    await cases.a_turn_kept_to_its_own_files_saves_onto_its_own_among_many(world)
+
+
+async def test_a_file_is_found_by_name_with_one_read_a_hundred(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    await cases.a_file_is_found_by_name_with_one_read_a_hundred(world, monkeypatch)

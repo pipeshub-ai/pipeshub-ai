@@ -12,6 +12,7 @@ import {
 } from '../../../../src/modules/enterprise_search/utils/scoped-request'
 import * as cmController from '../../../../src/modules/configuration_manager/controller/cm_controller'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo'
 import { setUserRepository } from '../../../../src/libs/repositories/user'
 import { setSlackIdentityLinksForTests } from '../../../../src/modules/configuration_manager/slack-identity/slack-linked-account'
 import { setSlackUserLinkRepository } from '../../../../src/libs/repositories/slack-user-link'
@@ -62,6 +63,18 @@ describe('hydrateScopedRequestAsUser', () => {
     // Node honours it like a session, so it must not outlive the request.
     expect((claims.exp as number) - (claims.iat as number)).to.equal(STAND_IN_TOKEN_TTL_SECONDS)
     expect(STAND_IN_TOKEN_TTL_SECONDS).to.be.at.most(60)
+  })
+
+  it('starts the session of the token after whatever last ended the sessions of the person', async () => {
+    setSlackIdentityLinksForTests(links(PERSON))
+    const ended = Date.now() + 60 // the last ending of the account
+    sinon.stub(MongoActivityRepository.prototype, 'latestSessionEnding').resolves({ activityType: 'ROLE CHANGED', createdAt: new Date(ended) } as never)
+    const req: any = { headers: { authorization: 'Bearer slack-service-token' }, params: {}, tokenPayload: { ...SLACK } }
+
+    await hydrateScopedRequestAsUser(req, APP_CONFIG)
+
+    const claims = jwt.verify(req.headers.authorization.replace('Bearer ', ''), 'session-secret') as { sst: number }
+    expect(claims.sst).to.be.greaterThan(ended)
   })
 
   it('acts as the linked person with no connected-app limit, so chat sources get their full provenance', async () => {

@@ -102,6 +102,9 @@ class TestSinkProtocol:
             async def on_message_abandoned(self, message, *, reason, attempts) -> None:
                 return None
 
+            async def keep_refused_delete(self, message) -> None:
+                return None
+
         assert isinstance(Handler(), AbandonedMessageSink)
 
 

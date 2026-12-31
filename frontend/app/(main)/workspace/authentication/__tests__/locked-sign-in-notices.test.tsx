@@ -41,6 +41,12 @@ vi.mock('../api', async (importOriginal) => {
   };
 });
 
+const seatLimit = vi.hoisted(() => ({ refusing: false }));
+vi.mock('@/app/components/license-notices/use-license-notice', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/components/license-notices/use-license-notice')>()),
+  useLicenseNotice: () => ({ seatLimit }),
+}));
+
 import AuthenticationPage from '../authenticationPage';
 
 const ONE_STEP = [{ order: 1, allowedMethods: [{ type: 'password' }] }];
@@ -75,6 +81,17 @@ describe('locked sign-in methods on the Authentication page', () => {
     expect(within(oidc).queryByText(en.common.enterprise.labelBusiness)).toBeNull();
     // Each says its own plan: no notice names both features any more.
     expect(screen.getAllByTestId('enterprise-feature-notice')).toHaveLength(2);
+  });
+
+  it('over the licensed seats: SAML says why it is off and links to the License page, not to the plans', async () => {
+    seatLimit.refusing = true;
+    renderPage(['samlSso']);
+    const saml = await noticeTitled(en.workspace.authentication.lockedSaml.title);
+    seatLimit.refusing = false;
+    expect(within(saml).getByText(en.licenseNotices.seatsRefusing)).toBeTruthy();
+    expect(within(saml).getByRole('link', { name: en.licenseNotices.openLicensePage }).getAttribute('href')).toContain('/workspace/license');
+    expect(within(saml).queryByRole('link', { name: en.workspace.enterprise.seePlans })).toBeNull();
+    expect(within(saml).queryByText(en.common.enterprise.labelBusiness)).toBeNull();
   });
 
   it('with a key that turns SAML on: only OpenID Connect stays locked', async () => {

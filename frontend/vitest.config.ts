@@ -24,6 +24,8 @@ export default defineConfig({
       : [],
     globals: false,
     setupFiles: ['./vitest.setup.ts'],
+    // Room for more than one wait of vitest.setup.ts's `asyncUtilTimeout` in a test.
+    testTimeout: 20_000,
     // Its ESM build imports files without extensions, which only a bundler resolves.
     server: { deps: { inline: ['react-pdf-highlighter'] } },
     // Every unit test under app/ and lib/. A hand-kept list let new test

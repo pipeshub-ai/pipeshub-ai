@@ -648,6 +648,7 @@
     "required": "此字段为必填项",
     "invalidEmail": "无效的电子邮件地址",
     "invalidUrl": "无效的 URL",
+    "invalidSignInAddress": "登录地址不是有效的网址，因此未打开。",
     "name": "名称",
     "optional": "（可选）"
   },
@@ -991,6 +992,8 @@
       "notStarted": "未开始",
       "queued": "已排队",
       "waitingForParsingCapacity": "正在等待解析容量。索引会自动继续。",
+      "stoppedByAdmin": "管理员已停止此文件的索引。重新索引即可再次开始；代码仓库中的文件需要重新索引整个仓库。",
+      "tooLargeForModel": "此文件可以搜索，但它太大，AI 模型无法为其添加主题和类别等更多信息。管理员可以在“工作区 → AI 模型”中调低该模型的上下文长度，然后重新索引此文件（代码仓库中的文件需要重新索引整个仓库）。将其拆分为较小的文件也有帮助。",
       "manualIndexing": "手动索引",
       "empty": "空",
       "paused": "已暂停",
@@ -1258,12 +1261,14 @@
     "regenerate": "重新生成",
     "answerHidden": {
       "lost": "此回答已隐藏，因为它使用了您已无法访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员，或重新提问，根据您现在可以打开的内容获取回答。",
+      "sourceDeleted": "此回答已隐藏，因为助手为其读取的某个来源后来被删除了。请重新提问，以根据你现在能打开的内容获取回答。",
       "lostReader": "此回答已隐藏，因为它使用了您无权访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员。",
       "notTheirs": {
         "personal": "此回答已隐藏，因为它是使用提问者的访问权限生成的，而您没有这些权限。",
         "agent": "此回答已隐藏，因为它使用了您无法使用的智能体。",
         "deleted": "此回答已隐藏，因为它使用的某个来源已被删除。",
-        "stopped": "提问者停止了此回答。"
+        "stopped": "提问者停止了此回答。",
+        "sourcesNotKnown": "此对话中并非所有人都能看到此回答，因为它的来源未知。"
       },
       "unconfirmed": "我们无法检查您对此回答所用来源的访问权限，因此暂时隐藏。请稍后重试。",
       "askAgain": "重新提问"
@@ -1969,9 +1974,10 @@
       "copiedHeading": "复制到你的私人对话中",
       "copiesYourTurns": "你自己的消息及其回答",
       "copiesSources": "这些回答中你能打开的来源和文件",
+      "copiesOthersTurns": "其他人的消息和回答（前提是你能打开回答所用的全部来源）",
       "copiesWorkspace": "此对话工作区中的文件",
       "notCopiedHeading": "不会复制",
-      "othersBecomePlaceholders": "其他人的消息：每条都会变成占位符",
+      "othersBecomePlaceholders": "其他人的消息中，若有来源无法核实，或你在此对话之外无法打开：每条都会变成占位符",
       "noToolResults": "工具结果、推理过程和附件",
       "confirm": "私下继续",
       "forkTitle": "分叉此聊天",
@@ -2504,6 +2510,111 @@
     "triggerLabelNoName": "工作区和账户菜单"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "自定义来源已在 Labs 中关闭。您可以撤销凭据、暂停或移除此来源。",
+      "title": "自定义来源",
+      "subtitle": "由您自己的程序发送到 PipesHub 的内容",
+      "new": "新建来源",
+      "emptyTitle": "还没有自定义来源",
+      "emptyDescription": "新建一个来源，然后将其凭据交给发送内容的程序。",
+      "notFoundTitle": "未找到来源",
+      "notFound": "它可能已被移除。",
+      "noPermissionTitle": "您没有访问权限",
+      "noPermission": "只有您组织的管理员才能管理自定义来源。",
+      "pause": "暂停",
+      "resume": "恢复",
+      "remove": "移除来源",
+      "pauseFailed": "无法暂停来源",
+      "resumeFailed": "无法恢复来源",
+      "removeFailed": "无法移除来源",
+      "removeTitle": "移除 {{name}}？",
+      "removeMessage": "PipesHub 会删除此来源发送的所有内容，其凭据也将失效。此操作无法撤销。",
+      "removingNote": "PipesHub 正在移除此来源及其发送的内容。",
+      "pausedNote": "暂停期间，来源会拒绝新内容。已发送的内容仍可读取。",
+      "pausedClosedNote": "暂停期间，来源会拒绝新内容。",
+      "showMore": "显示更多",
+      "moreFailed": "无法更新列表。请重试。",
+      "copy": "复制",
+      "copied": "已复制",
+      "copyNamed": "复制：{{name}}",
+      "copyFailed": "浏览器不允许复制。请选中文本后自行复制。",
+      "state": {
+        "active": "活动",
+        "paused": "已暂停",
+        "removing": "正在移除"
+      },
+      "create": {
+        "title": "新建自定义来源",
+        "description": "您自己的程序向它发送内容，并指明每个条目可由谁读取。每个条目到达后会建立索引，因此大批量数据需要时间和存储空间。",
+        "name": "名称",
+        "submit": "创建来源",
+        "failed": "无法创建来源。请重试。"
+      },
+      "send": {
+        "tokenAddress": "令牌地址",
+        "pushAddress": "内容发送地址",
+        "example": "请求示例"
+      },
+      "secret": {
+        "title": "请立即复制客户端密钥",
+        "once": "密钥仅显示这一次。如果遗失，请更新凭据。",
+        "clientId": "客户端 ID",
+        "clientSecret": "客户端密钥",
+        "done": "我已保存密钥"
+      },
+      "credential": {
+        "title": "凭据",
+        "description": "发送内容的程序使用它登录。它仅适用于此来源。",
+        "none": "此来源没有凭据，因此无法向其发送任何内容。",
+        "create": "创建凭据",
+        "renew": "更新",
+        "revoke": "吊销",
+        "createdAt": "创建于 {{date}}",
+        "createFailed": "无法创建凭据。如果您正在更新，旧凭据可能已失效。请重试并将新密钥交给您的程序。",
+        "revokeFailed": "无法吊销凭据",
+        "renewTitle": "更新凭据？",
+        "renewMessage": "当前密钥会立即失效。在拿到新密钥之前，您的程序无法发送内容。",
+        "revokeTitle": "吊销凭据？",
+        "revokeMessage": "密钥会立即失效且无法恢复。来源已发送的内容会保留。",
+        "lastUsedAt": "上次使用：{{date}}"
+      },
+      "status": {
+        "title": "状态",
+        "items": "记录",
+        "indexed": "已索引",
+        "waiting": "等待或索引中",
+        "failed": "失败",
+        "nothingYet": "尚未收到任何内容。您的程序发送内容后会显示在此处。",
+        "behind_other": "索引进度落后：有 {{count}} 条记录正在等待。",
+        "notIndexed": "未编入索引"
+      },
+      "problems": {
+        "title": "问题",
+        "description": "需要处理的条目",
+        "none": "没有问题。"
+      },
+      "held": {
+        "title": "暂挂的人员",
+        "description": "访问权限尚待生效的地址。如果某个地址以前使用过，或者有人移除或停用过其账户（即使未完成），则需要确认。",
+        "none": "没有等待中的地址。",
+        "needsConfirmation": "需要确认",
+        "notJoined": "等待加入",
+        "confirm": "确认",
+        "confirmNamed": "确认 {{email}}",
+        "confirmTitle": "确认新的持有人？",
+        "confirmMessage": "{{email}} 以前使用过，或者有人移除或停用过其账户。仅当现在持有该地址的人应获得访问权限时才确认。以前发送的内容不会移交：系统会要求来源重新发送。此操作无法撤销。",
+        "confirmed": "已确认 {{email}}",
+        "confirmFailed": "无法确认地址",
+        "checking": "此账户仍在检查中。请一分钟后重试。",
+        "unchanged": "{{email}} 未确认。请检查列表后重试。"
+      },
+      "reopen": {
+        "title": "还原之后",
+        "description": "PipesHub 已从备份还原。在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。",
+        "closedTitle": "来源已关闭",
+        "closedDescription": "在您的程序重新发送全部内容之前，此来源对读者保持关闭。之后请让运行您的 PipesHub 服务器的人员重新开放它。"
+      }
+    },
     "users": {
       "title": "用户",
       "subtitle": "您工作区中所有用户的列表。",
@@ -2801,6 +2912,15 @@
           "noManualWork": "不再需要手动邀请和移除用户"
         }
       },
+      "webhooks": {
+        "heading": "Webhook 功能仅在企业版中提供",
+        "message": "在工作区事件发生时，将其实时发送到您自己的系统。",
+        "benefits": {
+          "endpoints": "将事件发送到任意 HTTPS 端点",
+          "events": "为每个 Webhook 选择要接收的事件",
+          "delivery": "负载带签名，支持重试和投递日志"
+        }
+      },
       "auditLogs": {
         "heading": "审计日志功能仅在企业版中提供",
         "message": "查看工作区中谁在何时做了什么。",
@@ -2954,6 +3074,10 @@
           "scim": {
             "name": "SCIM 配置",
             "description": "通过 Okta 或 Microsoft Entra ID 自动预配和取消预配用户。"
+          },
+          "webhooks": {
+            "name": "Webhook",
+            "description": "在工作区事件发生时，将其实时发送到您自己的系统。"
           },
           "collaborativeChat": {
             "name": "协作聊天",
@@ -3123,6 +3247,7 @@
         "saveDisabledInvalid": "请先修正验证错误再保存。",
         "tabAdvanced": "高级",
         "creatorOnlyNotice": "只有创建此应用的人可以更改它。您仍可以在“高级”中暂停或删除它。",
+        "creatorOnlyNoticeAccount": "只有创建此应用的人可以编辑它。您仍可以为它选择服务账户，并在“高级”中暂停或删除它。",
         "aboutHeading": "关于",
         "aboutHelper": "在您的 OAuth 流程中使用此客户端 ID。",
         "copyClientIdAria": "复制客户端 ID",
@@ -3194,6 +3319,7 @@
         "identityAdminOnly": "只有管理员才能为此应用程序指定服务账户。请联系管理员处理。",
         "identityBindAction": "使用此账户",
         "identityBindRevokes": "此操作会吊销该应用程序已签发的令牌。使用它们的一切都需要重新获取。",
+        "identityBindHolder": "此后，任何持有该应用客户端密钥的人都将以您选择的账户身份执行操作。",
         "identityBound": "该应用程序现在以此服务账户的身份行事。",
         "identityBindFailed": "无法更改服务账户。请稍后重试。"
       },
@@ -3580,6 +3706,13 @@
       },
       "modelPickerSelected": "已选模型（{{count}}）",
       "modelPickerSelectedHint": "每个模型会单独检查并保存。请在此设置其名称、上下文长度和能力。",
+      "defaultEffortPlatform": "平台默认",
+      "defaultEffortHint": "当聊天或智能体未选择时使用。没有此设置的模型会忽略它。",
+      "customEffortOption": "自定义",
+      "customEffortLabel": "自定义推理力度",
+      "customEffortPlaceholder": "例如 xhigh",
+      "customEffortHint": "按输入内容原样发送给模型，并在保存时检查。在聊天或智能体中选择的级别仍然优先。",
+      "customEffortInvalid": "最多 32 个字母、数字、点、短横线或下划线，并以字母或数字开头。不能使用 \"none\"。",
       "modelPickerFieldFor": "{{model}} 的{{field}}",
       "modelPickerDefaultFor": "将 {{model}} 设为默认",
       "modelPickerRemoveFor": "移除 {{model}}",
@@ -3874,6 +4007,7 @@
         "users": "用户",
         "groups": "群组",
         "scim": "SCIM",
+        "webhooks": "Webhook",
         "auditLogs": "审计日志",
         "usage": "用量和账单",
         "teams": "团队",
@@ -4129,6 +4263,8 @@
       "dataCollection": "数据收集设置",
       "enableDataCollection": "启用",
       "dataCollectionDescription": "PipesHub 出于多种业务目的收集和处理个人信息。",
+      "dataCollectionActive": "正在收集使用数据并发送到已配置的指标服务器。关闭此项即可停止。",
+      "dataCollectionUnknown": "无法确定已保存的设置，因此可能正在收集使用数据。关闭此项并保存即可停止。",
       "dataCollectionReason1": "为我们的产品提供客户服务和支持",
       "dataCollectionReason2": "发送营销信息",
       "dataCollectionReason3": "管理您对电子报或其他更新的订阅",
@@ -4173,6 +4309,7 @@
         "description": "报告问题时请将这些信息提供给支持团队。",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "版本",
@@ -4927,7 +5064,7 @@
           "removingTooltip": "此实例正在被删除。"
         },
         "limited": "受限",
-        "limitedTooltip": "此连接器的访问受到限制。只有其限制允许的人员才能看到它或打开其内容。作为管理员，您可以在此处看到它以便进行管理。"
+        "limitedTooltip": "此连接器的访问受到限制。只有其限制允许的人员才能看到它，而且只能打开原本就能打开的内容。作为管理员，您可以在此处看到它以便进行管理。"
       },
       "localFsDesktop": {
         "offlineToast": "请在拥有此文件夹的电脑上打开 PipesHub 桌面应用以进行同步。",
@@ -5156,6 +5293,16 @@
             "label": "遵守 robots.txt",
             "help": "跳过网站要求爬虫不要访问或编入索引的页面。"
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "谁可以查看已同步的页面",
+            "help": "组织中的 Notion 工作区成员：电子邮件与某位 Notion 工作区成员一致的人可以搜索此连接器能读取的每个页面。不包括 Notion 访客。仅连接了自己 Notion 账户的人：每个人只能找到从该账户共享的页面，未连接的人什么也找不到。更改后，搜索结果会在下次同步时更新。切换为仅限已连接的人后，部分页面可能立即无法打开。",
+            "options": {
+              "workspace": "组织中的 Notion 工作区成员",
+              "per_user": "仅连接了自己 Notion 账户的人"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5177,7 +5324,12 @@
         "summaryOn": "{{label}}：开",
         "summaryOff": "{{label}}：关",
         "summaryValue": "{{label}}：{{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "访问权限"
+          }
+        }
       },
       "presets": {
         "title": "从模板开始",
@@ -5204,6 +5356,14 @@
             "message": "私有空间只能使用之前同步时确认的访问权限进行同步，且仅限确认后的 {{days}} 天内。从未同步过或确认时间更早的私有空间会被跳过，且页面层级不可用。开放空间不受影响。 完整同步（包括因更改筛选器而启动的同步）会使私有空间停止这样同步，直到 Drupal Wiki 再次列出其成员。",
             "message_dated": "私有空间只能使用之前同步时确认的访问权限进行同步，且仅限确认后的 {{days}} 天内。从未同步过或确认时间更早的私有空间会被跳过，且页面层级不可用。开放空间不受影响。 完整同步（包括因更改筛选器而启动的同步）会使私有空间停止这样同步，直到 Drupal Wiki 再次列出其成员。 正在使用的最早访问权限确认于 {{confirmedOn}}。"
           },
+          "access_limit_kept": {
+            "title": "无法恢复访问权限",
+            "message": "此连接器内容的访问仍受限制。部分人员可能无法在此打开他们在来源中可以打开的内容。上次完整同步未能与来源确认全部内容和访问权限。请再次运行完整同步。如果此消息再次出现，请检查连接器帐户能否读取其同步的所有内容，包括群组和角色。"
+          },
+          "access_limit_held": {
+            "title": "无法恢复访问权限",
+            "message": "此连接器内容的访问仍受限制。部分人员可能无法在此打开他们在来源中可以打开的内容。上次完整同步未能确认谁有权访问其中一部分内容。群组和角色：{{groups}}。文件夹、频道和空间：{{places}}。文件和其他项目：{{items}}。请检查连接器帐户能否读取它们及其成员，然后再次运行完整同步。"
+          },
           "folder_filter_unmatched": {
             "title": "文件夹模式未匹配任何内容",
             "message": "此连接器同步的文件夹中没有与 {{values}} 匹配的，因此不会为其同步任何内容。请检查 Folders 筛选器中的拼写。",
@@ -5222,6 +5382,7 @@
         "off": "已关闭。不会同步任何内容。",
         "queued": "正在等待空闲的同步名额",
         "notSyncedYet": "尚未同步",
+        "settingUp": "仍在设置中",
         "noSyncRecorded": "可搜索 · 历史记录将从下次同步开始",
         "upToDate": "已是最新",
         "upToDateAgo": "已是最新 · 同步于 {{time}}",
@@ -5240,6 +5401,7 @@
           "content": "正在从 {{source}} 读取 · 已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
           "finishing": "即将完成：正在移除 {{source}} 中已不存在的内容",
           "units": "正在从 {{source}} 读取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 项",
+          "leftOut": "被筛选器排除 {{n, number}} 项",
           "ofTotal": "正在从 {{source}} 读取 · {{found, number}} / {{total, number}}",
           "throttled": "已暂停：{{source}} 要求我们放慢速度 · 预计 {{time}} 恢复",
           "stalled": "已有 {{n, number}} 分钟没有进展。来源可能速度较慢或无法访问。"
@@ -5248,7 +5410,8 @@
           "left": "正在处理以供搜索 · 剩余 {{n, number}} 项",
           "leftWithEta": "正在处理以供搜索 · 剩余 {{n, number}} 项 · {{eta}}",
           "inLine": "{{n, number}} 项正在等待处理以供搜索。目前没有项目正在索引。",
-          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。"
+          "inLineHelp": "索引任务由多个连接器共享，因此这些项目可能正在等待其他任务完成。",
+          "onHold": "{{n, number}} 项正在等待。索引目前已暂停，稍后会自动继续。"
         },
         "eta": {
           "underMinute": "不到一分钟",
@@ -5302,7 +5465,8 @@
           "notIndexed": "未索引",
           "byType": "按类型",
           "showDetails": "显示详情",
-          "hideDetails": "隐藏详情"
+          "hideDetails": "隐藏详情",
+          "onHold": "等待中：索引已暂停"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5540,7 +5704,8 @@
           "signInHint": "{{source}} 只列出你拥有完全访问权限的页面。所选页面的子页面（包括新建的）都会包含在内。之后如需添加更多页面，请重新登录。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登录未完成。请重试。",
-          "popupBlocked": "浏览器拦截了登录窗口。请允许此网站的弹出窗口后重试。"
+          "popupBlocked": "浏览器拦截了登录窗口。请允许此网站的弹出窗口后重试。",
+          "signInHintInApp": "{{source}} 只列出你拥有完全访问权限的页面。只有你选择的页面会被同步，包括其子页面（含之后添加的子页面）。"
         },
         "admin": {
           "title": "已连接的用户",
@@ -5574,6 +5739,7 @@
             "not_found": "已不是成员。",
             "opted_out": "不希望收到提醒。",
             "recently_sent": "过去一天内已发送过。",
+            "outside_limit": "连接器的访问限制不包括此人。",
             "not_sent": "无法发送。请稍后重试。"
           },
           "inviteWho": "邀请 {{name}}",
@@ -5583,10 +5749,10 @@
           "connectedOf": "{{total}} 人中已有 {{connected}} 人连接",
           "needReconnect_other": "{{count}} 人需要重新连接",
           "search": "按姓名或邮箱搜索",
-          "inviteEveryoneHint": "所有尚未连接的人",
           "inviteEveryone": "全部邀请（{{count}}）",
           "noMatches": "没有与“{{q}}”匹配的人",
-          "nobody": "暂时没有人。下次同步后会显示。"
+          "nobody": "暂时没有人。下次同步后会显示。",
+          "peopleList": "可以连接的人员"
         },
         "link": {
           "title": "连接你的 {{source}} 账户",
@@ -5608,7 +5774,21 @@
           "rateLimited": "尝试次数过多，请一分钟后重试。",
           "cancelled": "你取消了登录。",
           "signInFailed": "登录未完成。请重试。"
-        }
+        },
+        "mine": {
+          "title": "需要你账号的连接器",
+          "description": "连接你的账号，即可在搜索和聊天中看到你在那里可以打开的内容。",
+          "loadError": "无法加载需要你账号的连接器。"
+        },
+        "disconnect": "断开连接",
+        "disconnectWho": "断开你在 {{name}} 上的账号",
+        "disconnectDialog": {
+          "title": "要断开你在 {{name}} 上的账号吗？",
+          "message": "重新连接之前，你将看不到此连接器的结果。",
+          "pickAgain": "要重新连接，请登录 {{source}} 并重新选择页面。",
+          "confirming": "正在断开…"
+        },
+        "disconnected": "已断开与 {{name}} 的连接"
       },
       "indexPriorityNotice": "为此连接器优先建立索引",
       "indexPriorityNoticeEnterprise": "索引优先级属于企业版。"
@@ -5740,7 +5920,7 @@
         "requiredEnvPlaceholder": "添加环境变量名称（例如 API_KEY）",
         "egressHosts": "访问的主机",
         "egressHostsPlaceholder": "添加主机（例如 api.example.com）",
-        "egressHostsHint": "其 MCP 运行器只能访问这些主机。更改后，所有人都会从此服务器退出登录。",
+        "egressHostsHint": "其 MCP 运行器只能通过 HTTPS 访问这些主机。如果主机使用未加密的 HTTP，请以 http:// 开头。更改后，所有人都会从此服务器退出登录。",
         "defaultTokenEnvHint": "未列出变量时，令牌会以 {{name}} 传给命令。",
         "url": "URL",
         "authMode": "认证模式",
@@ -5878,6 +6058,7 @@
         },
         "saved": "工具审批已保存",
         "saveError": "无法保存工具审批",
+        "saveWaitForRules": "这些工具的规则仍在加载中，请稍后再试。",
         "kindSource": {
           "name": "按名称归类：服务器没有说明此工具的作用。",
           "none": "服务器没有说明此工具的作用，因此将其视为会更改数据。"
@@ -7330,7 +7511,7 @@
       "subtitle": "为此安装安装 Business 许可证密钥，并查看其涵盖的内容。",
       "loadFailed": "无法加载许可证状态。",
       "upgradeGrace": "此安装实例会从数据源复制访问权限，这需要许可证密钥。权限同步将保持开启至 {{date}}。请安装包含权限同步、且在该日期仍然有效的密钥以保持开启。",
-      "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
+      "permissionSyncOff": "权限同步已关闭。从数据源复制访问权限的全公司连接器现在仅限其创建者使用，且创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，且从未在有密钥时同步过，则任何人都无法打开其内容。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "statusTitle": "状态",
       "status": {
         "active": "有效",
@@ -7338,7 +7519,8 @@
         "grace": "宽限期内",
         "expired": "已过期",
         "pending": "稍后生效",
-        "none": "无许可证密钥"
+        "none": "无许可证密钥",
+        "overSeats": "付费功能已关闭：用户过多"
       },
       "type": {
         "trial": "Business 试用",
@@ -7350,9 +7532,10 @@
       "seatsInUse": "已使用 {{used}} / {{seats}}",
       "fields": {
         "type": "方案",
+        "installId": "安装 ID",
         "licensee": "授权给",
         "seats": "用户数",
-        "endDate": "结束日期",
+        "endDate": "密钥有效期至",
         "graceEndsAt": "宽限期结束",
         "upcoming": "下一个密钥生效",
         "permissionSync": "权限同步"
@@ -7373,14 +7556,14 @@
         "badSignature": "此密钥的签名不匹配。文件可能在签发后被修改，或并非由 PipesHub 签发。请按收到时的原样粘贴文件。",
         "addressRequired": "此密钥未注明适用的网址。请向 PipesHub 索取为您的用户所访问地址签发的密钥。",
         "wrongAddress": "此密钥适用于其他网址。密钥只能在用户访问的地址（即 FRONTEND_PUBLIC_URL）上使用。请申请为此安装实例地址签发的密钥。",
-        "wrongInstall": "此密钥是为其他安装签发的。密钥只能在获取它的安装上使用。",
+        "wrongInstall": "此密钥是为其他安装签发的。如果您重新安装了 PipesHub 或将其迁移到新服务器，请将本页显示的安装 ID 发送至 {{email}}，我们会重新签发密钥。如果未显示 ID，则表示此服务器尚未获得 ID：请稍后再试该密钥。",
         "expired": "此密钥已到期。请获取新密钥并安装。",
         "malformed": "这不是许可证密钥文件。请粘贴完整文件，包括开头和结尾的大括号。",
         "generic": "无法安装许可证密钥。请重试。",
         "fileRead": "无法读取该文件。请重试，或直接粘贴密钥。"
       },
       "startsOn": "此密钥将于 {{date}} 生效。",
-      "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
+      "keyLacksPermissionSync": "此密钥不包含权限同步。从数据源复制访问权限的全公司连接器仅限其创建者使用，且创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，且从未在有密钥时同步过，则任何人都无法打开其内容。没有删除任何内容：安装包含权限同步的密钥后，当某次完整同步读完连接器的全部数据源时，其访问权限就会恢复。",
       "needMoreTime": "需要更多时间？请发送邮件至 <mail>{{email}}</mail>。",
       "procurement": {
         "trialTitle": "14 天免费试用 Business",
@@ -7394,7 +7577,7 @@
         "cancel": "取消",
         "trialInstalled": "试用密钥已安装",
         "buyTitle": "购买 Business",
-        "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
+        "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
         "buy": "购买",
         "seatsLabel": "用户数",
         "totalYearly": "每位用户每年 {{price}} × {{users}} = 每年 {{total}}",
@@ -7424,16 +7607,26 @@
         "subscriptionSeats": "{{seats}} 位用户，{{plan}}计费",
         "renewsOn": "将于 {{date}} 续订",
         "cancelledEndsOn": "已取消，将于 {{date}} 结束",
-        "pastDue": "上次付款失败。请在“管理订阅”中更新银行卡以保留许可证。",
+        "pastDue": "上次付款未完成：银行卡被拒绝，或者您的银行要求您确认付款。请打开“管理订阅”，用这张或另一张银行卡支付未结账单。之后许可证密钥会自动续期。",
+        "subscriptionEnded": "此订阅已结束，因此您的许可证不会续期。这里的密钥在 {{date}} 之前可用，之后在其宽限期内仍可使用，届时您可以在此页面重新购买。",
+        "subscriptionEndedBuy": "此订阅已结束，因此您的许可证不会续期。如需继续使用付费功能，请在下方重新购买 Business。",
         "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后在其宽限期内仍可使用。",
         "changeSeats": "更改席位",
         "seatsChanged": "席位已更改。",
+        "seatsUnpaid": "{{seats}} 位用户的付款尚未完成，因此还没有任何更改。您的银行可能需要您确认付款，或者银行卡被拒。请在 Stripe 页面完成付款（也可以换用其他银行卡），然后回到这里。",
+        "finishPayment": "完成付款",
         "seatsGoDown": "将于 {{date}} 减少到 {{seats}} 位用户。在此之前，您已付费的席位保持不变。",
         "seatsHint": "增加用户：立即收取剩余周期的差额。减少用户：从下次续订起生效，不退款，也不抵扣后续账单。",
+        "confirmSeatsTitle": "更改为 {{seats}} 位用户？",
+        "confirmSeatsMessage": "您目前为 {{paid}} 位用户付费。当前周期剩余时间的差额将立即从您保存的付款方式中扣除，之后减少人数也不予退款。",
+        "confirmSeats": "更改并付款",
+        "confirmSeatsBusy": "正在扣款…",
         "seatsHintCancelled": "此订阅将于 {{date}} 结束，因此没有可让较少用户数生效的续订。增加用户：立即收取剩余周期的差额。",
         "seatsRenewalShort": "目前有 {{used}} 人占用席位，但自 {{date}} 起仅涵盖 {{seats}} 人。请在此之前移除用户或选择更大的数量。否则将无法添加新用户，付费功能也会在 14 天后停止。",
         "seatsTooMany": "如需超过 {{max}} 名用户，请发送邮件至 {{email}}。",
+        "seatsAtLeast": "至少 {{people}} 名用户：这里已有这么多人占用席位，包括已邀请和已停用的用户。",
         "manageSubscription": "管理订阅",
+        "subscriptionNotBilled": "此许可证不是通过 Stripe 付费的，因此这里没有可管理的订阅。如需增加用户或续期，请发送邮件至 {{email}}。",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
           "domain_used": "贵公司已经试用过。请购买 Business，如需更多时间请联系 PipesHub。",
@@ -7442,7 +7635,7 @@
           "install_licensed": "此安装已有许可证密钥，因此无法开始试用。",
           "wrong_code": "验证码不正确。请检查邮件后重试。",
           "too_many_tries": "错误次数过多。请重新发送验证码。",
-          "unreachable": "无法从此服务器连接 PipesHub 计费服务。请改为从 PipesHub 获取密钥并粘贴到下方。",
+          "unreachable": "无法连接 PipesHub 计费服务。请过几分钟再试。如果此服务器无法访问互联网，请从 PipesHub 获取密钥并粘贴到下方。",
           "no_address": "购买前，请将 FRONTEND_PUBLIC_URL 设置为用户访问的网址，然后重启。",
           "no_checkout": "此安装未发起任何购买。如已付款，密钥会通过电子邮件发送；请将其粘贴到下方。",
           "disposable_email": "不会向临时邮箱发送密钥。请使用工作邮箱。",
@@ -7453,6 +7646,7 @@
           "paid_install": "此安装曾有付费订阅，因此被视为生产环境安装，无法获取开发密钥。如需继续使用，请购买 Business，或在单独的测试安装上获取开发密钥。",
           "email_not_verified": "请重新验证邮箱。验证有效期为一小时。",
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
+          "paid_seats_changed": "打开此页面后，您付费的用户数已发生变化。请检查数字，然后重试。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
           "subscription_not_active": "订阅未处于有效状态。请先在“管理订阅”中处理。",
           "subscription_cancelled": "此订阅已取消，因此没有可让较少用户数生效的续订。",
@@ -8493,6 +8687,7 @@
     "refusedApprover": "只有此任务所代表的用户或审批人可以批准。",
     "refusedNotAllowed": "您无法对此任务做出决定。",
     "refusedClosed": "此请求已不再开放。",
+    "refusedAccessLost": "此操作使用的某些内容已无法访问，因此无法执行。请拒绝它，然后在新聊天中重新提问。",
     "expired": "已过期",
     "expiredDescription": "在有人做出决定之前，任务已结束。",
     "noAuthority": "只有此任务所代表的用户或审批人可以做出决定。",
@@ -8736,6 +8931,7 @@
     "serverErrorDescription": "服务器未能完成此操作。请稍后重试。如果问题持续出现，请联系你的工作区管理员。",
     "timedOutDescription": "服务器响应时间过长。请重试。",
     "somethingWentWrongDescription": "操作未成功。请重试。如果问题持续出现，请联系你的工作区管理员。",
+    "somethingWentWrongAdminDescription": "操作未成功。请重试。如果问题持续出现，请查看服务器日志。",
     "serverBusyDescription": "请稍等片刻，然后重试。",
     "withReference": "{{message}} 参考编号：{{requestId}}"
   },
@@ -9996,6 +10192,7 @@
       "unavailable": "PipesHub 未能及时启动它",
       "templateMissing": "其提示词已丢失",
       "catchUpSkip": "PipesHub 停机期间错过",
+      "cronUnreadable": "无法再读取其排期；请重新创建以设置新的时间表",
       "byActor": "已被其所有者暂停",
       "byAdmin": "已被管理员暂停",
       "other": "PipesHub 拒绝了此次运行"
@@ -12047,7 +12244,7 @@
     "developmentKey": "此安装实例使用开发许可证密钥运行，不可用于生产环境。",
     "grace_other": "从数据源复制访问权限的全公司连接器需要许可证密钥。如果没有密钥，它们将在 {{count}} 天后（{{date}}）仅限其创建者使用。不会删除任何内容。",
     "installKey": "安装许可证密钥",
-    "limited_other": "由于没有许可证密钥允许权限同步，{{count}} 个全公司连接器仅限其创建者使用。没有删除任何内容。",
+    "limited_other": "由于没有许可证密钥允许权限同步，{{count}} 个全公司连接器受到限制。其创建者只能打开原本就能打开的内容。如果此类连接器是在没有密钥时添加的，且从未在有密钥时同步过，则任何人都无法打开其内容。没有删除任何内容。",
     "restoring": {
       "admin_other": "正在恢复访问权限：{{count}} 个连接器正在运行恢复其访问权限的完整同步。",
       "member": "正在恢复部分公司数据源的访问权限。完成之前，您的结果可能不完整。",
@@ -12059,21 +12256,22 @@
     "memberRestoring": "正在恢复部分公司数据源的访问权限，因此您的结果暂时可能不完整。",
     "connector": {
       "affected": "将受限",
-      "affectedTooltip": "此连接器会从数据源复制访问权限，这需要许可证密钥。如果没有密钥，从 {{date}} 起只有其创建者能查看其内容。不会删除任何内容。",
-      "affectedTooltipKeyLater": "您的许可证密钥将于 {{start}} 生效，晚于升级宽限期结束的 {{date}}。在这两个日期之间，只有此连接器的创建者能查看其内容。不会删除任何内容。",
-      "affectedTooltipKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。从升级宽限期结束的 {{date}} 起，只有此连接器的创建者能查看其内容。不会删除任何内容。",
+      "affectedTooltip": "此连接器会从数据源复制访问权限，这需要许可证密钥。如果没有密钥，从 {{date}} 起只有其创建者能查看其内容。不会删除任何内容。创建者只保留其原本就能打开的内容。",
+      "affectedTooltipKeyLater": "您的许可证密钥将于 {{start}} 生效，晚于升级宽限期结束的 {{date}}。在这两个日期之间，只有此连接器的创建者能查看其内容。不会删除任何内容。创建者只保留其原本就能打开的内容。",
+      "affectedTooltipKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。从升级宽限期结束的 {{date}} 起，只有此连接器的创建者能查看其内容。不会删除任何内容。创建者只保留其原本就能打开的内容。",
       "limited": "受限",
-      "limitedTooltip": "没有许可证密钥允许权限同步，因此只有此连接器的创建者能查看其内容。安装密钥即可恢复访问权限。没有删除任何内容。",
+      "limitedTooltip": "没有许可证密钥允许权限同步，因此此连接器的访问受到限制。其创建者只能打开原本就能打开的内容。如果它是在没有密钥时添加的，且从未在有密钥时同步过，则任何人都无法打开其内容。没有删除任何内容。请安装包含权限同步的密钥。",
       "restoring": "正在恢复访问权限",
       "restoringTooltip": "已安装许可证密钥。此连接器的完整同步完成后，访问权限就会恢复。"
     },
-    "graceKeyStartsLater": "您的许可证密钥将于 {{start}} 生效。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。如果宽限期先结束，在密钥生效之前只有其创建者能查看其内容。",
+    "graceKeyStartsLater": "您的许可证密钥将于 {{start}} 生效。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。如果宽限期先结束，在密钥生效之前只有其创建者能查看其内容。创建者只保留其原本就能打开的内容。",
     "graceKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后，即使密钥生效，它们也将仅限其创建者使用。不会删除任何内容。",
     "graceKeyEnded": "您的许可证密钥已于 {{ended}} 到期。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "openLicensePage": "打开许可证设置",
+    "ended": "您的许可证密钥已于 {{date}} 到期，因此付费功能已停用。没有删除任何内容。",
     "seatsFull": "您的许可证的 {{seats}} 个席位已全部占用（含已邀请和已停用的用户）。如需添加其他人，请增加席位或移除用户。",
     "seatsOver": "您的安装有 {{used}} 名用户（含已邀请和已停用的用户）；您的许可证涵盖 {{seats}} 名。现在无法添加新用户，付费功能将于 {{date}} 停止。",
-    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户（停用用户不会释放席位）或安装支持更多用户的密钥之前，无法添加新用户，付费功能也会停用。",
+    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户（停用用户不会释放席位）或增加许可证的用户数之前，无法添加新用户，付费功能也会停用。",
     "syncEndingKeyEnded": "您的许可证密钥已于 {{ended}} 到期。其宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "syncEndingKeyEnds": "您的许可证密钥将于 {{ended}} 到期。加上其宽限期，全公司连接器会继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。"
   },

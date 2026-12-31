@@ -183,11 +183,11 @@ async def test_a_twins_completion_leaves_a_queued_copy_that_holds_a_request_alon
     ref = await store.add("ref", status=COMPLETED, md5="m1", extractionStatus=COMPLETED)
     plain = await store.add("plain", status=QUEUED, md5="m1")
     held = await store.add("held", status=QUEUED, md5="m1", **ri.intent_fields("intent-3", 1))
-    assert await store.graph.update_queued_duplicates_status(ref, COMPLETED, f"v-{store.run}") == 1
+    assert await store.graph.update_queued_duplicates_status(ref, COMPLETED, f"v-{store.run}", run_md5="m1") == 1
     assert (await store.doc("plain"))["indexingStatus"] == COMPLETED
     left = await store.doc("held")
     assert left["indexingStatus"] == QUEUED and left[ri.ID_FIELD] == "intent-3"
-    assert await store.graph.update_queued_duplicates_status(ref, ProgressStatus.FAILED.value, None, reason="boom") == 0
+    assert await store.graph.update_queued_duplicates_status(ref, ProgressStatus.FAILED.value, None, reason="boom", run_md5="m1") == 0
     assert (await store.doc("held"))["indexingStatus"] == QUEUED
     assert plain and held
 
@@ -237,10 +237,10 @@ async def test_a_cleared_or_never_requested_record_stays_writable_under_the_prev
 
 async def test_a_promotion_checks_each_copy_in_the_statement_that_writes_it(store: _Store) -> None:
     """A request stored after the copies were read (or a copy that left QUEUED) is not overwritten by the promotion."""
-    plain = await store.add("p1", status=QUEUED)
-    held = await store.add("p2", status=QUEUED, **ri.intent_fields("late", 1))
-    moved = await store.add("p3", status=COMPLETED)
-    updates = [{"id": key, "indexingStatus": COMPLETED, "reason": "promoted"} for key in (plain, held, moved)]
+    plain = await store.add("p1", status=QUEUED, md5="m")
+    held = await store.add("p2", status=QUEUED, md5="m", **ri.intent_fields("late", 1))
+    moved = await store.add("p3", status=COMPLETED, md5="m")
+    updates = [{"id": key, "indexingStatus": COMPLETED, "reason": "promoted", "md5Checksum": "m"} for key in (plain, held, moved)]
     assert await store.graph._promote_queued_copies(updates, None) == 1  # type: ignore[attr-defined]
     assert (await store.doc("p1"))["reason"] == "promoted"
     left = await store.doc("p2")

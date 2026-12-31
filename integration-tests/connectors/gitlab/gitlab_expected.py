@@ -29,6 +29,7 @@ from app.config.constants.arangodb import (
     PermissionModel,
 )
 from app.connectors.sources.gitlab.constants import PREVIEW_RENDERABLE_EXTENSIONS
+from app.connectors.sources.gitlab.item_keys import merge_request_key
 from app.models.entities import (
     AppMetadata,
     CodeFileRecord,
@@ -254,7 +255,7 @@ class GitLabExpected:
             id="", org_id="",
             record_name=mr["title"],
             record_type=RecordType.PULL_REQUEST,
-            external_record_id=str(mr["id"]),
+            external_record_id=merge_request_key(mr["id"]),
             external_revision_id=str(updated),
             external_record_group_id=f"{mr['project_id']}-merge-requests",
             version=0,

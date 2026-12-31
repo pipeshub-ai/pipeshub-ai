@@ -11,7 +11,7 @@ import logging
 import random
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -111,6 +111,11 @@ async def _admit(directory: _Directory, accounts: SourceAccounts, users: list[Ap
     """What ``on_new_app_users`` does: the check, then the link."""
     if await accounts.before_link(users):
         directory.link(users)
+
+
+def _asked(owe: AsyncMock, *, changes: int) -> None:
+    """A full sync was asked for by this many changes, each time before and after the change is saved."""
+    assert owe.await_args_list == [call(CONNECTOR)] * (2 * changes)
 
 
 def _withdraw(directory: _Directory, sid: str) -> None:
@@ -2045,24 +2050,128 @@ async def test_who_holds_an_address_depends_on_the_times_only(seed) -> None:
 @pytest.mark.asyncio
 async def test_a_full_sync_is_asked_for_when_grants_already_read_have_to_be_written_again(world) -> None:
     """Reading an earlier account's item takes the holder's grants once, and an incremental sync would not write them
-    again; the same for an account that gets an address nobody held. Not when the address passes on."""
+    again; the same for an account that gets an address nobody held, and for the earlier one when the address passes on:
+    its person may have another address by now."""
     directory, accounts, _ = world
     owe = directory.processor.owe_full_sync
     assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
     owe.assert_not_awaited()
     assert await accounts.before_grants([("guest@else.com", "ext-old", 1_000)])
-    owe.assert_awaited_once_with(CONNECTOR)
+    _asked(owe, changes=1)
     assert await accounts.before_grants([("guest@else.com", "ext-older", 500)])
-    owe.assert_awaited_once()
+    _asked(owe, changes=1)
 
     assert await accounts.before_grants([("next@else.com", "ext-a", 1_000)])
     assert await accounts.before_grants([("next@else.com", "ext-b", 2_000)])
-    owe.assert_awaited_once()
+    _asked(owe, changes=2)
     assert await accounts.before_grants([("next@else.com", "ext-a", 3_000)])
     assert await accounts.before_grants([("next@else.com", "ext-c", 4_000)])
-    assert owe.await_count == 2
+    _asked(owe, changes=3)
+    assert await accounts.before_grants([("next@else.com", "ext-c", 4_000), ("next@else.com", "ext-b", 2_000)])
+    _asked(owe, changes=3)
     await accounts.ensure_loaded()
     assert accounts.holds("next@else.com", "ext-c")
+
+
+@pytest.mark.asyncio
+async def test_a_full_sync_that_starts_while_the_change_is_saved_does_not_serve_it(
+    world: tuple[_Directory, SourceAccounts, _Config],
+) -> None:
+    """Content is read again outside a run too. The start of a full sync clears the request, and what that sync reads before
+    the save it judges by the earlier state: the change still owes one."""
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    owed: list[bool] = [False]
+    directory.processor.owe_full_sync.side_effect = lambda _connector_id: owed.__setitem__(0, True)
+    save, starts = config.compare_and_set_config, []
+
+    async def a_full_sync_starts_first(key: str, expected: object, new: object) -> bool:
+        if key != source_accounts_key(CONNECTOR) and not starts:
+            starts.append(owed[0])
+            owed[0] = False
+        return await save(key, expected, new)
+
+    config.compare_and_set_config = a_full_sync_starts_first
+    assert await accounts.before_grants([("guest@else.com", "ext-old", 1_000)])
+
+    assert starts == [True], "asked for before the save"
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-old"]}
+    assert owed == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_fails_after_the_save_is_made_by_the_next_listing(
+    world: tuple[_Directory, SourceAccounts, _Config],
+) -> None:
+    """A full sync that started in between cleared the first request, and the change, saved by then, is no news again."""
+    directory, accounts, config = world
+    owe = directory.processor.owe_full_sync
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    owe.side_effect = [None, RuntimeError("store down")]
+    with pytest.raises(RuntimeError, match="store down"):
+        await accounts.before_grants([("guest@else.com", "ext-old", 1_000)])
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-old"]}
+    owe.side_effect = None
+    owe.reset_mock()
+
+    # another process, and what other changes save in between leaves the request open
+    accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    await accounts._update_marker(changed=True, deleted_checked=None, fresh=())
+    await _admit(directory, accounts, [_user("ana@x.com", "listed")])
+    owe.assert_awaited_with(CONNECTOR)
+    owe.reset_mock()
+    await _admit(directory, accounts, [_user("ben@x.com", "listed-too")])
+    owe.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["after_the_other_asked", "before_the_save", "across_the_save"])
+async def test_a_request_another_run_made_does_not_answer_a_change_saved_after_it(
+    world: tuple[_Directory, SourceAccounts, _Config], when: str,
+) -> None:
+    """Two processes. One saves a change whose second request fails; the other, a listing that owes one too, asks, a full
+    sync serves that before the change is saved, and the listing settles its own."""
+    directory, accounts, config = world
+    other, marker = _Directory(), source_accounts_key(CONNECTOR)
+    listing = SourceAccounts(other.processor, CONNECTOR, config, logging.getLogger("t"))
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    save, reached, saved, tasks = config.compare_and_set_config, asyncio.Event(), asyncio.Event(), []
+
+    async def change() -> None:
+        directory.processor.owe_full_sync.side_effect = [None, RuntimeError("store down")]
+        with pytest.raises(RuntimeError, match="store down"):
+            await accounts.before_grants([("guest@else.com", "ext-old", 1_000)])
+
+    async def the_listing_asks(_connector_id: str) -> None:
+        if other.processor.owe_full_sync.await_count == 2:
+            if when == "after_the_other_asked":
+                await change()
+            elif when == "across_the_save":
+                reached.set()
+                await saved.wait()
+
+    async def saving(key: str, expected: object, new: object) -> bool:
+        if key != marker and "ext-old" in str(new) and not tasks:
+            tasks.append(asyncio.create_task(_admit(other, listing, [_user("ana@x.com", "listed")])))
+            await (tasks[0] if when == "before_the_save" else reached.wait())
+        return await save(key, expected, new)
+
+    other.processor.owe_full_sync.side_effect = the_listing_asks
+    if when == "after_the_other_asked":
+        config.saved[marker] = {**config.saved[marker], "owesFullSync": ["earlier"]}
+        await _admit(other, listing, [_user("ana@x.com", "listed")])
+    else:
+        config.compare_and_set_config = saving
+        await change()
+        saved.set()
+        await tasks[0]
+    assert other.processor.owe_full_sync.await_count == 2
+    assert _saved(config)["retired"] == {"guest@else.com": ["ext-old"]}
+
+    for asks in (True, False):
+        later = _Directory()
+        await _admit(later, SourceAccounts(later.processor, CONNECTOR, config, logging.getLogger("t")), [_user("ben@x.com", "too")])
+        assert later.processor.owe_full_sync.await_count == (2 if asks else 0)
 
 
 @pytest.mark.asyncio
@@ -2153,7 +2262,7 @@ async def test_the_account_shown_after_a_listed_one_left_takes_the_address(world
 
     await accounts.ensure_loaded()
     assert accounts.holds("ana@x.com", "outside") and not accounts.holds("ana@x.com", "listed")
-    assert directory.processor.owe_full_sync.await_count == (first_shown == "before_it_left")
+    _asked(directory.processor.owe_full_sync, changes=1)
     assert accounts.admits("bo@x.com", "bo")
 
 
@@ -2226,7 +2335,7 @@ async def test_the_same_pair_is_judged_again_after_a_change_that_failed(world, f
 
     assert await accounts.before_grants([past])
 
-    owe.assert_awaited_once_with(CONNECTOR)
+    _asked(owe, changes=1)
     assert _saved(config)["retired"] == {"guest@else.com": ["ext-old"]}
     await accounts.ensure_loaded()
     assert accounts.holds("guest@else.com", "ext-new") and not accounts.holds("guest@else.com", "ext-old")
@@ -2310,7 +2419,7 @@ async def test_a_listed_account_that_is_back_gets_its_address_and_a_full_sync(wo
     owe.reset_mock()
 
     await _pages(directory, accounts, "r2", [ana, bo], full=False)
-    owe.assert_awaited_once_with(CONNECTOR)
+    _asked(owe, changes=1)
     await accounts.settle()
     owe.reset_mock()
 

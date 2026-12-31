@@ -68,7 +68,7 @@ class TestListingReportsTheCap:
             graph, _context(), entity_id="t1", entity_type="topic", limit=20,
         )
         assert [r["_key"] for r in page.records] == [f"r{i}" for i in range(5)]
-        assert page.next_cursor is None
+        assert page.next_offset is None
         assert page.capped is True
 
     async def test_capped_entity_with_nothing_permitted_is_capped_not_empty(self) -> None:
@@ -109,10 +109,10 @@ class TestEmptyCappedWindow:
     async def test_cursor_at_the_window_end_reports_capped(self) -> None:
         graph = _graph([_row(f"r{i}") for i in range(5)], capped=True)
         page = await list_accessible_entity_records(
-            graph, _context(), entity_id="t1", entity_type="topic", limit=20, cursor="5",
+            graph, _context(), entity_id="t1", entity_type="topic", limit=20, offset=5,
         )
         assert page.records == []
-        assert page.next_cursor is None
+        assert page.next_offset is None
         assert page.capped is True
 
     async def test_probe_with_an_empty_capped_window_says_more_records(self) -> None:

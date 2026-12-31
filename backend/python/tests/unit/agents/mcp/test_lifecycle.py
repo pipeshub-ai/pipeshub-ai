@@ -1,12 +1,14 @@
 """MCP data goes away with what it belongs to (`app.agents.mcp.lifecycle`)."""
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.agents.mcp import lifecycle
+from tests.support.mcp_tool_rule_layer import FakeLayer, install
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
 
@@ -130,18 +132,33 @@ class TestRemoveOrgMcpData:
 
 
 def _with_unreadable(store: FakeConfigService, *keys: str) -> FakeConfigService:
-    """Reads of `keys` raise as an undecryptable value does; deletes and listings work (they read nothing)."""
+    """Reads of `keys` raise as an undecryptable value does while it is stored; deletes and listings work (they read
+    nothing)."""
     from app.utils.encryption.encryption_service import SecretUnavailable
 
     real_get = store.get_config
 
     async def get_config(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        if key in keys:
+        if key in keys and key in store.data:
             raise SecretUnavailable(key, "tag_failure")
         return await real_get(key, *args, **kwargs)
 
     store.get_config = get_config  # type: ignore[method-assign]
     return store
+
+
+_BROKEN = "/services/mcp/instances/broken"
+
+
+class _RecoverableUnreadable(FakeConfigService):
+    """`_BROKEN` can't be read; the unreadable-record recovery removes it and leaves every other record."""
+
+    async def delete_unreadable_config(self, key: str, *, impact: Any) -> bool:  # noqa: ANN401
+        if key != _BROKEN:
+            return False
+        await impact()
+        self.data.pop(key)
+        return True
 
 
 class TestUnreadableRecords:
@@ -260,6 +277,153 @@ class TestBestEffort:
         assert "/services/mcp/user-instances/org-1/u-alice/alice-own" not in store.data
 
 
+class TestExtraRuleLayer:
+    """An extra rule layer's rules for a server go with the server, and only with it."""
+
+    async def test_a_server_delete_has_the_layer_forget_it(self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+
+        await lifecycle.delete_instance_data(_store(), _instance("gh"))
+
+        assert layer.forgotten == ["gh"]
+
+    async def test_an_org_delete_forgets_each_of_its_servers(self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+
+        await lifecycle.remove_org_mcp_data(_store(), "org-1")
+
+        assert sorted(layer.forgotten) == ["alice-own", "bob-own", "gh"]
+
+    async def test_an_org_delete_forgets_its_unreadable_server(
+        self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+        store = _store()
+        del store.data["/services/mcp/instances/other"]
+        store.data["/services/mcp/instances/broken"] = _instance("broken")
+        _with_unreadable(store, "/services/mcp/instances/broken")
+
+        await lifecycle.remove_org_mcp_data(store, "org-1", sole_org=True)
+
+        assert "/services/mcp/instances/broken" not in store.data
+        assert "broken" in layer.forgotten
+
+    async def test_the_unreadable_record_recovery_has_the_layer_forget_it(
+        self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+        store = _RecoverableUnreadable({**_store().data, _BROKEN: _instance("broken")})
+
+        deleted = await lifecycle.delete_unreadable_instances(store, "org-1", AsyncMock(return_value=[]))
+
+        assert [entry["instanceId"] for entry in deleted] == ["broken"]
+        assert layer.forgotten == ["broken"]
+
+    async def test_the_recovery_forgets_even_when_a_credential_cant_be_removed(
+        self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+        store = _RecoverableUnreadable({**_store().data, _BROKEN: _instance("broken")})
+
+        with patch.object(lifecycle, "purge_instance_credentials", AsyncMock(side_effect=ConnectionError("store down"))), \
+                pytest.raises(ConnectionError):
+            await lifecycle.delete_unreadable_instances(store, "org-1", AsyncMock(return_value=[]))
+
+        assert _BROKEN not in store.data
+        assert layer.forgotten == ["broken"]
+
+    async def test_a_layer_that_cant_forget_doesnt_stop_the_delete(self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        layer = FakeLayer()
+        layer.forget_fails = True
+        install(monkeypatch, layer)
+        store = _store()
+
+        removed = await lifecycle.delete_instance_data(store, _instance("alice-own", owner="u-alice"))
+
+        assert layer.forgotten == ["alice-own"]
+        assert {"/services/mcp/oauth-clients/alice-own", "/services/mcp/logos/alice-own"} <= set(removed)
+        assert "/services/mcp/logos/alice-own" not in store.data
+
+    async def test_a_delete_stopped_during_the_purge_has_still_forgotten(
+        self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The record is gone before the purge, so a retried delete finds nothing to start from."""
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+        store = _store()
+
+        with patch.object(lifecycle, "purge_instance_credentials", AsyncMock(side_effect=asyncio.CancelledError)), \
+                pytest.raises(asyncio.CancelledError):
+            await lifecycle.delete_instance_data(store, _instance("gh"))
+
+        assert "/services/mcp/instances/gh" not in store.data
+        assert layer.forgotten == ["gh"]
+
+    async def test_a_record_the_delete_route_already_removed_is_forgotten(
+        self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The route deletes the record first, so the cleanup's own delete of it answers False (nothing there)."""
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+        store = _store()
+        real_delete = store.delete_config
+
+        async def _delete(key: str) -> bool:
+            present = key in store.data
+            await real_delete(key)
+            return present
+
+        store.delete_config = _delete  # type: ignore[method-assign]
+        del store.data["/services/mcp/instances/gh"]
+
+        await lifecycle.delete_instance_data(store, _instance("gh"))
+
+        assert layer.forgotten == ["gh"]
+
+    @pytest.mark.parametrize("refusal", ["kept", "raised"])
+    async def test_a_server_whose_record_stays_keeps_the_layers_rules(
+        self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch, refusal: str,
+    ) -> None:
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+        store = _store()
+        real_delete = store.delete_config
+
+        async def _delete(key: str) -> bool:
+            if key == "/services/mcp/instances/gh":
+                if refusal == "raised":
+                    raise ConnectionError("store down")
+                return False
+            return await real_delete(key)
+
+        store.delete_config = _delete  # type: ignore[method-assign]
+        await lifecycle.remove_org_mcp_data(store, "org-1")
+
+        assert "/services/mcp/instances/gh" in store.data
+        assert sorted(layer.forgotten) == ["alice-own", "bob-own"]
+
+    async def test_a_new_target_keeps_the_layers_rules(self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        layer = FakeLayer()
+        install(monkeypatch, layer)
+
+        await lifecycle.purge_instance_credentials(_store(), _instance("gh"))
+
+        assert layer.forgotten == []
+
+    async def test_without_a_layer_a_delete_is_unchanged(self, refresh_service: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+        install(monkeypatch, None)
+        store = _store()
+
+        removed = await lifecycle.delete_instance_data(store, _instance("gh"))
+
+        assert "/services/mcp/logos/gh" in removed and "/services/mcp/instances/gh" not in store.data
+
+
 class TestCredentialHasInstance:
     async def test_an_org_or_personal_server_that_exists(self) -> None:
         store = _store()
@@ -291,7 +455,9 @@ class TestDeletionEventsCleanUp:
         graph = MagicMock()
         graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key", "orgId": "org-1", "email": "alice@example.com"})
         graph.get_user_by_email = AsyncMock(return_value=MagicMock(id="user-key", user_id="u-alice"))
+        graph.get_document = AsyncMock(return_value={"_key": "user-key", "orgId": "org-1", "userId": "u-alice", "email": "alice@example.com"})
         graph.batch_upsert_nodes = AsyncMock()
+        graph.close_push_doors = AsyncMock(return_value=0)
         # The harness also hands a deleted user's skills on (SLASH1); none here.
         graph.get_nodes_by_filters = AsyncMock(return_value=[])
         container = MagicMock()

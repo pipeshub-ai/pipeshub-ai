@@ -92,6 +92,40 @@ async def test_ct1_something_no_id_can_name_is_journaled_once_and_outlives_a_res
     assert other.delta("c3") is None
 
 
+async def test_ct1_records_a_call_only_counted_are_said_apart_and_outlive_a_restore() -> None:
+    from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+    from app.harness.labels import brought_unnamed_reads, citation_sources, skill_labels
+    from app.modules.agents.privacy.ledger import remember_counted
+    from app.modules.agents.privacy.sources_read import sources_read_of_state
+
+    state: dict[str, Any] = {"known_record_ids": {"rec-1"}, SKILL_LABELS_STATE: []}
+    journal = CitationJournal(_context(state))
+    remember_counted(state, ["rec-1", "rec-2", "rec-3"])
+    first = journal.delta("c1") or {}
+    assert first["knownRecordIds"] == ["rec-1", "rec-2", "rec-3"]
+    (entry,) = first["skillLabels"]
+    assert entry["skill"] == "harness/counted" and [s["recordId"] for s in entry["label"]["sources"]] == ["rec-2", "rec-3"]
+    # Who may read the run's answer is judged by them as by the rest.
+    assert {s.record_id for s in citation_sources(first).sources} == {"rec-1", "rec-2", "rec-3"}
+    assert skill_labels(first) == [] and not brought_unnamed_reads(first)
+    state["known_record_ids"].add("rec-2")
+    second = journal.delta("c2")
+    assert second == {"callId": "c2", "knownRecordIds": ["rec-2"]}
+    assert journal.delta("c3") is None
+
+    resumed: dict[str, Any] = {SKILL_LABELS_STATE: []}
+    other = CitationJournal(_context(resumed))
+    await other.restore([_event(5, dict(first)), _event(6, dict(second))])
+    assert resumed["known_record_ids"] == {"rec-1", "rec-2"}
+    assert sources_read_of_state(resumed) == {"recordIds": ["rec-1", "rec-2", "rec-3"], "complete": True, "counted": ["rec-3"]}
+    assert other.delta("c4") is None
+
+    # A journal that takes no such entry lists them as read.
+    plain: dict[str, Any] = {}
+    remember_counted(plain, ["rec-2"])
+    assert CitationJournal(_context(plain)).delta("c1") == {"callId": "c1", "knownRecordIds": ["rec-2"]}
+
+
 def test_a_delta_says_its_records_were_read_as_a_service_agent() -> None:
     def delta(state: dict[str, Any], *, names_reader: bool = True) -> dict[str, Any] | None:
         journal = CitationJournal(_context({"known_record_ids": {"rec-1"}, "user_id": "asker", **state}), names_reader=names_reader)

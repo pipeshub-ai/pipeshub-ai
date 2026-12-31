@@ -49,6 +49,8 @@ export interface ForkSource {
   durable: boolean;
   /** In conversation order. */
   messages: ForkSourceMessage[];
+  /** What a copy has to say of a message could not be read: nothing is copied now. */
+  unchecked?: true;
 }
 
 /** A fork request's record: the new session's id is chosen once, its result kept when done. */

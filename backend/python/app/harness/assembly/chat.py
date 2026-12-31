@@ -114,6 +114,8 @@ async def build_chat_environment(
         "query": run.query,
         "limit": 50,
         "previous_conversations": previous_conversations,
+        # A host that gives the turn none of the chat's earlier turns has it told of none of their files either.
+        "thisRunFilesOnly": run.history_pinned and not run.previous_conversations,
         # The turn's people and types narrow inside the pinned knowledge.
         "filters": {**requested_filters(run.knowledge), **run.turn_filters},
         "retrievalMode": "HYBRID",
@@ -164,6 +166,8 @@ async def build_chat_environment(
         # The model's own contextLength, unset when not configured: it sizes the context budget (main #4083).
         configured_context_window=model.context_length,
         run_id=run.run_id,
+        # A chat turn is the built-in assistant's, as `/chat/stream`'s is.
+        invocation=run.invocation(assistant=True),
     )
     _log(run).info(
         "run.chat_environment",
@@ -192,8 +196,7 @@ async def shape_chat_goal(
 
     from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
     from app.agents.chat_modes.setup import (
-        apply_prefetch,
-        read_whole_target,
+        apply_and_read_prefetch,
         start_prefetch,
     )
 
@@ -208,8 +211,7 @@ async def shape_chat_goal(
         log=legacy_log,
     )
     prefetched = await started if started is not None else None
-    apply_prefetch(context, goal, prefetched, registry=registry, log=legacy_log)
-    await read_whole_target(context, goal, log=legacy_log)
+    await apply_and_read_prefetch(context, goal, prefetched, registry=registry, log=legacy_log)
     # Into the presenter's sink: journaled with the pre-run commit (inert unless the run opted in).
     await emit_prefetch_retrieval_context(context, scheduled=started is not None, result=prefetched)
     log.info(

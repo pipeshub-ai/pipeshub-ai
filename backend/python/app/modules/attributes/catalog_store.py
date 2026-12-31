@@ -127,13 +127,31 @@ class CatalogRolledBack(CatalogUnreadable):
     """A build that reads only v1 wrote the scope after v2 sealed it; the scope is unreadable until its next save."""
 
 
+class CatalogPagesMissing(CatalogUnreadable):
+    """The pointer names a generation whose pages are gone. Only a save asked to ``rebuild`` writes over it."""
+
+
 class CatalogWriteConflict(RuntimeError):
     """Other writers kept winning the pointer swap."""
+
+
+#: ``generation``'s answer for a scope no v2 save wrote (generation ids are never empty): a save
+#: ``only_over`` it is made only while the scope still has no pointer.
+NO_GENERATION = ""
+
+
+class CatalogScopeMoved(RuntimeError):
+    """A save made only over the generation its caller loaded found the scope pointing at another one: a later save
+    published since, and what the caller built from the older generation must not replace it."""
 
 
 def _seal_token(value: object) -> str | None:
     token = value.get(_SEAL_TOKEN) if isinstance(value, dict) else None
     return token if isinstance(token, str) and token else None
+
+
+def _rows_of(definitions: Sequence[AttributeDefinition]) -> str:
+    return _digest(sorted((definition_to_row(d) for d in definitions), key=lambda r: str(r["key"])))
 
 
 def _slug(scope: str) -> str:
@@ -228,6 +246,18 @@ class GenerationalCatalogStore:
     def _v1_dir(org_id: str, scope: str) -> str:
         return f"{V1_ROOT}/{org_id}/{_slug(scope)}/"
 
+    async def _list(self, org_id: str, directory: str) -> list[str]:
+        """The keys under ``directory``, each starting with it. A configuration service may list a key with the
+        organization's id ahead of it; only ``org_id``'s is taken off. Any other form raises: such a key is never
+        read or deleted, and its directory is never taken for empty."""
+        keys = []
+        for listed in await self._config.list_keys_in_directory(directory):
+            key = listed if listed.startswith(directory) else listed.removeprefix(org_id)
+            if not key.startswith(directory):
+                raise CatalogUnreadable("the catalog's key listing has a key of an unknown form")
+            keys.append(key)
+        return keys
+
     async def _read_seal(self, org_id: str, scope: str) -> object:
         """The seal's value, read uncached. A read the store did not serve raises the store's error: never a clean
         scope, never a rollback, and never ``CatalogUnreadable``, which ``load_by_scope`` contains to the scope."""
@@ -245,7 +275,7 @@ class GenerationalCatalogStore:
             return True
         directory = self._v1_dir(org_id, scope)
         if listed is None:
-            listed_keys, seal = await asyncio.gather(self._config.list_keys_in_directory(directory),
+            listed_keys, seal = await asyncio.gather(self._list(org_id, directory),
                                                      self._read_seal(org_id, scope))
             listed = set(listed_keys)
         elif listed == {directory + V1_SEAL}:
@@ -284,8 +314,9 @@ class GenerationalCatalogStore:
         (``CatalogUnreadable``: a rollback, a malformed pointer or page, missing pages) is named in ``unreadable`` and
         the others still answer. A listing or a read the store did not serve, a scope's seal included, raises: an outage
         is not an unreadable scope. Only content this module judged raises ``CatalogUnreadable``."""
-        listed = await self._config.list_keys_in_directory(f"{V2_ROOT}/{org_id}/")
-        v2_scopes = sorted({_unslug(k[len(V2_ROOT) + len(org_id) + 2:].split("/", 1)[0])
+        prefix = f"{V2_ROOT}/{org_id}/"
+        listed = await self._list(org_id, prefix)
+        v2_scopes = sorted({_unslug(k[len(prefix):].split("/", 1)[0])
                             for k in listed if k.endswith("/" + _POINTER)})
         scopes: dict[str, tuple[AttributeDefinition, ...]] = {}
         unreadable: dict[str, Exception] = {}
@@ -314,20 +345,53 @@ class GenerationalCatalogStore:
     async def load_scope(self, org_id: str, scope: str) -> tuple[AttributeDefinition, ...]:
         return await self._load_scope_from(org_id, scope, await self._pointer(org_id, scope))
 
+    async def generation(self, org_id: str, scope: str) -> str:
+        """The generation the scope's pointer names now, ``NO_GENERATION`` for a scope no v2 save wrote. A read the store
+        did not serve raises."""
+        pointer = await self._pointer(org_id, scope)
+        return NO_GENERATION if pointer is None else pointer["gen"]
+
+    async def load_scope_generation(self, org_id: str, scope: str) -> tuple[tuple[AttributeDefinition, ...], str]:
+        """The scope as readers see it and the generation it was read from. A scope no v2 save wrote is read from v1, as
+        ``load_scopes`` and ``load_by_scope`` read it, with ``NO_GENERATION``."""
+        pointer = await self._pointer(org_id, scope)
+        if pointer is None:
+            return tuple(await self._load_v1_scope(org_id, scope)), NO_GENERATION
+        loaded, read_from = await self._load_scope_with_pointer(org_id, scope, pointer)
+        return loaded, NO_GENERATION if read_from is None else read_from["gen"]
+
+    async def stored_chunks(self, org_id: str, scope: str) -> dict[str, int]:
+        """Each key's values chunk in the generation the scope's pointer names; empty for a scope no v2 save wrote. Read
+        even when a v1-only build wrote the scope since: that build stores no chunk, so the generation still holds the
+        placement the next save must keep. A store failure or a generation with missing pages raises."""
+        for _ in range(2):
+            pointer = await self._pointer(org_id, scope)
+            if pointer is None:
+                return {}
+            loaded = await self._read_generation(org_id, scope, pointer)
+            if loaded is not None:
+                return {d.key: d.values_chunk for d in loaded if d.values_chunk > 0}
+        raise CatalogPagesMissing(f"catalog scope {scope} has a generation with missing pages")
+
     async def _load_scope_from(self, org_id: str, scope: str,
                                pointer: dict[str, Any] | None) -> tuple[AttributeDefinition, ...]:
+        return (await self._load_scope_with_pointer(org_id, scope, pointer))[0]
+
+    async def _load_scope_with_pointer(
+            self, org_id: str, scope: str, pointer: dict[str, Any] | None,
+    ) -> tuple[tuple[AttributeDefinition, ...], dict[str, Any] | None]:
         for attempt in range(2):
             if pointer is None:
-                return ()
+                return (), None
             if _V1_SEALED in pointer and await self._rolled_back(org_id, scope, pointer):
                 raise CatalogRolledBack(f"catalog scope {scope} was written by a v1-only build after v2 sealed it")
             loaded = await self._read_generation(org_id, scope, pointer)
             if loaded is not None:
-                return loaded
+                return loaded, pointer
             if attempt == 0:
                 # A page went missing: the generation was collected under a slow reader. Read the new pointer once.
                 pointer = await self._pointer(org_id, scope)
-        raise CatalogUnreadable(f"catalog scope {scope} has a generation with missing pages")
+        raise CatalogPagesMissing(f"catalog scope {scope} has a generation with missing pages")
 
     async def _read_generation(self, org_id: str, scope: str,
                                pointer: dict[str, Any]) -> tuple[AttributeDefinition, ...] | None:
@@ -358,14 +422,14 @@ class GenerationalCatalogStore:
 
     async def _load_v1_scope(self, org_id: str, scope: str) -> list[AttributeDefinition]:
         out: list[AttributeDefinition] = []
-        for key in await self._config.list_keys_in_directory(self._v1_dir(org_id, scope)):
+        for key in await self._list(org_id, self._v1_dir(org_id, scope)):
             out.extend(definitions_from_rows(await self._config.get_config(key, use_cache=False, raise_on_error=True)))
         return out
 
     async def _load_v1(self, org_id: str, *, skip: set[str]) -> dict[str, list[AttributeDefinition]]:
         out: dict[str, list[AttributeDefinition]] = {}
         prefix = f"{V1_ROOT}/{org_id}/"
-        for key in await self._config.list_keys_in_directory(prefix):
+        for key in await self._list(org_id, prefix):
             scope = _unslug(key[len(prefix):].split("/", 1)[0])
             if scope in skip:
                 continue
@@ -375,13 +439,25 @@ class GenerationalCatalogStore:
 
     # ---- writes ------------------------------------------------------------------------------------------------
 
-    async def save_scope(self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> None:
+    async def save_scope(
+        self, org_id: str, scope: str, definitions: Sequence[AttributeDefinition], *,
+        expected: Sequence[AttributeDefinition] | None = None, rebuild: bool = False,
+        only_over: str | None = None, on_published: Callable[[str], None] | None = None,
+    ) -> str:
         """Store the scope as a new generation and swap the pointer to it, then seal its v1 directory; a save whose
         definitions did not change on a sealed scope writes nothing but ``collect``'s deletes of generations past their
         grace. A definition whose key is over
         ``keys.MAX_KEY_CHARS`` is left out and counted, as source data the grammar cannot hold; any other malformed key
         raises ``InvalidAttribute``. Raises ``StoreWriteFailed`` when a page is not saved and ``CatalogWriteConflict``
-        when other writers keep winning the swap or the seal's mark."""
+        when other writers keep winning the swap or the seal's mark, or when ``expected``, the scope as the caller read it,
+        is no longer what is stored. A generation with missing pages raises ``CatalogPagesMissing``; with ``rebuild``
+        it is written over as holding nothing, every key above any epoch it can have had. Returns the generation the
+        pointer names after it. With ``only_over`` (from ``generation``, or the return of an earlier save), the save is
+        made only while the pointer still names that generation (for ``NO_GENERATION``, while the scope still has none;
+        that first save seals v1 as any first save does), checked in the same compare-and-set as the swap, and raises
+        ``CatalogScopeMoved`` otherwise. ``on_published`` is called with the new generation as soon as the pointer names
+        it, before the seal and ``collect``: a caller that fences later writes on its own saves still learns a
+        generation it published when what follows the swap raises or is cancelled."""
         kept = self._admitted(org_id, scope, definitions)
         rows = sorted((definition_to_row(d) for d in kept), key=lambda r: str(r["key"]))
         if len({r["key"] for r in rows}) != len(rows):
@@ -392,39 +468,50 @@ class GenerationalCatalogStore:
         seal = self._v1_dir(org_id, scope) + V1_SEAL
         for attempt in range(MAX_CAS_RETRIES):
             pointer = await self._pointer(org_id, scope)
-            listed = set(await self._config.list_keys_in_directory(self._v1_dir(org_id, scope)))
+            if only_over is not None and (NO_GENERATION if pointer is None else pointer["gen"]) != only_over:
+                raise CatalogScopeMoved(f"catalog scope {scope} of org {org_id} was saved since it was read")
+            listed = set(await self._list(org_id, self._v1_dir(org_id, scope)))
             sealed = pointer is not None and _V1_SEALED in pointer
             rolled_back = sealed and await self._rolled_back(org_id, scope, pointer, listed)
-            if pointer is not None and pointer.get("digest") == digest and not rolled_back:
+            if pointer is not None and pointer.get("digest") == digest and not rolled_back and not rebuild:
                 if sealed:
                     # Writes nothing unless a generation is past its grace: a settled scope's syncs are its only
                     # collection trigger.
                     await self.collect(org_id, scope)
-                    return
+                    return pointer["gen"]
                 # A pointer an older build swapped: same definitions, v1 not yet sealed.
                 await self._seal_v1(org_id, scope, pointer, await self._read_v1(listed - {seal}))
                 await self.collect(org_id, scope)
-                return
+                return pointer["gen"]
             if rolled_back:
                 log_event(logger, "attribute_catalog.v1_write_after_v2", level=logging.WARNING, target_org_id=org_id,
                           scope=scope, pages=len(listed - {seal}))
             v1_read = await self._read_v1(listed - {seal})
+            lost = False
             if pointer is not None:
                 loaded = await self._read_generation(org_id, scope, pointer)
                 if loaded is None:
                     # Read as empty, the scope's epochs would restart at 0 and a reader could take a new shape for old.
-                    if await self._pointer(org_id, scope) == pointer:
-                        raise CatalogUnreadable(f"catalog scope {scope} has a generation with missing pages")
-                    continue
-                old: Sequence[AttributeDefinition] = loaded
+                    if await self._pointer(org_id, scope) != pointer:
+                        continue
+                    if not rebuild:
+                        raise CatalogPagesMissing(f"catalog scope {scope} has a generation with missing pages")
+                    lost = True
+                old: Sequence[AttributeDefinition] = loaded or ()
             else:
                 # The first v2 save compares with what v1 held: documents may have been projected under that shape.
                 old = [d for snapshot in v1_read.values() for d in definitions_from_rows(snapshot.value)]
+            # Against the pointer's definitions only: a first save cut off may have left some in v1 alone.
+            stored = old if pointer is not None else ()
+            if expected is not None and _rows_of(stored) != _rows_of(expected):
+                raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id} changed since it was read")
             old_floor = (pointer or {}).get("epoch_floor")
             epochs, floor = _next_epochs(old, new_shapes, None if old_floor is None else int(old_floor))
-            if rolled_back:
-                # The v1 build may have projected documents under shapes no generation recorded: no epoch is trusted.
-                above = max([d.key_epoch for d in old] + [int(old_floor or 0), floor or 0]) + 1
+            if rolled_back or lost:
+                # The v1 build may have projected documents under shapes no generation recorded, and lost pages held
+                # epochs no one can read: no epoch is trusted. The time in seconds is above any count of saves.
+                seen = [d.key_epoch for d in old] + [int(old_floor or 0), floor or 0]
+                above = max(seen + ([self._now_ms() // 1000] if lost else [])) + 1
                 epochs = dict.fromkeys(epochs, above)
                 floor = above
             pages = paginate([{**row, _EPOCH: epochs[row["key"]]} if epochs[row["key"]] else row for row in rows])
@@ -449,6 +536,8 @@ class GenerationalCatalogStore:
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,
                           definitions=len(rows), pages=len(pages), attempt=attempt + 1)
+                if on_published is not None:
+                    on_published(gen)
                 break
             # Lost to another writer or to a collect's fence: this generation is never pointed at; collect takes it.
             await asyncio.sleep(0)
@@ -457,6 +546,7 @@ class GenerationalCatalogStore:
         if rolled_back or not sealed:
             await self._seal_v1(org_id, scope, new_pointer, v1_read)
         await self.collect(org_id, scope)
+        return gen
 
     async def _write_pages(self, org_id: str, scope: str, gen: str, pages: list[list[dict[str, Any]]]) -> None:
         """Create the generation's pages; never overwrites one."""
@@ -569,7 +659,7 @@ class GenerationalCatalogStore:
         keep |= {r["gen"] for r in (pointer or {}).get("retired") or [] if now - int(r.get("at", 0)) < grace_ms}
         base = f"{self._scope_dir(org_id, scope)}{_GENERATIONS}/"
         candidates = []
-        for key in sorted(await self._config.list_keys_in_directory(base)):
+        for key in sorted(await self._list(org_id, base)):
             gen = key[len(base):].split("/", 1)[0]
             created = generation_created_ms(gen)
             if gen in keep or created is None or now - created < grace_ms:

@@ -15,6 +15,7 @@
    "status": "completed",
    "runId": "run-golden",
    "argsSummary": "Export Report: \"q3\"",
+   "approved": true,
    "resultPreview": "{\"name\": \"q3\", \"rows\": 3}",
    "resultSummary": "Completed successfully"
   },

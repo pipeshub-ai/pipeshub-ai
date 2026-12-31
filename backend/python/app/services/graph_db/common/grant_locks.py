@@ -14,7 +14,8 @@ its app's. Locks are taken in that order: the org's, then the apps' by key.
 So the reaper decides once every writer holding the lock has committed (its chain is read) or rolled back. The reaper removes in two passes:
 the first marks a flagged membership no chain keeps; a later one removes it only if it is still marked (any write of the membership, as a
 sync's membership step makes, clears the mark), still kept by nothing, and the mark is past the horizon (PostgreSQL: every transaction open at
-the mark has ended; Neo4j: the transaction timeout; ArangoDB: a configured grace). A writer open at either pass holds the lock, so the pass waits
+the mark has ended; Neo4j: the same, and a configured grace, or the grace alone when no transaction timeout is set; ArangoDB: a configured
+grace). A writer open at either pass holds the lock, so the pass waits
 for it (or, on ArangoDB, conflicts) and reads its chain.
 
 What is left: a grant statement that starts while the second pass holds the lock, for a membership that was marked a horizon ago and not
@@ -45,6 +46,9 @@ if TYPE_CHECKING:
 GRANTED = ("records", "recordGroups")      # a grant on one keeps memberships of the node's app
 MEMBERSHIPS = ("groups", "roles")          # a membership of one: the app of the group's connector, or the org's lock without one
 EVERY_APP = ("teams",)                     # a membership of a team: the org's lock (a team has no connector)
+#: The lock documents' collections. A transaction that writes grants (an add, a replace, a revoke) also writes these on ArangoDB, so a
+#: caller that begins one with its own write list names them too: ArangoDB refuses a write to a collection the transaction did not declare.
+LOCK_COLLECTIONS = ("apps", "organizations")
 
 
 def lock_targets(grants: Sequence[tuple[str, str, str, str]]) -> list[tuple[str, str]]:

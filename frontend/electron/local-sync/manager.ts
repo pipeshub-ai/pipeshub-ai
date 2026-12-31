@@ -388,6 +388,8 @@ export class LocalSyncManager {
   }: StartArgs): Promise<ConnectorStatus> {
     if (!connectorId) throw new Error('connectorId is required');
     if (!rootPath) throw new Error('rootPath is required');
+    // An id that cannot name a journal file is refused here, before the person is asked and the folder is reserved.
+    this.journal.getMetaPath(connectorId);
 
     const startSignature = buildRuntimeSignature({
       rootPath, includeSubfolders, connectorDisplayType, syncStrategy,

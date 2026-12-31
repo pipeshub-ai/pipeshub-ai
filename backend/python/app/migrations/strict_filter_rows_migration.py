@@ -21,7 +21,7 @@ from app.connectors.core.registry.strict_filter_rows import (
     CODE_ENTRY_CONNECTORS,
     CODE_ENTRY_ROWS,
     LEGACY_FIELD,
-    STRICT_FILTER_CONNECTORS,
+    LENIENT_BEFORE,
     settle_rows,
 )
 from app.core.org_jobs import for_each_org
@@ -30,7 +30,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.cluster_refresh_lock import cluster_refresh_lock
 
 MIGRATION_FLAG_KEY = "/migrations/strict_filter_rows_v1"
-CONNECTOR_TYPES = tuple(sorted(STRICT_FILTER_CONNECTORS))
+CONNECTOR_TYPES = tuple(sorted(LENIENT_BEFORE))
 
 
 async def _migrate_connector(config_service: ConfigurationService, connector_id: str, connector_type: str, logger: Any) -> bool:

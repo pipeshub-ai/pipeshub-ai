@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from app.core.org_context import current_org_id, org_of
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.interface.graph_import import ImportRefusal
-from app.services.graph_db.postgres.base import _VALIDATOR, _j, _node
+from app.services.graph_db.postgres.base import _j, _node
 
 if TYPE_CHECKING:
     from app.core.db import Tx
@@ -74,7 +74,7 @@ class GraphImportMixin:
             # a top-level null is an absent field, as every writer stores it; the revision is the source store's, never the copy's
             doc = {k: v for k, v in _node(n, collection).items() if v is not None and k != "_rev"}
             try:
-                _VALIDATOR.validate_node(collection, doc)
+                self._validator.validate_node(collection, doc)
             except SchemaValidationError as e:      # its message names the field and the rule, never the value
                 refused.append(ImportRefusal(collection, key, str(e)))
                 continue

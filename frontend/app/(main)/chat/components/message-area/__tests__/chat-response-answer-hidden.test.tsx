@@ -151,6 +151,26 @@ describe('ChatResponse hidden answer', () => {
     expect(notice).not.toContain('ask again');
   });
 
+  it('says a source was deleted, not that access was lost, on the reader\'s own answer, and offers to ask again', () => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, isOwner: true, convId: 'conv-1' } } as never });
+    renderRow({ answerHidden: { redacted: true, reason: 'deleted' } });
+    const notice = screen.getByTestId('answer-hidden').textContent ?? '';
+    expect(notice).toContain('the assistant read a source for it that was deleted since. Ask again to get an answer');
+    expect(notice).not.toContain('access');
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    expect(buildRequest).toHaveBeenCalledWith('slot-1', 'What was Q3 revenue?');
+  });
+
+  it.each([
+    ['to a reader the chat was shared with', { isOwner: false }, false],
+    ['inside a Compare column', { isOwner: true }, true],
+  ])('names the deletion without pointing at Ask again %s', (_where, slot, columnMode) => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, convId: 'conv-1', ...slot } } as never });
+    renderRow({ answerHidden: { redacted: true, reason: 'deleted' }, columnMode });
+    expect(screen.getByTestId('answer-hidden').textContent).toBe('This answer is hidden because a source it used was deleted.');
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
   it('says access could not be confirmed when the check was unavailable', () => {
     renderRow({ answerHidden: { redacted: true, reason: 'access_check_unavailable' } });
     expect(screen.getByTestId('answer-hidden').textContent).toContain("We couldn't check your access to the sources this answer used, so it's hidden for now. Try again in a moment.");
@@ -195,6 +215,21 @@ describe('ChatResponse hidden answer', () => {
     expect(streamMessageForSlot).not.toHaveBeenCalled();
     act(() => useChatStore.setState({ slots: { 'slot-1': { isStreaming: false, convId: 'conv-1' } } as never }));
     expect(button.disabled).toBe(false);
+  });
+
+  it.each([
+    ['a hidden answer', { answerHidden: { redacted: true, reason: 'deleted' } }],
+    ['a removed one', { answer: '', sourceRemoved: true }],
+  ] as const)('Ask again under %s is off while a run from another tab writes in the chat, and on again after it', (_label, props) => {
+    const slot = { isStreaming: false, isOwner: true, convId: 'conv-1' };
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { ...slot, remoteRunInProgress: true } } as never });
+    renderRow(props as never);
+    const button = screen.getByRole('button', { name: 'Ask again' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    act(() => useChatStore.setState({ slots: { 'slot-1': { ...slot, remoteRunInProgress: false } } as never }));
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect(streamMessageForSlot).toHaveBeenCalledTimes(1);
   });
 
   it('Ask again resends the hidden turn\'s own filters and files, not the composer\'s', async () => {
@@ -286,6 +321,7 @@ describe('ChatResponse hidden answer', () => {
       ['another chat', () => useChatStore.setState({ activeSlotId: 'slot-2' })],
       ["an agent's chat", () => window.history.replaceState(null, '', '/chat/?agentId=agent-9')],
       ['another answer', () => useChatStore.setState({ slots: { 'slot-1': { isStreaming: true } } as never })],
+      ['a run from another tab', () => useChatStore.setState({ slots: { 'slot-1': { isStreaming: false, remoteRunInProgress: true } } as never })],
     ])('Ask again is not sent, and says so, once %s came first', async (_label, change) => {
       try {
         askAgainIn(['open']);
@@ -360,6 +396,14 @@ describe('ChatResponse hidden answer', () => {
       expect(streamMessageForSlot).not.toHaveBeenCalled();
     });
 
+    it('it decides itself about a run it did not start', () => {
+      const onAskAgain = vi.fn();
+      useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, remoteRunInProgress: true, convId: 'conv-1' } } as never });
+      renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, onAskAgain });
+      fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+      expect(onAskAgain).toHaveBeenCalledTimes(1);
+    });
+
     it('Ask again waits for the answer being written, as elsewhere', () => {
       const onAskAgain = vi.fn();
       useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: true } } as never });
@@ -427,6 +471,7 @@ describe('ChatResponse hidden answer', () => {
     ['deleted', 'a source it used was deleted'],
     ['stopped', 'The person who asked stopped this answer.'],
     ['no_access', "it used a source you don't have access to"],
+    ['sources_not_known', "Not everyone in this chat can see this answer, because its sources aren't known."],
   ] as const)('someone else\'s answer hidden as %s says that cause, and offers no Ask again', (reason, words) => {
     renderRow({ answerHidden: { redacted: true, reason } });
     expect(screen.getByTestId('answer-hidden').textContent).toContain(words);

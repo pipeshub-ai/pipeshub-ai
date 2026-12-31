@@ -4,7 +4,7 @@ import {
   AuthenticatedUserRequest,
 } from '../../../libs/middlewares/types';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
-import { ensureSessionClock } from '../../../libs/utils/session-clock';
+import { newSessionStart } from '../../../libs/utils/user-session.utils';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { resolveSoleOrgId as soleOrgId } from '../../slack_link/sole-org';
@@ -135,7 +135,7 @@ const actAsUser = async (
   },
 ): Promise<void> => {
   // The token starts a session: only once the shared session clock has been read (503 until then).
-  await ensureSessionClock();
+  const sst = await newSessionStart(user.orgId, user.userId);
   const authTokenService = new AuthTokenService(
     appConfig.jwtSecret,
     appConfig.scopedJwtSecret,
@@ -154,6 +154,7 @@ const actAsUser = async (
       mobile: user.mobile,
       userSlug: user.userSlug,
       role: 'member',
+      sst,
       [TOKEN_CLASS_CLAIM]: TOKEN_CLASS.run,
     },
     STAND_IN_TOKEN_TTL_SECONDS,

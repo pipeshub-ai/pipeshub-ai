@@ -27,6 +27,9 @@ fields:
       is_service_account:
         required: false
         type: boolean
+      is_account_id:
+        required: false
+        type: boolean
   created_by:
     required: false
     type: object
@@ -41,6 +44,9 @@ fields:
         required: false
         type: string
       is_service_account:
+        required: false
+        type: boolean
+      is_account_id:
         required: false
         type: boolean
   last_modified_by:
@@ -59,12 +65,21 @@ fields:
       is_service_account:
         required: false
         type: boolean
+      is_account_id:
+        required: false
+        type: boolean
   owners:
     required: false
     type: array
   shared_with:
     required: false
     type: array
+  commenters:
+    required: false
+    type: array
+  commenters_unlinked:
+    required: false
+    type: integer
   people_unknown:
     required: false
     type: array
@@ -79,6 +94,9 @@ fields:
         type: array
         required: true
       code_facts_version:
+        type: string
+        required: false
+      unsupported_content_source:
         type: string
         required: false
   child_record_ids:

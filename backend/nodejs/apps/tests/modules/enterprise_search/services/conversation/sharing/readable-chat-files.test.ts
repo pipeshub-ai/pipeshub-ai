@@ -26,6 +26,8 @@ interface Chat {
   files: string[]
   /** What later messages attach or cite. */
   rows?: Array<Omit<FileRow, 'sessionId'>>
+  /** Whether a question in it came with its Slack thread's text. */
+  threaded?: boolean
   metadata?: { handedOver: Array<{ from: string; seq: number; filled?: unknown }> }
   [field: string]: unknown
 }
@@ -64,6 +66,7 @@ describe('files a person may open through a chat', () => {
     })
     setConversationRepository({
       listOwnedChatsHolding: holding,
+      threadTextReached: async (orgId: string, chatId: string) => chats.some((c) => c._id === chatId && c.orgId === orgId && c.threaded === true),
       findLive: async (scope: { kind: string; agentKey?: string }, chatId: string, orgId: string) =>
         chats.find((c) => c._id === chatId && c.orgId === orgId && !c.isDeleted && (scope.kind === 'agent' ? c.agentKey === scope.agentKey : !c.agentKey)) ?? null,
     } as unknown as ConversationRepository)
@@ -154,6 +157,25 @@ describe('files a person may open through a chat', () => {
     expect(await ask({ recordId: 'made-1', conversationId: chat._id })).to.deep.equal(['made-1'])
     chats = [{ ...chat, sharedWith: [] }]
     expect(await ask({ recordId: 'made-1', conversationId: chat._id })).to.deep.equal([])
+  })
+
+  it('a chat with a question that came with its thread opens what is attached there, and nothing made there', async () => {
+    const chat = sharedChat({ threaded: true })
+    const made = { recordId: 'made-1', conversationId: chat._id }
+    chats = [chat]
+    expect(await ask({ recordId: 'file-1' })).to.deep.equal(['file-1'])
+    expect(await answerTo(made)).to.deep.equal({ readable: [], undecided: [] })
+    // Attached to another chat that is shared too, the same file is open there, also where that one has a thread's text.
+    const holding = (row: Partial<FileRow>) => sharedChat({ files: [], rows: [{ recordId: 'made-1', seq: 2, ...row }], threaded: true })
+    chats = [chat, holding({ author: BOB })]
+    expect(await ask(made)).to.deep.equal(['made-1'])
+    chats = [chat, holding({})]
+    expect(await ask(made), 'nobody named').to.deep.equal([])
+    // Only cited there, it is not.
+    chats = [chat, holding({ author: BOB, cited: true })]
+    expect(await ask(made)).to.deep.equal([])
+    chats = [chat, sharedChat({ files: ['made-1'] })]
+    expect(await ask(made)).to.deep.equal(['made-1'])
   })
 
   for (const kind of ['attached', 'made'] as const) {

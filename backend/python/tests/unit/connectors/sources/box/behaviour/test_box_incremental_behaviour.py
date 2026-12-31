@@ -25,11 +25,19 @@ from box_behaviour_fakes import (
     FakeConfigService,
     ccg_config,
     ready_connector,
+    run_failed,
+    run_incomplete,
     token_age,
 )
+from box_walk_worlds import runner_graph
 
+from app.config.constants.arangodb import AppStatus
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync import sync_dispatcher
 from app.connectors.core.sync.sync_dispatcher import SubmitResult
+from app.connectors.core.sync.sync_runner import run_sync_task
+from app.connectors.sources.box import events as box_events
 from app.connectors.sources.box.governor import SERVER_BACKOFF
 from app.services.notification.types import NotificationType
 
@@ -70,6 +78,12 @@ async def synced_connector(api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: F
     connector = await ready_connector(db, checkpoints)
     await connector.run_sync()
     return connector
+
+
+async def run_refused(connector: BoxConnector) -> None:
+    """A run Box refuses the app's sign-in in: it fails, with what the admin has to do."""
+    with pytest.raises(ReconnectRequiredError, match="Box Admin Console"):
+        await connector.run_sync()
 
 
 def pending_marks(checkpoints: FakeCheckpointStore, store: FakeConfigService | None = None) -> list[str]:
@@ -193,8 +207,10 @@ class TestCursor:
         for _ in range(6):
             caplog.clear()
             with caplog.at_level(logging.ERROR, logger="test.box"):
-                await connector.run_sync()
+                told = await run_failed(connector)
             assert "'Manage users' scope" in caplog.text
+            # The run fails, and its owner is told which scope to turn on.
+            assert "'Manage users' scope" in told and "HTTP 403" in told
 
         assert checkpoints.cursor() == before
         assert BOB_EMAIL in db.access("file-1")
@@ -237,11 +253,13 @@ class TestCursor:
         before = checkpoints.cursor()["cursor"]
         box_api.fail("GET", "/2.0/events", 503, times=10)
 
-        await connector.run_sync()
+        told = await run_incomplete(connector)
 
         assert sdk_sleeps == list(SERVER_BACKOFF)
         assert checkpoints.cursor()["cursor"] == before
         assert "file-1" not in db.records
+        # Not a success: the changes since the last sync were not read, and the owner is told so.
+        assert "event stream could not be read" in told and "HTTP 503" in told
 
     async def test_an_event_batch_that_crashes_leaves_the_cursor_where_it_was(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
@@ -288,32 +306,95 @@ class TestCursor:
         assert checkpoints.cursor()["cursor"] == box_api.stream_head
         assert pending_marks(checkpoints) == []
 
-    async def test_a_batch_that_keeps_failing_is_passed_over_after_five_attempts(self, box_api, db, checkpoints) -> None:
+    async def test_a_new_file_that_keeps_failing_stays_owed_and_the_admin_is_told_once(self, box_api, db, checkpoints) -> None:
+        """An upload whose read fails run after run is never dropped: it is read again every run, the admin is told
+        once at the fifth failed run, and it comes in as soon as Box answers."""
         enterprise(box_api, db)
         connector = await synced_connector(box_api, db, checkpoints)
+        connector.notify = AsyncMock()
         box_api.add_file("file-1", "stuck.pdf", ALICE)
         box_api.add_event("UPLOAD", item_event("file-1"), created_by=by(ALICE, box_api))
         before = checkpoints.cursor()["cursor"]
         box_api.fail("GET", "/2.0/files/file-1", 503, times=1000)
 
-        for _ in range(4):
+        for run in range(1, 8):
             await connector.run_sync()
             # The stream moved on at the first run; the mark is read again each run.
             assert checkpoints.cursor()["cursor"] == box_api.stream_head != before
-            assert pending_marks(checkpoints) == ["item:file-1"]
+            assert pending_marks(checkpoints) == ["item:file-1"], run
+            told = [c.kwargs for c in connector.notify.await_args_list if "could not be read" in c.kwargs["title"]]
+            assert len(told) == (1 if run >= 5 else 0), run
+        assert "after 5 syncs" in told[0]["message"] and told[0]["type"] == NotificationType.CONNECTOR_WARNING
+        assert [i.code for i in connector.last_action_items or [] if i.code == "box_changes_unread"] == ["box_changes_unread"]
+
+        box_api.faults.clear()
         await connector.run_sync()
 
-        # An upload that keeps failing is given up after five runs, as a held batch was.
-        assert pending_marks(checkpoints) == []
+        assert "file-1" in db.records and pending_marks(checkpoints) == []
+        assert not [i for i in connector.last_action_items or [] if i.code == "box_changes_unread"]
 
-        box_api.add_file("file-2", "next.pdf", ALICE)
-        box_api.add_event("UPLOAD", item_event("file-2"), created_by=by(ALICE, box_api))
-        box_api.fail("GET", "/2.0/files/file-2", 503, times=5)
+    async def test_stuck_marks_are_read_within_the_run_budget_and_spaced_out(
+        self, box_api, db, checkpoints, monkeypatch,
+    ) -> None:
+        """Uploads whose reads never succeed cost a bounded number of calls a run, whatever their number: after the
+        fifth failed run at most the budget of them is read a run, the longest waiting first, so each still gets its
+        turn."""
+        monkeypatch.setattr(box_events, "STUCK_READS_PER_RUN", 2)
+        box_api.add_user(ALICE, ALICE_EMAIL)
+        db.active_emails.add(ALICE_EMAIL)
+        connector = await synced_connector(box_api, db, checkpoints)
+        connector.notify = AsyncMock()
+        before = len(box_api.requests)
+        await connector.run_sync()
+        quiet = len(box_api.requests) - before
+        stuck = [f"s-{n}" for n in range(5)]
+        for item in stuck:
+            box_api.add_file(item, f"{item}.pdf", ALICE)
+            box_api.add_event("UPLOAD", item_event(item), created_by=by(ALICE, box_api))
+            box_api.fail("GET", f"/2.0/files/{item}", 503, times=100000)
 
+        read, calls = [], []
+        for _ in range(12):
+            before = len(box_api.requests)
+            await connector.run_sync()
+            calls.append(len(box_api.requests) - before)
+            read.append({r.path.rsplit("/", 1)[1] for r in box_api.requests[before:] if r.path.startswith("/2.0/files/s-")})
+
+        assert read[:5] == [set(stuck)] * 5
+        assert all(len(r) <= 2 for r in read[5:]), read
+        assert set().union(*read[5:]) == set(stuck), "each stuck upload still gets its turn"
+        assert max(calls[5:]) <= quiet + 2 * SERVER_TRIES + 2, calls
+        assert pending_marks(checkpoints) == sorted(f"item:{i}" for i in stuck)
+
+    async def test_a_stuck_upload_is_tried_less_often_then_its_owner_is_walked(
+        self, box_api, db, checkpoints, monkeypatch, governor_clock,
+    ) -> None:
+        """Tried every run up to the fifth failure, then 1, 2, 4 runs apart; at the attempt limit its owner's content is
+        walked instead, which writes it, and no mark is left."""
+        monkeypatch.setattr(box_events, "STUCK_ATTEMPTS_BEFORE_WALK", 8)
+        box_api.add_user(ALICE, ALICE_EMAIL)
+        db.active_emails.add(ALICE_EMAIL)
+        connector = await synced_connector(box_api, db, checkpoints)
+        connector.notify = AsyncMock()
+        box_api.add_file("s-0", "stuck.pdf", ALICE)
+        box_api.add_event("UPLOAD", item_event("s-0"), created_by=by(ALICE, box_api))
+        box_api.fail("GET", "/2.0/files/s-0", 503, times=100000)
+
+        tried = []
+        for run in range(1, 13):
+            before = len(box_api.requests)
+            await connector.run_sync()
+            if any(r.path == "/2.0/files/s-0" for r in box_api.requests[before:]):
+                tried.append(run)
+
+        assert tried == [1, 2, 3, 4, 5, 6, 8, 12]
+        assert pending_marks(checkpoints) == [f"owner:{ALICE}"] and "s-0" not in db.records
+
+        governor_clock.now += 3600  # past the cool-down of the breaker the 503s opened for Alice
         await connector.run_sync()
 
-        assert checkpoints.cursor()["cursor"] == box_api.stream_head
-        assert pending_marks(checkpoints) == ["item:file-2"]
+        assert "s-0" in db.records and pending_marks(checkpoints) == []
+        assert any(r.path == "/2.0/folders/0/items" and r.as_user == ALICE for r in box_api.requests[-20:])
 
     async def test_an_upload_whose_second_collaborator_page_fails_is_granted_on_the_retry(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
@@ -401,7 +482,7 @@ class TestTokenExpiry:
             box_api.fail("POST", "/oauth2/token", 400, times=10)
         before = len(box_api.requests)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert "file-1" not in db.records
         assert checkpoints.cursor() == cursor
@@ -430,7 +511,7 @@ class TestTokenExpiry:
         box_api.refuse_app_from("GET", f"/2.0/folders/{ROOT_ID}/items", "u-1",
                                 then=(lambda: token_age(monkeypatch, token_minutes * 60)) if token_minutes else None)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert box_api.refused_at is not None
         assert connector._read_complete is False and checkpoints.cursor() is None
@@ -449,11 +530,48 @@ class TestTokenExpiry:
         connector.notify = AsyncMock()
         box_api.refuse_app_from("GET", "/2.0/events")
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert checkpoints.cursor() == cursor and "file-1" not in db.records
         connector.notify.assert_awaited_once()
         assert len(box_api.requests) - box_api.refused_at <= 3
+
+    @pytest.mark.parametrize("full", [False, True], ids=["incremental", "full"])
+    async def test_a_run_box_refused_the_app_in_is_stored_as_failed(self, box_api, db, checkpoints, full) -> None:
+        """The platform stores a run that returns as succeeded or partial, and starts its count of failed syncs again."""
+        enterprise(box_api, db)
+        connector = await ready_connector(db, checkpoints)
+        if not full:
+            await connector.run_sync()
+        connector.notify = AsyncMock()
+        graph = runner_graph(db)
+        box_api.refuse_app_from("GET", "/2.0/users")
+
+        with pytest.raises(ReconnectRequiredError):
+            await run_sync_task(
+                connector, CONNECTOR_ID, graph, logging.getLogger("test.box.runner"),
+                start_status=(AppStatus.FULL_SYNCING if full else AppStatus.SYNCING).value,
+            )
+
+        ended = [c.args[2] for c in graph.update_node.await_args_list if ConnectorStateKeys.LAST_SYNC_OUTCOME in c.args[2]]
+        assert [e[ConnectorStateKeys.LAST_SYNC_OUTCOME] for e in ended] == ["failed"]
+        assert ended[0][ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] == 1
+        connector.notify.assert_awaited_once()
+
+    async def test_a_refusal_at_the_last_read_of_a_run_is_told_and_fails_it(self, box_api, db, checkpoints) -> None:
+        """No step after the share history's replay checks for a refusal in an incremental run."""
+        enterprise(box_api, db)
+        connector = await synced_connector(box_api, db, checkpoints)
+        await connector.box_cursor_sync_point.update_sync_point(
+            connector.SHARE_HISTORY_KEY, {"position": "0", "pending": True},
+        )
+        connector.notify = AsyncMock()
+        box_api.fail("GET", "/2.0/events", 401, times=10, query={"stream_type": "admin_logs"})
+
+        await run_refused(connector)
+
+        connector.notify.assert_awaited_once()
+        assert connector.notify.await_args.kwargs["type"] == NotificationType.CONNECTOR_AUTH_ERROR
 
     async def test_a_refused_sign_in_does_not_stop_the_next_run_on_the_same_connector(
         self, box_api, db, checkpoints
@@ -466,7 +584,7 @@ class TestTokenExpiry:
         connector.notify = AsyncMock()
         box_api.refuse_app_from("GET", f"/2.0/folders/{ROOT_ID}/items", BOB)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert connector.notify.await_count == 1 and checkpoints.cursor() is None
         box_api.refuse_tokens = False
@@ -487,7 +605,8 @@ class TestTokenExpiry:
         connector.notify = AsyncMock()
         box_api.refuse_app_from("GET", "/2.0/events")
 
-        await connector.run_incremental_sync()
+        with pytest.raises(ReconnectRequiredError):
+            await connector.run_incremental_sync()
 
         assert connector.notify.await_count == 1 and checkpoints.cursor() == cursor
         box_api.refuse_tokens = False
@@ -537,7 +656,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", "/2.0/groups/g-1/memberships")
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         connector.notify.assert_awaited_once()
@@ -549,7 +668,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", f"/2.0/folders/{ROOT_ID}", "u-1")
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         connector.notify.assert_awaited_once()
@@ -564,7 +683,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", "/2.0/folders/d-1/items", user)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         listed = [r.path for r in box_api.requests if r.path.startswith("/2.0/folders/d-") and r.path.endswith("/items")]
@@ -577,7 +696,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", f"/2.0/folders/{ROOT_ID}/items", "u-1")
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         # The walk reads each user's root first: after the refused one, no other user's is read.
         assert [r.as_user for r in box_api.calls("GET", f"/2.0/folders/{ROOT_ID}/items")] == ["u-0", "u-1"]
@@ -596,7 +715,7 @@ class TestARefusalStopsEachPass:
         # The event path reads no user per event; Box refuses the app at the batch's first item read instead.
         shut_out_from(box_api, monkeypatch, "GET", "/2.0/files/shared-0", ALICE)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         connector.notify.assert_awaited_once()
@@ -621,7 +740,7 @@ class TestARefusalStopsEachPass:
         connector.notify = AsyncMock()
         shut_out_from(box_api, monkeypatch, "GET", "/2.0/files/f-0", ALICE)
 
-        await connector.run_sync()
+        await run_refused(connector)
 
         assert after_the_refusal(box_api) == ["/oauth2/token"]
         assert "f-old" not in db.records and not any(f"f-{n}" in db.records for n in range(10))

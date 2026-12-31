@@ -423,9 +423,9 @@ async def test_a_prev_page_and_a_cursor_across_a_change_of_ready_list_what_the_w
 
 @pytest.mark.pg_table_lock           # changes the planner statistics of kg.records
 async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_of_its_depth_index(pg_db, monkeypatch, kg_statistics_held) -> None:
-    """EXPLAIN gate: 12,000 records four hops down (under f2), newer than every row within two hops. A page of the default order bounded at two hops, its connector
-    ready, never analysed and then analysed: every window reads records_depth_updated by one equality range per depth (no read of the connector's order), and reads
-    no more rows than the bound holds plus one a range."""
+    """EXPLAIN gate: 12,000 records four hops down (under f2), newer than every row within two hops. A page of the default order bounded at two hops, and the page back from its
+    middle, its connector ready, never analysed and then analysed: every window reads records_depth_updated by one equality range per depth (no read of the connector's order),
+    and reads no more rows than the bound holds plus one a range."""
     p, org = prov(pg_db), new_org()
     await _world(p, pg_db, org)
     await _admin("""INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, parent_sk, group_sk, path, leaf, updated_ms)
@@ -449,13 +449,16 @@ async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_
             seen.clear()
             with ctx(org):
                 page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=50, max_depth=2, **DEFAULT)
+                at = {k: page["rows"][20][k] for k in ("nullRank", "sortKey", "id")}
+                back = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=50, max_depth=2, after=at, direction="prev", **DEFAULT)
             assert len(page["rows"]) == 35 and seen, (state, len(page["rows"]))       # every row within two hops: g1, f1, r1, r4, x00-x29 and r9 (depth 0)
+            assert [r["id"] for r in back["rows"]] == [r["id"] for r in page["rows"][:20]], state
             for sql, values in seen:
                 async def go(tx, sql=sql, values=values) -> list:
                     await tx.fetchrow(kgl.PAGE_PROFILE)
                     return plan_gate.scans(await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *values), "records")
                 with ctx(org):
-                    reads = [n for n in await pg_db.run(go, custom_plan=True) if any(i.endswith(("_list_updated_desc", "_depth_updated", "_depth_name"))
+                    reads = [n for n in await pg_db.run(go, custom_plan=True) if any(i.endswith(("_list_updated_path", "_depth_updated", "_depth_name"))
                                                                                       for i, _ in plan_gate.bounds(n)) or n["Node Type"] == "Seq Scan"]
                 bad = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not plan_gate.keyed(n, r"\bhdepth = ", r".*records_depth_updated")]
                 assert reads and not bad, f"{state}: {bad}"

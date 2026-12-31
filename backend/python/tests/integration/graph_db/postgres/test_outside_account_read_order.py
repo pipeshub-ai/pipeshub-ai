@@ -102,8 +102,8 @@ async def test_the_account_seen_later_keeps_the_address_in_either_order(setup: S
     with org_ctx(setup.w.org):
         for which in (("present", "past") if order == "present_first" else ("past", "present")):
             await setup.item(which, *items[which])
-        # Only where the holder's own grants went after its item was read.
-        assert await setup.full_sync_owed() is (order == "present_first")
+        # The holder's own grants went after its item was read, or the earlier account's went and it may have another address.
+        assert await setup.full_sync_owed()
         await setup.item("present", *items["present"])      # read again: back after the one fail-closed removal
         await setup.item("guessed", "acct-guessed", None)
         assert await setup.reads(setup.w, "u-guest") == {"present"}

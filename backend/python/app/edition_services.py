@@ -2,6 +2,9 @@ import contextlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from logging import Logger
+
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
     from app.connectors.core.base.token_service.mcp_token_refresh_service import (  # noqa: F401
         MCPTokenRefreshService,
     )
@@ -14,6 +17,8 @@ if TYPE_CHECKING:
     from app.connectors.core.registry.oauth_config_registry import (  # noqa: F401
         get_oauth_config_registry,
     )
+    from app.connectors.sources.custom_source.model import CustomSourceEdition
+    from app.edition_containers import ConnectorAppContainer
     from app.modules.record_rows.ext import RecordRowsExt
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider  # noqa: F401
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider  # noqa: F401
@@ -126,6 +131,12 @@ def skill_internet_import_default() -> bool:
     unset. OSS: yes."""
     return True
 
+
+def permission_sync_included() -> bool:
+    """Whether this build includes permission sync whatever the stored licence answer says (``permission_sync_gate``).
+    OSS: no, the answer the backend's licence check stores decides."""
+    return False
+
 # The edition's services, each imported when first read: a process that asks this module only for its harness hooks
 # (the sandbox broker's image check) loaded the Neo4j driver, pandas and the connectors' token services with them,
 # about 110 MiB of the idle broker (R25OPS-FU-1).
@@ -210,6 +221,20 @@ async def scope_org_resources(app_container, data_store, org_id):
     return app_container.config_service(), data_store
 
 
+def custom_source_edition() -> "CustomSourceEdition":
+    """What this edition adds to a custom source. OSS: users only, so no capability and no group writer; every member of
+    the org may use a new source (what each may read is decided per item); one credential."""
+    from app.connectors.sources.custom_source.model import CustomSourceEdition
+
+    async def capabilities(org_id: str) -> frozenset[str]:
+        return frozenset()
+
+    async def on_create(graph_provider: "IGraphDBProvider", org_id: str, connector_id: str) -> None:
+        await graph_provider.ensure_team_app_edge(connector_id, org_id)
+
+    return CustomSourceEdition(capabilities=capabilities, on_create=on_create)
+
+
 def register_extra_connectors() -> None:
     """Register edition-specific connector class overrides. OSS: no-op."""
     pass
@@ -247,6 +272,20 @@ async def skills_shown_with_an_agent(
 ) -> list[dict[str, Any]]:
     """The skill entries an agent shows the caller. OSS: every entry as stored."""
     return skills
+
+
+def connector_app_container() -> "type[ConnectorAppContainer]":
+    """The connector service's container class."""
+    from app.edition_containers import ConnectorAppContainer
+
+    return ConnectorAppContainer
+
+
+def build_graph_data_store(logger: "Logger", graph_provider: "IGraphDBProvider", org_id: str) -> "GraphDataStore":
+    """The graph data store of one organization."""
+    from app.edition_config import build_graph_data_store as build
+
+    return build(logger, graph_provider, org_id)
 
 
 def get_data_entities_processor_cls():
@@ -387,10 +426,11 @@ def decorate_embeddings(embeddings: "Embeddings", provider: str, model_name: str
 
 
 async def startup_embedding_configs(config_service: "ConfigurationService") -> list[dict]:
-    """The embedding models the deployment indexes with, read while a service starts and no org is bound."""
+    """The embedding models the deployment indexes with, read while a service starts and no org is bound. Settings that
+    cannot be read raise: an outage is not "none saved"."""
     from app.config.constants.service import config_node_constants
 
-    ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False)
+    ai_models = await config_service.get_config(config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=True)
     return (ai_models or {}).get("embedding") or []
 
 

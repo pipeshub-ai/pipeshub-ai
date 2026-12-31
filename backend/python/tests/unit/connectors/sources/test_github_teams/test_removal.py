@@ -328,7 +328,7 @@ class TestRepoScopeReconciler:
         p.get_records_in_record_group = AsyncMock(side_effect=lambda c, g, *a, **k: [_record("r-" + g, g)] if g == "1-work-items" else [])
         await subject.remove_out_of_scope(set(), AsyncMock(return_value=REPO_MISSING))
         assert p.note_kept_record_group.await_count == 4
-        p.note_kept_records.assert_any_call("conn", ["r-1-work-items"])
+        p.note_kept_records.assert_any_call("conn", ["r-1-work-items"], access_read=True)
 
     async def test_in_scope_and_trash_marked_groups_are_left_alone(self) -> None:
         subject, p, remover, _ = self._subject([
@@ -660,7 +660,7 @@ async def test_stored_attachments_are_kept_through_a_full_sync_and_url_keys_remo
     c.data_entities_processor.reindex_existing_records = AsyncMock(side_effect=lambda r: order.append("reindex"))
     c.record_remover.remove_records = AsyncMock(side_effect=lambda r: order.append("remove"))
     await CommentsHelper(c).settle_stored_attachments("1001-work-items")
-    c.data_entities_processor.note_kept_records.assert_called_once_with(c.connector_id, ["a1"])
+    c.data_entities_processor.note_kept_records.assert_called_once_with(c.connector_id, ["a1"], access_read=True)
     c.record_remover.remove_records.assert_awaited_once_with([legacy])
     # The parent is streamed again, which writes the keyed record; queued first, so a
     # failure leaves the old record for the next sync to try again.

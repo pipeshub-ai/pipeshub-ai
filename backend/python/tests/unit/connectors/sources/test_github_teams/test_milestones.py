@@ -222,7 +222,7 @@ async def test_a_failed_listing_during_a_full_sync_keeps_the_stored_milestones_l
 
     assert await MilestonesSync(c).sync_milestones(make_repo(repo_id=1001)) is True
 
-    c.data_entities_processor.note_kept_records.assert_called_once_with(c.connector_id, ["rec-1"])
+    c.data_entities_processor.note_kept_records.assert_called_once_with(c.connector_id, ["rec-1"], access_read=True)
     c.data_entities_processor.on_record_deleted.assert_not_awaited()
 
 

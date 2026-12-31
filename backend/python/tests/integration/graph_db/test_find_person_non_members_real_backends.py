@@ -31,6 +31,7 @@ from tests.integration.graph_db.test_record_graph_write_concurrency import (
     _open_neo4j,
 )
 from tests.integration.graph_db.test_record_people_real_backends import _cleanup
+from tests.support.cursor_config import cursor_config
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -57,7 +58,8 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         monkeypatch.setattr(entity_filters, "get_entity_access_context", AsyncMock(return_value=context))
         monkeypatch.setattr(people, "resolve_frontend_url", AsyncMock(return_value=None))
         monkeypatch.setattr(people, "cite_listed_records", AsyncMock(return_value={}))
-        yield {"state": {"org_id": org, "user_id": "u", "user_email": f"me@{org}.test", "graph_provider": provider}}
+        yield {"state": {"org_id": org, "user_id": "u", "user_email": f"me@{org}.test", "graph_provider": provider,
+                         "config_service": cursor_config()}}
     finally:
         await _cleanup(provider, org, disconnect=False)
         await _cleanup(provider, other_org)
@@ -68,6 +70,7 @@ async def _seed(provider: Any, org: str, other_org: str, app: str) -> None:  # n
     await provider.batch_upsert_nodes([
         {"id": f"{org}-me", "userId": f"{org}-me", "orgId": org, "email": f"me@{org}.test", "fullName": "Me Myself"},
         {"id": f"{org}-mia", "userId": f"{org}-mia", "orgId": org, "email": "mia@acme.test", "fullName": "Mia Member"},
+        {"id": f"{org}-priya", "userId": f"{org}-priya", "orgId": org, "email": "priya@acme.test", "fullName": "Priya Shah"},
         {"id": f"{org}-nia", "userId": f"{org}-nia", "orgId": org, "email": "nia@acme.test", "fullName": "Nia Noreads"},
     ], users)
     await provider.batch_upsert_nodes(
@@ -81,7 +84,7 @@ async def _seed(provider: Any, org: str, other_org: str, app: str) -> None:  # n
     )
     ext = [("ext", "Quincy Outsider", "quincy@partner.test"), ("hid", "Hidden Hank", "hank@partner.test"),
            ("trash", "Trashed Tina", "tina@partner.test"), ("shared", "Mia Member", "mia@acme.test"),
-           ("pat", "Pat Paged", "pat@partner.test"), ("nia", "Nia Noreads", "nia@acme.test"),
+           ("pat", "Pat Paged", "pat@partner.test"), ("psh", "P. Shah", "priya@acme.test"), ("nia", "Nia Noreads", "nia@acme.test"),
            *((f"c{i:02d}", "Common Name", f"common{i}@partner.test") for i in range(25))]
     await provider.batch_upsert_people(
         [Person(id=f"{org}-p-{k}", org_id=org, email=e, full_name=n) for k, n, e in ext]
@@ -91,6 +94,7 @@ async def _seed(provider: Any, org: str, other_org: str, app: str) -> None:  # n
         "ext": (True, False), "hid": (False, False), "trash": (True, True), "shared": (True, False),
         "mia": (True, False), "pat1": (True, False), "pat2": (True, False), "pat3": (True, False),
         "nia": (True, False), "common": (True, False),
+        **{f"priya{i}": (True, False) for i in range(1, 6)},
     }
     docs = [
         Record(
@@ -125,7 +129,8 @@ async def _seed(provider: Any, org: str, other_org: str, app: str) -> None:  # n
              ("trash", people_coll, f"{org}-p-trash"), ("shared", people_coll, f"{org}-p-shared"),
              ("ext", people_coll, f"{other_org}-p-olga"), ("nia", people_coll, f"{org}-p-nia"),
              ("common", people_coll, f"{org}-p-c24"), ("mia", users, f"{org}-mia"),
-             *((f"pat{i}", people_coll, f"{org}-p-pat") for i in (1, 2, 3))]
+             *((f"pat{i}", people_coll, f"{org}-p-pat") for i in (1, 2, 3)),
+             *((f"priya{i}", users, f"{org}-priya") for i in range(1, 6))]
     await provider.batch_create_entity_relations([
         {"_from": f"records/{org}-r-{k}", "_to": f"{c}/{i}", "edgeType": "AUTHORED_BY", "origin": "INFERRED",
          "source": app, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}
@@ -182,6 +187,21 @@ async def test_a_non_member_pages_and_stops_at_the_last_readable_record(world) -
     text = await _ask(world, "Pat Paged", limit=2, cursor=cursor)
     seen += re.findall(r"Doc pat\d", text)
     assert sorted(seen) == ["Doc pat1", "Doc pat2", "Doc pat3"] and _cursor(text) is None
+
+
+@pytest.mark.parametrize("asked", ["Priya Shah", "priya@acme.test"])
+async def test_the_printed_next_call_lists_a_member_to_the_end(world, asked: str) -> None:
+    """Her email is stored on a second node too, under another name: her email finds both, her name only hers."""
+    seen: list[str] = []
+    text = await _ask(world, asked, limit=2)
+    while True:
+        seen += re.findall(r"Doc priya\d", text)
+        if (cursor := _cursor(text)) is None or len(seen) > 5:
+            break
+        who = re.search(r'find_records_by_person\(person="([^"]+)"', text)
+        assert who, text
+        text = await _ask(world, who[1], limit=2, cursor=cursor)
+    assert seen == [f"Doc priya{i}" for i in range(1, 6)]
 
 
 async def test_a_member_with_no_readable_record_is_not_named_through_a_person_of_her_email(world) -> None:

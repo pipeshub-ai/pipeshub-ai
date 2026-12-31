@@ -110,7 +110,8 @@ def _drives_listed_without(ws: Workspace, drive_id: str) -> None:  # noqa: F811
 
     def listing(req: ApiRequest) -> object:
         page = real(req)
-        if isinstance(page, dict) and req.query.get("useDomainAdminAccess") == "true":
+        # A listing narrowed to the drive's name still has it.
+        if isinstance(page, dict) and req.query.get("useDomainAdminAccess") == "true" and not req.query.get("q"):
             page = {**page, "drives": [d for d in page.get("drives", []) if d["id"] != drive_id]}
         return page
 
@@ -576,7 +577,7 @@ async def test_the_kept_user_groups_are_noted_once_per_run(ws: Workspace, monkey
     connector = await ws.connector_()
     notes: list[list[str]] = []
 
-    def note_kept_user_groups(connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         notes.append([g.source_user_group_id for g in groups])
 
     monkeypatch.setattr(ws.records, "note_kept_user_groups", note_kept_user_groups)

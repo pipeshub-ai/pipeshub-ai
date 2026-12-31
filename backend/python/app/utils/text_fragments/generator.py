@@ -69,10 +69,11 @@ class TextFragmentGenerator:
             (group, index, raw)
             for group in range(len(groups) - 1, first[0] - 1, -1)
             for index, raw in reversed(list(enumerate(blocks_of(group))))
+            if (group, index) > first[:2]
         )
         last = self._first_eligible(backward)
-        picked = [first[2]] if last[:2] == first[:2] else [first[2], last[2]]
-        segmented: list[SegmentedBlock] = [self._segmenter.segment(block) for block in picked]
+        picked = [first[2], last[2]] if last else [first[2]]
+        segmented: list[SegmentedBlock] = [self._segmenter.segment_ends(block) for block in picked]
         return self._strategy.build(segmented)
 
     def _block_groups(self, snippet: str, source_format: SourceFormat | None) -> list[Callable[[], list[str]]]:

@@ -36,7 +36,7 @@ class _Resolver:
 
 
 class _Shelf:
-    async def hand_off(self, archive: object, size_bytes: int) -> str | None:
+    async def hand_off(self, archive: object, size_bytes: int, *, copy: object = None) -> str | None:
         raise AssertionError("nothing is handed over")
 
 

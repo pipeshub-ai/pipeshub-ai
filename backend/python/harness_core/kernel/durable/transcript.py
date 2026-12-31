@@ -23,6 +23,7 @@ from harness_core.context.notes import (
     resolved_note_message,
 )
 from harness_core.context.quoted_selection import split_quoted_selection
+from harness_core.context.thread_text import typed_question
 from harness_core.context.types import Attribution, HistoryItem
 from harness_core.contracts import canonical_json, validate_contract
 from harness_core.contracts.generated.labels import Labels
@@ -442,7 +443,9 @@ class TranscriptRenderer:
             return None
         mine = run_id is not None and entry.run_id == run_id and not entry.injected
         own = mine and entry.input_seq is None
-        message = UserMessage(content=(await self.blob(entry.text_ref)).decode("utf-8"), injected=entry.injected)
+        text = (await self.blob(entry.text_ref)).decode("utf-8")
+        # What a Slack thread said beside an earlier turn's question was for that turn alone.
+        message = UserMessage(content=text if mine or entry.injected else typed_question(text), injected=entry.injected)
         # A steering message (``input_seq``) is the user's too: a compaction keeps it verbatim.
         return _item(entry, (message,), own_input=own, user_input=mine)
 

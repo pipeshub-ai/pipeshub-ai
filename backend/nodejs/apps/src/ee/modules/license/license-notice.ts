@@ -30,12 +30,16 @@ interface StoredConnector {
   accessLimit?: string | null;
   /** Its sync status (`QUEUED`, `SYNCING`, `FULL_SYNCING`, `IDLE`, ...). */
   status?: string | null;
+  /** False when a key alone will not end its limit: it is turned off, signed out, or cannot read its whole source. */
+  restores?: boolean;
 }
 
 /**
  * - `affected`: will be limited when the upgrade grace ends; listed only during the grace.
  * - `limited`: limited to its creator, as permission sync is not allowed.
  * - `restoring`: still limited, but a key now allows permission sync: the full sync that lifts it is owed or running.
+ *   Not one whose limit will not end by itself (`restores` false): that one is not listed for an admin, whose
+ *   connector card says why. For a member it counts as `limited`, since it is missing from their results all the same.
  */
 export type ConnectorNoticeState = 'affected' | 'limited' | 'restoring';
 
@@ -53,13 +57,16 @@ export interface LicenseNotice {
   upgradeGrace: UpgradeGraceNotice | null;
   /** Set when the key in force stops allowing permission sync soon and no key takes over. */
   syncEnding: SyncEndingNotice | null;
+  /** Set when the last key has ended with its grace, no upgrade grace runs and none has replaced it: paid features are off. */
+  ended: { keyDate: string } | null;
   /** Whether connectors may copy access from their sources now; true until the first check. */
   permissionSync: boolean;
   /** A development key is in force. */
   notForProduction: boolean;
   /**
    * Limited and restoring connectors. For a member, only those created by someone else (the ones
-   * that drop out of their results), and never their names: `items` is null.
+   * that drop out of their results), and never their names: `items` is null. A member's `limited` also counts
+   * those whose limit a key alone does not end; an admin's does not, as a key is what its banner asks for.
    */
   connectors: {
     limited: number;
@@ -262,9 +269,13 @@ export async function licenseNotice(
     .flatMap((c) => {
       const state: ConnectorNoticeState | null =
         c.accessLimit != null
-          ? permissionSync
-            ? 'restoring'
-            : 'limited'
+          ? !permissionSync
+            ? 'limited'
+            : c.restores !== false
+              ? 'restoring'
+              : viewer.isAdmin
+                ? null
+                : 'limited'
           : graceEndsAt !== null
             ? 'affected'
             : null;
@@ -280,6 +291,10 @@ export async function licenseNotice(
   return {
     upgradeGrace: grace,
     syncEnding,
+    ended:
+      view.status === 'expired' && view.license && grace === null
+        ? { keyDate: view.license.endDate }
+        : null,
     permissionSync,
     notForProduction:
       IN_FORCE.has(view.status) && view.license?.notForProduction === true,

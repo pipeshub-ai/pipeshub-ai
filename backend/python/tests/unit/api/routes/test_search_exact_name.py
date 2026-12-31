@@ -46,7 +46,7 @@ DOWN = {"searchResults": [], "records": [], "status": "search_index_unavailable"
 
 async def _search(
     content: dict[str, Any], named: Any, *, exact: tuple[str, ...] = ("v-ferry",),  # noqa: ANN401
-    unindexed: list[UnindexedMatch] | None = None, **body: Any,  # noqa: ANN401
+    unindexed: list[UnindexedMatch] | None = None, query: str = NAME, **body: Any,  # noqa: ANN401
 ) -> tuple[int, dict[str, Any], AsyncMock]:
     async def answer(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
         if not kwargs.get("virtual_record_ids_from_tool"):
@@ -64,7 +64,7 @@ async def _search(
     lookup = AsyncMock(return_value=NameMatches(unindexed or [], exact=exact))
     with patch(f"{ROUTE}._unindexed_matches", lookup):
         response = await search(
-            request=request, body=SearchQuery(query=NAME, rewriteQuery=False, **body),
+            request=request, body=SearchQuery(query=query, rewriteQuery=False, **body),
             retrieval_service=retrieval, graph_provider=MagicMock(),
         )
     return response.status_code, json.loads(response.body), retrieval.search_with_filters
@@ -84,6 +84,14 @@ async def test_the_file_named_as_typed_is_first_though_its_text_never_says_so() 
     assert body["virtual_to_record_map"]["v-ferry"] == {"_key": "ferry"}
     scores = [hit["score"] for hit in body["searchResults"]]
     assert scores == sorted(scores, reverse=True) and scores[0] > scores[1]
+
+
+@pytest.mark.asyncio
+async def test_a_file_with_the_typed_words_in_its_name_is_first_too() -> None:
+    _, body, _ = await _search(_answer("r0", "r1"), _answer("ferry"), query="ferry timetable")
+    assert _ids(body) == ["ferry", "r0", "r1"]
+    _, body, _ = await _search(_answer("r0", "r1"), _answer("ferry"), query="bus timetable")  # the passage cites a record of another name
+    assert _ids(body) == ["r0", "r1"]
 
 
 @pytest.mark.asyncio

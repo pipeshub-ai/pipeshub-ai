@@ -285,7 +285,7 @@ class RegistryToolPort:
                 call = request
         found = self._resolve(call.name)
         if found is None:
-            return self._with_after_call(await self._refuse(request, scope))
+            return self._with_after_call(await self._refuse(request, scope, ctx.invocation_id))
         kind = self._kind(call, *found)
         resolved, effect = found
         slot = (
@@ -333,6 +333,7 @@ class RegistryToolPort:
             ),
             read_hosts=result.read_hosts,
             read_addresses=result.read_addresses,
+            refused=result.is_error and result.denied,
         )
         decided: ResultProvenance | None = None
         if cached is None and self._provenance is not None:
@@ -402,7 +403,7 @@ class RegistryToolPort:
             retry_rate_limited=read,
         )
 
-    async def _refuse(self, call: ToolCall, scope: ToolScope | None) -> ToolExecution:
+    async def _refuse(self, call: ToolCall, scope: ToolScope | None, invocation_id: str) -> ToolExecution:
         """A tool this run does not have: the refusal takes the executor's
         path, so the tool hooks see the call as the legacy loop's do (its
         error tracker disables a name refused three turns running). Nothing
@@ -415,9 +416,10 @@ class RegistryToolPort:
             )
 
         result = await self._executor.call_tool(call, scope=scope, override_execute=refused)
-        return ToolExecution(
+        execution = ToolExecution(
             status="error", content=_json_content(result.content)[0], error_code=known_code(result.error_code)
         )
+        return execution if self._provenance is None else self._provenance.stamp_refused(invocation_id, execution)
 
     def _with_after_call(self, execution: ToolExecution) -> ToolExecution:
         if self._after_call is None:

@@ -1,5 +1,7 @@
 import { expect, type Page, type Locator } from '@playwright/test';
 
+import { getRows } from './entity-table.helper';
+
 /**
  * Helpers for the EntityPagination component.
  *
@@ -104,7 +106,7 @@ export async function changeLimit(page: Page, limit: 10 | 25 | 50 | 100): Promis
   // ones, so the rows are waited for separately. An exact count, because the
   // old page already has at most `limit` rows when the limit grows.
   await expect
-    .poll(() => page.locator('[role="row"]').count(), {
+    .poll(() => getRows(page).count(), {
       timeout: 10_000,
       message: `the list should render the ${shown} rows its "Showing" line counts`,
     })

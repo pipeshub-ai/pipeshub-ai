@@ -42,6 +42,7 @@ import {
   updateUserQueryContent,
   retireMessagesById,
   getMessages,
+  olderMessagesWindow,
   appendMessageFeedback,
   attachMessages,
   ownerIdOf,
@@ -72,6 +73,7 @@ const savePartialConversation = onDoc(utilsModule.savePartialConversation)
 import { InternalServerError, BadRequestError } from '../../../../src/libs/errors/http.errors'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
+import { settlesAt } from '../../../helpers/settles-at'
 import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
@@ -79,6 +81,7 @@ import { AGUI_PROTOCOL, LEGACY_PROTOCOL } from '../../../../src/modules/enterpri
 import { CONVERSATION_STATUS } from '../../../../src/modules/enterprise_search/constants/constants'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { MongoTx } from '../../../../src/libs/repositories/mongo'
+import { THREAD_OPENING } from '../../../../src/libs/utils/thread-text'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1541,6 +1544,7 @@ describe('Enterprise Search Utils', () => {
         sharedWith: [{ userId: VALID_OID2, accessLevel: 'read' }],
         status: 'Failed',
         failReason: reason,
+        conversationErrors: [{ message: reason, requestedBy: VALID_OID }],
         createdAt: new Date(),
       }
       const pagination = {
@@ -4169,6 +4173,44 @@ describe('chatSessions helpers', () => {
     expect(findStub.called).to.be.false
   })
 
+  it('getMessages reads a page of a counted conversation from its nearer end, the same rows oldest first', async () => {
+    const total = 95
+    const rows = Array.from({ length: total }, (_, seq) => ({ _id: `m${seq}`, seq }))
+    let left: typeof rows = []
+    let passedOver = 0
+    const chain: any = {
+      sort: ({ seq }: { seq: number }) => {
+        left = seq === -1 ? [...rows].reverse() : [...rows]
+        return chain
+      },
+      skip: (n: number) => {
+        passedOver = Math.max(passedOver, n)
+        left = left.slice(n)
+        return chain
+      },
+      limit: (n: number) => {
+        left = left.slice(0, n)
+        return chain
+      },
+      select: () => chain,
+      lean: () => chain,
+      exec: async () => left,
+    }
+    sinon.stub(ChatSessionMessage, 'find').returns(chain)
+    const read = async (window: { skip: number; limit: number; total?: number }) =>
+      (await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), ...window })).map(
+        (m: { _id: unknown }) => m._id,
+      )
+    for (let page = 1; page <= 5; page += 1) {
+      const window = olderMessagesWindow(total, page, 20)
+      const expected = rows.slice(window.skip, window.skip + window.limit).map((m) => m._id)
+      expect(await read(window), `page ${page}, not counted`).to.deep.equal(expected)
+      passedOver = 0
+      expect(await read({ ...window, total }), `page ${page}, counted`).to.deep.equal(expected)
+      expect(passedOver, `page ${page}: rows passed over`).to.be.at.most(total / 2)
+    }
+  })
+
   it('appendMessages hands concurrent callers disjoint seq blocks', async () => {
     let counter = 0
     sinon.stub(ChatSession, 'findOneAndUpdate').callsFake(async (_q: any, update: any) => {
@@ -4207,13 +4249,24 @@ describe('chatSessions helpers', () => {
     expect(replaceStub.firstCall.args[1]!.sessionId).to.equal(sessionId)
   })
 
+  /** The write an edit makes before the text goes: most questions have nothing to mark. */
+  const markOfThreads = () => sinon.stub(ChatSessionMessage, 'updateOne').resolves({ matchedCount: 0, modifiedCount: 0 } as any)
+
   it('updateUserQueryContent rewrites only the text of a live user_query row, with a fresh change stamp', async () => {
     const messageId = new mongoose.Types.ObjectId()
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 7 } as any)
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({ _id: messageId } as any)
+    const markStub = markOfThreads()
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     await inOrg(orgId, () => updateUserQueryContent(messageId, 'Edited question', sessionId, orgId))
+    // First: the same live row, only while its text still says it came with its thread's, is marked so, and nothing else.
+    expect(markStub.calledOnceWithExactly(
+      { _id: String(messageId), orgId: String(orgId), sessionId: String(sessionId), messageType: 'user_query', removedAt: { $exists: false }, content: { $regex: `^${THREAD_OPENING}` } } as any,
+      { $set: { carriedThread: true } },
+      { session: undefined },
+    )).to.equal(true)
+    expect(markStub.calledBefore(updateStub)).to.equal(true)
     expect(updateStub.firstCall.args[0]).to.deep.equal({
       _id: String(messageId),
       orgId: String(orgId),
@@ -4246,15 +4299,18 @@ describe('chatSessions helpers', () => {
   it('updateUserQueryContent leaves the files alone unless the edit replaced them', async () => {
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
+    const markStub = markOfThreads()
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId))
     expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 }, $inc: { contentRev: 1 } })
+    expect(markStub.args.map(([, update]) => update)).to.deep.equal([{ $set: { carriedThread: true } }])
   })
 
   it('updateUserQueryContent replaces the files, and clears them for an empty list', async () => {
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as any)
     const updateStub = sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves({} as any)
+    const markStub = markOfThreads()
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     const stored = { attachments: [{ recordId: 'rec-1' }, { recordId: 'rec-2' }], filesPutBy: [{ recordId: 'rec-2', userId: 'ann' }] }
@@ -4266,6 +4322,7 @@ describe('chatSessions helpers', () => {
     const filesPutBy = [{ recordId: 'rec-2', userId: 'ann' }, { recordId: 'rec-3', userId: 'eve' }]
     expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments, filesPutBy }, $inc: { contentRev: 1 } })
     expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [], filesPutBy: [] }, $inc: { contentRev: 1 } })
+    expect(markStub.args.map(([, update]) => update)).to.deep.equal([{ $set: { carriedThread: true } }, { $set: { carriedThread: true } }])
   })
 
   it('updateUserQueryContent returns null when the row is not a user_query', async () => {
@@ -4273,8 +4330,12 @@ describe('chatSessions helpers', () => {
     sinon.stub(ChatSessionMessage, 'findOneAndUpdate').resolves(null as any)
     // After its tries the edit asks whether the question is there at all: it is not, so the answer is "missing".
     sinon.stub(ChatSessionMessage, 'findOne').resolves(null as any)
+    const markStub = markOfThreads()
     const orgId = new mongoose.Types.ObjectId().toString()
     expect(await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId().toString(), 'Edited question', new mongoose.Types.ObjectId().toString(), orgId))).to.equal(null)
+    // Another kind of row is never marked either.
+    for (const [filter] of markStub.args) expect(filter).to.deep.include({ orgId, messageType: 'user_query', removedAt: { $exists: false } })
+    expect(markStub.callCount).to.equal(1)
   })
 
   it('appendMessages is a no-op when given an empty list', async () => {
@@ -4298,17 +4359,25 @@ describe('chatSessions helpers', () => {
     return { chain, find: sinon.stub(ChatSession, 'find').returns(chain) }
   }
 
-  /** `ChatSessionMessage.find` as the content search reads the caller's own matching answers: these rows. */
-  const answerMatches = (rows: unknown[] = []): sinon.SinonStub => {
+  /** `ChatSessionMessage.find` as the content search reads the caller's own matching answers (`rows`), then their turns. */
+  const answerMatches = (rows: unknown[] = [], turns: unknown[] = rows): sinon.SinonStub => {
     const chain: any = {
       sort: sinon.stub().returnsThis(),
       limit: sinon.stub().returnsThis(),
       select: sinon.stub().returnsThis(),
+      populate: sinon.stub().returnsThis(),
       lean: sinon.stub().returnsThis(),
-      exec: sinon.stub().resolves(rows),
+      cursor: async function* () {
+        yield* rows
+      },
+      exec: sinon.stub().resolves(turns),
     }
     return sinon.stub(ChatSessionMessage, 'find').returns(chain)
   }
+
+  /** The chats as the reader check reads them: the caller's own. */
+  const chatsOf = (fields: Record<string, unknown> = {}) => async (orgId: string, ids: readonly string[]) =>
+    new Map(ids.map((id) => [id, { _id: id, orgId, userId: VALID_OID, ...fields }]))
 
   /** A list part the content search narrows: the caller's own chats, under the default policy. */
   const OWN_PART = {
@@ -4390,6 +4459,7 @@ describe('chatSessions helpers', () => {
       return {
         _id: new mongoose.Types.ObjectId(),
         sessionId,
+        seq: 2,
         messageType: 'bot_response',
         requestedBy: new mongoose.Types.ObjectId(owner),
         labelVer,
@@ -4403,8 +4473,17 @@ describe('chatSessions helpers', () => {
       }
     }
     const rows = [row(kept, 'rec-open'), row(lost, 'rec-lost')]
-    answerMatches(rows)
+    const questions = [kept, lost].map((sessionId) => ({
+      _id: new mongoose.Types.ObjectId(),
+      sessionId,
+      seq: 1,
+      messageType: 'user_query',
+      authorUserId: new mongoose.Types.ObjectId(owner),
+      content: 'What is it?',
+    }))
+    answerMatches(rows, [...questions, ...rows])
     configureVisibility({
+      chats: chatsOf(),
       labelRule: async () => true,
       labels: async (_org, ids) => new Map(rows.filter((r) => ids.includes(String(r._id))).map((r) => [String(r._id), r as any])),
       readable: async (_reader, ids) => ({
@@ -4420,6 +4499,96 @@ describe('chatSessions helpers', () => {
       expect(ids.map(String)).to.deep.equal([String(kept), String(lost)])
     } finally {
       resetVisibility()
+    }
+  })
+
+  describe('findSessionIdsMatchingContent finds words of an answer only where its page shows them', () => {
+    const OPEN = 'rec-open'
+    const CLOSED = 'rec-closed'
+    const cites = (recordId: string) => [{ citationId: { _id: new mongoose.Types.ObjectId(), content: 'c', metadata: { recordId } } }]
+    const source = (id: string) => ({ id, name: 'A source', nodeType: 'kb', connector: 'KB' })
+
+    interface Turn {
+      answer?: Record<string, unknown>
+      question?: Record<string, unknown>
+    }
+    /** A chat of one turn whose answer alone holds the words. */
+    const turnOfChat = ({ answer, question }: Turn) => {
+      const sessionId = new mongoose.Types.ObjectId()
+      const owner = new mongoose.Types.ObjectId(VALID_OID)
+      return {
+        sessionId,
+        rows: [
+          { _id: new mongoose.Types.ObjectId(), sessionId, seq: 1, messageType: 'user_query', content: 'What is the code?', authorUserId: owner, ...question },
+          { _id: new mongoose.Types.ObjectId(), sessionId, seq: 2, messageType: 'bot_response', content: 'It is HERON-1.', requestedBy: owner, ...answer },
+        ],
+      }
+    }
+    /** What the search for the answer's words finds, per turn given. */
+    const finds = async (
+      turns: Turn[],
+      { chat = {}, archived = 'any', labelRule = false, check }: {
+        chat?: Record<string, unknown>
+        archived?: 'any' | 'only' | 'no'
+        labelRule?: boolean
+        check?: () => Promise<never>
+      } = {},
+    ): Promise<boolean[]> => {
+      const chats = turns.map(turnOfChat)
+      ownChats(...chats.map((c) => c.sessionId))
+      ;(ChatSessionMessage.find as sinon.SinonStub).restore()
+      answerMatches(chats.map((c) => c.rows[1]), chats.flatMap((c) => c.rows))
+      sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+      configureVisibility({
+        chats: chatsOf(chat),
+        labelRule: async () => labelRule,
+        labels: async () => new Map(),
+        // The one access check of the search: what it settles is all the views ask.
+        perRecordView: async (_reader, rows, _owner, { known }) => {
+          if (check) return check()
+          for (const id of [OPEN, CLOSED]) known!.asked.add(`i:${id}`)
+          known!.ids.add(OPEN)
+          return [...rows]
+        },
+      })
+      const found = await findSessionIdsMatchingContent(VALID_OID2, 'heron', { ownerId: VALID_OID, parts: [{ ...OWN_PART, archived }] })
+      return chats.map((c) => found.includes(String(c.sessionId)))
+    }
+    afterEach(() => resetVisibility())
+
+    for (const labelRule of [false, true]) {
+      const rule = `label rule ${labelRule ? 'on' : 'off'}`
+
+      it(`an own answer whose source is open, and not one whose source is closed (${rule})`, async () => {
+        const turns = [{}, { answer: { citations: cites(OPEN) } }, { answer: { citations: cites(CLOSED) } }]
+        expect(await finds(turns, { labelRule })).to.deep.equal([true, true, false])
+      })
+
+      it(`an answer judged by what its question names (${rule})`, async () => {
+        const naming = (kb: unknown) => ({ question: { appliedFilters: { apps: [], kb: [kb] } } })
+        // The last one is a copy: its question keeps that a source could not be opened.
+        const turns = [naming(source(OPEN)), naming(source(CLOSED)), naming({ name: 'Restricted source', redacted: true })]
+        expect(await finds(turns, { labelRule })).to.deep.equal([true, false, false])
+      })
+
+      for (const [name, chat, archived] of [
+        ['a chat handed over to the caller', { initiator: VALID_OID2, metadata: { handedOver: [{ from: VALID_OID2, seq: 0 }] } }, 'no'],
+        ['an archived chat', { isArchived: true }, 'only'],
+        ["an agent's chat", { sessionType: 'agent', agentKey: 'helper' }, 'no'],
+      ] as const) {
+        it(`${name} (${rule})`, async () => {
+          const turns = [{ answer: { citations: cites(OPEN) } }, { answer: { citations: cites(CLOSED) } }]
+          expect(await finds(turns, { chat, archived, labelRule })).to.deep.equal([true, false])
+        })
+      }
+
+      it(`no answer when the access check fails, or has not answered after two seconds (${rule})`, async () => {
+        const turns = [{ answer: { citations: cites(OPEN) } }]
+        expect(await finds(turns, { labelRule, check: () => Promise.reject(new Error('down')) })).to.deep.equal([false])
+        sinon.restore()
+        const late = await settlesAt(2000, () => finds(turns, { labelRule, check: () => new Promise<never>(() => undefined) }))
+        expect(late).to.deep.equal([false])
+      })
     }
   })
 

@@ -2,7 +2,7 @@
 
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { sidePanelFrame } from '@/app/components/ui/responsive';
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import { Dialog, Flex, Box, Text, Button, IconButton } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -102,7 +102,8 @@ export function ReplaceFileDialog({
 
   // Get accepted MIME types based on current file type
   const fileType = item?.extension?.toUpperCase() || 'PDF';
-  const acceptedMimeTypes = FILE_TYPE_MIME_MAP[fileType] || FILE_TYPE_MIME_MAP['PDF'];
+  // A type not listed takes a file with its own extension, not a PDF.
+  const acceptedMimeTypes = useMemo(() => FILE_TYPE_MIME_MAP[fileType] ?? [], [fileType]);
 
   // Some browsers/OSes report an empty MIME for uncommon text formats (e.g. .md, .mdx),
   // so fall back to matching the file extension against the item's extension when needed.

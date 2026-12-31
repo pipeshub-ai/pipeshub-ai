@@ -8,10 +8,11 @@ from typing import TYPE_CHECKING, Any
 
 import msgspec
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import UNSEARCHABLE_STATUSES, CollectionNames
 from app.core.db.errors import DbTimeout, FailedTransaction, LockTimeout
 from app.core.db.uow import QUERY_LOG_SKIP
 from app.core.org_context import current_or_system, current_org_id, spawn_in_request
+from app.exceptions.graph_db_exceptions import TaxonomyNodeGoneError
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.common.grant_locks import lock_targets
@@ -96,6 +97,23 @@ def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[st
     return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
 
 
+async def _hold_taxonomy_nodes(tx: Tx, org: str, nodes: set[tuple[str, str]]) -> None:
+    """Lock the ``(collection, id)`` taxonomy nodes a transaction is about to link, until it ends, as a foreign key would: writers that link one node do not wait
+    for each other, and a delete of the node (which checks for links under its own lock) sees the link or has taken the node before it was written."""
+    held = await tx.fetch("""/* pipeshub:graph.hold_taxonomy_nodes */ SELECT coll, id FROM graph.nodes WHERE org_id = $1 AND coll = ANY($2::text[]) AND id = ANY($3::text[])
+        ORDER BY coll, id FOR KEY SHARE""", org, sorted({c for c, _ in nodes}), sorted({i for _, i in nodes}))
+    if gone := nodes - {(r["coll"], r["id"]) for r in held}:
+        raise TaxonomyNodeGoneError(f"{len(gone)} of the {len(nodes)} taxonomy nodes to link are gone", frozenset(gone))
+
+
+async def _lock_people(tx: Tx, org: str, people: list[str]) -> None:
+    """Before people nothing links are removed: each one's email lock (``upsert_person_by_email``'s, which a writer of a grant from the person holds to its commit). A
+    grant committed by then is seen by the next statement and keeps the person; a writer that comes later finds it gone and creates it."""
+    await tx.execute("""/* pipeshub:graph.reap_lock_persons */ SELECT pg_advisory_xact_lock(hashtextextended('person:' || $1 || ':' || e.email, 0))
+        FROM (SELECT DISTINCT p.doc->>'email' AS email FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'person' AND p.id = ANY($2::text[])
+          AND p.doc->>'email' IS NOT NULL ORDER BY 1) e""", org, people)
+
+
 def _timeout_ms(timeout: float | None) -> int | None:
     """A per-statement limit in seconds (``check_access``, a gauge's count), in the milliseconds a unit of work takes."""
     return max(1, int(timeout * 1000)) if timeout is not None else None
@@ -108,14 +126,15 @@ def _timeout_ms(timeout: float | None) -> int | None:
 PARALLEL_EDGE_FIELDS: dict[str, tuple[str, ...]] = {}
 # Collections whose edges have keys of their own (a hierarchy edge is its pair's ``ekey = ''`` row): ``_ekey`` refuses fields named for one.
 _KEYED_COLLECTIONS = frozenset({"permission", CollectionNames.AUTHENTICATED_AS.value, CollectionNames.ENTITY_RELATIONS.value,
-                                CollectionNames.NODE_RELATIONS.value})
+                                CollectionNames.NODE_RELATIONS.value, CollectionNames.LINK_REFS.value})
 
 
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
     created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j), the field of ``PARALLEL_EDGE_FIELDS`` an
-    edge sets (an edge of its own beside the pair's plain one); empty for the rest, one edge per pair."""
+    edge sets (an edge of its own beside the pair's plain one), a link reference's relation and part or ``at`` for a record's place at a link key (a soft
+    delete changes that edge's kind in place); empty for the rest, one edge per pair."""
     if coll in PARALLEL_EDGE_FIELDS and coll in _KEYED_COLLECTIONS:      # checked here, however the registry was filled
         raise ValueError(f"{coll} edges have keys of their own; no field can key a parallel edge there")
     if coll == "permission":
@@ -124,6 +143,12 @@ def _ekey(coll: str, props: dict) -> str:
         return str(props.get("connectorId") or "") + (f"\x1f{props['via']}" if props.get("via") else "")
     if coll == CollectionNames.ENTITY_RELATIONS.value:
         return str(props.get("edgeType") or "")
+    if coll == CollectionNames.LINK_REFS.value:
+        if props.get("kind") in ("LIVES_AT", "LIVED_AT"):
+            return "at"
+        if props.get("kind") != "REFERS_TO" or props.get("relation") is None or props.get("part") is None:      # no key the link statements would find it by
+            raise ValueError(f"a {coll} edge of kind {props.get('kind')!r} without a key: relation {props.get('relation')!r}, part {props.get('part')!r}")
+        return f"REFERS_TO\x1f{props['relation']}\x1f{props['part']}"
     rt = props.get("relationshipType")
     if coll == CollectionNames.NODE_RELATIONS.value and rt not in (None, *_HIER):
         return f"{rt}\x1f{props['constraintName']}" if props.get("constraintName") else rt     # two foreign keys of one type between one pair are two edges
@@ -280,16 +305,19 @@ class PgBase:
 
     # ---- plumbing ----------------------------------------------------------------------------------------------
     async def _q(self, fn: Callable[[Tx], Awaitable[Any]], transaction: str | None, *, write: bool = False,
-                 isolation: str = "read_committed", timeout_ms: int | None = None, generic_plan: bool = False,
+                 isolation: str = "read_committed", timeout_ms: int | None = None, generic_plan: bool = False, custom_plan: bool = False,
                  settings: Mapping[str, str] | None = None) -> Any:  # noqa: ANN401
         """``fn`` in the caller's transaction, or in a unit of its own (``isolation`` applies to that unit only);
         ``timeout_ms`` lowers that unit's statement limit (an open transaction keeps its own); ``generic_plan``: the unit's statements keep one
-        plan per server connection (``KernelDB.run``), set with the unit's prologue; ``settings``: the planner settings of its first read (the same)."""
+        plan per server connection (``KernelDB.run``), set with the unit's prologue; ``custom_plan``: each is planned for its own values;
+        ``settings``: the planner settings of its first read (the same)."""
         if transaction:
             return await self._txn(transaction).run(fn)
         limit = {"timeout_ms": timeout_ms} if timeout_ms else {}
         if generic_plan:
             limit["generic_plan"] = True
+        if custom_plan:
+            limit["custom_plan"] = True
         if settings:
             limit["settings"] = settings
         # Fails closed: no ambient org raises MissingOrgContext. A system context (org enumeration at start-up) reads through the jobs role.
@@ -427,6 +455,11 @@ def _field(name: str) -> str:
     return "id" if name == "_key" else name
 
 
+def _expected(expected: dict) -> dict:
+    """What a conditional write compares, by its stored field names."""
+    return {_field(name): value for name, value in expected.items()}
+
+
 def _match(filters: dict | None, in_filters: dict | None, first: int, n: str = "n") -> tuple[str, list]:
     """Equality and membership predicates on ``{n}.doc`` as SQL using parameters ``$first``... and their values."""
     sql, args = "", []
@@ -499,8 +532,11 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
     f = filters or {}
     if not 0 < len(f) <= 32 or not all(0 < len(k) <= 200 for k in f):
         return None
-    rec, conn, name, path, group, key, parent = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
-        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId"))
+    rec, conn, name, path, group, key, parent, thread = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
+        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId", "threadId"))
+    status = f.get("indexingStatus")
+    if collection == "records" and 0 < len(conn) <= 200 and status in UNSEARCHABLE_STATUSES:     # graph_0056
+        return "records_by_status_page", (conn, status)
     if collection == "blocks" and 0 < len(rec) <= 200:
         return "blocks_by_record", (rec,)
     if collection == "blocks" and 0 < len(conn) <= 200 and 0 < len(name) <= 1000:
@@ -513,6 +549,8 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
         return "record_groups_by_repo_key", (key,)
     if collection == "recordGroups" and 0 < len(conn) <= 200 and 0 < len(parent) <= 1000:
         return "record_groups_by_parent", (conn, parent)
+    if collection == "mails" and 0 < len(thread) <= 1000:       # graph_0052
+        return "mails_by_thread", (thread,)
     return None
 
 

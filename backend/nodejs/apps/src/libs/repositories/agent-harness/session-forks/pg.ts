@@ -19,7 +19,7 @@ import {
 import { decodeDoc, docParam, orgUnit, rowRegion } from '../pg-documents/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
 import { sessionParticipantsOf } from '../session-roles/mongo';
-import { copiedAt, sourceMessage } from './mongo';
+import { copiedAt, sourceMessages } from './mongo';
 
 interface ForkRow {
   fork_session_id: string;
@@ -107,9 +107,11 @@ export class PgHarnessSessionForkStore implements SessionForkStore<Tx> {
           ? row.session.modelInfo
           : null,
         durable: sessionIs.durable(row),
-        messages: messages.map((message) =>
-          sourceMessage(message.dto as unknown as Record<string, unknown>),
-        ),
+        ...(await sourceMessages(
+          scope.orgId,
+          messages.map((message) => message.dto),
+          row.session.conversationErrors,
+        )),
       };
     });
   }

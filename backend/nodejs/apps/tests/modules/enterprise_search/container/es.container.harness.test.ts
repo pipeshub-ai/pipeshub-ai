@@ -10,6 +10,7 @@ import { Container } from 'inversify';
 import { EnterpriseSearchAgentContainer } from '../../../../src/modules/enterprise_search/container/es.container';
 import { broughtWithQuestion } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service';
+import { forgetChatContainer } from '../../../helpers/forget-chat-container';
 import * as composition from '../../../../src/modules/agent-harness/composition';
 import * as controlPlaneEvents from '../../../../src/modules/agent-harness/adapters/messaging/control-plane-event-broker';
 import * as redisProviders from '../../../../src/libs/services/redis/connectionProviderFactory';
@@ -41,6 +42,7 @@ import {
   ERASURE_STEPS,
   erasureBackoffMs,
 } from '../../../../src/modules/agent-harness/domain/session-erasure';
+import type { ConversationTurnDeps } from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-deps';
 import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
 import {
   admittedWithoutCheck,
@@ -89,10 +91,7 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
   });
 
   afterEach(async () => {
-    // Without a container, quiesce stops only the recordIndexed subscriber initialize started: with no broker here it
-    // retries until stopped, and its warnings would land in later files' log assertions.
-    setInstance(undefined);
-    await EnterpriseSearchAgentContainer.quiesce();
+    await forgetChatContainer();
     sinon.restore();
   });
 
@@ -121,6 +120,15 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     expect(erasure.calledOnce).to.equal(true);
     expect(erasure.firstCall.args[0]).to.equal(container);
     expect(EnterpriseSearchAgentContainer.getInstance()).to.equal(container);
+  });
+
+  it("gives the turn handlers the journal of the runs that wrote a chat's answers, with the harness off too", async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    const container = await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    const deps = container.get<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps);
+    expect(deps.runJournal?.()?.readRun).to.be.a('function');
+    expect(deps.runJournal?.()?.hasRun).to.be.a('function');
   });
 
   it("hands the harness adapters that read the app config when used, so a refreshed config reaches them", async () => {
@@ -336,9 +344,7 @@ describe('EnterpriseSearchAgentContainer: live streams and erasure, with and wit
   });
 
   afterEach(async () => {
-    // As above: the recordIndexed subscriber initialize started would go on warning into later files' log assertions.
-    setInstance(undefined);
-    await EnterpriseSearchAgentContainer.quiesce();
+    await forgetChatContainer();
     sinon.restore();
     redisProviders.resetRedisProviderRegistry();
   });

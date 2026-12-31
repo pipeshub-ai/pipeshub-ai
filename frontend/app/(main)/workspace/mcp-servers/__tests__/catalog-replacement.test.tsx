@@ -83,7 +83,7 @@ function renderCatalog(templates: McpServerTemplate[], instances: McpMyServerEnt
       onConnect={noop}
       onReconnect={noop}
       onAdd={noop}
-      footer={<EnterpriseFeatureNotice title="People's own MCP servers" description="" />}
+      footer={<EnterpriseFeatureNotice availableIn="enterprise" title="People's own MCP servers" description="" />}
     />
   );
 }

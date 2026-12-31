@@ -47,19 +47,25 @@ def targeted_records(filters: Mapping[str, Any] | None) -> list[str]:
 
 
 async def pending_records(state: Mapping[str, Any], record_ids: list[str]) -> list[dict[str, str]]:
-    """``{"recordId", "name", "indexingStatus"}`` of each of ``record_ids`` the person may read whose content is still
-    being indexed; a failed check names none (the search's own answer stands)."""
+    """``{"recordId", "name", "indexingStatus"}`` of each of ``record_ids`` inside the turn's scope that the person may
+    read and whose content is still being indexed; a failed check names none (the search's own answer stands)."""
     graph = state.get("graph_provider")
     org_id, user_id = bound_org_id(), knowledge_user_id_of(state)
     if not record_ids or graph is None or not org_id or not user_id:
         return []
+    from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
     from app.harness.knowledge.read_gate import RecordReadGate
+    from app.modules.retrieval.selection_scope import resolve_user_key
 
     gate = RecordReadGate(graph, org_id, user_id, caller_user_id=caller_user_id_of(state.get("user_info")))
     try:
-        grants = await gate.decide_grants(record_ids)
+        # A record the turn may not read is answered as an id that names nothing: not even its name.
+        user_key = await resolve_user_key(graph, user_id, org_id)
+        inside = await ids_within_scope(state, graph, user_key, org_id, record_ids) if user_key else set()
+        named = [record_id for record_id in record_ids if record_id in inside]
+        grants = await gate.decide_grants(named) if named else {}
         pending: list[dict[str, str]] = []
-        for record_id in record_ids:
+        for record_id in named:
             grant = grants.get(record_id)
             if grant is None or grant.decision not in _READABLE:
                 continue

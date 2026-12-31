@@ -26,7 +26,12 @@ from tests.unit.services.messaging.test_indexing_end import (
     _run,
     _Tracker,
 )
-from tests.unit.services.messaging.test_indexing_message_binding import LOGGER, _value
+from tests.unit.services.messaging.test_indexing_message_binding import (
+    LOGGER,
+    _kafka,
+    _redis,
+    _value,
+)
 
 SECRET = "SEEDED-payload-text"
 STAGE_FIELDS = set(catalog.EVENTS["indexing.stage.completed"].fields)
@@ -149,6 +154,16 @@ class TestIndexingConsumers:
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["retry"]
 
     @BROKERS
+    @pytest.mark.parametrize("error", [None, ConnectionError("down")], ids=["indexed", "retried"])
+    async def test_the_stages_are_announced_before_the_delivery_they_belong_to(self, broker: str, error: Exception | None) -> None:
+        with captured_events("indexing.stage.completed", "message.consumed") as events:
+            await _run(broker, _handler(error), retry_manager=_Tracker() if error else None)
+
+        *stages, last = [name for name, _payload in events]
+        assert last == "message.consumed"
+        assert stages and set(stages) == {"indexing.stage.completed"}
+
+    @BROKERS
     async def test_a_hand_back_without_an_attempt_is_requeued_not_a_retry(self, broker: str) -> None:
         with captured_events("message.consumed") as events:
             await _run(broker, _handler(concurrency.RecordLeaseHeld("busy", delay_s=1.0)))
@@ -193,13 +208,27 @@ class TestIndexingConsumers:
         assert [c["outcome"] for c in facts(events, "message.consumed")] == ["dead_letter"]
 
     async def test_redis_lag_is_the_age_of_the_stream_entry(self) -> None:
-        from tests.unit.services.messaging.test_indexing_message_binding import _redis
-
         c = _redis()
         c.message_handler = _handler()
         entry = f"{int(time.time() * 1000) - 3000}-0"
         with captured_events("message.consumed") as events:
             await c._process_message_wrapper("record-events", entry, {"value": _value()})
+
+        (consumed,) = facts(events, "message.consumed")
+        assert 3000 <= consumed["lag_ms"] < 60_000
+
+    @BROKERS
+    async def test_a_planned_retry_wait_is_not_lag(self, broker: str) -> None:
+        published_ms, due = int(time.time() * 1000) - 900_000, time.time() - 3
+        value = _value(payload={"recordId": "rec-1", "orgId": "org_a", "_retry_not_before": due})
+        c = _redis() if broker == "redis" else _kafka()
+        c.message_handler = _handler()
+        with captured_events("message.consumed") as events:
+            if broker == "redis":
+                await c._process_message_wrapper("record-events", f"{published_ms}-0", {"value": value})
+            else:
+                message = MagicMock(topic="record-events", partition=0, offset=5, value=value.encode(), timestamp=published_ms)
+                await c._IndexingKafkaConsumer__process_message_wrapper(message)
 
         (consumed,) = facts(events, "message.consumed")
         assert 3000 <= consumed["lag_ms"] < 60_000
@@ -221,6 +250,15 @@ class TestPostgresQueue:
             "postgres", "record-events", "newRecord", "success")
         assert 4000 <= consumed["lag_ms"] < 60_000
         assert SECRET not in repr(consumed) and "rec-1" not in repr(consumed)
+
+    @pytest.mark.parametrize(("due_in_s", "at_least"), [(-3, 3000), (600, 0)], ids=["due", "not due yet"])
+    async def test_a_planned_retry_wait_is_not_lag(self, due_in_s: int, at_least: int) -> None:
+        payload = {"recordId": "rec-1", "orgId": "org_a", "_retry_not_before": time.time() + due_in_s}
+        body = json.loads(_value(payload=payload)) | {"timestamp": int(time.time() * 1000) - 900_000}
+
+        (consumed,) = await self._settle(_pg(_handler()), json.dumps(body))
+
+        assert at_least <= consumed["lag_ms"] < 60_000
 
     async def test_a_failure_with_attempts_left_is_a_retry_and_a_body_that_is_not_json_a_dead_letter(self) -> None:
         (retried,) = await self._settle(_pg(_handler(ConnectionError("down"))), _value())

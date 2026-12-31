@@ -22,6 +22,7 @@ import { UPLOAD_MAX_FILES } from '../application/session-workspace-service';
 import { Container } from 'inversify';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
+import { requireAppSession } from '../../../libs/middlewares/require-app-session.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { SessionRunService } from '../application/session-run-service';
@@ -712,9 +713,12 @@ function createHarnessSessionRouter(
     ),
     controller.restore,
   );
+  // AP-15: a decision is the person's own, made on the card in the app. A token that may chat for them (an OAuth
+  // app's, a personal access token, a run's) never answers for them, so the controller's `web` channel is always true.
   router.post(
     `${sessionPath}/runs/:runId/interactions/:interactionId/decision`,
     auth.authenticate,
+    requireAppSession,
     requireScopes(executeScope),
     requireUnlimitedKnowledge,
     requireIdentifiedCaller,
@@ -729,6 +733,7 @@ function createHarnessSessionRouter(
   router.post(
     `${sessionPath}/runs/:runId/interactions/decisions`,
     auth.authenticate,
+    requireAppSession,
     requireScopes(executeScope),
     requireUnlimitedKnowledge,
     requireIdentifiedCaller,

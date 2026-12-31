@@ -9,13 +9,16 @@ only by an opaque key, so it cannot choose a path on the server.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -32,7 +35,7 @@ from pathlib import Path
 from time import monotonic as _monotonic
 from time import perf_counter as _perf
 from time import time_ns
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config import file_types
 from app.connectors.sources.local_folder import scan
@@ -47,7 +50,7 @@ from app.connectors.sources.local_repo.manifest_db import (
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import AsyncIterator, Callable, Iterator
 
 if TYPE_CHECKING:
     from app.modules.parsers.code_parser.gitattributes import LinguistExclusions
@@ -106,6 +109,14 @@ class StoreError(ValueError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class StateReadFailed(StoreError):
+    """``state_unreadable`` because the system could not read the file (an I/O, permission or descriptor error), not because of what it holds.
+    Callers that may act on a damaged file (remove it) must not act on this one: the file may be sound, and what it says cannot be told."""
+
+    def __init__(self) -> None:
+        super().__init__("state_unreadable")
 
 
 def _regular(path: Path) -> bool:
@@ -226,7 +237,10 @@ def read_json_object(path: Path) -> dict[str, Any]:
         data = json.loads(path.read_text("utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
+        _warn("local_repo.manifest_unreadable", level=logging.ERROR)
+        raise StateReadFailed from exc
+    except ValueError as exc:
         _warn("local_repo.manifest_unreadable", level=logging.ERROR)
         raise StoreError("state_unreadable") from exc
     if not isinstance(data, dict):
@@ -442,6 +456,153 @@ def _user_flock(user_dir: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _wait_from_env(name: str, default: float) -> float:
+    """A lock wait in seconds; 0 tries once. A negative or non-finite value is ignored: ``nan`` and ``inf`` would wait for ever."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if math.isfinite(value) and value >= 0:
+        return value
+    logger.warning("local repo: %s is not a number of seconds of 0 or more; using %s", name, default)
+    return default
+
+
+# How long a request waits for a user's registration lock: well inside the gateway's timeout, with a repository lock's wait still to come.
+REGISTRATION_LOCK_WAIT_SECONDS = _wait_from_env("PIPESHUB_LOCAL_REPO_REGISTRATION_LOCK_WAIT_SECONDS", 10)
+# How long the clean-up of a deleted connector waits for it: it runs in the background, and the storage-release loop comes back to it.
+EVENT_LOCK_WAIT_SECONDS = 60.0
+
+_T = TypeVar("_T")
+
+
+@contextlib.asynccontextmanager
+async def registration_lock(user_dir: Path, wait: float, *, make_folder: bool = True) -> AsyncIterator[None]:
+    """One user's registrations and repository removals, one at a time across the processes on the volume (``StoreError('repository_busy')`` after
+    ``wait`` seconds).
+
+    A registration makes its folder before its marker and names its connector last, with awaits in between, so neither the repository's lock (its
+    file is inside the folder a removal deletes, and its thread lock cannot be held across an await) nor the marker protects it. Order: this
+    lock, then the repository's, then the store's; never taken while one of those is held, and not reentrant.
+
+    An ``flock`` on a file beside the user's folder, polled from the event loop: a waiter holds no executor thread, which the holder needs, and it
+    works from any event loop.
+
+    Only a registration makes the org folder. With ``make_folder`` False a missing one is ``_NoOrgFolder``: a removal that waited across an org
+    purge must not bring the folder back."""
+    path = user_dir.parent / f".{user_dir.name}.register.lock"
+    deadline = _monotonic() + wait
+    while (fd := _try_lock_file(path, make_folder=make_folder)) is None:
+        if _monotonic() >= deadline:
+            raise StoreError("repository_busy")
+        await asyncio.sleep(0.02)
+    try:
+        yield
+    finally:
+        _unlock_file(fd)
+
+
+class _NoOrgFolder(Exception):
+    """The folder of the lock file is gone, and everything under it."""
+
+
+def _try_lock_file(path: Path, *, make_folder: bool) -> int | None:
+    """A descriptor holding the lock of the file at ``path``, or None when it is held, or was removed while it was taken (an org being purged)."""
+    try:
+        if make_folder:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except FileNotFoundError:
+        if make_folder:
+            return None  # removed between the two: made again on the next poll
+        raise _NoOrgFolder from None
+    held = False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held = os.fstat(fd).st_ino == os.stat(path).st_ino
+    except (BlockingIOError, FileNotFoundError):
+        pass
+    finally:
+        if not held:
+            _unlock_file(fd)
+    return fd if held else None
+
+
+def _unlock_file(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)  # not left to close(): a child forked meanwhile shares the open file, and would keep it locked
+    finally:
+        os.close(fd)
+
+
+async def finish_in_thread(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:  # noqa: ANN401
+    """``asyncio.to_thread`` that does not return, cancelled or not, before ``fn`` has: for a store call made under ``registration_lock``, which
+    must not be released while the call still changes the folder."""
+    call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+    running = asyncio.get_running_loop().run_in_executor(None, call)  # not a task: a loop shutting down does not cancel it
+    try:
+        return await asyncio.shield(running)
+    except asyncio.CancelledError:
+        while not running.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([running])
+        if not running.cancelled():
+            running.exception()  # seen: the cancellation is what is raised
+        raise
+
+
+def _is_gone(path: Path) -> bool:
+    """Nothing is at ``path``. Not ``Path.exists()``: a folder that cannot be read is not a folder that is gone."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def remove_if_free(repo: Repo, fn: Callable[..., _T], *args: Any) -> tuple[_T] | None:  # noqa: ANN401
+    """Run ``fn``, a removal of ``repo``'s folder, unless somebody holds the repository's lock now (None): for a caller that holds the user's
+    registration lock, which it must not keep while it waits for this one."""
+    with repo.lock_if_free() as free:
+        return (fn(*args),) if free else None
+
+
+async def remove_under_registration_lock(repo: Repo, fn: Callable[..., _T], *args: Any, wait: float | None = None) -> _T | bool:  # noqa: ANN401
+    """Run ``fn``, a removal of ``repo``'s folder, while no registration of its user is under way. Every removal a request or an event makes goes
+    through here.
+
+    The repository's own lock is only tried while the user's is held, and waited for (``LOCK_WAIT_SECONDS``) with the user's released, so a long
+    commit of this repository does not hold up the user's other ones.
+
+    With no folder there is nothing to remove: no lock is taken (no file is made for a key that was never there) and ``fn`` is not called, so a
+    registration that makes the folder just after is left alone."""
+    if not _is_gone(repo.dir):
+        seconds = REGISTRATION_LOCK_WAIT_SECONDS if wait is None else wait
+        deadline = None
+        try:
+            while True:
+                left = seconds if deadline is None else max(0.0, min(seconds, deadline - _monotonic()))
+                async with registration_lock(repo.dir.parent, left, make_folder=False):
+                    done = await finish_in_thread(remove_if_free, repo, fn, *args)
+                if done is not None:
+                    if done[0]:  # its bytes, when ``destroy`` found the store's lock busy: waited for with the user's lock released
+                        await finish_in_thread(repo.forget_removed)
+                    return done[0]
+                deadline = _monotonic() + LOCK_WAIT_SECONDS if deadline is None else deadline
+                if _monotonic() >= deadline:
+                    raise StoreError("repository_busy")
+                await asyncio.sleep(0.05)
+        except _NoOrgFolder:
+            pass  # purged since the look, or while this waited
+    await finish_in_thread(repo.forget_removed)
+    return True
+
+
 def remove_user_dir(org_id: str, user_id: str, base: Path | None = None) -> bool:
     """Delete everything a user pushed in an org, once their connectors are deleted. True when something was there.
 
@@ -496,6 +657,7 @@ def remove_org_dir(org_id: str, base: Path | None = None) -> bool:
 
 
 GENERATION_RE = re.compile(r"g\d{6,12}")
+EMPTY_GENERATION = "g000000"  # what a new repository has until its first commit
 # A sync marks the generation it reads; a mark older than this is a sync that died, and no longer keeps its generation.
 # shortcut: a sync that really runs longer than this loses its generation to the next commit; upgrade by refreshing the mark while it runs.
 READER_TTL_SECONDS = 6 * 3600
@@ -513,7 +675,7 @@ class Diff:
 
 
 _flock_state: dict[str, list[Any]] = {}  # per repository directory: [depth, fd]; changed only by the thread that holds the thread lock
-LOCK_WAIT_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS") or 60)
+LOCK_WAIT_SECONDS = _wait_from_env("PIPESHUB_LOCAL_REPO_LOCK_WAIT_SECONDS", 60)
 
 
 class _RepoLock:
@@ -525,27 +687,43 @@ class _RepoLock:
 
     def __enter__(self) -> _RepoLock:
         self.thread.acquire()
+        return self._entered(LOCK_WAIT_SECONDS)
+
+    def enter_if_free(self) -> bool:
+        """Take it as ``with`` does, but only if nobody holds it now; True when it was taken."""
+        if not self.thread.acquire(blocking=False):
+            return False
+        try:
+            self._entered(0)
+        except StoreError as exc:
+            if exc.reason != "repository_busy":
+                raise
+            return False
+        return True
+
+    def _entered(self, wait: float) -> _RepoLock:
+        """The rest of taking it, once this thread holds the thread lock, which is let go when it fails."""
         try:
             state = _flock_state.setdefault(self.key, [0, None])
             if state[0] == 0:
-                state[1] = self._take()
+                state[1] = self._take(wait)
             state[0] += 1
         except BaseException:
             self.thread.release()
             raise
         return self
 
-    def _take(self) -> int | None:
+    def _take(self, wait: float) -> int | None:
         if not self.directory.is_dir():
             return None  # nothing to protect yet: the first write makes the directory under the thread lock
         fd = os.open(self.directory / ".repo.lock", os.O_RDWR | os.O_CREAT, 0o600)
-        deadline = _monotonic() + LOCK_WAIT_SECONDS
+        deadline = _monotonic() + wait
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 return fd
             except BlockingIOError:
-                if _monotonic() > deadline:
+                if _monotonic() >= deadline:
                     os.close(fd)
                     raise StoreError("repository_busy") from None
                 time.sleep(0.02)
@@ -570,10 +748,10 @@ class _RepoLock:
 
 
 @contextlib.contextmanager
-def _store_lock(base: Path) -> Iterator[None]:
+def _store_lock(base: Path, wait: float | None = None) -> Iterator[None]:
     """The store-wide lock for a short section; a wait that runs out is ``repository_busy`` (a 503 the client retries), not an exception of the OS."""
     try:
-        with budget.store_lock(base, LOCK_WAIT_SECONDS):
+        with budget.store_lock(base, LOCK_WAIT_SECONDS if wait is None else wait):
             yield
     except BlockingIOError:
         raise StoreError("repository_busy") from None
@@ -663,8 +841,8 @@ class Repo:
         # the per-user quota is read and then spent across several of the user's repositories.
         self._user_lock = _lock_for(f"user:{self.dir.parent}")
         self.limits = limits()
-        # Set by a caller that may change only the repository of this connector: ``diff``, ``store`` and a commit are then refused, as on a removed
-        # repository, once another connector's stands under the key. Each checks it under the repository's lock, which other processes take too.
+        # Set by a caller that may change only the repository of this connector: ``diff``, ``store``, a commit and the restart of a cut-off build are
+        # then refused, as on a removed repository, once another connector's stands under the key. Each checks it under the repository's lock, which other processes take too.
         self.only_connector_id: str | None = None
 
     def _belongs_to(self, connector_id: str | None) -> bool:
@@ -1189,7 +1367,7 @@ class Repo:
         if (self.dir / "current").exists():
             return
         self.generations.mkdir(parents=True, exist_ok=True)
-        first = self.generations / "g000000"
+        first = self.generations / EMPTY_GENERATION
         first.mkdir(exist_ok=True)
         self._point_at(first.name)
 
@@ -1213,7 +1391,11 @@ class Repo:
         The connector pins one generation at the start of a sync and reads only that one until it is done. The pointer is read and the mark
         made under the repository lock, so a commit cannot remove the generation between the two."""
         with self._lock:
-            if self.leftover():
+            try:
+                left = self.leftover()
+            except OSError as exc:  # a folder that cannot be listed: refused like any unreadable state (its error names the store path)
+                raise StateReadFailed from exc
+            if left:
                 raise FileNotFoundError(str(self.dir))  # a removal's leftover: no reader mark is made in what is left (a repository never pushed is not_pushed)
             tree = self.current_tree()
             if tree is None:
@@ -1275,13 +1457,20 @@ class Repo:
 
     def leftover(self) -> bool:
         """A folder with contents and no marker: what a removal that failed after taking the marker left, whatever its ``rmtree`` had taken by then
-        (``files.json`` alone, or only ``.removing``, is one too). Only the lock files a refused call can make do not count."""
+        (``files.json`` alone, or only ``.removing``, is one too). Only the lock files a refused call can make do not count.
+
+        A folder that is there but cannot be listed is neither: whether a removal left it cannot be told, so the ``OSError`` is raised (logged), never
+        answered as "no folder"."""
         if self.exists():
             return False
         try:
-            return any(p.name not in (".repo.lock", ".build.lock") for p in self.dir.iterdir())
-        except OSError:
+            entries = list(self.dir.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
             return False  # no folder
+        except OSError:
+            _warn("local_repo.folder_unlistable", level=logging.ERROR, repo_key=self.key)
+            raise
+        return any(p.name not in (".repo.lock", ".build.lock") for p in entries)
 
     def removal_connector_id(self) -> str | None:
         """The connector a removal that did not finish was removing (``.removing``, written before the marker was taken), if it named one."""
@@ -1296,6 +1485,37 @@ class Repo:
         with self._lock:
             if not self.leftover():
                 return False
+            return self.destroy()
+
+    @contextlib.contextmanager
+    def lock_if_free(self) -> Iterator[bool]:
+        """The repository lock for the block when nobody holds it now; False, and no lock, when somebody does."""
+        if not self._lock.enter_if_free():
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            self._lock.release()
+
+    def remove_unclaimed(self) -> bool:
+        """Remove what stands under the key unless a connector claims it, deciding under the repository lock (the same removal ``destroy`` does).
+
+        For a DELETE that can name no connector. A folder with no marker (what a removal left, whatever it holds, lock files or nothing included) goes,
+        and so does a repository whose marker names no connector or cannot be decoded: a damaged or half-registered repository stays deletable. A
+        repository whose marker names a connector is left, and the answer is False: it was registered under the key since the caller looked. The
+        look is made under the lock because a look made before it can miss that registration. A removal that fails is ``StoreError('remove_failed')``;
+        a marker the system cannot read (``StateReadFailed``) is raised and nothing is removed, since whether it names a connector cannot be told."""
+        with self._lock:
+            if self.exists():
+                try:
+                    claimed = read_json_object(self.dir / "repo.json").get("connectorId")
+                except StateReadFailed:
+                    raise
+                except StoreError:
+                    claimed = None  # a marker that cannot be decoded names no connector
+                if claimed:
+                    return False
             return self.destroy()
 
     def save_meta(self, **updates: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -1372,7 +1592,13 @@ class Repo:
                    "reason": get("commit_reason", "") or None, "heartbeatAt": int(get("commit_heartbeat")) or None,
                    "progress": {"done": int(get("commit_done")), "total": int(get("commit_total"))}}
         if out["epoch"] > out["committedEpoch"] and out["state"] in ("queued", "building") and not alive:
-            self._start_build()  # resumable: a process that died mid-build left the delta in the database
+            # Resumable: a process that died mid-build left the delta in the database.
+            if self.only_connector_id is None:
+                self._start_build()
+            else:
+                with self._lock:
+                    self._refuse_another_connectors()
+                    self._start_build()
         return out, incarnation
 
     def _build_alive(self) -> bool:
@@ -1432,6 +1658,8 @@ class Repo:
                         run.on_published.append((epoch, on_published))
                     return
             run.done.wait()
+            if isinstance(run.error, FileNotFoundError) and not self.exists():
+                return  # the repository was removed: every further worker would end the same way, and its calls go with it (``_settle``)
 
     def _still(self, incarnation: str) -> bool:
         """Whether ``incarnation`` still stands under the key: False once removed or replaced, True when that cannot be read (the worker's own
@@ -2936,7 +3164,8 @@ class Repo:
                         time.sleep(0.05)
                 else:
                     shutil.rmtree(self.dir)  # still there after the retries: raise what stops it
-                with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(self.dir.parents[2]):
+                # Tried once: the caller can hold its user's registration lock, and every user of the volume shares this one.
+                with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(self.dir.parents[2], 0):
                     budget.forget_repo(self.dir.parents[2], str(self.dir.relative_to(self.dir.parents[2])), _physical_of)
             except FileNotFoundError:
                 return True
@@ -2944,6 +3173,21 @@ class Repo:
                 _warn("local_repo.remove_failed", level=logging.ERROR, repo_key=self.key)
                 raise StoreError("remove_failed") from exc
             return True
+
+    def forget_removed(self) -> None:
+        """The accounting ``destroy`` leaves when the store lock was busy, or the folder already gone. The folder is looked at again under that
+        lock, which every writer of the summary holds: a repository registered since is not forgotten, but counted by its own database."""
+        base = self.dir.parents[2]
+        with contextlib.suppress(OSError, StoreError, sqlite3.Error), _store_lock(base):
+            name, manifest = str(self.dir.relative_to(base)), self.dir / "manifest.db"
+            if not _is_gone(self.dir):
+                if not _is_gone(manifest):
+                    budget.set_repo_bytes(base, name, _physical_of(manifest), _physical_of)
+                    return
+            else:
+                with _builds_guard:
+                    _orphans.pop(str(self.dir), None)
+            budget.forget_repo(base, name, _physical_of)
 
 
 JANITOR_CURSOR = ".janitor.json"

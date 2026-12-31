@@ -392,6 +392,19 @@ class TestReconnect:
         built[0].close.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_statement_that_may_not_rebuild_fails_and_leaves_the_driver(self, ensure_db) -> None:
+        built = _driver([ServiceUnavailable("a"), ServiceUnavailable("b")])
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver", return_value=built):
+            client = _client()
+            await client.connect()
+            built.verify_connectivity = AsyncMock(side_effect=ServiceUnavailable("gone"))
+            with pytest.raises(ServiceUnavailable):
+                await client.execute_query("RETURN 1", may_rebuild=False)
+
+        built.close.assert_not_awaited()
+        assert client.driver is built
+
+    @pytest.mark.asyncio
     async def test_a_rebuild_logs_the_failure_class_never_its_text(self, ensure_db) -> None:
         driver_text = "Couldn't connect to 10.0.0.7:7687"
         outcomes: list = [ServiceUnavailable(driver_text), ServiceUnavailable(driver_text)]
@@ -812,6 +825,11 @@ class TestAServerThatStaysDownIsATypedOutage:
     def test_it_is_logged_as_unavailable_with_its_text(self) -> None:
         assert describe_neo4j_error(Neo4jUnavailableError("Neo4j driver not connected")) == (None, "unavailable", {}, False)
         assert describe_neo4j_error(RuntimeError("Neo4j something else"))[1] == "internal"
+
+    @pytest.mark.parametrize("code", ["TransactionTimedOutClientConfiguration", "LockClientStopped"])
+    def test_a_statement_ended_at_its_limit_is_a_timeout_also_while_it_waited_for_a_lock(self, code: str) -> None:
+        error = Neo4jError._hydrate_neo4j(code=f"Neo.ClientError.Transaction.{code}", message="x")
+        assert describe_neo4j_error(error)[1] == "timeout"
 
 
 class TestAQueryInFlightDuringAFailedRebuild:

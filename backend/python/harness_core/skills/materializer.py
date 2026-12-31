@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from harness_core.logs import HarnessLog
 from harness_core.sandbox.types import MountSpec
 from harness_core.skills.types import (
+    SKILL_ENTRYPOINT,
     SkillBundleIntegrityError,
     SkillBundleInvalid,
     skill_bundle_digest,
@@ -16,7 +17,7 @@ from harness_core.skills.types import (
 from harness_core.workspace.types import ObjectUnreadable
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping, Sequence
+    from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 
     from harness_core.sandbox.ports import SandboxHandle
     from harness_core.skills.types import SkillBundleRef
@@ -34,11 +35,18 @@ def skills_mount(skills_dir: str) -> MountSpec:
 
 class TarSkillMaterializer:
     def __init__(
-        self, *, objects: BinaryObjectStore, workspaces: WorkspaceStore, log: HarnessLog | None = None
+        self,
+        *,
+        objects: BinaryObjectStore,
+        workspaces: WorkspaceStore,
+        log: HarnessLog | None = None,
+        entry_copy: Callable[[bytes], bytes] | None = None,
     ) -> None:
+        """``entry_copy``: the SKILL.md the sandbox is given for a verified one, when it may not hold all of it."""
         self._objects = objects
         self._workspaces = workspaces
         self._log = log or HarnessLog.named("harness_core.skills")
+        self._entry_copy = entry_copy
 
     async def materialize(
         self,
@@ -54,7 +62,8 @@ class TarSkillMaterializer:
         files: dict[str, bytes] = {}
         for bundle in bundles:
             for path, content in (await self._verified(scope, bundle, sandbox)).items():
-                files[f"{bundle.name}/{path}"] = content
+                shown = self._entry_copy(content) if self._entry_copy and path == SKILL_ENTRYPOINT else content
+                files[f"{bundle.name}/{path}"] = shown
         if not files:
             return
         await sandbox.seed_tar(skills_dir, _read_only_tar(files))

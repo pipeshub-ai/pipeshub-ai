@@ -130,6 +130,9 @@ class World:
         # missing id still shows.
         text = re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<UUID>", text)
         text = re.sub(r'"_rev": "[^"]*"', '"_rev": "<REV>"', text)
+        # A listing (``record_line``) shows the day a record was last updated: two worlds built either side of midnight show
+        # two days. Only that field: a day in a name, a path or a link is a difference.
+        text = re.sub(r"( \| modified: )\d{4}-\d{2}-\d{2}\b", r"\1<DAY>", text)
         text = re.sub(r'"(\w*(?:Timestamp|At|timestamp))": \d+', r'"\1": 0', text)
         return re.sub(r"(Created At|Last Updated At): [^\\]*", r"\1: <T>", text)
 
@@ -181,7 +184,7 @@ async def build_world(backend: Any, org_id: str, shape_name: str, kind: str, var
             extension=None if folder else "pdf", mime_type="text/directory" if folder else "application/pdf",
             parent_external_record_id=parent.external_record_id if parent else None,
             parent_record_type=RecordType.FILE if parent else None,
-            inherit_permissions=False, rewrite_permissions=True,
+            inherit_permissions=False, rewrite_permissions=True, updated_at=TS,      # a listing shows its day: one for every world
             path=shape.path(chain, name, is_file=not folder), weburl=shape.link(chain, name, rid), hide_weburl=hide,
         )
 
@@ -368,7 +371,7 @@ async def build_spec_world(backend: Any, org_id: str, shape_name: str, spec: str
             extension=None if folder else "pdf", mime_type="text/directory" if folder else "application/pdf",
             parent_external_record_id=parent.external_record_id if parent else None,
             parent_record_type=RecordType.FILE if parent else None,
-            inherit_permissions=False, rewrite_permissions=True,
+            inherit_permissions=False, rewrite_permissions=True, updated_at=TS,      # a listing shows its day: one for every world
             path=shape.path(chain, name, is_file=not folder), weburl=shape.link(chain, name, rid),
         )
 

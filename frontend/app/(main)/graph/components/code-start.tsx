@@ -37,7 +37,7 @@ function plainName(qualified: string): string {
  * The code tab before anything is drawn. Search comes first; under it each repository offers places to start: a function
  * nothing else calls, or, when there is none, a file. The person opens one of those, so no name has to be known.
  */
-export function CodeStart(props: { includeTests: boolean; initialRepo?: string | null; onPick: (pick: CodeOpen) => void }) {
+export function CodeStart(props: { includeTests: boolean; initialRepo?: string | null; focusSignal?: number; onPick: (pick: CodeOpen) => void }) {
   const { t } = useTranslation();
   const [repos, setRepos] = useState<CodeRepoInfo[] | null>(null);
   const [starts, setStarts] = useState<Record<string, StartNode[]>>({});
@@ -67,6 +67,7 @@ export function CodeStart(props: { includeTests: boolean; initialRepo?: string |
         <SearchBox
           includeTests={props.includeTests}
           initialRepo={props.initialRepo}
+          focusSignal={props.focusSignal}
           onPick={(pick: SearchPick) => props.onPick(pick)}
         />
       </Flex>

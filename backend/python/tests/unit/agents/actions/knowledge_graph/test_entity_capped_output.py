@@ -21,6 +21,8 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityRecordPage,
 )
+from app.modules.retrieval.listing_cursor import ListingCursor
+from tests.support.cursor_config import cursor_config
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -36,7 +38,7 @@ CONTEXT = EntityAccessContext(
 
 
 def _state() -> dict:
-    return {"org_id": "org-1", "user_id": "user-1", "graph_provider": MagicMock()}
+    return {"org_id": "org-1", "user_id": "user-1", "graph_provider": MagicMock(), "config_service": cursor_config()}
 
 
 @pytest.fixture
@@ -60,24 +62,32 @@ def _rows(n: int) -> list[dict]:
 
 class TestFindRecordsByEntityWhenCapped:
     async def test_capped_page_says_it_is_a_sample_and_how_to_narrow(self, patched) -> None:
-        patched(EntityRecordPage(records=_rows(2), next_cursor=None, capped=True))
+        patched(EntityRecordPage(records=_rows(2), next_offset=None, capped=True))
         ok, text = await execute_find_records_by_entity(_state(), entity_id="t1", entity_type="topic")
         assert ok
         assert "newest first" not in text.splitlines()[0]
         assert "more records than" in text
         assert "record_types" in text and "entity_ids" in text
 
-    @pytest.mark.parametrize("cursor", [None, "40"])
-    async def test_a_capped_entity_with_no_readable_records_reads_as_an_unknown_one(self, patched, cursor) -> None:
+    @pytest.mark.parametrize("offset", [None, 40])
+    async def test_a_capped_entity_with_no_readable_records_reads_as_an_unknown_one(self, patched, offset) -> None:
         """A "more than one listing can scan" reply would say the entity exists and is large."""
-        patched(EntityRecordPage(records=[], next_cursor=None, capped=True))
-        _, capped = await execute_find_records_by_entity(_state(), entity_id="t1", entity_type="topic", cursor=cursor)
-        patched(EntityRecordPage(records=[], next_cursor=None))
-        _, unknown = await execute_find_records_by_entity(_state(), entity_id="nope", entity_type="topic", cursor=cursor)
-        assert capped == unknown == (NO_FURTHER_RECORDS_MSG if cursor else NO_ACCESSIBLE_RECORDS_MSG)
+        async def ask(entity_id: str) -> str:
+            cursors = ListingCursor.of_entity(
+                cursor_config(), CONTEXT, entity_id=entity_id, entity_type="topic", record_types=None,
+            )
+            _, text = await execute_find_records_by_entity(
+                _state(), entity_id=entity_id, entity_type="topic", cursor=await cursors.seal(offset),
+            )
+            return text
+
+        patched(EntityRecordPage(records=[], next_offset=None, capped=True))
+        capped = await ask("t1")
+        patched(EntityRecordPage(records=[], next_offset=None))
+        assert capped == await ask("nope") == (NO_FURTHER_RECORDS_MSG if offset else NO_ACCESSIBLE_RECORDS_MSG)
 
     async def test_uncapped_page_still_reads_newest_first(self, patched) -> None:
-        patched(EntityRecordPage(records=_rows(2), next_cursor=None))
+        patched(EntityRecordPage(records=_rows(2), next_offset=None))
         ok, text = await execute_find_records_by_entity(_state(), entity_id="t1", entity_type="topic")
         assert "newest first" in text.splitlines()[0]
         assert "more records than" not in text
@@ -88,7 +98,7 @@ class TestEntitySearchScope:
         monkeypatch.setattr(entity_records, "load_entity_access_context", AsyncMock(return_value=CONTEXT))
         monkeypatch.setattr(
             entity_records, "list_accessible_entity_records",
-            AsyncMock(return_value=EntityRecordPage(records=_rows(3), next_cursor=None, capped=True)),
+            AsyncMock(return_value=EntityRecordPage(records=_rows(3), next_offset=None, capped=True)),
         )
         state = _state()
         scope = await resolve_entity_virtual_ids(state, [("rg-1", "record_group")])
@@ -99,7 +109,7 @@ class TestEntitySearchScope:
         monkeypatch.setattr(entity_records, "load_entity_access_context", AsyncMock(return_value=CONTEXT))
         monkeypatch.setattr(
             entity_records, "list_accessible_entity_records",
-            AsyncMock(return_value=EntityRecordPage(records=[], next_cursor=None)),
+            AsyncMock(return_value=EntityRecordPage(records=[], next_offset=None)),
         )
         entities = [(f"rg-{i}", "record_group") for i in range(SEARCH_SCOPE_MAX_ENTITIES + 2)]
         scope = await resolve_entity_virtual_ids(_state(), entities)

@@ -13,7 +13,8 @@ projects what the graph already holds, with no extraction or LLM call:
   record reaches (and named-entity points of merged or non-embeddable kinds);
 - per org, every ``SWEEP_INTERVAL_MS``: a sweep deleting points whose node is
   gone, trashed (records), merged or belongs to another org (deleted records,
-  record groups, users and named entities, rejected stale winners);
+  record groups, users and named entities, rejected stale winners). Its end
+  queues the org's given-up passes, its connectors' and its own, once more;
 - per connector, once its projection is done: a payload-only backfill writing
   each record and record group point's facets (``entity_facets``) onto the
   points already there, with no embedding, until its ``entityFacetsState`` is
@@ -37,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import logging
 import os
 import re
 import threading
@@ -907,9 +909,9 @@ class EntityIndexRebuilder:
             # MAX_ATTEMPTS keeps the longest wait inside the leader lease, so no other replica retries early.
             self.retry_wait_seconds = IDLE_INTERVAL_SECONDS * _BACKOFF_FACTOR ** attempts
             return
-        # Recorded as done so the loop moves on, with the evidence kept: the
-        # failed entities are rewritten when their records are next indexed,
-        # since a point from another model never compares as unchanged.
+        # Recorded as done so the loop moves on, with the evidence kept. The
+        # org's next sweep queues the pass again (_requeue_given_up_passes);
+        # indexing a record also rewrites its entities.
         self.logger.error(
             "entity_index_rebuild: giving up after %d attempts with %d failure(s) | %s=%s",
             attempts, failures, run.collection, run.key,
@@ -1108,6 +1110,8 @@ class EntityIndexRebuilder:
                     EntityIndexState.SWEEP_OFFSET: None,
                     EntityIndexState.SWEEP_FAILURES: 0,
                 })
+                # Here too: a sweep that fails every time (a large org on Redis) never reaches the end below.
+                await self._requeue_given_up_passes(org_id, org)
             raise
         stale_keys = {(t, i) for t, ids in stale.items() for i in ids}
         deleted = sum((r.entity_type, r.entity_id) in stale_keys for r in refs)
@@ -1131,6 +1135,48 @@ class EntityIndexRebuilder:
             EntityIndexState.SWEEP_OFFSET: None,
             EntityIndexState.SWEEP_FAILURES: 0,
         })
+        await self._requeue_given_up_passes(org_id, org)
+
+    async def _requeue_given_up_passes(self, org_id: str, org: dict[str, Any]) -> None:
+        """Make the org's own given-up pass, and those of its connectors, due again. Called once the sweep's end is
+        stored, so a failure here costs them one interval and never holds the org's sweep."""
+        await self._requeue_if_given_up(org_id, _ORGS, org, org_id=org_id)
+        requeued = 0
+        try:
+            for app in await self.graph.get_org_apps(org_id, active_only=False, raise_on_error=True):
+                key = _key_of(app)
+                if not key or _stored_org(app) not in ("", org_id):
+                    continue
+                requeued += await self._requeue_if_given_up(key, _APPS, app, org_id=org_id, connector_id=key)
+        except Exception as e:
+            log_failure(
+                self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
+                include_error_text=False, org_id=org_id,
+            )
+        if requeued:
+            self.logger.info(
+                "entity_index_rebuild: %d given-up connector pass(es) queued again | org=%s", requeued, org_id,
+            )
+
+    async def _requeue_if_given_up(self, key: str, collection: str, doc: dict[str, Any], **ids: str) -> bool:
+        """Reset ``doc``'s pass only while it is still the given-up one that was read: a new leader may have started
+        another meanwhile. True when it was reset; a failure is logged with ``ids``."""
+        update = _requeued_if_given_up(doc)
+        if not update:
+            return False
+        read = {
+            EntityIndexState.EXHAUSTED: True,
+            EntityIndexState.STATE: doc.get(EntityIndexState.STATE),
+            EntityIndexState.TARGET: doc.get(EntityIndexState.TARGET),
+        }
+        try:
+            return await self.graph.update_node_fields_if_match(key, collection, update, read)
+        except Exception as e:
+            log_failure(
+                self.logger, "entity_index_rebuild.requeue_failed", e, level=logging.WARNING,
+                include_error_text=False, **ids,
+            )
+            return False
 
     async def _scan(
         self, org_id: str, offset: str | None,
@@ -1196,6 +1242,19 @@ _FRESH_PROGRESS: dict[str, Any] = {
     EntityIndexState.FAILURES: 0,
     EntityIndexState.EXHAUSTED: False,
 }
+
+# A given-up pass gets one more attempt per sweep interval, not a full budget: a document that fails every time
+# would otherwise hold the loop, which runs connectors first, for all its retries and backoffs every day.
+_ONE_MORE_ATTEMPT: dict[str, Any] = _FRESH_PROGRESS | {
+    EntityIndexState.STATE: None,
+    EntityIndexState.ATTEMPTS: MAX_ATTEMPTS - 1,
+    EntityIndexState.ERRORS: MAX_TICK_ERRORS - 1,
+}
+
+
+def _requeued_if_given_up(doc: dict[str, Any]) -> dict[str, Any]:
+    """The update that makes a given-up document due again; empty for any other."""
+    return dict(_ONE_MORE_ATTEMPT) if doc.get(EntityIndexState.EXHAUSTED) is True else {}
 
 
 def _org_due(state: object, swept: Any, marker: str, sweep_before: int) -> bool:  # noqa: ANN401

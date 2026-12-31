@@ -1,7 +1,9 @@
 import asyncio
 import base64
 import binascii
+import contextlib
 import contextvars
+import copy
 import hashlib
 import json
 import logging
@@ -10,8 +12,9 @@ import re
 import traceback
 import urllib.parse
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from http import HTTPStatus
@@ -31,7 +34,11 @@ from azure.identity.aio import CertificateCredential, ClientSecretCredential
 from bs4 import BeautifulSoup, Comment
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
+from kiota_abstractions.base_request_configuration import RequestConfiguration
 from msgraph import GraphServiceClient
+from msgraph.generated.drives.item.drive_item_request_builder import (
+    DriveItemRequestBuilder,
+)
 from msgraph.generated.models.drive_item import DriveItem
 from msgraph.generated.models.list_item import ListItem
 from msgraph.generated.models.site import Site
@@ -66,6 +73,7 @@ from app.connectors.core.base.error.stream_errors import (
     map_source_status,
     not_downloadable,
     not_found_at_source,
+    source_settling,
     to_stream_error,
 )
 from app.connectors.core.base.sync_point.sync_point import (
@@ -84,6 +92,7 @@ from app.connectors.core.registry.connector_builder import (
     SyncStrategy,
 )
 from app.connectors.core.registry.filters import (
+    Filter,
     FilterCategory,
     FilterCollection,
     FilterField,
@@ -93,6 +102,7 @@ from app.connectors.core.registry.filters import (
     FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
+    MultiselectOperator,
     OptionSourceType,
     SyncFilterCheck,
     SyncFilterKey,
@@ -116,6 +126,7 @@ from app.connectors.core.registry.types import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_progress import report_throttled
 from app.connectors.sources.microsoft.common.account_check import (
+    UNCONFIRMED_SYNCS_BEFORE_CLOSE,
     GroupMemberGrace,
     withdraw_unconfirmed_accounts,
 )
@@ -132,7 +143,10 @@ from app.connectors.sources.microsoft.common.sharepoint_permission_scope import 
     SHAREPOINT_REST_MAX_ATTEMPTS,
     SHAREPOINT_REST_MAX_RETRY_AFTER_S,
     SHAREPOINT_REST_RETRY_STATUSES,
+    Gone,
     ListPermissionScope,
+    SharePointRestError,
+    etag_unique_id,
 )
 from app.connectors.sources.microsoft.common.sign_in_errors import (
     describe_sign_in_error,
@@ -160,6 +174,16 @@ from app.connectors.sources.microsoft.sharepoint_online.drive_reconciler import 
     DriveReconciler,
     Unlisted,
 )
+from app.connectors.sources.microsoft.sharepoint_online.draft_visibility import (
+    CURRENT,
+    ITEM_EXPAND,
+    ITEM_FIELDS,
+    LIBRARY_FIELDS,
+    VERSION_FIELDS,
+    DraftState,
+    published_as_listed,
+    settings_digest,
+)
 from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
     everyone_groups,
 )
@@ -183,6 +207,7 @@ from app.connectors.sources.microsoft.sharepoint_online.utils import (
     clean_html_output,
     get_sharepoint_auth_notification,
     sanitize_azure_error,
+    site_display_name,
 )
 from app.ee.permission_sync.sharepoint_online import SharePointPermissionsMixin
 from app.exceptions.graph_db_exceptions import GraphQueryError
@@ -211,6 +236,7 @@ from app.utils.temp_sweep import (
     owned_named_tempfile,
     remove_owned,
 )
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
 # Constants for SharePoint site ID composite format
@@ -220,6 +246,17 @@ COMPOSITE_SITE_ID_PARTS_COUNT = 3
 
 # Stored records of a kept record group read per page while noting them kept
 KEPT_RECORDS_PAGE_SIZE = 1000
+# Per library, the draft settings its last complete listing was read under (draft_visibility).
+DRAFT_SETTINGS_SYNC_POINT_KEY = "sharepoint-draft-settings"
+# Kept instead when the settings changed while a run read the library: matches no settings, so the next run reads all.
+_UNSETTLED_DRAFTS = "unsettled"
+# A fetch in a library whose shown drafts no complete sync has read yet waits this long, then tries again.
+_DRAFTS_SETTLE_RETRY_S = 300
+_DRAFTS_NOT_SETTLED = "Waiting for this library's draft settings to settle before reading it."
+_NO_SHOWN_VERSION = (
+    "Only people who can edit or approve this item see its current version, and it has no earlier "
+    "version that everyone who can read it sees, so PipesHub does not read it."
+)
 
 
 def _sharepoint_filter_options_graph_batch_size(filtered_page_limit: int) -> int:
@@ -313,10 +350,12 @@ class SiteMetadata:
     updated_at: Optional[datetime] = None
 
 
-# Stored records written before version 2 carry a copy of every inherited grant. Their next
-# run reads every item again so those copies are replaced (see run_sync).
-PERMISSION_MODEL_VERSION = 2
-PERMISSION_MODEL_SYNC_POINT_KEY = "sharepoint-permission-model"
+# The rules a stored item's access was read with. Before version 2 it carried a copy of every inherited grant; before
+# version 3 it could hold a level that shows nothing, or lack a group made while a run read the item; before version 4 a
+# listing that was cut went on from its saved page, and what was gone by then stayed. It is saved with each library, so one
+# that cannot be read holds up no other (_read_with).
+PERMISSION_MODEL_VERSION = 4
+UNANSWERED = "neither listed nor readable"  # stored, missing from its list, and Microsoft does not say whether it is gone
 SITES_SYNC_POINT_KEY = "sharepoint-known-sites"
 INACTIVE_USERS_SYNC_POINT_KEY = "sharepoint-inactive-users"
 GRAPH_PERMISSION_SYNC_POINT_KEY = "sharepoint-graph-permission"
@@ -386,9 +425,18 @@ class _ListedBelow:
     # out of a removal (_keep_unwritten): no found-outside removal runs for the rest of the library's run. The token
     # stays, so the next run reads these changes again and removes then.
     unprotected: bool = False
-    # Restores of records that inherit, by external id, from delta and the listings: written only by a run that read
-    # everything (_write_held_restores). No token of the library is saved meanwhile, so a run that stops reads them again.
+    # Restores of records that inherit, by external id, from delta and the listings: written at the library's end, if what
+    # gives access to them was read (_may_return). No token of the library is saved before, so the next run reads them again.
     restores: dict[str, RecordUpdate] = field(default_factory=dict)
+    # Folders (their external ids) whose access or place this run could not read or write.
+    unread_folders: set[str] = field(default_factory=set)
+    # Named by the changes or a listing, and gone when they were read (``Gone``), by external id: taken out once the page is stored.
+    gone: set[str] = field(default_factory=set)
+
+    def failed(self, external_id: str, item: DriveItem) -> None:
+        """An item was not written: what comes back under it waits, if it is a folder. A file passes nothing on."""
+        if getattr(item, 'file', None) is None:
+            self.unread_folders.add(external_id)
 
     def holds_restore(self, external_id: str, record_update: RecordUpdate) -> bool:
         """Hold a restore of a record that inherits for the end of the run; whether it was held."""
@@ -821,7 +869,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self.user_group_sync_point = _create_sync_point(SyncDataPointType.GROUPS)
         self.connector_id = connector_id
         self.source_accounts = data_entities_processor.source_accounts(
-            connector_id, deleted_users=lambda: list_deleted_users(self.client)
+            connector_id, deleted_users=lambda: self._graph_read(lambda: list_deleted_users(self.client))
         )
 
         self.filters = {"exclude_onedrive_sites": True, "exclude_pages": True, "exclude_lists": True, "exclude_document_libraries": False}
@@ -849,14 +897,15 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._filtered_out_sites: list[Site] = []
         # Stored sites the listing left out that Graph could not read this run (_remove_deleted_sites).
         self._unread_site_ids: set[str] = set()
-        # Restores of records that inherit, and the delta links saved after them (_write_held_restores).
-        self._held_restores: list[tuple[Record, list[Permission], RecordUpdate]] = []
-        self._held_delta_links: dict[str, str | None] = {}
         # Every SharePoint REST read asks for a token, so a credential that stopped working is reported once a run.
         self._token_failure_notified = False
-        self._discovery_complete = False
-        # Set for a run that has to read every item again (see PERMISSION_MODEL_VERSION).
-        self._rewrite_all_items = False
+        # The credential the current one replaced, closed later (_reinitialize_credential_if_needed).
+        self._replaced_credential: object | None = None
+        self._discovery_complete = self._site_list_read = False
+        # Whether this run withholds grants, and whether it is the full sync after which the licence limit goes (run_sync).
+        self._withheld = self._lifts_limit = False
+        # Sites and libraries that are gone, or left out, and that this full sync could not remove (_delete_stored_group).
+        self._removal_unfinished: set[str] = set()
         # Set for a run that has to read every Entra group's members again.
         self._refresh_all_groups = False
         # Set for a run whose user listing is not trusted and that has no earlier disabled set to fall back on.
@@ -869,7 +918,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self.indexing_filters: FilterCollection = FilterCollection()
         # The folder filter of this run, and whether it holds: an entry was not found, so nothing is removed.
         self._folder_scope = FolderIdScope()
-        self._folder_scope_held = False
+        self._folder_scope_held = self._folder_scope_new = False
         # Records this run removed because the folder filter leaves them out.
         self._folder_scope_removed = 0
         # The In entries found this run, with the library each is in: (position, entry, drive id).
@@ -892,14 +941,25 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         }
 
     def _reset_permission_caches(self) -> None:
-        """Per-run caches of permission lookups that every item of a site or library repeats."""
+        """Per-run caches of permission lookups that every item of a site or library repeats. A cache of a run belongs
+        here: one made elsewhere is shared with a reindex (_beside_sync)."""
         # None marks a lookup that failed, so it is not retried for every item.
         self._library_scopes: dict[str, ListPermissionScope | None] = {}
+        self._unique_lists: dict[str, bool] = {}  # whether a list has permissions of its own, by its SharePoint REST address
         self._site_pages_scopes: dict[str, ListPermissionScope | None] = {}
+        # What a page library, a folder in it or a page grants, by its SharePoint REST address.
+        self._page_library_grants: dict[str, list[Permission] | None] = {}
         self._m365_group_owners: dict[str, list[dict]] = {}
         self._unified_groups: dict[str, bool | None] = {}
         self._directory_object_types: dict[str, str | None] = {}
         self._directory_role_members: dict[str, list[dict]] = {}
+        # Each library's draft settings as this run read them (None: unreadable), and the libraries whose settings
+        # changed since their last complete listing, with the digest kept once this run lists them in full.
+        self._library_drafts: dict[str, dict | None] = {}
+        self._drafts_changed: dict[str, str] = {}
+        # By library key: the settings read at the start of the run, and the libraries whose items saw other settings.
+        self._run_drafts: dict[str, dict | None] = {}
+        self._drafts_unsettled: set[str] = set()
         # Whether this run left out a direct grant because the user's status was not known.
         self._withheld_unknown_user = False
         # Per site, the site groups (ids as strings) that hold a tenant-wide claim, and which one.
@@ -910,6 +970,20 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._unreadable_site_groups: dict[str, set[str]] = {}
         # Sites whose SharePoint groups this run listed in full; a group grant elsewhere is unknown.
         self._site_groups_read: set[str] = set()
+        # Per site, the groups it listed (ids as strings), and whether the run before had listed them too.
+        self._listed_site_groups: dict[str, dict[str, bool]] = {}
+        # Entra groups a file named that the store holds, or that Graph does not know (_drive_item_access).
+        self._entra_groups_stored: set[str] = set()
+        # Per site, and per library with permissions of its own, the ids of the principals that hold a role on it.
+        self._holders: dict[str, set[str]] = {}
+        # The libraries whose items' role assignments this run compared with the last run's (_note_changed_rights), and
+        # the items with rights of their own that it read since, in the library at hand.
+        self._rights_compared: set[str] = set()
+        self._rights_read: set[str] = set()
+        # In the library at hand, the people whose rights were not written because their account is closed.
+        self._left_out: set[str] = set()
+        # In the library at hand, the files counted as left out by a filter: an item can be named more than once.
+        self._counted_left_out: set[str] = set()
 
     @staticmethod
     def _build_credential(credential_cls: type, **kwargs: str) -> object:
@@ -1295,9 +1369,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             updated_at=site.last_modified_date_time
         )
 
+    @staticmethod
+    def _site_host(site: Site) -> str:
+        """The host a site is on, from its web address or, when Graph left that out, its id (``host,guid,guid``).
+        Empty when neither tells: such a site is not known to be a shared one, so it is not synced as one."""
+        address = urllib.parse.urlparse(getattr(site, 'web_url', None) or '').hostname
+        host, has_parts, _ = str(getattr(site, 'id', None) or '').partition(',')
+        return address or (host if has_parts else '')
+
     def _is_personal_site(self, site: Site) -> bool:
-        hostname = urllib.parse.urlparse(getattr(site, 'web_url', None) or '').hostname
-        return bool(hostname and re.fullmatch(r"[a-zA-Z0-9-]+-my\.sharepoint\.com", hostname))
+        return getattr(site, 'is_personal_site', None) is True or bool(
+            re.fullmatch(r"[a-zA-Z0-9-]+-my\.sharepoint\.com", self._site_host(site))
+        )
 
     @staticmethod
     def _is_embedded_container(site: Site) -> bool:
@@ -1328,6 +1411,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         continue
                     if self._is_embedded_container(site):
                         continue
+                    if not self._site_host(site):
+                        # The listing counts as incomplete, so a stored site it names this way is not removed.
+                        self.logger.warning(f"Graph listed site {site.id} without its address; not syncing it this run")
+                        complete = False
+                        continue
                     if site.id not in sites:
                         sites[site.id] = site
                         self._cache_site(site)
@@ -1340,6 +1428,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self._health.note(e)
             complete = False
 
+        self._site_list_read = complete
         if self.enable_subsite_discovery:
             pending = list(sites.values())
             while pending:
@@ -1347,6 +1436,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 subsites = await self._get_subsites(parent.id)
                 if subsites is None:
                     complete = False
+                    self._health.skipped(f"subsites of site {parent.id}", "listing failed", source=True, part=parent.id)
                     continue
                 for subsite in subsites:
                     if subsite.id not in sites:
@@ -1358,7 +1448,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """Sites in the sync's scope: valid ids that pass the site filter. A site that could not be listed is
         reported to the run's health."""
         sites, complete = await self._discover_sites()
-        if not complete:
+        if not self._site_list_read:
             self._health.skipped("site discovery", "part of the site listing failed", source=True)
         valid_sites = []
         self._filtered_out_site_ids = set()
@@ -1393,6 +1483,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     break
                 response = await self._graph_read(builder.with_url(next_link).get)
         except Exception as e:
+            if getattr(e, 'response_status_code', None) == HTTPStatus.LOCKED and not self._pass_site_ids_filters(site_id):
+                return []  # archived or locked by an admin, and left out: no new subsite, and each known one is asked for by itself
             self.logger.warning(f"⚠️ Subsite discovery failed for site {site_id}: {e}")
             self._health.note(e)
             return None
@@ -1403,11 +1495,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
         A site Graph still reads is classed as discovery would class it: the ones the site filter includes are
         returned, to sync with the rest so their access follows SharePoint's, and the others join the excluded ones.
+        A person's OneDrive, which joined when Graph once listed it without its address, is removed, with its delta tokens:
+        it still exists, so one brought back later must be listed in full.
         On a full sync, which forgets the remembered sites, the stored ones stand in for them. One that could not be
         read goes in ``_unread_site_ids``: the caller keeps it once it knows whether the site filter holds.
         """
         self._unread_site_ids = set()
-        if not getattr(self, '_discovery_complete', False):
+        # One site whose subsites cannot be listed stops no removal: each site is asked for by itself below.
+        if not getattr(self, '_site_list_read', False):
             return []
         tracker = ContainerTracker(self.drive_delta_sync_point, SITES_SYNC_POINT_KEY)
         known = await tracker.known()
@@ -1420,12 +1515,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         found: list[Site] = []
         for site_id in known - self._discovered_site_ids:
             gone, site = await self._graph_probe(lambda s=site_id: self.client.sites.by_site_id(s).get())
-            if gone:
-                self.logger.debug(f"🗑️ Site {site_id} is gone at the source; removing it")
-                await self.data_entities_processor.on_record_group_deleted(site_id, self.connector_id)
+            read = site is not None and getattr(site, 'id', None) == site_id
+            personal = read and self.filters.get('exclude_onedrive_sites') and self._is_personal_site(site)
+            if gone or personal:
+                self.logger.debug(f"🗑️ Site {site_id} is {'gone at the source' if gone else 'a OneDrive site'}; removing it")
+                if personal:
+                    # Before the delete: a run that stops in between leaves no token behind for the records it removed.
+                    await self._forget_site(site_id)
+                if not await self._delete_stored_group(site_id, f"site {site_id}", self._forget_site):
+                    keep.add(site_id)  # remembered, so the next run asks Graph and deletes again
                 continue
             keep.add(site_id)
-            if site is not None and getattr(site, 'id', None) == site_id:
+            if read and self._site_host(site):
                 self._cache_site(site)
                 self._discovered_site_ids.add(site_id)
                 if self._pass_site_ids_filters(site_id):
@@ -1435,6 +1536,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     self._filtered_out_sites.append(site)
             else:
                 self._unread_site_ids.add(site_id)
+                if gone is None and not self._pass_site_ids_filters(site_id):
+                    self._filtered_out_site_ids.add(site_id)  # as one that is read; nothing is missing, unless the filter is held (_held_sites)
+                else:
+                    self._health.skipped(f"site {site_id}", UNANSWERED, source=True, part="")
         await tracker.remember(keep)
         return found
 
@@ -1442,7 +1547,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """Note a stored site as seen by a full sync in progress: its record group with its pages, its stored
         libraries with their records, and its SharePoint groups. When they cannot be noted, the run is marked
         incomplete so nothing is unlinked."""
-        if self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+        if self.data_entities_processor.full_sync_running(self.connector_id) is not True or self._lifts_limit:
             return
         await self._keep_stored_record_group(site_id)
         try:
@@ -1596,19 +1701,54 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         # Reached only when a context manager swallowed the error: the read gave no answer.
         raise RuntimeError(f"Graph read gave no answer after {GRAPH_READ_ATTEMPTS} attempts")
 
-    async def _graph_says_gone(self, call: Callable[[], Any]) -> bool:
-        """Whether Graph answers 404 for a container: the one answer that lets a missing container be removed."""
-        gone, _ = await self._graph_probe(call)
-        return gone
-
-    async def _graph_probe(self, call: Callable[[], Any]) -> tuple[bool, Any]:
-        """Graph's answer for something a listing left out: (gone, payload). Gone is a 404; the payload is
-        what the read returned, None when it failed, so the sync filters can be applied to what is still there."""
+    async def _graph_probe(self, call: Callable[[], Any]) -> tuple[bool | None, Any]:
+        """Graph's answer for something a listing left out: (gone, payload). Gone is a 404, and None when it is archived or
+        locked (423); the payload is what the read returned, None when it failed, so the sync filters can be applied to what
+        is still there."""
         try:
             async with self.rate_limiter:
                 return False, await call()
         except Exception as e:
-            return getattr(e, 'response_status_code', None) == GRAPH_NOT_FOUND, None
+            status = getattr(e, 'response_status_code', None)
+            return (None if status == HTTPStatus.LOCKED else status == GRAPH_NOT_FOUND), None
+
+    async def _delete_stored_group(
+        self, external_group_id: str, what: str, forget: Callable[[str], Awaitable[None]],
+    ) -> bool:
+        """Delete a site or library with everything below it. True once PipesHub stores nothing of it, also when it
+        never did (a library the filters always left out); False when the delete failed and is owed to the next run, and
+        this run says so. A full sync only logs it: counted as unfinished it would not get the sweep that takes away the
+        access to the rest. It tries again at its end (``run_sync``).
+
+        ``forget`` drops its delta tokens before anything is deleted: once it is back, also after a removal that was cut
+        short or failed half-way, only a full listing brings back what was removed."""
+        await forget(external_group_id)
+        try:
+            stored = await self.data_entities_processor.get_record_group_by_external_id(
+                self.connector_id, external_group_id
+            )
+            if stored is None:
+                self.logger.debug(f"{external_group_id} is not stored; nothing to delete")
+                return True
+        except Exception as e:
+            # Not an answer that it is absent. The delete looks it up again, and retries or reports its own failure.
+            self.logger.debug(f"Could not look up {external_group_id} before deleting it: {type(e).__name__}")
+        reason = ""
+        problem: object = "not finished"
+        try:
+            if await self.data_entities_processor.on_record_group_deleted(external_group_id, self.connector_id):
+                return True
+        except Exception as e:
+            # The delete runs in its own transactions, so what it lets through (a conflict, a busy database) ended only
+            # those. Raised on, it would skip the caller's clean-up and every container after this one.
+            reason = f" ({type(e).__name__})"
+            problem = e
+        if self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+            self._health.skipped(f"removal of {what}", problem, part=external_group_id)
+            return False
+        self.logger.warning(f"Could not delete {external_group_id}{reason}; it is tried again on the next sync")
+        self._removal_unfinished.add(external_group_id)
+        return False
 
     async def _remove_filtered_out(
         self, tracker: ContainerTracker, excluded_ids: set[str], forget: Callable[[str], Awaitable[None]],
@@ -1621,12 +1761,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         and forgets one the filters include again, so a later exclusion deletes it again. ``forget`` drops the
         container's delta tokens, so including it again lists it in full instead of reading changes only. With
         ``seen``, the ones listed this run, one the listing left out stays remembered: only an inclusion forgets it.
+        One whose delete failed is not remembered as removed, so the next run deletes it again.
         """
         known = await tracker.known()
         removed = known & excluded_ids if seen is None else known - (seen - excluded_ids)
         for group_id in sorted(excluded_ids - removed):
-            await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id)
-            await forget(group_id)
+            if not await self._delete_stored_group(group_id, f"{group_id}, which the sync filters exclude", forget):
+                continue
             self.logger.debug(f"🗑️ Removed {group_id}: the sync filters exclude it")
             removed.add(group_id)
         await tracker.remember(removed)
@@ -1636,11 +1777,32 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             generate_record_sync_point_key(SharePointRecordType.DOCUMENT_LIBRARY.value, site_id, drive_id)
         )
 
+    def _read_with(self, site_id: str, saved: list[str] | None) -> tuple[list[str] | None, bool]:
+        """What the access of a site's items is written with besides their own permissions, and whether that moved since
+        ``saved``, which stands with a library's link: the tenant-wide claims the site's groups hold, "<group>:<claim>".
+        A claim is granted beside its group on each item that names the group (_site_group_permissions), and delta names
+        none of them when it joins or leaves the group, as when a team is made private. What this run could not read
+        counts as saved. A group made since the last run moves nothing: delta names the items it was granted on. One a claim was
+        saved for is none, also when the list of the site's groups lacked it and a role assignment made it count as new.
+        PERMISSION_MODEL_VERSION counts as well: under a new one each library is listed in full once. A run that withholds
+        grants leaves no mark and lists nothing for it: the first run that withholds none lists the library in full."""
+        if self._withheld:
+            return None, False
+        if site_id not in self._site_groups_read:
+            return saved, False
+        unread = self._unreadable_site_groups.get(site_id, set())
+        held = self._org_wide_site_groups.get(site_id, {})
+        now = {f"model:{PERMISSION_MODEL_VERSION}"} | {f"{group}:{claim}" for group in held.keys() - unread for claim in held[group]}
+        now |= {entry for entry in saved or [] if entry.partition(":")[0] in unread}
+        listed = self._listed_site_groups.get(site_id, {})
+        moved = saved is None or any(entry in saved or listed.get(entry.partition(":")[0], True) for entry in now ^ set(saved))
+        return sorted(now), moved
+
     async def _forget_site(self, site_id: str) -> None:
         tracker = ContainerTracker(self.drive_delta_sync_point, f"sharepoint-known-libraries/{site_id}")
         for drive_id in await tracker.known():
             await self._forget_library(site_id, drive_id)
-        await tracker.remember(set())
+        # They stay known: one that does not come back with the site is removed (_remove_deleted_libraries).
 
     async def _stored_record_groups(self, filters: dict, *, live_only: bool = False) -> dict[str, str | None]:
         """The stored record groups of this connector that match ``filters``, as external id to web URL. With
@@ -1661,13 +1823,16 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         return ContainerTracker(self.drive_delta_sync_point, FILTERED_SITES_SYNC_POINT_KEY, keep_on_full_sync=True)
 
     async def _keep_stored_record_group(self, external_group_id: str) -> None:
-        """Note a stored record group and all its records as seen by a full sync in progress.
+        """Note a stored record group and all its records as seen by a full sync in progress; not one that is gone at the
+        source and could not be removed (_delete_stored_group).
 
         Soft-deleted records too, so a restored item comes back with its edges. When they cannot be noted,
         the run is marked incomplete so nothing is unlinked.
         """
         try:
-            if self.data_entities_processor.full_sync_running(self.connector_id) is not True:
+            if self.data_entities_processor.full_sync_running(self.connector_id) is not True or self._lifts_limit:
+                return
+            if external_group_id in self._removal_unfinished:
                 return
             await self.data_entities_processor.note_kept_record_group(self.connector_id, external_group_id)
             page_size = KEPT_RECORDS_PAGE_SIZE
@@ -1686,13 +1851,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
     async def _remove_deleted_libraries(self, site_id: str, listed_drive_ids: set[str]) -> None:
         """Remove the libraries of a site that its last listing had and Graph now says are gone.
 
-        On a full sync, which forgets the remembered libraries, the stored ones stand in for them, and one
-        kept is noted kept.
+        A full sync forgets the remembered libraries: the stored ones stand in for them, in it or, when it could not list
+        the site, in the first run that can. In a full sync one kept is noted kept.
         """
         tracker = ContainerTracker(self.drive_delta_sync_point, f"sharepoint-known-libraries/{site_id}")
         known = await tracker.known()
         stored: dict[str, str | None] = {}
-        if self.data_entities_processor.full_sync_running(self.connector_id) is True:
+        if not known or self.data_entities_processor.full_sync_running(self.connector_id) is True:
             try:
                 stored = await self._stored_record_groups(
                     {"groupType": RecordGroupType.DRIVE.value, "parentExternalGroupId": site_id}
@@ -1700,15 +1865,22 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 known |= stored.keys()
             except Exception as e:
                 self._health.skipped(f"stored libraries of site {site_id}", e)
+                return  # nothing is remembered, so the next run asks again
         keep = set(listed_drive_ids)
         for drive_id in known - listed_drive_ids:
-            if await self._graph_says_gone(lambda d=drive_id: self.client.drives.by_drive_id(d).get()):
+            gone, drive = await self._graph_probe(lambda d=drive_id: self.client.drives.by_drive_id(d).get())
+            if gone:
                 self.logger.debug(f"🗑️ Library {drive_id} of site {site_id} is gone at the source; removing it")
-                await self.data_entities_processor.on_record_group_deleted(drive_id, self.connector_id)
+                if not await self._delete_stored_group(
+                    drive_id, f"library {drive_id}", lambda d: self._forget_library(site_id, d)
+                ):
+                    keep.add(drive_id)  # remembered, so the next run asks Graph and deletes again
             else:
                 keep.add(drive_id)
                 if not self._stored_library_filtered_out(stored.get(drive_id)):
                     await self._keep_stored_record_group(drive_id)
+                    if drive is None:
+                        self._health.skipped(f"library {drive_id}", UNANSWERED, source=True, part=drive_id)
         await tracker.remember(keep)
 
     def _stored_library_filtered_out(self, url: str | None) -> bool:
@@ -1728,7 +1900,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """
         drives = await self._list_site_drives(site_id)
         if drives is None:
-            self._health.skipped(f"libraries of site {site_id}", "listing failed", source=True)
+            self._health.skipped(f"libraries of site {site_id}", "listing failed", source=True, part=site_id)
             return
 
         listed_drive_ids = {drive.id for drive in drives if getattr(drive, 'id', None)}
@@ -1752,11 +1924,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 continue
 
             self._synced_drive_keys.add(match_key(drive_id))
+            await self._note_draft_settings(f"library/{drive_id}", await self._drive_draft_settings(drive_id, drive))
             drive_record_group = self._create_document_library_record_group(drive, site_id, internal_site_record_group_id)
             if drive_record_group:
                 drive_record_group.inherit_permissions, library_grants = await self._get_library_access(site_id, drive)
                 if library_grants is None:
-                    self._health.skipped(f"permissions of library {drive_id}", "unreadable", source=True)
+                    self._health.skipped(f"permissions of library {drive_id}", "unreadable", source=True, part=drive_id, access=True)
+                    if self._lifts_limit:
+                        drive_record_group.inherit_permissions, library_grants = False, []
                 drive_record_groups_with_permissions.append((drive_record_group, library_grants))
 
         await self._remove_filtered_out(
@@ -1769,8 +1944,16 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             await self.data_entities_processor.on_new_record_groups(drive_record_groups_with_permissions)
 
         for drive_record_group, _permissions in drive_record_groups_with_permissions:
-            async for item_tuple in self._process_drive_delta(site_id, drive_record_group.external_group_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
+            drive_id = drive_record_group.external_group_id
+            self._counted_left_out.clear()
+            await self._note_changed_rights(drive_id)
+            await self._note_rights_above(site_id, drive_id, inherits=drive_record_group.inherit_permissions)
+            async for item_tuple in self._process_drive_delta(site_id, drive_id, modified_after=modified_after, modified_before=modified_before, created_after=created_after, created_before=created_before):
                 yield item_tuple
+            async for item_tuple in self._read_owed_rights(site_id, drive_id):
+                yield item_tuple
+            self._library_scopes.pop(drive_id, None)  # the items of one library at a time
+        self._counted_left_out.clear()
 
     async def _drive_root_id(self, drive_id: str) -> str | None:
         """The id of a library's root folder item, read once per run (delta's order does not put it first)."""
@@ -1790,8 +1973,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return f"{drive_id}:root:{item.id}"
         return item.id
 
-    async def _process_drive_delta(self, site_id: str, drive_id: str, modified_after: Optional[datetime] = None, modified_before: Optional[datetime] = None, created_after: Optional[datetime] = None, created_before: Optional[datetime] = None) -> AsyncGenerator[Tuple[FileRecord, List[Permission], RecordUpdate], None]:
-        """Items of one library changed since its delta token, or all of them when there is none.
+    async def _process_drive_delta(self, site_id: str, drive_id: str, modified_after: Optional[datetime] = None, modified_before: Optional[datetime] = None, created_after: Optional[datetime] = None, created_before: Optional[datetime] = None, *, everything: bool = False) -> AsyncGenerator[Tuple[FileRecord, List[Permission], RecordUpdate], None]:
+        """Items of one library changed since its delta token, or all of them: when there is none, or with ``everything``.
 
         After every page it yields DRIVE_CHECKPOINT; the consumer stores what it has before the token is
         saved. A page that could not be read or stored leaves the stored token where it was, so the next
@@ -1805,8 +1988,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         )
         root_url = f"https://graph.microsoft.com/v1.0/sites/{self._construct_site_url(site_id)}/drives/{drive_id}/root/delta"
         sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
-        delta_url = None if self._rewrite_all_items or self._created_by_relist else (
-            (sync_point.get('deltaLink') or sync_point.get('nextLink')) if sync_point else None
+        filters = uuid.uuid5(uuid.NAMESPACE_OID, self._created_by.key() + self._folder_scope.key()).hex
+        delta_url = None if everything or (self._created_by_relist or self._folder_scope_new) and (sync_point or {}).get('filters') != filters else (
+            (sync_point.get('nextLink') or sync_point.get('deltaLink')) if sync_point else None
         )
         if delta_url:
             parsed_url = urllib.parse.urlparse(delta_url)
@@ -1817,11 +2001,15 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if await self._drive_root_id(drive_id) is None:
             # Without the root's id, the items at the top of the library can't be placed under it, and
             # stored ones would be moved under a placeholder; the library waits for the next run.
-            self._health.skipped(f"root folder of library {drive_id}", "unreadable", source=True)
+            self._health.skipped(f"root folder of library {drive_id}", "unreadable", source=True, part=drive_id)
             return
         users = await self.data_entities_processor.get_all_active_users()
-        # Only a listing that starts without a token in this very run sees every item.
+        # Only a listing that starts without a token in this very run sees every item, and so says what is gone. No page of it is
+        # saved: cut, it starts over. What is gone, or changes on the pages before the cut, no later page names.
         listing_everything = delta_url is None
+        # A list of changes keeps the link at which it began beside the page it has come to. Cut, it goes on from the page. Read to
+        # its end with something in it that could not be read, it starts over, and so names what changed since on any of its pages.
+        began, went_on = (sync_point or {}).get('deltaLink'), bool(delta_url and (sync_point or {}).get('nextLink'))
         listed: set[str] = set()
         resynced = False
         # An item that could not be processed keeps the token where it was, so the next run reads it
@@ -1848,6 +2036,19 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         dates: dict[str, Any] = {"modified_after": modified_after, "modified_before": modified_before,
                                  "created_after": created_after, "created_before": created_before}
         restores = below.restores
+        read_with, moved = self._read_with(site_id, (sync_point or {}).get('readWith'))
+        # What the last full listing could not read, or held back, is owed: how often it was listed for that, and when. Each of
+        # the next runs lists the library again, up to the fifth time, then one a day: a file refused for good must not have its
+        # library listed every hour for ever.
+        # Numbers only, and the draft settings it was listed under in a field of their own: Neo4j stores no list of two kinds.
+        tries, last, folder_unread = ([*((sync_point or {}).get('owed') or ()), 0, 0, 0])[:3]
+        due = site_id in self._site_groups_read and tries and (tries < 5 or not 0 <= get_epoch_timestamp_in_ms() - last < 86_400_000)
+        # Changed draft settings may have changed what readers see of every file, also in a library that is owed a listing: at once,
+        # unless its last one was read under these settings.
+        drafts_key = f"library/{drive_id}"
+        drafts_moved = drafts_key in self._drafts_changed and not (tries and (sync_point or {}).get('owedDrafts') == self._drafts_changed[drafts_key])
+        # Everything is listed as well: after the changes, whose link stays saved, marked None, until it is through.
+        again = bool(moved or due or drafts_moved) and not listing_everything
 
         while url:
             try:
@@ -1861,20 +2062,32 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # The run's summary names only the first few parts: the library gets its own line.
                 error_class.log_failure(self.logger, "sharepoint.library_changes_unread", e, level=logging.WARNING,
                                         include_error_text=False, drive_id=drive_id)
-                self._health.skipped(f"changes of library {drive_id}", e)
+                self._health.skipped(f"changes of library {drive_id}", e, part=drive_id)
                 return
 
-            page_items = result.get('drive_items', [])
+            # A deleted folder last: it takes what is stored under it along, and what was moved out of it is moved
+            # first. An item listed twice is what it was listed as last.
+            page_items = sorted(
+                {item.id: item for item in result.get('drive_items', []) if getattr(item, 'id', None)}.values(),
+                key=lambda item: getattr(item, 'deleted', None) is not None and getattr(item, 'file', None) is None,
+            )
+            if (scope := self._library_scopes.get(drive_id)) and not (listed and result.get('next_link')):
+                # Which items have permissions of their own is read after the first answer that names any: one that got or lost them
+                # just before is named now and never again. Once more after the last, which names what changed while pages were read.
+                self._library_scopes[drive_id] = scope = replace(scope, unique_items=None, inheriting_items=set())
+            children_named = Counter(
+                getattr(getattr(item, 'parent_reference', None), 'id', None) for item in page_items
+                if getattr(item, 'deleted', None) is None
+            )
             if filtered:
                 # Delta's order puts no folder before what is in it, so the whole page places its items.
                 for item in page_items:
                     places.saw(drive_id, item)
             for item in page_items:
-                if not getattr(item, 'id', None):
-                    continue
                 external_id = self._delta_external_id(item, drive_id)
                 listed.add(external_id)
                 restores.pop(external_id, None)  # where it was listed last decides
+                below.gone.discard(external_id)
                 # Processed again when a listing wrote it in this run: a sharing-only change leaves the eTag alone,
                 # and only this read of its permissions sees one made after the listing.
                 below.seen.add(external_id)
@@ -1882,19 +2095,28 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     if filtered and getattr(item, 'deleted', None) is None and await self._left_out_by_folder_filter(
                         item, drive_id, places, found_outside, below
                     ):
+                        self._passed_over(item, drive_id, "folder")
                         below.left_out.add(external_id)
                         continue
                     below.left_out.discard(external_id)
                     if await self._left_out_by_created_by(item, drive_id):
+                        self._passed_over(item, drive_id, "created_by")
                         continue
-                    record_update = await self._process_drive_item(item, site_id, drive_id, users, **dates)
+                    record_update = await self._process_drive_item(item, site_id, drive_id, users, **dates, in_full=listing_everything)
                     list_below = (
-                        filtered and not listing_everything and not relist and record_update is not None
-                        and await self._may_hold_unlisted_records(item, drive_id, record_update, places, stored_places)
+                        not listing_everything and not relist and record_update is not None
+                        and await self._may_hold_unlisted_records(
+                            item, drive_id, record_update, places, stored_places, children_named[item.id],
+                        )
                     )
+                except Gone:
+                    listed.discard(external_id)
+                    below.gone.add(external_id)
+                    continue
                 except Exception as item_error:
-                    self._health.skipped(f"item {item.id} of library {drive_id}", item_error)
+                    self._health.skipped(f"item {item.id} of library {drive_id}", item_error, part=drive_id)
                     item_failed = True
+                    below.failed(external_id, item)
                     if isinstance(item_error, KeptPathMoved) and not relist:
                         # A page before this one may hold the folder now above it, and its token may be saved.
                         relist = True
@@ -1905,6 +2127,22 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 if record_update is None:
                     continue
                 if list_below:
+                    record = record_update.record
+                    first = not filtered and record_update.permissions_known and not (
+                        record.rewrite_permissions is True and record.inherit_permissions is True
+                    )
+                    if first:
+                        # The folder first: what was moved into it is not away meanwhile. Without its eTag, so that a run
+                        # that stops, or cannot write all that is in it, leaves it to be listed again. The eTag follows as a
+                        # metadata update, which sends no second message.
+                        with_etag = RecordUpdate(
+                            record=record.model_copy(), is_new=False, is_updated=True, is_deleted=False,
+                            metadata_changed=True, content_changed=False, permissions_changed=False,
+                        )
+                        record.external_revision_id = None
+                        yield self._to_write(record_update)
+                        yield DRIVE_CHECKPOINT
+                        record_update = with_etag
                     listing = _Listing()
                     async for written in self._list_below(
                         item, site_id, drive_id, users, places, found_outside, listed, below, unreadable_noted,
@@ -1915,36 +2153,58 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         # Before the folder is written: a run that stops after the write still lists the library in
                         # full. What was not listed is missing until then, so the run is not complete.
                         relist = True
-                        self._health.skipped(f"what is under folder {item.id} of library {drive_id}", "not listed", source=True)
+                        self._health.skipped(f"what is under folder {item.id} of library {drive_id}", "not listed", source=True, part=drive_id)
                         await self._forget_library(site_id, drive_id)
                     elif listing.failed:
-                        # The folder is written only after what is under it: left unwritten, it is listed again by
-                        # the next run, which reads this page again.
+                        # Written without its eTag, here or above: the next run, which reads this page again, lists it again.
                         item_failed = True
-                        await self._keep_unwritten(external_id, found_outside, below)
-                        continue
+                        if first:
+                            continue
+                        record.external_revision_id = None
                     else:
                         # Stored before the folder: a run that stops between leaves it a stand-in, listed again.
                         yield DRIVE_CHECKPOINT
                 if not record_update.permissions_known:
                     item_failed = True
+                    below.failed(external_id, item)
                     if drive_id not in unreadable_noted:
                         unreadable_noted.add(drive_id)
-                        self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True)
+                        self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True, part=drive_id)
+                elif record_update.record is not None and not record_update.record.inherit_permissions:
+                    self._rights_read.add(external_id)
                 if below.holds_restore(external_id, record_update):
                     continue
+                if list_below and restores:
+                    # Written before a restore in it, which waits for the end of the run: without its eTag, the next run
+                    # lists it again.
+                    record_update.record.external_revision_id = None
                 written = self._to_write(record_update)
                 if written is not None:
                     yield written
                 await asyncio.sleep(0)
 
             yield DRIVE_CHECKPOINT
+            await self._note_left_out(drive_id)
+            if any(getattr(item, 'deleted', None) is not None and getattr(item, 'file', None) is None for item in page_items):
+                # A deleted folder took what was stored under it along, also what earlier pages named: a folder that was
+                # moved out of it, and is named on a later page, lists that again.
+                below.seen.clear()
+                below.folders.clear()
+            if below.gone:
+                # Not left to the change list that names the deletion: until then they would open as they are stored. A listing
+                # takes out at its end what it did not list, so what a later page names is moved first.
+                for external_id in below.gone:
+                    if not listing_everything and not await self._is_in_another_library(external_id, drive_id):
+                        yield (None, [], self._page_removed(external_id))
+                below.seen.clear()
+                below.folders.clear()
+                below.gone.clear()
             if self._created_by_outside and not await self._remove_left_out_by_created_by():
                 # Delta reports these changes again from the token kept, and what is left goes then. The run says it
                 # is not complete: a file the filter leaves out is still stored.
                 item_failed = True
                 self._health.skipped(
-                    f"removal of files the Created by filter leaves out in library {drive_id}", "not all removed",
+                    f"removal of files the Created by filter leaves out in library {drive_id}", "not all removed", part=drive_id,
                 )
             # A folder kept only as it holds a chosen one (PASS_THROUGH, under In) and moved may hold what is now out
             # of scope: the removal looks below it too.
@@ -1976,31 +2236,102 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     # A delete the store refuses again would make every run a full listing: the run says so.
                     self._health.skipped(
                         f"removal of records the folder filter leaves out in library {drive_id}",
-                        f"{removal.failed} not removed",
+                        f"{removal.failed} not removed", part=drive_id,
                     )
             found_outside = {
                 external_id: entry for external_id, entry in found_outside.items()
                 if self._folder_scope.outcome(entry[1]) is ScopeOutcome.UNKNOWN
             }
             next_link = result.get('next_link')
+            applied = None if self._created_by.held or self._created_by_unfinished else filters
+            if self._folder_scope_held:  # a library listed now was listed without it; the changes of an hour leave the mark
+                applied = None if listing_everything else applied and (sync_point or {}).get('filters')
             if next_link:
-                if not item_failed and not relist and not restores:
-                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": next_link, "deltaLink": None})
+                if not item_failed and not relist and not restores and not listing_everything:
+                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": next_link, "deltaLink": began, "filters": applied, "readWith": None if again else self._read_with(site_id, read_with)[0]})
                 url = next_link
                 continue
+            unanswered = 0
             if listing_everything:
-                await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
-                    drive_id, listed, lambda external_id: self._probe_unlisted_drive_item(drive_id, external_id)
+                unanswered = await DriveReconciler(self.data_entities_processor, self.connector_id, self.logger).remove_unlisted(
+                    drive_id, listed, lambda external_id: self._probe_unlisted_drive_item(drive_id, external_id), keep=not self._lifts_limit
                 )
+                if unanswered:
+                    self._health.skipped(f"{unanswered} stored item(s) of library {drive_id}", UNANSWERED, source=True, part=drive_id)
             if listing_everything and not item_failed:
                 await self._remove_root_placeholder(drive_id)
-            if not item_failed and not relist:
+            if tries and not again and not listing_everything:  # only now: a changed filter or a refused link lists it in full, too
+                log_event(self.logger, "sharepoint.library_owed", drive_id=drive_id, tries=tries)
+                self._health.owed.add(drive_id)
+                self._health.access_unread |= {drive_id} if folder_unread else set()
+            if restores and not relist and not again:  # a second listing first reads the folders above them again
+                for external_id in await self._may_return(site_id, drive_id, below):
+                    yield self._to_write(restores.pop(external_id))
+                yield DRIVE_CHECKPOINT
                 if restores:
-                    self._held_restores += [self._to_write(record_update) for record_update in restores.values()]
-                    self._held_delta_links[sync_point_key] = result.get('delta_link')
-                else:
-                    await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link')})
+                    log_event(self.logger, "sharepoint.restores_held", level=logging.WARNING, drive_id=drive_id, held=len(restores))
+            # A listing of everything keeps them with a file in it that could not be read, too: a file is fetched only under
+            # settings that were kept, and until then it is missing from search or found there by its old text.
+            if not relist and (listing_everything or not item_failed and drafts_key not in self._drafts_changed):
+                library = self.__dict__.get('_drive_libraries', {}).get(drive_id)  # read with the settings, if at all
+                await self._keep_draft_settings(drafts_key, library[1] if library else None)
+            if everything and not relist and (item_failed or restores):
+                # It came to its end, so it is not repeated every hour for the items it could not read or holds back. They keep what
+                # they had, and the link stays where the changes left it: an item they name is asked for in every run. A folder among
+                # them still names who it did: what comes back in this library waits for the next listing.
+                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"readWith": self._read_with(site_id, read_with)[0], "owed": [tries + 1, get_epoch_timestamp_in_ms(), int(bool(below.unread_folders))], "owedDrafts": self._drafts_listed_under(drafts_key)})
+            if not item_failed and not relist and not restores:
+                # Asked again: a group read meanwhile (_store_new_group) may hold a claim, too.
+                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None, "deltaLink": result.get('delta_link'), "filters": applied, "readWith": None if again else self._read_with(site_id, read_with)[0], **({"owed": [tries + 1, get_epoch_timestamp_in_ms(), 0] if unanswered else None, "owedDrafts": self._drafts_listed_under(drafts_key) if unanswered else None} if listing_everything else {})})
+                if went_on and not listing_everything and not again:  # what changed since it was cut, on the pages before that, too
+                    went_on, began, url = False, result.get('delta_link'), result.get('delta_link')
+                    listed.clear()  # which items have permissions of their own is read after its first answer, too
+                    continue
+            elif began and not relist and not listing_everything:
+                await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"nextLink": None})
             url = None
+
+        if again:
+            await self.drive_delta_sync_point.update_sync_point(sync_point_key, sync_point_data={"readWith": None, **({"owed": None, "owedDrafts": None} if moved or drafts_moved else {})})
+            async for written in self._process_drive_delta(site_id, drive_id, **dates, everything=True):
+                yield written
+
+    async def _is_in_another_library(self, external_id: str | None, drive_id: str) -> bool:
+        """Whether an item, or a folder it is in, is stored in another library by now. It keeps its id there, and what is in a folder that
+        moved may still be filed under the old library."""
+        passed: set[str] = set()
+        while external_id and external_id not in passed:
+            passed.add(external_id)
+            stored = await self.data_entities_processor.get_record_by_external_id(self.connector_id, external_id, raise_on_error=True)
+            if stored is None:
+                return False
+            if stored.external_record_group_id not in (None, drive_id):
+                return True
+            external_id = stored.parent_external_record_id
+        return False
+
+    def _access_read(self, *parts: str) -> bool:
+        """Whether this run read who may open these sites and libraries, with the people in the groups named there."""
+        return not self._health.everywhere and self._health.access_unread.isdisjoint(parts)
+
+    async def _may_return(self, site_id: str, drive_id: str, below: _ListedBelow) -> list[str]:
+        """The restores of a library that may be written: what gives access to them was read in this run, which is the site,
+        the library, the groups named there and the folders above. What was not read may still name somebody taken off at
+        the source. The others stay in the trash and no link is saved past them: the next run finds them again."""
+        if not self._access_read(site_id, drive_id):
+            return []
+        if not below.unread_folders:
+            return list(below.restores)
+
+        async def stored(external_id: str) -> Record | None:
+            if external_id in below.restores:  # where it is now, not where it was when it went
+                return below.restores[external_id].record
+            return await self.data_entities_processor.get_record_by_external_id(self.connector_id, external_id, raise_on_error=True)
+
+        places = FolderPlaces(stored, lambda *_: asyncio.sleep(0), self.logger)  # nothing is asked at the source
+        unread = {match_key(folder_value(drive_id, folder)) for folder in below.unread_folders}
+        return [external_id for external_id, update in below.restores.items()
+                if unread.isdisjoint((await places.place_record(update.record)).parents)]
 
     def _parent_external_id(self, item: DriveItem, drive_id: str) -> str | None:
         """The external id of the item's parent record. Delta never returns parentReference.path, so a child
@@ -2041,16 +2372,24 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             return Unlisted.OUT_OF_SCOPE
         if item is not None and not self._created_by.held and self._created_by.outcome(item) is ScopeOutcome.SKIP:
             return Unlisted.OUT_OF_SCOPE
-        return Unlisted.KEPT
+        return Unlisted.UNREAD if item is None else Unlisted.KEPT
 
     def _drive_item_out_of_scope(self, item: DriveItem, filters: FilterCollection | None = None) -> bool:
         """Whether the sync filters (dates, extensions) exclude the item, or it is a file with no extension.
 
         ``filters`` are the run's own unless given (a reindex passes the saved ones)."""
         is_root = getattr(item, 'root', None) is not None
+        name = getattr(item, 'name', None) or ''
         return not self._pass_drive_date_filters(item, filters) or not self._pass_extension_filter(item, filters) or (
-            getattr(item, 'folder', None) is None and not is_root and '.' not in (getattr(item, 'name', None) or '')
+            getattr(item, 'folder', None) is None and not is_root and ('.' not in name or name.endswith('.'))
         )
+
+    def _passed_over(self, item: DriveItem, drive_id: str, reason: str | None) -> None:
+        """A listed item that is not synced: nothing is read for it, and a file a filter (``reason``) left out is counted once."""
+        self._metadata_reader().skip(drive_id, item.id)
+        if reason and getattr(item, 'file', None) is not None and item.id not in self._counted_left_out:
+            self._counted_left_out.add(item.id)
+            self.progress.note_filtered(reason)
 
     # ---- the folder filter (folder_ids) ------------------------------------------------------------------------
 
@@ -2118,7 +2457,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     not_found.append((position, value.strip()))
                 else:
                     unread = True
-                    self._health.skipped(f"entry {position} of the folder filter", e)
+                    self._health.skipped(f"entry {position} of the folder filter", e, part="")
                 continue
             if (getattr(item, 'folder', None) is None and getattr(item, 'root', None) is None) or not self._names_item(
                 drive_id, item_id, item
@@ -2147,10 +2486,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         )
 
     async def _site_filter_held(self) -> bool:
-        """Whether the site filter holds this run: under In, an entry names no site the discovery found. A held filter
-        removes nothing, as a folder filter with an entry not found does (``_folder_filter_held``): a mistyped or
-        deleted site would otherwise remove every other site. The admin is told once which entries were not found,
-        after a complete discovery; an incomplete one holds without telling, as the run reports what it missed."""
+        """Whether the site filter holds this run: under In, an entry names no site the discovery found, nor a known one it
+        could not read. A held filter removes nothing, as a folder filter with an entry not found does
+        (``_folder_filter_held``): a mistyped or deleted site would otherwise remove every other site. The admin is told
+        once which entries were not found, after a complete discovery; an incomplete one holds without telling, as the
+        run reports what it missed."""
         site_filter = self.sync_filters.get(SyncFilterKey.SITE_IDS)
         operator = site_filter.get_operator() if site_filter is not None else None
         under_in = (
@@ -2159,7 +2499,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         )
         # Cleared, or not In: nothing is missing, so the notice is reset and a later In tells its entries again.
         not_found = [(position, str(value)) for position, value in enumerate(site_filter.value, start=1)
-                     if value not in self._discovered_site_ids] if under_in else []
+                     if value not in self._discovered_site_ids | self._unread_site_ids] if under_in else []
         complete = getattr(self, '_discovery_complete', False)
         if complete:
             await self._tell_sites_not_found(not_found)
@@ -2192,6 +2532,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             self._health.skipped("stored sites", e)
             return []
+        for site_id in sorted((self._filtered_out_site_ids & self._unread_site_ids & stored.keys()) - removed):
+            self._health.skipped(f"site {site_id}", UNANSWERED, source=True, part="")  # locked: it cannot sync, and stays open to whom it was
         return [site for site in self._filtered_out_sites if site.id in stored and site.id not in removed]
 
     def _folders_not_found_path(self) -> str:
@@ -2331,10 +2673,17 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
     async def _may_hold_unlisted_records(
         self, item: DriveItem, drive_id: str, record_update: RecordUpdate, places: FolderPlaces,
-        stored_places: FolderPlaces,
+        stored_places: FolderPlaces, children_named: int = 0,
     ) -> bool:
         """Whether a folder delta places in scope may hold what was never synced, which delta does not report.
 
+        Without a folder filter, that is one written as new, or stored only as a stand-in, unless the same page names
+        all its children (``children_named``), as it does for one just made: it was restored, or moved out of a
+        folder whose deletion took what was stored under it.
+
+        With or without one, so may one stored without its eTag: a restore in it was held when it was written.
+
+        With one:
         - One written as new may have been moved out of an excluded folder.
         - So may one stored only as a stand-in: something under it was written before it.
         - So may one stored under an excluded folder: a run that held the filter wrote it there, and left out what
@@ -2352,6 +2701,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         ):
             return False
         scope = self._folder_scope
+        if scope.is_everything:
+            children = getattr(folder, 'child_count', None)
+            if children is not None and children_named >= children:
+                return False
+            stored = None if record_update.is_new else await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, item.id, raise_on_error=True
+            )
+            return stored is None or stored.is_placeholder or stored.external_revision_id is None
         now = scope.outcome(await places.place_item(drive_id, item))
         if not now.in_scope:
             # Written where the filter leaves it out, while the filter holds: what is under it stays out too.
@@ -2361,7 +2718,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         stored = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, item.id, raise_on_error=True
         )
-        if stored is None or stored.is_placeholder or stored.is_deleted:
+        if stored is None or stored.is_placeholder or stored.is_deleted or stored.external_revision_id is None:
             # In the trash, what was under it may be too: the listing writes it back.
             return True
         before = scope.outcome(await stored_places.place_record(stored))
@@ -2410,16 +2767,24 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     listed.add(external_id)
                     below.seen.add(external_id)
                     try:
-                        if await self._left_out_by_folder_filter(child, drive_id, places, found_outside, below):
+                        if not self._folder_scope.is_everything and await self._left_out_by_folder_filter(
+                            child, drive_id, places, found_outside, below
+                        ):
+                            self._passed_over(child, drive_id, "folder")
                             below.left_out.add(external_id)
                             continue
                         below.left_out.discard(external_id)
                         if await self._left_out_by_created_by(child, drive_id):
+                            self._passed_over(child, drive_id, "created_by")
                             continue
                         record_update = await self._process_drive_item(child, site_id, drive_id, users, **dates)
+                    except Gone:
+                        below.gone.add(external_id)
+                        continue
                     except Exception as item_error:
-                        self._health.skipped(f"item {child.id} of library {drive_id}", item_error)
+                        self._health.skipped(f"item {child.id} of library {drive_id}", item_error, part=drive_id)
                         listing.failed = True
+                        below.failed(external_id, child)
                         await self._keep_unwritten(external_id, found_outside, below)
                         continue
                     if getattr(child, 'package', None) is not None or (
@@ -2431,9 +2796,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         continue
                     if not record_update.permissions_known:
                         listing.failed = True
+                        below.failed(external_id, child)
                         if drive_id not in unreadable_noted:
                             unreadable_noted.add(drive_id)
-                            self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True)
+                            self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True, part=drive_id)
                     if below.holds_restore(external_id, record_update):
                         continue
                     written = self._to_write(record_update)
@@ -2971,10 +3337,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 (outside if applied else unsure).add(record.id)
         return SyncFilterCheck(frozenset(outside), frozenset(unsure))
 
-    async def _process_drive_item(self, item: DriveItem, site_id: str, drive_id: str, users: List[AppUser], modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None, *, sync_filters: FilterCollection | None = None) -> Optional[RecordUpdate]:
+    async def _process_drive_item(self, item: DriveItem, site_id: str, drive_id: str, users: List[AppUser], modified_after: Optional[str] = None, modified_before: Optional[str] = None, created_after: Optional[str] = None, created_before: Optional[str] = None, *, sync_filters: FilterCollection | None = None, in_full: bool = False) -> Optional[RecordUpdate]:
         """What a delta item means for its record. Raises when it can't be told, so the run does not move
         past it; None when the item is out of scope and nothing is stored for it. ``sync_filters`` are the run's
-        own unless given.
+        own unless given. ``in_full``: the item's library is being listed whole, so its files' fields are read many at a time.
 
         An item that inherits stores no grants of its own: it reaches its folder's, and the library's and
         the site's through them, so a grant removed above it is gone for it too. Only an item with its own
@@ -2987,6 +3353,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         external_record_id = self._delta_external_id(item, drive_id)
 
         if getattr(item, 'deleted', None) is not None:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_record_id, raise_on_error=True
+            )
+            if stored is not None and stored.external_record_group_id not in (None, drive_id):
+                # An item keeps its id when it moves to another library, and the library it left names it as deleted.
+                return None
             return RecordUpdate(record=None, external_record_id=external_record_id, is_new=False, is_updated=False,
                                 is_deleted=True, metadata_changed=False, content_changed=False,
                                 permissions_changed=False)
@@ -2995,6 +3367,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self.connector_id, external_record_id
         )
         if self._drive_item_out_of_scope(item, sync_filters):
+            # A file with no extension is never synced, whatever the filters: it is not counted as left out by one.
+            self._passed_over(item, drive_id, "date" if not self._pass_drive_date_filters(item, sync_filters)
+                              else None if self._pass_extension_filter(item, sync_filters) else "extension")
             if existing_record:
                 # The item is still there but no longer in the sync's scope (a rename to an excluded
                 # extension, say): it leaves PipesHub like a deleted one.
@@ -3002,6 +3377,35 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                                     is_updated=False, is_deleted=True, metadata_changed=False,
                                     content_changed=False, permissions_changed=False)
             return None
+
+        revision, shown = getattr(item, 'e_tag', None), CURRENT
+        hides_drafts = reread = False
+        if getattr(item, 'file', None) is not None and not is_root:
+            drafts_key = f"library/{drive_id}"
+            reread = drafts_key in self._drafts_changed
+            hides_drafts = DraftState.library(await self._drive_draft_settings(drive_id)).may_hide_drafts
+        if hides_drafts:
+            # For every file named: to publish it or take it back leaves its eTag as it was.
+            try:
+                shown = await self._shown_file_version(drive_id, revision, drafts_key=drafts_key)
+            except Exception as e:
+                # SharePoint's "not found" may also mean the site's address: Graph tells whether the file is meant.
+                if error_class.classify_error(e) != "not_found" or not (await self._graph_probe(
+                    self.client.drives.by_drive_id(drive_id).items.by_drive_item_id(item_id).get
+                ))[0]:
+                    raise
+                if existing_record is not None and existing_record.external_record_group_id not in (None, drive_id):
+                    return None  # it moved there, or that library's own changes name its deletion
+                shown = None
+            if shown is None:
+                self._metadata_reader().skip(drive_id, item_id)
+                # SharePoint shows readers nothing of a file that is not published, not even its name.
+                if existing_record:
+                    return RecordUpdate(record=None, external_record_id=external_record_id, is_new=False,
+                                        is_updated=False, is_deleted=True, metadata_changed=False,
+                                        content_changed=False, permissions_changed=False)
+                return None
+            revision = self._shown_revision(revision, shown)
 
         # One the connector put in the trash (a filter left it out, say) is written again as new, so the save restores
         # it: an unchanged eTag would otherwise only rewrite its grants, and it would stay in the trash.
@@ -3013,11 +3417,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if existing_record and not restoring:
             # A parent that moved without the item changing: records written before the library's root
             # folder was recognised in delta hang under a placeholder of the root's bare id.
-            if existing_record.external_revision_id != getattr(item, 'e_tag', None) or (
+            if existing_record.external_revision_id != revision or (
                 existing_record.parent_external_record_id != self._parent_external_id(item, drive_id)
-            ):
+            ) or existing_record.external_record_group_id not in (None, drive_id):
                 metadata_changed = True
                 is_updated = True
+            if reread or (hides_drafts and existing_record.external_revision_id != revision):
+                # What readers see can change while the bytes do not: a publish, new draft settings.
+                content_changed = is_updated = True
             if getattr(item, 'file', None) and getattr(item.file, 'hashes', None):
                 current_hash = getattr(item.file.hashes, 'quick_xor_hash', None)
                 # The lookup above returns a base Record, which has no file hashes. If the file
@@ -3035,9 +3442,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             access: tuple[bool, list[Permission]] | None = (True, [])
         else:
             access = await self._drive_item_access(item, drive_id, site_id)
-        if access is None and (is_new or not is_updated):
+        if access is None and (is_new or existing_record.is_placeholder or not is_updated or self._lifts_limit):
             # Nothing can be written without its permissions: a new item would be stored with the
-            # wrong access, and an unchanged one has nothing else to write.
+            # wrong access, and an unchanged one has nothing else to write. A stand-in counts as new:
+            # its link to the library is ours, not SharePoint's answer.
             return RecordUpdate(record=None, external_record_id=external_record_id, is_new=is_new,
                                 is_updated=False, is_deleted=False, metadata_changed=False, content_changed=False,
                                 permissions_changed=False, permissions_known=False)
@@ -3045,10 +3453,17 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         file_record = await self._create_file_record(item, drive_id, existing_record)
         if not file_record:
             raise RuntimeError(f"item {item_id} could not be mapped to a record")
+        file_record.external_revision_id = revision
         held = held_metadata(existing_record)
-        fields = await self._metadata_reader().fields_for(
-            drive_id, item_id, held, changed=file_record.is_file and (is_new or is_updated)
-        )
+        # Read again from the source only with the version readers see: the current item may be a draft.
+        if hides_drafts and not (is_new or is_updated):
+            fields = held
+            self._metadata_reader().skip(drive_id, item_id)
+        else:
+            fields = await self._metadata_reader().fields_for(
+                drive_id, item_id, held, changed=file_record.is_file and (is_new or is_updated),
+                version=None if shown == CURRENT else shown, revision=getattr(item, 'e_tag', None) if in_full else None,
+            )
         # A restore stays a new write: the metadata update path would leave the item in the trash.
         if apply_source_metadata(file_record, existing_record, fields) and not restoring:
             is_updated = True
@@ -3058,6 +3473,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             file_record.inherit_permissions = await self._inheritance_when_unreadable(
                 CollectionNames.RECORDS.value, existing_record.id
             )
+            file_record.adds_permissions = True
             permissions: list[Permission] = []
         else:
             file_record.inherit_permissions, permissions = access
@@ -3065,6 +3481,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # full sync's first write.
             if restoring:
                 file_record.rewrite_permissions = True
+            elif existing_record and not is_root and not file_record.is_file:
+                await self._note_folder_rights(file_record, drive_id, permissions)
 
         return RecordUpdate(
             record=file_record,
@@ -3428,7 +3846,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 weburl=getattr(list_obj, 'web_url', None),
                 parent_external_record_id=site_id,
                 external_record_group_id=site_id,
-                semantic_metadata=metadata
+                semantic_metadata=metadata,
+                authored_by=source_person(getattr(list_obj, 'created_by', None)),
+                last_modified_by=source_person(getattr(list_obj, 'last_modified_by', None)),
             )
 
         except Exception as e:
@@ -3641,7 +4061,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 self.logger.debug(f"🗑️ Page {record.record_name} is gone at the source; removing it")
                 await self.data_entities_processor.on_record_deleted(record_id=record.id)
             elif source_page is None or self._page_in_scope(source_page, site_url):
-                self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
+                if not self._lifts_limit:
+                    self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
+                if source_page is None or self._lifts_limit:
+                    self._health.skipped(f"page {record.record_name}", UNANSWERED, source=True, part="")
             elif not record.is_deleted:
                 await self._handle_record_updates(self._page_removed(record.external_record_id))
 
@@ -3708,10 +4131,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """The site's pages: new and changed ones (by eTag), and deletions once the listing is complete."""
         pages = await self._list_site_pages(site_id)
         if pages is None:
-            self._health.skipped(f"pages of site {site_id}", "listing failed", source=True)
+            self._health.skipped(f"pages of site {site_id}", "listing failed", source=True, part=site_id)
             return
 
-        pages_scope = await self._get_site_pages_scope(site_id)
+        # A site without a page library has no pages either, and SharePoint's 404 for it is no failure.
+        pages_scope = await self._get_site_pages_scope(site_id) if pages else None
+        # As the page permissions are read (_get_site_pages_scope): through the site the run listed.
+        pages_web = (getattr(self.site_cache.get(site_id), 'site_url', None) or '').rstrip('/') if pages else ''
+        drafts_key = f"pages/{site_id}"
+        pages_list = self._page_library_url(pages_web) if pages_web else None
+        pages_drafts = await self._library_draft_settings(pages_list)
+        await self._note_draft_settings(drafts_key, pages_drafts)
+        pages_state = DraftState.library(pages_drafts)
         listed: set[str] = set()
         pages_processed_count = 0
         for page in pages:
@@ -3730,25 +4161,58 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # One the connector put in the trash comes back as new (``_process_drive_item``).
             restoring = self._in_connector_trash(existing_record)
             is_new = existing_record is None or restoring
-            is_updated = (
-                bool(existing_record) and not restoring
-                and existing_record.external_revision_id != getattr(page, 'e_tag', None)
+            revision = getattr(page, 'e_tag', None)
+            if pages_state.may_hide_drafts and not (
+                # With the settings unread, a page that did not change waits for the run that reads them.
+                pages_drafts is None and existing_record is not None and not restoring
+                and existing_record.external_revision_id == revision
+            ):
+                # In every run: to publish a page or take it back leaves its eTag as it was.
+                published = published_as_listed(getattr(page, 'publishing_state', None))
+                shown, shown_title = CURRENT if published else None, None
+                # The listing may call a page published that waits for approval, and cannot say that readers see drafts here.
+                if published is None or pages_drafts is None or (published and pages_state.approval is not False):
+                    try:
+                        shown, shown_title = await self._shown_page_version(pages_web, page_id, drafts_key=drafts_key)
+                    except Exception as e:
+                        if error_class.classify_error(e) == "not_found" and pages_scope is not None:
+                            listed.discard(page_id)  # the library is there, the page is not (_remove_deleted_pages)
+                            continue
+                        self._health.skipped(f"draft state of page {page_name}", e, part=site_id)
+                        continue
+                if shown is None:
+                    # Not published: SharePoint shows readers nothing of it (as a file, _process_drive_item).
+                    if existing_record is not None and not existing_record.is_deleted:
+                        yield (None, [], self._page_removed(page_id))
+                    continue
+                if shown != CURRENT:
+                    page.title = shown_title  # the listing gives the draft's; without one the page goes by its file name
+                revision = self._shown_revision(revision, shown)
+            is_updated = bool(existing_record) and not restoring and (
+                # Other draft settings can show readers another version of the same page.
+                drafts_key in self._drafts_changed or existing_record.external_revision_id != revision
             )
 
-            page_access = await self._get_page_access(site_id, page_id, pages_scope)
+            try:
+                page_access = await self._get_page_access(site_id, page_id, pages_scope)
+            except Gone:
+                listed.discard(page_id)
+                continue
             if page_access is None:
-                self._health.skipped(f"permissions of page {page_name}", "unreadable", source=True)
-                if not existing_record or not is_updated:
+                self._health.skipped(f"permissions of page {page_name}", "unreadable", source=True, part=site_id)
+                if not existing_record or not is_updated or self._lifts_limit:
                     continue
             page_record = await self._create_page_record(page, site_id, site_name, existing_record)
             if not page_record:
-                self._health.skipped(f"page {page_name}", "could not be mapped to a record")
+                self._health.skipped(f"page {page_name}", "could not be mapped to a record", part=site_id)
                 continue
+            page_record.external_revision_id = revision
             if page_access is None:
                 # An edit is still synced; the page keeps its stored access and inheritance.
                 page_record.inherit_permissions = await self._inheritance_when_unreadable(
                     CollectionNames.RECORDS.value, existing_record.id
                 )
+                page_record.adds_permissions = True
                 permissions = []
             else:
                 page_record.inherit_permissions, permissions = page_access
@@ -3769,14 +4233,15 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 permissions_known=page_access is not None,
                 stored_indexing_status=existing_record.indexing_status if existing_record else None,
             ))
-            if restoring and page_record.inherit_permissions:
-                self._held_restores.append(written)  # it inherits the site's grants, as a file's restore
-            else:
-                yield written
+            if restoring and page_record.inherit_permissions and not self._access_read(site_id):
+                continue  # it inherits the site's grants, as a file's restore: the next listing finds it again
+            yield written
             self.stats['pages_processed'] += 1
             pages_processed_count += 1
 
         yield DRIVE_CHECKPOINT
+        # Also with a page in it that could not be read, as for a library's files: the next run asks for that page again.
+        await self._keep_draft_settings(drafts_key, pages_list)
         await self._remove_deleted_pages(site_id, listed, site_url)
         self.logger.debug(f"✅ Processed {pages_processed_count} pages for site {site_name}")
 
@@ -4126,9 +4591,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             try:
                 async with self.rate_limiter:
                     response = await http_client.get(url, headers=headers)
-            except httpx.TransportError as e:
+            except httpx.TransportError:
                 if attempt >= SHAREPOINT_REST_MAX_ATTEMPTS:
-                    raise RuntimeError(f"SharePoint REST unreachable for {url}: {e}") from e
+                    raise  # a timeout or an unreachable host, which the caller tells apart
                 await asyncio.sleep(2 ** attempt)
                 attempt += 1
                 continue
@@ -4138,7 +4603,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 response.status_code == HTTPStatus.UNAUTHORIZED and attempt == 1
             )
             if not retryable or attempt >= SHAREPOINT_REST_MAX_ATTEMPTS:
-                refused = RuntimeError(f"SharePoint REST answered {response.status_code} for {url}")
+                refused = SharePointRestError(f"SharePoint REST answered {response.status_code} for {url}",
+                                              status_code=response.status_code)
+                refused.response = response  # its Retry-After reaches the caller
                 # SharePoint's answer, not our failure: a 403 is forbidden, a 429 rate_limited, a 5xx upstream_5xx.
                 error_class.mark_error(refused, error_class.classify_error(response.status_code))
                 raise refused
@@ -4278,9 +4745,13 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 if not (result or {}).get("success", False):
                     raise RuntimeError(f"deleting record {db_record.id} failed: {(result or {}).get('reason')}")
         elif record_update.is_updated:
-            if record_update.metadata_changed:
+            # New permissions go before the new text. A content update stores the metadata too: a metadata update first
+            # would store the new version, and if the request for indexing then fails, the next run sees no edit.
+            if record_update.metadata_changed and not record_update.content_changed:
                 self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
-                await self.data_entities_processor.on_record_metadata_update(record_update.record)
+                await self.data_entities_processor.on_record_metadata_update(
+                    record_update.record, content_follows=record_update.content_changed
+                )
             if record_update.permissions_changed:
                 await self.data_entities_processor.on_updated_record_permissions(
                     record_update.record,
@@ -4295,27 +4766,24 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         Reinitialize the credential and clients if the HTTP transport has been closed.
         This prevents "HTTP transport has already been closed" errors when the connector
         instance is reused across multiple scheduled runs that are days apart.
+
+        The new credential gets a token before it and its Graph client replace the old ones: while Microsoft's
+        sign-in is away the old ones stay, and work again once it is back.
         """
+        current = self.credential
         try:
             # Test if the credential is still valid by attempting to get a token
-            await self.credential.get_token("https://graph.microsoft.com/.default")
+            await current.get_token("https://graph.microsoft.com/.default")
             self.logger.debug("✅ Credential is valid and active")
         except Exception as e:
             self.logger.warning(f"⚠️ Credential needs reinitialization: {e}")
-
-            # Close old credential if it exists
-            if hasattr(self, 'credential') and self.credential:
-                try:
-                    await self.credential.close()
-                except Exception:
-                    pass
 
             # Determine which authentication method to use
             has_certificate = hasattr(self, 'certificate_path') and self.certificate_path
 
             if has_certificate:
                 # Recreate certificate-based credential
-                self.credential = CertificateCredential(
+                credential = CertificateCredential(
                     tenant_id=self.tenant_id,
                     client_id=self.client_id,
                     certificate_path=self.certificate_path,
@@ -4325,22 +4793,40 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 if not all([self.tenant_id, self.client_id, self.client_secret]):
                     raise ValueError("Cannot reinitialize: credentials not found")
 
-                self.credential = ClientSecretCredential(
+                credential = ClientSecretCredential(
                     tenant_id=self.tenant_id,
                     client_id=self.client_id,
                     client_secret=self.client_secret,
                 )
 
             # Pre-initialize to establish HTTP session
-            await self.credential.get_token("https://graph.microsoft.com/.default")
+            try:
+                await credential.get_token("https://graph.microsoft.com/.default")
+            except BaseException:
+                await self._close_credential(credential)
+                raise
+            if self.credential is not current:
+                await self._close_credential(credential)  # a run or an opened file replaced it meanwhile
+                return
 
             # Recreate Graph client with new credential
             self.client = GraphServiceClient(
-                request_adapter=credential_graph_adapter(self.credential, resilience=self.resilience)
+                request_adapter=credential_graph_adapter(credential, resilience=self.resilience)
             )
             self.msgraph_client = MSGraphClient(self.connector_name, self.connector_id, self.client, self.logger)
+            self.credential = credential
+            # The old one stays open: a request still waiting for its token would wait for ever, and a listing begun
+            # with the old client asks it again. The next replacement, an hour or more later, or cleanup closes it.
+            replaced, self._replaced_credential = self._replaced_credential, current
+            await self._close_credential(replaced)
 
             self.logger.info("✅ Credential successfully reinitialized")
+
+    @staticmethod
+    async def _close_credential(credential: object | None) -> None:
+        with contextlib.suppress(Exception):
+            if credential is not None:
+                await credential.close()
 
     def _metadata_reader(self) -> ItemMetadata:
         """The source metadata reads of this connector's files, through its current Graph client."""
@@ -4374,12 +4860,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._drive_roots = {}
         self._filtered_out_site_ids = set()
         self._unread_site_ids = set()
-        self._held_restores = []
-        self._held_delta_links = {}
+        self._removal_unfinished = set()
         self._token_failure_notified = False
         self.last_sync_summary = None
         self._folder_scope = FolderIdScope()
-        self._folder_scope_held = False
+        self._folder_scope_held = self._folder_scope_new = False
         self._folder_scope_removed = 0
         self._chosen_libraries = []
         self._synced_drive_keys = set()
@@ -4402,11 +4887,14 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # A held run writes what it finds, where the filter would leave some of it out. Before any write, so
                 # the next run that applies the filter removes that in full: delta does not report it again.
                 await forget_applied_scope(self.config_service, self.connector_id, filter_key=self.folder_scope_filter)
-            model = await self.drive_delta_sync_point.read_sync_point(PERMISSION_MODEL_SYNC_POINT_KEY)
-            # Only a run that reads the source's access rewrites every item: an unlicensed one keeps using its delta
-            # links, and the first licensed run lists in full once and stamps the version.
-            self._rewrite_all_items = (
-                int((model or {}).get("version") or 0) < PERMISSION_MODEL_VERSION
+            # Until a run that read everything has applied it, each library is listed with it once (_process_drive_delta).
+            self._folder_scope_new = not (self._folder_scope.is_everything or self._folder_scope_held) and not await scope_applied(
+                self.config_service, self.connector_id, self._folder_scope, filter_key=self.folder_scope_filter)
+            # The full sync after which the licence limit goes. Access it cannot read is from before the limit, when only the
+            # creator could read anything: it is not kept, so nobody comes in by it, and returns once it can be read.
+            self._lifts_limit = (
+                self.data_entities_processor.full_sync_running(self.connector_id) is True
+                and await self.data_entities_processor.get_access_limit(self.connector_id) is not None
                 and not await self._copies_no_source_access()
             )
 
@@ -4421,14 +4909,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             await self.source_accounts.ensure_loaded([])
             # While the deleted accounts are unread, a SharePoint principal (no Entra id) is withheld too (may_grant).
             # Taken once: a later ensure_loaded may clear deleted_pending after earlier items already withheld grants.
-            withheld = self._disabled_set_unknown or self.source_accounts.deleted_pending
-            if withheld:
-                # A grant may be withheld this run (_user_may_be_granted), and an item's grants and the drives' delta
-                # tokens are saved as the run goes. Mark every item for reading again before any of that, so a run
-                # that stops anywhere after this point still leaves the next run to write what was withheld. If this
-                # write fails, the run stops here and nothing has moved.
-                await self.drive_delta_sync_point.update_sync_point(
-                    PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": 0}
+            self._withheld = self._disabled_set_unknown or self.source_accounts.deleted_pending
+            if self.source_accounts.deleted_pending and not await self._copies_no_source_access():
+                self._health.skipped(
+                    "list of deleted accounts", "not read, and until it is, people SharePoint names by address alone "
+                    "get no access", source=True, part="",
                 )
 
             # Before any record is written: the users it names are found, and a change of it lists every library.
@@ -4466,14 +4951,18 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             site_record_groups_with_permissions = []
             for site in sites:
-                if not site.name and not site.display_name:
+                site_name = site_display_name(site)
+                if not site_name:
                     self.logger.warning(f"Site name is empty: '{site.id}'")
                     await self._keep_stored_site(site.id)
+                    self._health.skipped(
+                        f"site {site.id}", "Microsoft Graph returned neither its name nor its web address", source=True, part=""
+                    )
                     continue
                 source_created_at = int(site.created_date_time.timestamp() * 1000) if site.created_date_time else None
                 source_updated_at = int(site.last_modified_date_time.timestamp() * 1000) if site.last_modified_date_time else source_created_at
                 site_record_group = RecordGroup(
-                    name=site.display_name or site.name,
+                    name=site_name,
                     short_name=site.name,
                     description=getattr(site, 'description', None),
                     external_group_id=site.id,
@@ -4486,7 +4975,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 )
                 site_permissions = await self._get_site_permissions(site.id)
                 if site_permissions is None:
-                    self._health.skipped(f"permissions of site {site.display_name or site.name}", "unreadable", source=True)
+                    self._health.skipped(f"permissions of site {site_name}", "unreadable", source=True, part=site.id, access=True)
+                    site_permissions = [] if self._lifts_limit else None
                 site_record_groups_with_permissions.append((site_record_group, site_permissions))
 
             if site_record_groups_with_permissions:
@@ -4497,32 +4987,27 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 try:
                     await self._sync_site_content(site_record_group)
                 except Exception as site_error:
-                    self._health.skipped(f"site {site_record_group.name}", site_error)
+                    self._health.skipped(f"site {site_record_group.name}", site_error, part=site_record_group.external_group_id)
                 self.progress.advance_units("site")
 
             # After the listing, so stored records are where this run found them; only after a run that read every
             # part, as a record in a part it could not read may have moved since it was stored.
             if self._health.complete:
-                await self._write_held_restores()
                 await self._apply_folder_scope()
-            elif self._held_restores:
-                log_event(self.logger, "sharepoint.restores_held", level=logging.WARNING,
-                          connector_id=self.connector_id, held=len(self._held_restores))
             await self._finish_created_by()
-
-            # While the deleted accounts are unread, some grants were withheld: the items stay marked for reading again.
-            # Checked again: a licence that lapsed partway left items unread.
-            if (self._health.complete and self._rewrite_all_items and not withheld
-                    and not await self._copies_no_source_access()):
-                await self.drive_delta_sync_point.update_sync_point(
-                    PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}
-                )
+            for group_id in sorted(self._removal_unfinished):
+                # Now, as the sweep after a full sync cuts the links a later removal goes by.
+                with contextlib.suppress(Exception):  # logged when it failed first
+                    await self.data_entities_processor.on_record_group_deleted(group_id, self.connector_id)
+            # What this run could not read is kept as stored, so a full sync removes the rest that is gone.
+            for part in sorted(self._health.parts):
+                await (self._keep_stored_site if part in self._discovered_site_ids else self._keep_stored_record_group)(part)
 
             duration = datetime.now() - start_time
             self.last_sync_summary = {
                 **self.stats,
                 "skipped_parts": len(self._health.problems),
-                "skipped": self._health.summary() if not self._health.complete else "",
+                "skipped": await self._named(self._health.summary()),  # the card shows it after a partial run
             }
             self.logger.info(f"🎉 SharePoint connector sync completed in {duration}")
             self.logger.info(f"📈 Statistics: {self.stats}")
@@ -4532,8 +5017,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     severity=NotificationSeverity.ERROR,
                     title="SharePoint sync could not read everything",
                     message=(
-                        f"{len(self._health.problems)} part(s) of SharePoint could not be read and were left as they "
-                        f"were in PipesHub: {self._health.summary(3)}"
+                        f"{len(self._health.problems)} part(s) of SharePoint could not be read and "
+                        + ("are closed for everybody; each opens again as soon as it can be read"
+                           if self._lifts_limit and not self._health.everywhere else "were left as they were in PipesHub")
+                        + f": {await self._named(self._health.summary(3))}"
                     ),
                     recipient_user_ids=[self.created_by],
                 )
@@ -4545,6 +5032,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             duration = datetime.now() - start_time
             raise
         finally:
+            self._lifts_limit = False  # a reindex between two runs goes through the same code
             try:
                 await self._group_grace.finish()
             except Exception as e:
@@ -4552,22 +5040,20 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if places is not None:
                 _FOLDER_PLACES.reset(places)
 
-    async def _write_held_restores(self) -> None:
-        """Write the restores of records that inherit, then the delta links held with them, after a run that read
-        everything. A grant this run could not read anywhere may be one such a record inherits, still naming a reader
-        removed at the source, so any part not read leaves them all in the trash: no link is saved past them, and the
-        next run reads them again."""
-        records = [(record, permissions) for record, permissions, _ in self._held_restores]
-        for start in range(0, len(records), self.batch_size):
-            await self.data_entities_processor.on_new_records(records[start:start + self.batch_size])
-        for key, delta_link in self._held_delta_links.items():
-            await self.drive_delta_sync_point.update_sync_point(key, sync_point_data={"nextLink": None, "deltaLink": delta_link})
+    async def _named(self, text: str) -> str:
+        """A notice's text with the name and address of each site and library in it instead of the id."""
+        with contextlib.suppress(Exception):  # a notice with an id is better than none
+            for part in self._health.parts | self._unread_site_ids:
+                if part in text and (group := await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, part)):
+                    text = text.replace(part, f"{group.name} ({group.web_url})")
+        return text
 
     full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
-        """A run that skipped part of the source removes nothing it did not see."""
-        return FullSyncCoverage(complete=self._health.complete)
+        """What a run skipped is noted as kept, so the rest may go; not when it may concern everything. With anything
+        skipped the run is not shown as a success."""
+        return FullSyncCoverage(complete=not self._health.everywhere, read_failed=bool(self._health.problems or self._health.owed))
 
     async def run_incremental_sync(self) -> None:
         """Every run reads the changes since the last one (delta tokens, page eTags), so this is run_sync."""
@@ -4722,7 +5208,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             self.logger.debug(f"Fetching page content from: {api_url}")
 
-            params = {"$select": "CanvasContent1,Title"}
+            params = {"$select": f"CanvasContent1,Title,{ITEM_FIELDS}", "$expand": ITEM_EXPAND}
 
             timeout_config = httpx.Timeout(30.0, connect=10.0)
 
@@ -4740,6 +5226,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 data = resp.json()
                 item = data.get('d', {})
                 raw_html = item.get('CanvasContent1', '')
+                state = DraftState.from_item(item)
+                if not await self._drafts_as_synced(f"pages/{site_id}", state):
+                    raise self._drafts_not_settled()
+                if not state.current_is_shown:
+                    raw_html = await self._shown_page_html(api_url, state)
 
                 if not raw_html:
                     self.logger.warning(f"⚠️ Page found but CanvasContent1 is empty: {page_id}")
@@ -4789,6 +5280,193 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             self.logger.error(f"Failed to process SharePoint page {page_id}: {e}", exc_info=True)
             raise to_stream_error(e, connector=self.display_name) from e
+
+    @staticmethod
+    def _shown_revision(e_tag: str | None, shown: str) -> str | None:
+        """The revision a record keeps for the version its readers see. SharePoint gives the eTag to the newest version
+        and leaves it when that one is published or taken back, so an older version shown is named with it."""
+        return e_tag if shown == CURRENT else f"{e_tag} {shown}"
+
+    async def _item_versions(self, item_url: str, *fields: str) -> dict[str, dict]:
+        """An item's versions by label, from its ``ListItemAllFields`` URL: which of them are current, and ``fields``."""
+        versions: dict[str, dict] = {}
+        async for body in self._sharepoint_rest_pages(
+            f"{item_url}/versions?$select={','.join((VERSION_FIELDS, *fields))}", follow_next=True
+        ):
+            versions.update({v['VersionLabel']: v for v in body.get('results', []) if isinstance(v.get('VersionLabel'), str)})
+        return versions
+
+    async def _shown_page_html(self, item_url: str, state: DraftState) -> str:
+        """The canvas of the page version its readers see, when that is not the current one (draft_visibility)."""
+        versions = await self._item_versions(item_url, "CanvasContent1")
+        label = state.shown_version(versions)
+        if label is None:
+            raise not_downloadable(_NO_SHOWN_VERSION, connector=self.display_name)
+        return versions[label].get('CanvasContent1') or ''
+
+    async def _draft_state(self, item_url: str) -> DraftState:
+        """An item's version and approval and its library's draft settings, from its ``ListItemAllFields`` URL."""
+        body: dict = {}
+        async for page in self._sharepoint_rest_pages(f"{item_url}?$select={ITEM_FIELDS}&$expand={ITEM_EXPAND}"):
+            body = page
+        return DraftState.from_item(body)
+
+    async def _shown_page_version(self, web_url: str, page_id: str, *, drafts_key: str) -> tuple[str | None, str | None]:
+        """The version of a page its readers see, ``CURRENT``, an earlier version's label or None (draft_visibility), and
+        the title it has in an earlier version. Raises when it can't be told."""
+        if not web_url:
+            raise RuntimeError("the site's web URL is unknown")
+        item_url = f"{web_url}/_api/web/GetFileById('{page_id}')/ListItemAllFields"
+        state = await self._draft_state(item_url)
+        await self._note_item_draft_settings(drafts_key, state)
+        if state.current_is_shown:
+            return CURRENT, None
+        versions = await self._item_versions(item_url, "Title")
+        label = state.shown_version(versions)
+        return label, versions[label].get('Title') if label else None
+
+    async def _shown_file_version(
+        self, drive_id: str, e_tag: str | None, *, drafts_key: str | None = None
+    ) -> str | None:
+        """The version of a file its readers see: ``CURRENT``, an earlier version's label, or None (draft_visibility).
+        Raises when it can't be told. ``drafts_key``: the library a sync reads it for."""
+        unique_id = etag_unique_id(e_tag)
+        library = await self._drive_library(drive_id)
+        if not unique_id or library is None:
+            raise not_downloadable(
+                "PipesHub cannot tell which version of this file its readers can see.", connector=self.display_name
+            )
+        item_url = f"{library[0]}/_api/web/GetFileById('{unique_id}')/ListItemAllFields"
+        state = await self._draft_state(item_url)
+        if drafts_key is not None:
+            await self._note_item_draft_settings(drafts_key, state)
+        elif not await self._drafts_as_synced(f"library/{drive_id}", state):
+            raise self._drafts_not_settled()
+        if state.current_is_shown:
+            return CURRENT
+        return state.shown_version(await self._item_versions(item_url))
+
+    async def _drive_library(self, drive_id: str, drive: object = None) -> tuple[str, str] | None:
+        """A library's site URL and list REST URL, kept for the connector's life once read; None when Graph gives no
+        SharePoint ids for it. Raises when Graph refuses."""
+        known = self.__dict__.setdefault('_drive_libraries', {})
+        if drive_id not in known:
+            ids = getattr(drive, 'share_point_ids', None)
+            if not (isinstance(getattr(ids, 'site_url', None), str) and isinstance(getattr(ids, 'list_id', None), str)):
+                query = DriveItemRequestBuilder.DriveItemRequestBuilderGetQueryParameters(select=["id", "sharePointIds"])
+                async with self.rate_limiter:
+                    read = await self.client.drives.by_drive_id(drive_id).get(
+                        request_configuration=RequestConfiguration(query_parameters=query)
+                    )
+                ids = getattr(read, 'share_point_ids', None)
+                if drive is not None:
+                    drive.share_point_ids = ids  # so that _get_library_scope need not ask
+            site_url, list_id = getattr(ids, 'site_url', None), getattr(ids, 'list_id', None)
+            if not (isinstance(site_url, str) and site_url and isinstance(list_id, str) and list_id):
+                return None
+            site_url = site_url.rstrip('/')
+            known[drive_id] = (site_url, f"{site_url}/_api/web/lists(guid'{list_id}')")
+        return known[drive_id]
+
+    async def _library_draft_settings(self, list_url: str | None) -> dict | None:
+        """A list's draft settings, or None when they can't be read: then any item in it may hide a draft."""
+        if not list_url:
+            return None
+        try:
+            body: dict = {}
+            async for page in self._sharepoint_rest_pages(f"{list_url}?$select=Id,HasUniqueRoleAssignments,{LIBRARY_FIELDS}"):
+                body = page
+            if isinstance(unique := body.get('HasUniqueRoleAssignments'), bool):
+                self._unique_lists.setdefault(list_url, unique)  # so that _read_list_permission_scope need not ask
+            return body
+        except Exception as e:
+            error_class.log_failure(self.logger, "sharepoint.draft_settings_unread", e, level=logging.WARNING, include_error_text=False)
+            return None
+
+    async def _drive_draft_settings(self, drive_id: str, drive: object = None) -> dict | None:
+        """A library's draft settings, read once a run."""
+        if drive_id not in self._library_drafts:
+            try:
+                library = await self._drive_library(drive_id, drive)
+            except Exception as e:
+                error_class.log_failure(self.logger, "sharepoint.library_ids_unread", e, level=logging.WARNING,
+                                        include_error_text=False, drive_id=drive_id)
+                library = None
+            self._library_drafts[drive_id] = await self._library_draft_settings(library[1] if library else None)
+        return self._library_drafts[drive_id]
+
+    async def _note_draft_settings(self, key: str, settings: dict | None) -> None:
+        """Mark a library whose draft settings changed since its last complete listing: the run reads every item in it
+        again. Unread settings mark nothing; every changed item is then checked on its own."""
+        self._run_drafts[key] = settings
+        if settings is None:
+            return
+        digest = settings_digest(settings)
+        stored = await self.drive_delta_sync_point.read_sync_point(f"{DRAFT_SETTINGS_SYNC_POINT_KEY}/{key}")
+        stored_digest = (stored or {}).get("digest")
+        if digest == stored_digest:
+            return
+        if stored_digest is None and not DraftState.library(settings).may_hide_drafts:
+            # Nothing it holds was read from a version readers don't see: there is nothing to read again.
+            await self._store_draft_digest(key, digest)
+            return
+        self._drafts_changed[key] = digest
+
+    async def _note_item_draft_settings(self, key: str, state: DraftState) -> None:
+        """An item read with other draft settings than the run's: they changed while the run read the library, and
+        what it indexed may follow either. The next run reads every item in it again."""
+        run_settings = self._run_drafts.get(key)
+        if run_settings is not None and state.settings != DraftState.library(run_settings).settings \
+                and key not in self._drafts_unsettled:
+            self._drafts_unsettled.add(key)
+            await self._store_draft_digest(key, _UNSETTLED_DRAFTS)
+
+    async def _keep_draft_settings(self, key: str, list_url: str | None) -> None:
+        """At the end of a library's complete listing: keep the settings it was read under, if a read now still gives
+        the settings read at the start of the run; otherwise the next run reads every item in it again."""
+        start = self._run_drafts.get(key)
+        digest = self._drafts_changed.pop(key, None)
+        if start is None or key in self._drafts_unsettled:
+            return
+        # One that hid nothing was read as every reader sees it: settings that hide drafts since then are seen by the next run.
+        now = await self._library_draft_settings(list_url) if DraftState.library(start).may_hide_drafts else start
+        if now is None or settings_digest(now) != settings_digest(start):
+            self._drafts_unsettled.add(key)
+            await self._store_draft_digest(key, _UNSETTLED_DRAFTS)
+        elif digest is not None:
+            await self._store_draft_digest(key, digest)
+
+    def _drafts_listed_under(self, key: str) -> str | None:
+        """The draft settings this run read a library's items under, as a digest; None when they are not known or changed meanwhile."""
+        start = self._run_drafts.get(key)
+        return None if start is None or key in self._drafts_unsettled else settings_digest(start)
+
+    async def _drafts_as_synced(self, key: str, state: DraftState) -> bool:
+        """At fetch time: whether the library's draft settings are the ones the last complete sync kept, for an item
+        whose shown version depends on them. Either way a mismatch is a window no sync saw: drafts shown since would
+        expose a draft no sync saw shown, and drafts hidden since would index the published version (or nothing) and,
+        once they are shown again before the next sync, nothing would revisit the record. True when the current
+        version is shown whatever the settings."""
+        if not state.depends_on_draft_settings:
+            return True
+        stored = await self.drive_delta_sync_point.read_sync_point(f"{DRAFT_SETTINGS_SYNC_POINT_KEY}/{key}")
+        try:
+            synced = json.loads((stored or {}).get("digest"))
+        except (TypeError, ValueError):
+            return False  # none kept yet, or the settings changed while a run read the library
+        return isinstance(synced, dict) and DraftState.library(synced).settings == state.settings
+
+    def _drafts_not_settled(self) -> HTTPException:
+        """A fetch on draft settings no complete sync has kept yet: tried again later, by when the next sync has kept
+        them or read the library again. Neither the draft (no sync saw it shown) nor the published version (the draft
+        may be what readers see once the window closes) is read, and nothing is refused for good. Indexing waits for this record alone, with its own
+        reason and bound (``source_settling``)."""
+        return source_settling(_DRAFTS_NOT_SETTLED, retry_after_s=_DRAFTS_SETTLE_RETRY_S)
+
+    async def _store_draft_digest(self, key: str, digest: str) -> None:
+        await self.drive_delta_sync_point.update_sync_point(
+            f"{DRAFT_SETTINGS_SYNC_POINT_KEY}/{key}", sync_point_data={"digest": digest, "keepOnFullSync": True}
+        )
 
     # Utility methods
     async def handle_webhook_notification(self, notification: Dict) -> None:
@@ -4843,7 +5521,15 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     connector=self.display_name,
                 )
 
-            # Get download URL
+            version = await self._shown_file_version(drive_id, record.external_revision_id)
+            if version is None:
+                raise not_downloadable(_NO_SHOWN_VERSION, connector=self.display_name)
+            if version != CURRENT:
+                url = await self.msgraph_client.get_version_download_url(drive_id, record.external_record_id, version)
+                if not url:
+                    # Graph answered the version's content without the redirect it documents.
+                    raise map_source_status(HTTPStatus.BAD_GATEWAY.value, connector=self.display_name)
+                return url
             signed_url = await self.msgraph_client.get_signed_url(
                 drive_id, record.external_record_id, raise_on_error=True
             )
@@ -4876,6 +5562,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             # 4. Close the credential (closes HTTP transport/sessions)
             # This must be done after all API operations are complete
+            await self._close_credential(getattr(self, '_replaced_credential', None))
+            self._replaced_credential = None
             if hasattr(self, 'credential') and self.credential:
                 try:
                     await self.credential.close()
@@ -4900,6 +5588,20 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             self.logger.error(f"❌ Error during SharePoint connector cleanup: {e}")
 
+    def _beside_sync(self) -> "SharePointConnector":
+        """A copy for a reindex, which may run while a sync or another reindex does, so neither changes what the other has noted.
+        What a sync replaces meanwhile (a renewed client, the blocked accounts) the copy sees late. That does no harm: nothing
+        a reindex has read is written once a sync has started (``unless_synced_since``)."""
+        self._metadata_reader()  # made at its first use: once for all batches, not on each copy
+        other = copy.copy(self)
+        other._reset_permission_caches()
+        other._health = SyncHealth()
+        # The count of refused groups is of syncs. This one knows only the groups already closed, which stay closed for the
+        # reindex. It never saves or closes: that takes exactly the third refusal, and here a group is past it or ends at one.
+        other._group_grace = GroupMemberGrace(self, self.user_sync_point)
+        other._group_grace.streaks = {g: n for g, n in (self._group_grace.streaks or {}).items() if n >= UNCONFIRMED_SYNCS_BEFORE_CLOSE}
+        return other
+
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for SharePoint.
 
@@ -4913,7 +5615,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 return
 
             self.logger.debug(f"Starting reindex for {len(records)} SharePoint records")
-            self._reset_permission_caches()
+            reader = self._beside_sync()
 
             if not self.msgraph_client:
                 self.logger.error("MS Graph client not initialized. Call init() first.")
@@ -4932,7 +5634,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             for record in records:
                 try:
-                    updated_record_data = await self._check_and_fetch_updated_record(
+                    updated_record_data = await reader._check_and_fetch_updated_record(
                         record, users, within=within, read=reads.get(record.id)
                     )
                     if updated_record_data is NOT_REINDEXED:
@@ -5074,6 +5776,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 self.logger.debug(f"File record {item_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
+                if record.external_revision_id is None and not record_update.record.is_file:
+                    record_update.record.external_revision_id = None  # a sync still has to list it
                 return (record_update.record, record_update.new_permissions or [])
 
             return None
@@ -5165,14 +5869,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # Removed only once a sync applied this filter, having found every entry, as a file is.
                 return await self._remove_reindexed_record(record) if saved.applied else NOT_REINDEXED
 
-            # Check for changes using eTag
-            current_etag = getattr(page, 'e_tag', None)
-            is_updated = record.external_revision_id != current_etag
-
-            if not is_updated:
-                return None
-
-            self.logger.debug(f"Page record {page_id} has changed at source. Updating.")
+            # The eTag does not tell whether the page was published, refused or taken back since (_process_site_pages).
+            revision = getattr(page, 'e_tag', None)
 
             # Get site name for page record creation
             site_name = ""
@@ -5183,16 +5881,30 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         lambda: self.client.sites.by_site_id(encoded_site_id).get()
                     )
                 if site_response:
-                    site_name = getattr(site_response, 'display_name', '') or getattr(site_response, 'name', '')
+                    site_name = site_display_name(site_response)
                     site_web_url = getattr(site_response, 'web_url', None)
             except Exception as e:
                 self.logger.warning(f"Could not fetch site name for site {site_id}: {e}")
+
+            shown, shown_title = await self._shown_page_version(
+                (site_web_url or '').rstrip('/'), page_id, drafts_key=f"pages/{site_id}"
+            )
+            if shown is None:
+                return await self._remove_reindexed_record(record)
+            if shown != CURRENT:
+                page.title = shown_title  # as the sync names it (_process_site_pages)
+            revision = self._shown_revision(revision, shown)
+            if record.external_revision_id == revision:
+                return None
+
+            self.logger.debug(f"Page record {page_id} has changed at source. Updating.")
 
             # Create updated page record
             page_record = await self._create_page_record(page, site_id, site_name, record)
 
             if not page_record:
                 return None
+            page_record.external_revision_id = revision
 
             pages_scope = await self._get_site_pages_scope(site_id, web_url=site_web_url)
             page_access = await self._get_page_access(site_id, page_id, pages_scope)
@@ -5331,13 +6043,21 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
     ) -> FilterOptionsResponse:
         """Folders of the libraries the sync reaches, for the folder filter, labelled ``path (library · site)``.
 
-        Listed as the sync lists them, a page at a time, under the saved site and library filters; search text
-        goes to Microsoft Search, and a typed folder ID or link is read directly (``folder_picker``). Saved filters
+        Listed as the sync lists them, a page at a time, under the saved site and library filters, or the sites the
+        form shows as chosen when it sends them (saved or not); search text goes to Microsoft Search, and a typed folder ID or link is read directly (``folder_picker``). Saved filters
         that cannot be read raise: what they leave out is unknown.
         """
+        chosen = getattr(self, "_request_filter_context_group_paths", None)
+        left_out = getattr(self, "_request_filter_context_exclude_group_paths", None)
         filters, _ = await load_connector_filters(
             self.config_service, "sharepointonline", self.connector_id, self.logger, strict=True
         )
+        if chosen or left_out:
+            filters = FilterCollection(filters=[
+                *(f for f in filters.filters if f.key != SyncFilterKey.SITE_IDS.value),
+                Filter(key=SyncFilterKey.SITE_IDS.value, value=list(chosen or left_out), type=FilterType.MULTISELECT,
+                       operator=MultiselectOperator.IN if chosen else MultiselectOperator.NOT_IN),
+            ])
         return await folder_picker.folder_options(self, filters, page, limit, search, cursor)
 
     async def _library_of_link(self, link: str) -> tuple[str | None, str]:

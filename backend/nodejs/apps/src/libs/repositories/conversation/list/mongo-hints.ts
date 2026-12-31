@@ -4,6 +4,7 @@
  */
 import type { Types } from 'mongoose';
 import { Logger } from '../../../services/logger.service';
+import { isMissingHintIndex } from '../../mongo';
 import type { ConversationListSection } from '../types';
 
 const logger = new Logger({ service: 'conversation-repository' });
@@ -97,13 +98,6 @@ export function ownSectionClause(
     projectVisibility: { $ne: 'project' },
   };
 }
-
-/** MongoDB's refusal of a hint that names an index the collection does not have. */
-const isMissingHintIndex = (error: unknown): boolean =>
-  error instanceof Error &&
-  error.message.includes(
-    'hint provided does not correspond to an existing index',
-  );
 
 /** The indexes this process has said are missing: each once, not on every list. */
 const missingIndexesLogged = new Set<string>();

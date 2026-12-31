@@ -210,6 +210,10 @@ class DriveWorld:
         self.domains_unreadable = False
         # When set, the user listing is cut: these people are left out of it.
         self.cut_user_listing: Optional[set[str]] = None
+        self.user_listing_stops_early = False   # the empty page of a cut listing comes last, not first
+        self.outside_admin_units: set[str] = set()      # people a delegated admin is neither shown nor allowed to look up
+        # What the directory answers instead of someone's usual fields: {"alice@example.com": {"primaryEmail": ""}}.
+        self.directory_rows: dict[str, dict[str, Any]] = {}
         # The admin the service account acts as is a delegated admin (isAdmin false): users.list answers it with
         # the users of the organizational units it manages only.
         self.delegated_admin = False
@@ -221,6 +225,8 @@ class DriveWorld:
         # drives.get answers too, but without the restrictions object.
         self.restrictions_omitted = False
         self.hide_unreadable_parents = False
+        # A limited folder keeps the drive's members out of what it holds, except its Managers.
+        self.limited_folders_keep_members_out = False
         self.files: dict[str, FileState] = {}
         self.log: list[_Change] = []
         self.admin_email: Optional[str] = None
@@ -364,6 +370,9 @@ class DriveWorld:
     def trash(self, file_id: str) -> None:
         self._mutate(file_id, lambda: self._bump(file_id, trashed=True))
 
+    def untrash(self, file_id: str) -> None:
+        self._mutate(file_id, lambda: self._bump(file_id, trashed=False))
+
     def delete(self, file_id: str) -> None:
         self._mutate(file_id, lambda: setattr(self.files[file_id], "deleted", True))
 
@@ -460,7 +469,12 @@ class DriveWorld:
         state = self.files.get(file_id)
         if state is None or state.deleted:
             return None
-        return self.drive_role(state.meta.get("driveId") or "", email)
+        role = self.drive_role(state.meta.get("driveId") or "", email)
+        if self.limited_folders_keep_members_out and role != "organizer" and any(
+            node.meta.get("inheritedPermissionsDisabled") for node in self._chain(file_id)
+        ):
+            return None
+        return role
 
     def can_open(self, file_id: str, email: str) -> bool:
         state = self.files.get(file_id)
@@ -540,7 +554,7 @@ class DriveWorld:
         state = self.files[file_id]
         if req.query.get("alt") == "media":
             return self._media(state.content, req)
-        names = [f.strip() for f in req.query["fields"].split(",")] if req.query.get("fields") else None
+        names = _mask(f"file({req.query['fields']})", "file") if req.query.get("fields") else None
         return _project(self._for_viewer(state, email), names)
 
     def _files_export(self, req: ApiRequest) -> object:
@@ -589,6 +603,10 @@ class DriveWorld:
             return m.group(1) in (state.meta.get("parents") or [])
         raise AssertionError(f"DriveWorld does not understand query term {atom!r}")
 
+    def _listed_to(self, file_id: str, email: str) -> bool:
+        """A listing shows the caller what they can open; a world that models more than membership may add to it."""
+        return self.can_open(file_id, email)
+
     def _files_list(self, req: ApiRequest) -> object:
         if invalid := _invalid_field_selection(req, "files"):
             return invalid
@@ -603,7 +621,7 @@ class DriveWorld:
         roots = {u.root_id for u in self.users.values()} | set(self.drives)
         matches = []
         for file_id, state in self.files.items():
-            if state.deleted or file_id in roots:
+            if state.deleted or file_id in roots or not self._listed_to(file_id, email):
                 continue
             item_drive = state.meta.get("driveId")
             if drive_id:
@@ -749,13 +767,23 @@ class DriveWorld:
             })
         if m := re.fullmatch(r"name contains '(.*)'", req.query.get("q", "")):
             drives = [d for d in drives if m.group(1).lower() in d["name"].lower()]
+        elif m := re.fullmatch(r"name = '(.*)'", req.query.get("q", "")):
+            name = re.sub(r"\\(.)", r"\1", m.group(1))
+            drives = [d for d in drives if d["name"] == name]
         return paginate(drives, req.query, default_size=self.page_size, key="drives")
 
     def _drives_get(self, req: ApiRequest) -> object:
-        if req.query.get("useDomainAdminAccess") != "true" or self._caller(req) != self.admin_email:
-            return google_error(403, "forbidden")
         drive = self.drives.get(req.path.split("/drives/")[1])
-        if drive is None:
+        if req.query.get("useDomainAdminAccess") != "true":
+            # Without the admin flag a drive answers its own members only.
+            if drive is None or not self.drive_role(drive["id"], self._caller(req)):
+                return google_error(404, "notFound")
+            return {"id": drive["id"], "name": drive["name"]}
+        if self._caller(req) != self.admin_email:
+            return google_error(403, "forbidden")
+        # Another organization's drive is not this admin's to see, unless the admin is a member of it: the flag
+        # opens the domain's drives without refusing a member.
+        if drive is None or (drive.get("foreign") and not self.drive_role(drive["id"], self.admin_email)):
             return google_error(404, "notFound")
         if self.restrictions_unreadable:
             return google_error(500, "backendError")
@@ -772,17 +800,22 @@ class DriveWorld:
             "id": u.user_id, "primaryEmail": u.email, "name": {"fullName": u.name}, "suspended": u.suspended,
             "creationTime": "2023-01-01T00:00:00.000Z", "aliases": sorted(a for a, e in self.aliases.items() if e == u.email),
             "isAdmin": u.email == self.admin_email and not self.delegated_admin,
+            **self.directory_rows.get(u.email, {}),
         }
 
     def _admin_users(self, req: ApiRequest) -> object:
         if denied := self._admin_guard(req):
             return denied
-        users = [self._directory_user(u) for u in sorted(self.users.values(), key=lambda u: u.email)]
+        users = [self._directory_user(u) for u in sorted(self.users.values(), key=lambda u: u.email)
+                 if u.email not in self.outside_admin_units]
         if self.cut_user_listing is not None:
             # A cut listing: an empty page that still has a next token, then a listing without these people.
-            if not req.query.get("pageToken"):
+            first_page = not req.query.get("pageToken")
+            if first_page is not self.user_listing_stops_early:
                 return {"users": [], "nextPageToken": "0"}
             users = [u for u in users if u["primaryEmail"] not in self.cut_user_listing]
+            if self.user_listing_stops_early:
+                return {"users": users, "nextPageToken": "0"}
         return paginate(users, req.query, default_size=self.admin_page_size, key="users")
 
     def _admin_user(self, req: ApiRequest) -> object:
@@ -795,6 +828,8 @@ class DriveWorld:
         )
         if user is None:
             return google_error(404, "notFound", "Resource Not Found: userKey")
+        if user.email in self.outside_admin_units:
+            return google_error(403, "forbidden", "Not Authorized to access this resource/api")
         return self._directory_user(user)
 
     def _admin_groups(self, req: ApiRequest) -> object:

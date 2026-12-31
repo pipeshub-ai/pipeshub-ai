@@ -1,6 +1,7 @@
 import asyncio
 import os
 import ssl
+from time import monotonic
 from typing import TYPE_CHECKING
 
 import aiohttp  # type: ignore
@@ -17,11 +18,29 @@ from app.config.providers.etcd.etcd_env import etcd_store_config
 from app.services.messaging.kafka.config.kafka_config import kafka_security_kwargs
 from app.services.redis.config import RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.env_utils import env_positive_int
 from app.utils.error_class import error_text
 from app.utils.http_client_events import aiohttp_tracing
 
 if TYPE_CHECKING:
     from app.containers.container import BaseAppContainer
+
+# The defaults of STARTUP_POLL_SECONDS, STARTUP_STALL_SECONDS and STARTUP_MAX_SECONDS in deployment/process_monitor.sh,
+# which does not export them.
+_STARTUP_POLL_SECONDS_DEFAULT = 2
+_STARTUP_STALL_SECONDS_DEFAULT = 120
+_STARTUP_MAX_SECONDS_DEFAULT = 900
+
+
+def _startup_max_seconds() -> int:
+    """The limit the process monitor applies: like its check_startup_limits, a setting below the one before it is
+    unusable and its default is used. The monitor keeps the repaired value to itself, so it is worked out again here."""
+    poll = env_positive_int("STARTUP_POLL_SECONDS", _STARTUP_POLL_SECONDS_DEFAULT)
+    stall = env_positive_int("STARTUP_STALL_SECONDS", _STARTUP_STALL_SECONDS_DEFAULT)
+    if stall < poll:
+        stall = _STARTUP_STALL_SECONDS_DEFAULT
+    longest = env_positive_int("STARTUP_MAX_SECONDS", _STARTUP_MAX_SECONDS_DEFAULT)
+    return longest if longest >= stall else _STARTUP_MAX_SECONDS_DEFAULT
 
 
 def _redis_error() -> type[Exception]:
@@ -45,6 +64,20 @@ def arango_server_version(client: object, config: dict) -> str:
         return client.db("_system", username=config["username"], password=config["password"]).version()
 
 
+def _stored_connector_endpoint(endpoints: object) -> str:
+    """The connector service's address in the stored endpoints document, or "" when it holds none."""
+    stored = endpoints.get("connectors") if isinstance(endpoints, dict) else None
+    endpoint = stored.get("endpoint") if isinstance(stored, dict) else None
+    return endpoint.strip().rstrip("/") if isinstance(endpoint, str) else ""
+
+
+def _unstored_connector_endpoint() -> str:
+    """Where to look for the connector service before its address is stored: ``CONNECTOR_BACKEND`` (the address the
+    Node app stores when it starts; the native launcher and the Compose files give it to the Python services too), else
+    the default port."""
+    return (os.getenv("CONNECTOR_BACKEND") or "").strip().rstrip("/") or DefaultEndpoints.CONNECTOR_ENDPOINT.value
+
+
 class Health:
 
     @staticmethod
@@ -61,35 +94,47 @@ class Health:
 
     @staticmethod
     async def health_check_connector_service(container) -> None:
-        """Health check connector service via /health with simple retry logic.
+        """Wait for the connector service to answer /health, polling at a fixed interval.
 
-        Polls up to CONNECTOR_HEALTH_CHECK_MAX_RETRIES times with a configurable interval
-        before raising an exception.
+        Raises once STARTUP_MAX_SECONDS have passed, also while a probe is unanswered. That is the limit
+        deployment/process_monitor.sh gives the connector to start: a shorter wait here ends this service while the
+        connector is still starting normally.
         """
         logger = container.logger()
         logger.info("Starting Connector service health check...")
 
-        # Get connector endpoint from config service
         config_service: ConfigurationService = container.config_service()
-        endpoints = await config_service.get_config(config_node_constants.ENDPOINTS.value)
-        connector_endpoint = (
-            (endpoints or {}).get("connectors", {}).get("endpoint", DefaultEndpoints.CONNECTOR_ENDPOINT.value)
-        )
-        connector_url = f"{connector_endpoint}/health"
-
-        max_retries = HealthCheckConfig.CONNECTOR_HEALTH_CHECK_MAX_RETRIES.value
+        max_wait = _startup_max_seconds()
         retry_interval = HealthCheckConfig.CONNECTOR_HEALTH_CHECK_RETRY_INTERVAL_SECONDS.value
-        last_error_msg = None
+        deadline = monotonic() + max_wait
+        attempt = 0
+        connector_url = ""
+        stored_endpoint = ""
 
-        for attempt in range(1, max_retries + 1):
+        while True:
+            attempt += 1
             try:
+                # Read on every attempt: on a first start the Node app may not have stored the endpoints yet, and an
+                # address chosen before it does is one this wait would otherwise keep probing until it gives up.
+                async with asyncio.timeout(max(deadline - monotonic(), 0)):
+                    endpoints = await config_service.get_config(config_node_constants.ENDPOINTS.value)
+                # A store that cannot be read answers like one that holds no address: keep the address read before.
+                stored_endpoint = _stored_connector_endpoint(endpoints) or stored_endpoint
+                url = f"{stored_endpoint or _unstored_connector_endpoint()}/health"
+                if url != connector_url:
+                    if connector_url:
+                        logger.info(f"Connector service address changed to {url}")
+                    connector_url = url
                 logger.debug(
                     f"Checking connector service health at endpoint: {connector_url} "
-                    f"(attempt {attempt}/{max_retries})"
+                    f"(attempt {attempt}, waiting up to {max_wait}s)"
                 )
 
                 # TODO: remove aiohttp dependency and use http client from sources module
-                async with aiohttp.ClientSession(**aiohttp_tracing("health_probe")) as session:
+                async with (
+                    asyncio.timeout(max(deadline - monotonic(), 0)),
+                    aiohttp.ClientSession(**aiohttp_tracing("health_probe")) as session,
+                ):
                     async with session.get(connector_url) as response:
                         if response.status == HttpStatusCode.SUCCESS.value:
                             logger.info("Connector service health check passed")
@@ -102,6 +147,10 @@ class Health:
                             )
                             logger.warning(f"{last_error_msg}")
 
+            except TimeoutError:
+                last_error_msg = "Connector service health check failed: no answer in time"
+                # Retried like a refused connection, until the deadline that may have ended it.
+                logger.info(f"{last_error_msg}")
             except aiohttp.ClientError as e:
                 last_error_msg = (
                     f"Connection error during connector service health check: {str(e)}"
@@ -113,15 +162,14 @@ class Health:
                 last_error_msg = f"Connector service health check failed: {str(e)}"
                 logger.error(f"{last_error_msg}")
 
-            # If not the last attempt, wait before retrying
-            if attempt < max_retries:
-                logger.info(f"Retrying connector service health check in {retry_interval} seconds...")
-                await asyncio.sleep(retry_interval)
+            if deadline - monotonic() <= retry_interval:
+                break
+            logger.info(f"Retrying connector service health check in {retry_interval} seconds...")
+            await asyncio.sleep(retry_interval)
 
         # All attempts failed
-        final_msg = last_error_msg or "Connector service health check failed after retries"
-        logger.error(f"{final_msg}")
-        raise Exception(final_msg)
+        logger.error(f"{last_error_msg}")
+        raise Exception(last_error_msg)
 
     @staticmethod
     async def health_check_kv_store(container) -> None:

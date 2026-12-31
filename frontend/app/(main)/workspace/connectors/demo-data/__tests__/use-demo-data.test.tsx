@@ -9,6 +9,7 @@ import { useDemoDataStore } from '../store';
 import { useDemoDataActive, useDemoDataStatus } from '../use-demo-data';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
+import { PAGE_OPENING, pageOpens } from '@/lib/utils/page-opening';
 import { useAuthStore } from '@/config';
 
 vi.mock('../../api', () => ({ ConnectorsApi: { getActiveConnectors: vi.fn(), getConnectorStats: vi.fn() } }));
@@ -64,6 +65,22 @@ describe('demo data checks', () => {
 
     expect(getActiveConnectors).toHaveBeenCalledTimes(1);
     expect(getActiveConnectors).toHaveBeenCalledWith('team', 1, 100, { suppressErrorToast: true });
+  });
+
+  it('with a chat open the switch waits until the page has opened; the start page, which shows the demo, asks at once', async () => {
+    pageOpens();
+    const { result, rerender } = renderHook(({ shown }) => useDemoDataStatus({ shown }), { initialProps: { shown: false } });
+    await settle(PAGE_OPENING.afterMs - 100);
+    expect(getStatus).not.toHaveBeenCalled();
+    rerender({ shown: true });
+    await settle();
+    expect(result.current).toEqual(status());
+
+    act(() => clearSessionCache());
+    getStatus.mockClear();
+    rerender({ shown: false });
+    await settle(PAGE_OPENING.afterMs + PAGE_OPENING.spreadMs);
+    expect(getStatus).toHaveBeenCalledTimes(1);
   });
 
   it('shares one request with every reader of the active team connector list', async () => {

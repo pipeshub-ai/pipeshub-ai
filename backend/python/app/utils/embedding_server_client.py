@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import time
@@ -38,6 +39,8 @@ from app.utils.request_context import stamp_request, stamp_request_async
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 if TYPE_CHECKING:
+    import ssl
+
     from app.services.messaging.backpressure import BackpressureCoordinator
 
 logger = create_logger("embedding_server_client")
@@ -88,6 +91,13 @@ def _embedding_server_timeout() -> float:
     except ValueError:
         logger.warning("Invalid EMBEDDING_SERVER_TIMEOUT=%r; using default", raw)
         return EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS
+
+
+@functools.cache
+def _listing_ssl_context() -> ssl.SSLContext:
+    # A model listing opens a client per call, and one is polled every few seconds for the life of the process. A client
+    # left to build its own context loads the CA bundle each time, which blocks the event loop.
+    return httpx.create_ssl_context()
 
 
 PRECISION_HEADER = "x-embedding-precision"
@@ -188,7 +198,10 @@ class EmbeddingServerEmbeddings(Embeddings):
         # signal with ParsingClient/DoclingClient in the same indexing
         # worker without every construction site needing to plumb one in.
         self._backpressure_coordinator = backpressure_coordinator or get_default_backpressure_coordinator()
-        extra_body = {"trust_remote_code": True} if trust_remote_code else None
+        # OpenAIEmbeddings declares no extra_body field and warns when given one; model_kwargs reach the same request.
+        self._model_kwargs: dict[str, object] = (
+            {"extra_body": {"trust_remote_code": True}} if trust_remote_code else {}
+        )
         self._inner = OpenAIEmbeddings(
             model=self.model,
             api_key=_embedding_server_api_key(),
@@ -197,7 +210,7 @@ class EmbeddingServerEmbeddings(Embeddings):
             max_retries=0,
             # A short connect: an unroutable embedding server fails in seconds, not after the read bound (ERR-UX).
             timeout=httpx.Timeout(self.timeout, connect=CONNECT_TIMEOUT_S),
-            extra_body=extra_body,
+            model_kwargs=self._model_kwargs,
             http_client=self._http,
             http_async_client=self._http_async,
         )
@@ -212,7 +225,7 @@ class EmbeddingServerEmbeddings(Embeddings):
             check_embedding_ctx_length=False,
             max_retries=0,
             timeout=httpx.Timeout(self.timeout, connect=CONNECT_TIMEOUT_S),
-            extra_body=extra_body,
+            model_kwargs=self._model_kwargs,
             default_headers={EMBEDDING_PRIORITY_HEADER: EMBEDDING_PRIORITY_QUERY},
             http_client=self._http,
             http_async_client=self._http_async,
@@ -233,7 +246,7 @@ class EmbeddingServerEmbeddings(Embeddings):
                 check_embedding_ctx_length=False,
                 max_retries=0,
                 timeout=self.timeout,
-                extra_body={"trust_remote_code": True} if self.trust_remote_code else None,
+                model_kwargs=self._model_kwargs,
                 default_headers={PARSE_CLASS_HEADER: cls.value},
             )
             _guard_server_clients(*_sdk_http_clients(inner))
@@ -249,6 +262,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         client = openai.AsyncOpenAI(
             base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
+            http_client=openai.DefaultAsyncHttpxClient(verify=_listing_ssl_context()),
         )
         try:
             page = await client.models.list()
@@ -307,6 +321,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         client = openai.OpenAI(
             base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
+            http_client=openai.DefaultHttpxClient(verify=_listing_ssl_context()),
         )
         try:
             page = client.models.list()
@@ -462,6 +477,17 @@ class EmbeddingServerEmbeddings(Embeddings):
             self._precision_stale = False
         return vectors
 
+    async def aembed_documents_now(self, texts: list[str]) -> list[list[float]]:
+        """Document vectors a person waits for: encoded ahead of indexing batches, as a search query is."""
+        with embedding_call(_ANNOUNCED_PROVIDER, self.model, len(texts)):
+            return await bounded_read("embedding", await_with_retry(
+                lambda: self._query_inner.aembed_documents(texts),
+                max_retries=self.max_retries,
+                operation="aembed_documents",
+                service_name=_EMBEDDING_SERVER_SERVICE_NAME,
+                backpressure_coordinator=self._backpressure_coordinator,
+            ))
+
     async def aembed_query(self, text: str) -> list[float]:
         with embedding_call(_ANNOUNCED_PROVIDER, self.model, 1):
             return await bounded_read("embedding", await_with_retry(
@@ -476,7 +502,10 @@ class EmbeddingServerEmbeddings(Embeddings):
 async def list_embedding_server_models() -> list[object]:
     """The in-cluster embedding server's ``/v1/models`` entries (what it serves and at which weight precision). A listing,
     not a model call: no org content goes out, so it is not behind an org's region pin (MG-15)."""
-    client = openai.AsyncOpenAI(base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(), max_retries=0, timeout=5.0)
+    client = openai.AsyncOpenAI(
+        base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(), max_retries=0, timeout=5.0,
+        http_client=openai.DefaultAsyncHttpxClient(verify=_listing_ssl_context()),
+    )
     try:
         page = await client.models.list()
     finally:

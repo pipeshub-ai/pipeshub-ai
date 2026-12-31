@@ -5,7 +5,7 @@
  * Every list filter is composed so that MongoDB reads an access `$or` branch by branch in index order
  * (`composeListFilter`), never one `$or` under an `$and`, which it reads in full and sorts in memory.
  */
-import mongoose, { QueryFilter } from 'mongoose';
+import mongoose, { QueryFilter, type QueryOptions } from 'mongoose';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import {
   ChatSessionMessage,
@@ -16,11 +16,15 @@ import type {
   IChatSessionMessageDocument,
 } from '../../../../modules/enterprise_search/types/conversation.interfaces';
 import { asQueryFilter } from '../../../utils/mongo-filter';
+import { THREAD_TITLE, UNTITLED_CHAT } from '../../../utils/quoted-selection';
+import { THREAD_FORMS } from '../../../utils/thread-text';
 import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../../../modules/enterprise_search/schema/schema-extensions';
 import { toPlain } from '../../plain';
 import { withoutHandOvers } from '../chat-files';
 import { handedOverChats, notAnEarlierOwners } from '../hand-overs/mongo';
+import { withoutOthersTurns } from '../hand-overs/rows';
+import { UNNAMED_FAILURE } from '../hand-overs/turn-writer';
 import {
   PROJECT_LIST_ORDER,
   type ListIndex,
@@ -33,6 +37,8 @@ import type {
   AgentArchiveGroup,
   ChatSessionDto,
   ContentCandidates,
+  ContentSearchLimits,
+  MatchingAnswer,
   ConversationListFilter,
   ConversationListPart,
   ConversationListQuery,
@@ -177,11 +183,103 @@ function sectionClauses(
     : sharedSectionClauses(oid(userId));
 }
 
+/** A title that holds the words searched, as it is shown (`shownTitle`): one that is a Slack thread's words reads "Untitled". */
+export const titleMatch = (escaped: string): Filter => {
+  const asStored = {
+    title: {
+      $regex: escaped,
+      $options: 'i',
+      $not: { $regex: THREAD_TITLE },
+    },
+  };
+  return new RegExp(escaped, 'i').test(UNTITLED_CHAT)
+    ? { $or: [asStored, { title: { $regex: THREAD_TITLE } }] }
+    : asStored;
+};
+
+/** A row whose words hold those searched; of a question kept with what its thread said, the typed ones (`asTyped`). */
+export const wordsMatch = (escaped: string): Filter => ({
+  content: { $regex: escaped, $options: 'i' },
+  $and: [
+    {
+      $or: [
+        {
+          content: {
+            $not: {
+              $regex: `^(${THREAD_FORMS.map(({ open }) => open).join('|')})`,
+            },
+          },
+        },
+        // After the last mark of the form the question opens with, as `typedQuestion` reads it: found once, never sought again.
+        ...THREAD_FORMS.map(({ open, mark }) => ({
+          content: {
+            $regex: `^(?=${open})(?>[\\s\\S]*${mark})[\\s\\S]*(?i:${escaped})`,
+          },
+        })),
+      ],
+    },
+  ],
+});
+
+/**
+ * Rows `skip` to `skip + limit` of `filter` in `sort` order; by title, in the order of the titles as they are shown
+ * (`shownTitle`), which `find` can't sort by.
+ */
+export async function rowsInOrder(
+  filter: Filter,
+  sort: Record<string, 1 | -1>,
+  { skip = 0, limit }: { skip?: number; limit: number },
+  select: string,
+  options?: QueryOptions<IChatSessionDocument>,
+): Promise<object[]> {
+  if (!('title' in sort))
+    return ChatSession.find(filter, null, options)
+      .sort(sort)
+      .skip(skip)
+      .limit(limit)
+      .select(select)
+      .lean()
+      .exec();
+  const page = await ChatSession.aggregate<{ _id: mongoose.Types.ObjectId }>([
+    { $match: ChatSession.find(filter).cast(ChatSession) as Filter },
+    // The sort's own keys alone: a whole row can be large.
+    {
+      $project: {
+        ...Object.fromEntries(Object.keys(sort).map((key) => [key, 1])),
+        title: {
+          $cond: [
+            {
+              $regexMatch: {
+                input: { $ifNull: ['$title', ''] },
+                regex: THREAD_TITLE,
+              },
+            },
+            UNTITLED_CHAT,
+            '$title',
+          ],
+        },
+      },
+    },
+    { $sort: sort },
+    { $skip: skip },
+    ...(limit > 0 ? [{ $limit: limit }] : []),
+    { $project: { _id: 1 } },
+  ]);
+  const rows = await ChatSession.find({
+    $and: [filter, { _id: { $in: page.map((row) => row._id) } }],
+  })
+    .select(select)
+    .lean()
+    .exec();
+  const byId = new Map(rows.map((row) => [String(row._id), row]));
+  return page.flatMap((row) => byId.get(String(row._id)) ?? []);
+}
+
 const searchFilter = (
   search: NonNullable<ConversationListFilter['search']>,
 ): Filter => ({
   $or: [
-    { title: { $regex: search.escaped, $options: 'i' } },
+    titleMatch(search.escaped),
     ...(search.contentMatchIds.length > 0
       ? [{ _id: { $in: search.contentMatchIds.map(oid) } }]
       : []),
@@ -287,26 +385,26 @@ async function pinnedFirstRows(
   count: number,
   select: string,
 ): Promise<object[]> {
-  const pinnedRows = await ChatSession.find({ $and: [filter, pinned] })
-    .sort(sort)
-    .limit(PINNED_READ_CAP)
-    .select(select)
-    .lean()
-    .exec();
+  const pinnedRows = (await rowsInOrder(
+    { $and: [filter, pinned] },
+    sort,
+    { limit: PINNED_READ_CAP },
+    select,
+  )) as Array<{ _id: mongoose.Types.ObjectId }>;
   const head = pinnedRows.slice(skip, skip + count);
   if (head.length === count) return head;
   const pinnedIds = pinnedRows.map((row) => row._id);
-  const rest = await ChatSession.find(
+  const rest = await rowsInOrder(
     pinnedIds.length === 0
       ? filter
       : andInEachBranch(filter, { _id: { $nin: pinnedIds } }),
-  )
-    .sort(sort)
-    .skip(Math.max(0, skip - pinnedRows.length))
-    .limit(count - head.length)
-    .select(select)
-    .lean()
-    .exec();
+    sort,
+    {
+      skip: Math.max(0, skip - pinnedRows.length),
+      limit: count - head.length,
+    },
+    select,
+  );
   return [...head, ...rest];
 }
 
@@ -334,14 +432,7 @@ export async function listConversations(
     q.ownPinIds === undefined
       ? readWithHint(
           indexes.page,
-          (options) =>
-            ChatSession.find(filter, null, options)
-              .sort(q.sort)
-              .skip(q.skip)
-              .limit(q.limit)
-              .select(select)
-              .lean()
-              .exec(),
+          (options) => rowsInOrder(filter, q.sort, q, select, options),
           ids,
         )
       : pinnedFirstRows(
@@ -396,10 +487,56 @@ export async function listConversations(
   return { rows: toPlain<ChatSessionDto[]>(rows).map(withoutHandOvers), total };
 }
 
+/**
+ * The newest answers `filter` matches, newest first: at most `answersPerSession` of a session and `answers` in all.
+ * Read in batches of what is still wanted, each without the sessions that gave theirs, so one chat full of matches is
+ * not read to its end: a batch that finds less than it asked for has filled another session, or is the last.
+ */
+export async function newestMatchingAnswers(
+  filter: QueryFilter<IChatSessionMessageDocument>,
+  limits: Pick<ContentSearchLimits, 'answers' | 'answersPerSession'>,
+): Promise<MatchingAnswer[]> {
+  const out: MatchingAnswer[] = [];
+  if (limits.answersPerSession <= 0) return out;
+  const taken = new Map<string, number>();
+  const full: unknown[] = [];
+  let before: unknown;
+  while (out.length < limits.answers) {
+    const wanted = limits.answers - out.length;
+    const rest = [
+      ...(filter.$and ?? []),
+      ...(full.length > 0 ? [{ sessionId: { $nin: full } }] : []),
+      ...(before !== undefined ? [{ _id: { $lt: before } }] : []),
+    ];
+    const rows = await ChatSessionMessage.find(
+      asQueryFilter<IChatSessionMessageDocument>({
+        ...filter,
+        ...(rest.length > 0 && { $and: rest }),
+      }),
+    )
+      .sort({ _id: -1 })
+      .limit(wanted)
+      .select('_id sessionId seq')
+      .lean()
+      .exec();
+    for (const row of rows) {
+      const sessionId = String(row.sessionId);
+      const n = (taken.get(sessionId) ?? 0) + 1;
+      if (n > limits.answersPerSession) continue;
+      taken.set(sessionId, n);
+      if (n === limits.answersPerSession) full.push(row.sessionId);
+      out.push({ _id: String(row._id), sessionId, seq: row.seq });
+    }
+    if (rows.length < wanted) break;
+    before = rows[rows.length - 1]?._id;
+  }
+  return out;
+}
+
 export async function findContentCandidates(
   q: { orgId: string; userId: string; parts: readonly ConversationListPart[] },
   escapedSearch: string,
-  limits: { sessions: number; answers: number },
+  limits: ContentSearchLimits,
 ): Promise<ContentCandidates> {
   const none: ContentCandidates = {
     sessionIds: [],
@@ -428,6 +565,7 @@ export async function findContentCandidates(
   if (own.length === 0) return none;
   const scanCut = own.length > limits.sessions;
   own.splice(limits.sessions);
+  const handed = await handedOverChats(own, q.orgId);
   const matching = {
     orgId: oid(q.orgId),
     sessionId: { $in: own },
@@ -436,8 +574,8 @@ export async function findContentCandidates(
     requestedBy: { $in: [owner, null] },
     // A participant's harness turn names them by `senderId` alone: theirs, never the owner's words (NB-16).
     senderId: { $in: [owner, null] },
-    content: { $regex: escapedSearch, $options: 'i' },
-    ...notAnEarlierOwners(owner, await handedOverChats(own, q.orgId)),
+    ...wordsMatch(escapedSearch),
+    ...notAnEarlierOwners(owner, handed),
     ...NOT_REMOVED,
   };
   // The caller's own words match as they are; their own answers only while the reader check shows them.
@@ -457,22 +595,35 @@ export async function findContentCandidates(
   const sessionIds = rows.slice(0, limits.sessions).map((r) => String(r._id));
   // A chat its question already matched needs no answer: the answer cap is spent on the other chats only.
   const matched = new Set(sessionIds);
-  const answers = await ChatSessionMessage.find(
+  const answers = await newestMatchingAnswers(
     asQueryFilter<IChatSessionMessageDocument>({
       ...matching,
       sessionId: { $in: own.filter((id) => !matched.has(String(id))) },
       messageType: { $in: ANSWER_ROW_TYPES },
     }),
+    limits,
+  );
+  // A failed run that names no one is its turn's: only one that is the owner's stays.
+  const failed = await ChatSessionMessage.find(
+    asQueryFilter<IChatSessionMessageDocument>({
+      _id: { $in: answers.map((a) => oid(a._id)) },
+      orgId: matching.orgId,
+      ...UNNAMED_FAILURE,
+    }),
+    { sessionId: 1, seq: 1, messageType: 1 },
   )
-    .sort({ _id: -1 })
-    .limit(limits.answers)
-    .select('_id sessionId messageType requestedBy labelVer content parts')
     .lean()
     .exec();
+  const unnamed = new Set(failed.map((row) => String(row._id)));
+  const owned = new Set(
+    (await withoutOthersTurns(failed, owner, q.orgId, handed)).map((row) =>
+      String(row._id),
+    ),
+  );
   return {
     sessionIds,
     truncated: scanCut || rows.length > limits.sessions,
-    answers: toPlain<ContentCandidates['answers']>(answers),
+    answers: answers.filter((a) => !unnamed.has(a._id) || owned.has(a._id)),
   };
 }
 

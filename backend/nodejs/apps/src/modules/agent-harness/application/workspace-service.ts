@@ -276,6 +276,8 @@ interface Bound {
   attempt: AttemptClaims | null;
   /** The session root's ownership (`WorkspaceHeadRecord.retirement`) as `bind` checked it; absent: not read. */
   rootGeneration?: string | null;
+  /** Whether the run reaches a fork only its origin decides (`mayBeWithheldFork`), read now; absent: it names none. */
+  reachesFork?: (workspaceId: string) => Promise<boolean>;
 }
 
 /** A root-tree fork is current while it carries the root's ownership; anything else in the tree always is. */
@@ -1388,6 +1390,8 @@ export class WorkspaceService {
           'The workspace belongs to another person in this conversation',
         );
       }
+      if (mayBeWithheldFork(await this.principalOf(run), workspaceId))
+        bound.reachesFork = (id) => this.reaches(run, id);
       // The session's root tree never follows a change of owner: a previous owner's files stay out of reach.
       if (workspaceInRootTree(workspaceId, run.sessionId)) {
         root ??= await this.rootState(run);
@@ -1666,6 +1670,14 @@ export class WorkspaceService {
     bound: Bound,
     workspaceId: string,
   ): Promise<void> {
+    // The same for a fork named by the person's own id alone: what it was forked from decides whether the run reaches it.
+    if ((await bound.reachesFork?.(workspaceId)) === false) {
+      this.refused(bound, 'other_principal', { workspaceId });
+      throw new WorkspaceError(
+        'WORKSPACE_FORBIDDEN',
+        'The workspace belongs to another person in this conversation',
+      );
+    }
     if (
       bound.rootGeneration === undefined ||
       workspaceId === sessionWorkspaceId(bound.run.sessionId) ||

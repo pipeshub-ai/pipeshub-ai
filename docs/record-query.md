@@ -35,13 +35,13 @@ graph providers, or the `find_records` agent tool.
 | --- | --- | --- | --- |
 | `source` | value | all | `Record.connectorName` |
 | `record_type` | value | all | `Record.recordType` |
-| `container` | id | all | `Record.recordGroupId` (descendants included) |
+| `container` | id | all | `Record.recordGroupId` (descendants included), or a whole source (below) |
 | `created` | date | all | `Record.sourceCreatedAtTimestamp` (ms) |
 | `updated` | date | all | `Record.sourceLastModifiedTimestamp` (ms) |
-| `status` | value (`Status`) | ticket | `Ticket.status` |
+| `status` | value (`Status`) | ticket | `Ticket.status`; not read on a pull request, whose state is `state_category` (GitLab stores its own words in its status) |
 | `source_status` | text | ticket | `Ticket.sourceStatus` |
 | `priority` | value (`Priority`) | ticket | `Ticket.priority` |
-| `resolved` | date | ticket | `Ticket.resolvedAtTimestamp` |
+| `resolved` | date | ticket, pull request | `Ticket.resolvedAtTimestamp`; a pull request's `closedAtTimestamp`, else its `mergedAtTimestamp`, once it is done or cancelled (none while open; unknown when closed without either date) |
 | `due` | date | ticket | `Ticket.dueDateTimestamp` |
 | `amount` | number | deal | `Deal.amount` |
 | `close_date` | date | deal | `Deal.closeDate` |
@@ -49,14 +49,18 @@ graph providers, or the `find_records` agent tool.
 | `resolution_days` | number | ticket | derived: `resolved - created`, whole days |
 | `state_category` | value: not_started, in_progress, open, done, cancelled | ticket, project | `Ticket.stateCategory` / `Project.stateCategory`; a ticket without one: `state_category_of(Ticket.status)` |
 | `item_type` | value (source names) | ticket | `Ticket.type` |
-| `labels`, `component`, `release`, `iteration` | list of values | ticket | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations` |
-| `milestone` | value | ticket | `Ticket.milestone` |
+| `labels`, `component`, `release`, `iteration` | list of values | ticket; `labels` also pull request | `Ticket.labels`, `.components`, `.fixVersions`, `.iterations`; a pull request's `labels` |
+| `milestone` | value | ticket, pull request | `Ticket.milestone`, a pull request's `milestone`; unknown for a pull request whose connector stores none (`PULL_REQUEST_MILESTONE_CONNECTORS` in `carried_fields.py`: GitLab keeps no milestone on a merge request) |
 | `points` | number | ticket | `Ticket.storyPoints` |
 | `project_status` | text | project | `Project.status` |
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
-| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r", decided only where the connector's role carriers say it writes r for the record type (else unknown) |
+| `subject` | text, matched whole | mail, group mail | `Mail.subject`; an empty subject, or a connector's placeholder for none (`record_fields.NO_SUBJECT`: Outlook's `No Subject`, Gmail's `(No Subject)`), is no subject; the record index reads it through the same `field_value`, so it holds no term for such a mail. A record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors) answers no mail field: `subject` is unknown for it, `missing` too, whatever it stores. Never one word of a subject: the tool text says so, and `text.phrases` reads only body text. Grouped by it, a mail whose row has no `mail` part is `unknown (subject not read)`, not `(no subject)` |
+| `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
+| `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
+| `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
+| `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`); else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
 
@@ -67,7 +71,12 @@ Field names have aliases too (`FIELD_ALIASES`: a source's own name for a
 field, such as `sprint`, `fix_version`). A domain pack may
 add aliases of its own (`docs/domain-packs.md`); the core's names are read
 first and always win. A value field with fixed values echoes them as
-declared ("Not started" is `not_started`).
+declared ("Not started" is `not_started`). A word many trackers use for such
+a value is read as the one the connectors store for it (`VALUE_ALIASES`:
+"Urgent" is `HIGHEST`); any other word is refused with the values and, where
+the source's own words have a field (`own_words_in`: `source_status` for
+`status` and `state_category`, `project_status` for the `state_category` of a
+project, release or iteration), with that field.
 
 **Normalised fields and source fields.** `points` is the normalised
 estimate, one number per item: a source's story points, estimate or weight,
@@ -76,6 +85,44 @@ it can combine source fields, no alias lands a source's own field name on it
 (`story_points` is not another name of `points`): `describe` looks that
 name up in the attribute catalog, where the source's own field keeps its
 exact name.
+
+**A file's own facts.** `extension`, `size_bytes` and `mime_type` are what
+every file connector already stores for a `FILE` record, so they need no
+source call and no connector change. They are read for `FILE` records only
+(`FILE_TYPES`): the record node holds `mimeType` and `sizeInBytes` for other
+types too (a mail's `text/html`), where the fields do not apply. A question
+whose top-level condition, grouping or aggregate names one of them, and that
+names no record type anywhere (an `any_of` branch counts), scans `FILE` records only (`FILE_FIELDS`, pushed as
+`record_types`), so mail does not use up the scan cap.
+
+- **Names.** The unit is in `size_bytes` because the tool description lists
+  field names only; its description asks the model to convert the user's unit
+  (1 MB = 1,000,000 bytes unless they say MiB). Other names, kept for ever:
+  `size` and `file_size` (`size_bytes`), `file_extension` (`extension`),
+  `media_type` and `content_type` (`mime_type`). `file_type` is not one: it
+  could mean an extension, a kind of document or a media type.
+- **Value forms.** `extension` is read lower case with one leading dot removed
+  and `mime_type` lower case, so a group never splits `pdf`, `PDF` and `.pdf`.
+- **Folders.** A folder is a `FILE` record whose file node says
+  `isFile: false`; it has a media type, but no extension and no size, so it is
+  counted in `lacking` and matches `{"field": "size_bytes", "missing": true}`.
+- **Not known.** A file is never without a size or a media type at its source,
+  so one stored with none is unknown (`RecordField.missing_is_unknown`), never a
+  miss. A stored size of 0 is unknown too: many writers store 0 when the source
+  gave no size (Google Drive, Notion, SharePoint, Outlook attachments), so it
+  says nothing of an empty file. The placeholders `application/unknown` and an
+  extension of `unknown` read the same (`RecordField.unknown_values`). On these
+  fields `missing` is unknown either way for such a file, and a record outside
+  `FILE` neither lacks nor carries them. An aggregate leaves such files out and
+  counts them apart (`value_unknown`): "whose size_bytes is not known".
+- **Not fields.** Who owns a file, last changed it and was given it directly
+  are the `owner`, `editor` and `shared_with` roles. `shared` is no field and
+  no query reads `Record.isShared`: each connector means something else by it
+  (a shared link, a facet, a file shared with the user), so a total over it
+  would be wrong; asked as a field it is refused with the `shared_with` form. A
+  folder path is not a field: connectors store different paths (some with the
+  file name, some lower-cased, some none), and `inside` already answers "in
+  this folder and below".
 
 **A role is not a field.** `{"field": "assignee"}` (or any other role in
 `ROLE_EDGES`) is refused with the form that asks for it:
@@ -142,7 +189,62 @@ or one connector.
 matches when any stored value is wanted, case-insensitively; a ticket
 carrying none is a miss, one stored before the property existed is unknown.
 `group_by` counts a record under each of its values (the result says so)
-and lists `(no <field>)` and `unknown (<field> not stored)` apart.
+and lists `(no <field>)`, `(no <field> kept)` and `unknown (<field> not stored)`
+apart (the last says `not stored or not read` when that is so of a record in it).
+Their keys are `WITHOUT_VALUE`, `NOT_KEPT` and `VALUE_UNKNOWN` in `evaluate.py`,
+which no stored value has, also after a `strip()` (a ticket may be labelled
+"none"). They begin with a control character: a writer that refuses or drops
+those (XML, a spreadsheet) must map them first. A group's key is its value except
+for one that begins with that character, so a filter by a group takes the
+`label`. Other keys have no such mark: `no_value`, `other`,
+`no_state_category:<status>`, and all of `described`.
+
+**Pull requests.** `labels`, `milestone` and `resolved` read a pull request as
+they read a ticket, so a condition on one of them that names no record type counts
+pull requests too (before, a pull request was unknown for `labels` and a miss for
+the other two). `status`, `priority`, `item_type`, `due`, `points` and
+`resolution_days` stay ticket fields: a pull request's state is `state_category`.
+The record index document holds none of the three for a pull request, from the
+projection or the backfill (documents projected before held none, and an
+index-served filter would read that as no value), so they are answered from the
+graph.
+
+A pull request without a value it may hold is unknown, never empty: a milestone
+on a connector that stores none (GitLab merge requests), labels on a node written
+before they were stored, and a resolved date on a closed pull request with neither
+date, or on one whose state category is not known; and all three on a pull request
+whose node is not written yet. A `missing` condition on these
+is unknown too, a grouping puts them under `unknown (<field> not stored)`, not
+under `(no <field>)`, and a `min`, `max` or `avg` of `resolved` counts them as not
+known. An open pull request has no resolved date.
+
+A record with both a ticket and a pull request node reads the ticket's values, and
+the candidate scan prunes on the ticket's labels too: a pull request's labels are
+read only where the record has no ticket.
+
+**Fields we do not keep for a type.** For these four fields and the state category,
+`carried_fields.py` says of every record type whether its records can hold a
+value; conditions and groupings both read it. It goes by what the connectors
+store, not by what the source has: a page may have labels there that we do not
+keep. It is apart from `record_types.py`, which also steers walks and
+parents. A new record type needs an entry in it.
+
+| Its records | Types | A condition on the field | A grouping by it |
+| --- | --- | --- | --- |
+| carry it | tickets, cases and tasks: all five; projects, releases and iterations: the state category; pull requests: the state category and labels | judged by the value; unknown when none is stored | under the value, `(no <field>)` for an empty list, else `unknown` or `no state category` |
+| never carry it (we do not keep it for the type) | files, pages, messages, projects for labels, and so on | outside it, **with or without a negation**, counted in `never_carried` | `(no <field> kept)` |
+| may hold one that is not read | the labels of mails; the state of deals (their closed and won flags) and comments (their resolution); any field of a record without a known type | unknown | `unknown (<field> not stored or not read)` |
+
+A record that holds a ticket carries all five, whatever its type, one that
+holds a project its state category, and one that holds a pull request its state
+category and labels. In `any_of` and `all_of` a
+record that never carries the field is an unknown with a mark, so another
+condition can still match it, and "not labelled x" does not take in files. When
+one condition that must hold (a top-level one, or one in a top-level `all_of`)
+is unknown for that reason alone, the record is settled as a miss, whatever is
+not known of the others (`settle`): a file is never a "maybe" for "labelled x
+and about Acme". Below a `not` or an `any_of` it is not settled, and stays
+unknown for the other reasons only.
 
 **State categories.** A ticket stored before state categories were has no
 `stateCategory`; the evaluator reads it from the stored status with the
@@ -151,15 +253,31 @@ project's status names no state category. A record whose status maps to no
 state category is never guessed into one: a `state_category` filter counts
 it unknown and the result names it by raw status ("No state category: 7
 records with status 'Ready for triage'"), a grouping by `state_category`
-lists it as `no state category: status '...'`, and `describe` does both. A
-row shows `state_category`, with the source's status when it says something
-else ("done (Jira: Won't do)", the app named as in the user's apps, else its
+lists it as `no state category: status '...'`, and `describe` does both. The
+grouping lists a match of a type we keep none for (a file) under
+`(no state_category kept)`, one whose type node is not written yet under
+`unknown (state_category not stored)`, and with a deal or a comment among them that
+line says `not stored or not read`. A row
+shows `state_category`, with the source's status when it says something else
+("done (Jira: Won't do)", the app named as in the user's apps, else its
 connector).
+
+**"Open" is not the state `open`.** People call every item that is not done
+open; the state `open` holds only the items whose source does not say whether
+work has started, so a tracker that says it stores none. The tool's
+description names the three states that belong together (`not_started`,
+`in_progress`, `open`). When a question names `open` alone, or two of the
+three, one line after the total says how many records its other conditions
+match in the states left out (`policy.OPEN_LEFT_OUT`): a second count by the
+engine, through the same access check, on the first page of such a question
+only. It holds archived records when the question's own count does. One that
+names `not_started` or `in_progress` alone means just that.
 
 A top-level `state_category` or list-field `in` is pushed into the scan as a
 prune of known misses (`state_categories`, `lists`): a record whose type
-node stores a value outside the wanted ones is dropped; one with nothing
-stored, or no type node, stays, and the evaluator reads its state category
+node stores a value outside the wanted ones is dropped (one with an empty list
+too, so `lacking` does not count it); one with nothing stored, or no type node,
+stays, and the evaluator reads its state category
 from its status or counts it unknown. So "open records" fills the scan cap
 with candidates, not done tickets, and its total stays exact. The wanted
 values go down in the evaluator's canonical form (`attributes/canonical.py`:
@@ -167,8 +285,7 @@ NFC, trimmed, upper case); a store compares a stored list value trimmed and
 upper case, and keeps a record with a stored value outside printable ASCII,
 whose canonical form it cannot compute (NFC, Unicode case mapping), so a
 padded or decomposed label is never pruned while the evaluator counts it.
-PostgreSQL does not serve the scan yet (`NotImplementedInPostgres`). A negated
-condition, or one inside `any_of`, pushes nothing; the one exception is
+A negated condition, or one inside `any_of`, pushes nothing; the one exception is
 an `any_of` whose every branch needs an attribute key, pushed as
 `any_attributes` (the claim maps hold one of the keys, or were never read).
 The prune is a
@@ -181,7 +298,8 @@ list of them: assignee `ASSIGNED_TO`; reporter `REPORTED_BY`; creator
 `CREATED_BY`; author `AUTHORED_BY`; owner `OWNED_BY`; reviewer `REVIEWED_BY`;
 editor `LAST_MODIFIED_BY`; shared_with `SHARED_WITH`; recipient
 `ADDRESSED_TO`; lead `LEAD_BY`; mentioned `MENTIONED_IN`; involved
-`INVOLVED_IN` (also asked as participant). No role means any of them. A
+`INVOLVED_IN` (also asked as participant); commenter `COMMENTED_BY` (also
+asked as commented; see "Commenters" below). No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -238,7 +356,16 @@ a count of records the user cannot see. With emails hidden a member's email
 is no match key either (`find_users(match_email=False)`, and the `people`
 argument's name rules): `me` still resolves, and an email typed for a
 non-member is still looked up (the reply names them only through readable
-records and prints no address).
+records and prints no address). `find_members` lists members from the member
+list and writes its own lines (`ops/members.py`) under the same switch: with
+emails hidden it matches and prints names only
+(`get_organization_users(match_email=False)`).
+
+A person who is not a member and has no name is not listed in entity search or in
+people filters. No name means a node with no name, or with a name that carries an
+e-mail address: it gets no entity point (a point stored before is left out when
+read), is not shown as a result's author or last modifier, and the assistant's
+people lookups label it "unnamed (not a member)".
 
 **A link to a record the user cannot read is a link to none.** The engine runs the
 access check on every `linked_to` id before pushdown and keeps only the readable
@@ -253,12 +380,34 @@ value means the record has none: a miss for any value or range, counted in
 `not`. So a ticket with no due date is never a possible match for "past
 due", and a negated condition that admits it says so ("3 with no due"),
 counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project)
-is not written, a derived field's input node is not written
+while its value cannot be known yet: its type node (ticket, deal, project,
+mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
-or the state category (said apart by raw status). Unknown is counted as
-`unknown`, said on its own line apart from `lacking`, and is never "no".
+or the state category (said apart by raw status), or its type may hold one
+that is not read (above). Unknown is counted as `unknown`, said on its own
+line apart from `lacking`, and is never "no". A record of a type that never
+carries a list field or a state category is neither: it is in `never_carried`,
+on a line of its own ("5 are of a kind whose labels we do not keep"), which does
+not say that the source has none.
+
+**A ticket whose source sets no priority holds no value**, so it is a match
+for `priority missing: true` and a miss for `priority in [UNKNOWN]`. That
+holds where the source leaves the priority empty. It does not yet hold where
+"no priority" is a value the source sends and the connector passes it through
+the shared priority mapper (`app/connectors/utils/value_mapper.py`), which
+maps `none`, `no priority`, `0` and `p0` to `UNKNOWN`: a GitHub issue whose
+Priority field is set to a "No priority" option, and a Zendesk ticket without
+one, store `UNKNOWN`. So for those sources a ticket with no priority may be
+under `in [UNKNOWN]` rather than `missing: true`.
+
+**Linear's "No priority" (priority 0) holds no value.** The Linear connector
+maps Linear's numbers itself, not through the shared mapper: 0 is no value,
+1 to 4 are `HIGHEST`, `HIGH`, `MEDIUM` and `LOW`, and a number Linear does not
+document is `UNKNOWN`. It stored priority 0 as `UNKNOWN` until this change; a
+run-once rewrite at start-up (`app/migrations/linear_no_priority_migration.py`)
+clears that on every store, so counts of Linear tickets missing a priority,
+and of Linear tickets under `UNKNOWN`, move then.
 
 **Not classified yet is unknown too.** Topics, categories, subcategories,
 departments, languages and an organisation's `MENTIONS` edges are written by
@@ -296,6 +445,7 @@ where:      Condition                     # optional; AND of the top-level list
             | person(role?, name | ids)   # a full name, an email or "me"; or person entity ids
             | organization(ids)
             | linked_to(record ids, relation?)
+            | attached_to(record ids)     # the files those records carry
             | entity(type, id)            # any entity find_records_by_entity takes
             | mentions(kind?, name?, amount?, quantity?, date?, percent?)  # a value in the text
 aggregate:  count | sum(field) | min(field) | max(field) | avg(field)
@@ -305,8 +455,28 @@ limit:      rows per page (default 20, max 50); cursor
 ```
 
 **`missing`** (`{"field": name, "missing": true}`) holds when a record
-carries no value for the field: no property, or an empty list. It is never
-unknown, and it is decided by the engine, never pushed into the scan.
+carries no value for the field: no property, or an empty list. It is decided by
+the engine, never pushed into the scan. It is unknown only for a pull request
+whose value may not be written ("Pull requests" above); unknown never says the
+field has a value.
+
+**Ids, not names.** `container`, `parent`, `inside`, `linked_to` and
+`attached_to` take ids. A name, a key or a link would match nothing, and its
+zero would be called exact, so a value that has not the form of an id (a
+UUID) is refused before any read, with where to look the id up. The form
+alone decides: a name that exists and one that does not get the same words.
+The id of a container in `inside` or `parent`, which walk down from records,
+is refused with the conditions to use only when it is one the asker can reach
+(`EntityAccessContext.record_group_ids`, `app_ids`) or one this turn showed
+them; any other id reads as one that names nothing.
+
+**A whole source as `container`.** A record names the group it is in, never
+its source, and a file uploaded into a knowledge base names no group. So a
+`container` condition whose ids are all sources of the asker (`app_ids`)
+never reaches the store: the engine narrows the connectors it reads to them
+(`engine._without_apps`). Sources and containers inside one in the same
+condition are refused, since the source's records would be missing from an
+exact count.
 
 **A person by name** is resolved by the tool before the engine runs, as
 `find_records_by_person` resolves one (`people.match_people`): `me` is the
@@ -317,8 +487,11 @@ role. One person with a readable record: the condition takes all their
 nodes and the result says who they are. Several: the reply lists them to
 pick by email (while the install shows emails) or by the id shown with
 namesakes, never a guess; the query does not run. None, for a person
-every match needs (top level, or in `all_of` from there): the reply says so
-and points at search. None, inside `any_of` or `not`: the condition matches
+every match needs (top level, or in `all_of` from there): the reply says so,
+points at search and names the members who share a word of the name
+(`members.similar_members`): none but those `find_members` lists for that
+word, none in a run that tool is kept from, and not one of exactly the name
+asked, who then has no readable record and reads as a name no one has. None, inside `any_of` or `not`: the condition matches
 nothing (`NO_PERSON_ID`), the rest of the query runs, and the result says the
 name is no one linked to a readable record. A name no one has and one whose
 people share no readable record with the user read the same either way. A
@@ -340,6 +513,33 @@ the result says so, and nothing totals or groups the mentioned values. A
 record the mention did not find is unknown for it, not a miss
 (`unknown["mentions"]`), which only the recall check ever meets. Mentions
 need named entities on (`KnowledgeGraphPolicy.named_entities`).
+
+**The latest months.** A grouping keeps its `top` groups by count, so a line
+over the last twelve months with `top: 6` would show the six busiest, not the
+last six. Code that calls the engine can ask for the latest months instead:
+`RecordQuery.keep_latest_months()`, for a grouping by month only (any other
+raises `ValueError`, and the option is off while the grouping is not by month).
+The groups are then the `top` latest months that hold a match (20 at most),
+oldest first; a month without one is not listed. `other` holds the matches of
+the older months, with their aggregate, and `other_groups` how many such months
+there are.
+
+- When the count stopped (`approximate`), the months are the latest of the
+  records counted, not the latest there are: the scan reads records in the
+  query's own order, not by the grouped date. Later months may then be missing
+  from `groups` and from `other`, so do not read the last month shown as the
+  last there is. A result with groups that is not `approximate` counted every
+  record.
+- Past `MAX_GROUP_KEYS` months (`groups_capped`) `other` can hold later months
+  too.
+- One date far ahead (a due date in 2099) is a month like any other and takes a
+  place: bound the date in `where` for a line that ends today.
+- Months are UTC months, as in every grouping. A match without the date, or with
+  one no calendar shows, is in `unassigned`.
+- The option is a private attribute, so a query that names it is refused and no
+  tool schema shows it: `find_records` ranks months by count, as it does every
+  grouping. It is not in the query's JSON either: set it again after reading a
+  stored query, and put it in any key made from the JSON.
 
 ## Result
 
@@ -386,15 +586,47 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   turning it on are listed beside that constant.
 - `not_exact`: fixed lines that withhold "exact" from a total that is not
   approximate (a hierarchy zero the source has not confirmed, a membership
-  awaiting a re-sync).
+  awaiting a re-sync, a source whose role carriers are not known yet while a
+  record the asker can open waits for them: "nobody assigned" as the first
+  question to a new source; not for the commenter role, which role carriers
+  never decide and which has its own line, see "Commenters").
+- `kinds`: the record types behind the total, `lacking`,
+  `included_without_value` and the matches without the value grouped by
+  (grouped by commenter, those whose commenters were not read apart). The
+  answer names them ("By type: 280 TICKET, 1 FILE."), so that an
+  attached file is not told as a ticket, unless the question keeps to one
+  record type or the count stopped.
 - `value`: the aggregate, over admitted rows only.
 - `groups`: `[{key, label, count, value}]`, top N by count; `groups_capped`
   when more distinct keys than `MAX_GROUP_KEYS` were met, and, for a grouping
-  by parent, `other`: the matched records in no group shown, so groups,
-  unassigned and other add up to the total.
-- `unassigned`: for `group_by` organization (the one grouping classification
-  feeds), the matched records in no organisation group, never merged into
-  one: `unknown (not classified yet)`, `unknown (classification failed)` and
+  by parent and for the latest months (above), `other`: the matched records in
+  no group shown, so groups, unassigned and other add up to the total.
+- `other_groups`: how many groups hold a match and are not in `groups`, for
+  every grouping, over admitted records only. It counts groups; `other.count`
+  counts records. It is a lower bound, and `other_groups_at_least` says so, when
+  `groups_capped`, `approximate`, `stopped_before_any` or `not_exact` is set, when the conditions could
+  not judge a record (`unknown`), and when a match could be in a group that is not
+  known: by organisation, a record whose classification has not succeeded; by
+  person, a record with nobody in the role, unless its connector is known to
+  write the role; by either, every match when the request may not see people and
+  companies; by a field or a month, a record whose value is not known (stored
+  before the field was, no stored content state, its type's node not written
+  yet, a status that maps to
+  no state category, a source's field not read yet, a type whose stored value is
+  not read). A record known to carry no
+  value does not make it one, nor does a parent the asker cannot open. A count
+  that stopped before it admitted any record (`stopped_before_any`) has no
+  groups, and its 0 says nothing. It is for code that calls the engine: the
+  tool's answer never states it.
+- `unassigned`: the matched records in no group, by reason, for every
+  grouping. For a field where a record has at most one value, and for a month,
+  the groups shown, the matches in groups not shown and these add up to the
+  total. For a list field, people or organisations, the records in at least
+  one group and these do. `other` holds the matches in groups not shown only
+  for the groupings named above; for another single-valued one they are the
+  total less the groups and `unassigned`. For `group_by` organization (the one
+  grouping classification feeds) the reasons are never merged into one:
+  `unknown (not classified yet)`, `unknown (classification failed)` and
   `(no organization)` for classified records naming none. With at most one
   organisation a record, groups plus these add up to the total; a record
   naming two organisations counts in both groups.
@@ -403,13 +635,21 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   classification pass would make it exact.
 - `lacking`: `{field: count}` of admitted candidates ruled out only because they
   hold no value for the field.
+- `never_carried`: `{field: count}` of admitted candidates ruled out, with or
+  without a negation, because their type never carries the field. They are in
+  neither `lacking` nor `unknown`.
 - `included_without_value`: `{field: count}` of matches a negated condition
   admitted only because they hold no value for the field.
 - `unknown`: `{field: count}` of admitted candidates a condition could not judge;
   `classification` counts records not classified yet, `classification_failed`
-  those whose classification failed.
+  those whose classification failed. One record two conditions could not judge
+  is counted under both.
+- `unjudged`: how many records those are in all, each counted once, admitted
+  records only; like every count, a lower bound when `approximate`. It is for
+  code that calls the engine: the tool's answer never states it.
 - `rows`: a page, readable names first (title, type, source, status, people
-  by role, dates, amount), with record ids for fetch. Where the request's
+  by role, dates, amount), with record ids for fetch. A row also states each
+  date and number the question filters or sorts by (`due`). Where the request's
   policy has no people and companies (`KnowledgeGraphPolicy.people_and_companies`)
   a row carries no person or organisation: the engine drops them from every
   row as it reads it, so rows, possible matches and the judge's input hold
@@ -509,7 +749,8 @@ org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordTyp
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
-targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
+targetAt, completedAt, stateCategory, from the Project type node), `pullRequest`
+(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `mail` (subject, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's
@@ -809,20 +1050,43 @@ work record (an epic, a project, a sprint) see Hierarchy below.
   could open on their own; such a file still answers any query that does not
   ask for `inside`. The filter by app decides which records count, not which
   ones the way passes through: a record of a left-out app on the way is
-  neither counted nor named, and what lies below it still counts. The
+  neither counted nor named, and what lies below it still counts. An
+  archived record on the way is left out of the total as well (unless the
+  answer shows `content_state`), and what it holds still counts; the line of `inside` says how many records the walk
+  found, archived ones and those another condition drops included. The
   condition only narrows a query: it never widens what a user sees.
-- **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
-  with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
+- **Cost.** One bounded read per level on Neo4j and PostgreSQL, one
+  breadth-first traversal with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
   in windows. A capped or timed-out walk says it is approximate.
 - **What the model sees.** One item in the `where` description (about 125
   characters of find_records' text). Its result line says what it counted,
   how deep, and whether the depth or a bound stopped it. No new tool.
-- **Stores.** Neo4j and ArangoDB, with real-server tests in
+- **Stores.** Neo4j, ArangoDB and PostgreSQL, with real-server tests in
   `tests/integration/graph_db/test_record_query_real_backends.py`.
-  PostgreSQL refuses the record query as a whole (`NotImplementedInPostgres`),
-  `inside` included.
 - **Turning it off.** Remove its path from `record_query_extensions`; the
   condition is then unknown, and find_records reads exactly as without it.
+
+### `attached_to`: the files a record carries
+
+`{"attached_to": {"ids": [record ids]}}` (`record_query/attached.py`) keeps the
+files attached to those records: a ticket's, page's, mail's or message's
+attachments. The sync stores a file under a record of
+`ATTACHMENT_CARRIER_TYPES` (`models/entities.py`) as its attachment and a
+file under anything else (a folder) as its child, and both the processor and
+this condition read that one list. It is a walk one level down over the
+`ATTACHMENT` relation alone (`Walk.relations`, pushed to the store as the
+walk's `containment`) that enters file records only. So a ticket's sub-tasks
+and comments are never counted, nor is a folder synced under a page: that
+folder is a file record too, but it is the page's child, not its attachment.
+`inside` on a work record (which enters work records only) never lists the
+files that `attached_to` does.
+
+- Roots go through the access check first: a root the asker cannot open
+  names nothing, and a file they cannot open is not counted.
+- A root that is not a carrier (a folder, a file) is refused with a pointer
+  to `inside`, rather than answering a zero the source never meant.
+- It walks, so it does not combine with `inside` or `parent in [ids]` in one
+  query.
 
 ### Hierarchy: `inside` on work records, and the `parent` field
 
@@ -883,12 +1147,26 @@ asker.
 
 **Zero guards.** `linked_to` a record with no links the asker can open but
 with sub-items adds "it has N sub-items you can open: use inside"; `inside`
-a record with no sub-items but with links adds the reverse pointer. N counts
+a record with no sub-items but with links adds the reverse pointer. A zero
+over a person id that is not a member's adds "find the person again with
+search_entities": an id from an earlier turn stops matching when the person
+becomes a member or is merged. The line is the same whether the id names a
+person only records name or nothing at all, so it never tells the asker which
+ids exist; a member's id and `me` get no line. N counts
 only admitted records of the apps the request reads (from the depth-1 walk,
 under its cap, else "at least N"), and no line is said when it is 0, so a
-hidden record never changes the answer. A read that fails for a pointer costs
-the pointer, never the finished answer (`record_query.pointer_not_read` in the
-log); a read that fails before the count is finished fails the query.
+hidden record never changes the answer. Archived records are in N only when
+the answer shows `content_state` (`describe`, the grouping or the aggregate).
+A condition on it brings none in: N is what the question the line gives answers
+with, asked without the query's other conditions. To leave them out the engine
+reads at most one window of rows, and past it the line says "at least". Past
+the deadline no other read is started, and a count not read yet is not
+said. Each read gets the time left when it starts. A failed read costs the
+pointers that need it (the one read of the records `linked_to` names is shared by
+all of theirs), never another one or the finished answer, and writes one
+`record_query.pointer_not_read` line in the log. A failed read of the main answer
+fails the query. A query run only as evidence (which attributes a readable record
+holds, whether the caller holds any role) reads no pointer (`pointers=False`).
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not
@@ -902,11 +1180,10 @@ up as attributes.
 `MAX_WALK_NODES` (a walk stopped there is approximate), one link hop,
 `MAX_GROUP_KEYS`, `MAX_ZERO_GUARD_ROOTS`, `PARENTS_PER_ROW`.
 
-**Stores.** Neo4j and ArangoDB, through the builders in
+**Stores.** Neo4j, ArangoDB and PostgreSQL, through the builders in
 `graph_db/common/record_query_fragments.py` (`walk_link_hop` and `same_family`
 key fragments, `parent_ids` a fact fragment that takes the proof), with
-real-server tests in `test_record_query_real_backends.py`. PostgreSQL still
-refuses the record query; `same_family` has its SQL builder. The index route
+real-server tests in `test_record_query_real_backends.py`. The index route
 does not serve `inside` on work roots or `parent`: the graph path answers.
 
 **A count that stopped before admitting anything.** When the scan stops at its
@@ -956,9 +1233,9 @@ never silence.
 A pushdown's `records` key (ids a mention resolved to, each entry any of
 its ids) is applied as an id filter and, when present, seeds the scan by id.
 
-Neo4j and ArangoDB implement both calls;
+Neo4j, ArangoDB and PostgreSQL implement both calls;
 `tests/integration/graph_db/test_record_query_real_backends.py` runs one
-contract suite on both and compares each with a Python reference over the
+contract suite on all three and compares each with a Python reference over the
 same seeded graph.
 
 ## Recall check
@@ -989,7 +1266,12 @@ It is a bounded hybrid search beside the engine
   container, window, link, taxonomy entity), then the access check every
   row passes, then its row is read and evaluated in recall mode: a known
   contradicting fact (another assignee in the role, another status,
-  another value of an attribute, outside the window or container) drops it; what the graph cannot tell (no
+  another value of an attribute, outside the window or container) drops it, as
+  does a type that never carries a field a condition asks about (a file, for a
+  label) and, for an assignee, a ticket or pull request nobody is assigned to
+  whose connector is known to write assignees and whose own node names none
+  either (`assigneeStated`: an assignee the sync could not link has no edge);
+  what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type
@@ -1019,19 +1301,188 @@ It is a bounded hybrid search beside the engine
   when it died or runs on another loop, a connector it was paging goes
   back to the queue however it stopped, and the app's shutdown stops it.
   A failed page waits five minutes before a query can queue the connector
-  again. Until the set is complete, and when the read fails or the backend
-  has none (PostgreSQL), every hit stays possible: a pending backfill only
+  again. Until the set is complete, and when the read fails,
+  every hit stays possible: a pending backfill only
   keeps more hits for the judge, it never drops one. Once complete, a mail
   found for "assigned to Mira" is a miss, not a candidate for the judge:
   live, all 20 possible matches the judge marked unclear for that question
   were mail, files, pages or deals. On ArangoDB an edge that names a record
   the write cannot read fails the batch, since its pair could not be noted.
+  When an edge type joins the set (`ROLE_CARRIERS_ADDED_EDGE_TYPES`), a
+  connector completed under the set before it
+  (`superseded_role_carriers_version`) is not paged again: the first
+  backfill call probes the store for the added types on that connector's
+  records, adds the pairs it finds, and sets the new version, in one claimed
+  step that applies only while the stored set is still the superseded one.
+  The probe has a time limit (`ROLE_CARRIERS_PROBE_TIMEOUT_SECONDS`); past it,
+  or when the claim was lost, the connector is paged as before.
+- **Partial writers**: a role carrier pair says a connector writes a role
+  for a record type once one record has the edge. Some sources tell the role
+  on some records only, and the record they did not tell keeps no edge
+  (`Record.people_unknown` keeps the stored ones). `PARTIAL_ROLE_WRITERS` in
+  `record_people.py` lists those `(connector, record type, edge)`: Dropbox
+  `FILE` last editor (told only inside a shared folder), Google Drive `FILE`
+  author, last editor, owner and direct shares (a person without an address,
+  a parent whose sharing could not be read), and Box `FILE` direct shares
+  (collaborations read only on a whole read with a licence key). Box's last
+  editor is not in it: Box leaves it untold only on a record read back from
+  the store, whose edge stays. On a record of such a pair, no edge is
+  unknown for "nobody holds r" and for "someone holds r"; an edge still
+  decides. A question that names a person in such a role over a scope
+  holding such a connector prints its total as not exact, with the source's
+  fixed line (`PARTIAL_ROLE_NOTES`), unless a top-level `source` or
+  `record_type` condition leaves that connector or record type out (one
+  under `any_of` or `not` leaves the line); its rows are not unknown, since
+  nothing stored says which records the source did not tell. A stored
+  per-record list of untold roles would make both exact.
 - **Render**: the exact total as before, then "Possible matches the graph
   could not confirm: M" with up to 10 listed and cited like rows, and the
   rule that they are never added to an exact total. A failed or late search
   says the check did not run; the call itself never fails for it.
 - **Logs** carry counts only (searched, outside, admitted, possible by
   connector and by condition kind) with the query's correlation id.
+
+## Commenters
+
+`commenter` is a role like the others (edge `COMMENTED_BY`, record ->
+person), but a source holds who commented in its comments, which a sync may
+not read. So three things are kept apart: a commenter linked (an edge), a
+record whose commenters were read (`commenterCount` on the record), and a
+record never read (no `commenterCount`).
+
+- **Writers.** Only a connector in `COMMENTER_WRITERS`
+  (`connectors/core/base/data_processor/commenters.py`) writes the edges and
+  the count. The list is empty in this release: Jira Cloud and Confluence
+  Cloud have their writers in place (below) and join it in a later release,
+  once the release whose stores keep the edges is out and a question that
+  names a person in no role can be exact again. Until then their writers
+  change nothing stored and their backfill does not run. Each connector has one function
+  that returns the comments its record's text shows, and the text builder and
+  the commenters both take that list and nothing else; a guard test per
+  connector fails if authors are read from the raw comment payload. A person
+  is linked only when the text names them; one it shows as "Unknown" is
+  counted in `commenters_unlinked`, never linked. A record whose `commenters`
+  is `None` (not read), or whose connector is not a writer, keeps its stored
+  `COMMENTED_BY` edges and its count. Jira Data Center, Confluence Data Center
+  and the personal connectors do not write commenters.
+- **Jira Cloud** reads them at sync, from the comments the sync already reads
+  (search embeds them; `_with_every_comment` pages the rest), filtered by the
+  visibility classifier the issue's text uses: a comment restricted to a
+  project role or a group (`visibility`) and a Service Management internal
+  note (`jsdPublic: false`) never count, and an app account (`accountType:
+  app`) is nobody. Comments that could not be read leave the commenters as
+  stored. The issue's `external_revision_id` is its `updated` plus a digest of
+  the ids of the comments its text shows, so a sync that finds that set
+  changed (a comment deleted or restricted, which need not move `updated`)
+  indexes the text again with the commenters it wrote. An issue stored with
+  `updated` alone keeps that revision until `updated` moves, so turning the
+  writer on indexes no unchanged issue again.
+- **Confluence Cloud** reads them where comments are already read: when a
+  page or blog post is streamed for indexing, and only when "Index page/blog
+  post comments" is on (off, nothing is read and the count stays absent).
+  Every footer and inline comment the text shows counts, replies too: a
+  Confluence comment follows its page's restrictions and has none of its own.
+  The author is the current version's `version.authorId`, as the text's
+  header names it; an author the user lookup names an app account
+  (`accountType: app`) is nobody, never linked and never counted, as in Jira. The write (`DataSourceEntitiesProcessor.link_record_commenters`)
+  replaces only `COMMENTED_BY` and the count, keeping every other person edge
+  the sync wrote, and runs only on the indexing stream
+  (`is_streaming_for_indexing`), never when a person opens the page. A failed
+  write is logged and the text is still served.
+- **First sync and backfill.** A connector with no record stored when it
+  first runs as a writer is stamped `commentersBackfilled` at once, with no
+  source call: everything it stores is written with its commenters (Jira at
+  sync, Confluence when indexing streams the page). Records stored before get
+  theirs from `commenter_backfill.CommenterBackfill`, run after a sync's own
+  work: pages of 100 stored records by key, a 0.5 s pause between pages and
+  5 minutes per run, resuming from a cursor in the connector's sync point. The
+  time is checked before each read chunk and the cursor saved after it, so a
+  run can pass 5 minutes by one chunk and always keeps what it finished: Jira
+  reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
+  one page or blog post per chunk.
+  It writes edges and the count only; no record is indexed again. A record
+  that stores a `commenterCount` owes nothing and is not read
+  (`DataSourceEntitiesProcessor.records_with_commenter_count`): the stored
+  count, not the shape of the revision, is the proof, since a connector can
+  write the newer Jira revision without commenters (the personal Jira
+  connector, or any while it is not a writer), and a restarted pass re-reads
+  only what is still owed. Jira reads a page with one bulkfetch (`comment`
+  and `updated`) and leaves an issue whose `updated` moved to the next sync;
+  an issue missing from both lists of the answer is gone, and one it lists in
+  `issueErrors` is left unread, which keeps the stamp off. Confluence reads
+  each page as the indexing stream does (two listings, one replies listing
+  per comment, one user lookup per author), and runs only while comments are
+  indexed; a page whose comment listing answers 404 is gone and owes
+  nothing. A record whose write fails is logged by id
+  (`commenter_backfill.record_not_written`) and left unread, and the pass
+  moves on to the next one. A pass that had to leave a record unread starts
+  again, so the stamp never covers a record without its commenters.
+- **Cap.** At most `MAX_COMMENTERS_PER_RECORD` (50) commenter edges per
+  record; `commenterCount` counts every person read, linked or not, and is set
+  (0 included) whenever the comments were read.
+- **The count.** `record_people.link_record_people` writes
+  `commenterCount` after the edges: distinct people linked, plus identities
+  read that resolve to nobody in the org, plus `commenters_unlinked` (people
+  the source counts but does not name). It is never stored as null. At most
+  `MAX_COMMENTERS_PER_RECORD` edges are written, in order of first comment,
+  so the count is above the edges exactly when a commenter is not linked. A
+  store that refuses the new edge type still gets the count, so the missing
+  edge reads as unknown, never as "not a commenter".
+- **Which records can have comments.** `COMMENT_RECORD_TYPES` declares, per
+  connector, the record types that carry comments; an empty set means none
+  do. A connector not listed declares nothing, and every one of its records
+  is unknown for the role.
+- **Rows.** `get_record_query_rows` returns `commenterCount` and
+  `commenterEdges`, the store's own count of the record's `COMMENTED_BY`
+  edges to this org's people, which the row's capped people list cannot
+  give.
+- **Evaluation** (`evaluate._commenter`). An edge to the person asked is a
+  match. On a type its connector declares without comments, there is no
+  commenter. Otherwise a missing edge is a miss only when `commenterCount`
+  is read and equals `commenterEdges`; a count other than the edges (above
+  them: a commenter not linked; below them: a stale count whose write failed
+  after the edges), or no count, is unknown. "Nobody commented" is true only
+  on a count of 0. Grouped by commenter, records whose commenters are not all
+  linked (no count, or a count other than the edges, even with some
+  commenters linked) may be in any group: those in no shown group go to
+  "unknown (commenters not read)", apart from "(no commenter)". Role carriers
+  never rule a comment-bearing record out for the role.
+- **The "at least" line.** A question by the commenter role, whether it
+  names people or asks whether anyone commented, over a source that may
+  carry comments and is not a writer, or a writer whose backfill has not set
+  `commentersBackfilled` on its connector node to
+  `COMMENTERS_BACKFILL_VERSION`, gets `COMMENTERS_NOT_ALL_READ` and is never
+  exact. A question that names a commenter gets it over a writer too, even
+  after its backfill: a record keeps at most `MAX_COMMENTERS_PER_RECORD`
+  edges, and the store's filter drops a record without the person's edge
+  before its count is read. A question that names a person in no role says
+  it whenever a writer is in scope, for the same reason: the person may be a
+  record's commenter past the cap and hold no other role on it. A question
+  that names a person in another role (`assignee`, say) says nothing: the
+  commenter edges play no part in it. Over sources
+  that do not write commenters it says nothing, so every answer that ignored
+  commenters before says what it said. A failed read of the stamps
+  (`get_commenter_backfill_stamps`) says it too.
+- **What the agent sees.** Every API accepts the role. The lists offered to
+  the model (`OFFERED_ROLE_NAMES` in Python, `OFFERED_PERSON_ROLES` in Node)
+  leave it out until a connector writes it: offered before, it could never
+  match.
+- **Stores.** Neo4j, ArangoDB and PostgreSQL each count a row's commenter
+  edges in the store (`commenterEdges`), return `commenterCount` as stored,
+  read the stamps, and carry a role-carrier set forward by the probe.
+- **Known limit.** An edge lasts until the next sync that reads the record's
+  commenters, as stale content does. Jira does not reliably move an issue's
+  `updated` when a comment is deleted or restricted, so an incremental sync
+  may not see it; a full sync does, and then indexes the text again.
+- **Known limit: a Confluence page has no count until it is indexed.** Its
+  commenters are read when indexing streams it, so a page not yet indexed,
+  or never indexed (filtered out, or failed), has no `commenterCount` and
+  reads as unknown for the role, even after the connector's first-sync stamp.
+- **Known limit: turning comment indexing off leaves stale edges.** With
+  "Index page/blog post comments" turned off, nothing reads a page's comments
+  any more, so the `COMMENTED_BY` edges and `commenterCount` stored before
+  stay as they were. Follow-up: clear them on the next indexing stream of the
+  page, leaving the count absent rather than 0.
 
 ## Judging possible matches
 
@@ -1187,7 +1638,10 @@ field for comes back with the hint to pass it as `text.about`.
 
 `KnowledgeGraphPolicy` is decided once per request from `KNOWLEDGE_GRAPH_TOOLS`,
 `KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES` and `KNOWLEDGE_GRAPH_RECORD_QUERY`
-(`platform_settings.knowledge_graph_flags`). A settings read that fails never
+(`platform_settings.knowledge_graph_flags`). All three are on by default. What
+an admin saves in Labs from now on holds; an "off" saved for the record query
+while off was still its default was not stored, as Labs keeps only what differs
+from the default, so such an org gets the new default. A settings read that fails never
 widens exposure: the org's last successfully read values answer it, and an org
 not read before (or a call with no settings service) has all three off. Every
 such answer is logged as `knowledge_graph_flags.unreadable`. A request that
@@ -1224,7 +1678,9 @@ loader registers it with `ToolRegistry.register_hidden_tool` (callable by
 exact name, in no schema list, toolset or search), and an agent saved with
 one picked gets `find_records` too. Each routes to the equivalent query
 (`ops/merged_listings.py`) and says the tool was merged and what to call
-instead; an old integer cursor cannot continue there and says so. A
+instead. A cursor that an old listing itself printed, with record query off, cannot
+continue there and says so; one in the answer of the equivalent query is
+`find_records`' own and continues in `find_records`. A
 `find_records_by_value` call with `entity_ids` has no equivalent query (a
 mentions condition takes no entity ids), so the old tool answers it. A
 harness run keeps them the same way: the toolset source adopts the hidden
@@ -1275,11 +1731,15 @@ questions worse.
   and groups are computed over the admitted rows. The total is exact when
   no cap or deadline stopped the scan, and marked approximate when one did.
 - **The not-yet-classified seed** reads the `(orgId, extractionStatus)`
-  index on both backends (`record_org_extraction_status` in Neo4j,
+  index on Neo4j and ArangoDB (`record_org_extraction_status` in Neo4j,
   `records_org_extraction_status` in ArangoDB, hinted there), created with
   the other record indexes at startup. It reads stored statuses only: every
   record write stores one, and a record with none is still judged unknown
-  wherever another seed reaches it.
+  wherever another seed reaches it. On PostgreSQL a partial index holds the
+  ids of those records alone (`nodes_record_unclassified_c`, `graph_0059`),
+  the ones with no stored status included. The seed asks for them in
+  `ucs_basic` order, which that index alone gives: in plain id order the
+  primary key serves too, and reads every record of the organisation.
 - **Indexes** back each stored field a query filters on (record org,
   connector, type and timestamps; ticket status, priority and resolved;
   deal amount and close date). They are added per backend with a migration,
@@ -1290,10 +1750,8 @@ questions worse.
 ## Gates
 
 1. Permission: a record the user cannot read never appears in rows, totals,
-   groups, sums or links, on Neo4j and ArangoDB (integration tests).
-   PostgreSQL refuses the record query (`NotImplementedInPostgres`) and does
-   not offer `find_records`.
-2. Contract: Neo4j and ArangoDB equal the reference on every query in the
+   groups, sums or links, on Neo4j, ArangoDB and PostgreSQL (integration tests).
+2. Contract: every store equals the reference on every query in the
    suite.
 3. Cost: tokens, tool calls and latency per answer, and the essential tool
    set's definition size, which must not grow.
@@ -1302,13 +1760,48 @@ questions worse.
 
 ## Stores
 
-The record query runs on Neo4j and ArangoDB. On PostgreSQL
-(`DATA_STORE=postgres`) its provider methods (`get_record_query_candidates`,
-`get_record_query_rows`, `get_role_carriers`, `backfill_role_carriers`)
-raise `NotImplementedInPostgres`, and `IGraphDBProvider.serves` says so: the
-request's `KnowledgeGraphPolicy` turns record query off there whatever the
+The record query runs on Neo4j, ArangoDB and PostgreSQL. A store that does not
+serve one of its provider methods says so (`IGraphDBProvider.serves`): the
+request's `KnowledgeGraphPolicy` then turns record query off whatever the
 Labs flag says, so `find_records` is never offered where every call of it
-would fail, and the merged listing tools stay as they are. A person's nodes
-(`get_person_nodes`, one person per email) are served on all three stores,
-so search and the person listings behave the same everywhere. Connector declarations (`get_connector_declarations`,
-`set_connector_declaration`) are served on all three stores too.
+would fail, and the merged listing tools stay as they are.
+
+### PostgreSQL
+
+`postgres/record_query.py`. The answers are the other stores'; how the
+candidates are found is its own:
+
+- **Where a scan starts.** Row-level security keeps every condition on a
+  stored document out of an index, so a scan starts from ids: the ones a
+  mention named, the edges of a person, an entity, a company or a linked
+  record, a container's pages (`graph.records_page_by_group`), the records not
+  classified yet, or the asked types and connectors in the typed copy
+  (`kg.records`). A start with more than `SEED_MAX` ids narrows nothing: the
+  organisation's records are then read in the order of their key.
+- **A start never decides.** Every condition is checked on the graph's own
+  document in the same snapshot, so a start may name too many records and must
+  never leave one out. The typed copy of a connector is used once it is
+  finished, together with the records whose changes still wait in its log
+  (`kg.graph_changes`), so a record is found the moment its write commits.
+  While a connector's first copy runs (its first sync), the organisation's
+  records are read instead: slower, with the same answer.
+- **Windows.** The query service ends any statement after 5 seconds, so ids and
+  records are read in windows, one statement each, in one snapshot. When the
+  time of the question is up the scan stops between two windows, two pages of a
+  container or two levels of a walk and is `capped`: the count is then "at
+  least", over the records the asker can open. A part of the ids is never taken
+  for the start of a scan, which would leave records out without a word.
+- **Reads by key.** Every record, edge and node is looked up in a form only the
+  index of its key can answer (`sql_node`, `sql_edges_at`), because the
+  statistics are missing or old exactly during a first sync, and the planner
+  then takes an index led by the organisation alone.
+- **One containment edge a pair.** A pair of records holds one hierarchy edge,
+  the last one written, so a record written as a child and as an attachment of
+  one page is found over the last of the two.
+- **Role carriers** are a list on the connector (`roleCarriers`), noted in the
+  transaction that writes the edges.
+
+A person's nodes (`get_person_nodes`, one person per email) and connector
+declarations (`get_connector_declarations`, `set_connector_declaration`) are
+served on all three stores too, so search and the person listings behave the
+same everywhere.

@@ -15,9 +15,21 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import { loadConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { configPaths } from '../../configuration_manager/paths/paths';
 import { DefaultMcpScopes } from '../../oauth_provider/config/scopes.config';
+import { CONNECTOR_INGEST_SCOPE } from '../../../libs/utils/ingest-scope';
 import { normalizeUrl } from '../utils/utils';
 import { envFlag } from '../../../libs/utils/env-flags';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
+
+import {
+  assertMayCreateSettings,
+  settingsRefusal,
+  endEmptyStart,
+  holdsNoSettings,
+} from '../../../libs/config/empty-redis-guard';
+import {
+  KeyValueStoreType,
+  StoreType,
+} from '../../../libs/keyValueStore/constants/KeyValueStoreType';
 
 const logger = Logger.getInstance({ service: 'ConfigService' });
 
@@ -35,6 +47,14 @@ export interface SmtpConfig {
 export const SIGNING_SECRET_BYTES = 32;
 export const SIGNING_SECRETS_ROTATE_ID_FIELD = 'signingSecretsRotateId';
 const SIGNING_SECRETS_CAS_MAX_RETRIES = 5;
+/** The signing secrets, each with the variable that can seed it at the first boot. */
+const SIGNING_SECRETS = {
+  jwtSecret: 'JWT_SECRET',
+  scopedJwtSecret: 'SCOPED_JWT_SECRET',
+  cookieSecret: 'COOKIE_SECRET',
+} as const;
+type SigningSecret = keyof typeof SIGNING_SECRETS;
+const SIGNING_SECRET_FIELDS = Object.keys(SIGNING_SECRETS) as SigningSecret[];
 
 export const randomKeyGenerator = (): string =>
   randomBytes(SIGNING_SECRET_BYTES).toString('hex');
@@ -706,24 +726,52 @@ export class ConfigService {
     return true;
   }
 
-  private async getOrCreateSecret(
-    field: 'jwtSecret' | 'scopedJwtSecret' | 'cookieSecret',
-    envName: string,
-  ): Promise<string> {
-    let value = '';
+  /**
+   * The three signing secrets, from one read of the entry. A process that needs more than one takes them from here:
+   * read one by one, they can come from two entries when the stored one is lost and made again in between.
+   */
+  public async getSigningSecrets(): Promise<Record<SigningSecret, string>> {
+    return this.signingSecrets(SIGNING_SECRET_FIELDS);
+  }
+
+  /**
+   * Reads the entry and makes those of `wanted` that it lacks. A process that needs one secret makes no other: the
+   * variables that seed those are the API's, and need not be set for it.
+   */
+  private async signingSecrets(
+    wanted: readonly SigningSecret[],
+  ): Promise<Record<SigningSecret, string>> {
+    // Making the entry from nothing is guarded here, for every process that loads this configuration
+    const { storeType } = this.configManagerConfig as ReturnType<
+      typeof loadConfigurationManagerConfig
+    >;
+    // decided before the write: it may make the entry only where this says so
+    let mayMake = storeType !== KeyValueStoreType.toString(StoreType.Redis);
+    if (!mayMake && (await holdsNoSettings(this.keyValueStoreService)))
+      mayMake = await assertMayCreateSettings(
+        process.env,
+        this.keyValueStoreService,
+      );
+    const secrets = { jwtSecret: '', scopedJwtSecret: '', cookieSecret: '' };
     try {
       await updateConfig<Record<string, string>>(
         this.keyValueStoreService,
         this.encryptionService,
         configPaths.secretKeys,
-        (current) => {
+        (current, present) => {
+          // only a key that is not there is missing, as the guard counts it
+          if (!present && !mayMake) throw settingsRefusal(process.env);
           const parsedKeys: Record<string, string> = { ...(current ?? {}) };
           let dirty = this.applySigningSecretsRotation(parsedKeys);
-          if (!parsedKeys[field]) {
-            parsedKeys[field] = this.secretFromEnvOrGenerated(envName);
+          // all in one write: an entry lost between two of them would mix secrets of two entries
+          for (const name of wanted) {
+            const stored = parsedKeys[name];
+            secrets[name] =
+              stored || this.secretFromEnvOrGenerated(SIGNING_SECRETS[name]);
+            if (stored) continue;
+            parsedKeys[name] = secrets[name];
             dirty = true;
           }
-          value = parsedKeys[field];
           return dirty ? parsedKeys : NO_CHANGE;
         },
         { maxAttempts: SIGNING_SECRETS_CAS_MAX_RETRIES },
@@ -738,19 +786,21 @@ export class ConfigService {
       }
       throw error;
     }
-    return value;
+    // a code accepts one empty start, not every later loss while this process runs
+    endEmptyStart(process.env);
+    return secrets;
   }
 
   public async getJwtSecret(): Promise<string> {
-    return this.getOrCreateSecret('jwtSecret', 'JWT_SECRET');
+    return (await this.signingSecrets(['jwtSecret'])).jwtSecret;
   }
 
   public async getScopedJwtSecret(): Promise<string> {
-    return this.getOrCreateSecret('scopedJwtSecret', 'SCOPED_JWT_SECRET');
+    return (await this.signingSecrets(['scopedJwtSecret'])).scopedJwtSecret;
   }
 
   public async getCookieSecret(): Promise<string> {
-    return this.getOrCreateSecret('cookieSecret', 'COOKIE_SECRET');
+    return (await this.signingSecrets(['cookieSecret'])).cookieSecret;
   }
 
   public async getOAuthBackendUrl(): Promise<string> {
@@ -795,7 +845,8 @@ export class ConfigService {
     const scopes = (process.env.MCP_SCOPES ?? '')
       .split(',')
       .map((s) => s.trim())
-      .filter(Boolean);
+      // The push scope is never granted from configuration.
+      .filter((s) => s && s !== CONNECTOR_INGEST_SCOPE);
     // Callers read an empty list as "no cap", so a blank value (" " or ",") means unset, never "every scope".
     return scopes.length > 0 ? scopes : DefaultMcpScopes;
   }

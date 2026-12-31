@@ -10,6 +10,7 @@ from app.utils.custom_embeddings import (
     _check_response,
     _create_retry_decorator,
     embed_with_retry,
+    is_voyage_multimodal_model,
 )
 
 
@@ -159,6 +160,17 @@ class TestInvocationParams:
         params = embeddings._invocation_params(["hello"], input_type="document")
         assert params["url"] != "https://api.voyageai.com/v1/multimodalembeddings"
         assert params["json"]["input"] == ["hello"]
+
+
+class TestIsVoyageMultimodalModel:
+    @pytest.mark.parametrize("model", ["voyage-multimodal-3", "voyage-multimodal-3.5"])
+    def test_every_multimodal_generation_is_multimodal(self, model: str) -> None:
+        assert is_voyage_multimodal_model(model) is True
+
+    # Case-sensitive on purpose: the endpoint choice in `_invocation_params` uses this same rule.
+    @pytest.mark.parametrize("model", ["voyage-3.5", "voyage-3-large", "Voyage-Multimodal-3", "", None, MagicMock()])
+    def test_anything_else_is_not(self, model: object) -> None:
+        assert is_voyage_multimodal_model(model) is False
 
 
 # ============================================================================

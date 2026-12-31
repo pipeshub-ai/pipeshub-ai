@@ -26,7 +26,7 @@ import {
   searchHistory,
   getSearchById,
   deleteSearchById,
-  shareSearch,
+  shareSearch as shareSearchHandler,
   unshareSearch,
   archiveSearch,
   unarchiveSearch,
@@ -85,6 +85,7 @@ const addMessageStream = (...args: Parameters<typeof addMessageStreamHandler>) =
 const regenerateAnswers = (...args: Parameters<typeof regenerateAnswersHandler>) => inRequestOrg(regenerateAnswersHandler(...args))
 const shareConversationById = (...args: Parameters<typeof shareConversationByIdHandler>) => inRequestOrg(shareConversationByIdHandler(...args))
 const unshareConversationById = (...args: Parameters<typeof unshareConversationByIdHandler>) => inRequestOrg(unshareConversationByIdHandler(...args))
+const shareSearch = (...args: Parameters<typeof shareSearchHandler>) => inRequestOrg(shareSearchHandler(...args))
 const archiveAgentConversation = inRequestOrg(archiveAgentConversationHandler)
 const getConversationById = (...args: Parameters<typeof getConversationByIdHandler>) => inRequestOrg(getConversationByIdHandler(...args))
 const getAgentConversationById = (...args: Parameters<typeof getAgentConversationByIdHandler>) => inRequestOrg(getAgentConversationByIdHandler(...args))
@@ -423,6 +424,9 @@ function stubMongooseFind(model: any, methodName: string, resolveValue: any): si
     populate: sinon.stub().returnsThis(),
     lean: sinon.stub().returnsThis(),
     exec: sinon.stub().resolves(resolveValue),
+    async *cursor() {
+      yield* resolveValue
+    },
   }
   const stub = sinon.stub(model, methodName).returns(chain)
   return stub
@@ -495,7 +499,6 @@ describe('Enterprise Search Controller', () => {
     if (!(searchUtils.reserveRun as any).restore) {
       sinon.stub(searchUtils, 'reserveRun').resolves({ sessionId: VALID_OID, runId: 'run-1', previousStatus: 'Complete' })
       sinon.stub(searchUtils, 'releaseRun').resolves()
-      sinon.stub(getConversationRepository(), 'holdRun').resolves(true)
     }
     // The run heartbeat is covered in utils.persistence.test.ts. These fake streams never close, so the real
     // one would keep a 60 s interval alive after the test and log into whichever test file runs next.
@@ -521,6 +524,8 @@ describe('Enterprise Search Controller', () => {
     // The session a run saves is written through the conversation repository; the mock
     // documents below stand in for the stored row (their `save` stub is the write).
     restoreSessionDocs = installSessionDocRegistry()
+    // On that repository: a fake stream's frames arrive outside the request, where the real one has no organization to look in.
+    sinon.stub(getConversationRepository(), 'holdRun').resolves(true)
   })
 
   afterEach(() => useConversationExtensions(undefined))
@@ -3875,9 +3880,9 @@ describe('Enterprise Search Controller', () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
-      stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
-      sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves({
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [mockSearch])
+      stubEveryoneInOrg()
+      sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves({
         _id: VALID_OID,
         isShared: true,
       } as any)
@@ -3892,15 +3897,16 @@ describe('Enterprise Search Controller', () => {
 
       await handler(req, res, next)
 
-      if (!next.called) {
-        expect(res.status.calledWith(200)).to.be.true
-      }
+      expect(next.called).to.be.false
+      expect(res.status.calledOnceWithExactly(200)).to.be.true
+      expect(res.json.calledOnce).to.be.true
+      expect(res.json.firstCall.args[0]).to.include({ _id: VALID_OID, isShared: true })
     })
 
     it('should call next when search not found', async () => {
       const handler = shareSearch(createMockAppConfig())
 
-      stubResolves(EnterpriseSemanticSearch, 'findOne', null)
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [])
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -3930,7 +3936,7 @@ describe('Enterprise Search Controller', () => {
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
       stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
+      stubEveryoneInOrg()
       sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves({
         _id: VALID_OID,
         isShared: false,
@@ -3960,7 +3966,7 @@ describe('Enterprise Search Controller', () => {
         _id: VALID_OID,
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       } as any)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
+      stubEveryoneInOrg()
       const update = sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves({
         _id: VALID_OID,
         isShared: false,
@@ -3992,7 +3998,7 @@ describe('Enterprise Search Controller', () => {
           { userId: other, accessLevel: 'read' },
         ],
       } as any)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
+      stubEveryoneInOrg()
       const update = sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves({ _id: VALID_OID, sharedWith: [] } as any)
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -4011,7 +4017,7 @@ describe('Enterprise Search Controller', () => {
       const handler = unshareSearch(createMockAppConfig())
 
       sinon.stub(EnterpriseSemanticSearch, 'findOne').resolves(null)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
+      stubEveryoneInOrg()
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -6169,7 +6175,7 @@ describe('Enterprise Search Controller', () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
-      stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [mockSearch])
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -6216,7 +6222,7 @@ describe('Enterprise Search Controller', () => {
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
       stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
+      stubEveryoneInOrg()
       sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves(null)
 
       const req = createMockRequest({
@@ -7302,6 +7308,7 @@ describe('Enterprise Search Controller', () => {
         ],
       })
       sinon.stub(ChatSession, 'findOne').returns(resolvingTo(mockConversation))
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7382,6 +7389,7 @@ describe('Enterprise Search Controller', () => {
         then: (resolve: any) => resolve(mockConversation),
       }
       sinon.stub(ChatSession, 'findOne').returns(thenableResult)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -7415,6 +7423,7 @@ describe('Enterprise Search Controller', () => {
       const userQueryId = new mongoose.Types.ObjectId()
       const mockConversation = createMockConversationDoc({ messages: [] })
       sinon.stub(ChatSession, 'findOne').returns({ then: (resolve: any) => resolve(mockConversation) } as any)
+      stubMongooseFind(ChatSession, 'find', [])
       stubGetMessages(ChatSessionMessage, [
         { _id: messageId, messageType: 'bot_response', content: 'old answer', createdAt: Date.now() },
         { _id: userQueryId, messageType: 'user_query', content: 'hello', createdAt: Date.now() },
@@ -9223,14 +9232,14 @@ describe('Enterprise Search Controller', () => {
   // -----------------------------------------------------------------------
   // shareSearch - findByIdAndUpdate returns null
   // -----------------------------------------------------------------------
-  describe('shareSearch (findByIdAndUpdate null)', () => {
-    it('should call next when findByIdAndUpdate returns null', async () => {
+  describe('shareSearch (the update finds no search)', () => {
+    it('should call next when the update returns null', async () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
-      stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
-      sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves(null)
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [mockSearch])
+      stubEveryoneInOrg()
+      sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves(null)
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -10070,6 +10079,7 @@ describe('Enterprise Search Controller', () => {
         previousStatus: 'Complete',
       }
       ;(searchUtils.reserveRun as sinon.SinonStub).resolves(reservation)
+      restoreIfStubbed(searchUtils, 'releaseRun')
       release = sinon.spy(searchUtils, 'releaseRun')
       restoreIfStubbed(ChatSession, 'findOneAndUpdate')
       restore = sinon.stub(ChatSession, 'findOneAndUpdate').returns({ lean: () => Promise.resolve({}) } as any)
@@ -10648,7 +10658,7 @@ describe('Enterprise Search Controller', () => {
       const handler = unshareSearch(createMockAppConfig())
       const mockSearch = { _id: VALID_OID, sharedWith: [] }
       sinon.stub(EnterpriseSemanticSearch, 'findOne').resolves(mockSearch as any)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').rejects(new Error('User not found'))
+      stubEveryoneInOrg()
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -10674,6 +10684,8 @@ describe('Enterprise Search Controller', () => {
         isShared: false,
         sharedWith: [],
       } as any)
+
+      stubEveryoneInOrg()
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -12146,15 +12158,16 @@ describe('Enterprise Search Controller', () => {
   })
 
   // -----------------------------------------------------------------------
-  // shareSearch: IAM user check throws exception
+  // shareSearch: the recipient lookup fails
   // -----------------------------------------------------------------------
-  describe('shareSearch - IAM user check throws', () => {
+  describe('shareSearch - the recipient lookup fails', () => {
     it('should call next when the recipient lookup fails', async () => {
       const handler = shareSearch(createMockAppConfig())
 
       const mockSearch = { _id: VALID_OID, sharedWith: [], isShared: false }
-      stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').rejects(new Error('IAM service down'))
+      stubMongooseFind(EnterpriseSemanticSearch, 'find', [mockSearch])
+      restoreIfStubbed(Users, 'find')
+      sinon.stub(Users, 'find').throws(new Error('store down'))
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },
@@ -12171,10 +12184,10 @@ describe('Enterprise Search Controller', () => {
   })
 
   // -----------------------------------------------------------------------
-  // unshareSearch: IAM user check returns non-200
+  // unshareSearch: a recipient the organization does not hold
   // -----------------------------------------------------------------------
-  describe('unshareSearch - IAM user check non-200', () => {
-    it('should call next when IAM returns non-200 during unshare', async () => {
+  describe('unshareSearch - a recipient of no organization here', () => {
+    it('should call next when the recipient is not of this organization', async () => {
       const handler = unshareSearch(createMockAppConfig())
 
       const mockSearch = {
@@ -12182,7 +12195,7 @@ describe('Enterprise Search Controller', () => {
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       }
       stubResolves(EnterpriseSemanticSearch, 'findOne', mockSearch)
-      sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 404, data: null })
+      stubOrgMembers([])
 
       const req = createMockRequest({
         params: { searchId: VALID_OID },

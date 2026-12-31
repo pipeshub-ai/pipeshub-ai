@@ -71,6 +71,13 @@ describe('error-class', () => {
       expect(classifyError(Object.assign(new Error('x'), { code: 'ECONNREFUSED', request: {} }))).to.equal('unavailable')
     })
 
+    it('an answer cut before its end is unavailable, though its cause has no code', () => {
+      const cause = Object.assign(new Error('Response does not match the HTTP/1.1 protocol (Invalid EOF state)'), {
+        name: 'HTTPParserError',
+      })
+      expect(classifyError(Object.assign(new TypeError('terminated'), { cause }))).to.equal('unavailable')
+    })
+
     it('a timed-out call is a timeout (AbortSignal.timeout and axios)', () => {
       expect(classifyError(new DOMException('timed out', 'TimeoutError'))).to.equal('timeout')
       expect(classifyError(Object.assign(new Error('x'), { code: 'ECONNABORTED', request: {} }))).to.equal('timeout')

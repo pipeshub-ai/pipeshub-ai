@@ -44,6 +44,8 @@ const MUTABLE = new Set([
   'attempts',
   'claimedFrom',
   'notBefore',
+  // Kept while a queued run is put off; the claim takes it away.
+  'putOffSince',
   'checkpoint',
   'checkpointRef',
   'profile',

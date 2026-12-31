@@ -187,6 +187,7 @@ async def test_promotion_writes_status_vrid_and_markers_in_one_statement_whateve
 
     promoted = await provider.update_queued_duplicates_status(
         f"twin-{run}", "COMPLETED", f"vr-{org}", entities_owed=True,
+        run_md5=f"md5-{org}",
     )
 
     assert promoted == 2, "a twin whose classification is pending no longer holds its copies back"
@@ -217,7 +218,7 @@ async def test_promotion_owes_no_classification_for_a_deferred_twin_and_no_entit
         _record(f"copy-{run}", org, indexingStatus="QUEUED", extractionStatus="NOT_STARTED"),
     )
 
-    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}") == 1
+    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}", run_md5=f"md5-{org}") == 1
 
     copy = await _get(provider, f"copy-{run}")
     assert copy["extractionStatus"] == "NOT_STARTED"
@@ -236,7 +237,7 @@ async def test_promotion_touches_only_queued_rows_of_the_org_and_not_a_refresh_i
         _record(f"other-org-{run}", f"other-{org}", indexingStatus="QUEUED", md5Checksum="md5-" + org),
     )
 
-    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}") == 1
+    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}", run_md5=f"md5-{org}") == 1
 
     assert (await _get(provider, f"queued-{run}"))[CLASSIFY_OWED] is True
     for untouched in ("busy", "refresh", "other-org"):
@@ -255,7 +256,7 @@ async def test_promotion_to_a_terminal_non_indexed_status_owes_nothing(world, st
         _record(f"copy-{run}", org, indexingStatus="QUEUED"),
     )
 
-    assert await provider.update_queued_duplicates_status(f"twin-{run}", status, f"vr-{org}", entities_owed=True) == 1
+    assert await provider.update_queued_duplicates_status(f"twin-{run}", status, f"vr-{org}", entities_owed=True, run_md5=f"md5-{org}") == 1
 
     copy = await _get(provider, f"copy-{run}")
     assert copy["extractionStatus"] == extraction
@@ -617,7 +618,7 @@ async def test_a_failed_bookkeeping_write_promotes_nothing_and_answers_minus_one
 
     monkeypatch.setattr(provider, "batch_update_nodes", refuse)
 
-    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}") == -1
+    assert await provider.update_queued_duplicates_status(f"twin-{run}", "COMPLETED", f"vr-{org}", run_md5=f"md5-{org}") == -1
 
     copy = await _get(provider, f"copy-{run}")
     assert copy["indexingStatus"] == "QUEUED" and _present(copy, CLASSIFY_OWED) == []
@@ -996,6 +997,7 @@ async def test_the_real_twin_repoint_keeps_an_owing_copys_markers_and_revision(w
     orchestrator = MagicMock()
     orchestrator.graph_provider = provider
     orchestrator.vector_store.collection_registry.resolve_write_collection.return_value = "records"
+    orchestrator.blob_storage.get_record_from_storage = AsyncMock(return_value={"md5_hash": "md5-" + org})
     ctx = MagicMock()
     ctx.record.id = f"committer-{run}"
     swap = keep_old_copy.SwapRun(record_id=f"committer-{run}", org_id=org, old_vrid=old, new_vrid=new)

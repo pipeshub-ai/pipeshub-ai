@@ -201,6 +201,20 @@ export const MEMORY_UNAVAILABLE_NOTICE_FEATURE = 'memory_unavailable_notice';
  */
 export const MEMORY_PACKET_FEATURE = 'memory_packet';
 
+/**
+ * Named beside `MEMORY_PACKET_FEATURE` only while `HARNESS_MEMORY_PACKET_ANSWERS` is on: the gate then also serves
+ * `recall_memories` the person's answers that drew on nothing, so the worker's tool searches both speakers. Without it
+ * the worker searches the person's words only, and no answer the gate would refuse takes a candidate's place.
+ */
+export const MEMORY_PACKET_ANSWERS_FEATURE = 'memory_packet_answers';
+
+/**
+ * Memory v2 F: the worker keeps no directive from quoted or pasted text and shows the after-turn pass only what the
+ * person typed. Named only while the deployment turned it on (`HARNESS_MEMORY_STANDING`), with Node's settlement
+ * holding every directive a run proposes for its person.
+ */
+export const MEMORY_STANDING_FEATURE = 'memory_standing';
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [

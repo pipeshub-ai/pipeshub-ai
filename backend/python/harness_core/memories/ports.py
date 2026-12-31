@@ -28,6 +28,11 @@ class MemorySource(Protocol):
 
     async def recall(self) -> Sequence[RecalledMemory]: ...
 
+    async def known(self) -> Sequence[RecalledMemory]:
+        """What the run's pin names that the person still has, never served: ``recall``'s answer with any memory a
+        waiting correction withdraws kept in, for an after-turn pass not to propose again. Raises ``MemoryUnavailable``."""
+        ...
+
     async def propose(self, proposal: MemoryProposal) -> ProposedMemory: ...
 
     async def search(self, query: str) -> Sequence[RecalledMemory]:

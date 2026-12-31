@@ -52,7 +52,7 @@ that run on the harness.
 
 | With Labs off, as with the server setting off | Node / Python / browser |
 |---|---|
-| `/` commands are sent as typed; typing `/` opens no menu and reads no catalog; no pasted-token check in the composer | `chat-command.ts` / — / `chat-input.tsx` |
+| `/` commands are sent as typed; typing `/` opens no menu and reads no catalog, and a question offers no "Save as command"; no pasted-token check in the composer | `chat-command.ts` / — / `chat-input.tsx`, `expandable-user-query.tsx` |
 | Classic turns carry no control-plane pin (`X-PipesHub-Resolved`) and are routed by today's decider, so no `503 RUN_CONFIG_UNAVAILABLE` | `LegacyTurnHeader`, `OrgScopedRoutingDecider` |
 | No gated-question check on a classic turn | `chat-turn-route.ts` |
 | Deleting a chat, a person, a service account or the organisation is the soft delete (the hardened profile still erases, ADR-OPS-07) | `erasureOnDelete(orgId)`, `byOrgErasure` |

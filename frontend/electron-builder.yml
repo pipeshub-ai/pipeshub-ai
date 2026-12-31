@@ -8,10 +8,12 @@ files:
   - electron/compile/preload.js
   - electron/compile/deep-link.js
   - electron/compile/navigation.js
+  - electron/compile/permissions.js
   - electron/compile/static-export.js
   - electron/compile/local-mode.js
   - electron/compile/local-server/**/*.js
   - electron/compile/local-repos/**/*.js
+  - electron/compile/stream-proxy.js
   - electron/compile/session-vault.js
   - electron/compile/quit.js
   - electron/compile/window.js

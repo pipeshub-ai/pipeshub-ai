@@ -29,6 +29,26 @@ def skill_bundle_workspace_prefix(session_id: str, workspace_id: str | None = No
     return f"{fork_root(workspace_id) if workspace_id is not None else session_workspace_id(session_id)}:skills"
 
 
+def engine_skill_md(content: bytes) -> bytes:
+    """A pinned SKILL.md as an engine's sandbox gets it: that the text has sources, never which
+    (``render_shared_skill_md``). The run's own record of them is ``mounted_skills``'s."""
+    from app.agent_loop_lib.modules.providers.skills.base import SkillSource
+    from app.agent_loop_lib.modules.providers.skills.loader import (
+        parse_skill_md,
+        render_shared_skill_md,
+    )
+
+    if b"label" not in content and b"agent_created" not in content:
+        return content
+    try:
+        skill = parse_skill_md(content.decode("utf-8"))
+    except Exception:
+        # Not a text the store wrote: only what follows its frontmatter, if that ends at all.
+        return content.partition(b"\n---")[2]
+    by_a_run = skill.metadata.label is not None or skill.metadata.source == SkillSource.AGENT_CREATED
+    return render_shared_skill_md(skill).encode("utf-8") if by_a_run else content
+
+
 class SkillBundleService(StoredSkillBundleBuilder):
     """The org's skills (``GraphSkillSource``, injected) as bundles of one session."""
 
@@ -103,4 +123,10 @@ def session_skill_bundles(source: SkillContentSource) -> SkillBundlesFor:
     return bundles_for
 
 
-__all__ = ["GraphProviderSkillSource", "SkillBundleService", "session_skill_bundles", "skill_bundle_workspace_prefix"]
+__all__ = [
+    "GraphProviderSkillSource",
+    "SkillBundleService",
+    "engine_skill_md",
+    "session_skill_bundles",
+    "skill_bundle_workspace_prefix",
+]

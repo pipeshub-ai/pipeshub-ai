@@ -648,6 +648,7 @@
     "required": "此欄位為必填",
     "invalidEmail": "電子郵件地址無效",
     "invalidUrl": "URL 無效",
+    "invalidSignInAddress": "登入位址不是有效的網址，因此未開啟。",
     "name": "名稱",
     "optional": "（選填）"
   },
@@ -991,6 +992,8 @@
       "notStarted": "尚未開始",
       "queued": "已排入佇列",
       "waitingForParsingCapacity": "正在等待解析容量。索引會自動繼續。",
+      "stoppedByAdmin": "管理員已停止此檔案的索引。重新索引即可再次開始；程式碼儲存庫中的檔案需要重新索引整個儲存庫。",
+      "tooLargeForModel": "此檔案可以搜尋，但它太大，AI 模型無法為其新增主題和類別等更多資訊。管理員可以在「工作區 → AI 模型」中調低該模型的上下文長度，然後重新索引此檔案（程式碼儲存庫中的檔案需要重新索引整個儲存庫）。將其拆分為較小的檔案也有幫助。",
       "manualIndexing": "手動索引",
       "empty": "空白",
       "paused": "已暫停",
@@ -1258,12 +1261,14 @@
     "regenerate": "重新產生",
     "answerHidden": {
       "lost": "此回答已隱藏，因為它使用了您已無法存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員，或重新提問，根據您現在可以開啟的內容取得回答。",
+      "sourceDeleted": "此回答已隱藏，因為助理為其讀取的某個來源後來被刪除了。請重新提問，以根據你現在能開啟的內容取得回答。",
       "lostReader": "此回答已隱藏，因為它使用了您無權存取的來源，例如共用設定已變更的連接器或檔案。如有需要，請聯絡管理員。",
       "notTheirs": {
         "personal": "此回答已隱藏，因為它是使用提問者的存取權限產生的，而您沒有這些權限。",
         "agent": "此回答已隱藏，因為它使用了您無法使用的代理程式。",
         "deleted": "此回答已隱藏，因為它使用的某個來源已被刪除。",
-        "stopped": "提問者停止了此回答。"
+        "stopped": "提問者停止了此回答。",
+        "sourcesNotKnown": "此對話中並非所有人都能看到此回答，因為它的來源未知。"
       },
       "unconfirmed": "我們無法檢查您對此回答所用來源的存取權限，因此暫時隱藏。請稍後再試。",
       "askAgain": "重新提問"
@@ -1969,9 +1974,10 @@
       "copiedHeading": "複製到你的私人對話中",
       "copiesYourTurns": "你自己的訊息及其回答",
       "copiesSources": "這些回答中你能開啟的來源和檔案",
+      "copiesOthersTurns": "其他人的訊息和回答（前提是你能開啟回答使用的所有來源）",
       "copiesWorkspace": "此對話工作區中的檔案",
       "notCopiedHeading": "不會複製",
-      "othersBecomePlaceholders": "其他人的訊息：每則都會變成預留位置",
+      "othersBecomePlaceholders": "其他人的訊息中，若有來源無法核實，或你在此對話之外無法開啟：每則都會變成預留位置",
       "noToolResults": "工具結果、推理過程和附件",
       "confirm": "私下繼續",
       "forkTitle": "分岔此聊天",
@@ -2504,6 +2510,111 @@
     "triggerLabelNoName": "工作區和帳戶選單"
   },
   "workspace": {
+    "customSources": {
+      "offNote": "自訂來源已在 Labs 中關閉。您可以撤銷憑證、暫停或移除此來源。",
+      "title": "自訂來源",
+      "subtitle": "由您自己的程式傳送到 PipesHub 的內容",
+      "new": "新增來源",
+      "emptyTitle": "尚無自訂來源",
+      "emptyDescription": "新增一個來源，然後將其憑證交給傳送內容的程式。",
+      "notFoundTitle": "找不到來源",
+      "notFound": "它可能已被移除。",
+      "noPermissionTitle": "您沒有存取權限",
+      "noPermission": "只有您組織的管理員才能管理自訂來源。",
+      "pause": "暫停",
+      "resume": "繼續",
+      "remove": "移除來源",
+      "pauseFailed": "無法暫停來源",
+      "resumeFailed": "無法繼續來源",
+      "removeFailed": "無法移除來源",
+      "removeTitle": "移除 {{name}}？",
+      "removeMessage": "PipesHub 會刪除此來源傳送的所有內容，其憑證也會失效。此操作無法復原。",
+      "removingNote": "PipesHub 正在移除此來源及其傳送的內容。",
+      "pausedNote": "暫停期間，來源會拒絕新內容。已傳送的內容仍可讀取。",
+      "pausedClosedNote": "暫停期間，來源會拒絕新內容。",
+      "showMore": "顯示更多",
+      "moreFailed": "無法更新清單。請再試一次。",
+      "copy": "複製",
+      "copied": "已複製",
+      "copyNamed": "複製：{{name}}",
+      "copyFailed": "瀏覽器不允許複製。請選取文字後自行複製。",
+      "state": {
+        "active": "啟用中",
+        "paused": "已暫停",
+        "removing": "正在移除"
+      },
+      "create": {
+        "title": "新增自訂來源",
+        "description": "您自己的程式向它傳送內容，並指明每個項目可由誰讀取。每個項目送達後會建立索引，因此大量資料需要時間和儲存空間。",
+        "name": "名稱",
+        "submit": "建立來源",
+        "failed": "無法建立來源。請再試一次。"
+      },
+      "send": {
+        "tokenAddress": "權杖位址",
+        "pushAddress": "內容傳送位址",
+        "example": "請求範例"
+      },
+      "secret": {
+        "title": "請立即複製用戶端密鑰",
+        "once": "密鑰僅顯示這一次。如果遺失，請更新憑證。",
+        "clientId": "用戶端 ID",
+        "clientSecret": "用戶端密鑰",
+        "done": "我已儲存密鑰"
+      },
+      "credential": {
+        "title": "憑證",
+        "description": "傳送內容的程式使用它登入。它僅適用於此來源。",
+        "none": "此來源沒有憑證，因此無法向其傳送任何內容。",
+        "create": "建立憑證",
+        "renew": "更新",
+        "revoke": "撤銷",
+        "createdAt": "建立於 {{date}}",
+        "createFailed": "無法建立憑證。如果您正在更新，舊憑證可能已失效。請再試一次，並將新密鑰交給您的程式。",
+        "revokeFailed": "無法撤銷憑證",
+        "renewTitle": "更新憑證？",
+        "renewMessage": "目前的密鑰會立即失效。取得新密鑰之前，您的程式無法傳送內容。",
+        "revokeTitle": "撤銷憑證？",
+        "revokeMessage": "密鑰會立即失效且無法復原。來源已傳送的內容會保留。",
+        "lastUsedAt": "上次使用：{{date}}"
+      },
+      "status": {
+        "title": "狀態",
+        "items": "記錄",
+        "indexed": "已建立索引",
+        "waiting": "等待或建立索引中",
+        "failed": "失敗",
+        "nothingYet": "尚未收到任何內容。您的程式傳送內容後會顯示在這裡。",
+        "behind_other": "索引進度落後：有 {{count}} 筆記錄正在等待。",
+        "notIndexed": "未建立索引"
+      },
+      "problems": {
+        "title": "問題",
+        "description": "需要處理的項目",
+        "none": "沒有問題。"
+      },
+      "held": {
+        "title": "保留中的人員",
+        "description": "存取權限尚待生效的地址。如果某個地址以前使用過，或者有人移除或停用過其帳戶（即使未完成），則需要確認。",
+        "none": "沒有等待中的地址。",
+        "needsConfirmation": "需要確認",
+        "notJoined": "等待加入",
+        "confirm": "確認",
+        "confirmNamed": "確認 {{email}}",
+        "confirmTitle": "確認新的持有人？",
+        "confirmMessage": "{{email}} 以前使用過，或者有人移除或停用過其帳戶。僅當現在持有該地址的人應取得存取權時才確認。以前傳送的內容不會移交：系統會要求來源重新傳送。此操作無法復原。",
+        "confirmed": "已確認 {{email}}",
+        "confirmFailed": "無法確認地址",
+        "checking": "此帳戶仍在檢查中。請一分鐘後再試一次。",
+        "unchanged": "{{email}} 未確認。請檢查清單後再試一次。"
+      },
+      "reopen": {
+        "title": "還原之後",
+        "description": "PipesHub 已從備份還原。在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。",
+        "closedTitle": "來源已關閉",
+        "closedDescription": "在您的程式重新傳送全部內容之前，此來源對讀者保持關閉。之後請讓執行您的 PipesHub 伺服器的人員重新開放它。"
+      }
+    },
     "users": {
       "title": "使用者",
       "subtitle": "您工作區中所有使用者的清單。",
@@ -2801,6 +2912,15 @@
           "noManualWork": "不再需要手動邀請和移除使用者"
         }
       },
+      "webhooks": {
+        "heading": "Webhook 功能僅在企業版中提供",
+        "message": "在工作區事件發生時，將其即時傳送到您自己的系統。",
+        "benefits": {
+          "endpoints": "將事件傳送到任何 HTTPS 端點",
+          "events": "為每個 Webhook 選擇要接收的事件",
+          "delivery": "負載附有簽章，支援重試和傳送記錄"
+        }
+      },
       "auditLogs": {
         "heading": "稽核記錄功能僅在企業版中提供",
         "message": "查看工作區中誰在何時做了什麼。",
@@ -2954,6 +3074,10 @@
           "scim": {
             "name": "SCIM 佈建",
             "description": "透過 Okta 或 Microsoft Entra ID 自動佈建和取消佈建使用者。"
+          },
+          "webhooks": {
+            "name": "Webhook",
+            "description": "在工作區事件發生時，將其即時傳送到您自己的系統。"
           },
           "collaborativeChat": {
             "name": "協作聊天",
@@ -3123,6 +3247,7 @@
         "saveDisabledInvalid": "請先修正驗證錯誤再儲存。",
         "tabAdvanced": "進階",
         "creatorOnlyNotice": "只有建立此應用程式的人可以變更它。您仍可在「進階」中暫停或刪除它。",
+        "creatorOnlyNoticeAccount": "只有建立此應用程式的人可以編輯它。您仍可以為它選擇服務帳號，並在「進階」中暫停或刪除它。",
         "aboutHeading": "關於",
         "aboutHelper": "請在您的 OAuth 流程中使用此用戶端 ID。",
         "copyClientIdAria": "複製用戶端 ID",
@@ -3194,6 +3319,7 @@
         "identityAdminOnly": "只有管理員才能為此應用程式指定服務帳號。請聯絡管理員處理。",
         "identityBindAction": "使用此帳號",
         "identityBindRevokes": "此操作會撤銷該應用程式已簽發的權杖。使用它們的一切都需要重新取得。",
+        "identityBindHolder": "之後，任何持有此應用程式用戶端密鑰的人都將以您選擇的帳號身分執行操作。",
         "identityBound": "該應用程式現在以此服務帳號的身分行事。",
         "identityBindFailed": "無法變更服務帳號。請稍後再試。"
       },
@@ -3580,6 +3706,13 @@
       },
       "modelPickerSelected": "已選模型（{{count}}）",
       "modelPickerSelectedHint": "每個模型會個別檢查並儲存。請在此設定其名稱、上下文長度和能力。",
+      "defaultEffortPlatform": "平台預設",
+      "defaultEffortHint": "當聊天或智慧體未選擇時使用。沒有此設定的模型會忽略它。",
+      "customEffortOption": "自訂",
+      "customEffortLabel": "自訂推理力度",
+      "customEffortPlaceholder": "例如 xhigh",
+      "customEffortHint": "依輸入內容原樣傳送給模型，並在儲存時檢查。在聊天或智慧體中選擇的級別仍然優先。",
+      "customEffortInvalid": "最多 32 個字母、數字、點、連字號或底線，並以字母或數字開頭。不能使用 \"none\"。",
       "modelPickerFieldFor": "{{model}} 的{{field}}",
       "modelPickerDefaultFor": "將 {{model}} 設為預設",
       "modelPickerRemoveFor": "移除 {{model}}",
@@ -3874,6 +4007,7 @@
         "users": "使用者",
         "groups": "群組",
         "scim": "SCIM",
+        "webhooks": "Webhook",
         "auditLogs": "稽核記錄",
         "usage": "用量和帳單",
         "teams": "團隊",
@@ -4129,6 +4263,8 @@
       "dataCollection": "資料收集設定",
       "enableDataCollection": "啟用",
       "dataCollectionDescription": "PipesHub 會基於多種商業目的收集並處理個人資訊。",
+      "dataCollectionActive": "正在收集使用資料並傳送到已設定的指標伺服器。關閉此項即可停止。",
+      "dataCollectionUnknown": "無法確定已儲存的設定，因此可能正在收集使用資料。關閉此項並儲存即可停止。",
       "dataCollectionReason1": "為我們的產品提供客戶服務與支援",
       "dataCollectionReason2": "傳送行銷通知",
       "dataCollectionReason3": "管理您訂閱的電子報或其他更新",
@@ -4173,6 +4309,7 @@
         "description": "回報問題時，請將這些資訊提供給支援團隊。",
         "product": {
           "community": "PipesHub Community Edition",
+          "business": "PipesHub Business",
           "enterprise": "PipesHub Enterprise Edition"
         },
         "version": "版本",
@@ -4927,7 +5064,7 @@
           "removingTooltip": "此執行個體正在刪除中。"
         },
         "limited": "受限",
-        "limitedTooltip": "此連接器的存取受到限制。只有其限制允許的人員才能看到它或開啟其內容。身為管理員，您可以在此處看到它以便進行管理。"
+        "limitedTooltip": "此連接器的存取受到限制。只有其限制允許的人員才能看到它，而且只能開啟原本就能開啟的內容。身為管理員，您可以在此處看到它以便進行管理。"
       },
       "localFsDesktop": {
         "offlineToast": "請在擁有此資料夾的電腦上開啟 PipesHub 桌面應用程式以進行同步。",
@@ -5156,6 +5293,16 @@
             "label": "遵守 robots.txt",
             "help": "略過網站要求爬蟲不要造訪或建立索引的頁面。"
           }
+        },
+        "notion": {
+          "accessMode": {
+            "label": "誰可以查看已同步的頁面",
+            "help": "組織中的 Notion 工作區成員：電子郵件與某位 Notion 工作區成員相符的人可以搜尋此連接器能讀取的每個頁面。不包括 Notion 訪客。僅限連接了自己 Notion 帳戶的人：每個人只能找到從該帳戶分享的頁面，未連接的人什麼也找不到。變更後，搜尋結果會在下次同步時更新。切換為僅限已連接的人後，部分頁面可能立即無法開啟。",
+            "options": {
+              "workspace": "組織中的 Notion 工作區成員",
+              "per_user": "僅限連接了自己 Notion 帳戶的人"
+            }
+          }
         }
       },
       "fieldGroups": {
@@ -5177,7 +5324,12 @@
         "summaryOn": "{{label}}：開",
         "summaryOff": "{{label}}：關",
         "summaryValue": "{{label}}：{{value}}",
-        "number": "{{value, number}}"
+        "number": "{{value, number}}",
+        "notion": {
+          "access": {
+            "title": "存取權限"
+          }
+        }
       },
       "presets": {
         "title": "從範本開始",
@@ -5204,6 +5356,14 @@
             "message": "私人空間只能使用先前同步時確認的存取權限進行同步，且僅限確認後的 {{days}} 天內。從未同步過或確認時間更早的私人空間會被略過，且頁面階層無法使用。開放空間不受影響。 完整同步（包括因變更篩選條件而啟動的同步）會使私人空間停止這樣同步，直到 Drupal Wiki 再次列出其成員。",
             "message_dated": "私人空間只能使用先前同步時確認的存取權限進行同步，且僅限確認後的 {{days}} 天內。從未同步過或確認時間更早的私人空間會被略過，且頁面階層無法使用。開放空間不受影響。 完整同步（包括因變更篩選條件而啟動的同步）會使私人空間停止這樣同步，直到 Drupal Wiki 再次列出其成員。 正在使用的最早存取權限確認於 {{confirmedOn}}。"
           },
+          "access_limit_kept": {
+            "title": "無法恢復存取權限",
+            "message": "此連接器內容的存取仍受限制。部分人員可能無法在此開啟他們在來源中可以開啟的內容。上次完整同步未能與來源確認全部內容和存取權限。請再次執行完整同步。如果此訊息再次出現，請檢查連接器帳戶能否讀取其同步的所有內容，包括群組和角色。"
+          },
+          "access_limit_held": {
+            "title": "無法恢復存取權限",
+            "message": "此連接器內容的存取仍受限制。部分人員可能無法在此開啟他們在來源中可以開啟的內容。上次完整同步未能確認誰有權存取其中一部分內容。群組和角色：{{groups}}。資料夾、頻道和空間：{{places}}。檔案和其他項目：{{items}}。請檢查連接器帳戶能否讀取它們及其成員，然後再次執行完整同步。"
+          },
           "folder_filter_unmatched": {
             "title": "資料夾模式未比對到任何內容",
             "message": "此連接器同步的資料夾中沒有與 {{values}} 相符的，因此不會為其同步任何內容。請檢查 Folders 篩選器中的拼寫。",
@@ -5222,6 +5382,7 @@
         "off": "已關閉。不會同步任何內容。",
         "queued": "正在等待空出的同步名額",
         "notSyncedYet": "尚未同步",
+        "settingUp": "仍在設定中",
         "noSyncRecorded": "可搜尋 · 歷史紀錄將從下次同步開始",
         "upToDate": "已是最新",
         "upToDateAgo": "已是最新 · 同步於 {{time}}",
@@ -5240,6 +5401,7 @@
           "content": "正在從 {{source}} 讀取 · 已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更",
           "finishing": "即將完成：正在移除 {{source}} 中已不存在的內容",
           "units": "正在從 {{source}} 讀取 · {{unitName}}：{{done, number}} / {{total, number}} · 已找到 {{found, number}} 個",
+          "leftOut": "被篩選條件排除 {{n, number}} 個",
           "ofTotal": "正在從 {{source}} 讀取 · {{found, number}} / {{total, number}}",
           "throttled": "已暫停：{{source}} 要求我們放慢速度 · 預計 {{time}} 繼續",
           "stalled": "已有 {{n, number}} 分鐘沒有進度。來源可能速度較慢或無法連線。"
@@ -5248,7 +5410,8 @@
           "left": "正在處理以供搜尋 · 剩餘 {{n, number}} 個",
           "leftWithEta": "正在處理以供搜尋 · 剩餘 {{n, number}} 個 · {{eta}}",
           "inLine": "{{n, number}} 個項目正在等待處理以供搜尋。目前沒有項目正在索引。",
-          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。"
+          "inLineHelp": "索引工作由多個連接器共用，因此這些項目可能正在等待其他工作完成。",
+          "onHold": "{{n, number}} 項正在等待。索引目前已暫停，稍後會自動繼續。"
         },
         "eta": {
           "underMinute": "不到一分鐘",
@@ -5302,7 +5465,8 @@
           "notIndexed": "未建立索引",
           "byType": "依類型",
           "showDetails": "顯示詳細資料",
-          "hideDetails": "隱藏詳細資料"
+          "hideDetails": "隱藏詳細資料",
+          "onHold": "等待中：索引已暫停"
         },
         "actions": {
           "syncNow": "立即同步",
@@ -5540,7 +5704,8 @@
           "signInHint": "{{source}} 只列出你擁有完整存取權限的頁面。所選頁面的子頁面（包括新建立的）都會包含在內。之後如需新增更多頁面，請重新登入。",
           "signingIn": "正在等待 {{source}}…",
           "signInFailed": "登入未完成。請重試。",
-          "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。"
+          "popupBlocked": "瀏覽器封鎖了登入視窗。請允許此網站的彈出視窗後重試。",
+          "signInHintInApp": "{{source}} 只列出你擁有完整存取權限的頁面。只有你選取的頁面會被同步，包括其子頁面（含之後新增的子頁面）。"
         },
         "admin": {
           "title": "已連接的使用者",
@@ -5574,6 +5739,7 @@
             "not_found": "已不是成員。",
             "opted_out": "不希望收到提醒。",
             "recently_sent": "過去一天內已傳送過。",
+            "outside_limit": "連接器的存取限制不包含此人。",
             "not_sent": "無法傳送。請稍後重試。"
           },
           "inviteWho": "邀請 {{name}}",
@@ -5583,10 +5749,10 @@
           "connectedOf": "{{total}} 人中已有 {{connected}} 人連線",
           "needReconnect_other": "{{count}} 人需要重新連線",
           "search": "依姓名或電子郵件搜尋",
-          "inviteEveryoneHint": "所有尚未連線的人",
           "inviteEveryone": "全部邀請（{{count}}）",
           "noMatches": "沒有符合「{{q}}」的人",
-          "nobody": "目前沒有人。下次同步後會顯示。"
+          "nobody": "目前沒有人。下次同步後會顯示。",
+          "peopleList": "可以連接的人員"
         },
         "link": {
           "title": "連接你的 {{source}} 帳戶",
@@ -5608,7 +5774,21 @@
           "rateLimited": "嘗試次數過多，請一分鐘後重試。",
           "cancelled": "你取消了登入。",
           "signInFailed": "登入未完成。請重試。"
-        }
+        },
+        "mine": {
+          "title": "需要你帳號的連接器",
+          "description": "連接你的帳號，即可在搜尋和聊天中看到你在那裡可以開啟的內容。",
+          "loadError": "無法載入需要你帳號的連接器。"
+        },
+        "disconnect": "中斷連接",
+        "disconnectWho": "中斷你在 {{name}} 上的帳號",
+        "disconnectDialog": {
+          "title": "要中斷你在 {{name}} 上的帳號嗎？",
+          "message": "重新連接之前，你將看不到此連接器的結果。",
+          "pickAgain": "要重新連接，請登入 {{source}} 並重新選擇頁面。",
+          "confirming": "正在中斷…"
+        },
+        "disconnected": "已中斷與 {{name}} 的連接"
       },
       "indexPriorityNotice": "為此連接器優先建立索引",
       "indexPriorityNoticeEnterprise": "索引優先順序屬於企業版。"
@@ -5740,7 +5920,7 @@
         "requiredEnvPlaceholder": "新增環境變數名稱（例如 API_KEY）",
         "egressHosts": "存取的主機",
         "egressHostsPlaceholder": "新增主機（例如 api.example.com）",
-        "egressHostsHint": "其 MCP 執行器只能存取這些主機。變更後，所有人都會從此伺服器登出。",
+        "egressHostsHint": "其 MCP 執行器只能透過 HTTPS 存取這些主機。如果主機使用未加密的 HTTP，請以 http:// 開頭。變更後，所有人都會從此伺服器登出。",
         "defaultTokenEnvHint": "未列出變數時，權杖會以 {{name}} 傳給指令。",
         "url": "URL",
         "authMode": "驗證模式",
@@ -5878,6 +6058,7 @@
         },
         "saved": "工具核准已儲存",
         "saveError": "無法儲存工具核准",
+        "saveWaitForRules": "這些工具的規則仍在載入中，請稍後再試。",
         "kindSource": {
           "name": "依名稱歸類：伺服器沒有說明此工具的作用。",
           "none": "伺服器沒有說明此工具的作用，因此將其視為會變更資料。"
@@ -7330,7 +7511,7 @@
       "subtitle": "為此安裝安裝 Business 授權金鑰，並查看其涵蓋的內容。",
       "loadFailed": "無法載入授權狀態。",
       "upgradeGrace": "此安裝執行個體會從資料來源複製存取權限，這需要授權金鑰。權限同步將維持開啟至 {{date}}。請安裝包含權限同步、且在該日期仍然有效的金鑰以維持開啟。",
-      "permissionSyncOff": "權限同步已關閉。從資料來源複製存取權限的全公司連接器現在僅限其建立者使用。沒有刪除任何內容：安裝包含權限同步的金鑰後，當某次完整同步讀完連接器的全部資料來源時，其存取權限就會恢復。",
+      "permissionSyncOff": "權限同步已關閉。從資料來源複製存取權限的全公司連接器現在僅限其建立者使用，且建立者只能開啟原本就能開啟的內容。如果此類連接器是在沒有金鑰時新增的，且從未在有金鑰時同步過，則任何人都無法開啟其內容。沒有刪除任何內容：安裝包含權限同步的金鑰後，當某次完整同步讀完連接器的全部資料來源時，其存取權限就會恢復。",
       "statusTitle": "狀態",
       "status": {
         "active": "有效",
@@ -7338,7 +7519,8 @@
         "grace": "寬限期內",
         "expired": "已過期",
         "pending": "稍後生效",
-        "none": "無授權金鑰"
+        "none": "無授權金鑰",
+        "overSeats": "付費功能已關閉：使用者過多"
       },
       "type": {
         "trial": "Business 試用",
@@ -7350,9 +7532,10 @@
       "seatsInUse": "已使用 {{used}} / {{seats}}",
       "fields": {
         "type": "方案",
+        "installId": "安裝 ID",
         "licensee": "授權對象",
         "seats": "使用者數",
-        "endDate": "結束日期",
+        "endDate": "金鑰有效期至",
         "graceEndsAt": "寬限期結束",
         "upcoming": "下一個金鑰生效",
         "permissionSync": "權限同步"
@@ -7373,14 +7556,14 @@
         "badSignature": "此金鑰的簽章不相符。檔案可能在簽發後遭到修改，或並非由 PipesHub 簽發。請按收到時的原樣貼上檔案。",
         "addressRequired": "此金鑰未註明適用的網址。請向 PipesHub 索取為您的使用者所開啟位址簽發的金鑰。",
         "wrongAddress": "此金鑰適用於其他網址。金鑰只能在使用者開啟的位址（即 FRONTEND_PUBLIC_URL）上使用。請申請為此安裝執行個體位址簽發的金鑰。",
-        "wrongInstall": "此金鑰是為其他安裝簽發的。金鑰只能在取得它的安裝上使用。",
+        "wrongInstall": "此金鑰是為其他安裝簽發的。如果您重新安裝了 PipesHub 或將其移至新伺服器，請將本頁顯示的安裝 ID 寄至 {{email}}，我們會重新簽發金鑰。如果未顯示 ID，表示此伺服器尚未取得 ID：請稍後再試該金鑰。",
         "expired": "此金鑰已到期。請取得新金鑰並安裝。",
         "malformed": "這不是授權金鑰檔案。請貼上完整檔案，包括開頭和結尾的大括號。",
         "generic": "無法安裝授權金鑰。請再試一次。",
         "fileRead": "無法讀取該檔案。請重試，或直接貼上金鑰。"
       },
       "startsOn": "此金鑰將於 {{date}} 生效。",
-      "keyLacksPermissionSync": "此金鑰不包含權限同步。從資料來源複製存取權限的全公司連接器僅限其建立者使用。沒有刪除任何內容：安裝包含權限同步的金鑰後，當某次完整同步讀完連接器的全部資料來源時，其存取權限就會恢復。",
+      "keyLacksPermissionSync": "此金鑰不包含權限同步。從資料來源複製存取權限的全公司連接器僅限其建立者使用，且建立者只能開啟原本就能開啟的內容。如果此類連接器是在沒有金鑰時新增的，且從未在有金鑰時同步過，則任何人都無法開啟其內容。沒有刪除任何內容：安裝包含權限同步的金鑰後，當某次完整同步讀完連接器的全部資料來源時，其存取權限就會恢復。",
       "needMoreTime": "需要更多時間？請寄電子郵件至 <mail>{{email}}</mail>。",
       "procurement": {
         "trialTitle": "14 天免費試用 Business",
@@ -7394,7 +7577,7 @@
         "cancel": "取消",
         "trialInstalled": "試用金鑰已安裝",
         "buyTitle": "購買 Business",
-        "buyDescription": "Business 會開啟權限同步和 SAML 登入。透過 Stripe 以信用卡按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
+        "buyDescription": "Business 會開啟權限同步和 SAML 登入。透過 Stripe 按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
         "buy": "購買",
         "seatsLabel": "使用者人數",
         "totalYearly": "每位使用者每年 {{price}} × {{users}} = 每年 {{total}}",
@@ -7424,16 +7607,26 @@
         "subscriptionSeats": "{{seats}} 位使用者，{{plan}}計費",
         "renewsOn": "將於 {{date}} 續訂",
         "cancelledEndsOn": "已取消，將於 {{date}} 結束",
-        "pastDue": "上次付款失敗。請在「管理訂閱」中更新信用卡以保留授權。",
+        "pastDue": "上次付款未完成：信用卡遭拒，或您的銀行要求您確認付款。請開啟「管理訂閱」，用這張或另一張信用卡支付未結帳單。之後授權金鑰會自動續期。",
+        "subscriptionEnded": "此訂閱已結束，因此您的授權不會續約。這裡的金鑰在 {{date}} 之前可用，之後在其寬限期內仍可使用，屆時您可以在此頁面重新購買。",
+        "subscriptionEndedBuy": "此訂閱已結束，因此您的授權不會續約。如需繼續使用付費功能，請在下方重新購買 Business。",
         "revoked": "此訂閱已被撤銷。這裡的金鑰在到期前仍可使用，之後在其寬限期內仍可使用。",
         "changeSeats": "變更席位",
         "seatsChanged": "席位已變更。",
+        "seatsUnpaid": "{{seats}} 位使用者的付款尚未完成，因此還沒有任何變更。您的銀行可能需要您確認付款，或者信用卡遭拒。請在 Stripe 頁面完成付款（也可以改用其他信用卡），然後回到這裡。",
+        "finishPayment": "完成付款",
         "seatsGoDown": "將於 {{date}} 減少到 {{seats}} 位使用者。在此之前，您已付費的席位維持不變。",
         "seatsHint": "增加使用者：立即收取剩餘週期的差額。減少使用者：從下次續訂起生效，不退款，也不折抵後續帳單。",
+        "confirmSeatsTitle": "變更為 {{seats}} 位使用者？",
+        "confirmSeatsMessage": "您目前為 {{paid}} 位使用者付費。目前週期剩餘時間的差額將立即從您儲存的付款方式扣款，之後減少人數也不予退款。",
+        "confirmSeats": "變更並付款",
+        "confirmSeatsBusy": "正在扣款…",
         "seatsHintCancelled": "此訂閱將於 {{date}} 結束，因此沒有可讓較少使用者數生效的續訂。增加使用者：立即收取剩餘週期的差額。",
         "seatsRenewalShort": "目前有 {{used}} 人佔用席位，但自 {{date}} 起僅涵蓋 {{seats}} 人。請在此之前移除使用者或選擇更大的數量。否則將無法新增使用者，付費功能也會在 14 天後停止。",
         "seatsTooMany": "如需超過 {{max}} 位使用者，請寄電子郵件至 {{email}}。",
+        "seatsAtLeast": "至少 {{people}} 位使用者：這裡已有這麼多人占用席位，包括已邀請和已停用的使用者。",
         "manageSubscription": "管理訂閱",
+        "subscriptionNotBilled": "此授權不是透過 Stripe 付費，因此這裡沒有可管理的訂閱。如需增加使用者或續約，請寄信至 {{email}}。",
         "subscriptionLoadFailed": "無法讀取訂閱。這裡的金鑰仍可使用；請稍後再試。",
         "errors": {
           "domain_used": "貴公司已經試用過。請購買 Business，如需更多時間請聯絡 PipesHub。",
@@ -7442,7 +7635,7 @@
           "install_licensed": "此安裝已有授權金鑰，因此無法開始試用。",
           "wrong_code": "驗證碼不正確。請檢查電子郵件後再試一次。",
           "too_many_tries": "錯誤次數過多。請重新傳送驗證碼。",
-          "unreachable": "無法從此伺服器連線到 PipesHub 計費服務。請改為向 PipesHub 取得金鑰並貼到下方。",
+          "unreachable": "無法連線到 PipesHub 計費服務。請過幾分鐘再試。如果此伺服器無法存取網際網路，請向 PipesHub 取得金鑰並貼到下方。",
           "no_address": "購買前，請將 FRONTEND_PUBLIC_URL 設定為使用者開啟的網址，然後重新啟動。",
           "no_checkout": "此安裝未發起任何購買。若已付款，金鑰會透過電子郵件寄送；請將其貼到下方。",
           "disposable_email": "不會將金鑰寄到拋棄式電子郵件地址。請使用工作電子郵件。",
@@ -7453,6 +7646,7 @@
           "paid_install": "此安裝曾有付費訂閱，因此被視為正式環境安裝，無法取得開發金鑰。如需繼續使用，請購買 Business，或在另一個測試安裝上取得開發金鑰。",
           "email_not_verified": "請重新驗證電子郵件。驗證有效期為一小時。",
           "seats_in_use": "已占用席位的人數超過該數量。請選擇更大的數字，或先移除部分人員。",
+          "paid_seats_changed": "開啟此頁面後，您付費的使用者數已變更。請檢查數字，然後再試一次。",
           "payment_failed": "信用卡遭拒，因此沒有任何變更。請在「管理訂閱」中更新信用卡。",
           "subscription_not_active": "訂閱未處於有效狀態。請先在「管理訂閱」中處理。",
           "subscription_cancelled": "此訂閱已取消，因此沒有可讓較少使用者數生效的續訂。",
@@ -8493,6 +8687,7 @@
     "refusedApprover": "只有此任務所代表的使用者或核准者可以核准。",
     "refusedNotAllowed": "您無法對此任務做出決定。",
     "refusedClosed": "此請求已不再開放。",
+    "refusedAccessLost": "此操作使用的某些內容已無法存取，因此無法執行。請拒絕它，然後在新對話中重新提問。",
     "expired": "已過期",
     "expiredDescription": "在有人做出決定之前，任務已結束。",
     "noAuthority": "只有此任務所代表的使用者或審核者可以做出決定。",
@@ -8736,6 +8931,7 @@
     "serverErrorDescription": "伺服器未能完成此操作。請稍後再試。如果問題持續發生，請聯絡你的工作區管理員。",
     "timedOutDescription": "伺服器回應時間過長。請重試。",
     "somethingWentWrongDescription": "操作未成功。請重試。如果問題持續發生，請聯絡你的工作區管理員。",
+    "somethingWentWrongAdminDescription": "操作未成功。請重試。如果問題持續發生，請查看伺服器記錄。",
     "serverBusyDescription": "請稍候片刻，然後重試。",
     "withReference": "{{message}} 參考編號：{{requestId}}"
   },
@@ -9996,6 +10192,7 @@
       "unavailable": "PipesHub 未能及時啟動它",
       "templateMissing": "其提示詞已遺失",
       "catchUpSkip": "PipesHub 停機期間錯過",
+      "cronUnreadable": "無法再讀取其排程；請重新建立以設定新的時間表",
       "byActor": "已被其擁有者暫停",
       "byAdmin": "已被管理員暫停",
       "other": "PipesHub 拒絕了此次執行"
@@ -12047,7 +12244,7 @@
     "developmentKey": "此安裝執行個體使用開發授權金鑰執行，不可用於正式環境。",
     "grace_other": "從資料來源複製存取權限的全公司連接器需要授權金鑰。如果沒有金鑰，它們將在 {{count}} 天後（{{date}}）僅限其建立者使用。不會刪除任何內容。",
     "installKey": "安裝授權金鑰",
-    "limited_other": "由於沒有授權金鑰允許權限同步，{{count}} 個全公司連接器僅限其建立者使用。沒有刪除任何內容。",
+    "limited_other": "由於沒有授權金鑰允許權限同步，{{count}} 個全公司連接器受到限制。其建立者只能開啟原本就能開啟的內容。如果此類連接器是在沒有金鑰時新增的，且從未在有金鑰時同步過，則任何人都無法開啟其內容。沒有刪除任何內容。",
     "restoring": {
       "admin_other": "正在恢復存取權限：{{count}} 個連接器正在執行恢復其存取權限的完整同步。",
       "member": "正在恢復部分公司資料來源的存取權限。完成之前，您的結果可能不完整。",
@@ -12059,21 +12256,22 @@
     "memberRestoring": "正在恢復部分公司資料來源的存取權限，因此您的結果暫時可能不完整。",
     "connector": {
       "affected": "將受限",
-      "affectedTooltip": "此連接器會從資料來源複製存取權限，這需要授權金鑰。如果沒有金鑰，從 {{date}} 起只有其建立者能查看其內容。不會刪除任何內容。",
-      "affectedTooltipKeyLater": "您的授權金鑰將於 {{start}} 生效，晚於升級寬限期結束的 {{date}}。在這兩個日期之間，只有此連接器的建立者能查看其內容。不會刪除任何內容。",
-      "affectedTooltipKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。從升級寬限期結束的 {{date}} 起，只有此連接器的建立者能查看其內容。不會刪除任何內容。",
+      "affectedTooltip": "此連接器會從資料來源複製存取權限，這需要授權金鑰。如果沒有金鑰，從 {{date}} 起只有其建立者能查看其內容。不會刪除任何內容。建立者只保留其原本就能開啟的內容。",
+      "affectedTooltipKeyLater": "您的授權金鑰將於 {{start}} 生效，晚於升級寬限期結束的 {{date}}。在這兩個日期之間，只有此連接器的建立者能查看其內容。不會刪除任何內容。建立者只保留其原本就能開啟的內容。",
+      "affectedTooltipKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。從升級寬限期結束的 {{date}} 起，只有此連接器的建立者能查看其內容。不會刪除任何內容。建立者只保留其原本就能開啟的內容。",
       "limited": "受限",
-      "limitedTooltip": "沒有授權金鑰允許權限同步，因此只有此連接器的建立者能查看其內容。安裝金鑰即可恢復存取權限。沒有刪除任何內容。",
+      "limitedTooltip": "沒有授權金鑰允許權限同步，因此此連接器的存取受到限制。其建立者只能開啟原本就能開啟的內容。如果它是在沒有金鑰時新增的，且從未在有金鑰時同步過，則任何人都無法開啟其內容。沒有刪除任何內容。請安裝包含權限同步的金鑰。",
       "restoring": "正在恢復存取權限",
       "restoringTooltip": "已安裝授權金鑰。此連接器的完整同步完成後，存取權限就會恢復。"
     },
-    "graceKeyStartsLater": "您的授權金鑰將於 {{start}} 生效。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。如果寬限期先結束，在金鑰生效之前只有其建立者能查看其內容。",
+    "graceKeyStartsLater": "您的授權金鑰將於 {{start}} 生效。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。如果寬限期先結束，在金鑰生效之前只有其建立者能查看其內容。建立者只保留其原本就能開啟的內容。",
     "graceKeyWithoutSync": "您的授權金鑰將於 {{start}} 生效，但不包含從資料來源複製存取權限。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後，即使金鑰生效，它們也將僅限其建立者使用。不會刪除任何內容。",
     "graceKeyEnded": "您的授權金鑰已於 {{ended}} 到期。升級寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "openLicensePage": "開啟授權設定",
+    "ended": "您的授權金鑰已於 {{date}} 到期，因此付費功能已停用。沒有刪除任何內容。",
     "seatsFull": "您的授權的 {{seats}} 個席位已全部使用（含已邀請和已停用的使用者）。如需新增其他人，請增加席位或移除使用者。",
     "seatsOver": "您的安裝有 {{used}} 位使用者（含已邀請和已停用的使用者）；您的授權涵蓋 {{seats}} 位。目前無法新增使用者，付費功能將於 {{date}} 停止。",
-    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者（停用使用者不會釋出席位）或安裝支援更多使用者的金鑰之前，無法新增使用者，付費功能也會停用。",
+    "seatsRefusing": "您的安裝使用者數已超出授權範圍。在您移除使用者（停用使用者不會釋出席位）或增加授權的使用者數之前，無法新增使用者，付費功能也會停用。",
     "syncEndingKeyEnded": "您的授權金鑰已於 {{ended}} 到期。其寬限期會讓全公司連接器繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。",
     "syncEndingKeyEnds": "您的授權金鑰將於 {{ended}} 到期。加上其寬限期，全公司連接器會繼續從資料來源複製存取權限，直至 {{date}}。之後如果沒有新金鑰，它們將僅限其建立者使用。不會刪除任何內容。"
   },

@@ -35,6 +35,8 @@ export function orgRow(d: NeutralDoc): Row {
     admin_role_guard_at: d.adminRoleGuardAt ?? null,
     signup_channel: str(d.signupChannel),
     signup_referrer_domain: str(d.signupReferrerDomain),
+    had_custom_source:
+      typeof d.hadCustomSource === 'boolean' ? d.hadCustomSource : null,
     version: typeof d.__v === 'number' ? d.__v : 0,
     created_at: d.createdAt,
     updated_at: d.updatedAt ?? d.createdAt,

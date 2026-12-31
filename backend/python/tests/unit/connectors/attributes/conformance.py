@@ -23,12 +23,19 @@ from app.connectors.core.attributes.kit import (
     DefinitionsPass,
     DefinitionsUnreadable,
     read_definitions,
-    source_field_id,
+    source_field_ref,
+    spec_ref,
 )
 from app.modules.attributes import keys
 from app.modules.attributes.catalog_store import (
     CatalogRolledBack,
     GenerationalCatalogStore,
+)
+from app.modules.attributes.claims import (
+    Unreadable,
+    encode_map,
+    is_unreadable,
+    unreadable,
 )
 from app.modules.attributes.coverage import (
     BUILDING,
@@ -40,6 +47,8 @@ from app.modules.attributes.coverage import (
 from app.modules.attributes.definition import (
     ANY_SOURCE,
     ORG_SCOPE,
+    AttributeDefinition,
+    AttributeType,
     Cardinality,
     ClaimMethod,
     InvalidAttribute,
@@ -47,6 +56,13 @@ from app.modules.attributes.definition import (
 )
 from app.modules.record_index.catalog import AttributeCatalog, definitions_to_rows
 from app.modules.record_index.document import BuildNotes, build_document
+from app.modules.record_index.projection import project_record
+from app.modules.retrieval.record_query import attributes as record_query_attributes
+from app.modules.retrieval.record_query.evaluate import (
+    evaluate,
+    may_be_in_another_group,
+)
+from app.modules.retrieval.record_query.model import FieldCondition, RecordQuery
 from tests.support.catalog_seal_cases import v1_build
 from tests.support.in_memory_config import InMemoryConfigService
 
@@ -74,6 +90,9 @@ class ConformanceCase:
     hidden: Mapping[str, frozenset[str]] = field(default_factory=dict)
     connector_id: str = "conn-adapter-1"
     connector_name: str = "TEST"
+    #: The source can hide every field from any reader (Salesforce field-level security), so no field is open: the
+    #: twin's control then compares the world with every field opened instead of with an open field changed.
+    every_field_restricted: bool = False
 
     @property
     def kit(self) -> AttributeKit:
@@ -96,7 +115,7 @@ def _rows(found: DefinitionsPass) -> str:
 def check_complete_definitions(case: ConformanceCase) -> None:
     kit = case.kit
     found = kit.definitions(case.definitions)
-    ids = {source_field_id(d) for d in found.definitions}
+    ids = {source_field_ref(case.source, d) for d in found.definitions}
     assert ids == set(case.attribute_ids), (
         f"definitions are not the world's attributes: missing {sorted(case.attribute_ids - ids)}, "
         f"extra {sorted(ids - case.attribute_ids)}")
@@ -191,15 +210,102 @@ def check_values_readable_as_declared(case: ConformanceCase) -> None:
     found, values = _all_values(case)
     catalog = AttributeCatalog(org_id="org")
     catalog.add(dataclasses.replace(d, visibility=Visibility.RECORD, row_only=False) for d in found.definitions)
-    for i, record_values in enumerate(values):
+    for i, all_values in enumerate(values):
+        # A value stored as unreadable is no value of any type; ``unreadable_never_reads_empty`` checks it.
+        record_values = {k: v for k, v in all_values.items() if not is_unreadable(v)}
         notes = BuildNotes()
         build_document({"_key": f"r{i}"}, org_id="org", record_version=1, access={}, catalog=catalog,
                        source_attributes=record_values, notes=notes)
-        assert notes.unreadable_values == 0 and notes.unknown_attributes == 0, (
+        # The builder skips a list that is not one of the declared type whole, counting it only as not whole.
+        assert notes.unreadable_values == 0 and notes.unknown_attributes == 0 and notes.values_not_whole == 0, (
             f"record {i}: a value is not readable as its declared type")
         for key, value in record_values.items():
             if catalog.get(key).cardinality is Cardinality.MANY:
                 assert isinstance(value, list), f"{key}: a many-valued field holds one value"
+
+
+# ---------------------------------------------------------------- a value that cannot be read whole
+
+class _Refusing:
+    """``source`` with one field's value refused on every record (``record_fields``) or one item of every list refused
+    (``plain_value``), as a source refuses a cut list, a group or a failed read."""
+
+    def __init__(self, source: AttributeSource, *, field_ref: str | None = None, item: object = None) -> None:
+        self._source, self._field_ref, self._item = source, field_ref, item
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._source, name)
+
+    def record_fields(self, record: Mapping[str, Any]) -> Mapping[str, Any]:
+        fields = dict(self._source.record_fields(record))
+        if self._field_ref is not None and fields.get(self._field_ref) not in (None, "", []):
+            fields[self._field_ref] = Unreadable.CUT
+        if self._item is not None:
+            fields = {k: [*v, self._item] if isinstance(v, list) and v else v for k, v in fields.items()}
+        return fields
+
+    def plain_value(self, raw: Any) -> Any:  # noqa: ANN401
+        if self._item is not None and raw is self._item:
+            return Unreadable.GROUP
+        return self._source.plain_value(raw)
+
+
+_ITEM = object()
+
+
+def marker_reads_unknown(definition: AttributeDefinition, connector_id: str) -> None:
+    """A record holding the unreadable marker for ``definition``'s key is unknown for every reader: ``resolve_row``,
+    ``in`` or a range, ``missing`` either way, group by and the index projection. Never a match, a miss or empty."""
+    key = definition.key
+    claims = {key: unreadable(Unreadable.CUT)}
+    row = {"_key": "r1", "connectorId": connector_id, "recordType": "TICKET", "sourceAttributes": encode_map(claims)}
+    binding = record_query_attributes.AttributeBinding({key: definition}, frozenset({key}))
+    resolved = record_query_attributes.resolve_row(dict(row), binding)
+    assert key in resolved[record_query_attributes.UNKNOWN], f"{key}: the unreadable marker does not read as unknown"
+    assert key not in resolved[record_query_attributes.ABSENT], f"{key}: the unreadable marker reads as empty"
+    assert key not in resolved[record_query_attributes.VALUES], f"{key}: the unreadable marker reads as a value"
+    asked: list[dict[str, Any]] = [{"field": key, "missing": True}, {"field": key, "missing": False}]
+    if definition.type in (AttributeType.NUMBER, AttributeType.DATE):
+        asked.append({"field": key, "from": "2000-01-01" if definition.type is AttributeType.DATE else 0})
+    else:
+        asked.append({"field": key, "in": ["cut", "x"]})
+    for cond in asked:
+        verdict = evaluate(FieldCondition.model_validate(cond), resolved)
+        assert verdict.value is None and key in verdict.unknown_fields, (
+            f"{key}: the unreadable marker decided {cond} as {verdict.value}")
+    grouped = RecordQuery.model_validate({"group_by": {"field": key}})
+    assert may_be_in_another_group(grouped, resolved), f"{key}: group by puts the unreadable marker in a group"
+    node = {**row, "sourceAttributes": encode_map(claims)}
+    projected = project_record(node, {"recordType": "TICKET"}, org_id="org", connector_id=connector_id, proj_epoch=1,
+                               definitions={key: definition})
+    part = projected.document.attributes
+    assert key in part["attr_unknown"] and key not in part["attr_present"], f"{key}: the index reads the marker as known"
+    assert projected.rv is not None and key in projected.rv.values["rv_unknown"], f"{key}: rv reads the marker as known"
+
+
+def check_unreadable_never_reads_empty(case: ConformanceCase) -> None:
+    """A value the source holds only in part is stored as the unreadable marker, never as the part, and reads as
+    unknown everywhere."""
+    found, values = _all_values(case)
+    checked_list = False
+    for ref, definition in found.fetched.items():
+        marker_reads_unknown(definition, case.connector_id)
+        refused = dataclasses.replace(case, source=_Refusing(case.source, field_ref=ref))
+        for record, plain in zip(case.records, values, strict=True):
+            after = refused.kit.values(record, found.fetched)
+            if definition.key in plain:
+                assert definition.key in after, f"{definition.key}: a refused value was left out, so it reads as empty"
+            if definition.key in after:
+                assert is_unreadable(after[definition.key]), f"{definition.key}: a refused value was stored"
+    with_item = dataclasses.replace(case, source=_Refusing(case.source, item=_ITEM))
+    for record, plain in zip(case.records, values, strict=True):
+        refused = with_item.kit.values(record, found.fetched)
+        for key, value in plain.items():
+            if isinstance(value, list):
+                checked_list = True
+                assert is_unreadable(refused.get(key)), f"{key}: a list with an unreadable item was stored in part"
+    many = any(d.cardinality is Cardinality.MANY for d in found.fetched.values())
+    assert checked_list or not many, "the case's records hold no list, so the item refusal was not checked"
 
 
 # ---------------------------------------------------------------- permissions and field visibility
@@ -208,9 +314,12 @@ def check_fails_closed(case: ConformanceCase) -> None:
     found = case.kit.definitions(case.definitions)
     hidden = case.hidden_ids()
     for d in found.definitions:
-        fid = source_field_id(d)
+        fid = source_field_ref(case.source, d)
         if fid in hidden:
             assert d.fails_closed, f"{fid} is hidden from some readers of its record yet open to all of them"
+    if case.every_field_restricted:
+        assert all(d.fails_closed for d in found.definitions), "a field of a source that hides any field is open"
+        return
     assert any(not d.fails_closed for d in found.definitions), "the case has no open field, so nothing was compared"
 
 
@@ -244,6 +353,21 @@ def _labels(case: ConformanceCase, *worlds: World) -> set[str]:
     return out
 
 
+class _Opened:
+    """``source`` with every field shown to every reader of its record: the control a fully restricted case compares
+    against."""
+
+    def __init__(self, source: AttributeSource) -> None:
+        self._source = source
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        return getattr(self._source, name)
+
+    def field_spec(self, raw: Mapping[str, Any]) -> Any:  # noqa: ANN401
+        spec = self._source.field_spec(raw)
+        return None if spec is None else dataclasses.replace(spec, audiences=self._source.record_audiences)
+
+
 def check_hidden_twin(case: ConformanceCase) -> None:
     for audience in sorted(case.source.record_audiences):
         ids = case.hidden.get(audience, frozenset())
@@ -253,8 +377,15 @@ def check_hidden_twin(case: ConformanceCase) -> None:
         labels = _labels(case, case.world, twin)
         assert reader_view(case, case.world, labels) == reader_view(case, twin, labels), (
             f"audience {audience}: a field hidden from it changes what a reader sees")
+    if case.every_field_restricted:
+        opened = dataclasses.replace(case, source=_Opened(case.source))
+        control = case.twin(case.world, case.attribute_ids)
+        labels = _labels(case, case.world, control)
+        assert reader_view(opened, case.world, labels) != reader_view(opened, control, labels), (
+            "the reader view does not change when an opened field changes, so the twin compared nothing")
+        return
     found = case.kit.definitions(case.definitions)
-    open_ids = frozenset(source_field_id(d) for d in found.definitions if not d.fails_closed) - case.hidden_ids()
+    open_ids = frozenset(source_field_ref(case.source, d) for d in found.definitions if not d.fails_closed) - case.hidden_ids()
     control = case.twin(case.world, open_ids)
     labels = _labels(case, case.world, control)
     assert reader_view(case, case.world, labels) != reader_view(case, control, labels), (
@@ -265,12 +396,12 @@ def check_hidden_twin(case: ConformanceCase) -> None:
 
 def check_source_scoped_only(case: ConformanceCase) -> None:
     found, values = _all_values(case)
-    kinds = {s.field_id: s.kind for raw in case.definitions if (s := case.source.field_spec(raw)) is not None}
+    specs = {spec_ref(case.source, s): s for raw in case.definitions if (s := case.source.field_spec(raw)) is not None}
     for d in found.definitions:
         parsed = keys.parse_key(d.key)
         assert parsed.scope == case.connector_id, f"{d.key} is not scoped to the connector"
-        fid = source_field_id(d)
-        parts = (kinds[fid], fid) if kinds[fid] else (fid,)
+        spec = specs[source_field_ref(case.source, d)]
+        parts = (spec.kind, spec.field_id) if spec.kind else (spec.field_id,)
         assert d.key == keys.make_key(case.connector_id, *parts), f"{d.key} is not the source field's key"
         assert d.origin == "connector" and d.claim_methods == (ClaimMethod.CONNECTOR,), f"{d.key}: not a connector fact"
     defined = {d.key for d in found.definitions}
@@ -341,6 +472,7 @@ CHECKS: dict[str, Callable[[ConformanceCase], None]] = {
     "coverage_for_every_key": check_coverage_for_every_key,
     "values_from_list_call": check_values_from_list_call,
     "values_readable_as_declared": check_values_readable_as_declared,
+    "unreadable_never_reads_empty": check_unreadable_never_reads_empty,
     "fails_closed": check_fails_closed,
     "hidden_twin": check_hidden_twin,
     "source_scoped_only": check_source_scoped_only,

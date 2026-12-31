@@ -15,8 +15,13 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from app.connectors.core.base.data_processor.source_accounts import account_node_id
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import is_live_record
+from app.services.graph_db.common.record_visibility import (
+    RecordVisibility,
+    is_live_record,
+)
+from app.services.graph_db.conditions import holds
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -24,6 +29,10 @@ if TYPE_CHECKING:
     from gitlab_server_fake import FakeGitLab
 
     from app.models.entities import AppUser, AppUserGroup, Record, RecordGroup
+    from app.services.graph_db.conditions import Cond, EdgeSpec
+
+# The collection of each kind's type documents.
+DETAILS = {"TICKET": "tickets", "PULL_REQUEST": "prs"}
 
 
 def principal(permission: Permission) -> str:
@@ -43,6 +52,8 @@ class FakeRecordsDb:
         self.creators: dict[str, str] = {"creator-1": "owner@example.com"}
         self.org_user_emails: set[str] | None = None
         self.records: dict[str, Record] = {}
+        # The type documents of each record by its id. A write adds its kind's and removes none, as on every store.
+        self.details: dict[str, set[str]] = {}
         self.record_permissions: dict[str, list[Permission]] = {}
         self.record_groups: dict[str, RecordGroup] = {}
         self.record_group_permissions: dict[str, list[Permission]] = {}
@@ -82,6 +93,11 @@ class FakeRecordsDb:
         self.resolve_calls: list[dict[str, Any]] = []
         # Addresses a lookup that creates nothing does not reach: a user node that names no org.
         self.unreachable_addresses: set[str] = set()
+        # An address another GitLab account had before -> the id that holds it now: the processor takes a grant to it only
+        # when the grant names that id (``SourceAccounts.holds``).
+        self.reused_addresses: dict[str, str] = {}
+        # The connector keeps its accounts in the graph: a grant that names an account sits on the account's node.
+        self.accounts_in_graph = False
         self.unlicensed = False
         self.fail_identity_reads = False
         # PARENT_CHILD edges (parent record id, child record id), drawn as the processor draws them.
@@ -143,7 +159,15 @@ class FakeRecordsDb:
         self.resolve_calls.append({"email": email, "create_if_missing": create_if_missing, "account": account})
         if not create_if_missing and email.lower() in self.unreachable_addresses:
             return None
+        if account and not self._holds(email, account[1]):
+            return None
         return user_key(email), "users"
+
+    def _holds(self, email: str, gitlab_id: str | None) -> bool:
+        return self.reused_addresses.get(email.lower(), gitlab_id) == gitlab_id
+
+    def _written(self, permissions: list[Permission]) -> list[Permission]:
+        return [p for p in permissions if p.entity_type != EntityType.USER or self._holds(str(p.email), p.external_id)]
 
     async def add_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
         if await self.skips_permission_writes(record.connector_id):
@@ -151,7 +175,7 @@ class FakeRecordsDb:
         self.permission_adds.append(record.external_record_id)
         stored = self.record_permissions.setdefault(record.external_record_id, [])
         held = {principal(p) for p in stored}
-        stored.extend(p for p in permissions if principal(p) not in held)
+        stored.extend(p for p in self._written(permissions) if principal(p) not in held)
 
     async def remove_record_permissions(self, record: Record, principals: list[str]) -> None:
         if await self.skips_permission_writes(record.connector_id):
@@ -160,18 +184,23 @@ class FakeRecordsDb:
 
         def node(p: Permission) -> str:
             if p.entity_type == EntityType.USER:
-                return f"users/{user_key(str(p.email))}"
+                return self.user_node(p, record.connector_id)
             group = self.user_groups.get(str(p.external_id))
             return f"groups/{group.id}" if group else f"groups/missing-{p.external_id}"
 
         key = record.external_record_id
         self.record_permissions[key] = [p for p in self.record_permissions.get(key, []) if node(p) not in principals]
 
+    def user_node(self, permission: Permission, connector_id: str) -> str:
+        if self.accounts_in_graph and permission.external_id:
+            return f"sourceAccounts/{account_node_id(self.org_id, connector_id, permission.external_id)}"
+        return f"users/{user_key(str(permission.email))}"
+
     async def on_updated_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
         if await self.skips_permission_writes(record.connector_id):
             return
         self.permission_rewrites.append(record.external_record_id)
-        self.record_permissions[record.external_record_id] = list(permissions)
+        self.record_permissions[record.external_record_id] = self._written(permissions)
 
     async def link_authenticator_to_source_user(
         self, connector_id: str, created_by: str | None, email: str | None, source_user_id: str | None,
@@ -271,6 +300,7 @@ class FakeRecordsDb:
                 if record.source_updated_at is None:
                     record.source_updated_at = existing.source_updated_at
             self.records[record.external_record_id] = record
+            self.details.setdefault(record.id, set()).add(DETAILS.get(str(getattr(record.record_type, "value", record.record_type)), "files"))
             self._draw_parent_edge(record, existing)
             self._write_permissions(record, permissions or [], existing is not None)
             self._saw("records", record.external_record_id)
@@ -328,11 +358,12 @@ class FakeRecordsDb:
         """A record that only adds keeps its stored grants (the processor's ``adds_permissions``); any other write
         replaces them."""
         key = record.external_record_id
+        permissions = self._written(permissions)
         if existing and getattr(record, "adds_permissions", False) and not getattr(record, "rewrite_permissions", False):
             stored = list(self.record_permissions.get(key, []))
             self.record_permissions[key] = stored + [p for p in permissions if p not in stored]
         else:
-            self.record_permissions[key] = list(permissions)
+            self.record_permissions[key] = permissions
 
     def full_sync_running(self, connector_id: str) -> bool:
         return self.full_sync or self.full_sync_seen is not None
@@ -379,10 +410,15 @@ class FakeRecordsDb:
         self.edges = {e for e in self.edges if record_id not in e}
         self.deleted.append(record_id)
 
-    async def on_records_deleted_cascade(self, record_ids: list[str], connector_id: str, **_: object) -> dict[str, Any]:
-        """The batch delete: each record as ``on_record_deleted`` removes it (children are kept, as with cascade_children=False)."""
+    async def on_records_deleted_cascade(
+        self, record_ids: list[str], connector_id: str, cascade_children: bool = True, **_: object,
+    ) -> dict[str, Any]:
+        """The batch delete: each record as ``on_record_deleted`` removes it, and its children unless ``cascade_children=False``."""
         for record_id in record_ids:
+            children = [child for parent, child in sorted(self.edges) if parent == record_id] if cascade_children else []
             await self.on_record_deleted(record_id)
+            for child in children:
+                await self.on_record_deleted(child)
         return {"success": True, "deleted_records": [{"record_id": r} for r in record_ids], "failed_records": []}
 
     async def on_record_group_deleted(self, external_group_id: str, connector_id: str, **_: object) -> bool:
@@ -447,18 +483,18 @@ class FakeRecordsDb:
         if self.full_sync_seen is not None and external_id:
             self.full_sync_seen[collection].add(str(external_id))
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         self.kept.extend(record_ids)
         for record_id in record_ids:
             record = self.record_by_id(record_id)
             if record is not None:
                 self._saw("records", record.external_record_id)
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[AppUserGroup]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[AppUserGroup], *, access_read: bool = False) -> None:
         for group in groups:
             self._saw("groups", group.source_user_group_id)
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         if external_group_id in self.user_groups:
             self._saw("groups", external_group_id)
 
@@ -514,6 +550,12 @@ class FakeCheckpointStore:
         # Fields merge into the stored point and None removes one, as on every store.
         self.points[key] = {k: v for k, v in {**self.points.get(key, {}), **data}.items() if v is not None}
 
+    async def create_sync_point_if_absent(self, key: str, data: dict[str, Any]) -> bool:
+        if await self.read_sync_point(key):
+            return False
+        await self.update_sync_point(key, data)
+        return True
+
     async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
         """Compare-and-set as the stores do it: nothing is written for a missing point or a field that differs
         (``None`` matches a missing field); a ``None`` in ``data`` removes that field."""
@@ -546,6 +588,8 @@ class FakeDataStore:
 
     def __init__(self, db: FakeRecordsDb) -> None:
         self.db = db
+        db.data_store_provider = self
+        self.graph_provider = self
         self.fail_reads = False
         self.edge_reads = 0
 
@@ -566,7 +610,8 @@ class FakeDataStore:
             raise ConnectionError("graph unavailable")
         if collection == "recordGroups":
             nodes = [{"id": g.id, "connectorId": g.connector_id, "externalGroupId": g.external_group_id,
-                      "name": g.name} for g in self.db.record_groups.values()]
+                      "groupName": g.name, "isDeletedAtSource": bool(g.is_deleted_at_source),
+                      } for g in self.db.record_groups.values()]
         elif collection == "codeFiles":
             # A code file's own document: its stored path, under the group its record belongs to.
             groups = {ext: g.id for ext, g in self.db.record_groups.items()}
@@ -590,21 +635,61 @@ class FakeDataStore:
     async def get_record_group_by_external_id(self, connector_id: str, external_id: str) -> RecordGroup | None:
         return await self.db.get_record_group_by_external_id(connector_id, external_id)
 
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
+        if self.fail_reads:
+            raise ConnectionError("graph unavailable")
+        found = await self.db.get_records_by_external_ids(connector_id, external_ids)
+        return {ext: r for ext, r in found.items() if visibility is not RecordVisibility.LIVE or is_live_record(r)}
+
     async def get_nodes_by_field_in(
         self, collection: str, field: str, values: list[Any], return_fields: list[str] | None = None,
         *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         wanted = set(values)
-        if collection == "tickets":
-            # Ticket documents by key: the author and assignee ids the issue write stored.
+        if collection in DETAILS.values():
+            # Type documents by key. A ticket's hold the author and assignee ids the issue write stored.
             assert field == "_key"
             return [{"_key": r.id, "reporter_source_id": getattr(r, "reporter_source_id", None),
                      "assignee_source_id": list(getattr(r, "assignee_source_id", None) or [])}
-                    for r in self.db.records.values() if r.id in wanted]
+                    for r in self.db.records.values() if r.id in wanted and collection in self.db.details.get(r.id, ())]
         found = [n for n in await self.get_nodes_by_filters(collection, {}, None) if n.get(field) in wanted]
         if return_fields:
             found = [{f: n.get("id" if f == "_key" else f) for f in return_fields} for n in found]
         return found
+
+    async def get_documents_paginated(
+        self, collection: str, skip: int = 0, limit: int = 50, filters: dict[str, Any] | None = None, sort_field: str | None = None,
+        *, after_key: str | None = None, return_fields: list[str] | None = None, raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        assert sort_field == "_key" and not skip
+        nodes = sorted(await self.get_nodes_by_filters(collection, filters or {}), key=lambda n: n["id"])
+        page = [n for n in nodes if after_key is None or n["id"] > after_key][:limit]
+        return [{f: n.get("id" if f == "_key" else f) for f in return_fields or n} for n in page]
+
+    async def update_nodes_if(
+        self, collection: str, updates_by_key: dict[str, dict[str, Any]], conditions: list[Cond],
+    ) -> list[str]:
+        nodes = {n["id"]: n for n in await self.get_nodes_by_filters(collection, {})}
+        written = [key for key in updates_by_key if key in nodes and all(holds(c, nodes[key]) for c in conditions)]
+        for key in written:
+            record = self.db.record_by_id(key)
+            for name, value in updates_by_key[key].items():
+                if name == "externalParentId":
+                    record.parent_external_record_id = value
+                    continue
+                assert name == "externalRecordId"
+                for by_key in (self.db.records, self.db.record_permissions):
+                    if record.external_record_id in by_key:
+                        by_key[value] = by_key.pop(record.external_record_id)
+                record.external_record_id = value
+        return written
+
+    async def keys_with_edges(self, collection: str, keys: list[str], *, match: tuple[EdgeSpec, ...]) -> set[str]:
+        """Those of the records with a permission of their own."""
+        assert collection == "records" and [(m.collection, m.direction) for m in match] == [("permission", "in")]
+        return {r.id for ext, r in self.db.records.items() if r.id in keys and self.db.record_permissions.get(ext)}
 
     async def get_edges_to_node(self, node_id: str, edge_collection: str, *, raise_on_error: bool = False) -> list[dict]:
         """A record's own permission edges, their ends named as Neo4j names them (no ``_from``)."""
@@ -616,7 +701,7 @@ class FakeDataStore:
         edges = []
         for p in self.db.record_permissions.get(record.external_record_id, []) if record else []:
             if p.entity_type == EntityType.USER:
-                source = f"users/{user_key(str(p.email))}"
+                source = self.db.user_node(p, record.connector_id)
             elif p.entity_type == EntityType.GROUP:
                 group = self.db.user_groups.get(str(p.external_id))
                 source = f"groups/{group.id}" if group else f"groups/missing-{p.external_id}"

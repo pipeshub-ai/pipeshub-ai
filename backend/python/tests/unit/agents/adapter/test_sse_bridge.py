@@ -240,6 +240,23 @@ class TestQueueEventSinkCoalescing:
         assert flushed_snapshot == answer_delta
         assert await queue.get() == artifact_add
 
+    async def test_a_newer_snapshot_keeps_what_it_leaves_out_of_the_one_it_is_merged_with(self) -> None:
+        """A snapshot leaves its citations out when they are those of the one before, which the client then never saw."""
+        queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+        sink = QueueEventSink(queue)
+        await self._fill_queue(queue)
+
+        def snapshot(**values: object) -> dict[str, Any]:
+            return {"event": "STATE_DELTA", "data": {"delta": [{"op": "replace", "path": f"/{k}", "value": v} for k, v in values.items()], "runId": "r"}}
+
+        await sink.write(snapshot(citations=[], normalizedAnswer="a", rawLength=1))
+        await sink.write(snapshot(citations=[{"id": 1}], normalizedAnswer="ab", rawLength=2))
+        await sink.write(snapshot(normalizedAnswer="abc", rawLength=3))
+        await queue.get()
+        await sink.flush()
+
+        assert await queue.get() == snapshot(citations=[{"id": 1}], normalizedAnswer="abc", rawLength=3)
+
     async def test_the_snapshot_marking_a_discard_never_merges_into_the_next(self) -> None:
         """The client drops answer snapshots after `message_discarded` until it
         sees the one marked `/discarded`; merged away, the marker is lost and

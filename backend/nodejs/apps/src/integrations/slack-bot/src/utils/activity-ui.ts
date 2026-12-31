@@ -177,6 +177,13 @@ export class SlackActivityBuilder {
     }
   }
 
+  /** The answer is taken back: its steps can say what it read, so they go with it. */
+  clear(): void {
+    this.timeline = [];
+    this.openToolName = null;
+    this.statusMessage = 'Thinking...';
+  }
+
   startTool(toolName: string, label: string): void {
     this.openToolName = toolName;
     this.timeline.push({
