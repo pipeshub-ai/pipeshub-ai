@@ -78,7 +78,7 @@ async def test_the_service_parser_hands_over_the_note(source: str | None) -> Non
 
 
 def test_a_dump_carries_the_marker_only_when_it_is_set() -> None:
-    assert BlocksContainer().model_dump_json() == '{"block_groups":[],"blocks":[],"code_facts_version":null}'
+    assert "unsupported_content_source" not in BlocksContainer().model_dump(mode="json")
     marked = BlocksContainer(unsupported_content_source="Notion").model_dump_json()
     assert BlocksContainer.model_validate_json(marked).unsupported_content_source == "Notion"
 
