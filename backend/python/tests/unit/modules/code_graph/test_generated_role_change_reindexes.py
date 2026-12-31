@@ -1,4 +1,4 @@
-"""CG40 repro: a file whose generated role changes while its bytes do not is not re-indexed (GitHub and GitLab).
+"""A file whose generated role changes while its bytes do not is not re-indexed (GitHub and GitLab).
 
 Two halves, both needed:
 - selection: a root `.gitattributes` edit leaves the files it re-roles unvisited (no walk follows);
@@ -152,7 +152,7 @@ def test_switch_off_a_generated_role_stored_full_is_kept(build) -> None:
 
 
 def test_gitlab_unread_root_rules_leave_the_outcome_alone() -> None:
-    """RC2: the API path syncs on a failed root read with no rules; the rule must not re-role every marked file."""
+    """The API path syncs on a failed root read with no rules; the rule must not re-role every marked file."""
     from app.connectors.sources.gitlab.repos import ReposSync
     from tests.unit.connectors.sources.test_gitlab.conftest import make_mock_connector
 
@@ -223,7 +223,7 @@ def _code_scheme_writes(c) -> list[dict]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("via_git", [True, False], ids=["git", "api"])
 async def test_gitlab_a_diff_that_edits_the_root_gitattributes_makes_the_next_run_walk(via_git: bool) -> None:
-    """RC4 (b): the diff names the root file, so ``walkedRules`` is cleared before the checkpoint advances."""
+    """The diff names the root file, so ``walkedRules`` is cleared before the checkpoint advances."""
     from app.connectors.sources.gitlab.code_scheme import FIELD_WALKED_RULES
     from app.connectors.sources.gitlab.repos import ReposSync
     from tests.unit.connectors.sources.test_gitlab.conftest import make_mock_connector

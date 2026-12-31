@@ -3279,7 +3279,7 @@ class DataSourceEntitiesProcessor:
 
     @staticmethod
     def _generated_outcome_changed(record: Record, existing_record: Record, stored_role: str | None) -> bool:
-        """Whether an unchanged code file's generated role now decides another outcome than the stored one (CG40).
+        """Whether an unchanged code file's generated role now decides another outcome than the stored one.
 
         Keyed on the outcome, not the role: "symbols-only by role" (the switch on and role generated) against a record stored
         with a generated outcome (``_generated_outcome``). Only GitHub/GitLab set ``_generated_ok``; None says nothing. A header-detected

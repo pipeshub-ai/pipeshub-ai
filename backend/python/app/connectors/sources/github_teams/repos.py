@@ -1642,7 +1642,7 @@ class ReposSync:
             weburl=f"{repo.html_url}/blob/{commit_sha or self.ref_in_run(repo)}/{path}",
             commit_sha=commit_sha,
         )
-        # The save re-indexes a file whose generated outcome changed (CG40).
+        # The save re-indexes a file whose generated outcome changed.
         record._generated_ok = self._policy.generated_ok  # pyright: ignore[reportPrivateUsage]
         if not code_files_enabled:
             record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value

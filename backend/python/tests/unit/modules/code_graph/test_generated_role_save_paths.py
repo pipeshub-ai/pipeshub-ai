@@ -1,4 +1,4 @@
-"""CG40 plan review: tests the plan's own test list does not pin (transactional save path, read counts, failure modes)."""
+"""Generated-role re-index: the transactional save path, read counts and failure modes."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock

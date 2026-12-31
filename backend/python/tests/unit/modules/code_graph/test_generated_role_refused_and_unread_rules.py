@@ -1,5 +1,5 @@
-"""CG40 implementation review: a refused generated file whose mark is removed (L2), a GitLab run under unread root rules (L1),
-and the GitLab root-.gitattributes selection the other tests let mutate (L3)."""
+"""A refused generated file whose mark is removed, a GitLab run under unread root rules,
+and the GitLab root-.gitattributes selection the other tests let mutate."""
 from __future__ import annotations
 
 import dataclasses
@@ -55,7 +55,7 @@ def _row(incoming, *, status: str, reason: str | None, role: str | None) -> Stor
     )
 
 
-# L2: a generated file the code graph could not parse (too many definitions, a timeout) is refused GENERATED_NOT_PARSED
+# a generated file the code graph could not parse (too many definitions, a timeout) is refused GENERATED_NOT_PARSED
 # (FILE_TYPE_NOT_SUPPORTED). Its mark removed, it is source and the indexer indexes it as text.
 @pytest.mark.parametrize("build", [_github, _gitlab], ids=["github", "gitlab"])
 def test_mark_removed_from_a_refused_generated_file_reindexes_it(build) -> None:
@@ -87,7 +87,11 @@ def test_a_header_detected_refused_file_is_kept(build) -> None:
 
 @pytest.mark.asyncio
 async def test_mark_removed_from_a_refused_generated_file_reindexes_through_the_transactional_save() -> None:
-    from tests.unit.modules.code_graph.test_cg40_review import _save, _stored, _upserted
+    from tests.unit.modules.code_graph.test_generated_role_save_paths import (
+        _save,
+        _stored,
+        _upserted,
+    )
 
     incoming = _gitlab("api/huge_client.ts", marked=False, generated_ok=True)
     stored = _stored(incoming, symbols_only=False)
@@ -97,7 +101,7 @@ async def test_mark_removed_from_a_refused_generated_file_reindexes_through_the_
     assert _upserted(tx)[0].indexing_status == ProgressStatus.NOT_STARTED.value
 
 
-# L1: a GitLab run whose root .gitattributes read failed must not store the marked file as source: when the mark is later
+# a GitLab run whose root .gitattributes read failed must not store the marked file as source: when the mark is later
 # really removed, R3 reads the stored role and would keep the file symbols-only (no vectors) for good.
 def test_a_failed_read_run_keeps_the_stored_role() -> None:
     during_failure = _gitlab("api/client.ts", marked=False, generated_ok=True, rules_known=False)
@@ -145,7 +149,7 @@ def test_the_private_field_defaults_to_none_on_every_code_record() -> None:
 
 
 
-# L3: the GitLab root-.gitattributes selection (git diff delete, Compare rename away, a failed stamp write).
+# the GitLab root-.gitattributes selection (git diff delete, Compare rename away, a failed stamp write).
 def _gitlab_sync():  # noqa: ANN202
     from unittest.mock import AsyncMock
 
