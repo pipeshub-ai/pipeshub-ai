@@ -79650,6 +79650,12 @@ paths:
                               type: string
                             type:
                               type: string
+                            workspaceName:
+                              type: string
+                              nullable: true
+                              description: |-
+                                The source workspace to choose when connecting, as the source names it. Null when not
+                                known yet.
                             optedOut:
                               type: boolean
                               description: True when the caller asked not to be reminded to connect.
@@ -80206,6 +80212,10 @@ paths:
                     type: boolean
                   signInAvailable:
                     type: boolean
+                  workspaceName:
+                    type: string
+                    nullable: true
+                    description: The source workspace to choose when connecting; null when not known yet.
                   expiresAt:
                     type: integer
                     format: int64
