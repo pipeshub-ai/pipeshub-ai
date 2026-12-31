@@ -563,8 +563,13 @@ export class PgRunAdmissionStore
       storedTurns = storedHistoryTurns(history);
       previousConversations = runHistoryTurns(history, sender, readByOthers);
       // The run's history withholds every option that names a record, so a reply's ids are checked against the cards
-      // as stored, in the turns this person's history holds.
-      if (input.cardAnswers !== undefined) {
+      // as stored, in the turns this person's history holds. Ids the worker does not read, and a regenerate's stored
+      // ones, are read the same way.
+      if (
+        input.cardAnswers !== undefined ||
+        command.withheldCardAnswers !== undefined ||
+        turn.answers !== undefined
+      ) {
         cardTurns = runHistoryTurns(
           await this.history.read(ref, tx, accounted, STORED_CARD_OPTIONS),
           sender,
