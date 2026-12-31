@@ -1226,11 +1226,11 @@
       "sourceDeleted": "Esta respuesta está oculta porque el asistente leyó para ella una fuente que se eliminó después. Pregunta de nuevo para obtener una respuesta con lo que puedes abrir ahora.",
       "lostReader": "Esta respuesta está oculta porque usó una fuente a la que no tienes acceso, por ejemplo un conector o un archivo cuyo uso compartido cambió. Pide acceso a tu administrador si lo necesitas.",
       "notTheirs": {
-        "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes.",
+        "personal": "Esta respuesta está oculta porque se creó con el acceso de la persona que preguntó, y tú no lo tienes. Haz tú la pregunta para obtener una respuesta con lo que puedes abrir.",
         "agent": "Esta respuesta está oculta porque usó un agente que no puedes usar.",
         "deleted": "Esta respuesta está oculta porque se eliminó una fuente que usó.",
         "stopped": "La persona que preguntó detuvo esta respuesta.",
-        "sourcesNotKnown": "No todas las personas de este chat pueden ver esta respuesta, porque no se conocen sus fuentes."
+        "sourcesNotKnown": "No todas las personas de este chat pueden ver esta respuesta, porque no se conocen sus fuentes. Haz tú la pregunta para obtener una respuesta con lo que puedes abrir."
       },
       "unconfirmed": "No pudimos comprobar tu acceso a las fuentes que usó esta respuesta, así que está oculta por ahora. Inténtalo de nuevo en un momento.",
       "askAgain": "Preguntar de nuevo"
@@ -5355,6 +5355,12 @@
           "throttled": "En pausa: {{source}} nos pidió ir más despacio · se reanuda aproximadamente {{time}}",
           "stalled": "Sin progreso desde hace {{n, number}} min. Puede que el origen sea lento o no esté accesible."
         },
+        "leftOutBy": {
+          "folder": "excluidos por el filtro de carpetas: {{n, number}}",
+          "date": "excluidos por un filtro de fecha: {{n, number}}",
+          "extension": "excluidos por el filtro de extensión de archivo: {{n, number}}",
+          "created_by": "excluidos por el filtro “Created by”: {{n, number}}"
+        },
         "indexing": {
           "left": "Preparando para búsqueda · pendientes: {{n, number}}",
           "leftWithEta": "Preparando para búsqueda · pendientes: {{n, number}} · {{eta}}",
@@ -5525,6 +5531,7 @@
         "recordHint": "Busque por nombre o pegue un ID de elemento. La búsqueda solo muestra elementos que puede abrir.",
         "recordSearching": "Buscando...",
         "recordSearchFailed": "La búsqueda falló. Aún puede pegar un ID de elemento.",
+        "recordNoneReadable": "Usted no puede abrir nada en este conector, así que no hay elementos para elegir. Lo más habitual es que su propia cuenta en el origen no esté vinculada. Para comprobar a alguien, pida a una persona que pueda abrir el elemento su enlace en PipesHub y pegue aquí el ID del elemento que aparece en ese enlace.",
         "recordNoMatches": "No coincide nada que pueda abrir. Aun así puede pegar un ID de elemento.",
         "recordMatches": "Elementos encontrados",
         "check": "Comprobar",
@@ -5629,7 +5636,13 @@
           "fix": "Solución: dé a la cuenta de sincronización el permiso {{permission}} en {{vendor}} y luego elija Sync now.",
           "showAll": "Mostrar {{count}} más",
           "warningNoContainer": "Algunos elementos están ocultos porque la cuenta de sincronización no puede leer sus permisos.",
-          "rebuild": "El índice de permisos de este conector necesita una reconstrucción completa. Hasta entonces la búsqueda comprueba cada resultado, así que no se oculta nada por esto.",
+          "people_one": "No se pudo vincular a {{count}} persona de GitHub, porque GitHub no muestra su correo electrónico. No ve nada de este conector.",
+          "people_many": "No se pudo vincular a {{count}} de personas de GitHub, porque GitHub no muestra su correo electrónico. No ven nada de este conector.",
+          "people_other": "No se pudo vincular a {{count}} personas de GitHub, porque GitHub no muestra su correo electrónico. No ven nada de este conector.",
+          "peopleNames": "Nombres en GitHub: {{names}}",
+          "peopleNamesFirst": "Los primeros {{shown}} nombres en GitHub: {{names}}",
+          "peopleFix": "Solución: verifique el dominio de su empresa en la organización de GitHub y conecte con la cuenta de un propietario de la organización. O pida a cada persona que muestre un correo electrónico en su perfil de GitHub; para los colaboradores externos es la única forma. Debe ser la dirección que usa en PipesHub, y puede tardar un día en detectarse.",
+          "peopleUnread": "La última sincronización no pudo leer a todas las personas de GitHub, así que puede haber otras sin vincular que no se nombran aquí. La próxima sincronización lo intentará de nuevo. Si este aviso continúa, conecte con la cuenta de un propietario de la organización.",
           "unfinished": "Un cambio de permisos no terminó correctamente. Pida a quien administra PipesHub que revise el índice de permisos de este conector.",
           "stale": "La búsqueda rápida no pudo comprobar algunos elementos; se encuentran con la búsqueda clásica.",
           "sweep": "Las actualizaciones de permisos de este conector siguen fallando. Pida a quien administra PipesHub que revise sus registros.",

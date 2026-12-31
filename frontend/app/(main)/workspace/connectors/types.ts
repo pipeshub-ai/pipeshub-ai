@@ -724,7 +724,7 @@ export interface AccessExplanation {
 /** What the card shows first; the server picks it (see GET /connectors/:id/permissions/status). */
 export type PermissionState = 'healthy' | 'running' | 'failed' | 'pending' | 'overflow' | 'never';
 
-/** GET /connectors/:id/permissions/status. Counts, codes and times only: the server names no record or user. */
+/** GET /connectors/:id/permissions/status, for admins. Counts, codes and times; it names no record and no PipesHub user. */
 export interface PermissionStatus {
   asOf: string;
   state: PermissionState;
@@ -745,6 +745,8 @@ export interface PermissionStatus {
     /** Only when a connector can name it safely. */
     container?: string | null;
     fix?: { vendor?: string; permission?: string } | null;
+    /** The source accounts a sync could not link to anybody: the first ones, by name. `items` counts all. */
+    people?: string[];
   }>;
   filter: PermissionFilter;
 }

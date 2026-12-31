@@ -32,6 +32,7 @@ from app.modules.retrieval.record_query.pushdown import (
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFICATION_UNDECIDED,
     PUSHED_LIST_PROPERTIES,
+    PUSHED_MAIL_PROPERTIES,
 )
 from app.services.graph_db.postgres import record_query as pg
 from app.services.graph_db.postgres.kg.listing import Params
@@ -112,6 +113,8 @@ EVERY = Pushdown(
     lists=[{"property": p, "values": [f"{MARK}{p}"]} for p in sorted(PUSHED_LIST_PROPERTIES)],
     attributes=[{"needle": f"{MARK}needle", "values": [f"{MARK}value"], "chunk": 9_041}],
     any_attributes=[[{"needle": f"{MARK}one", "values": []}, {"needle": f"{MARK}two", "values": [f"{MARK}v2"], "chunk": 9_042}]],
+    mail=[{"properties": [p], "values": [f"{MARK}{p}"]} for p in sorted(PUSHED_MAIL_PROPERTIES)],
+    any_mail=[[{"properties": ["fromAddress"], "values": [f"{MARK}from"]}, {"properties": ["toAddresses", "ccAddresses"], "values": [f"{MARK}to"]}]],
 )
 
 
@@ -119,8 +122,9 @@ def test_no_value_of_a_query_is_written_into_its_statement() -> None:
     p = Params([ORG, None, None, None])
     where = pg._conditions(EVERY, p, [f"{MARK}app"], [{"apps": [f"{MARK}a"], "groups": [f"{MARK}g"], "records": [f"{MARK}r"]}], [f"{MARK}group"])
     assert where is not None and "DROP" not in where and "4100000" not in where and "904" not in where
-    bound = str(p.values).upper()      # a list's values are compared in upper case
-    for text in ("source", "type", "edge", "person", "role", "company", "link", "relation", "state", "topic", "named_entity", "labels", "needle", "value", "two", "v2", "app", "group"):
+    bound = " ".join(str(v) for v in p.values).upper()      # a list's values are compared in upper case; a mail's go as JSON text
+    for text in ("source", "type", "edge", "person", "role", "company", "link", "relation", "state", "topic", "named_entity", "labels", "needle", "value", "two", "v2", "app", "group",
+                 "fromAddress", "threadId", "from", "to"):
         assert f"{MARK}{text}".upper() in bound, text
     assert {41_000_001, 41_000_002, 41_000_003, 41_000_004} <= {v for v in p.values if isinstance(v, int)}
     # Every placeholder of the text is bound, and nothing is bound that the text does not use.

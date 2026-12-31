@@ -11668,17 +11668,20 @@ components:
                   description: The thread position Outlook gives a mail.
                 fromAddress:
                   type: string
+                  minLength: 1
                   description: >-
                     The sender's address in stored form (lower-cased; a non-ASCII domain as its A-label).
                     Absent when the sender is not known or is not an address.
                 fromDomain:
                   type: string
+                  minLength: 1
                   description: The domain of `fromAddress`. Absent when that is absent.
                 toAddresses:
                   type: array
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: >-
                     The To addresses in stored form, deduplicated. A list of 500 is cut, so a recipient it
                     does not hold is not known. Absent when not read.
@@ -11687,12 +11690,14 @@ components:
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: The Cc addresses, as `toAddresses`.
                 recipientDomains:
                   type: array
                   maxItems: 500
                   items:
                     type: string
+                    minLength: 1
                   description: The domains of the To and Cc addresses together, deduplicated.
                 hasAttachments:
                   type: boolean
@@ -11706,7 +11711,42 @@ components:
                   description: When the mailbox received the mail, epoch milliseconds. Absent when not known.
                 mailboxId:
                   type: string
+                  minLength: 1
                   description: The source's own id of the mailbox this copy was synced from. Absent when not known.
+                isRead:
+                  type: boolean
+                  description: Whether this mailbox's copy is marked read. Absent when not known.
+                flagStatus:
+                  type: string
+                  enum: [FLAGGED, COMPLETE, NONE]
+                  description: The follow-up flag on this mailbox's copy. Absent when not known.
+                importance:
+                  type: string
+                  enum: [HIGH, NORMAL, LOW]
+                  description: The importance the sender set. Absent when not known.
+                attachmentNames:
+                  type: array
+                  maxItems: 100
+                  uniqueItems: true
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+                  description: >-
+                    The file names of the attachments that `hasAttachments` counts, normalised and deduplicated.
+                    A list of 100 is cut, so a name it does not hold is not known. Absent when not read.
+                listId:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: The mailing list identifier (RFC 2919), lower-cased. Absent when not known.
+                recipientsPartial:
+                  type: boolean
+                  description: >-
+                    True when the To or Cc list named an entry that is not an address, so a recipient the lists
+                    do not hold is not known. False only when both lists were read and every entry was an address.
+                    Absent beside a stored `toAddresses` or `ccAddresses` (a mail stored before the mark was) reads
+                    as true.
             ticketRecord:
               type: object
               nullable: true
@@ -79394,7 +79434,8 @@ paths:
         last permission sync worked, how soon a change at the source reaches
         PipesHub, whether any rewrite of its permissions is still waiting, and
         whether search reads its stored permissions now. The answer holds counts,
-        codes and times only; it names no record, container or user.
+        codes and times. It names no record and no PipesHub user; a warning may name
+        a container, or the source accounts that could not be linked to anybody.
 
         **Who can read it:** org admins, for a connector they may open: a personal
         connector only by the user who created it. A connected app whose grant limits it to
@@ -79512,6 +79553,14 @@ paths:
                           type: object
                           nullable: true
                           additionalProperties: true
+                        people:
+                          type: array
+                          description: |
+                            Only on `github_people_not_linked`: the GitHub names of people who could not be linked because GitHub
+                            shows no email address for them, at most 100. `items` counts all of them. `github_people_unread` says
+                            that the last sync could not read everybody, so there may be more.
+                          items:
+                            type: string
                   filter:
                     description: The connector's permission filter mode and what its next search uses. Absent from servers that predate the mode.
                     allOf:

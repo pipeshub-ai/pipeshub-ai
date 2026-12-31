@@ -17,6 +17,7 @@ from app.agents.actions.coding_sandbox.coding_sandbox import CodingSandbox
 from app.agents.actions.image_generator import image_generator as image_module
 from app.agents.actions.image_generator.image_generator import ImageGenerator
 from app.agents.agent_loop.artifact_provenance import request_provenance
+from app.modules.agents.privacy.ledger import remember_tallied
 from app.sandbox.artifact_upload import save_query_result_csv
 from app.sandbox.models import ArtifactOutput, ExecutionResult
 from app.services.artifact_registry import Actor
@@ -135,6 +136,28 @@ async def test_an_update_with_unknown_sources_is_hidden_and_the_version_before_s
     assert ok
     assert await _status(access, READER, artifact) == "readable"
     assert await _open_versions(graph, READER, artifact) == [1]
+
+
+@pytest.mark.parametrize("told", ["in this turn", "in an earlier one", "in an earlier one, with its label"])
+async def test_a_file_a_figure_went_into_is_shown_to_who_opens_all_it_rests_on_and_stays_its_maker_s(told: str) -> None:
+    graph, blobs, access = _world({"reader": {"rec-A", "rec-R"}, "outsider": {"rec-A"}})
+    query = {"tool_name": "knowledgegraph__find_records", "status": "success"}
+    state = _state(graph, blobs, calls=[SEARCH, query], shown=("rec-A",))
+    if told == "in this turn":
+        remember_tallied(state, ["rec-R"])
+    else:
+        state["sources_given"] = {"recordIds": ["rec-R"], "tallied": ["rec-R"], "complete": True}
+        if told.endswith("label"):
+            state["history_label"] = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-R"}]}
+    artifact = await _save(state)
+    owner = Actor(org_id=ORG, user_id="owner")
+    assert await _status(access, READER, artifact) == await _status(access, owner, artifact) == "readable"
+    assert await _status(access, OUTSIDER, artifact) == "denied"
+    graph.access.revoke("rec-R", user="owner")
+    assert await _status(access, owner, artifact) == "readable"
+    # What the run read of a record is another matter: that closes the file to its maker too.
+    graph.access.revoke("rec-A", user="owner")
+    assert await _status(access, owner, artifact) == "denied"
 
 
 READ_BACK = {"tool_name": "artifacts__get_artifact_content", "status": "success"}

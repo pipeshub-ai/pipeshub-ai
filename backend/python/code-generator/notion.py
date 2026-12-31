@@ -515,7 +515,7 @@ def _generate_method_body(endpoint: Dict[str, Any]) -> str:
         "            response = await self.http.execute(request)",
         "            return NotionResponse.from_http(response)",
         "        except Exception as e:",
-        "            return NotionResponse(success=False, error=str(e))"
+        "            return _raised(e)"
     ]
     
     return "\n".join(param_lines + [url_line] + request_lines + execute_lines)
@@ -529,6 +529,13 @@ def generate_notion_client() -> str:
         "from urllib.parse import quote",
         "from app.sources.client.http.http_request import HTTPRequest",
         "from app.sources.client.notion.notion import NotionClient, NotionResponse",
+        "from app.utils.error_class import failure_reason",
+        "",
+        "",
+        "def _raised(exc: Exception) -> NotionResponse:",
+        '    """A call that raised: its failure class as the error, never the exception\'s text, which can quote the request',
+        '    (page content, a filter\'s values) or a token. The exception is kept for the caller to log."""',
+        "    return NotionResponse(success=False, error=failure_reason(exc), exception=exc)",
         "",
         "",
         "class NotionDataSource:",

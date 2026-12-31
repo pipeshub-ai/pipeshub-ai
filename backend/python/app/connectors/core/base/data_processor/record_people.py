@@ -76,14 +76,20 @@ SINGLE_PERSON_EDGES: frozenset[EntityRelations] = frozenset({
     EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY, EntityRelations.AUTHORED_BY,
     EntityRelations.LAST_MODIFIED_BY, EntityRelations.LEAD_BY,
 })
-# Record types that hold several writers' content: a chat record is a run of messages, each with its own writer, so
-# every writer is an author of it.
-MULTI_AUTHOR_RECORD_TYPES: frozenset[str] = frozenset({RecordType.MESSAGE.value})
+# (connector, record type) whose records hold several writers' content: a Slack chat record is a run of messages,
+# each with its own writer, so every writer is an author of it. Keyed by connector, not by record type alone: another
+# source's message (a custom source pushes one message per record) names one author, and no author edge there is none.
+MULTI_AUTHOR_SOURCES: frozenset[tuple[str, str]] = frozenset(
+    (connector.value, RecordType.MESSAGE.value) for connector in (Connectors.SLACK, Connectors.SLACK_WORKSPACE))
 
 
-def holds_one_person(edge_type: EntityRelations, record_type: object) -> bool:
-    """Whether a record of ``record_type`` names at most one person in ``edge_type``."""
-    if edge_type is EntityRelations.AUTHORED_BY and getattr(record_type, "value", record_type) in MULTI_AUTHOR_RECORD_TYPES:
+def _value(x: object) -> object:
+    return getattr(x, "value", x)
+
+
+def holds_one_person(edge_type: EntityRelations, record_type: object, connector: object) -> bool:
+    """Whether a record of ``record_type`` from ``connector`` names at most one person in ``edge_type``."""
+    if edge_type is EntityRelations.AUTHORED_BY and (_value(connector), _value(record_type)) in MULTI_AUTHOR_SOURCES:
         return False
     return edge_type in SINGLE_PERSON_EDGES
 
@@ -576,7 +582,7 @@ async def link_record_people(
             commenter_targets[resolver.identity(link)] = target
         if target is None or (*target, link.edge_type.value) in seen:
             continue
-        if holds_one_person(link.edge_type, record.record_type):
+        if holds_one_person(link.edge_type, record.record_type, record.connector_name):
             if link.edge_type in held:
                 second_in_one_person_role += 1
                 continue

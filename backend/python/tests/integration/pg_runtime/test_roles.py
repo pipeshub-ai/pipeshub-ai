@@ -184,7 +184,7 @@ async def test_the_kv_role_holds_nothing_else(runtime) -> None:
         # no org-scoped table, whatever its schema
         n = await tx.fetchval(
             "/* pipeshub:test.orgtables */ SELECT count(*) FROM information_schema.tables t WHERE t.table_schema IN "
-            "('identity','conversation','content','oauth','integrations','access','retrieval') AND t.table_type = 'BASE TABLE' "
+            "('identity','conversation','content','dashboards','oauth','integrations','access','retrieval') AND t.table_type = 'BASE TABLE' "
             "AND (has_table_privilege('pipeshub_kv', format('%I.%I', t.table_schema, t.table_name), 'SELECT') "
             "OR has_table_privilege('pipeshub_kv', format('%I.%I', t.table_schema, t.table_name), 'INSERT'))"
         )

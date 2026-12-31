@@ -180,6 +180,8 @@ on:
       - 'backend/python/app/connectors/services/trash_purge.py'
       - 'backend/python/app/connectors/services/ungranted_records.py'
       - 'backend/python/app/connectors/core/sync/full_sync_delete.py'
+      # The check of the person roles after a sync graph_db/test_role_checks_real_backends.py runs on the stores
+      - 'backend/python/app/connectors/core/sync/role_checks.py'
       - 'backend/python/app/services/janitor/**'
       - 'backend/python/app/services/principal_lifecycle/**'
       # Where every suite above finds its backend, and the contracts the
@@ -207,6 +209,10 @@ on:
       - 'backend/python/app/modules/retrieval/allowed_scope.py'
       # graph_db/test_record_filter_{oracle,driver}_real_backends.py run the record-filter engine and both its drivers
       - 'backend/python/app/modules/retrieval/record_filter/**'
+      # graph_db/test_dashboard_tiles_real_backends.py answers the tiles of dashboards on the stores, over the worlds of the unit tests
+      - 'backend/python/app/modules/dashboards/**'
+      - 'backend/python/tests/unit/modules/dashboards/*.py'
+      - 'backend/python/tests/unit/modules/retrieval/record_query_reference/*.py'
       # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
       - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
       - 'backend/python/app/modules/retrieval/title_hits.py'
@@ -853,6 +859,8 @@ jobs:
           # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
           # A stress test skips unless asked for, and a skip fails the next step: test_people_lookup_real_backends.py::test_broad_prefix_at_scale is one.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
+          # The same for the tiles of dashboards: 50 worlds per pull request, 600 fresh ones each night.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export DASHBOARD_WORLDS=600 DASHBOARD_SEED="$GITHUB_RUN_ID"; fi
           # The boot-resume long legs (marker resume_gate) run only in the gate_only legs, on the nightly schedule and by hand: no
           # other leg selects them, so none is held to their length.
           MARKS="integration and not redis_restart and not stress and not resume_gate"

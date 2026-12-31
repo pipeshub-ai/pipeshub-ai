@@ -53,6 +53,7 @@ const REQUIRED_COLLECTIONS = [
   'counters',
   'crawlingManagerConfig',
   'notifications',
+  'dashboards',
 ];
 
 /**

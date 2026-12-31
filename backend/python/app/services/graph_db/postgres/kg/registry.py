@@ -37,6 +37,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "batch_upsert_app_users": (PROJECTED, ""),
     "set_directory_link": (PROJECTED, ""),
     "set_connector_declaration": (NO_PROJECTION, "a connector's declaration of what its records carry: kg holds no field of it"),
+    "backfill_chat_authors": (NO_PROJECTION, "a chat record's author edges, copied from its involved members, and the backfill's cursor and stamp on its app: kg holds neither"),
     "backfill_role_carriers": (NO_PROJECTION, "which record types of a connector carry which person roles, kept on its app: kg holds no field of it"),
     "batch_upsert_node_relations": (NO_PROJECTION, _CODE),
     "batch_upsert_nodes": (PROJECTED, ""),

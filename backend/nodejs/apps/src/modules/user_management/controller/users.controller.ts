@@ -178,7 +178,9 @@ import {
 import { inInstallOrg } from '../../../libs/repositories/identity/install-org';
 import { conversationExtensions } from '../../enterprise_search/services/conversation/conversation-extensions';
 import {
+  giveBackDashboards,
   giveBackProjects,
+  handOverDashboards,
   handOverProjects,
   leaveGroups,
   leaveProjects,
@@ -2163,6 +2165,13 @@ export class UserController {
           await passOnWithProjects(user, this.principalDeletion);
         },
       ],
+      [
+        'dashboards',
+        async () => {
+          await activeHeir();
+          await handOverDashboards(account, this.config.rsAvailable === 'true');
+        },
+      ],
       ['groups', () => leaveGroups(user, this.config.rsAvailable === 'true')],
       ['instances', () => this.personalInstances?.eraseUser(orgId, userId)],
       ['modelAccounts', () => this.modelAccounts?.eraseUser(orgId, userId)],
@@ -3586,6 +3595,15 @@ export class UserController {
     } catch (error) {
       report('Projects not given back to the restored user', error);
       returned = { projectsToFollow: true };
+    }
+    try {
+      if (
+        restoredAt !== undefined &&
+        !(await giveBackDashboards(orgId, userId, purge))
+      )
+        return undefined;
+    } catch (error) {
+      report('Dashboards not given back to the restored user', error);
     }
     try {
       await this.eventService.start();

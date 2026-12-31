@@ -14,7 +14,7 @@ import { apiErrorBody, oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { touchTarget } from '@/app/components/ui/responsive';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { useAuthStore, switchToSignedInWorkspace } from '@/config';
+import { useAuthStore, switchToSignedInWorkspace, ConsentWorkspace } from '@/config';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
@@ -281,6 +281,12 @@ export function OAuthAuthorizeView() {
       }
     };
   }, [outcome]);
+
+  // What the person picked stands: no automatic switch after it.
+  const chooseWorkspace = () => {
+    triedWorkspaceSwitchRef.current = true;
+    setReloadKey((k) => k + 1);
+  };
 
   const listedScopes = asArray(consentData?.scopes).map((s) => s.name);
   const tickedScopes = listedScopes.filter((name) => ticked.has(name));
@@ -629,19 +635,24 @@ export function OAuthAuthorizeView() {
 
           <Separator size="4" />
 
-          <Text as="div" size="2" color="gray" style={{ width: '100%' }}>
-            {t('oauthConsent.signedInAs', {
-              display:
-                consentData.user.name && consentData.user.email
-                  ? `${consentData.user.name} (${consentData.user.email})`
-                  : consentData.user.name || consentData.user.email,
-            })}
-            {consentData.workspace ? (
-              <Text as="div" size="2" color="gray">
-                {t('oauthConsent.workspace', { name: consentData.workspace.name })}
-              </Text>
-            ) : null}
-          </Text>
+          <Flex direction="column" gap="2">
+            <Text as="div" size="2" color="gray" style={{ width: '100%' }}>
+              {t('oauthConsent.signedInAs', {
+                display:
+                  consentData.user.name && consentData.user.email
+                    ? `${consentData.user.name} (${consentData.user.email})`
+                    : consentData.user.name || consentData.user.email,
+              })}
+            </Text>
+            <ConsentWorkspace
+              name={consentData.workspace?.name}
+              // An app registered in a workspace connects to that one only.
+              canChoose={consentData.app.isDynamic === true}
+              returnTo={returnToPath}
+              onChosen={chooseWorkspace}
+              disabled={submitting}
+            />
+          </Flex>
 
           <Separator size="4" />
 

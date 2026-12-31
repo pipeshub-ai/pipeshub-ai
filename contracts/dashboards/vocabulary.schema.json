@@ -234,7 +234,13 @@
         "extension",
         "size_bytes",
         "mime_type",
-        "subject"
+        "subject",
+        "sender_address",
+        "sender_domain",
+        "recipient_address",
+        "recipient_domain",
+        "has_attachment",
+        "thread"
       ]
     },
     "Alias": {
