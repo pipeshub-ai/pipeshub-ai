@@ -65,6 +65,8 @@ class TestFieldsFromGraph:
             "is_draft": False,
             "received_at_timestamp": int(RECEIVED.timestamp() * 1000),
             "mailbox_id": "mbx-object-id",
+            # ...so the To list is partly parsed.
+            "recipients_partial": True,
         }
 
     def test_the_sender_is_from_not_the_delegate(self) -> None:

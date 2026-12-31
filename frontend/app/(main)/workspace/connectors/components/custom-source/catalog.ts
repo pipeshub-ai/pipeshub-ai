@@ -3,8 +3,8 @@ import type { Connector } from '../../types';
 import { CUSTOM_SOURCE_TYPE } from './api';
 
 /**
- * The catalogue's view of custom sources, named as a type: the registry does not list it, so a card would be named
- * after one source. With the Labs switch off only the sources that exist stay, so an admin can still remove them.
+ * The catalogue's view of custom sources, named as a type in the reader's language, not after one source. With the
+ * Labs switch off only the sources that exist stay, so an admin can still remove them.
  */
 export function showCustomSources(connectors: Connector[], t: TFunction): Connector[] {
   return connectors.map((c) =>

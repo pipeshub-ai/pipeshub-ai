@@ -1365,8 +1365,8 @@ class TestConnectorDeletion:
         assert await delete_connector_credentials(MagicMock(), config, "c1") is True
         deleted = [call.args[0] for call in config.delete_config.await_args_list]
         assert deleted == ["/services/connectors/c1/users/u1", "/services/connectors/c1/users/u2",
-                           "/services/connectors/c1/sign-in/u3", "/services/connectors/c1/members",
-                           "/services/connectors/c1/config"]
+                           "/services/connectors/c1/sign-in/u3", "/services/connectors/c1/workspace",
+                           "/services/connectors/c1/members", "/services/connectors/c1/config"]
 
     async def test_a_credential_left_behind_is_reported(self) -> None:
         from app.connectors.services.storage_release import delete_connector_credentials

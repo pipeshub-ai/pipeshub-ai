@@ -3,7 +3,7 @@
 import { useTranslation } from 'react-i18next';
 
 import React from 'react';
-import { Flex, Text } from '@radix-ui/themes';
+import { Badge, Flex, Text } from '@radix-ui/themes';
 import { UserAvatar } from '@/app/components/ui/user-avatar';
 export type { UserAvatarProps, UserAvatarProfile } from '@/app/components/ui/user-avatar';
 export { UserAvatar } from '@/app/components/ui/user-avatar';
@@ -23,6 +23,8 @@ export interface AvatarCellProps {
   isSelf?: boolean;
   /** Optional profile picture URL */
   profilePicture?: string;
+  /** Small label beside the name (optional) */
+  badge?: string;
 }
 
 /**
@@ -38,6 +40,7 @@ export function AvatarCell({
   avatarSize = 32,
   isSelf = false,
   profilePicture,
+  badge,
 }: AvatarCellProps) {
   const { t } = useTranslation();
   const displayName = isSelf ? `${name} (${t('common.you')})` : name;
@@ -49,19 +52,26 @@ export function AvatarCell({
         <UserAvatar fullName={name} email={email} src={profilePicture} size={avatarSize} radius='small'/>
       </Flex>
       <Flex direction="column" style={{ overflow: 'hidden', minWidth: 0 }}>
-        <Text
-          size="2"
-          weight="medium"
-          title={displayName}
-          style={{
-            color: 'var(--slate-12)',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          {displayName}
-        </Text>
+        <Flex align="center" gap="2" style={{ minWidth: 0 }}>
+          <Text
+            size="2"
+            weight="medium"
+            title={displayName}
+            style={{
+              color: 'var(--slate-12)',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {displayName}
+          </Text>
+          {badge && (
+            <Badge color="gray" size="1" style={{ flexShrink: 0 }}>
+              {badge}
+            </Badge>
+          )}
+        </Flex>
         {email && (
           <Text
             size="1"

@@ -1098,6 +1098,7 @@ async def _reissue_pending_resync(
             return
         result = await dispatcher.submit(dataclasses.replace(
             resync_spec,
+            trigger="follow_up",
             row_fence=uuid4().hex,
             # A running row here is over: this run's own (its IDLE write failed), or a dead one.
             resume_over_run=(int(started or 0), int(doc.get("updatedAtTimestamp") or 0)) if running else None,

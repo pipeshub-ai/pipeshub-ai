@@ -28460,6 +28460,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                             toAddresses: ml.toAddresses, ccAddresses: ml.ccAddresses,
                             recipientDomains: ml.recipientDomains, hasAttachments: ml.hasAttachments,
                             isDraft: ml.isDraft, mailboxId: ml.mailboxId, threadId: ml.threadId,
+                            recipientsPartial: ml.recipientsPartial,
                         }},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
                         "message": mg == null ? null : {{inThread: mg.inThread, hasAttachments: mg.hasAttachments,

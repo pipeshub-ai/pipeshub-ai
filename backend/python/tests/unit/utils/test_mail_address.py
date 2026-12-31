@@ -135,6 +135,9 @@ def test_an_entry_and_a_header_holding_only_it_give_the_same_address() -> None:
         (['"Team, night" :;'], [], 0),
         (['"open:;'], [], 1),  # a quote left open is no group name
         (["a@x.com:;"], [], 1),
+        (["Team (private:;"], [], 1),  # a comment left open swallows the colon: no group at all
+        (["Team (a@x.com):;"], [], 0),  # a comment in the group name is not part of it
+        (['Team (x) "y:;'], [], 1),
         ([], [], 0),
     ],
 )
@@ -149,6 +152,8 @@ def test_a_list_of_only_non_addresses_is_unknown_not_empty() -> None:
     assert parse_address_entries([]).known() == []
     assert parse_address_header("undisclosed-recipients:;").known() == []
     assert parse_address_header('"Undisclosed recipients":;').known() == []
+    assert parse_address_header("Team (a@x.com):;").known() == []
+    assert parse_address_header("Team (private:;").known() is None
     assert parse_address_entries([LEGACY_DN, "a@x.com"]).known() == ["a@x.com"]
 
 
@@ -300,3 +305,24 @@ def test_the_builtin_idna_codec_is_not_used() -> None:
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             assert node.value.lower() != "idna", "use the idna package (UTS-46), not the built-in codec"
+
+
+@pytest.mark.parametrize(
+    ("entries", "kinds"),
+    [
+        ([LEGACY_DN], (1, 0, 0)),
+        (["", "   "], (0, 2, 0)),  # a Graph recipient with no address
+        (["bad@example.com (", "nobody", "a@x.com, b@y.com"], (0, 0, 3)),
+        ([LEGACY_DN, "", "nobody", "good@example.com"], (1, 1, 1)),
+        (["undisclosed-recipients:;", "good@example.com"], (0, 0, 0)),
+    ],
+)
+def test_an_entry_that_is_not_an_address_is_counted_by_its_kind(entries, kinds) -> None:
+    parsed = parse_address_entries(entries, limit=None)
+    assert (parsed.legacy_dn, parsed.no_address, parsed.malformed) == kinds
+    assert parsed.unparsed == sum(kinds)
+
+
+def test_a_header_entry_that_is_not_an_address_is_malformed() -> None:
+    parsed = parse_address_header("John Doe, good@example.com", limit=None)
+    assert (parsed.legacy_dn, parsed.no_address, parsed.malformed) == (0, 0, 1)
