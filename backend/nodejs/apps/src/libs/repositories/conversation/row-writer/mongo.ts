@@ -24,6 +24,7 @@ import {
 import { ConflictError, NotFoundError } from '../../errors';
 import { newObjectId } from '../../ids';
 import { toPlain } from '../../plain';
+import { textAsStored } from '../../strip-nul';
 import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
 import { cameWithThreadText, THREAD_OPENING } from '../../../utils/thread-text';
@@ -82,7 +83,7 @@ const writesText = (
  * the part's own data.
  */
 const canonical = (value: unknown): unknown => {
-  if (typeof value === 'string') return value.split('\u0000').join('');
+  if (typeof value === 'string') return textAsStored(value);
   if (value === null || typeof value !== 'object') return value;
   const toJSON = (value as { toJSON?: unknown }).toJSON;
   if (typeof toJSON === 'function')
@@ -627,7 +628,7 @@ export async function rewriteQuestion(
           },
         },
         // A literal: text that reads like `$content` is text, not a field path.
-        { $literal: (content ?? '').split('\u0000').join('') },
+        { $literal: textAsStored(content ?? '') },
       ],
     };
     const rewritten: unknown =
