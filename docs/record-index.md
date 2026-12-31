@@ -322,12 +322,15 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   every key starts at `type_gen` 0, so when both were lost while the records stay (the config store wiped and the floor's
   sync point deleted by hand), old values read as current until their key is retyped. Delete a connector's records with
   the connector, never its floor alone. A floor read or write the store did not serve fails the save, with one
-  exception: a read the store did not serve, in a save over a pointer with a count that publishes that same count (a
-  visibility change such as a field made staff-only, or a save that changes nothing). It issues no number, so the unread
-  floor decides nothing in it, and the save goes on without raising the floor: an unreadable floor does not hold back a
-  restriction, nor make a run whose fields did not change fail its register and restrict every field. A write the store
-  did not serve still fails the save, a same-count save that puts back a missing or lower floor included. A floor lost
-  on its own is put back by the next save that can read it. Every connector in `CLAIM_WRITING_CONNECTORS`
+  exception: a save over a pointer with a count that publishes that same count (a visibility change such as a field
+  made staff-only, or a save that changes nothing). It issues no number, so the floor decides nothing in it. A read the
+  store did not serve is logged (`attribute_catalog.type_gen_floor_unread`) and the save goes on without raising the
+  floor; a floor read as missing or below the count is still raised, and a write the store did not serve is logged
+  (`attribute_catalog.type_gen_floor_unraised`) and the save goes on too. The gap was there before the save and stays
+  after it; failing would only keep a field made staff-only open (a restriction's only write is that save), or make a
+  run whose fields did not change fail its register and restrict every field. A save that publishes a higher count
+  (a retype, a joined key, a lost history) fails when the floor cannot be read or raised. Every save tries the raise,
+  so a floor lost on its own is put back by the next save the store serves. Every connector in `CLAIM_WRITING_CONNECTORS`
   registers and restricts with the floor (`test_type_gen_floor_writers.py`). A listing that remembers what its records
   were read as names the generation too (Linear's whole-read mark), and a connector that only re-reads changed records
   owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`).

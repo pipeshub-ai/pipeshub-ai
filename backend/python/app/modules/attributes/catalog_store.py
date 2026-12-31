@@ -40,10 +40,13 @@ starts at the time, as before. A floor read or raise the store did not serve fai
 floor"), with one exception: a floor read the store did not serve, in a save over a pointer that holds a count that
 publishes that same count, a save that changes nothing included. That save issues no number, so the unread floor
 decides nothing in it: it goes on without raising the floor, so an unreadable floor does not hold back a visibility
-change or fail an unchanged run's register (which would send the connector to restrict every field). A raise the store
-did not serve still fails every save, a same-count save that puts back a missing or lower floor included. A floor lost
-on its own is put back by the next save that can read it, not by one that cannot; that matters only if the pointer is
-lost too before then, and then the clock seed below applies. Residual: a
+change or fail an unchanged run's register (which would send the connector to restrict every field). The same holds
+for a raise the store did not serve in such a save: one that finds the floor missing or below the count still tries to
+put it back, and when the store refuses the write it logs ``attribute_catalog.type_gen_floor_unraised`` and goes on,
+since the gap was there before the save and stays after it, and failing would only keep a field made staff-only open.
+A raise the store did not serve fails every save that publishes a higher count. A floor lost on its own is put back by
+the next save the store serves; that matters only if the pointer is lost too before then, and then the clock seed
+below applies. Residual: a
 scope whose pointer and floor are both lost while its records stay starts again at the time with every key at 0, so its
 old values read as current until each key is retyped; a save with no floor (a scope no connector stamps) keeps that
 clock seed.
@@ -291,9 +294,22 @@ def _log_floor_unread(error: Exception, org_id: str, scope: str) -> None:
                             include_error_text=False, target_org_id=org_id, scope=scope)
 
 
-async def _keep_floor(floor: TypeGenFloor | None, held: int | None, count: int | None) -> None:
-    if floor is not None and count is not None and count > (held or 0):
+async def _keep_floor(floor: TypeGenFloor | None, held: int | None, count: int | None, *, excused: bool,
+                      org_id: str, scope: str) -> None:
+    """Raise the floor to ``count`` when it is below. The raise is always tried; with ``excused`` (a save that publishes
+    the count the pointer already holds, so issues no number) a raise the store did not serve is logged and the save goes
+    on: the gap was there before the save and stays after it, and failing would only keep a field made staff-only open.
+    Any other save fails on it, since writers stamp the count it publishes."""
+    if floor is None or count is None or count <= (held or 0):
+        return
+    try:
         await floor.raise_to(count)
+    except Exception as e:
+        if not excused:
+            raise
+        error_class.log_failure(logger, "attribute_catalog.type_gen_floor_unraised", e, level=logging.WARNING,
+                                include_error_text=False, target_org_id=org_id, scope=scope, count=count,
+                                held_floor=held)
 
 
 class CatalogReadCache:
@@ -581,7 +597,8 @@ class GenerationalCatalogStore:
         it, before the seal and ``collect``: a caller that fences later writes on its own saves still learns a
         generation it published when what follows the swap raises or is cancelled. ``floor``: the scope's type
         generation floor beside its records (module docstring); raised before every swap that publishes a higher count,
-        and on a save that changes nothing when it is below the pointer's."""
+        and on a save that keeps the pointer's count when it is below it (a raise the store refuses there is logged,
+        not raised)."""
         # ``floor`` is also the name of the epoch floor below.
         gen_floor = floor
         kept = self._admitted(org_id, scope, definitions)
@@ -607,7 +624,7 @@ class GenerationalCatalogStore:
                     and not uncounted):
                 if floor_unread is None:
                     # A floor lost on its own (the sync point deleted) is put back under the count before anything else.
-                    await _keep_floor(gen_floor, held_floor, held_count)
+                    await _keep_floor(gen_floor, held_floor, held_count, excused=True, org_id=org_id, scope=scope)
                 else:
                     # Publishes no number, so the floor decides nothing here. Failing would send the connector to
                     # restrict every field for a run whose fields did not change.
@@ -694,7 +711,8 @@ class GenerationalCatalogStore:
             # Before the swap: once the pointer names the count, writers stamp it, and the floor must already hold it.
             # A swap that then loses leaves the floor higher than any count, which only costs a larger number later.
             if floor_unread is None:
-                await _keep_floor(gen_floor, held_floor, type_gen)
+                await _keep_floor(gen_floor, held_floor, type_gen,
+                                  excused=held_count is not None and type_gen == held_count, org_id=org_id, scope=scope)
             if await self._config.compare_and_set_config(directory + _POINTER, copy.deepcopy(pointer), new_pointer):
                 # target_org_id, not org_id: syncs and backfills save outside a bound org, where org_id is dropped.
                 log_event(logger, "attribute_catalog.saved", level=logging.DEBUG, target_org_id=org_id, scope=scope,
