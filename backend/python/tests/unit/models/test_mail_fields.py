@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 VALUES = {
     "from_address": "a@x.com", "from_domain": "x.com", "to_addresses": ["b@y.com"], "cc_addresses": [],
     "recipient_domains": ["y.com"], "has_attachments": False, "is_draft": False, "received_at_timestamp": 1,
-    "mailbox_id": "mbx-1",
+    "mailbox_id": "mbx-1", "recipients_partial": False,
 }
 
 

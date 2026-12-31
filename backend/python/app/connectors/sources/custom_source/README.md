@@ -13,7 +13,7 @@ Use it for a system PipesHub has no connector for, such as an in-house CRM, wiki
 ## 1. Create a source
 
 1. An administrator turns on **Custom sources** in the workspace settings under **Labs** (`ENABLE_CUSTOM_SOURCES`, off by default). Until it is on, creating a source is answered with `Connector type 'Custom Source' not found in registry`.
-2. The administrator opens **Custom sources** on the **Connectors** page of the workspace settings, chooses **New source** and gives it a name.
+2. The administrator finds the **Custom sources** card on the **Connectors** page of the workspace settings, chooses **Set up** and gives the source a name.
 3. On the page of the source, **Create credential** shows the **client ID** and **client secret**. The secret is shown once. If you lose it, choose **Renew**: the old one stops working at once.
 
 A credential works for one source only.

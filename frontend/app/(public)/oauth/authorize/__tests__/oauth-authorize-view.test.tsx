@@ -123,6 +123,23 @@ describe('OAuthAuthorizeView not-granted scopes', () => {
     expect(screen.queryByText(OWNER_HINT)).toBeNull();
   });
 
+  it('shows the app logo, and the generic icon once the logo fails to load', async () => {
+    const response = consentResponse([]);
+    Object.assign(response.data.consentData.app, { logoUrl: 'https://app.example.com/logo.png' });
+    get.mockResolvedValue(response);
+
+    const { container } = render(h(Theme, null, h(OAuthAuthorizeView, null)));
+    await screen.findByText('Claude');
+
+    const logo = container.querySelector('img[src="https://app.example.com/logo.png"]');
+    expect(logo).toBeTruthy();
+    expect(screen.queryByText('settings_applications')).toBeNull();
+
+    fireEvent.error(logo!);
+    expect(container.querySelector('img[src="https://app.example.com/logo.png"]')).toBeNull();
+    expect(screen.getByText('settings_applications')).toBeTruthy();
+  });
+
   it('names the workspace being connected', async () => {
     const response = consentResponse([]);
     (response.data.consentData as { workspace?: { name: string } }).workspace = { name: 'Acme' };

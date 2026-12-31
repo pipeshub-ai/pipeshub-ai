@@ -23,6 +23,7 @@ import {
   errorAction,
   errorTitle,
   etaLabel,
+  leftOutByReason,
   leftOutCounts,
   unitLabel,
   type ConnectorProgress,
@@ -164,6 +165,8 @@ function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; d
           : { name: 'remove_circle_outline', color: 'var(--gray-11)' };
   const duration = durationLabel(t, run);
   const changed = run.counts.new + run.counts.changed;
+  // A quick sync lists only what changed, so its numbers would say far too little.
+  const leftOut = run.full ? leftOutByReason(t, run) : [];
   return (
     <Flex gap="2" align="start" style={{ padding: 'var(--space-2) 0', borderTop: '1px solid var(--gray-a3)' }}>
       <MaterialIcon name={icon.name} size={16} color={icon.color} />
@@ -187,6 +190,7 @@ function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; d
             run.outcome === 'failed' ? errorTitle(t, run.error?.code, source) : null,
           ].filter(Boolean).join(' · ')}
         </Text>
+        {leftOut.length > 0 ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{leftOut.join(' · ')}</Text> : null}
         {details.map((line) => (
           <Text key={line} size="1" style={{ color: 'var(--gray-11)' }}>{line}</Text>
         ))}
@@ -360,6 +364,9 @@ export function ConnectorOverview({
               {liveLeftOut?.byFilters && !liveRun.approximate ? <Stat label={t(`${K}.count.filtered`)} value={liveLeftOut.byFilters} /> : null}
               {liveLeftOut?.unpublished && !liveRun.approximate ? <Stat label={t(`${K}.count.unpublished`)} value={liveLeftOut.unpublished} /> : null}
             </Grid>
+            {liveRun.full && liveLeftOut?.byFilters && !liveRun.approximate ? (
+              <Text size="1" style={{ color: 'var(--gray-11)' }}>{leftOutByReason(t, liveRun).join(' · ')}</Text>
+            ) : null}
             {liveRun.approximate ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.approximate`)}</Text> : null}
           </Flex>
         ) : null}

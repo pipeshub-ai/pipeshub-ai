@@ -321,11 +321,12 @@ list of them: assignee `ASSIGNED_TO`; reporter `REPORTED_BY`; creator
 editor `LAST_MODIFIED_BY`; shared_with `SHARED_WITH`; recipient
 `ADDRESSED_TO`; lead `LEAD_BY`; mentioned `MENTIONED_IN`; involved
 `INVOLVED_IN` (also asked as participant); commenter `COMMENTED_BY` (also
-asked as commented; see "Commenters" below). A chat record (record type `MESSAGE`, a
-Slack run of messages) names every writer in it as author, so author holds one person
-everywhere but there (`record_people.holds_one_person`). A writer gets an edge only when they
+asked as commented; see "Commenters" below). A Slack chat record (record type `MESSAGE`
+from either Slack connector, a run of messages) names every writer in it as author, so author holds one person
+everywhere but there (`record_people.holds_one_person`, `MULTI_AUTHOR_SOURCES`); another source's message, such as a
+custom source's, names one author, and no author edge on it is no author. A writer gets an edge only when they
 resolve to a person here: an app or bot, a user of another PipesHub organization, a writer past the
-per-record person limits, or one whose person node could not be written gets none, so on a chat record no author edge is
+per-record person limits, or one whose person node could not be written gets none, so on a Slack chat record no author edge is
 unknown, never "no author" (`record_fields.writers_may_lack_edges`). A total counts records, and a
 group by author counts a record under each of its linked writers, so a grouping by author or person
 over chat records is a lower bound (`other_groups_at_least`).

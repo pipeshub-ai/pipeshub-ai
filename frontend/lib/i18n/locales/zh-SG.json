@@ -5385,6 +5385,12 @@
           "throttled": "已暂停：{{source}} 要求我们放慢速度 · 预计 {{time}} 恢复",
           "stalled": "已有 {{n, number}} 分钟没有进展。来源可能速度较慢或无法访问。"
         },
+        "leftOutBy": {
+          "folder": "被文件夹筛选器排除 {{n, number}} 项",
+          "date": "被日期筛选器排除 {{n, number}} 项",
+          "extension": "被文件扩展名筛选器排除 {{n, number}} 项",
+          "created_by": "被“Created by”筛选器排除 {{n, number}} 项"
+        },
         "indexing": {
           "left": "正在处理以供搜索 · 剩余 {{n, number}} 项",
           "leftWithEta": "正在处理以供搜索 · 剩余 {{n, number}} 项 · {{eta}}",
@@ -5663,9 +5669,9 @@
           "peopleNamesFirst": "前 {{shown}} 个 GitHub 用户名：{{names}}",
           "peopleFix": "解决办法：在 GitHub 组织中验证贵公司的域名，并使用组织所有者的账户进行连接。或者请每个人在其 GitHub 个人资料中显示电子邮件地址；对于外部协作者，这是唯一的办法。该地址必须是其在 PipesHub 中使用的地址，并且可能需要一天才能生效。",
           "peopleUnread": "上次同步未能读取 GitHub 中的所有人员，因此可能还有其他未关联的人没有在此列出。下次同步会重试。如果此提示一直存在，请使用组织所有者的账户进行连接。",
-          "rebuild": "此连接器的权限索引需要完整重建。在此之前，搜索会逐条检查结果，因此不会因此隐藏任何内容。",
           "unfinished": "某项权限更改没有顺利完成。请让运行 PipesHub 的人员检查此连接器的权限索引。",
           "stale": "部分项目无法通过更快的搜索进行检查，会改由经典搜索查找。",
+          "late": "此连接器的权限更新已超过一天仍未完成。对于非常大的连接器，这可能是正常的。否则，请让运行 PipesHub 的人员检查索引服务是否正在运行。",
           "sweep": "此连接器的权限更新持续失败。请让运行 PipesHub 的人员检查其日志。",
           "other": "此连接器的权限需要有人查看。",
           "unreadable": "无法读取等待更新的文件夹列表。请让运行 PipesHub 的人员重建此连接器的权限索引。在此期间，搜索会逐条检查结果。"
@@ -5760,6 +5766,18 @@
           "rateLimited": "尝试次数过多，请一分钟后重试。",
           "cancelled": "你取消了登录。",
           "signInFailed": "登录未完成。请重试。"
+        },
+        "workspace": {
+          "noun": "工作空间",
+          "connectorNoun": "连接器",
+          "chooseNamed": "当 {{source}} 询问时，请选择 {{workspace}}。",
+          "askNamed": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 使用的是哪一个。",
+          "tokenChooseNamed": "请在 {{workspace}} 中创建令牌。",
+          "tokenAskNamed": "请向管理员确认 {{name}} 使用的是哪个 {{source}} 工作空间。",
+          "choose": "当 {{source}} 询问时，请选择 {{workspace}} 工作空间。",
+          "ask": "{{source}} 可能会询问要选择哪个工作空间。请向管理员确认 {{name}} 连接器使用的是哪一个。",
+          "tokenChoose": "请在 {{workspace}} 工作空间中创建令牌。",
+          "tokenAsk": "请向管理员确认 {{name}} 连接器使用的是哪个 {{source}} 工作空间。"
         },
         "mine": {
           "title": "需要你账号的连接器",
@@ -12821,7 +12839,8 @@
       "measure": "度量",
       "value": "值",
       "barSummary": "{{title}}。条形图。最大：{{label}}，{{value}}。",
-      "lineSummary": "{{title}}。折线图，{{from}} 至 {{to}}。最新：{{value}}。最高：{{month}}，{{highest}}。"
+      "lineSummary": "{{title}}。折线图，{{from}} 至 {{to}}。最新：{{value}}。最高：{{month}}，{{highest}}。",
+      "lineSummarySoFar": "{{title}}。折线图，{{from}} 至 {{to}}。最新：{{value}}。"
     },
     "measures": {
       "sum": "总和：{{field}}",
@@ -12861,7 +12880,7 @@
     "values": {
       "not_started": "未开始",
       "in_progress": "进行中",
-      "open": "未解决",
+      "open": "未关闭",
       "done": "完成",
       "cancelled": "已取消",
       "new": "新建",

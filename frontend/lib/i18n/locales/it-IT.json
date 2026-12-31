@@ -5498,6 +5498,12 @@
           "throttled": "In pausa: {{source}} ha chiesto di rallentare · riprende circa {{time}}",
           "stalled": "Nessun avanzamento da {{n, number}} min. La fonte potrebbe essere lenta o irraggiungibile."
         },
+        "leftOutBy": {
+          "folder": "{{n, number}} esclusi dal filtro per cartella",
+          "date": "{{n, number}} esclusi da un filtro per data",
+          "extension": "{{n, number}} esclusi dal filtro per estensione di file",
+          "created_by": "{{n, number}} esclusi dal filtro “Created by”"
+        },
         "indexing": {
           "left": "Indicizzazione in corso · {{n, number}} rimanenti",
           "leftWithEta": "Indicizzazione in corso · {{n, number}} rimanenti · {{eta}}",
@@ -5780,9 +5786,9 @@
           "peopleNamesFirst": "I primi {{shown}} nomi su GitHub: {{names}}",
           "peopleFix": "Soluzione: verifica il dominio della tua azienda nell'organizzazione GitHub e connettiti con l'account di un proprietario dell'organizzazione. Oppure chiedi a ogni persona di mostrare un indirizzo email nel proprio profilo GitHub; per i collaboratori esterni è l'unico modo. Deve essere l'indirizzo che usa in PipesHub, e può volerci un giorno prima che venga rilevato.",
           "peopleUnread": "L'ultima sincronizzazione non è riuscita a leggere tutte le persone di GitHub, quindi altre potrebbero non essere collegate senza essere indicate qui. La prossima sincronizzazione riprova. Se questo avviso rimane, connettiti con l'account di un proprietario dell'organizzazione.",
-          "rebuild": "L'indice delle autorizzazioni di questo connettore deve essere ricostruito completamente. Fino ad allora la ricerca verifica ogni risultato, quindi nulla viene nascosto.",
           "unfinished": "Una modifica alle autorizzazioni non è stata completata correttamente. Chiedi a chi gestisce PipesHub di controllare l'indice delle autorizzazioni di questo connettore.",
           "stale": "Alcuni elementi non sono stati verificati dalla ricerca più veloce e vengono trovati invece dalla ricerca classica.",
+          "late": "Gli aggiornamenti delle autorizzazioni di questo connettore non sono terminati da oltre un giorno. Per un connettore molto grande può essere normale. Altrimenti, chiedi a chi gestisce PipesHub di controllare che il servizio di indicizzazione sia in esecuzione.",
           "sweep": "Gli aggiornamenti delle autorizzazioni continuano a non riuscire per questo connettore. Chiedi a chi gestisce PipesHub di controllarne i log.",
           "other": "Qualcosa nelle autorizzazioni di questo connettore deve essere controllato da una persona.",
           "unreadable": "Impossibile leggere l'elenco delle cartelle in attesa di aggiornamento. Chiedi a chi gestisce PipesHub di ricostruire l'indice delle autorizzazioni di questo connettore. Nel frattempo la ricerca verifica ogni risultato."
@@ -5885,6 +5891,18 @@
           "rateLimited": "Troppi tentativi, riprova tra un minuto.",
           "cancelled": "Hai annullato l'accesso.",
           "signInFailed": "L'accesso non è stato completato. Riprova."
+        },
+        "workspace": {
+          "noun": "spazio di lavoro",
+          "connectorNoun": "connettore",
+          "chooseNamed": "Scegli {{workspace}} quando {{source}} te lo chiede.",
+          "askNamed": "{{source}} potrebbe chiederti quale spazio di lavoro scegliere. Il tuo amministratore può dirti quale usa {{name}}.",
+          "tokenChooseNamed": "Crea il token in {{workspace}}.",
+          "tokenAskNamed": "Il tuo amministratore può dirti quale spazio di lavoro {{source}} usa {{name}}.",
+          "choose": "Scegli lo spazio di lavoro {{workspace}} quando {{source}} te lo chiede.",
+          "ask": "{{source}} potrebbe chiederti quale spazio di lavoro scegliere. Il tuo amministratore può dirti quale usa il connettore {{name}}.",
+          "tokenChoose": "Crea il token nello spazio di lavoro {{workspace}}.",
+          "tokenAsk": "Il tuo amministratore può dirti quale spazio di lavoro {{source}} usa il connettore {{name}}."
         },
         "mine": {
           "title": "Connettori che richiedono il tuo account",
@@ -13159,7 +13177,8 @@
       "measure": "Misura",
       "value": "Valore",
       "barSummary": "{{title}}. Grafico a barre. Il più grande: {{label}}, {{value}}.",
-      "lineSummary": "{{title}}. Grafico a linee, da {{from}} a {{to}}. Ultimo: {{value}}. Massimo: {{highest}} in {{month}}."
+      "lineSummary": "{{title}}. Grafico a linee, da {{from}} a {{to}}. Ultimo: {{value}}. Massimo: {{highest}} in {{month}}.",
+      "lineSummarySoFar": "{{title}}. Grafico a linee, da {{from}} a {{to}}. Ultimo: {{value}}."
     },
     "measures": {
       "sum": "Somma: {{field}}",

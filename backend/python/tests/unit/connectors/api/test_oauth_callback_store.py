@@ -22,6 +22,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.connectors.api import router as routes
 from app.connectors.core.base.token_service import oauth_service
+from app.connectors.core.base.user_access import get_workspace_name
 from app.connectors.core.registry.connector_registry import ConnectorRegistry
 from tests.support.log_capture import failure_line
 from tests.unit.connectors.api.test_oauth_callback_logging import (
@@ -591,3 +592,16 @@ async def test_an_admin_does_not_replace_the_credentials_of_anothers_personal_co
 
     assert response.json()["success"] is False
     assert (calls, world.kv.saved()["credentials"]) == ([], OLD)
+
+
+async def test_a_sign_in_stores_the_workspace_name_apart_from_the_credentials(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def answer(_n: int) -> oauth_service.OAuthToken:
+        return oauth_service.OAuthToken.from_dict({**NEW, "workspace_id": "ws-1", "workspace_name": "Acme"})
+
+    _exchange(monkeypatch, answer)
+
+    assert (await world.callback())["success"] is True
+    assert await get_workspace_name(world.config, CONNECTOR_ID) == "Acme"
+    assert "workspace_name" not in world.kv.saved()["credentials"]

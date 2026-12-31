@@ -10,6 +10,9 @@ Object.defineProperty(window, 'matchMedia', {
   value: (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }),
 });
 
+// jsdom draws nothing: what asks whether an element is on screen would hold every one for hidden.
+Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
+
 export const switchOn = () => useFeatureFlagsStore.setState({ flags: { ENABLE_DASHBOARDS: true }, readFailed: false });
 
 export const renderPage = () =>
