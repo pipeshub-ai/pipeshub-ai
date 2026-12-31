@@ -17,11 +17,13 @@ CHOSEN_MS = 1766224800000  # 2025-12-20T10:00:00Z
 
 @pytest.fixture(params=["UTC", "America/Los_Angeles", "Asia/Kolkata"])
 def server_zone(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> object:
-    monkeypatch.setenv("TZ", request.param)
-    time.tzset()
-    yield request.param
-    monkeypatch.undo()
-    time.tzset()
+    try:
+        with monkeypatch.context() as patch:
+            patch.setenv("TZ", request.param)
+            time.tzset()
+            yield request.param
+    finally:
+        time.tzset()
 
 
 @pytest.mark.parametrize("read", [

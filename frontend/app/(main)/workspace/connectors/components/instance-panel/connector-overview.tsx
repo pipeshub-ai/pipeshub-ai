@@ -364,7 +364,7 @@ export function ConnectorOverview({
               {liveLeftOut?.byFilters && !liveRun.approximate ? <Stat label={t(`${K}.count.filtered`)} value={liveLeftOut.byFilters} /> : null}
               {liveLeftOut?.unpublished && !liveRun.approximate ? <Stat label={t(`${K}.count.unpublished`)} value={liveLeftOut.unpublished} /> : null}
             </Grid>
-            {liveLeftOut?.byFilters && !liveRun.approximate ? (
+            {liveRun.full && liveLeftOut?.byFilters && !liveRun.approximate ? (
               <Text size="1" style={{ color: 'var(--gray-11)' }}>{leftOutByReason(t, liveRun).join(' · ')}</Text>
             ) : null}
             {liveRun.approximate ? <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.approximate`)}</Text> : null}
