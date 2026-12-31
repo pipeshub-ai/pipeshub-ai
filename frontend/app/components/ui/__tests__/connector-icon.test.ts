@@ -68,6 +68,7 @@ describe('resolveConnectorType', () => {
     expect(resolveConnectorType('CUSTOM SOURCE')).toBe('custom-source');
     expect(resolveConnectorType('customsource')).toBe('custom-source');
     expect(resolveConnectorType('Custom Source GitHub feed')).toBe('custom-source');
+    expect(resolveConnectorType('GitHub Custom Source')).toBe('github');
     expect(getConnectorIconConfig('Custom Source').svg).toBe('/icons/connectors/customsource.svg');
   });
 
