@@ -82,6 +82,8 @@ NO_ROOM_NOTE = (
 NO_CURSOR_NOTE = "(To see fewer rows at a time, list again from page 1 with a smaller limit.)"
 # The same for a page already as short as a page may be.
 NO_SHORTER_PAGE_NOTE = "(A page cannot be shorter than this: to see fewer rows, list one folder, type or date range.)"
+# The node type of a project, team, space or channel.
+_CONTAINER = "recordGroup"
 # The fewest children `navigate` lists on a page, whatever limit is asked for.
 MIN_PAGE_ROWS = 50
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
@@ -102,15 +104,28 @@ def not_the_whole_list(first: int | None, last: int | None, total: str) -> str:
 
 
 def _more_below(view: NavigationView) -> str:
-    """Said at the total of a page of direct children when one of its records has children of its own: read as the size of
-    the whole, "191" left out the 59 sub-tasks below them."""
-    if view.count_call is None or not view.direct or not any(row.is_record and row.has_children for row in view.rows):
+    """Said at the total of a page of direct children when one of its rows has children of its own. Read as the size of the
+    whole, "191" left out the 59 sub-tasks below the records, and "3" left out the three teams inside the top ones."""
+    if view.count_call is None or not view.direct:
+        return ""
+    records = any(row.is_record and row.has_children for row in view.rows)
+    # Whether a container holds records or more containers is not on its row, hence "may".
+    containers = any(row.node_type == _CONTAINER and row.has_children for row in view.rows)
+    if not records and not containers:
         return ""
     pag = view.pagination
     counted = pag is not None and pag.total > 0 and not view.rows_filtered
     listed = f"{'At least ' if pag.total_capped else ''}{pag.total} directly here" if counted else "Only what lies directly here"
-    return f"{listed}; more lies below the rows with children: depth=2 lists it" + (
-        f"; to count, use {view.count_call}" if view.count_call else "") + "."
+    said = ""
+    if records:
+        said = "; more lies below the rows with children: depth=2 lists it" + (
+            f"; to count, use {view.count_call}" if view.count_call else "")
+    if containers:
+        said += (
+            "; a container with children may hold more containers (such as sub-teams), not listed here: "
+            f'navigate({_same_node(view)}node_types=["{_CONTAINER}"], depth=3) lists those too'
+        )
+    return f"{listed}{said}."
 
 
 def unnamed_sources_note(count: int) -> str:

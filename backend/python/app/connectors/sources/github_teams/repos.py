@@ -133,6 +133,7 @@ from .git_sync import STOPPED, GitSync
 from .models import (
     GitHubLiterals,
     blob_external_id,
+    page_url,
     path_from_external_id,
     tree_external_id,
 )
@@ -1579,7 +1580,7 @@ class ReposSync:
         parent_path = path.rpartition("/")[0] if "/" in path else None
         external_id = tree_external_id(repo.id, path)
         parent_external_id = tree_external_id(repo.id, parent_path) if parent_path else None
-        weburl = f"{repo.html_url}/tree/{self.ref_in_run(repo)}/{path}"
+        weburl = page_url(repo.html_url, "tree", self.ref_in_run(repo), path)
         record = FileRecord(
             id=str(uuid.uuid4()), org_id=c.data_entities_processor.org_id, record_name=name,
             record_type=RecordType.FILE.value, connector_name=c.connector_name, connector_id=c.connector_id,
@@ -1636,7 +1637,7 @@ class ReposSync:
             parent_record_type=(RecordType.FILE if parent_external_id else None),
             # Pinned to the commit the file was synced at: a citation keeps
             # pointing at the lines it quoted after the branch moves (P-8, A-12).
-            weburl=f"{repo.html_url}/blob/{commit_sha or self.ref_in_run(repo)}/{path}",
+            weburl=page_url(repo.html_url, "blob", commit_sha or self.ref_in_run(repo), path),
             commit_sha=commit_sha,
         )
         if not code_files_enabled:

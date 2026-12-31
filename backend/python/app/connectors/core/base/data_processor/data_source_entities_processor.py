@@ -251,6 +251,7 @@ from app.services.messaging.record_titles import (
     clean_record_title,
 )
 from app.services.messaging.utils import MessagingUtils
+from app.services.permissions.access_status import stored_warnings
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import (
     ScopeGenerationConflict,
@@ -2461,6 +2462,14 @@ class DataSourceEntitiesProcessor:
             apps[connector_id] = _gated(app)
         # An exempt connector never reads the licence, so it keeps writing while the licence cannot be read.
         return apps[connector_id] and not await permission_sync_licensed(self.config_service)
+
+    async def stored_permission_warnings(self, connector_id: str) -> list[dict[str, object]]:
+        """What the connector's last sync told its admin about access (``last_permission_warnings``), for a sync that did
+        not read everything it judges them by. Raises when they cannot be read: "none" would take them off."""
+        app = await self.data_store_provider.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, raise_on_error=True,
+        )
+        return stored_warnings((app or {}).get(ConnectorStateKeys.PERMISSION_WARNINGS))
 
     async def skips_permission_writes(self, connector_id: str | None) -> bool:
         """Whether a write of this connector's access is skipped: while it is unlicensed (``_unlicensed``), every
@@ -10541,6 +10550,21 @@ class DataSourceEntitiesProcessor:
             return await tx_store.get_nodes_by_filters(
                 collection=collection, filters=filters, return_fields=return_fields,
                 raise_on_error=raise_on_error,
+            )
+
+    async def get_nodes_by_field_in(
+        self,
+        collection: str,
+        field: str,
+        values: list,
+        return_fields: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
+    ) -> list[dict]:
+        """``raise_on_error`` raises a failed read instead of answering []."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_nodes_by_field_in(
+                collection, field, values, return_fields, raise_on_error=raise_on_error,
             )
 
     @retry_on_deadlock()

@@ -42,12 +42,14 @@ from app.harness.labels import (
     LabelSource,
     SessionSourceLedger,
     call_said,
+    citation_provenance,
     citation_sources,
     inherited_label,
     inherited_records,
     inherited_unnamed_reads,
     label_from_wire,
     marks_unnamed,
+    tallied_entry,
     unknown_label,
 )
 from app.harness.presentation import PipesHubPresenter
@@ -159,6 +161,39 @@ def test_the_person_s_records_are_named_though_the_context_is_unknown() -> None:
 
 def test_what_another_person_s_run_of_the_chat_read_is_not_named() -> None:
     assert named_records(_session("p_bob"), ENGINE) == {"rec-1"}
+
+
+def test_what_only_a_figure_rests_on_closes_a_file_to_others_and_not_to_the_person_who_was_told_it() -> None:
+    data: dict[str, Any] = {"knownRecordIds": ["rec-1"], "skillLabels": [marks_unnamed(ATTEMPT), tallied_entry({"rec-counted"})]}
+    stream, ledger = Stream(), SessionSourceLedger()
+    _admit(stream, ENGINE, "p_alice")
+    _ = stream.add(CITATIONS_EVENT, {**data, "callId": "c1"}, run_id=ENGINE, attempt_id=ATTEMPT)
+    found = citation_provenance(data)
+    assert {s.record_id for s in found.sources} == {"rec-1", "rec-counted"}  # type: ignore[union-attr]
+    _ = stream.add(PROVENANCE_EVENT, {
+        "invocationId": "inv-1", "toolId": "pipeshub@knowledgegraph/find_records", "rule": "records", "provenance": found.to_wire(),
+    }, run_id=ENGINE)
+    ledger.apply(stream.events)
+    assert named_records(ledger, ENGINE) == {"rec-1"}
+    assert ledger.source_records(ENGINE) == {"rec-1", "rec-counted"}
+    assert ledger.every_source(ENGINE, accounted=adds_no_content) == {"rec-1", "rec-counted"}
+
+
+@pytest.mark.parametrize("told", ["memory", "skill"])
+def test_a_record_a_figure_rests_on_is_named_when_a_memory_or_a_skill_gave_it_too(told: str) -> None:
+    """The person was told the figure, and read what the memory or the skill says of the record: a file of it closes with it."""
+    label = {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-told"}]}
+    stream, ledger = Stream(), SessionSourceLedger()
+    _admit(stream, ENGINE, "p_alice")
+    figures: dict[str, Any] = {"skillLabels": [marks_unnamed(ATTEMPT), tallied_entry({"rec-told", "rec-counted"})]}
+    _ = stream.add(CITATIONS_EVENT, {**figures, "callId": "c1"}, run_id=ENGINE, attempt_id=ATTEMPT)
+    if told == "memory":
+        _ = stream.add(MEMORY_RECALLED_EVENT, {"entries": [{"label": label}]}, run_id=ENGINE)
+    else:
+        _ = stream.add(CITATIONS_EVENT, {"callId": "c2", "skillLabels": [{"skill": "how-to", "label": label}]}, run_id=ENGINE, attempt_id=ATTEMPT)
+    ledger.apply(stream.events)
+    assert named_records(ledger, ENGINE) == {"rec-told"}
+    assert {"rec-told", "rec-counted"} <= (ledger.source_records(ENGINE) or set())
 
 
 def _imported(*, writer: str = "node", person: str = "p_alice", sources: Any = None) -> SessionSourceLedger:  # noqa: ANN401

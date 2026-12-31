@@ -124,7 +124,7 @@ describe('a labelled answer made from a published record', () => {
     expect(await seenBy(OTHER, open, answer(), [], asked)).to.not.equal('shown')
     expect(await seenBy(ASKER, open, answer(), [], asked)).to.equal('shown')
     inChat({ forkedFromConversationId: 'e'.repeat(24), forkedMessageCount: 2 })
-    expect(await seenBy(ASKER, open, answer(), [], asked)).to.equal(LOST)
+    expect(await seenBy(ASKER, open, answer(), [], asked)).to.equal('sources_not_known')
     expect(await seenBy(ASKER, open)).to.equal('shown')
   })
 

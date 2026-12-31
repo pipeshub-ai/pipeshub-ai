@@ -131,6 +131,10 @@ def test_an_entry_and_a_header_holding_only_it_give_the_same_address() -> None:
         ([""], [], 1),  # a Graph recipient with no address is a recipient all the same
         ([LEGACY_DN, "good@example.com"], ["good@example.com"], 1),
         (["undisclosed-recipients:;"], [], 0),  # a group naming no one is a list said to be empty
+        (['"Undisclosed recipients":;'], [], 0),  # its name may be a quoted string
+        (['"Team, night" :;'], [], 0),
+        (['"open:;'], [], 1),  # a quote left open is no group name
+        (["a@x.com:;"], [], 1),
         ([], [], 0),
     ],
 )
@@ -144,6 +148,7 @@ def test_a_list_of_only_non_addresses_is_unknown_not_empty() -> None:
     assert parse_address_header("John Doe").known() is None
     assert parse_address_entries([]).known() == []
     assert parse_address_header("undisclosed-recipients:;").known() == []
+    assert parse_address_header('"Undisclosed recipients":;').known() == []
     assert parse_address_entries([LEGACY_DN, "a@x.com"]).known() == ["a@x.com"]
 
 

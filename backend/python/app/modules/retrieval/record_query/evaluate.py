@@ -699,6 +699,9 @@ class Tally:
     # Records a state category condition could not judge, by their raw status: a
     # status that maps to no state category, never guessed into one.
     no_state_category: Counter[str] = field(default_factory=Counter)
+    # Every row a figure here speaks of: the matches, those left out for a value they lack and the undecided ones. One
+    # that just doesn't match is in none, and nothing tells of it.
+    told: set[str] = field(default_factory=set)
 
 
 def record_type(row: Row) -> str:
@@ -709,6 +712,8 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
     out = Tally()
     for row in rows:
         verdict = settle(query.where, row)
+        if verdict.value is not False or verdict.absent or verdict.never_carried:
+            out.told.add(str(row["_key"]))
         if verdict.value is True:
             out.matched.append(row)
             out.included.update(verdict.included)
@@ -886,7 +891,8 @@ def other_group(query: RecordQuery, rows: list[Row], shown: list[Group]) -> Grou
 
 def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     """Whether ``row`` may belong to a group nothing says yet: its value is not known, as a condition on it would be
-    unknown (nobody in a role too, unless its connector is known to write the role), classification, which links
+    unknown (nobody in a role too, unless its connector is known to write the role; a chat record's authors, whose
+    edges may not be every writer, always), classification, which links
     records to organisations, has not succeeded, or the request may not see people and companies. A parent the user
     cannot open is not said here: it reads as none."""
     by = query.group_by
@@ -895,9 +901,13 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     if by.organization:
         return "organizations" not in row or classification_pending(row) or classification_failed(row)
     if by.by_person or by.person_role is not None:
-        if _role_edges(by.person_role) == {COMMENTED_BY}:
+        edges = _role_edges(by.person_role)
+        if edges == {COMMENTED_BY}:
             return "people" not in row or not _commenters_all_linked(row)
-        return "people" not in row or _role_held(row, _role_edges(by.person_role), "person", missing=False).value is None
+        # A chat record's writers are linked only where each resolves to a person, and nothing stored counts them: one
+        # author's edge does not say the record is in no other author's group, though it does say someone wrote it.
+        return ("people" not in row or writers_may_lack_edges(edges, row.get("recordType"))
+                or _role_held(row, edges, "person", missing=False).value is None)
     name = by.field or by.month
     if name is None:
         return False

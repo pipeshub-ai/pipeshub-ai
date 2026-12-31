@@ -269,7 +269,7 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
       const [open, given, after] = answersOf(messages)
       expect(open.content, reader).to.equal('Launches go out on Tuesdays [1].')
       expect(given.answerHidden, reader).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
-      expect(given.content, reader).to.equal("Not everyone in this chat can see this answer, because its sources aren't known.")
+      expect(given.content, reader).to.equal("Not everyone in this chat can see this answer, because its sources aren't known. Ask the question yourself to get an answer from what you can open.")
       expect(after.content, reader).to.equal("You can't see this answer. It used content you don't have access to.")
       expect(after.answerHidden, reader).to.deep.equal({ redacted: true, reason: 'no_access' })
       expect(JSON.stringify(messages), reader).to.not.contain(FIRST_SECRET)

@@ -124,3 +124,8 @@ def test_an_unknown_recipient_list_is_not_written_and_reads_back_unknown(monkeyp
     }
     record = MailRecord.from_arango_record({"threadId": "t", "isParent": False, **doc}, record_doc)
     assert record.to_addresses is None and record.recipient_domains is None and record.cc_addresses == []
+
+
+def test_a_quoted_empty_group_is_a_known_empty_list() -> None:
+    fields = address_fields(None, '"Undisclosed recipients":;', "")
+    assert fields["to_addresses"] == [] and fields["recipient_domains"] == []
