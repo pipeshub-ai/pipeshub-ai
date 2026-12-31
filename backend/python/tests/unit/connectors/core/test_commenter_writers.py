@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from tests.support.log_capture import assert_text_free, failure_line
 
 from app.config.constants.arangodb import Connectors, EntityRelations, OriginTypes
 from app.connectors.core.base.data_processor import (
@@ -35,6 +34,7 @@ from app.models.entities import (
     SourcePerson,
     TicketRecord,
 )
+from tests.support.log_capture import assert_text_free, failure_line
 
 COMMENTED_BY = EntityRelations.COMMENTED_BY.value
 LOG = logging.getLogger("test.commenter.writers")
