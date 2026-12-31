@@ -804,7 +804,7 @@ async def test_a_clear_is_not_written_while_the_scopes_type_generation_is_unread
     connector.data_entities_processor.batch_update_nodes = AsyncMock(return_value=True)
     assert not await connector._write_row_values([moved])
     assert graph.nodes[moved.id] == before
-    [nodes], _ = connector.data_entities_processor.batch_update_nodes.await_args
+    nodes = connector.data_entities_processor.batch_update_nodes.await_args.args[0]
     assert [n["_key"] for n in nodes] == [moved.id]
     assert _is_unread(nodes[0]["externalRevisionId"]) and _is_unread(moved.external_revision_id)
 
