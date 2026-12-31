@@ -317,6 +317,7 @@ import { ProjectService } from '../../projects/services/project.service';
 import {
   assignAgentCapabilitiesToPayload,
   assignToolsToPayload,
+  assignCardAnswersToPayload,
   assignTurnDatesToPayload,
   parseChatMode,
   searchedScopeOf,
@@ -3701,6 +3702,13 @@ async function regenerateAnswersInternal(
       ...(isAGUI(protocol) ? { protocol: AGUI_PROTOCOL } : {}),
     };
     assignTurnDatesToPayload(aiPayload, req.body as Record<string, unknown>);
+    // A question asked again in its stored words keeps what was decided when it was stored: the ids it picked and
+    // whether its text answered an open card. The clock now would call a reply to a since-expired card a new request.
+    if (editedQuery === null && replacementAnswers === undefined)
+      assignCardAnswersToPayload(
+        aiPayload,
+        storedQuestion as unknown as Record<string, unknown>,
+      );
     if (regenGuest !== undefined || agentKey) {
       // As the turn it answers again (`buildAiChatRequest`), read off its stored question.
       const brought = broughtWithQuestion({

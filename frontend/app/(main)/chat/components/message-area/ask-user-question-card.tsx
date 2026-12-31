@@ -280,12 +280,14 @@ export function buildCardAnswers(
     const ids = [...new Set((a?.selectedOptionIds ?? []).filter((id) => typeof id === 'string' && id.length > 0))];
     if (ids.length === 0) continue;
     const known = new Set([...q.options.map((o) => o.id), SOMETHING_ELSE_ID, NO_PREFERENCE_ID]);
-    const typed = ids
-      .filter((id) => id === SOMETHING_ELSE_ID || q.options.find((o) => o.id === id)?.isUserInput)
+    const typedAt = ids.filter((id) => id === SOMETHING_ELSE_ID || q.options.find((o) => o.id === id)?.isUserInput);
+    const typed = typedAt
       .map((id) => a?.userInputs?.[id]?.trim() ?? '')
       .filter(Boolean)
       .join(LIST_SEPARATOR);
     if (
+      // One `text` holds one typed value: two would read back as the first one's, leaving the other unanswered.
+      typedAt.length > 1 ||
       !uuids.has(q.uuid) ||
       q.uuid.length > 64 ||
       ids.length > MAX_CARD_ANSWER_IDS ||
