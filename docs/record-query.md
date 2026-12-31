@@ -1680,7 +1680,16 @@ record never read (no `commenterCount`).
   it creates after the stamp reaches 2 has neither a count nor a mark, and an
   absent mark reads as true, so after rolling forward again the probe counts
   it and the answer keeps its line while it is in scope and readable, until a
-  write settles it. No stamp needs clearing.
+  write settles it. A record that already existed is different: when that
+  release writes its commenters it stores the new `commenterCount` and keeps
+  the old mark, so a record marked settled can come to miss a commenter (51
+  read, 50 linked) while still marked settled, and the probe passes it by.
+  That release's own pass sees the stamp at 2, which is not its version, so it
+  runs and, when it ends, stamps the connector at 1; after rolling forward the
+  pass here runs again and settles every counted record's mark from its count
+  and edges. If the older release ran but its pass did not end, the stamp is
+  still 2 and nothing settles those marks: remove `commentersBackfilled` from
+  the connector's app node, and the pass runs again on the next sync.
 - **A settle under a newer write.** The backfill settles a counted record's
   mark from its stored count and edges. A commenters write can land between
   those reads and the mark, so a record marked settled is read again after
