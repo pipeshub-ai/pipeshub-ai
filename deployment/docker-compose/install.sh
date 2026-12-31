@@ -5040,15 +5040,21 @@ qdrant_volume_release() { # args: volume image path
 
 # The saved pin of tag $1, or nothing. A run that was given another repository drops the pin (apply_requested_image_repo).
 saved_app_pin() { # args: tag
-  local pin saved
+  local pin
   pin="$(_unquote "$(_saved_env_val PIPESHUB_APP_PINNED)")"
   [[ "$pin" == *":${1}@"* ]] || return 0
-  if [[ -n "${_ASKED_IMAGE:-}" ]]; then
-    saved="$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")"
-    [[ "$saved" != *'$'* ]] || saved="$(env_resolved PIPESHUB_IMAGE)"
-    [[ "$_ASKED_IMAGE" == "${saved:-$DEFAULT_APP_IMAGE_REPO}" ]] || return 0
-  fi
+  ! repo_changes || return 0
   printf '%s' "$pin"
+}
+
+# Whether this run was given another image repository than the install's. The images here are then not what it starts:
+# the launch pulls the new repository's.
+repo_changes() {
+  local saved
+  [[ -n "${_ASKED_IMAGE:-}" ]] || return 1
+  saved="$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")"
+  [[ "$saved" != *'$'* ]] || saved="$(env_resolved PIPESHUB_IMAGE)"
+  [[ "$_ASKED_IMAGE" != "${saved:-$DEFAULT_APP_IMAGE_REPO}" ]]
 }
 
 # The app image a run of version $1 starts here: the saved pin of that tag, else the tag in the install's repository.
@@ -5091,7 +5097,7 @@ release_major() { # args: tag [image]
     # A registry of the operator's own may number its builds itself, so its image is asked before the number is believed;
     # an upgrade asks for the one it would start, which may be newer than the copy here.
     if [[ "$number" == [01] && "${image%:*}" != "$DEFAULT_APP_IMAGE_REPO" && "$image" != "${DEFAULT_APP_IMAGE_REPO}:"* ]] \
-        && may_pull && { $FLAG_UPGRADE || ! docker image inspect "$image" >/dev/null 2>&1; }; then
+        && may_pull && { $FLAG_UPGRADE || repo_changes || ! docker image inspect "$image" >/dev/null 2>&1; }; then
       docker pull "$image" >&2 || true
     fi
     if out="$(image_labels "$image")"; then
@@ -5233,7 +5239,12 @@ refuse_return_to_1x() { # args: the version asked for [its image, which says the
     case "$VOLUME_SAYS" in
       2x) ;;
       1x) return 0 ;;
-      *) [[ -n "$env2x" ]] || return 0 ;;
+      *)
+        if [[ -z "$env2x" ]]; then
+          # Any other run is refused by refuse_1x; the command this one prints would start the release it saves.
+          [[ "$VOLUME_SAYS" == unreadable && "$here" != "${1#v}" ]] && $FLAG_PRINT_ENV_ONLY || return 0
+          die "Could not read ${VOLUME_NOTE}, so whether 2.x has converted the search data is not known, and a 1.x release must not run on converted data. Nothing was changed. Run this again when it can be read."
+        fi ;;
     esac
   else
     # With no image named yet, the check comes again once it is pulled.
@@ -5344,6 +5355,7 @@ refuse_1x_install() {
   # Set when this run takes the tag to whatever it leads to now.
   ! $FLAG_UPGRADE || moved=yes
   [[ -z "$want" ]] || moved=yes
+  ! repo_changes || moved=yes
   want="${want:-$(_unquote "$(_saved_env_val IMAGE_TAG)")}"; want="${want:-latest}"
   # Writes the settings and starts nothing: only a return to 1.x is refused, by what is here.
   if $FLAG_PRINT_ENV_ONLY; then refuse_return_to_1x "${asked:-$want}"; return 0; fi
@@ -5364,8 +5376,10 @@ refuse_1x_install() {
   refuse_1x "$want" "$ref" true
 }
 
+# Also asked before .env is loaded, whose PIPESHUB_NO_PULL counts for the launch.
 may_pull() {
-  [[ -z "$OFFLINE_BUNDLE" ]] && ! $FLAG_NO_PULL && ! $FLAG_PRINT_ENV_ONLY && [[ ! "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ ]]
+  [[ -z "$OFFLINE_BUNDLE" ]] && ! $FLAG_NO_PULL && ! $FLAG_PRINT_ENV_ONLY && [[ ! "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ ]] \
+    && [[ ! "$(_unquote "$(_saved_env_val PIPESHUB_NO_PULL)")" =~ ^(1|true|yes)$ ]]
 }
 
 # Whether the Compose file here is a 1.x release's: it runs PipesHub and has neither the line x-pipeshub-files, which every

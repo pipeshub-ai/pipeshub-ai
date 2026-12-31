@@ -390,7 +390,7 @@ In a checkout of the repository, check out the release's tag with the command th
   v=1.3.0
   stop() { echo "Stopped before changing anything: $*" >&2; exit 1; }
 
-  p="${PIPESHUB_PROJECT:-$(sed -nE 's/^[[:blank:]]*(export[[:blank:]]+)?COMPOSE_PROJECT_NAME=//p' .env | tail -n 1 | sed -E 's/[[:blank:]]+#.*$//' | tr -d "\"'\r")}"
+  p="${PIPESHUB_PROJECT:-$(sed -nE 's/^[[:blank:]]*(export[[:blank:]]+)?COMPOSE_PROJECT_NAME=//p' .env | tail -n 1 | sed -E 's/[[:space:]]+(#.*)?$//' | tr -d "\"'\r")}"
   volume="${p:-pipeshub-ai}_qdrant_storage"
   volumes="$(docker volume ls -q)" || stop "Docker did not list its volumes."
   record=""

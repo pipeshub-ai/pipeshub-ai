@@ -1674,7 +1674,7 @@ stay_folder steps-short; before="$(of_2x)"; ONE_LINER_FILE="$TMP_ROOT/empty-inst
 check_exact "an installer that does nothing: not reported as success" "$([[ $rc != 0 ]] && echo failed) $(of_2x)" "failed $before"
 check "a new 1.x install after deleting the data goes into a folder of its own" "$(sed -n '/^If you do not need the data/p' "$COMPOSE_DIR/ADVANCED_DEPLOYMENT.md")" 'mv pipeshub pipeshub-2.x'
 echo "-- the steps look at the search data first --"
-for rec in "version 1.20.2" "opened 1.16.3" "version junk" "version blank" "noread" "mark" "tag" "storage" "exported mark" "commented project"; do
+for rec in "version 1.20.2" "opened 1.16.3" "version junk" "version blank" "noread" "mark" "tag" "storage" "exported mark" "commented project" "blanks project" "crlf project"; do
   work_name="steps-${rec//[^a-z0-9]/}"; stay_folder "$work_name"
   export QVOL="$TMP_ROOT/q-$work_name"; mkdir -p "$QVOL"
   case "$rec" in
@@ -1685,6 +1685,8 @@ for rec in "version 1.20.2" "opened 1.16.3" "version junk" "version blank" "nore
     "commented project") echo 'export COMPOSE_PROJECT_NAME="team" # primary' >>"$work/.env"; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; export VOLUMES=team_qdrant_storage ;;
     tag) sed -i.bak 's/^IMAGE_TAG=.*/IMAGE_TAG=2.0.0/' "$work/.env" && rm -f "$work/.env.bak" ;;
     storage) echo QDRANT_STORAGE_VERSION=1.20.2 >>"$work/.env" ;;
+    "blanks project") printf 'COMPOSE_PROJECT_NAME=team \t \n' >>"$work/.env"; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; export VOLUMES=team_qdrant_storage ;;
+    "crlf project") printf 'COMPOSE_PROJECT_NAME="team"  \r\n' >>"$work/.env"; echo 1.20.2 >"$QVOL/.pipeshub-qdrant-version"; export VOLUMES=team_qdrant_storage ;;
     "version blank") : >"$QVOL/.pipeshub-qdrant-version" ;;
     *) echo "${rec#* }" >"$QVOL/.pipeshub-qdrant-${rec%% *}" ;;
   esac
@@ -1921,6 +1923,17 @@ work="$TMP_ROOT/vol-rb"; rollback_install "$work"; printf 'IMAGE_TAG=slim\nAPP_P
 : >"$DOCKER_LOG"; QVOL="$QVOL" rb "$work" 1.2.0; back_refused "rollback.sh over a converted volume with nothing in .env" "$work"
 work="$TMP_ROOT/vol-rb-old"; rollback_install "$work"; record rbold version 1.15.5
 QVOL="$QVOL" rb "$work" 1.2.0; check_exact "rollback.sh over a volume of 1.x goes on" "$rc $(val "$work" IMAGE_TAG)" "0 1.2.0"
+work="$TMP_ROOT/vol-rb-race"; rollback_install "$work"; record rbrace version 1.15.5; mkdir -p "$work/scripts"; before="$(state_sum "$work")"; : >"$DOCKER_LOG"
+printf '#!/bin/sh\necho 1.20.2 >"%s/.pipeshub-qdrant-version"\n' "$QVOL" >"$work/scripts/pipeshub-updater.sh"
+QVOL="$QVOL" rb "$work" 1.2.0; back_refused "rollback.sh when 2.x converts the volume as it takes the lock" "$work"
+# --print-env-only starts nothing, but the command it prints does.
+work="$TMP_ROOT/vol-print"; new_install "$work" slim; record print version 1.20.2; before="$(folder_sum "$work")"
+QVOL="$QVOL" Q_NO_READ=1 run_in "$work" --upgrade --version 1.3.0 --print-env-only --yes
+check "--print-env-only of 1.3.0 over a record that cannot be read: refused" "$rc:$out" "1:"
+check "  saying why" "$out" "Could not read the record of the volume"
+check_exact "  and nothing changes" "$(folder_sum "$work")" "$before"
+work="$TMP_ROOT/vol-print-same"; on_1x "$work"; QVOL="$QVOL" Q_NO_READ=1 run_in "$work" --print-env-only --yes
+check_exact "  of the release that is here: goes on" "$rc $(val "$work" IMAGE_TAG)" "0 1.3.0"
 
 echo "== An image that carries the capabilities label is 2.x, whatever its number =="
 mine=registry.local/pipeshub
@@ -1954,6 +1967,17 @@ work="$TMP_ROOT/mine-kept"; on_mine "$work" 1.7.1; rm -f "$DOCKER_LOG.pulled"
 HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.7.2 --no-pull --yes
 check "  with --no-pull the one here counts" "$rc:$out" "1:"
 refute "  and nothing is pulled" "$(cat "$DOCKER_LOG")" "docker pull"
+work="$TMP_ROOT/mine-saved-nopull"; on_mine "$work" 1.7.1; echo 'PIPESHUB_NO_PULL="true"' >>"$work/.env"; rm -f "$DOCKER_LOG.pulled"
+HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="2.0.0|caps" HEALTHY=1 run_in "$work" --upgrade --version 1.7.2 --yes
+check_exact "  PIPESHUB_NO_PULL saved in .env counts too" "$rc $(val "$work" IMAGE_TAG) $(grep -c "docker pull $mine:1.7.2" "$DOCKER_LOG")" "0 1.7.2 0"
+work="$TMP_ROOT/mine-rb-nopull"; rollback_install "$work"; printf 'PIPESHUB_DATA_2X=true\nPIPESHUB_NO_PULL=true\n' >>"$work/.env"
+LABELS="$TWO_X" REGISTRY_JSON="$REG_1X" rb "$work" slim; check_exact "  and for rollback.sh" "$rc $(val "$work" IMAGE_TAG)" "0 slim"
+work="$TMP_ROOT/mine-reposwitch"; new_install "$work" slim; rm -f "$DOCKER_LOG.pulled"
+PIPESHUB_IMAGE="$mine" HAVE="redis:7 mongo:8 $mine:slim" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --yes
+check_exact "a run that changes only the repository reads its slim from the registry" "$rc $(val "$work" PIPESHUB_IMAGE)" "0 $mine"
+work="$TMP_ROOT/mine-reposwitch-number"; new_install "$work" 1.7.2; rm -f "$DOCKER_LOG.pulled"
+PIPESHUB_IMAGE="$mine" HAVE="redis:7 mongo:8 $mine:1.7.2" LABELS="$ONE_X" LABELS_PULLED="2.0.0|caps" HEALTHY=1 run_in "$work" --yes
+check_exact "  and a numbered tag too" "$rc $(val "$work" PIPESHUB_IMAGE)" "0 $mine"
 # The pin of an install is of the repository it ran; a run that is given another one drops it.
 work="$TMP_ROOT/mine-newrepo"; new_install "$work" 1.3.0; rm -f "$DOCKER_LOG.pulled"
 check "the install of this case has a pin" "$(val "$work" PIPESHUB_APP_PINNED)" ":1.3.0@sha256:"

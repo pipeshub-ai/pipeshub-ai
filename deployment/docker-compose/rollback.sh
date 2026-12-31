@@ -322,6 +322,9 @@ compose_is_1x() { # args: [the file's text; the Compose file here without]
   grep -qE '^[[:space:]]+pipeshub-ai:' <<<"$text" && ! grep -qE '^x-pipeshub-files:|APP_BIND_ADDRESS|DOC_STORE|pipeshub-qdrant-version' <<<"$text"
 }
 
+# Set for this run or saved in .env, as install.sh takes it.
+no_pull() { [[ "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ || "$(env_val PIPESHUB_NO_PULL || true)" =~ ^(1|true|yes)$ ]]; }
+
 # The major release the target is of. The image the tag leads to says it first (the registry's, else the copy here; with
 # PIPESHUB_NO_PULL only the copy here, which is what would run):
 # every image from 2.0 on carries ai.pipeshub.capabilities, whatever it is tagged or labelled, and a 0.x or 1.x version
@@ -330,7 +333,7 @@ compose_is_1x() { # args: [the file's text; the Compose file here without]
 release_major() { # args: tag image
   local out version="" number="" caps="" readable=true
   [[ ! "$1" =~ ^v?([0-9]+)\.[0-9] ]] || number="${BASH_REMATCH[1]}"
-  if [[ ! "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ ]] \
+  if ! no_pull \
       && out="$(docker buildx imagetools inspect "$2" --format '{{ json .Image }}' 2>/dev/null)" && [[ "$out" == *'"config"'* ]]; then
     version="$(grep -oE '"org\.opencontainers\.image\.version": *"[^"]*"' <<<"$out" | sed -n 1p | sed -E 's/.*: *"([^"]*)"$/\1/' || true)"
     [[ "$out" != *'"ai.pipeshub.capabilities"'* ]] || caps=yes
@@ -370,7 +373,7 @@ read_volume_record() {
   images+=("$compose_image" "$IMAGE_OF_TARGET")
   for image in "${images[@]}" pull; do
     if [[ "$image" == pull ]]; then
-      [[ -n "$compose_image" && ! "${PIPESHUB_NO_PULL:-}" =~ ^(1|true|yes)$ ]] || return 0
+      [[ -n "$compose_image" ]] && ! no_pull || return 0
       image="$compose_image"; pull=()
     fi
     [[ -n "$image" ]] || continue
@@ -558,7 +561,8 @@ take_upgrade_lock
 # Looked at with the lock held: a restore that began meanwhile cannot be missed.
 [[ ! -e "$SCRIPT_DIR/.restore-incomplete" ]] \
   || die "a restore did not finish; run scripts/pipeshub-backup.sh restore <backup> --overwrite first"
-# An upgrade to 2.x can have finished while this one waited for an answer.
+# An upgrade to 2.x can have finished while this one waited for an answer: the volume is read again.
+VOLUME_SAYS=""
 refuse_return_to_1x
 _now="$(env_val IMAGE_TAG)"
 [[ "$_now" == "$CURRENT" ]] || die "another run changed the version from ${CURRENT} to ${_now} while this one waited. This run changed nothing; start it again."
