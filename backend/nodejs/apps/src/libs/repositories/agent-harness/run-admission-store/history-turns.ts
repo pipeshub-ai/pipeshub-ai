@@ -12,6 +12,12 @@ import {
 
 type CardAnswer = NonNullable<UserTurn['answers']>[number];
 
+/** The conversation's turns as stored, before any are stubbed for a sender: what another reader of it sees. */
+export const storedHistoryTurns = (
+  history: ConversationHistory,
+): Array<Record<string, unknown>> =>
+  withoutSandboxCommands(history.messages.flatMap((m) => m.turns));
+
 /**
  * The history turns a run reads, from the conversation as the history source read it: no sandbox command, every turn
  * another person sent stubbed when the session has an audience (`senderRef` sends, `ownerRef` owns), and in a chat
@@ -22,9 +28,7 @@ export const runHistoryTurns = (
   audience: { senderRef: string; ownerRef: string } | null,
   readByOthers: boolean,
 ): Array<Record<string, unknown>> => {
-  const turns = withoutSandboxCommands(
-    history.messages.flatMap((m) => m.turns),
-  );
+  const turns = storedHistoryTurns(history);
   const own =
     audience === null
       ? turns
@@ -65,15 +69,22 @@ export const withCheckedCardAnswers = <
  * asked again (`askedAgain`, the regenerated turn as stored) keeps the decision it was stored with, never one made
  * against the later clock: a reply typed while its card was open stays the card's reply after the card expires. One
  * stored before that was decided is the card's reply, as every reader of the history counts it (`isCardReply`).
- * Undefined when there is nothing to decide (`historyOpenCardReply`).
+ * Text typed after a card another person's turn showed (`stored`, the turns before the sender's were stubbed) is a
+ * request of its own (false): the sender never saw that card, and a reader who does would otherwise read the message
+ * as its reply. Undefined when there is nothing to decide (`historyOpenCardReply`).
  */
 export const admittedOpenCardReply = (
   turns: ReadonlyArray<Record<string, unknown>>,
   query: string,
   nowMs: number,
   askedAgain: Pick<UserTurn, 'openCardReply'> | undefined,
+  stored: ReadonlyArray<Record<string, unknown>> = turns,
 ): boolean | undefined => {
   const fresh = historyOpenCardReply(turns, query, nowMs);
-  if (fresh === undefined || askedAgain === undefined) return fresh;
+  if (fresh === undefined)
+    return historyOpenCardReply(stored, query, nowMs) === undefined
+      ? undefined
+      : false;
+  if (askedAgain === undefined) return fresh;
   return askedAgain.openCardReply ?? true;
 };
