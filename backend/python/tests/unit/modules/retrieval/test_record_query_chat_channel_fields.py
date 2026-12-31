@@ -10,6 +10,7 @@ import pytest
 
 from app.modules.retrieval.record_fields import FIELDS, ROW_SECTIONS, Store
 from app.modules.retrieval.record_query.evaluate import (
+    VALUE_UNKNOWN,
     evaluate_all,
     field_value,
     groups,
@@ -72,6 +73,13 @@ def test_a_group_by_sharing_keeps_the_channels_not_known_apart() -> None:
     assert may_be_in_another_group(query, rows[3]) is True
     assert not any(may_be_in_another_group(query, r) for r in rows[:3])
     assert sum(g.count for g in unassigned(query, rows)) == 1, "the record whose sharing is not known is not dropped"
+
+
+@pytest.mark.parametrize("name", ["channel_type", "shared_channel"])
+def test_a_channel_not_read_yet_is_grouped_as_not_known_never_as_none(name: str) -> None:
+    rows = [_message("a", {"channelType": "PUBLIC", "channelSharing": "NONE"}), _message("b", None), _message("c", {})]
+    lines = [(g.key, g.label, g.count) for g in unassigned(q(group_by={"field": name}), rows)]
+    assert lines == [(VALUE_UNKNOWN, f"unknown ({name} not stored)", 2)]
 
 
 def test_a_count_of_external_channel_messages_says_some_are_not_known() -> None:

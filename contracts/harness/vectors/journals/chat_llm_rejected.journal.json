@@ -53,7 +53,7 @@
    "writer": "node",
    "visibility": "owner",
    "data": {
-    "specDigest": "sha256:1a010c1296b40c546701e2cbd536690f222ab03c3685b6b299921f9e95eb75aa",
+    "specDigest": "sha256:fa43b87c0542aedeeab0b0e84d26601c42bfeecb1a827b675bf8e566b4ac8e10",
     "spec": {
      "schemaVersion": 2,
      "harnessMajor": 2,
@@ -79,7 +79,7 @@
       "maxTokens": 1000000,
       "maxCostUsd": 5.0,
       "activeTimeS": 3600,
-      "calendarDeadline": "2027-01-01T00:00:00Z",
+      "calendarDeadline": "2099-01-01T00:00:00Z",
       "maxChildren": 0
      },
      "capabilitiesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",

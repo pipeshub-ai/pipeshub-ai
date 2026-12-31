@@ -297,3 +297,15 @@ def test_the_postgres_row_reads_a_pull_requests_labels_milestone_and_dates() -> 
     row = pg._row("p", {"recordType": "PULL_REQUEST"}, {collection: {"labels": ["bug"], "closedAtTimestamp": 5}})
     assert row["pullRequest"]["labels"] == ["bug"] and row["pullRequest"]["closedAt"] == 5
     assert row["pullRequest"]["mergedAt"] is None and row["ticket"] is None
+
+
+@pytest.mark.parametrize(("record_type", "part", "field"), [
+    ("TICKET", "ticket", "milestone"), ("DEAL", "deal", "deal_outcome"), ("PROJECT", "project", "project_status"),
+    ("PULL_REQUEST", "pullRequest", "milestone"), ("FILE", "file", "extension"), ("MAIL", "mail", "subject"),
+])
+def test_a_grouping_puts_a_record_without_its_node_where_missing_puts_it(record_type: str, part: str, field: str) -> None:
+    # One rule for "not known": a grouping, missing and an aggregate never disagree on the same record.
+    row = {"_key": "r", "recordType": record_type, "connectorName": Connectors.GITHUB.value, part: None}
+    missing = _verdict({"field": field, "missing": True}, row)
+    keys = [g.key for g in unassigned(q(group_by={"field": field}), [row])]
+    assert keys == ([VALUE_UNKNOWN] if missing is None else [NO_VALUE]), (missing, keys)
