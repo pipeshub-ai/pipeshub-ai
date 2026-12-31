@@ -333,7 +333,22 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   so a floor lost on its own is put back by the next save the store serves. Every connector in `CLAIM_WRITING_CONNECTORS`
   registers and restricts with the floor (`test_type_gen_floor_writers.py`). A listing that remembers what its records
   were read as names the generation too (Linear's whole-read mark), and a connector that only re-reads changed records
-  owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`).
+  owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`). The owe is stored in
+  the connector's own sync points before the save, so a run cut off after it still owes the read, and a failed write
+  fails the save; it is cleared only once the listing completes. It covers only the scopes holding a retyped key where
+  the connector can tell: Linear owes every team; Jira Cloud every project (a token in `attributes_reread`, met by the
+  project checkpoint after a listing with no lower bound that reaches every stored issue, those the date filters now
+  leave out included, and after the issues it could not write are saved to retry; a retry builds an issue again even
+  when Jira reports it unchanged); GitHub each retyped repository
+  (`labels_reread_owed` in its issues checkpoint, met by the first sweep of a run that reads the labels, which drops
+  the watermark and saved place; under a Modified window the sweep starts at the window, so issues stored before it
+  are not read again and the repository stays out of coverage); Notion each data source holding a retyped property (its rows listed through Query a
+  data source and stamped with the version of that answer; a query capped at its result limit, or with more pages it
+  cannot reach, leaves it owed). Coverage may
+  be met over several runs: a Jira project that met the token with nothing left to retry, and a GitHub repository
+  marked `labels_listed_whole`, count as read in full. The values passes past chunk 1 still need every record read in
+  one run. Zendesk's owed-coverage check reads every ticket while a key is `building`. `test_retype_reread_writers.py`
+  holds every member of `CLAIM_WRITING_CONNECTORS` to one of the two.
 - **A value not read whole is unknown.** A value the source holds that could not be read whole is stored as the
   unreadable marker `{"$unreadable": <reason>}` (`claims.unreadable`; a cut list, a list longer than
   `claims.MAX_STORED_VALUES`, a group, a failed read, an incomplete computation), never left out (which reads as empty)

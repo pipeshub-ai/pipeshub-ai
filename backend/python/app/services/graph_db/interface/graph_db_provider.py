@@ -11741,6 +11741,28 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """One page of the chat-author backfill (``chat_authors``): the connector's next ``limit`` records by id after
+        the cursor its node keeps. Each ``MESSAGE`` record among them that has no ``AUTHORED_BY`` edge to a user or
+        person gets one to each user with an ``INVOLVED_IN`` edge to it, as the connector's writer would write it
+        (origin INFERRED, ``source`` the connector, ``sourceTimestamp`` the record's source created time); a record that
+        has an author edge is left as it is. The pair ``MESSAGE:AUTHORED_BY`` is noted on the connector before the
+        edges. One unit of work per page: a record is copied whole or not at all, and the cursor moves in the same
+        unit; the page that comes back short writes ``chatAuthorsVersion`` there too. No call to the source.
+
+        Returns True when the connector is stamped (True too for a connector with no node), False when more pages
+        remain, and None when another process holds the backfill (a claim with an owner and a time limit on the
+        connector node): ask again later. A failed page raises and leaves the cursor where it was.
+        """
+        pass
+
+    @abstractmethod
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """``{app id: chatAuthorsVersion}`` of the connectors of ``org_id`` among ``app_ids`` (None where it is not
+        written); a connector with no node is left out. Raises on a failed read."""
+        pass
+
+    @abstractmethod
     async def get_taxonomy_entity_membership(
         self,
         refs: list[dict[str, Any]],

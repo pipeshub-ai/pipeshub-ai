@@ -14,6 +14,7 @@ import { setSessionFamilyRepository } from '../../src/libs/repositories/session-
 import { setOAuthTokenRepository } from '../../src/libs/repositories/oauth-token';
 import { setOAuthAppRepository } from '../../src/libs/repositories/oauth-app';
 import { setDelegationRepository } from '../../src/libs/repositories/delegation';
+import { setDashboardRepository } from '../../src/libs/repositories/dashboard';
 import { setProjectRepository } from '../../src/libs/repositories/project';
 import { ProjectService } from '../../src/modules/projects/services/project.service';
 import { ProjectFileAccessService } from '../../src/modules/user_management/services/project-file-access.service';
@@ -51,6 +52,7 @@ const repickHandOverStores = (): void => {
   setOAuthAppRepository();
   setDelegationRepository();
   setProjectRepository();
+  setDashboardRepository();
 };
 
 /** Installs the no-op side stores (an invite's too) with the gate. One delete at a time. */
