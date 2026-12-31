@@ -5358,7 +5358,8 @@ judge_override_image() { # args: tag
   local image tag="" major
   image="$(app_image_of_overrides "$1")"
   [[ -n "$image" ]] || return 1
-  [[ "$image" == *@* || "${image##*/}" != *:* ]] || tag="${image##*:}"
+  tag="${image%@*}"; tag="${tag##*/}"
+  if [[ "$tag" == *:* ]]; then tag="${tag##*:}"; else tag=""; fi
   [[ "$tag" =~ ^v?[0-9]+\.[0-9] || "$(names_a_release "$image")" == yes ]] || ! own_build "$image" || return 0
   major="$(release_major "$tag" "$image")"
   [[ "$major" == 0 || "$major" == 1 ]] || return 0
@@ -5380,10 +5381,10 @@ refuse_1x_install() {
   [[ -z "$want" ]] || moved=yes
   ! repo_changes || moved=yes
   want="${want:-$(_unquote "$(_saved_env_val IMAGE_TAG)")}"; want="${want:-latest}"
-  # Writes the settings and starts nothing: only a return to 1.x is refused, by what is here.
-  if $FLAG_PRINT_ENV_ONLY; then refuse_return_to_1x "${asked:-$want}"; return 0; fi
   # A version asked for is judged as well: the other services of this project come from it.
   if judge_override_image "$want" && [[ -z "$asked" ]]; then return 0; fi
+  # Writes the settings and starts nothing: only a return to 1.x is refused, by what is here.
+  if $FLAG_PRINT_ENV_ONLY; then refuse_return_to_1x "${asked:-$want}"; return 0; fi
   repo="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
   ref="${repo:-$DEFAULT_APP_IMAGE_REPO}:${want}"
   if [[ ! "$want" =~ ^v?[0-9]+\.[0-9] ]]; then

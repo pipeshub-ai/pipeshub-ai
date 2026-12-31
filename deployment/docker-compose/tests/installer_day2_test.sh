@@ -1986,7 +1986,9 @@ for build in "1.7.2 2.0.0|caps" "0.3.1 0.3.1|caps" "1.5.0-rc.5 1.5.0-rc.5|caps" 
     for ask in "--yes" "--upgrade --yes"; do
       work="$TMP_ROOT/mine-${tag//./}-$mark${ask//[^a-z]/}"; on_mine "$work" "$tag" "$mark"
       HAVE="redis:7 mongo:8 $mine:$tag" LABELS="${build#* }" HEALTHY=1 run_in "$work" $ask; first="$rc"
+      [[ "$rc" == 0 ]] || tail -n 12 <<<"$out"
       HAVE="redis:7 mongo:8 $mine:$tag" LABELS="${build#* }" HEALTHY=1 run_in "$work" $ask
+      [[ "$rc" == 0 ]] || tail -n 12 <<<"$out"
       check_exact "your own $tag with labels ${build#* }, $mark, $ask, twice" "$first $rc $(val "$work" IMAGE_TAG)" "0 0 $tag"
     done
   done
@@ -2032,6 +2034,13 @@ work="$TMP_ROOT/override-1x"; custom_image "$work" mirror.local/app:prod; sed -i
 OVERRIDE_IMAGE=mirror.local/app:prod LABELS="1.3.0|" HAVE="redis:7 mongo:8 mirror.local/app:prod" HEALTHY=1 run_in "$work" --yes
 check "  one of 1.x beside IMAGE_TAG=2.0.0: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
 refute "    and nothing starts" "$(cat "$DOCKER_LOG")" " up "
+work="$TMP_ROOT/override-1x-pinned"; custom_image "$work" "mirror.local/app:1.3.0@sha256:$(printf '%064d' 7)"
+OVERRIDE_IMAGE="mirror.local/app:1.3.0@sha256:$(printf '%064d' 7)" LABELS="$ONE_X" HEALTHY=1 run_in "$work" --yes
+check "  one of 1.x by its tag, with a digest: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+work="$TMP_ROOT/override-1x-print"; custom_image "$work" mirror.local/app:1.3.0; before="$(folder_sum "$work")"
+OVERRIDE_IMAGE=mirror.local/app:1.3.0 HAVE="mirror.local/app:1.3.0" run_in "$work" --print-env-only --yes
+check "  --print-env-only prints no command that starts one of 1.x" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
+check_exact "    and saves nothing" "$(folder_sum "$work")" "$before"
 work="$TMP_ROOT/override-1x-ours"; custom_image "$work" pipeshubai/pipeshub-ai:slim
 OVERRIDE_IMAGE=pipeshubai/pipeshub-ai:slim LABELS="$ONE_X" HAVE="redis:7 mongo:8 pipeshubai/pipeshub-ai:slim" HEALTHY=1 run_in "$work" --yes
 check "  PipesHub's own without labels, which is of 1.x: refused" "$rc:$out" "which a file in PIPESHUB_COMPOSE_OVERRIDES names, is of 1.x"
