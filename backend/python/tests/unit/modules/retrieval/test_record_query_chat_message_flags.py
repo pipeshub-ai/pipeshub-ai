@@ -8,7 +8,12 @@ from __future__ import annotations
 import pytest
 
 from app.modules.retrieval.record_fields import FIELDS, Store
-from app.modules.retrieval.record_query.evaluate import VALUE_UNKNOWN, evaluate_all, field_value, unassigned
+from app.modules.retrieval.record_query.evaluate import (
+    VALUE_UNKNOWN,
+    evaluate_all,
+    field_value,
+    unassigned,
+)
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.pushdown import pushdown
 

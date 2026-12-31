@@ -230,12 +230,15 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="TRUE for a chat record that is part of a thread (its replies, and the thread's copy of "
                             "the message that started it), FALSE for one posted in the channel itself"),
     RecordField("has_attachment", FieldKind.VALUE, Store.MESSAGE, "hasAttachments", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
                 description="TRUE for a chat record any of whose messages carries a file, FALSE for one none of whose "
                             "messages does; not known for most records saved before it was read"),
     RecordField("has_link", FieldKind.VALUE, Store.MESSAGE, "hasLinks", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
                 description="TRUE for a chat record any of whose messages links a web address (not a mention, a "
                             "channel or a mail address); not known for records saved before it was read"),
     RecordField("edited", FieldKind.VALUE, Store.MESSAGE, "hasEdits", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
                 description="TRUE for a chat record any of whose messages was edited after it was posted; not known "
                             "for records saved before it was read"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
