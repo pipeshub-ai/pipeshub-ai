@@ -571,6 +571,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
         # Emails of the wiki's enabled users this run; None when the directory was not read
         # in full.
         self._enabled_emails: set[str] | None = None
+        # How many people of the wiki get no access for want of an email address; None when the
+        # directory was not read in full.
+        self._people_without_email: int | None = None
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
 
@@ -779,6 +782,7 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             self._spaces_kept = set()
             self._removals_unchecked = False
             self._enabled_emails = None
+            self._people_without_email = None
 
             users_by_id = await self._run_phase("people", self._sync_users())
             if users_by_id is None:
@@ -962,6 +966,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 "PipesHub account, so they will not see any wiki content until an email is "
                 "added for them in Drupal Wiki.", len(without_email), _listed(without_email, 30),
             )
+        # Where the wiki's access is not copied, an email address would not give them any.
+        copies_no_access = bool(without_email) and await self._copies_no_source_access()
+        self._people_without_email = 0 if copies_no_access else len(without_email)
         return users_by_id
 
     async def _withdraw_people_without_access(self) -> None:
@@ -2610,15 +2617,28 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             for problem, names in self._space_problems.items()
         ]
 
+    def _people_problem_lines(self) -> list[str]:
+        count = self._people_without_email
+        if not count:
+            return []
+        return [
+            f"{_plural(count, 'Drupal Wiki user')} {'has' if count == 1 else 'have'} no email address, so PipesHub cannot "
+            "match them to an account and the wiki gives them no access here. Add their email address in Drupal Wiki."
+        ]
+
     def _problem_lines(self) -> list[str]:
-        """One line per kind of space problem, then each failure."""
-        return self._space_problem_lines() + self._failures
+        """One line per kind of space problem, one for the people without an email address, then each failure."""
+        return self._space_problem_lines() + self._people_problem_lines() + self._failures
 
     async def _notify_problems(self, problems: list[str]) -> None:
         """A failure is an error every run. Space problems last as long as the wiki refuses
         GraphQL and the card already shows them, so they are a warning sent only when they
-        change: new spaces affected, kept access ending or ended."""
-        changed = await self._space_problems_changed(self._space_problem_lines())
+        change: new spaces affected, kept access ending or ended. People without an email
+        address last until somebody adds one, so they are too, when their number changes."""
+        changed = await self._notice_changed("space_problems", self._space_problem_lines())
+        # A directory that was not read says nothing about them, so what was last reported stands.
+        if self._people_without_email is not None:
+            changed = await self._notice_changed("people_without_email", self._people_problem_lines()) or changed
         if not self._failures and not changed:
             return
         await self.notify(
@@ -2628,9 +2648,9 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
             message=self._failure_preview(problems),
         )
 
-    async def _space_problems_changed(self, lines: list[str]) -> bool:
-        """Whether there are space problems unlike those last reported, remembering these."""
-        key = generate_record_sync_point_key("notice", "space_problems", "all")
+    async def _notice_changed(self, kind: str, lines: list[str]) -> bool:
+        """Whether there are problems of this kind unlike those last reported, remembering these."""
+        key = generate_record_sync_point_key("notice", kind, "all")
         digest = hashlib.sha256("\n".join(lines).encode()).hexdigest() if lines else ""
         if (await self._get_checkpoint(self.record_sync_point, key)).get("digest", "") == digest:
             return False

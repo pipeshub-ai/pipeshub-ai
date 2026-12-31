@@ -3063,6 +3063,83 @@ class TestProtectedSpacesAreAnnouncedOnce:
         ] == [(NotificationType.CONNECTOR_SYNC_ERROR, NotificationSeverity.ERROR)] * 2
 
 
+class TestPeopleWithoutAnEmailAreAnnouncedOnce:
+    """Only somebody who looks after the wiki can add the missing address, so the notice says how many
+    people lack one: when that starts or changes, not every run."""
+
+    @pytest.fixture(autouse=True)
+    def wiki(self, connector: DrupalWikiConnector) -> None:
+        read_people = connector._sync_users
+        wiki_with_spaces(connector, OPEN_TEAM)
+        connector._sync_users = read_people
+
+    @staticmethod
+    def people(connector: DrupalWikiConnector, without_email: int) -> None:
+        connector.data_source.list_users = AsyncMock(return_value=response(spring_page([
+            {"id": 1, "email": "alice@example.com", "status": "ENABLED"},
+            {"id": 2, "email": "", "userName": "blocked-ghost", "status": "DISABLED"},
+            *({"id": 10 + i, "email": None, "userName": f"ghost-{i}", "status": "ENABLED"} for i in range(without_email)),
+        ])))
+
+    @pytest.mark.asyncio
+    async def test_three_runs_send_one_warning_with_the_count(self, connector: DrupalWikiConnector) -> None:
+        self.people(connector, 2)
+
+        for _ in range(3):
+            await run_with_no_filters(connector)
+
+        connector.notify.assert_awaited_once()
+        notice = connector.notify.await_args.kwargs
+        assert (notice["type"], notice["severity"]) == (
+            NotificationType.CONNECTOR_WARNING, NotificationSeverity.WARNING,
+        )
+        # The blocked account is not counted, and nobody is named.
+        assert notice["message"] == (
+            "- 2 Drupal Wiki users have no email address, so PipesHub cannot match them to an account and the wiki gives "
+            "them no access here. Add their email address in Drupal Wiki."
+        )
+        # Nothing of the wiki was left unread, so a full sync still removes what is gone.
+        assert connector.full_sync_coverage().complete is True
+
+    @pytest.mark.asyncio
+    async def test_another_count_is_announced_and_none_is_not(self, connector: DrupalWikiConnector) -> None:
+        for count in (2, 1, 0):
+            self.people(connector, count)
+            await run_with_no_filters(connector)
+
+        messages = [call.kwargs["message"] for call in connector.notify.await_args_list]
+        assert [message.split(",")[0] for message in messages] == [
+            "- 2 Drupal Wiki users have no email address", "- 1 Drupal Wiki user has no email address",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_directory_that_was_not_read_does_not_announce_them_again(
+        self, connector: DrupalWikiConnector
+    ) -> None:
+        self.people(connector, 2)
+        await run_with_no_filters(connector)
+        connector.data_source.list_users = AsyncMock(return_value=response(status=500))
+        await run_that_reads_only_part(connector)
+        assert "no email address" not in connector.notify.await_args.kwargs["message"]
+        connector.notify.reset_mock()
+
+        self.people(connector, 2)
+        await run_with_no_filters(connector)
+
+        connector.notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_connector_that_copies_no_access_says_nothing(
+        self, connector: DrupalWikiConnector, processor: MagicMock
+    ) -> None:
+        processor.skips_permission_writes = AsyncMock(return_value=True)
+        self.people(connector, 2)
+
+        await run_with_no_filters(connector)
+
+        connector.notify.assert_not_awaited()
+
+
 ORG_GRANT = Permission(external_id=None, email=None, type=PermissionType.READ, entity_type=EntityType.ORG)
 
 
