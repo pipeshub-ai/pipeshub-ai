@@ -33,6 +33,7 @@ from app.agents.agent_loop.server_lists import (
     with_server_lists,
     without_list_offer,
 )
+from tests.support.log_capture import assert_not_logged, failure_line
 
 
 def _row(i: int, **fields: Any) -> dict[str, Any]:
@@ -293,7 +294,31 @@ async def test_rows_that_cannot_be_cited_at_all_leave_no_empty_table(caplog) -> 
     with caplog.at_level(logging.INFO):
         _, text = await _answer(run, f"There are 20:\n\n[[list {run.handle()} | key=Key]]")
     assert text == "There are 20:\n\n0 / 20"
-    assert "ENG" not in caplog.text
+    failure_line(caplog.records, "answer_list.not_cited", "internal", logging.ERROR, *(r["title"] for r in rows))
+    assert_not_logged(caplog.records, *(r["title"] for r in rows))
+
+
+async def test_a_list_that_could_not_be_cited_is_written_where_it_is_asked_for_again() -> None:
+    run, calls = _Run(), 0
+
+    async def cite(views: list[dict[str, Any]]) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        return {} if calls == 1 else {v["record_id"]: f"ref{v['record_id'][1:]}" for v in views if v["record_id"] != "r7"}
+
+    rows = [_row(i) for i in range(20)]
+    offer_list(run.state, rows=rows, record_ids=[], total=20, view=lambda r: r, cite=cite)
+    marker = f"[[list {run.handle()} | key=Key]]\n\n"
+    _, text = await _answer(run, marker, "Again:\n\n", marker, "And again:\n\n", marker, "Done.")
+    assert _rows_in(text) == [str(i) for i in range(20) if i != 7]
+    # Once each: the third marker finds the one row that has no citation, and says nothing.
+    assert text.startswith("0 / 20\n\nAgain:") and text.endswith("19 / 20\n\nAnd again:\n\n\n\nDone.")
+
+
+def test_a_column_only_a_late_row_holds_can_be_asked_for() -> None:
+    run = _Run()
+    rows = [_row(i, people={"assignee": ["Ann Example"]} if i > 50 else {}) for i in range(60)]
+    assert "assignee" in run.offer(rows)
 
 
 @pytest.mark.parametrize(("above", "below"), [
@@ -600,9 +625,33 @@ async def test_the_log_counts_and_names_nothing(caplog) -> None:
         await _answer(run, "There are 20: " + ", ".join(f"[ENG-{i}](ref{i})" for i in range(18)))
     line = next(r for r in caplog.records if r.getMessage() == "answer_list.finished")
     assert (line.lists_offered, line.lists_written, line.rows_written, line.rows_copied, line.rows_copied_of, line.total_named) == (1, 0, 0, 18, 20, True)
-    assert "ENG" not in caplog.text
+    assert_not_logged(caplog.records, *(f"ENG-{i}" for i in range(20)), "Rework part", "Ann Example")
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="app.agents.agent_loop.server_lists"):
         await _answer(run, f"20:\n\n[[list {run.handle()} | key=Key]]")
     line = next(r for r in caplog.records if r.getMessage() == "answer_list.finished")
     assert (line.lists_written, line.rows_written, line.rows_copied, line.total_named) == (1, 20, 0, False)
+
+
+async def test_a_reply_that_is_not_streamed_is_counted_too_when_it_copies_the_rows(caplog) -> None:
+    run = _Run()
+    run.lists.cited_records = lambda text: {f"r{i}" for i in re.findall(r"ref(\d+)", text)}
+    run.offer([_row(i) for i in range(20)])
+    copied = "There are 20: " + ", ".join(f"[ENG-{i}](ref{i})" for i in range(18))
+    with caplog.at_level(logging.INFO, logger="app.agents.agent_loop.server_lists"):
+        response = await ServerListTransport(_Model([copied]), run.lists, None).complete([UserMessage(content="list them")])
+    assert response.message.text == copied
+    line = next(r for r in caplog.records if r.getMessage() == "answer_list.finished")
+    assert (line.lists_written, line.rows_copied, line.rows_copied_of) == (0, 18, 20)
+
+
+async def test_a_reply_cut_off_in_plain_text_hands_on_what_the_one_before_it_showed() -> None:
+    run = _Run()
+    run.offer([_row(i) for i in range(20)])
+    marker = f"[[list {run.handle()} | key=Key]]"
+    model = ServerListTransport(_Model([f"20:\n\n{marker}\n\nSo"], [" far"], [f" done.\n\n{marker}"], truncated=(0, 1)), run.lists, None)
+    messages: list[Any] = [UserMessage(content="list them")]
+    for _ in range(3):
+        response = await model.complete(messages)
+        messages = [*messages, response.message]
+    assert response.message.text == " done.\n\n"

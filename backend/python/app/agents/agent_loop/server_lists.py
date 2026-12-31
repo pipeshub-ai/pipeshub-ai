@@ -213,7 +213,7 @@ def offer_list(
     rows, record_ids = rows[:MAX_ROWS_OF_LIST], record_ids[:MAX_ROWS_OF_LIST]
     if lists is None or min(total, len(rows)) <= LONGEST_COPIED_LIST or not lists.has_room(len(rows)):
         return ""
-    columns = columns_of([view(row) for row in rows[:_ROWS_PER_PIECE]])
+    columns = columns_of([view(row) for row in rows])
     kept = KeptList(lists.next_handle(), total, rows, record_ids, view, cite, columns)
     lists.kept[kept.handle] = kept
     example = " | ".join(f"{name}={heading}" for name, heading in _usual_columns(columns))
@@ -340,9 +340,9 @@ class _AnswerText:
         said = self._before + self.sent
         if not wanted and shown:
             return  # the list stands in the answer already
-        shown.update(wanted)
+        again = bool(shown)
         ends = len(said) - len(said.rstrip("\n")) if said.strip() else 2
-        self._breaks_due = max(0, 2 - ends)
+        due, self._breaks_due = self._breaks_due, max(0, 2 - ends)
         head = "| " + " | ".join(heading for _, heading in asked.columns) + " |\n|" + "---|" * len(asked.columns)
         written = 0
         names = [name for name, _ in asked.columns]
@@ -354,17 +354,21 @@ class _AnswerText:
             views = [kept.view(kept.rows[i]) for i in wanted[at:at + _ROWS_PER_PIECE]]
             refs = await self._cited(kept, views)
             lines = []
-            for view in views:
+            for i, view in zip(wanted[at:at + _ROWS_PER_PIECE], views, strict=True):
                 ref = refs.get(str(view.get("record_id")))
                 if ref is None:
                     continue
                 cells = [_cell(view, name, with_key="key" in names) for name in names]
                 cells[cited] += f" [source]({ref})"
                 lines.append(f"\n| {' | '.join(cells)} |")
+                shown.add(i)
             if lines:
                 yield self._pass_on(("" if written else head) + "".join(lines))
             written += len(lines)
             self.written.count += len(lines)
+        if again and wanted and not written:
+            self._breaks_due = due
+            return  # what the answer does not show yet cannot be cited now either
         # The count under the list, in figures as the server does not know the answer's language: where the list is not
         # whole, and where the answer names a number and it is another one.
         numbers = _numbers_in(said)
@@ -449,7 +453,7 @@ class ServerListTransport(LLMTransport):
             **output_limit(max_output_tokens),
             **({"tool_choice": tool_choice} if tool_choice else {}),
         )
-        if not self._writes() or _MARKER_START not in response.message.text:
+        if not self._writes():
             return response
         text = _AnswerText(self._lists, _text_before(messages), self._cancelled)
         async for _ in text.add(response.message.text):

@@ -1266,7 +1266,9 @@ entity, a formula, a citation or a file card with U+200B. Not with a backslash: 
 formula.
 
 **How much.** 500 rows per answer, all its lists together (`MAX_ROWS_IN_ANSWER`): the live view is sent the whole answer
-again with each refresh. `| from=501` goes on. Under a list that is not whole stands `1–500 / 2000`, in figures as the
+again with each refresh. `| from=501` goes on, up to the 2,000 rows a run keeps of one list (`MAX_ROWS_OF_LIST`; 6,000 of all
+its lists, `MAX_ROWS_KEPT`): of 2,500 matches rows 2,001 to 2,500 are not kept, and a list from there on writes `0 / 2500`
+and no row. The question has to be narrowed for them. Under a list that is not whole stands `1–500 / 2000`, in figures as the
 server does not know the answer's language; the same line stands where the answer names another number than the list's.
 
 **Not offered** for ten matches or fewer, after a cursor, for a count that stopped early, with `text`, in a Private AI
