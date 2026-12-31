@@ -176,6 +176,7 @@ CHECKS: dict[str, tuple[str, ...]] = {
     "installer_macos": (
         "install.sh",
         f"{COMPOSE}/*.sh",
+        f"{COMPOSE}/scripts/*.sh",
         f"{COMPOSE}/*.yml",
         f"{COMPOSE}/env.template",
         f"{COMPOSE}/ADVANCED_DEPLOYMENT.md",
