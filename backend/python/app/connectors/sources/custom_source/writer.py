@@ -462,6 +462,7 @@ class _Tell:
     titled: dict[str, Record] = field(default_factory=dict)
     moved: dict[str, str] = field(default_factory=dict)  # items now in another container: id to virtual record id
     opened: bool = False  # access or place of a stored entry was written: somebody may read more now
+    paused: bool = False  # the source takes only removals: nobody is opened for what its entries name
     # Items whose text was taken out: the consumer removes what was indexed, unless another record still names it.
     deindex: DeindexScope = field(default_factory=lambda: DeindexScope(dry_run=False, eligible=set()))
 
@@ -557,11 +558,20 @@ def _wants_write(writes: Writes | None) -> bool:
     )
 
 
+async def _own_app(tx: GraphTransactionStore, ctx: IngestContext) -> dict | None:
+    """The source's own document, and only if it is the caller's organization's."""
+    apps = await tx.get_nodes_by_field_in(
+        CollectionNames.APPS.value, "_key", [ctx.connector_id], None, raise_on_error=True
+    )
+    return next((a for a in apps or [] if a.get("orgId") == ctx.org_id), None)
+
+
 def _source_state(app: dict) -> SourceState:
     """The source as read without its lock: enough to see that a group writes nothing."""
     return SourceState(
         status=app.get("status") or "",
         mode=app.get("ingestMode") or "",
+        paused=app.get("isActive") is False,
         org_grants=bool(app.get("orgGrantsAllowed")),
         credentials=tuple(app.get("ingestCredentials") or ()),
         removing_lists=app.get("removingLists") or 0,
@@ -867,7 +877,7 @@ class Writer:
         async def open_people() -> None:
             # Whoever is still closed, because what opens people at a source's creation was cut short, reads this soon too.
             closed = {h.answer.account_id for h in holders.values() if not h.is_open}
-            if closed and self._open_people is not None:
+            if closed and self._open_people is not None and not tell.paused:
                 self._open_people(org_id, sorted(closed))
 
         steps: list[tuple[bool, str, Callable[[], Awaitable[object]]]] = [
@@ -1035,6 +1045,8 @@ class Writer:
         if bodies:
             async with self._store.transaction(explicit=True) as tx:
                 rows = await self._rows.read_rows(tx.txn, ctx.org_id, ctx.connector_id, list(bodies))
+                app = await _own_app(tx, ctx)
+                paused = app is not None and _source_state(app).paused
             for owner, (body, digest) in bodies.items():
                 if body.kind == "ref":
                     try:
@@ -1045,6 +1057,9 @@ class Writer:
                     continue
                 row = rows.get(owner)
                 if row is None or row.state != "live" or row.body_digest != digest:
+                    if paused:  # nothing new is kept for a paused source, also if it is resumed before the write
+                        uploads[owner] = Problem("source_paused", False)
+                        continue
                     try:
                         uploads[owner] = await self._content.store_inline(ctx, owner, body)
                     except RequestRefused as refused:
@@ -1067,10 +1082,7 @@ class Writer:
             rows = await tx.lock_ingest_rows(ctx.org_id, ctx.connector_id, [
                 *keys, *await self._heirs(ctx, tx, group), *await self._subtrees(ctx, tx, group),
             ])
-            apps = await tx.get_nodes_by_field_in(
-                CollectionNames.APPS.value, "_key", [ctx.connector_id], None, raise_on_error=True
-            )
-            app = next((a for a in apps or [] if a.get("orgId") == ctx.org_id), None)
+            app = await _own_app(tx, ctx)
             state = _Group(
                 ctx, tx, check_source(ctx, None if app is None else _source_state(app)), rows,
                 {i for i, r in rows.items() if _fresh(r)}, holders, uploads, Counter(), _Tell(),
@@ -1091,7 +1103,8 @@ class Writer:
                 state.source = check_source(
                     ctx, await tx.touch_ingest_source(ctx.org_id, ctx.connector_id, {})
                 )
-                state.holders = await people.recheck(tx, ctx.org_id, holders)
+                # A paused source writes nothing on a person: what it keeps was recorded when it was first granted.
+                state.holders = await people.recheck(tx, ctx.org_id, holders, record=not state.source.paused)
                 if any(w.may_add or _may_relink(w, rows.get(state.id(w.entity, w.external_id))) for w in group):
                     state.deletes = await self._open_deletes(state)
             if guard is not None:
@@ -1108,6 +1121,7 @@ class Writer:
                     else await self._entry(state, work, row)
                 )
             # Claimed and left as it was: nothing refers to it.
+            state.tell.paused = state.source.paused
             if unused := [i for i in state.fresh if _fresh(state.rows[i])]:
                 await tx.delete_ingest_rows(ctx.org_id, ctx.connector_id, unused)
             if deltas := {k: v for k, v in state.deltas.items() if v}:
@@ -1281,6 +1295,7 @@ class Writer:
             below=below,
             parent_cycle=cycle,
             depth=above + height,
+            paused=source.paused,
             source_uses_all=bool(source.removing_lists)
             and await self._rows.source_uses_all(txn, org, source_id),
             deleting_below=deletes.too_many
@@ -1316,6 +1331,10 @@ class Writer:
         edges = await graph_writes.stored_grants(state.tx, node)
         groups = await self._read(state, [key for (collection, key) in edges if collection == _GROUPS])
         grants = set()
+        named = {lower_address(g.email) for g in work.grants() if g.type == "user"}
+        change = isinstance(work.entry, AccessChange)
+        # Paused, a list that keeps an address whose account changed would grant the new one: it is not "stored".
+        same_account = state.source.paused and not change
         for (collection, key), address in edges.items():
             if collection == _GROUPS:
                 if key in groups:
@@ -1323,10 +1342,11 @@ class Writer:
             elif collection == CollectionNames.ORGS.value:
                 grants.add(Grant("org"))
             else:
+                if same_account and (lowered := lower_address(address)) in named \
+                        and state.holders[lowered].node_id != key:
+                    continue
                 grants.add(Grant("user", email=address))
         waiting = await state.tx.push_rows().read_waiting(state.tx.txn, row.org_id, row.connector_id, [row.id])
-        named = {lower_address(g.email) for g in work.grants() if g.type == "user"}
-        change = isinstance(work.entry, AccessChange)
         grants |= {
             Grant("user", email=w.address) for w in waiting
             if (state.holders[w.address].waits and not w.ready if w.address in named else change or not w.ready)

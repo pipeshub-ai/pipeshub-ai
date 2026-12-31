@@ -123,3 +123,18 @@ async def test_the_first_answer_wait_counts_what_an_earlier_download_used(monkey
     loop = asyncio.get_running_loop()
     async with asyncio.timeout_at(loop.time() + 600) as left, record_budget.armed(left, 1800.0):
         assert 390 < first_answer_wait_s() <= 400
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+async def test_padding_is_asked_for_only_when_no_reader_waits(waiting: bool) -> None:
+    """A padded download may take 20 minutes: a waiting reader keeps the short limit."""
+    from tests.unit.services.messaging.test_record_handler_parse_now import (
+        Harness,
+        _payload,
+        _record,
+    )
+
+    harness = Harness(_record())
+    await harness.run(_payload() if waiting else _payload(parseNow=False, forceReindex=True))
+    route = harness.download.await_args.kwargs["route"]
+    assert route.endswith("/api/v1/internal/stream/record/rec-1" + ("" if waiting else "?allowPadding=true"))

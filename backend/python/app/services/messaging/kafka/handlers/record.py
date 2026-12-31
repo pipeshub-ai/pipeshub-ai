@@ -4148,10 +4148,12 @@ class RecordEventHandler(BaseEventService):
                     connector_url = endpoints.get("connectors").get("endpoint", DefaultEndpoints.CONNECTOR_ENDPOINT.value)
 
                     too_large: str | None = None
+                    # A connector may pad a slow answer to keep it alive; a waiting reader keeps the short limit.
+                    padding = "" if resuming_enrichment or parse_now else "?allowPadding=true"
                     try:
                         with stage("download"):
                             response = await make_api_call(
-                                route=f"{connector_url}/api/v1/internal/stream/record/{record_id}", token=token,
+                                route=f"{connector_url}/api/v1/internal/stream/record/{record_id}{padding}", token=token,
                                 max_bytes=download_limit, spool_body=True,
                                 size_hint=known_size if isinstance(known_size, int) and known_size > 0 else None,
                                 # A repository's file is indexed as its own lines: never as the JSON it parses to.

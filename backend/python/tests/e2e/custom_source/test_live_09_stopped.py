@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 import pytest
 from client import Refused
 from people import NOT_FOUND
+from source_app.export import NotSaved
 
 if TYPE_CHECKING:
     from world import World
@@ -50,15 +51,18 @@ def test_a_persons_own_token_does_not_push(world: World) -> None:
         assert (refused.value.status, refused.value.reason) == (403, "wrong_credential")
 
 
-def test_a_paused_source_takes_nothing_and_stays_readable(world: World) -> None:
+def test_a_paused_source_takes_only_removals_and_stays_readable(world: World) -> None:
     note = world.crm.entry("note", "Plan", only=("dana",))
     world.push.entries(note)
     world.answers.compare()
     world.org.pause(world.source)
     more = world.crm.entry("note", "Later", only=("dana",))
-    with pytest.raises(Refused) as refused:
+    with pytest.raises(NotSaved) as refused:
         world.push.entries(more)
-    assert (refused.value.status, refused.value.reason) == (409, "source_paused")
+    assert "source_paused" in str(refused.value)
+    world.answers.compare(note, deep=True)
+    world.crm.delete(note)
+    world.push.deleted(note)
     world.answers.compare(note, deep=True)
     world.org.pause(world.source, paused=False)
     world.push.entries(more)

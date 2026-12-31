@@ -13,6 +13,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tests.integration.graph_db import authenticator_link_support as cases
+from tests.integration.graph_db.test_notion_back_to_workspace_real_backends import (
+    a_page_only_one_person_could_open_never_reaches_the_workspace,
+)
 
 from .test_identity import w  # noqa: F401  (the fixture)
 
@@ -92,3 +95,7 @@ async def test_a_failed_app_read_stops_the_link_decision(world: cases.LinkWorld)
 
 async def test_a_per_person_notion_sync_ends_the_view_through_the_sign_in(world: cases.LinkWorld) -> None:
     await cases.a_per_person_sync_ends_the_view_through_the_sign_in(world)
+
+
+async def test_back_in_workspace_mode_a_page_only_one_person_could_open_never_reaches_the_workspace(world: cases.LinkWorld) -> None:
+    await a_page_only_one_person_could_open_never_reaches_the_workspace(world)

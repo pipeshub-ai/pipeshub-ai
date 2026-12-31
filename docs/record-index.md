@@ -300,6 +300,33 @@ indexing replica runs it; there is no leader lease, so each rule below holds wit
   (`values_pass.chunk_token`, `#c<n>`, at most `MAX_VALUE_PASSES`) to `attr_unknown` and `rv_unknown`, for chunks
   holding a filterable key of the connector that the source claims. `values_pass.key_is_unknown` is the only test of
   "unknown" a reader uses: a token speaks only for a source-claimed key the record holds no value for.
+- **A retyped key is unknown until read again.** A save that changes a kept key's type or cardinality, or adds a key to a
+  scope that already has a pointer (a removed key leaves no row, so one that returns looks new), raises the scope's
+  `type_gen` in the catalog pointer and writes it on the key (`AttributeDefinition.type_gen`). Each chunk's write
+  stamps the number its writer read before the source call (`"g<chunk>"` in `valuesAsOf`); a record whose stamp is
+  older, or missing, is unknown for the key (`values_pass.connector_stale`), and the projection lists the key in
+  `attr_unknown` and `rv_unknown` even when the record holds no claim on it. An extracted claim or a correction counts
+  only when it carries the key's `type_gen` (`tg`). The kit demotes a retyped key to `building` until a pass reads every
+  record again, before it saves the new type: when that demotion fails, the pass fails and the new type is not saved,
+  so the next pass sees the change again. A save that heals a scope an older build rewrote gives every key a new
+  `type_gen`, so the kit demotes every key. A reindex beside a sync stamps the number of the definitions it parsed its
+  pages with, not one a sync saved after the fetch.
+- **A lost catalog pointer does not reuse a number or turn the guard off.** The pointer is in the config store and the
+  stamps are in the graph store, so a claim-writing connector's scope keeps a floor beside its records: one sync point
+  (`attributeTypeGenFloor`, `{"floor": n}`, kept on a full sync, removed with the connector), raised to the count a save
+  publishes before its pointer swap (`connectors/core/attributes/type_gen_floor.py`, `catalog_store.TypeGenFloor`). A
+  save that finds a floor under no pointer, or under a pointer with no count (a build from before the floor saved the
+  scope, see [Rollback](#rollback)), gives every key a number above `max(floor, now)` and the kit demotes every key; with
+  no pointer it also raises every key's epoch, so the projector re-projects documents it projected under the lost
+  pointer. With neither a pointer nor a floor the save cannot tell a lost scope from a new one and treats it as new:
+  every key starts at `type_gen` 0, so when both were lost while the records stay (the config store wiped and the floor's
+  sync point deleted by hand), old values read as current until their key is retyped. Delete a connector's records with
+  the connector, never its floor alone. A floor read or write the store did not serve fails the save, except a save over
+  a pointer with a count that publishes that same count (a visibility change such as a field made staff-only): it needs
+  no floor, so a restriction is never held back by the graph store. Every connector in `CLAIM_WRITING_CONNECTORS`
+  registers and restricts with the floor (`test_type_gen_floor_writers.py`). A listing that remembers what its records
+  were read as names the generation too (Linear's whole-read mark), and a connector that only re-reads changed records
+  owes a full re-read before a save retypes its keys (`AttributeKit.register`'s `before_retype`).
 - **A value not read whole is unknown.** A value the source holds that could not be read whole is stored as the
   unreadable marker `{"$unreadable": <reason>}` (`claims.unreadable`; a cut list, a list longer than
   `claims.MAX_STORED_VALUES`, a group, a failed read, an incomplete computation), never left out (which reads as empty)
@@ -399,6 +426,16 @@ What happens if a build from the window runs anyway (`app/modules/attributes/cat
   is still detected, and the next save heals it with another epoch raise. A
   pointer with v1 pages and no seal (what a build from `V1_LAST_WRITER` on leaves) is not a rollback: the next save,
   changed or not, seals it.
+
+A build from before the type generation guard keeps the v2 layout and the seal, so the rollback check does not see its
+saves. It saves no `type_gen` on a row or the pointer, so while it runs every key reads at 0 and the guard is off: a
+record whose values were read before a retype reads as current for that key, on that build. This matters only while
+attribute value writes are on (`SOURCE_ATTRIBUTES_WRITE`). Rolling forward, the next save of a claim-writing connector
+finds its floor under a pointer with no count, gives every key a new number above the floor and demotes every key, so
+every value read before is unknown until read again. Operator step: do not roll back past the guard while a retyped key
+is still `building`, and turn off `SOURCE_ATTRIBUTES_WRITE` and `ATTR_REV_WRITE` before rolling back, as for stored
+chunks, so the older build writes no value it cannot stamp. Values read before the rollback still read as current on the
+older build until the roll forward.
 
 Known limits: the seal sees definition writes, not the document writes of an older pod in a mixed fleet; a sealed scope
 whose connector never syncs again stays unreadable until it is synced or removed; that connector's projection waits with

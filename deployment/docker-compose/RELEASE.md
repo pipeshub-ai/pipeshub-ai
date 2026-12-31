@@ -21,12 +21,15 @@ you can tag. A pull request it opens starts no checks on its own; close and
 reopen it to run them. By hand, it is:
 
 ```bash
+git fetch origin --tags                            # it also records what changed since a candidate of v0.7.1
 cd backend && python -m db.released_heads v0.7.1   # rewrites backend/db/released_heads.json
 ```
 
-A pre-release or a hotfix needs no change only when its migration heads are the
+Run it once per release, with the final version (`2.1.0`): `v2.1.0-rc.1` and every
+later candidate can be tagged from that preparation, and so can `v2.1.0`. A
+pre-release or a hotfix needs no change only when its migration heads are the
 ones the file already records (`python -m db.released_heads --check` exits 0); one
-that adds a migration runs the writer above first. Then tag the commit that holds it:
+that adds a migration, or changes one a candidate shipped, runs the writer above first (or **Release — prepare** again). Then tag the commit that holds it:
 
 ```bash
 # Creates the tag and the GitHub release together, with the release notes (their
@@ -62,7 +65,7 @@ request runs. Its stages are defined once, in `scripts/security_gate.py`:
 | `canary` | A QA14 canary planted in a run reaching a log, trace, the activity stream or a stored key name |
 | `c13` | A sandbox reaching anything but the two gateways |
 | `docker-lane` | A failed Docker-marked case (real sandboxes, egress proxy, broker) |
-| `engines` | A failed engine lane or tools-layer licence scan, or one skipped for want of its built image |
+| `engines-1` to `engines-4` | A failed engine lane or tools-layer licence scan, or one skipped for want of its built image. Four parts, so that four machines share an hour of tests |
 
 A stage also fails when a case skips that may not, when fewer cases ran than it
 holds, or when pytest wrote no report. A skip is how a gate reads green without
@@ -100,17 +103,43 @@ not on Docker Hub yet, and leaves `latest` and `slim` alone, so one run is
 enough to give someone a build to try. Useful before a risky release, and for
 checking the pipeline itself after changing it.
 
+## Fixes after the cut
+
+A release is prepared and tagged on a branch, `release/2.1`, so that `main` stays
+open. A fix goes to `main` first, always. With the label `backport release/2.1`,
+added before or after the merge, it also goes to the release:
+
+- `release-copy.yml` copies it to a branch of its own and opens a pull request to
+  the release branch. If the label came after the merge, start that workflow by
+  hand with the pull request's number.
+- A pull request it opens starts no checks on its own; close and reopen it to run
+  them.
+- Merge it to `main` with **Squash and merge**: a merge that puts several commits on
+  `main` is not copied, and the job fails.
+- If it does not apply there, or it changes a workflow file, the pull request gets
+  a comment with the commands to copy it by hand.
+
+Create the label with the branch: `gh label create "backport release/2.1"`.
+
+Every merge to a release branch starts the long tests on it
+(`release-branch-tests.yml`): unit, PostgreSQL, migrations, permissions, the arm64
+first run and the security gate. Tag a commit on which they passed. A release
+branch without that file, cut before it was added, starts nothing: start the six
+workflows on it by hand (`gh workflow run unit-test.yml --ref release/2.1`, and so
+on).
+
 ## The Helm chart version
 
 `version` and `appVersion` in `deployment/helm/pipeshub-ai/Chart.yaml` are
-always the PipesHub version, release candidates included. **Release — prepare**
+always the PipesHub version. A release candidate may find the final version
+there; its published chart carries the candidate's own. **Release — prepare**
 sets both in the same pull request as the migration heads (by hand, edit the two
 lines), and a tag whose chart says otherwise stops at the preflight, before any
 build. So a change to the chart alone ships as a patch release.
 
 Between merging that pull request and publishing the release, the chart on that
-branch names an image that does not exist yet: tag soon. To install from the
-branch in that time, set `image.tag` and `config.sandboxDockerImage` to the last
+branch names an image that does not exist yet, also while release candidates of it
+are tested. To install from the branch in that time, set `image.tag` and `config.sandboxDockerImage` to the last
 release's images, or use the last release's published chart.
 
 ## Release notes: Deployment changes
@@ -141,11 +170,30 @@ warns.
 | Helm chart | `oci://ghcr.io/pipeshub-ai/charts/pipeshub-ai`, chart version and `appVersion` both `<version>`. A published version is never replaced: a chart change ships as a new release. It is published only when signing is on |
 | Offline bundle, per architecture | Release assets: every image of a default install, the Compose files with `install.sh`, `SHA256SUMS` and the signed manifest |
 
+A release waits for one approval, the `approve` job (environment
+`release-signing`). It is asked for as soon as the preflight has passed, and the
+builds do not wait for it, so give it whenever you like. It means: sign and
+publish if every check passes. Once approved, signing, the release tags, the
+chart, the GHCR copies and the offline bundles follow on their own
+(`release-build`, which has no reviewer and accepts only `v*` tags). To stop an
+approved release, cancel its run before "Publish release tags".
+
+The approval counts for the first attempt only. When a run is re-run, whole or in
+part, `sign` (`release-signing`) and `promote` (`dockerhub-publish`) each ask
+again; the chart, the GHCR copies and the offline bundles do not, because they publish only
+what `promote` has published. A run started with "Run workflow" also waits before it
+builds and before it publishes (`dockerhub-publish`). A fork that signs with a key
+(kept in `release-signing`) approves the signing and the offline bundles too.
+
+Tag only commits on `main` or `release/*`: a tagged commit runs its own copy of
+the workflow, with the Docker Hub token. Once a tag is moved, the run it
+started before signs and publishes nothing more.
+
 A stable release is refused before anything is built unless it runs from its
 own tag, `RELEASE_SIGNING` is set, the `release-signing` environment has a
 required reviewer, and the release notes have their Deployment changes section.
 Every run that signs, pre-releases included, must run from the tag
-`v<version>` and needs a tag ruleset restricting `v*` tags
+`v<version>`, and every run from a tag needs a tag ruleset restricting `v*` tags
 (`docs/agent-harness-v2/RELEASE-CHECKLIST.md`). A manual run without
 **promote** of a stable version leaves the release's assets alone.
 
@@ -341,7 +389,7 @@ PROBE_URL=https://pipeshub.example.com bash deployment/docker-compose/tests/heal
 | Setting | Where | Why |
 |---------|-------|-----|
 | `DOCKERHUB_USERNAME` | Secrets | Pushing images |
-| `DOCKERHUB_TOKEN` | Secrets of the `dockerhub-publish` and `release-signing` environments only | Pushing images, after a reviewer's approval |
+| `DOCKERHUB_TOKEN` | Secrets of the `release-build`, `dockerhub-publish` and `release-signing` environments only | Pushing images. The copy in `release-build` is given to any job of a `v*` tag that names it, without an approval |
 | `PIPESHUB_PROBE_URL` | Variables | The deployment to probe; the probe skips if unset |
 | `PIPESHUB_PROBE_TOKEN` | Secrets | Only if health needs auth |
 

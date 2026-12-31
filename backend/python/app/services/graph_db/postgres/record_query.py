@@ -329,7 +329,8 @@ _PULL_REQUEST = {"status": "status", "stateCategory": "stateCategory", "labels":
 # The part of a row each type node fills: (collection, row key -> stored property).
 _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (CollectionNames.PROJECTS.value, _PROJECT), "pullRequest": (CollectionNames.PULLREQUESTS.value, _PULL_REQUEST),
           "deal": (CollectionNames.DEALS.value, {"amount": "amount", "closeDate": "closeDate", "isWon": "isWon", "isClosed": "isClosed"}),
-          "file": (CollectionNames.FILES.value, {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"})}
+          "file": (CollectionNames.FILES.value, {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"}),
+          "mail": (CollectionNames.MAILS.value, {"subject": "subject"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",

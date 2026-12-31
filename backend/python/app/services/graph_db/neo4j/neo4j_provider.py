@@ -31677,6 +31677,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     MATCH (rec)-[:IS_OF_TYPE]->(d:Deals)
                     RETURN {{amount: d.amount, closeDate: d.closeDate, isWon: d.isWon, isClosed: d.isClosed}} LIMIT 1
                   }}),
+                  mail: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(ml:Mail)
+                    RETURN {{subject: ml.subject}} LIMIT 1
+                  }}),
                   file: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(fl:File)
                     RETURN {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}} LIMIT 1

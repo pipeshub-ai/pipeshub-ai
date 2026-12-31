@@ -63,7 +63,7 @@ async def _write_world(provider: object, org: str, case: ConformanceCase, world:
     found = case.kit.definitions(definitions)
     ids = [str(uuid.uuid4()) for _ in records]
     await provider.batch_upsert_records([_ticket(org, case, key) for key in ids])
-    reads = [ChunkRead(key, case.kit.values(r, found.fetched), READ_AT) for key, r in zip(ids, records, strict=True)]
+    reads = [ChunkRead(key, case.kit.values(r, found.fetched), READ_AT, found.read_gen) for key, r in zip(ids, records, strict=True)]
     written = await case.kit.write_first_chunk(GraphDataStore(logger, provider), found.fetched.values(), reads, logger)
     assert written
     nodes = [await provider.get_document(key, RECORDS) for key in ids]

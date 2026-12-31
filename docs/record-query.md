@@ -56,6 +56,7 @@ graph providers, or the `find_records` agent tool.
 | `health` | value (source names) | project | `Project.health` |
 | `progress` | number, 0-1 | project | `Project.progress` |
 | `start_date`, `target_date`, `completed` | date | project | `Project.startDateTimestamp`, `.targetDateTimestamp`, `.completedAtTimestamp` |
+| `subject` | text, matched whole | mail, group mail | `Mail.subject`; an empty subject, or a connector's placeholder for none (`record_fields.NO_SUBJECT`: Outlook's `No Subject`, Gmail's `(No Subject)`), is no subject; the record index reads it through the same `field_value`, so it holds no term for such a mail. A record of a connector in `MAIL_FIELDS_NOT_ANSWERED` (both Gmail connectors) answers no mail field: `subject` is unknown for it, `missing` too, whatever it stores. Never one word of a subject: the tool text says so, and `text.phrases` reads only body text. Grouped by it, a mail whose row has no `mail` part is `unknown (subject not read)`, not `(no subject)` |
 | `extension` | value, lower case, no dot | file | `File.extension` (the file node); none for a folder; `unknown` stored is unknown |
 | `size_bytes` | number, whole bytes | file | `Record.sizeInBytes`, else the file node's `sizeInBytes` (files written before the record held it); none for a folder (`File.isFile` false); unknown for a file with 0 or none stored |
 | `mime_type` | value, lower case | file | `Record.mimeType`; `application/unknown` or none stored is unknown |
@@ -298,7 +299,13 @@ list of them: assignee `ASSIGNED_TO`; reporter `REPORTED_BY`; creator
 editor `LAST_MODIFIED_BY`; shared_with `SHARED_WITH`; recipient
 `ADDRESSED_TO`; lead `LEAD_BY`; mentioned `MENTIONED_IN`; involved
 `INVOLVED_IN` (also asked as participant); commenter `COMMENTED_BY` (also
-asked as commented; see "Commenters" below). No role means any of them. A
+asked as commented; see "Commenters" below). A chat record (record type `MESSAGE`, a
+Slack run of messages) names every writer in it as author, so author holds one person
+everywhere but there (`record_people.holds_one_person`). A writer gets an edge only when they
+resolve to a person here: an app or bot, a user of another PipesHub organization, a writer past the
+per-record person limits, or one whose person node could not be written gets none, so on a chat record no author edge is
+unknown, never "no author" (`record_fields.writers_may_lack_edges`). A total counts records, and a
+group by author counts a record under each of its writers. No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -379,8 +386,8 @@ value means the record has none: a miss for any value or range, counted in
 `not`. So a ticket with no due date is never a possible match for "past
 due", and a negated condition that admits it says so ("3 with no due"),
 counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project)
-is not written, a derived field's input node is not written
+while its value cannot be known yet: its type node (ticket, deal, project,
+mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
 or the state category (said apart by raw status), or its type may hold one
@@ -607,7 +614,7 @@ there are.
   not judge a record (`unknown`), and when a match could be in a group that is not
   known: by organisation, a record whose classification has not succeeded; by
   person, a record with nobody in the role, unless its connector is known to
-  write the role; by either, every match when the request may not see people and
+  write the role (a chat record with no author edge counts even then: a writer can lack an edge); by either, every match when the request may not see people and
   companies; by a field or a month, a record whose value is not known (stored
   before the field was, no stored content state, its type's node not written
   yet, a status that maps to
@@ -628,7 +635,17 @@ there are.
   `unknown (not classified yet)`, `unknown (classification failed)` and
   `(no organization)` for classified records naming none. With at most one
   organisation a record, groups plus these add up to the total; a record
-  naming two organisations counts in both groups.
+  naming two organisations counts in both groups. For a field, a month or a role,
+  records known to hold none are `(no <name>)` and those whose value is not
+  known are apart, never merged: for a role (a chat record with no author edge,
+  a role its connector is not known to write) `unknown (<name> not known)`, and
+  for the commenter role `unknown (commenters not read)`; for a field or a month
+  (a field that can be not known and is not: a stored placeholder, a value every record has at its source) `unknown (<name> not stored)`;
+  for a source's attribute or a mail field not answered `unknown (<name> not read)`. A list field and state
+  category add `(no <name> kept)` for a type that keeps none and say
+  `unknown (<name> not stored)` (or `not stored or not read`); state category
+  also gives `no state category: status '<status>'` per raw status; a parent
+  grouping says `(no parent you can open)`.
 - When records not classified yet or failed outnumber the matches (over half
   of matches plus those), one line says the answer is mostly unknown and a
   classification pass would make it exact.
@@ -749,7 +766,7 @@ timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
 targetAt, completedAt, stateCategory, from the Project type node), `pullRequest`
-(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
+(status, stateCategory, labels, milestone, closedAt, mergedAt), the deal fields, `mail` (subject, from the Mail type node), `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's
@@ -881,7 +898,13 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   was read at the record's current source version (`valuesAsOf`,
   `sourceVersion`); a map written with the record holds both at once. A
   stale or never-read value is unknown: counted apart, never a match and
-  never missing. A record of another connector is outside the key: never
+  never missing. So is a value read before its key's type or cardinality
+  changed: each chunk's write stamps the catalog's type generation it read
+  before the source call (`"g<chunk>"` in `valuesAsOf`), and a key the
+  catalog retyped since (`type_gen` above the stamp, or no stamp) is
+  unknown on that record until it is read again
+  (`values_pass.connector_stale`, the one test the record query and the
+  projector share). A retyped key prunes nothing in the scan. A record of another connector is outside the key: never
   missing. A value from extraction answers only for keys that take one, and
   the total is then labelled `includes_extracted_values`. Claim maps never
   leave the engine: a row carries only the bound keys' values.

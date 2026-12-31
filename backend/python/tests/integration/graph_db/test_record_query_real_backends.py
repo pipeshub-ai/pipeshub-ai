@@ -557,7 +557,7 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "recordGroupId": g.gid(spec.group) if spec.group else None, "webUrl": f"https://example.test/{name}",
         "createdAt": spec.created, "updatedAt": spec.updated,
         "ticket": dict(spec.ticket) if spec.ticket else None, "deal": dict(spec.deal) if spec.deal else None,
-        "project": None, "pullRequest": None,
+        "project": None, "pullRequest": None, "mail": None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
         # Every seeded record is written at version 1, without a source's own fields or claims read from its text.
@@ -811,7 +811,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert set(by_key) == set(LIVE)
     for row in rows:
         assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
-                            "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
+                            "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
                             "commenterCount", "commenterEdges", "assigneeStated", "file", "sizeInBytes"}
@@ -3247,6 +3247,40 @@ async def test_the_commenter_backfill_stamps_are_read_per_connector_of_the_org(s
     assert stamps == {zendesk: 1, jira: None}
     assert await g.of(g.other).get_commenter_backfill_stamps(g.other, [zendesk]) == {}
     assert await g.graph.get_commenter_backfill_stamps(g.org, []) == {}
+
+
+@every_start
+async def test_a_mail_subject_is_read_from_the_mail_node_and_matched_whole_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    subject = "Quarterly Budget Review"
+
+    def mail(name: str, said: str | None, kind: RecordType = RecordType.MAIL) -> MailRecord:
+        return MailRecord(id=g.rid(name), org_id=g.org, external_record_id=g.rid(name), record_name=name,
+                          origin=OriginTypes.CONNECTOR, connector_name=JIRA, connector_id=g.app(JIRA), version=1,
+                          source_created_at=1, source_updated_at=1, extraction_status=ProgressStatus.COMPLETED.value,
+                          indexing_status=ProgressStatus.COMPLETED.value, record_group_id=g.gid("jira"),
+                          record_type=kind, subject=said)
+
+    names = {"mail-a": subject, "mail-b": subject.lower(), "mail-re": f"Re: {subject}", "mail-none": None}
+    await _add_to_jira(g, [mail("mail-a", subject), mail("mail-b", subject.lower(), RecordType.GROUP_MAIL),
+                           mail("mail-re", f"Re: {subject}"), mail("mail-none", None)], set(names))
+
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(
+        g.org, [*(g.rid(n) for n in names), g.rid("t1")]), pushdown=Pushdown())
+    by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
+    # A mail written with no subject stores an empty one.
+    assert {n: by_key[n]["mail"] for n in names} == {n: {"subject": s or ""} for n, s in names.items()}
+    assert by_key["t1"]["mail"] is None
+
+    async def told(*where: dict[str, Any]) -> tuple[Any, ...]:
+        r = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({"where": list(where), "limit": 10}),
+                                   window=2, deadline_seconds=120)
+        return r.total, sorted(row["record_id"].removeprefix(f"{g.org}-") for row in r.rows), r.unknown
+
+    assert await told({"field": "subject", "in": [subject.upper()]}) == (2, ["mail-a", "mail-b"], {})
+    assert await told({"field": "subject", "in": ["budget"]}) == (0, [], {})
+    mails = {"field": "record_type", "in": ["MAIL", "GROUP_MAIL"]}
+    assert await told(mails, {"field": "subject", "missing": True}) == (1, ["mail-none"], {})
 
 
 # ------------------------------------------------- Linear "No priority" rewrite

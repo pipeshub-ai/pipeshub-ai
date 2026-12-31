@@ -42,6 +42,7 @@ from app.models.entities import (
     CommentRecord,
     DealRecord,
     MailRecord,
+    MessageRecord,
     Person,
     ProjectRecord,
     PullRequestRecord,
@@ -56,7 +57,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from logging import Logger
 
-    from app.models.entities import Commenter, Record, User
+    from app.models.entities import Commenter, Record, SourcePerson, User
 
 # Edges per record. A mail to an all-hands list would otherwise write one
 # edge per member; past this the record links the first ones only.
@@ -73,6 +74,17 @@ SINGLE_PERSON_EDGES: frozenset[EntityRelations] = frozenset({
     EntityRelations.REPORTED_BY, EntityRelations.CREATED_BY, EntityRelations.AUTHORED_BY,
     EntityRelations.LAST_MODIFIED_BY, EntityRelations.LEAD_BY,
 })
+# Record types that hold several writers' content: a chat record is a run of messages, each with its own writer, so
+# every writer is an author of it.
+MULTI_AUTHOR_RECORD_TYPES: frozenset[str] = frozenset({RecordType.MESSAGE.value})
+
+
+def holds_one_person(edge_type: EntityRelations, record_type: object) -> bool:
+    """Whether a record of ``record_type`` names at most one person in ``edge_type``."""
+    if edge_type is EntityRelations.AUTHORED_BY and getattr(record_type, "value", record_type) in MULTI_AUTHOR_RECORD_TYPES:
+        return False
+    return edge_type in SINGLE_PERSON_EDGES
+
 
 # (connector, record type, edge) a connector writes for some of its records only: the source tells the role on some
 # records and not others, and a record it did not tell keeps no edge (``Record.people_unknown``). Once one record has
@@ -235,6 +247,17 @@ def _mail_links(mail: MailRecord) -> list[PersonLink]:
     ]
 
 
+@_links_for(MessageRecord)
+def _message_links(message: MessageRecord) -> list[PersonLink]:
+    return [
+        PersonLink(EntityRelations.AUTHORED_BY, email=person.email, source_id=person.source_id,
+                   source_timestamp=message.source_created_at, display_name=person.display_name,
+                   is_account_id=person.is_account_id)
+        for person in message.authors or []
+        if person.identifiable
+    ]
+
+
 @_links_for(CommentRecord)
 def _comment_links(comment: CommentRecord) -> list[PersonLink]:
     return [PersonLink(EntityRelations.AUTHORED_BY, source_id=comment.author_source_id,
@@ -243,12 +266,27 @@ def _comment_links(comment: CommentRecord) -> list[PersonLink]:
 
 @_links_for(PullRequestRecord)
 def _pull_request_links(pr: PullRequestRecord) -> list[PersonLink]:
+    if pr.author_person is not None or pr.assignee_people is not None or pr.reviewer_people is not None:
+        return [
+            *_people_links(EntityRelations.CREATED_BY, [pr.author_person] if pr.author_person else [],
+                           pr.source_created_at),
+            *_people_links(EntityRelations.ASSIGNED_TO, pr.assignee_people or [], pr.source_updated_at),
+            *_people_links(EntityRelations.REVIEWED_BY, pr.reviewer_people or [], pr.source_updated_at),
+        ]
     return [
         PersonLink(EntityRelations.CREATED_BY, email=pr.creator_email, source_timestamp=pr.source_created_at),
         *(PersonLink(EntityRelations.ASSIGNED_TO, email=a, source_timestamp=pr.source_updated_at)
           for a in pr.assignee_email or []),
         *(PersonLink(EntityRelations.REVIEWED_BY, email=r, source_timestamp=pr.source_updated_at)
           for r in pr.review_email or []),
+    ]
+
+
+def _people_links(role: EntityRelations, people: list[SourcePerson], timestamp: int | None) -> list[PersonLink]:
+    return [
+        PersonLink(role, email=person.email, source_id=person.source_id, source_timestamp=timestamp,
+                   display_name=person.display_name, is_account_id=person.is_account_id)
+        for person in people if person.identifiable
     ]
 
 
@@ -446,6 +484,11 @@ class _PersonResolver:
         return self._must_propagate(exc) or is_programming_error(exc) or self._store.is_transient_error(exc) is True
 
 
+def _authors_unread(record: Record) -> bool:
+    """A chat record saved without reading who wrote it (``MessageRecord.authors`` None): its author edges stay."""
+    return isinstance(record, MessageRecord) and record.authors is None and record.authored_by is None
+
+
 def _rejects_edge_type(exc: Exception) -> bool:
     """The store refused the edges by schema, as an older pod's edge-type enum does during a rolling deploy."""
     return isinstance(exc, SchemaValidationError) or getattr(exc, "error_num", None) == _ARANGO_SCHEMA_VIOLATION or "schema" in str(exc).lower()
@@ -492,6 +535,7 @@ async def link_record_people(
     keep = list(dict.fromkeys([
         *record.people_unknown, *([EntityRelations.SHARED_WITH.value] if record.shared_with is None else []),
         *([EntityRelations.COMMENTED_BY.value] if commenters is None else []),
+        *([EntityRelations.AUTHORED_BY.value] if _authors_unread(record) else []),
     ]))
     links = [link for link in person_links(record) if link.edge_type.value not in keep]
     if not links and not may_have_edges and not isinstance(record, LINKED_RECORD_TYPES) and commenters is None:
@@ -521,7 +565,7 @@ async def link_record_people(
             commenter_targets[resolver.identity(link)] = target
         if target is None or (*target, link.edge_type.value) in seen:
             continue
-        if link.edge_type in SINGLE_PERSON_EDGES:
+        if holds_one_person(link.edge_type, record.record_type):
             if link.edge_type in held:
                 second_in_one_person_role += 1
                 continue
@@ -586,6 +630,32 @@ def commenters_only(record: Record, commenters: list[Commenter], *, unlinked: in
     return record.model_copy(update={
         "commenters": commenters, "commenters_unlinked": unlinked, "people_unknown": others, "shared_with": None,
     })
+
+
+def stored_people(record: Record) -> tuple[Record, list[str]]:
+    """``record``, rebuilt from what is stored on its node, as ``link_record_people`` may write it, and the pull
+    request roles it cannot rebuild.
+
+    The person fields (``authored_by``, ``created_by``, ``owners``, a pull request's ``author_person``, ...) are not
+    stored, so a rebuilt record names nobody in the roles they filled. A missing value is not an absence: a role the
+    stored fields name nobody in keeps its edges, and so does a pull request role whose stored names outnumber its
+    stored emails, since a source that shows no emails linked those people by account id."""
+    named = {link.edge_type.value for link in person_links(record) if any(_PersonResolver.identity(link))}
+    unrebuilt = _unrebuilt_pull_request_roles(record) if isinstance(record, PullRequestRecord) else []
+    kept = [role.value for role in EntityRelations if role.value not in named or role.value in unrebuilt]
+    return record.model_copy(update={"people_unknown": list(dict.fromkeys([*record.people_unknown, *kept]))}), unrebuilt
+
+
+def _unrebuilt_pull_request_roles(pr: PullRequestRecord) -> list[str]:
+    return [
+        role.value for role, names, emails in (
+            (EntityRelations.CREATED_BY, [pr.creator_name] if pr.creator_name else [],
+             [pr.creator_email] if pr.creator_email else []),
+            (EntityRelations.ASSIGNED_TO, pr.assignee or [], pr.assignee_email or []),
+            (EntityRelations.REVIEWED_BY, pr.review_name or [], pr.review_email or []),
+        )
+        if len(names) > len(emails)
+    ]
 
 
 def commenter_count(
