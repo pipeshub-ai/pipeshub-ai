@@ -349,6 +349,10 @@ async def run_worker(
     # Every run, lease renewal and tool call here shares this loop: a step that holds it is logged, with its stack when long.
     loop_lag_monitor = loop_lag_monitor_from_env(logger, "harness")
     memory_tasks: tuple[asyncio.Task[object], ...] = ()
+    # A run answers a person: indexing steps back on the model it uses.
+    from app.services.llm_gateway.chat_presence import bind_and_watch_chat
+
+    chat_watch = await bind_and_watch_chat(services.config_service(), logger)
     try:
         if loop_lag_monitor is not None:
             _ = loop_lag_monitor.start()
@@ -391,6 +395,8 @@ async def run_worker(
             # After the claimer: the runs it drained have recorded their spend.
             await usage.stop()
         finally:
+            if chat_watch is not None:
+                await chat_watch.close()
             # Watched through the drain, when the last runs still share the loop; stopped even when the drain
             # raises or is cancelled, or the watchdog thread would outlive the loop.
             if loop_lag_monitor is not None:

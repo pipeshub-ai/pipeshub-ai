@@ -1247,11 +1247,11 @@
       "sourceDeleted": "Questa risposta è nascosta perché l'assistente ha letto per darla una fonte che nel frattempo è stata eliminata. Chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
       "lostReader": "Questa risposta è nascosta perché ha usato una fonte a cui non hai accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve.",
       "notTheirs": {
-        "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai.",
+        "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai. Fai tu la domanda per ottenere una risposta da ciò che puoi aprire.",
         "agent": "Questa risposta è nascosta perché ha usato un agente che non puoi usare.",
         "deleted": "Questa risposta è nascosta perché una fonte che ha usato è stata eliminata.",
         "stopped": "La persona che ha chiesto ha interrotto questa risposta.",
-        "sourcesNotKnown": "Non tutti in questa chat possono vedere questa risposta, perché le sue fonti non sono note."
+        "sourcesNotKnown": "Non tutti in questa chat possono vedere questa risposta, perché le sue fonti non sono note. Fai tu la domanda per ottenere una risposta da ciò che puoi aprire."
       },
       "unconfirmed": "Non è stato possibile verificare il tuo accesso alle fonti usate da questa risposta, quindi per ora è nascosta. Riprova tra un momento.",
       "askAgain": "Chiedi di nuovo"
@@ -5654,6 +5654,7 @@
         "recordHint": "Cerca per nome o incolla l'ID di un elemento. La ricerca mostra solo gli elementi che puoi aprire.",
         "recordSearching": "Ricerca in corso...",
         "recordSearchFailed": "La ricerca non ha funzionato. Puoi comunque incollare l'ID di un elemento.",
+        "recordNoneReadable": "Tu non puoi aprire nulla in questo connettore, quindi non ci sono elementi tra cui scegliere. Di solito significa che il tuo account nell'origine non è collegato. Per controllare qualcuno, chiedi a una persona che può aprire l'elemento il suo link in PipesHub e incolla qui l'ID dell'elemento contenuto in quel link.",
         "recordNoMatches": "Nessun elemento che puoi aprire corrisponde. Puoi comunque incollare l'ID di un elemento.",
         "recordMatches": "Elementi corrispondenti",
         "check": "Verifica",
@@ -5758,6 +5759,13 @@
           "fix": "Soluzione: concedi all'account di sincronizzazione {{permission}} in {{vendor}}, poi scegli Sync now.",
           "showAll": "Mostra altri {{count}}",
           "warningNoContainer": "Alcuni elementi sono nascosti perché l'account di sincronizzazione non può leggerne le autorizzazioni.",
+          "people_one": "Non è stato possibile collegare {{count}} persona di GitHub, perché GitHub non mostra il suo indirizzo email. Non vede nulla di questo connettore.",
+          "people_many": "Non è stato possibile collegare {{count}} di persone di GitHub, perché GitHub non mostra il loro indirizzo email. Non vedono nulla di questo connettore.",
+          "people_other": "Non è stato possibile collegare {{count}} persone di GitHub, perché GitHub non mostra il loro indirizzo email. Non vedono nulla di questo connettore.",
+          "peopleNames": "Nomi su GitHub: {{names}}",
+          "peopleNamesFirst": "I primi {{shown}} nomi su GitHub: {{names}}",
+          "peopleFix": "Soluzione: verifica il dominio della tua azienda nell'organizzazione GitHub e connettiti con l'account di un proprietario dell'organizzazione. Oppure chiedi a ogni persona di mostrare un indirizzo email nel proprio profilo GitHub; per i collaboratori esterni è l'unico modo. Deve essere l'indirizzo che usa in PipesHub, e può volerci un giorno prima che venga rilevato.",
+          "peopleUnread": "L'ultima sincronizzazione non è riuscita a leggere tutte le persone di GitHub, quindi altre potrebbero non essere collegate senza essere indicate qui. La prossima sincronizzazione riprova. Se questo avviso rimane, connettiti con l'account di un proprietario dell'organizzazione.",
           "rebuild": "L'indice delle autorizzazioni di questo connettore deve essere ricostruito completamente. Fino ad allora la ricerca verifica ogni risultato, quindi nulla viene nascosto.",
           "unfinished": "Una modifica alle autorizzazioni non è stata completata correttamente. Chiedi a chi gestisce PipesHub di controllare l'indice delle autorizzazioni di questo connettore.",
           "stale": "Alcuni elementi non sono stati verificati dalla ricerca più veloce e vengono trovati invece dalla ricerca classica.",

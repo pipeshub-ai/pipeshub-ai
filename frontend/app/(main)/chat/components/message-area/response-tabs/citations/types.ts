@@ -17,6 +17,8 @@ export interface CitationData {
   citationId: string;
   /** The cited text content / snippet */
   content: string;
+  /** What the cited text is, e.g. "text", "code" or "listed_facts"; absent on older saved answers */
+  blockType?: string;
   /** The `[N]` number that appears in the answer markdown */
   chunkIndex: number;
   /** Record (file/document) ID */

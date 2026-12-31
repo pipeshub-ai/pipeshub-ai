@@ -505,8 +505,7 @@ export class DocTable {
     const changed = docs.filter(
       (d) => held.get(sourceKey(d)) !== digest(d.doc),
     );
-    for (let i = 0; i < changed.length; i += 500)
-      await mongo.replace(s.collection, changed.slice(i, i + 500));
+    const inTheWay = await mongo.replace(s.collection, changed, docs);
     const keep = new Set(docs.map(sourceKey));
     const gone: Array<{ id: string; oid: boolean }> = [];
     for (const key of held.keys())
@@ -516,7 +515,7 @@ export class DocTable {
     return {
       written: changed.length,
       unchanged: docs.length - changed.length,
-      removed,
+      removed: inTheWay + removed,
     };
   }
 
