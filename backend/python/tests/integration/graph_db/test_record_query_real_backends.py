@@ -49,6 +49,10 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.base.data_processor import commenters as commenters_module
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTERS_BACKFILL_VERSION,
+)
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.exceptions.graph_db_exceptions import GraphWriteError
 from app.models.entities import (
@@ -71,6 +75,7 @@ from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
 from app.modules.retrieval.record_query import extensions, paging
 from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
+    _commenters_not_all_read,
     prune_walk,
     run_record_query,
 )
@@ -80,6 +85,7 @@ from app.modules.retrieval.record_query.evaluate import (
     tally,
 )
 from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
 from app.modules.retrieval.record_query.pushdown import (
     Pushdown,
     PushedFacts,
@@ -3247,6 +3253,71 @@ async def test_the_commenter_backfill_stamps_are_read_per_connector_of_the_org(s
     assert stamps == {zendesk: 1, jira: None}
     assert await g.of(g.other).get_commenter_backfill_stamps(g.other, [zendesk]) == {}
     assert await g.graph.get_commenter_backfill_stamps(g.org, []) == {}
+
+
+async def _mark_commenters_partial(g: Graph, marked: dict[str, bool]) -> None:
+    await g.graph.batch_update_nodes([{"id": g.rid(n), "commentersPartial": v} for n, v in marked.items()], C.RECORDS.value)
+
+
+async def test_a_scan_of_marked_records_returns_those_of_the_org_alone(seeded: Graph) -> None:
+    g = seeded
+    await _mark_commenters_partial(g, {"t2": True, "t4": True, "t1": False, "f1": True})
+    if g.store != "postgres":      # another org's record, written by this org's provider; PostgreSQL keeps orgs apart by partition
+        await g.graph.batch_update_nodes([{"id": g.rid("foreign"), "commentersPartial": True}], C.RECORDS.value)
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=sorted(g.connectors.values()), pushdown=Pushdown(commenters_partial=True, record_types=["TICKET"]),
+        scan_cap=10, timeout_seconds=30)
+    assert {k.id for k in found.keys} == {g.rid("t2"), g.rid("t4")} and not found.capped
+    none = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[g.connectors[JIRA]], pushdown=Pushdown(commenters_partial=True, record_types=["TICKET"]),
+        scan_cap=10, timeout_seconds=30)
+    assert none.keys == []
+
+
+def _writer_context(g: Graph) -> EntityAccessContext:
+    return EntityAccessContext(
+        org_id=g.org, user_key=g.nid("ann"), app_level_app_ids=frozenset(),
+        record_level_app_ids=frozenset(g.connectors.values()), record_group_ids=frozenset(),
+        app_names={key: c.value for c, key in g.connectors.items()},
+        app_types={key: c.value for c, key in g.connectors.items()},
+    )
+
+
+async def test_a_named_person_is_at_least_only_while_a_marked_record_they_could_count_is_readable(
+    seeded: Graph, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    g = seeded
+    monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({ZENDESK, JIRA}))
+    for app in (g.connectors[ZENDESK], g.connectors[JIRA]):
+        await _set_node_state(g, app, commentersBackfilled=COMMENTERS_BACKFILL_VERSION)
+    context = _writer_context(g)
+    named = RecordQuery.model_validate({"where": [{"person": {"ids": [g.nid("bob")]}}]})
+    in_jira = RecordQuery.model_validate({"where": [{"person": {"role": "commenter", "ids": [g.nid("bob")]}},
+                                                    {"field": "source", "in": ["jira"]}]})
+    # The writers alone: a source in scope that does not write commenters keeps the line in the commenter role.
+    apps = sorted([g.connectors[ZENDESK], g.connectors[JIRA]])
+
+    async def note(query: RecordQuery) -> list[str]:
+        return await _commenters_not_all_read(g.graph, context, query, apps, deadline=clock.monotonic() + 30)
+
+    # Nothing marked: exact.
+    await _mark_commenters_partial(g, {"t1": False, "t3": False, "t4": False, "t5": False})
+    assert await note(named) == []
+    # Marked, but the asker cannot open it: nothing about it is said.
+    await _mark_commenters_partial(g, {"t2": True})
+    assert await note(named) == []
+    # A marked record the asker can open, in scope: at least.
+    await _mark_commenters_partial(g, {"t4": True})
+    assert await note(named) == [COMMENTERS_NOT_ALL_READ]
+    # Out of scope (another source): exact.
+    assert await note(in_jira) == []
+    # Before a writer's stamp is at this version: at least, with nothing marked.
+    await _mark_commenters_partial(g, {"t4": False})
+    await _set_node_state(g, g.connectors[JIRA], commentersBackfilled=COMMENTERS_BACKFILL_VERSION - 1)
+    assert await note(in_jira) == [COMMENTERS_NOT_ALL_READ]
+    # Another role never carries the line.
+    assignee = RecordQuery.model_validate({"where": [{"person": {"role": "assignee", "ids": [g.nid("bob")]}}]})
+    assert await note(assignee) == []
 
 
 @every_start

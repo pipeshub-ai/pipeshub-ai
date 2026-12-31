@@ -12,16 +12,20 @@ import logging
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
+from tests.support.in_memory_config import InMemoryConfigService
+
 from app.config.constants.arangodb import CollectionNames, Connectors, OriginTypes
 from app.connectors.core.base.data_processor import commenters as commenters_module
-from app.connectors.core.base.data_processor.commenters import COMMENTER_COUNT_FIELD
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
+    COMMENTERS_PARTIAL_FIELD,
+)
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_processor.record_people import link_record_people
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.models.entities import Commenter, RecordType, SourcePerson, TicketRecord
-from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -115,3 +119,52 @@ async def check_commenters_only_write(
     await proc.link_record_commenters(ticket(org, synced=False, commenters=None), [Commenter(email=f"cat@{org}.test")])
     assert await edges(record_id) == [(f"{org}-ann", "ASSIGNED_TO"), (f"{org}-bob", "SHARED_WITH")]
     assert await count() == 0
+
+
+async def check_commenters_partial_marks(
+    provider: Any,  # noqa: ANN401
+    org: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``commentersPartial`` as each path leaves it on the stored record: set when a writer creates a ticket, kept by an
+    upsert that does not carry it (a build before the field) and by a write that did not read commenters, settled by a
+    commenters write, and settled from the stored count and edges by the backfill's pass."""
+    monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({Connectors.JIRA}))
+    store = GraphDataStore(logger, provider)
+    proc = processor(provider, org)
+    record_id = f"{org}-t1"
+
+    async def mark() -> object:
+        doc = await provider.get_document(record_id, CollectionNames.RECORDS.value)
+        return (doc or {}).get(COMMENTERS_PARTIAL_FIELD)
+
+    await provider.batch_upsert_records([ticket(org, synced=True, commenters=None)])
+    assert await mark() is None
+    async with store.transaction() as tx:
+        await link_record_people(ticket(org, synced=True, commenters=None), tx, logger, may_have_edges=False)
+    assert await mark() is True
+
+    # An upsert that does not name the field, and a sync that did not read the comments, leave it as stored.
+    await provider.batch_upsert_records([ticket(org, synced=True, commenters=None)])
+    assert await mark() is True
+    async with store.transaction() as tx:
+        await link_record_people(ticket(org, synced=True, commenters=None), tx, logger)
+    assert await mark() is True
+
+    # Every commenter linked: whole. One the text shows without a name: partial again.
+    await proc.link_record_commenters(ticket(org, synced=False, commenters=None),
+                                      [Commenter(email=f"cat@{org}.test"), Commenter(email=f"dan@{org}.test")])
+    assert await mark() is False
+    await proc.link_record_commenters(ticket(org, synced=False, commenters=None), [Commenter(email=f"cat@{org}.test")],
+                                      unlinked=1)
+    assert await mark() is True
+
+    # The backfill's settling reads the stored count against the store's commenter edges (one: cat).
+    await provider.batch_update_nodes([{"id": record_id, COMMENTER_COUNT_FIELD: 1}], CollectionNames.RECORDS.value)
+    await proc.settle_commenters_partial([record_id, f"{org}-absent"])
+    assert await mark() is False
+    await provider.batch_update_nodes([{"id": record_id, COMMENTER_COUNT_FIELD: 4}], CollectionNames.RECORDS.value)
+    await proc.settle_commenters_partial([record_id])
+    assert await mark() is True
+    await proc.mark_commenters_partial([record_id])
+    assert await mark() is True

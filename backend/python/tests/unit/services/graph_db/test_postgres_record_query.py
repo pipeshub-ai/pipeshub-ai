@@ -73,8 +73,28 @@ def test_the_seed_of_records_not_classified_yet_asks_for_an_order_only_its_index
     # and filter (a PostgreSQL 17 run did, with the statistics of a first sync). ucs_basic order is given by no index whose predicate the seed's conditions imply but its own.
     assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._UNDECIDED_SEED), pg._UNDECIDED_SEED
     same_order = {name for name, ix in _online_indexes().items() if ix["table"] == "graph.nodes" and ix["cols"] == "org_id, (id COLLATE ucs_basic)"}
-    assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent"}
+    assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent", "nodes_record_commenters_partial"}
     assert "refreshIntentId' IS NOT NULL" in _online_indexes()["nodes_record_refresh_intent"]["where"]      # a condition the seed does not state
+    assert "commentersPartial" in _online_indexes()["nodes_record_commenters_partial"]["where"] and "commentersPartial" not in pg._UNDECIDED_SEED
+
+
+def test_the_seed_of_marked_records_is_spelled_as_its_index_and_asks_for_its_order() -> None:
+    # The planner takes the partial index only for a condition that implies its predicate; row-level security keeps every other document condition out.
+    ix = _online_indexes()["nodes_record_commenters_partial"]
+    kind, marked = ix["where"].split(" AND ", 1)
+    assert (kind, ix["table"], ix["cols"]) == ("coll = 'records'", "graph.nodes", "org_id, (id COLLATE ucs_basic)")
+    assert marked.replace("doc->", "r.doc->") == pg._COMMENTERS_PARTIAL
+    assert pg._COMMENTERS_PARTIAL in pg._COMMENTERS_PARTIAL_SEED and "r.coll = 'records'" in pg._COMMENTERS_PARTIAL_SEED
+    assert re.search(r"ORDER BY r\.id COLLATE ucs_basic LIMIT \$2\s*$", pg._COMMENTERS_PARTIAL_SEED), pg._COMMENTERS_PARTIAL_SEED
+    # No aggregate beside the ORDER BY of its own level (PostgreSQL refuses one without a GROUP BY).
+    assert not re.search(r"\b(count|sum|max|min|array_agg)\s*\(", pg._COMMENTERS_PARTIAL_SEED, re.IGNORECASE)
+
+
+def test_the_marked_records_go_down_as_a_condition_too() -> None:
+    p = Params([ORG, None, None, None])
+    where = pg._conditions(Pushdown(commenters_partial=True, record_types=["TICKET"]), p, ["app"], None, None)
+    assert where is not None and pg._COMMENTERS_PARTIAL in where
+    assert pg._COMMENTERS_PARTIAL not in (pg._conditions(Pushdown(record_types=["TICKET"]), Params([ORG, None, None, None]), ["app"], None, None) or "")
 
 
 def test_the_index_the_seed_no_longer_reads_is_dropped() -> None:
@@ -301,3 +321,10 @@ async def test_a_walk_stops_between_two_levels_when_the_time_is_up_and_says_so()
     store = _Slow(step=8.0)
     found = await store.candidates(walk, 22)
     assert (store.sent.count("walk"), found.walk_capped) == (3, False)
+
+
+def test_a_scan_of_marked_records_starts_from_their_index() -> None:
+    from tests.unit.services.graph_db.record_query_statements import sent_statements
+
+    tags = set(sent_statements().values())
+    assert "graph.record_query_seed_commenters_partial" in tags

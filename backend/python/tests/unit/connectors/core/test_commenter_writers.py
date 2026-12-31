@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from tests.support.log_capture import assert_text_free, failure_line
 
 from app.config.constants.arangodb import Connectors, EntityRelations, OriginTypes
 from app.connectors.core.base.data_processor import (
@@ -19,7 +20,10 @@ from app.connectors.core.base.data_processor.commenter_backfill import (
     CommenterBackfill,
     CommentersRead,
 )
-from app.connectors.core.base.data_processor.commenters import COMMENTER_COUNT_FIELD
+from app.connectors.core.base.data_processor.commenters import (
+    COMMENTER_COUNT_FIELD,
+    COMMENTERS_PARTIAL_FIELD,
+)
 from app.connectors.core.base.data_processor.record_people import (
     commenters_only,
     link_record_people,
@@ -31,7 +35,6 @@ from app.models.entities import (
     SourcePerson,
     TicketRecord,
 )
-from tests.support.log_capture import assert_text_free, failure_line
 
 COMMENTED_BY = EntityRelations.COMMENTED_BY.value
 LOG = logging.getLogger("test.commenter.writers")
@@ -75,7 +78,10 @@ async def test_a_commenters_only_write_keeps_every_other_person_edge_as_stored()
     keep = set(call.kwargs["keep_edge_types"])
     assert keep == {e.value for e in EntityRelations} - {COMMENTED_BY}
     assert [e["edgeType"] for e in call.args[-1]] == [COMMENTED_BY]
-    assert store.batch_update_nodes.await_args.args[0] == [{"id": "rec-1", COMMENTER_COUNT_FIELD: 3}]
+    # Marked before the edges, then settled with the count: two people the text shows without a name have no edge.
+    marked, settled = (c.args[0] for c in store.batch_update_nodes.await_args_list)
+    assert marked == [{"id": "rec-1", COMMENTERS_PARTIAL_FIELD: True}]
+    assert settled == [{"id": "rec-1", COMMENTER_COUNT_FIELD: 3, COMMENTERS_PARTIAL_FIELD: True}]
 
 
 def _processor(stamped: bool = False, pages: list[list[Record]] | None = None, counted: set[str] | None = None) -> MagicMock:
@@ -84,6 +90,8 @@ def _processor(stamped: bool = False, pages: list[list[Record]] | None = None, c
     processor.mark_commenters_backfilled = AsyncMock()
     processor.link_record_commenters = AsyncMock()
     processor.records_with_commenter_count = AsyncMock(side_effect=lambda ids: {i for i in ids if i in (counted or set())})
+    processor.settle_commenters_partial = AsyncMock()
+    processor.mark_commenters_partial = AsyncMock()
     remaining = list(pages or [])
 
     async def page(connector_id: str, status: object, limit: int | None = None, after_key: str | None = None) -> list:
@@ -366,3 +374,72 @@ async def test_a_bulk_reader_keeps_one_read_per_page() -> None:
     read = AsyncMock(side_effect=lambda records: {r.id: CommentersRead([]) for r in records})
     run = await _backfill(processor, read, _Cursor()).run()
     assert read.await_count == 1 and run.written == 3 and run.done
+
+
+async def test_the_pass_settles_counted_records_from_the_store_and_marks_the_rest_before_reading_them() -> None:
+    # Version 2: every record the pass meets ends with its mark set, so a stamp at 2 covers the marks too.
+    assert commenters_module.COMMENTERS_BACKFILL_VERSION == 2
+    order: list[str] = []
+    processor = _processor(pages=[[_rec("a"), _rec("b"), _rec("c", RecordType.FILE)]], counted={"a"})
+    processor.settle_commenters_partial = AsyncMock(side_effect=lambda ids: order.append(f"settle:{ids}"))
+    processor.mark_commenters_partial = AsyncMock(side_effect=lambda ids: order.append(f"mark:{ids}"))
+
+    async def read(records: list[Record]) -> dict:
+        order.append(f"read:{[r.id for r in records]}")
+        return {r.id: CommentersRead([]) for r in records}
+
+    assert (await _backfill(processor, AsyncMock(side_effect=read), _Cursor()).run()).done
+    # The counted record is settled without a source call; the owed one is marked before it is read; a file is neither.
+    assert order == ["settle:['a']", "mark:['b']", "read:['b']"]
+
+
+async def test_a_record_the_reader_cannot_settle_stays_marked() -> None:
+    processor = _processor(pages=[[_rec("a"), _rec("b")]])
+    read = AsyncMock(return_value={"a": SETTLED})
+    await _backfill(processor, read, _Cursor()).run()
+    processor.mark_commenters_partial.assert_awaited_once_with(["a", "b"])
+    # Neither was written, so neither mark is cleared; b was left unread and the pass will start again.
+    processor.link_record_commenters.assert_not_awaited()
+
+
+async def test_the_processor_settles_a_counted_record_from_its_commenter_edges() -> None:
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+
+    graph = MagicMock()
+    graph.get_nodes_by_field_in = AsyncMock(return_value=[
+        {"_key": "whole", COMMENTER_COUNT_FIELD: 2}, {"_key": "capped", COMMENTER_COUNT_FIELD: 3},
+        {"_key": "unread"}, {"_key": "flag", COMMENTER_COUNT_FIELD: True},
+    ])
+    edges = {
+        "records/whole": [{"edgeType": COMMENTED_BY, "_to": "users/u-1"}, {"edgeType": COMMENTED_BY, "_to": "people/p-1"},
+                          {"edgeType": "ASSIGNED_TO", "_to": "users/u-1"}],
+        "records/capped": [{"edgeType": COMMENTED_BY, "_to": "users/u-1"}, {"edgeType": COMMENTED_BY, "_to": "users/u-2"}],
+    }
+    graph.get_edges_from_node = AsyncMock(side_effect=lambda node, _coll, **_: edges[node])
+    graph.batch_update_nodes = AsyncMock(return_value=True)
+    fake = MagicMock()
+    fake.data_store_provider.graph_provider = graph
+    await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["whole", "capped", "unread", "flag"])
+    assert graph.batch_update_nodes.await_args.args == (
+        [{"id": "whole", COMMENTERS_PARTIAL_FIELD: False}, {"id": "capped", COMMENTERS_PARTIAL_FIELD: True}], "records")
+    assert all(c.kwargs == {"raise_on_error": True} for c in graph.get_edges_from_node.await_args_list)
+
+
+async def test_a_failed_edge_read_or_a_refused_mark_raises() -> None:
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+    from app.exceptions.graph_db_exceptions import GraphWriteError
+
+    graph = MagicMock()
+    graph.get_nodes_by_field_in = AsyncMock(return_value=[{"_key": "a", COMMENTER_COUNT_FIELD: 1}])
+    graph.get_edges_from_node = AsyncMock(side_effect=RuntimeError("graph down"))
+    fake = MagicMock()
+    fake.data_store_provider.graph_provider = graph
+    with pytest.raises(RuntimeError):
+        await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["a"])
+    graph.batch_update_nodes = AsyncMock(return_value=False)
+    with pytest.raises(GraphWriteError):
+        await DataSourceEntitiesProcessor.mark_commenters_partial(fake, ["a"])

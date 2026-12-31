@@ -11,10 +11,12 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from tests.support import it_backends
 
 from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db.record_commenters_support import (
     check_commenters_only_write,
+    check_commenters_partial_marks,
     users,
 )
 from tests.integration.graph_db.test_record_graph_write_concurrency import (
@@ -25,7 +27,6 @@ from tests.integration.graph_db.test_record_people_real_backends import (
     _cleanup,
     _edges,
 )
-from tests.support import it_backends
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -61,3 +62,16 @@ async def test_a_commenters_only_write_replaces_commenters_and_keeps_every_other
     await provider.batch_upsert_nodes([{k: v for k, v in u.items() if k != "_key"} for u in users(org)],
                                       CollectionNames.USERS.value)
     await check_commenters_only_write(provider, org, lambda rid: _edges(provider, rid), monkeypatch)
+
+
+async def test_the_commenters_partial_mark_is_set_kept_and_settled(
+    backend: tuple[Any, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider, org = backend
+    await provider.ensure_schema()
+    await provider.batch_upsert_nodes(
+        [{"id": org, "accountType": "enterprise", "isActive": True}], CollectionNames.ORGS.value,
+    )
+    await provider.batch_upsert_nodes([{k: v for k, v in u.items() if k != "_key"} for u in users(org)],
+                                      CollectionNames.USERS.value)
+    await check_commenters_partial_marks(provider, org, monkeypatch)
