@@ -318,7 +318,11 @@ their writers only as involved. `backfill_chat_authors` copies those members to
 author, page by page and with no call to the source, on every chat record that has
 no author edge yet, and stamps the connector (`chatAuthorsVersion`) with its last
 page. The Slack connectors start it beside each sync. Until the stamp is there, an
-author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`). No role means any of them. A
+author question over the connector says "at least" (`policy.CHAT_AUTHORS_NOT_ALL_READ`), except one the copy can
+make false: "nobody wrote it" or an author condition under `not` counts records a copied author takes out, so it says
+"not exact" and is no lower bound (`policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND`); a count of it that also stops early
+is never shown as "at least" either (`policy.NO_LOWER_BOUND`). The stamps are read in a share of the question's
+deadline, and one not read in time is read as not stamped. No role means any of them. A
 question that means either of two roles ("who wrote it": creator or author)
 says so with `any_of`. `find_records_by_person` takes the same roles, in the
 same order. `MENTIONED_IN` and
@@ -333,10 +337,14 @@ person branch), so the two never disagree on one edge.
 
 A chat record's channel fields are read from its channel, the record group named by its `rootRecordGroupId`. Both
 Slack connectors decide them with one function each (`slack/common/channel_fields.py`) from the conversation object:
-the kind by `is_im`, then `is_mpim`, then `is_private`, else PUBLIC; the sharing as EXTERNAL when `is_ext_shared`,
+the kind by `is_im`, then `is_mpim`, then `is_private` (PRIVATE when true), PUBLIC when `is_private` is false or
+`is_channel` is true, and left out (unknown) otherwise; the sharing as EXTERNAL when `is_ext_shared`,
 ORG when `is_org_shared`, NONE when `is_shared` is false, and left out otherwise. A channel group stored before they
 were read holds neither, so its records are unknown for both, and a save of the group that did not read them leaves
-them as they were (every store merges a group update). A question that names one scans chat messages only.
+them as they were (every store merges a group update). Only a chat record carries them: an attachment's root group is
+its channel too, and it reads neither. A top-level condition, grouping or aggregate on either field scans chat
+messages only, unless the question names a record type anywhere; a condition nested in `not`, `any_of` or `all_of`
+does not narrow the scan (`pushdown._fields_that_narrow`).
 
 **A person is an email.** A human can be several graph nodes: one `users`
 node per account and, for someone outside the org, a `person` node that
