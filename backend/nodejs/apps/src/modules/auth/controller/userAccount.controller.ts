@@ -15,6 +15,7 @@ import {
   forOrg,
   inAccountOrg,
 } from '../../../libs/context/orgContext';
+import { sendMailInBackground } from '../utils/backgroundMail';
 import { generateOtp } from '../utils/generateOtp';
 
 import { passwordValidator } from '../utils/passwordValidator';
@@ -1029,7 +1030,7 @@ export class UserAccountController {
           reason: 'account_disabled',
         });
       } else if (user.statusCode === 200 && account) {
-        await this.sendForgotPasswordEmail(account);
+        await sendMailInBackground(() => this.sendForgotPasswordEmail(account));
         audit('auth.password_reset.request', {
           actor: idOf(account._id),
           org: idOf(account.orgId),
@@ -1595,8 +1596,8 @@ export class UserAccountController {
         },
       );
     };
-    this.mailService
-      .sendMail({
+    sendMailInBackground(() =>
+      this.mailService.sendMail({
         emailTemplateType: 'loginWithOTP',
         initiator: {
           jwtAuthToken: mailJwtGenerator(email, this.config.scopedJwtSecret),
@@ -1609,7 +1610,8 @@ export class UserAccountController {
           orgName: org?.shortName || org?.registeredName,
           otp: otp,
         },
-      })
+      }),
+    )
       .then((result) => {
         if (result.statusCode !== 200) {
           this.logger.warn("The sign-in code email couldn't be sent", {
