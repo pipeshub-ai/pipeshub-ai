@@ -21,7 +21,7 @@ def _field(name: str, store: Store) -> RecordField:
 
 def test_a_second_field_with_a_taken_name_is_refused() -> None:
     with pytest.raises(ValueError, match="has_attachment"):
-        by_name((_field("has_attachment", Store.MAIL), _field("has_attachment", Store.MESSAGE)))
+        by_name((_field("has_attachment", Store.MAIL), _field("has_attachment", Store.CHANNEL)))
 
 
 def test_distinct_names_are_kept_in_order() -> None:
