@@ -118,6 +118,13 @@ class TestNeo4jIssueKeyLookup:
         assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
         provider.logger.error.assert_not_called()
 
+    async def test_a_key_the_connector_does_not_hold_is_logged_at_info(self) -> None:
+        provider = _neo4j_with_rows([])
+        provider.logger.reset_mock()
+        assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
+        provider.logger.info.assert_called_once_with("No record found for issue key conn-1 ENG-1")
+        provider.logger.warning.assert_not_called()
+
 
 class TestArangoIssueKeyLookup:
     async def test_eng_1_skips_eng_12_listed_first(self) -> None:
@@ -128,3 +135,10 @@ class TestArangoIssueKeyLookup:
         provider = _arango_with_rows([ENG_12, ENG_123])
         assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
         provider.logger.error.assert_not_called()
+
+    async def test_a_key_the_connector_does_not_hold_is_logged_at_info(self) -> None:
+        provider = _arango_with_rows([])
+        provider.logger.reset_mock()
+        assert await provider.get_record_by_issue_key("conn-1", "ENG-1") is None
+        provider.logger.info.assert_called_once_with("No record found for Jira issue key %s %s", "conn-1", "ENG-1")
+        provider.logger.warning.assert_not_called()
