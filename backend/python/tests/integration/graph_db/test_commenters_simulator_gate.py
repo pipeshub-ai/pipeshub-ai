@@ -98,8 +98,8 @@ SA = "svc-pipeshub-sync@simcorp.example.com"
 SITE = "http://confluence-sim.atlassian.net"
 TS = 1_700_000_000_000
 PAGE_TYPES = {RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value}
-COMMENTS_OFF = {"page_comments": {"operator": "is", "value": False},
-                "blogpost_comments": {"operator": "is", "value": False}}
+COMMENTS_OFF = {"page_comments": {"operator": "is", "type": "boolean", "value": False},
+                "blogpost_comments": {"operator": "is", "type": "boolean", "value": False}}
 
 
 def _basic(email: str) -> dict[str, str]:
@@ -471,7 +471,8 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
     monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset())
     # One Jira connector per project, so a question is scoped to a project by its source.
     ja, jb = [await org.add_connector(Connectors.JIRA.value, base_url=SITE,
-                                      sync={"project_keys": {"operator": "in", "value": [key]}}) for key in (a_key, b_key)]
+                                      sync={"project_keys": {"operator": "in", "type": "list", "value": [key]}})
+              for key in (a_key, b_key)]
     A, B = [ja.connector_id], [jb.connector_id]
     issues = [i for i in issues if i["fields"]["project"]["key"] in (a_key, b_key)]
 
@@ -483,6 +484,9 @@ async def test_jira_and_confluence_commenters_equal_the_simulators_truth(
         return {d["externalRecordId"]: d for app in (*A, *B) for d in await org.records(app) if d.get("recordType") == "TICKET"}
 
     await sync_jira()
+    for app, key in ((A[0], a_key), (B[0], b_key)):
+        held = {d["externalRecordId"] for d in await org.records(app) if d.get("recordType") == "TICKET"}
+        assert held == {str(i["id"]) for i in by_project[key]}, (key, len(held))
     stored = await jira_records()
     assert stored and all(COMMENTER_COUNT_FIELD not in d or d[COMMENTER_COUNT_FIELD] is None for d in stored.values())
     monkeypatch.setattr(commenters_module, "COMMENTER_WRITERS", frozenset({Connectors.JIRA, Connectors.CONFLUENCE}))
