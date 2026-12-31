@@ -582,7 +582,7 @@ class TestLifespan:
         from pathlib import Path
 
         tree = ast.parse((Path(__file__).parents[2] / "app" / "indexing_main.py").read_text())
-        lifespan = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan")
+        lifespan = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_stop_service")
         lines = {
             ast.unparse(n.func): n.lineno
             for n in ast.walk(lifespan)

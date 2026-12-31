@@ -218,9 +218,9 @@ def test_the_loop_is_started_by_the_indexing_service_and_stopped_with_it() -> No
 
     import app.indexing_main as main
 
-    source = inspect.getsource(main.lifespan)
-    assert source.count("run_symbol_unit_kind_backfill_loop(") == 2
-    assert "symbol_unit_kind_future" in source and "symbol_unit_kind_task" in source
+    assert inspect.getsource(main._start_service).count("run_symbol_unit_kind_backfill_loop(") == 2
+    stop = inspect.getsource(main._stop_service)
+    assert "symbol_unit_kind_future" in stop and "symbol_unit_kind_task" in stop
 
 
 def test_the_points_marked_are_the_ones_that_are_not_the_summary_a_class_header_or_the_residue() -> None:
