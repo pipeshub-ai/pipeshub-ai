@@ -92,18 +92,18 @@ describe('a durable reply to a card of records', () => {
 
   it("text typed after a card another person's turn showed is a request of its own, stored as one", () => {
     const audience = { senderRef: historySender(OWNER), ownerRef: historySender(OWNER) }
-    const history = read(conversation(OTHER))
+    const history = read(conversation(OTHER), NO_RECORD_OPTIONS)
     const theirs = runHistoryTurns(history, audience, false)
     const now = Date.parse('2026-01-01T00:00:00.000Z')
     expect(admittedOpenCardReply(theirs, 'And the budget?', now, undefined, storedHistoryTurns(history))).to.equal(false)
     // A tapped reply and an approval are not typed text; nothing to decide.
     expect(admittedOpenCardReply(theirs, REPLY, now, undefined, storedHistoryTurns(history))).to.equal(undefined)
     // Their own card, still open: the text answers it.
-    const ownHistory = read(conversation(OWNER))
+    const ownHistory = read(conversation(OWNER), NO_RECORD_OPTIONS)
     const own = runHistoryTurns(ownHistory, audience, false)
     expect(admittedOpenCardReply(own, 'the second one', now, undefined, storedHistoryTurns(ownHistory))).to.equal(true)
     // No card anywhere: nothing to decide, and no field is stored.
-    const plain = read([conversation()[0], { seq: 2, messageType: 'bot_response', content: 'Ten days.' }])
+    const plain = read([conversation()[0], { seq: 2, messageType: 'bot_response', content: 'Ten days.' }], NO_RECORD_OPTIONS)
     expect(admittedOpenCardReply(runHistoryTurns(plain, audience, false), 'Thanks', now, undefined, storedHistoryTurns(plain))).to.equal(undefined)
   })
 
