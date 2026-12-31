@@ -1,6 +1,7 @@
 """Unit tests for app.modules.parsers.csv.csv_parser.CSVParser."""
 
 import io
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -8,6 +9,8 @@ import pytest
 from app.modules.parsers.csv.csv_parser import CSVParser
 from app.services.paid_calls import table_sites
 from app.utils.indexing_helpers import deduplicate_headers
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.support.table_model import keyed_answer
 
 
@@ -854,6 +857,42 @@ class TestDetectHeadersWithLlm:
             # Low confidence: code only uses high-confidence detections
             assert result.has_headers is False
             assert result.confidence == "low"
+
+    @pytest.mark.asyncio
+    async def test_low_confidence_is_not_logged_as_a_failed_call(self, parser, caplog) -> None:
+        """An answer that was discarded says so, with what the model answered and none of its text."""
+        from app.modules.parsers.excel.prompt_template import CSVHeaderDetection
+
+        answer = CSVHeaderDetection(
+            has_headers=True, num_header_rows=2, confidence="low", reasoning="Uncertain about headers",
+        )
+        with patch(
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
+            new_callable=AsyncMock,
+            return_value=answer,
+        ), caplog.at_level(logging.WARNING, logger="csv_parser"):
+            result = await parser.detect_headers_with_llm([["a", "b"], ["c", "d"]], AsyncMock())
+
+        line = logged_line(caplog.records, logging.WARNING, "defaulting to no headers")
+        assert line.getMessage() == "Header detection answer was not high confidence, defaulting to no headers"
+        fields = log_record_fields(line)
+        assert fields["has_headers"] is True
+        assert fields["num_header_rows"] == 2
+        assert_not_logged(caplog.records, "LLM call failed", "Uncertain about headers")
+        assert (result.has_headers, result.num_header_rows) == (False, 0)
+        assert "call failed" not in result.reasoning
+
+    @pytest.mark.asyncio
+    async def test_no_answer_is_still_logged_as_a_failed_call(self, parser, caplog) -> None:
+        with patch(
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
+            new_callable=AsyncMock,
+            return_value=None,
+        ), caplog.at_level(logging.WARNING, logger="csv_parser"):
+            await parser.detect_headers_with_llm([["a", "b"], ["c", "d"]], AsyncMock())
+
+        line = logged_line(caplog.records, logging.WARNING, "defaulting to no headers")
+        assert line.getMessage() == "Header detection LLM call failed, defaulting to no headers"
 
 
 # ---------------------------------------------------------------------------
