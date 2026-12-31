@@ -4276,7 +4276,7 @@ describe('chatSessions helpers', () => {
       // New text only (compared without U+0000, as PostgreSQL stores it): the same text again keeps the revision.
       $expr: { $not: [{ $eq: [{ $replaceAll: { input: { $ifNull: ['$content', ''] }, find: '\u0000', replacement: '' } }, { $literal: 'Edited question' }] }] },
     })
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 7 }, $inc: { contentRev: 1 } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 7 }, $unset: { answers: 1, openCardReply: 1 }, $inc: { contentRev: 1 } })
   })
 
   it('retireMessagesById only reaches rows of the conversation it was given', async () => {
@@ -4303,7 +4303,7 @@ describe('chatSessions helpers', () => {
     const sessionId = new mongoose.Types.ObjectId()
     const orgId = new mongoose.Types.ObjectId()
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId))
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 }, $inc: { contentRev: 1 } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1 }, $unset: { answers: 1, openCardReply: 1 }, $inc: { contentRev: 1 } })
     expect(markStub.args.map(([, update]) => update)).to.deep.equal([{ $set: { carriedThread: true } }])
   })
 
@@ -4320,8 +4320,8 @@ describe('chatSessions helpers', () => {
     await inOrg(orgId, () => updateUserQueryContent(new mongoose.Types.ObjectId(), 'Edited question', sessionId, orgId, null, { attachments: [], putBy: 'eve' }))
     // Files it had stay whose they were; the new one is the editor's.
     const filesPutBy = [{ recordId: 'rec-2', userId: 'ann' }, { recordId: 'rec-3', userId: 'eve' }]
-    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments, filesPutBy }, $inc: { contentRev: 1 } })
-    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [], filesPutBy: [] }, $inc: { contentRev: 1 } })
+    expect(updateStub.firstCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments, filesPutBy }, $unset: { answers: 1, openCardReply: 1 }, $inc: { contentRev: 1 } })
+    expect(updateStub.secondCall.args[1]).to.deep.equal({ $set: { content: 'Edited question', changeRev: 1, attachments: [], filesPutBy: [] }, $unset: { answers: 1, openCardReply: 1 }, $inc: { contentRev: 1 } })
     expect(markStub.args.map(([, update]) => update)).to.deep.equal([{ $set: { carriedThread: true } }, { $set: { carriedThread: true } }])
   })
 
