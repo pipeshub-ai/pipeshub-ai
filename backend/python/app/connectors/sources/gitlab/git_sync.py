@@ -950,11 +950,13 @@ class GitLabGit:
         return True
 
     async def evict(self, project_id: int | str) -> None:
-        """A project taken out of the connector: its local copy goes now, not when it ages out. One in use is left to the
-        age sweep. Never raises (``_drop`` logs its own failure)."""
+        """A project taken out of the connector: its local copy goes now, not when it ages out. One in use or that cannot be
+        removed stays pending, and each ``sweep`` tries again (GitLab's sweep removes no copy by age). Never raises (``_drop``
+        logs its own failure)."""
         key = self.key_of(int(project_id))
         self.release_held(key)
-        await self._drop(key)
+        if not await self._drop(key):
+            self._drop_pending.add(key)  # not leased while pending; a re-added project first retries the removal
 
     async def enabled(self) -> bool:
         """False under the kill switch or when a startup probe fails: git then fails closed to the API path."""
@@ -1128,6 +1130,9 @@ class GitLabGit:
         if time.monotonic() - self._last_sweep < 60.0:
             return
         self._last_sweep = time.monotonic()
+        # shortcut: pending removals live in this process only; a restart leaves an evicted copy until the connector goes.
+        for key in list(self._drop_pending):
+            await self._drop(key)
         from app.config.constants.arangodb import CollectionNames
         from app.connectors.core.base.content_cache.sweeper import Sweeper
 

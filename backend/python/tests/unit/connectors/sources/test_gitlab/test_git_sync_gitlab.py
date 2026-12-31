@@ -734,3 +734,23 @@ async def test_an_evicted_project_gives_back_the_leases_its_open_listings_hold(t
     lease.release.assert_called_once()
     assert key not in git._held
     git._drop.assert_awaited_once_with(key)
+
+
+async def test_an_evicted_copy_that_could_not_go_is_removed_by_a_later_sweep(tmp_path) -> None:
+    """A copy in use at eviction is not left until the connector goes: GitLab's sweep removes nothing by age."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from .conftest import make_mock_connector
+
+    c = make_mock_connector()
+    c.data_entities_processor.org_id, c.connector_id = "org-1", "conn"
+    git = gs.GitLabGit(SimpleNamespace(c=c), cache_root=tmp_path)  # type: ignore[arg-type]
+    git._drop = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    key = git.key_of(7)
+    await git.evict(7)
+    assert git._refused(key), "not leased while its removal is pending"
+
+    git._drop = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    await git.sweep()
+    git._drop.assert_awaited_once_with(key)
