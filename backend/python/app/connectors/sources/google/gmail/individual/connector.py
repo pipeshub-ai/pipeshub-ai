@@ -1112,7 +1112,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         """Get a signed URL for a specific record."""
         raise NotImplementedError("get_signed_url is not yet implemented for Google Gmail")
 
-    def _extract_body_from_payload(self, payload: dict) -> Tuple[str, str]:
+    def _extract_body_from_payload(self, payload: dict) -> tuple[str, str]:
         """
         Recursively search for body content in a nested Gmail payload.
 
