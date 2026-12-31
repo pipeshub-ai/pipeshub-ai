@@ -43,36 +43,62 @@ def assert_linear(make: Callable[[int], Callable[[], object]]) -> None:
     assert large < small * MAX_RATIO + FLOOR_SECONDS, f"{small:.4f}s at {SMALL_CHARS} chars, {large:.4f}s at {GROWTH}x"
 
 
-# The rule's patterns, as plain regexes: what the scan must find. A tag is read as HTML reads one, in order: a quoted
-# attribute value may hold ">", and a tag that never ends (no ">", or a quoted value never closed) takes the rest of
-# the body, so no tag follows it.
-_TAG_START = re.compile(r"<[a-z]", re.IGNORECASE)
-_TAG = re.compile(r"""<[a-z](?:[^>="']|=\s*+(?:"[^"]*+"|'[^']*+')|=(?!\s*+["'])|["'])*+>""", re.IGNORECASE)
+# The rule's patterns, as plain regexes: what the scan must find. The body is read as HTML reads it, in order:
+# - a comment (``<!-- ... -->``, ``--!>``, or the short ``<!-->`` and ``<!--->``) holds no tag, nor does a bogus comment
+#   (``<!...>``, ``<?...>``, ``</`` and no tag name) or an end tag (``</p ...>``, which may hold quoted values);
+# - a quoted attribute value may hold ">";
+# - a style element's content is raw text up to ``</style>``: no tag or comment is read in it;
+# - a construct that never ends (no ">", a quoted value or a comment never closed, a style never ended) takes the rest
+#   of the body, so nothing follows it.
+_BODY = r"""(?:[^>="']|=\s*+(?:"[^"]*+"|'[^']*+')|=(?!\s*+["'])|["'])*+>"""
+_MARKUP_START = re.compile(r"<[!?/a-z]", re.IGNORECASE)
+_COMMENT = re.compile(r"<!--(?:>|->|.*?--!?>)", re.DOTALL)
+_BOGUS = re.compile(r"<[!?][^>]*+>")
+_END_TAG = re.compile(rf"</(?:>|[a-z]{_BODY}|(?![a-z])[^>]*+>)", re.IGNORECASE)
+_START_TAG = re.compile(rf"<[a-z]{_BODY}", re.IGNORECASE)
+_STYLE_START_TAG = re.compile(r"<style[\s/>]", re.IGNORECASE)
+_STYLE_CONTENT = re.compile(r"(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
 _ATTRIBUTE_VALUE = re.compile(r"""=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
-_STYLE_BLOCK = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
 _CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)""", re.IGNORECASE)
 
 
-def reference_tags(text: str) -> list[str]:
-    tags, position = [], 0
-    while start := _TAG_START.search(text, position):
-        tag = _TAG.match(text, start.start())
-        if tag is None:
+def reference_markup(text: str) -> tuple[list[str], list[str]]:
+    """The start tags and the style contents of ``text``."""
+    tags: list[str] = []
+    styles: list[str] = []
+    position = 0
+    while start := _MARKUP_START.search(text, position):
+        at = start.start()
+        if text.startswith("<!--", at):
+            found = _COMMENT.match(text, at)
+        elif text[at + 1] in "!?":
+            found = _BOGUS.match(text, at)
+        elif text[at + 1] == "/":
+            found = _END_TAG.match(text, at)
+        else:
+            found = _START_TAG.match(text, at)
+            if found:
+                tags.append(found.group())
+                if _STYLE_START_TAG.match(found.group()):
+                    found = _STYLE_CONTENT.match(text, found.end())
+                    if found:
+                        styles.append(found.group(1))
+        if found is None:
             break
-        tags.append(tag.group())
-        position = tag.end()
-    return tags
+        position = found.end()
+    return tags, styles
 
 
 def reference_cid_references(text: str) -> set[str]:
     values: list[str] = []
-    for tag in reference_tags(text):
+    tags, styles = reference_markup(text)
+    for tag in tags:
         for match in _ATTRIBUTE_VALUE.finditer(tag):
             value = next(group for group in match.groups() if group is not None)
             values.append(value)
             values.extend(next(g for g in url.groups() if g is not None)
                           for url in _CSS_URL.finditer(html.unescape(value)))
-    for block in _STYLE_BLOCK.findall(text):
+    for block in styles:
         values.extend(next(g for g in url.groups() if g is not None) for url in _CSS_URL.finditer(block))
     return {cid for cid in map(rule._cid, values) if cid}
 
@@ -93,6 +119,11 @@ ADVERSARIAL: dict[str, Callable[[int], str]] = {
     "unclosed quoted values": lambda n: repeated('<a b="', n),
     "quoted values in tags that never end": lambda n: repeated('<a b="x" ', n),
     "quoted values holding openers": lambda n: '<a b="' + repeated("<a ", n) + '">',
+    "unclosed comments": lambda n: repeated("<!-- ", n),
+    "comments that hold openers": lambda n: "<!--" + repeated('<a b="', n) + "-->",
+    "bogus comment openers": lambda n: repeated("<!x ", n),
+    "end tags that never end": lambda n: repeated('</a b="x" ', n),
+    "short comments": lambda n: repeated("<!--><!--->", n),
 }
 
 
@@ -130,6 +161,8 @@ FRAGMENTS = [
     "URL(", ")", " ", "\n", '"', "'", "=", "cid:", "cid:Logo", "cid:a%40b", "&quot;", "&#40;", "x", "(", "background:",
     "<style>url(cid:a)</style>", '<img src="cid:b">', "<p style='background:url(\"cid:c\")'>", "`",
     'alt="a > b"', 'src="cid:logo"', "='>'", "= \"", "<img alt='x>y' src=cid:d>",
+    "<!--", "-->", "--!>", "<!-->", "<!--->", "<!x>", "<?x>", "</a>", "</>", "</ x>", '<!-- <a b="x -->', "<style/>",
+    "<stylex>", "<style-x>", "-", "!", "?", "/",
 ]
 
 
@@ -164,6 +197,28 @@ def test_a_quoted_attribute_value_is_read_whole(text: str, found: set[str]) -> N
     assert rule._cid_references(text) == found
 
 
+@pytest.mark.parametrize(("text", "found"), [
+    ('<!-- <p title="x --> <img src=cid:logo>', {"logo"}),  # a quote in a comment opens no value
+    ('<!-- <img src="cid:logo"> -->', set()),
+    ("<!--><img src=cid:logo>", {"logo"}),
+    ("<!---><img src=cid:logo>", {"logo"}),
+    ("<!-- a --!><img src=cid:logo>", {"logo"}),
+    ("<!-- never closed <img src=cid:logo>", set()),
+    ('<?xml version="1.0"?><img src=cid:logo>', {"logo"}),
+    ("<!x <img src=cid:logo>", set()),  # a bogus comment runs to the first ">"
+    ('</p class="<img src=cid:logo>">', set()),  # an end tag's quoted value holds the text
+    ("</ x><img src=cid:logo>", {"logo"}),
+    ("<style><img src=cid:logo></style>", set()),  # a style element's content is raw text
+    ("<style><!--</style><img src=cid:logo>", {"logo"}),
+    ("<!-- <style>url(cid:logo)</style> -->", set()),
+    ("<style-x src=cid:logo>", {"logo"}),  # another tag name, not a style element
+    ("<style-x>url(cid:logo)</style>", set()),
+])
+def test_a_comment_an_end_tag_or_a_style_element_is_read_as_html_reads_it(text: str, found: set[str]) -> None:
+    assert rule._cid_references(text) == found
+
+
 def test_an_inline_picture_after_a_value_holding_a_close_bracket_is_no_attachment() -> None:
     assert rule.gmail_has_attachment(related_mail('<img alt="a > b" src="cid:logo">')) is False
     assert rule.gmail_has_attachment(related_mail('<img alt="a b" src="cid:logo">')) is False
+    assert rule.gmail_has_attachment(related_mail('<!-- <p title="x --> <img src=cid:logo>')) is False
