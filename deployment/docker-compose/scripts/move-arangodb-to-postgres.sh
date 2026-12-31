@@ -130,7 +130,7 @@ app() { # off | on. Off removes the container: Docker would start a stopped one 
 databases() {
   local all svc names=(postgres pgbouncer arango)
   all="$("${DC[@]}" config --services)"
-  for svc in mongodb redis; do ! printf '%s\n' "$all" | grep -qx "$svc" || names+=("$svc"); done
+  for svc in mongodb redis; do ! printf '%s\n' "$all" | grep -x "$svc" >/dev/null || names+=("$svc"); done
   "${DC[@]}" up -d --wait --no-recreate "${names[@]}" >&2
 }
 
@@ -210,10 +210,10 @@ config="$("${SWITCHED[@]}" config pipeshub-ai 2>>"$LOG")" \
 stores="$(printf '%s\n' "$config" | sed -nE 's/^ +(DATA_STORE|DOC_STORE): */\1=/p' | tr -d "\"'" | sort -u | paste -sd' ' -)"
 [ "$stores" = "DATA_STORE=postgres DOC_STORE=postgres" ] || die "PipesHub would not run on PostgreSQL after the move: one of the files in PIPESHUB_COMPOSE_OVERRIDES sets DATA_STORE or DOC_STORE. Take that setting out. Nothing was moved and the application was not stopped."
 # The tables have to be those of the release that runs here; a rolling tag (latest) can by now name a newer one.
-image="$("${DC[@]}" config --images pipeshub-migrate | grep migrate | head -n 1)"
+image="$("${DC[@]}" config --images pipeshub-migrate | sed -n "/migrate/p" | sed -n 1p)"
 docker image inspect "$image" >/dev/null 2>&1 || "${DC[@]}" pull -q pipeshub-migrate >&2 || die "The image $image could not be pulled. Nothing was moved and the application was not stopped."
 release() { docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$1" 2>/dev/null || true; }
-ours="$(release "$("${DC[@]}" ps -aq pipeshub-ai | head -n 1)")"; theirs="$(release "$image")"
+ours="$(release "$("${DC[@]}" ps -aq pipeshub-ai | sed -n 1p)")"; theirs="$(release "$image")"
 [ -z "$ours" ] || [ -z "$theirs" ] || [ "$ours" = "$theirs" ] \
   || die "PipesHub $ours runs here, but $image is of $theirs. Bring both to one release first: ./install.sh --upgrade. Nothing was moved."
 # An application that has its documents there made them when it started.
@@ -324,7 +324,7 @@ if ! report="$(graph bulk --offline)"; then
     # The database restarted since an earlier run began the copy: only a copy from the start is known to be whole. It deletes what
     # that run wrote, which nothing else has written to: the application never ran on it.
     *'"source_restarted"'*)
-      org="$(printf '%s\n' "$(graph status)" | codes org | head -n 1)"
+      org="$(printf '%s\n' "$(graph status)" | codes org | sed -n 1p)"
       graph reset --wipe-target --confirm "$org" >/dev/null || stopped "The unfinished copy could not be cleared."
       graph bulk --offline >/dev/null || stopped "The graph could not be copied. Run this command again to see why." ;;
     # The tool names the first 50 and counts them all.
