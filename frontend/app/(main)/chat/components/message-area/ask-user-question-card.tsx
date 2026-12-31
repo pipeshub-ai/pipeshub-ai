@@ -381,17 +381,27 @@ export function parseAnswerMessage(
 ): Record<string, AskUserQuestionAnswer> {
   const result = parseAnswerText(text, payload);
   const questions = normalizeAskUserQuestionPayload(payload).questions;
+  const named = new Set<string>();
+  let allChecked = (stored?.length ?? 0) > 0;
   for (const choice of stored ?? []) {
     const q = questions.find((item) => item.uuid && item.uuid === choice.questionUuid);
-    if (!q || choice.optionIds.length === 0) continue;
-    const known = new Set([...q.options.map((o) => o.id), SOMETHING_ELSE_ID, NO_PREFERENCE_ID]);
-    if (!choice.optionIds.every((id) => known.has(id))) continue;
+    const known = q && new Set([...q.options.map((o) => o.id), SOMETHING_ELSE_ID, NO_PREFERENCE_ID]);
+    if (!q || !known || choice.optionIds.length === 0 || !choice.optionIds.every((id) => known.has(id))) {
+      allChecked = false;
+      continue;
+    }
+    named.add(choice.questionUuid);
     const typedAt = choice.optionIds.find(
       (id) => id === SOMETHING_ELSE_ID || q.options.find((o) => o.id === id)?.isUserInput,
     );
     const userInputs: Record<string, string> =
       typedAt !== undefined && choice.text ? { [typedAt]: choice.text } : (result[q.uuid]?.userInputs ?? {});
     result[q.uuid] = { questionUuid: q.uuid, selectedOptionIds: [...choice.optionIds], userInputs };
+  }
+  // When the ids answer for the reply, a text line they do not name was matched by wording alone: two questions
+  // worded alike would give one the other's answer.
+  if (allChecked) {
+    for (const uuid of Object.keys(result)) if (!named.has(uuid)) delete result[uuid];
   }
   return result;
 }

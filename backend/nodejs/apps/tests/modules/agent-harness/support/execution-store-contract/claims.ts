@@ -1704,6 +1704,7 @@ export function describeClaimCases(
         'approval_edits',
         'assistant_agent',
         'caller',
+        'card_answers',
         'chat',
         'child_asks',
         'child_models',
