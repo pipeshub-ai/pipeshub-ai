@@ -583,12 +583,16 @@ async def acquire_distributed_slot(
     contention_attempt = 0
     failures = 0
 
+    stage = getattr(host, "stage_admission", None)
+    follows = stage is not None and stage.live_limit is not None and pool == stage.lease_pool
+
     while host.running:
         try:
             acquired = await manager.try_acquire(
                 pool,
                 owner,
-                limit,
+                # A live size may have changed while this waited.
+                stage.lease_limit if follows else limit,
                 messaging_env.concurrency_lease_seconds,
             )
         except Exception as exc:
@@ -1773,8 +1777,12 @@ async def acquire_index_slot(
         permits = LocalPermits(_local_permits_name(host))
         with contextlib.suppress(AttributeError):
             host.local_permits = permits  # type: ignore[attr-defined]
-    if host.stage_admission is not None and isinstance(legacy_semaphore, CrossLoopSemaphore):
-        legacy_semaphore.set_limit(host.stage_admission.permits)
+
+    def _follow_live_size() -> None:
+        if host.stage_admission is not None and isinstance(legacy_semaphore, CrossLoopSemaphore):
+            legacy_semaphore.set_limit(host.stage_admission.permits)
+
+    _follow_live_size()
     permits.waiting += 1
     try:
         await legacy_semaphore.acquire()
@@ -1784,6 +1792,8 @@ async def acquire_index_slot(
 
     def _release_local() -> None:
         permits.in_use -= 1
+        # First, so a permit over a size that shrank is not handed to a job already waiting.
+        _follow_live_size()
         legacy_semaphore.release()
 
     return Admission(tier=resolved_tier, _release=_release_local)

@@ -1309,6 +1309,8 @@ class PgMessagingConsumer(IMessagingConsumer):
         waiting: int | None = None  # the lease meter's token once the first try has not been granted
         try:
             while self.running:
+                if self.stage_admission is not None:
+                    limit = self.stage_admission.lease_limit    # a live size may have changed while this waited
                 if await self.concurrency_manager.try_acquire(slot[0], slot[1], limit, self._visibility_s):
                     self._leases.add(slot)
                     if waiting is None:

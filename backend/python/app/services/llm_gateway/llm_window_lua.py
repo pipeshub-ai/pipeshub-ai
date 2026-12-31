@@ -3,9 +3,10 @@ key only (one hash tag), and reads the clock from Redis ``TIME`` unless a test p
 
 The state hash: ``limit`` calls at once; ``ceil`` / ``ceil_until`` the level a refusal taught; ``hold_until`` no growth before;
 ``cut_at`` / ``grew_at`` the last changes; ``full_at`` when a call last found no room; ``block_until`` no call before;
-``next_at`` the earliest next start and ``gap`` the spacing the last start took; ``lgap`` the learned spacing (ms); ``rreq`` /
-``rtok`` the stated request and token rates we may use (per ms) and ``rate_at`` when they were last stated; ``lat`` / ``tok`` the
-average duration (ms) and size of a call.
+``next_at`` the earliest next start, ``next_by`` the call that reserved it, ``gap`` the spacing it took and ``base`` the part of
+that not due to the stated request rate; ``lgap`` the learned spacing (ms); ``rreq`` / ``rtok`` the stated request and token
+rates we may use (per ms) and ``rreq_at`` / ``rtok_at`` when each was last stated; ``lat`` / ``tok`` the average duration (ms)
+and size of a call.
 """
 
 _PRELUDE = """
@@ -23,7 +24,12 @@ local flat = redis.call('HGETALL', st)
 for i = 1, #flat, 2 do s[flat[i]] = tonumber(flat[i + 1]) end
 local now = now_ms(ARGV[1])
 local start, cap = tonumber(ARGV[2]), tonumber(ARGV[3])
-if (s.rate_at or 0) < now - RATE_TTL then s.rreq, s.rtok = nil, nil end
+for _, name in ipairs({'rreq', 'rtok'}) do
+  if s[name] and (s[name .. '_at'] or 0) < now - RATE_TTL then
+    s[name] = nil
+    redis.call('HDEL', st, name)
+  end
+end
 -- What the stated rates need at the average call duration, with a little room for jitter.
 local function needed()
   local rate = s.rreq
@@ -49,22 +55,24 @@ local inflight = redis.call('ZCARD', leases)
 local limit = effective()
 if not s.grew_at then redis.call('HSET', st, 'limit', math.min(start, cap), 'grew_at', now) end
 redis.call('EXPIRE', st, STATE_TTL)
--- A call that finds no room, or must wait for its turn, shows there is more work than the window lets through.
-if inflight + (force and 1 or 0) >= limit or (not force and (s.next_at or 0) > now) then redis.call('HSET', st, 'full_at', now) end
+-- A full window, or a call that must wait for its turn, shows there may be more work than the window lets through. The call that
+-- takes the last place counts: stage consumers admit only as many jobs as the window, so none of theirs would find it full.
+-- At one place that would be any lone caller, so there a second call has to ask.
+if inflight + ((force or limit > 1) and 1 or 0) >= limit or (not force and (s.next_at or 0) > now) then redis.call('HSET', st, 'full_at', now) end
 if not force then
   if (s.block_until or 0) > now then return {0, math.ceil(s.block_until - now), limit, inflight} end
   if (s.next_at or 0) > now then return {0, math.ceil(s.next_at - now), limit, inflight} end
   if inflight >= limit then return {0, 250, limit, inflight} end
 end
-local gap = s.lgap or 0
-if s.rreq then gap = math.max(gap, 1 / s.rreq) end
+local base = s.lgap or 0
 if tokens <= 0 then tokens = s.tok or 0 end
-if s.rtok then gap = math.max(gap, tokens / s.rtok) end
-if gap > 0 then
-  gap = math.min(gap, 120000)
-  redis.call('HSET', st, 'next_at', now + gap)
-end
-redis.call('HSET', st, 'gap', gap)
+-- A call of up to a whole minute's stated tokens needs two minutes at half the rate. A larger one is an estimate gone wrong or
+-- a call the provider refuses anyway, and must not hold the key for hours.
+if s.rtok then base = math.max(base, math.min(tokens / s.rtok, 120000)) end
+local gap = base
+if s.rreq then gap = math.max(gap, math.min(1 / s.rreq, RATE_TTL)) end
+if gap > 0 then redis.call('HSET', st, 'next_at', now + gap, 'next_by', token) end
+redis.call('HSET', st, 'gap', gap, 'base', base)
 redis.call('ZADD', leases, now + lease, token)
 redis.call('PEXPIRE', leases, lease)
 return {1, 0, limit, inflight + 1}
@@ -84,15 +92,21 @@ local expiry = redis.call('ZSCORE', leases, token)
 local started = expiry and (tonumber(expiry) - lease) or (now - latency)
 redis.call('ZREM', leases, token)
 local inflight = redis.call('ZCARD', leases)
-if verdict == 'unsent' and expiry and (s.next_at or 0) > now then
-  -- Nothing went out, so the next call need not keep its distance from this one.
+if verdict == 'unsent' and expiry and (s.next_at or 0) > now and redis.call('HGET', st, 'next_by') == token then
+  -- Nothing went out, so the next call need not keep its distance from this one (unless another has started since).
   redis.call('HSET', st, 'next_at', math.max(now, s.next_at - (s.gap or 0)))
 end
 if verdict == 'none' or verdict == 'unsent' then return {effective(), '', s.rreq and 1 or 0, inflight} end
 
-if rpm > 0 then s.rreq = rpm / 60000 end
-if tpm > 0 then s.rtok = tpm / 60000 end
-if rpm > 0 or tpm > 0 then s.rate_at = now end
+if rpm > 0 then
+  s.rreq, s.rreq_at = rpm / 60000, now
+  -- A higher rate than the one the next start was spaced by brings that start forward.
+  local gap = math.max(s.base or s.gap or 0, math.min(1 / s.rreq, RATE_TTL))
+  if (s.next_at or 0) > now and gap < (s.gap or 0) then
+    redis.call('HSET', st, 'next_at', math.max(now, s.next_at - s.gap + gap), 'gap', gap)
+  end
+end
+if tpm > 0 then s.rtok, s.rtok_at = tpm / 60000, now end
 if verdict == 'ok' then
   s.lat = s.lat and (s.lat * 0.8 + latency * 0.2) or latency
   if tokens > 0 then s.tok = s.tok and (s.tok * 0.8 + tokens * 0.2) or tokens end
@@ -137,16 +151,16 @@ else
   end
 end
 s.limit = limit
-for _, name in ipairs({'limit', 'ceil', 'ceil_until', 'hold_until', 'cut_at', 'grew_at', 'block_until', 'lgap', 'rreq', 'rtok', 'rate_at', 'lat', 'tok'}) do
+for _, name in ipairs({'limit', 'ceil', 'ceil_until', 'hold_until', 'cut_at', 'grew_at', 'block_until', 'lgap', 'rreq', 'rtok', 'rreq_at', 'rtok_at', 'lat', 'tok'}) do
   if s[name] ~= nil then redis.call('HSET', st, name, string.format('%.17g', s[name])) end
 end
 redis.call('EXPIRE', st, STATE_TTL)
 return {effective(), changed, stated and 1 or 0, inflight}
 """
 
-# ARGV: now, start, cap, token, lease_ms. A call that waited after its grant starts its lease again. -> {}
+# ARGV: now, start, cap, token, lease_ms. A call that waited after its grant starts its lease again. -> {1 still held | 0 lost}
 RENEW = _PRELUDE + """
 redis.call('ZADD', leases, 'XX', now + tonumber(ARGV[5]), ARGV[4])
 redis.call('PEXPIRE', leases, tonumber(ARGV[5]))
-return {}
+return {redis.call('ZSCORE', leases, ARGV[4]) and 1 or 0}
 """

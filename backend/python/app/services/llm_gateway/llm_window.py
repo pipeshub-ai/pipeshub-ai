@@ -9,7 +9,7 @@ The window of a key (model, endpoint and credential) lives in Redis and is share
 * **Stated limits.** When responses carry rate-limit headers (``rate_hints``), indexing uses at most ``RATE_SHARE`` of the
   requests and tokens per minute, with call starts spaced out to match. The rest is left for chat, which shares the key.
 * **No stated limits.** The window starts at the fixed cap's default and grows by one after each clean minute, only while
-  calls are waiting for room.
+  it is full.
 * **A 429, or little of a stated limit left,** halves the window at once and stops growth for ``HOLD_S``. After a 429 it also
   stays below the refused level for ``CEILING_S``. A key refused even at one call at a time has its calls spaced out.
 
@@ -35,6 +35,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from app.core.org_context import spawn_detached, spawn_in_request
 from app.services.llm_gateway import llm_window_lua as lua
 from app.services.llm_gateway import wire
 from app.services.llm_gateway.fleet_redis import get_fleet_redis
@@ -124,7 +125,16 @@ class Ticket:
     throttled: bool = False
     done: bool = False
     started: float = 0.0
-    renew: Callable[[], Awaitable[None]] | None = None
+    #: Whether the lease is still held, after making it last again.
+    renew: Callable[[], Awaitable[bool]] | None = None
+    #: Settles the call and gives its lease back. Whoever sets ``handed_over`` calls it, once the request has ended.
+    finish: Callable[[], Awaitable[None]] | None = None
+    handed_over: bool = False
+
+    async def confirm(self) -> None:
+        """After another wait: raises ``WindowBusy`` when the lease ran out meanwhile, as the place may be another call's now."""
+        if self.renew is not None and not await self.renew():
+            raise WindowBusy(BUSY_RETRY_AFTER_S)
 
     async def begin(self, seen: wire.WireOutcome) -> None:
         """The call is about to be made: its lease and its duration count from here."""
@@ -200,32 +210,44 @@ class LLMWindow:
             async with fallback():
                 token = await self._acquire(fleet, pk, size, force=True)
                 self._start(fleet, pk, token, ticket)
+                ticket.finish = functools.partial(self._finish, fleet, pk, token, ticket, size)
                 try:
                     yield ticket
                 finally:
-                    await self._finish(fleet, pk, token, ticket, size)
+                    if not ticket.handed_over:
+                        await ticket.finish()
             return
+        give_up_at = self._monotonic() + max_wait_s
         token = await self._acquire(fleet, pk, size, force=False, max_wait_s=max_wait_s)
         if token is None:
             async with fallback():
                 yield ticket
             return
         self._start(fleet, pk, token, ticket)
+        ticket.finish = functools.partial(self._finish, fleet, pk, token, ticket, size)
         try:
-            async with self._total.slot():
+            async with contextlib.AsyncExitStack() as stack:
+                try:
+                    async with asyncio.timeout(max(0.0, give_up_at - self._monotonic())):
+                        await stack.enter_async_context(self._total.slot())
+                except TimeoutError:
+                    raise WindowBusy(BUSY_RETRY_AFTER_S) from None
                 yield ticket
         finally:
-            await self._finish(fleet, pk, token, ticket, size)
+            if not ticket.handed_over:
+                await ticket.finish()
 
     def _start(self, fleet: FleetRedis, pk: str, token: str | None, ticket: Ticket) -> None:
         granted = ticket.started = self._monotonic()
 
-        async def renew() -> None:
+        async def renew() -> bool:
             ticket.started = self._monotonic()
             if token is not None and ticket.started - granted > _RENEW_AFTER_S:
                 # The wait since the grant (for another permit) must not eat into the lease of a long call.
                 with contextlib.suppress(Exception):
-                    await self._run(fleet, lua.RENEW, pk, token, self._lease_ms)
+                    (held,) = await self._run(fleet, lua.RENEW, pk, token, self._lease_ms)
+                    return bool(int(held))
+            return True  # also when Redis cannot say
 
         ticket.renew = renew
 
@@ -282,7 +304,7 @@ class LLMWindow:
             return
         ticket.done = True
         latency = max(0.0, self._monotonic() - ticket.started)
-        work = asyncio.ensure_future(self._settle(fleet, pk, token, ticket, tokens, latency))
+        work = spawn_in_request(self._settle(fleet, pk, token, ticket, tokens, latency))
         # The lease goes back even when the call was cancelled; a crash leaves it to its expiry.
         await asyncio.shield(work)
 
@@ -340,7 +362,7 @@ class LLMWindow:
                     )
                     return
 
-        task = asyncio.ensure_future(release())
+        task = spawn_detached(release(), name="llm_window_release")
         # The loop keeps only weak references to its tasks.
         self._releases.add(task)
         task.add_done_callback(self._releases.discard)
@@ -348,6 +370,8 @@ class LLMWindow:
     def _note_stated(self, pk: str, hints: RateHints) -> None:
         """Say once per process and value what a provider states, so an operator can see it (``observe``)."""
         stated = (hints.requests_per_minute, hints.tokens_per_minute)
+        if stated == (None, None):
+            return
         with self._lock:
             entry = self._entry_locked(pk)
             if entry.stated is not None and all(

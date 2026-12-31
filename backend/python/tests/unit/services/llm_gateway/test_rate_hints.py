@@ -56,5 +56,19 @@ def test_a_malformed_reset_is_ignored(reset: str) -> None:
     assert hints is not None and (hints.requests_per_minute, hints.left, hints.left_reset_s) == (60, 0.5, None)
 
 
+def test_anthropic_output_tokens_only_say_how_much_is_left() -> None:
+    output = {
+        "anthropic-ratelimit-output-tokens-limit": "8000", "anthropic-ratelimit-output-tokens-remaining": "400",
+        "anthropic-ratelimit-output-tokens-reset": "2026-01-01T00:00:30Z",
+    }
+    hints = _parse({
+        **output, "anthropic-ratelimit-input-tokens-limit": "30000", "anthropic-ratelimit-input-tokens-remaining": "29000",
+    })
+    assert hints is not None
+    assert (hints.tokens_per_minute, hints.left, hints.left_reset_s) == (30_000, 0.05, 30)
+    alone = _parse(output)
+    assert alone is not None and (alone.requests_per_minute, alone.tokens_per_minute, alone.left) == (None, None, 0.05)
+
+
 def test_no_headers() -> None:
     assert _parse({"content-type": "application/json"}) is None

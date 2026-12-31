@@ -40,6 +40,13 @@ _TOKENS = (
         "anthropic-ratelimit-input-tokens-reset",
     ),
 )
+# Only how much is left of it is used: calls are sized by their input, which an output limit says nothing about.
+_OUTPUT_TOKENS = (
+    (
+        "anthropic-ratelimit-output-tokens-limit", "anthropic-ratelimit-output-tokens-remaining",
+        "anthropic-ratelimit-output-tokens-reset",
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -109,12 +116,12 @@ def parse_rate_hints(get: Callable[[str], str | None], *, now: datetime | None =
     at = now or datetime.now(timezone.utc)
     lowest: tuple[float, float | None] | None = None
     rates: list[float | None] = []
-    for family in (_REQUESTS, _TOKENS):
+    for family in (_REQUESTS, _TOKENS, _OUTPUT_TOKENS):
         stated = [d for names in family if (d := _dimension(get, names, at)) is not None]
         rates.append(min(d[0] for d in stated) if stated else None)
         for _, left, reset in stated:
             if left is not None and (lowest is None or left < lowest[0]):
                 lowest = (left, reset)
-    if rates[0] is None and rates[1] is None:
+    if rates[0] is None and rates[1] is None and lowest is None:
         return None
     return RateHints(rates[0], rates[1], lowest[0] if lowest else None, lowest[1] if lowest else None)

@@ -31,6 +31,8 @@ from app.services.messaging import consumer_concurrency as cc
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.utils import concurrency
 from tests.support.broker_consumers import kafka_consumer, redis_consumer
+from tests.support.eventually import until
+from tests.support.log_capture import logged_line
 from tests.support.spend_world import SimClock
 
 PK = "pk0"
@@ -171,7 +173,7 @@ async def test_a_cancelled_call_gives_its_place_back(fleet: FleetRedis) -> None:
     first = asyncio.create_task(hold())
     await entered.wait()
     waiting = asyncio.create_task(hold())
-    await asyncio.sleep(0.05)
+    await until(lambda: w._seen[PK].waiting == 1)
     assert w.remaining() == 0
     for task in (waiting, first):
         task.cancel()
@@ -364,7 +366,7 @@ async def test_a_redis_hiccup_does_not_leave_places_taken(fleet: FleetRedis, sim
         if when == "settle":
             flaky.fail = ""
     flaky.fail = ""
-    await asyncio.sleep(0.1)
+    await until(lambda: not w._releases)
     assert await fleet.client().zcard(fleet.key(f"llmw:{{{PK}}}:leases")) == 0
     assert not w._releases
 
@@ -384,17 +386,20 @@ async def test_the_gateway_reports_a_full_window_as_nothing_sent(fleet: FleetRed
     monkeypatch.setattr("app.services.llm_gateway.gateway.MAX_WAIT_JOB_S", 0.1)
     gateway = LLMGateway(4, window=_window(fleet, start=1, cap=1))
     called = []
+    started, finish = asyncio.Event(), asyncio.Event()
 
     async def call() -> str:
         called.append(1)
-        await asyncio.sleep(0.4)
+        started.set()
+        await finish.wait()
         return "ok"
 
     first = asyncio.create_task(gateway.call(call, provider="p", credential="c"))
-    await asyncio.sleep(0.15)
+    await started.wait()
     with llm_job("job"), pytest.raises(ProviderUnavailableError) as refused:
         await gateway.call(call, provider="p", credential="c")
     assert refused.value.sent is False and refused.value.retry_after == mod.BUSY_RETRY_AFTER_S and not refused.value.chargeable
+    finish.set()
     assert await first == "ok" and called == [1]
 
 
@@ -486,8 +491,199 @@ async def test_headers_reach_the_window_through_a_real_http_client(
         for _ in range(3):
             await gateway.call(lambda: client.get("http://model.test/v1"), provider="p", credential="c", hooked=True)
     await client.aclose()
-    stated = [r for r in caplog.records if r.getMessage() == "llm_window.limits_stated"]
-    assert len(stated) == 1 and stated[0].requests_per_minute == 200  # type: ignore[attr-defined]
+    assert logged_line(caplog.records, logging.INFO, "llm_window.limits_stated").requests_per_minute == 200  # type: ignore[attr-defined]
+
+
+async def test_a_backlog_of_stage_jobs_alone_grows_the_window(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    """The stage admits only as many jobs as the window, so none of them ever finds it full."""
+    w = _window(fleet)
+    slots = StageSlots(4, w)
+    sizes = []
+    for minute in range(40):
+        jobs = [f"m{minute}-{i}" for i in range(slots())]
+        assert all([(await _ask(w, fleet, job))[0] for job in jobs])
+        sim_clock.advance_s(1)
+        await w._settle(fleet, PK, jobs[0], _ticket(429 if minute == 3 else 200, retry_after=0), 100, 1.0)
+        sim_clock.advance_s(59)
+        for job in jobs[1:]:
+            await w._settle(fleet, PK, job, _ticket(), 100, 60.0)
+        await slots.refresh()
+        sizes.append(slots())
+    assert sizes[2] == 7 and sizes[3] == 3  # 4, 5, 6, 7, then a cut
+    assert sizes[-1] > 4
+
+
+async def test_a_lone_caller_does_not_grow_a_window_of_one(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet, start=1)
+    for i in range(5):
+        assert (await _ask(w, fleet, f"a{i}"))[0]
+        sim_clock.advance_s(61)
+        await w._settle(fleet, PK, f"a{i}", _ticket(), 100, 61.0)
+    assert await _limit(w, fleet) == 1
+
+
+async def test_a_stated_rate_under_one_a_minute_is_kept_until_it_rises(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet)
+    slow, fast = RateHints(0.1, None, 0.9, 60), RateHints(60, None, 0.9, 60)
+    for token in ("a", "b"):
+        assert (await _ask(w, fleet, token))[0]
+        await w._settle(fleet, PK, token, _ticket(hints=slow), 100, 1.0)
+    granted, wait, _, _ = await _ask(w, fleet, "c")
+    assert (granted, wait) == (0, 1_200_000)  # half of one in ten minutes
+    await w._settle(fleet, PK, "late", _ticket(hints=fast), 100, 1.0)
+    granted, wait, _, _ = await _ask(w, fleet, "c")
+    assert granted == 0 and wait <= 2000
+
+
+async def test_an_oversized_estimate_does_not_hold_the_key_for_hours(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet)
+    assert (await _ask(w, fleet, "a"))[0]
+    await w._settle(fleet, PK, "a", _ticket(hints=RateHints(None, 1000, 0.9, 60)), 100, 1.0)
+    assert (await _ask(w, fleet, "big", 100_000))[0]
+    granted, wait, _, _ = await _ask(w, fleet, "b")
+    assert (granted, wait) == (0, 120_000)
+
+
+async def test_an_unsent_call_does_not_give_back_a_later_calls_turn(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet)
+    assert (await _ask(w, fleet, "a"))[0]
+    await w._settle(fleet, PK, "a", _ticket(hints=RateHints(120, None, 0.9, 60)), 100, 5.0)  # one a second
+    assert (await _ask(w, fleet, "b"))[0]
+    sim_clock.advance_s(1)
+    assert (await _ask(w, fleet, "c"))[0]
+    await w._settle(fleet, PK, "b", Ticket(), 100, 0.0)
+    granted, wait, _, _ = await _ask(w, fleet, "d")
+    assert (granted, wait) == (0, 1000)
+
+
+async def test_each_stated_rate_expires_on_its_own(fleet: FleetRedis, sim_clock: SimClock) -> None:
+    w = _window(fleet)
+    await w._settle(fleet, PK, "a", _ticket(hints=RateHints(600, 1000, 0.9, 60)), 100, 1.0)
+    for i in range(3):
+        sim_clock.advance_s(1500)
+        await w._settle(fleet, PK, f"b{i}", _ticket(hints=RateHints(600, None, 0.9, 60)), 100, 1.0)
+    state = await fleet.client().hgetall(fleet.key(f"llmw:{{{PK}}}:state"))
+    assert "rreq" in state and "rtok" not in state
+
+
+async def test_the_wait_for_a_process_wide_place_ends_too(fleet: FleetRedis) -> None:
+    w = _window(fleet, cap=1)
+    async with w._total.slot(), w._total.slot():
+        with pytest.raises(WindowBusy):
+            async with w.slot(PK, 10, CrossLoopSemaphore(4).slot, max_wait_s=0.1):
+                pytest.fail("admitted past the process-wide limit")
+    assert await fleet.client().zcard(fleet.key(f"llmw:{{{PK}}}:leases")) == 0
+
+
+async def test_a_shrunk_stage_does_not_hand_a_freed_place_to_a_waiting_job() -> None:
+    size = [4]
+    host = SimpleNamespace(
+        stage_admission=cc.StageAdmission(stage="classify", limit=4, live_limit=lambda: size[0]),
+        governor=None, priority_lane=None, indexing_semaphore=None,
+    )
+    host.indexing_semaphore = cc.index_semaphore(host)  # type: ignore[arg-type]
+    held = [await cc.acquire_index_slot(host, None) for _ in range(4)]  # type: ignore[arg-type]
+    waiting = asyncio.create_task(cc.acquire_index_slot(host, None))  # type: ignore[arg-type]
+    await until(lambda: host.indexing_semaphore.waiting == 1)
+    size[0] = 2
+    for one in held[:2]:
+        cc.release_admission(one)
+    assert host.indexing_semaphore.waiting == 1 and host.indexing_semaphore.in_use == 2
+    cc.release_admission(held[2])
+    cc.release_admission(await waiting)
+    cc.release_admission(held[3])
+    assert host.indexing_semaphore.in_use == 0
+
+
+class _Leases:
+    """A lease store that is full once, while the live size shrinks."""
+
+    def __init__(self, size: list[int]) -> None:
+        self.size, self.asked = size, []
+
+    async def try_acquire(self, _pool: str, _owner: str, limit: int, _ttl: float) -> bool:
+        self.asked.append(limit)
+        self.size[0] = 2
+        return len(self.asked) > 1
+
+
+async def test_a_waiting_job_asks_for_the_lease_at_the_size_of_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cc, "_backoff_delay", lambda *_: 0.0)
+    size = [4]
+    leases = _Leases(size)
+    stage = cc.StageAdmission(stage="classify", limit=4, live_limit=lambda: size[0])
+    host = SimpleNamespace(concurrency_manager=leases, running=True, stage_admission=stage, _distributed_log_times={})
+    assert await cc.acquire_distributed_slot(host, stage.lease_pool, "me", 4)  # type: ignore[arg-type]
+    assert leases.asked == [4, 2]
+    leases.asked.clear()
+    assert await cc.acquire_distributed_slot(host, "record:1", "me", 1)  # type: ignore[arg-type]
+    assert leases.asked == [1, 1]
+
+
+async def test_a_waiting_postgres_job_asks_for_the_lease_at_the_size_of_now(monkeypatch: pytest.MonkeyPatch) -> None:
+    size = [4]
+    consumer = object.__new__(PgMessagingConsumer)
+    consumer.stage_admission = cc.StageAdmission(stage="classify", limit=4, live_limit=lambda: size[0])
+    consumer.concurrency_manager = leases = _Leases(size)  # type: ignore[assignment]
+    consumer.config = SimpleNamespace(client_id="c")  # type: ignore[assignment]
+    monkeypatch.setattr(PgMessagingConsumer, "_visibility_s", 60)
+    consumer.running, consumer._leases = True, set()
+    consumer.lease_meter = SimpleNamespace(immediate=lambda _: None, entered=lambda _: 1, left=lambda _: None)  # type: ignore[assignment]
+    assert await consumer._take_slot(None) is not None  # type: ignore[arg-type]
+    assert leases.asked == [4, 2]
+
+
+async def test_a_call_whose_place_expired_while_it_waited_is_not_sent(
+    fleet: FleetRedis, sim_clock: SimClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [0.0]
+    w = _window(fleet, monotonic=lambda: now[0])
+    gateway = LLMGateway(4, window=w)
+
+    @contextlib.asynccontextmanager
+    async def slow_member_slot(*_: object, **__: object):  # noqa: ANN202
+        now[0] += 700
+        sim_clock.advance_s(700)
+        assert (await _ask(w, fleet, "another", pk=next(iter(w._seen))))[0]
+        yield
+
+    async def call() -> str:
+        pytest.fail("sent without a place")
+
+    monkeypatch.setattr(gateway, "_member_slot", slow_member_slot)
+    with pytest.raises(ProviderUnavailableError) as refused:
+        await gateway.call(call, provider="p", credential="c")
+    assert refused.value.sent is False
+
+
+async def test_a_cancelled_trial_keeps_its_place_until_its_request_ends(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _window(fleet)
+    gateway = LLMGateway(4, window=w, failure_threshold=1, cooldown_seconds=0)
+    monkeypatch.setattr(gateway, "_fleet", lambda: None)  # the per-process breaker's trial
+    gateway.breaker("p").record_failure()
+    started, answer = asyncio.Event(), asyncio.Event()
+
+    async def call() -> str:
+        wire.note_request_sent()
+        started.set()
+        await answer.wait()
+        wire.note_response(429)
+        raise RuntimeError("throttled")
+
+    trial = asyncio.create_task(gateway.call(call, provider="p", credential="c"))
+    await started.wait()
+    trial.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await trial
+    (pk,) = w._seen
+    leases = fleet.key(f"llmw:{{{pk}}}:leases")
+    assert await fleet.client().zcard(leases) == 1
+    answer.set()
+    await until(lambda: not gateway._orphan_trials)
+    assert await fleet.client().zcard(leases) == 0
+    assert w._seen[pk].limit == 2  # its 429 counted
 
 
 # -- simulated providers: a sliding one-minute limit, an endless backlog, a clock the test moves --

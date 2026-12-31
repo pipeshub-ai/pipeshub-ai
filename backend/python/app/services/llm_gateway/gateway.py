@@ -519,19 +519,17 @@ class LLMGateway:
                 yield Ticket()
             return
         max_wait_s = MAX_WAIT_S if _job_trace.get() is None else MAX_WAIT_JOB_S
-        async with contextlib.AsyncExitStack() as stack:
-            try:
-                ticket = await stack.enter_async_context(
-                    self._window.slot(pk, est_tokens, self._limiter.slot, max_wait_s=max_wait_s)
-                )
-            except WindowBusy as exc:
-                # The outage callers already handle: nothing was sent, so the job waits without a slot and is not charged.
-                raise ProviderUnavailableError(
-                    f"{provider}: no room within the model's rate limit yet; not calling it",
-                    provider=provider, retry_after=exc.retry_after, sent=sent_any, chargeable=charged > 0, pk=pk,
-                    size_class=cls, requests=requests, charged=charged,
-                ) from exc
-            yield ticket
+        # Only this call's own waits raise it: a body that raises ``WindowBusy`` lost its place before anything was sent.
+        try:
+            async with self._window.slot(pk, est_tokens, self._limiter.slot, max_wait_s=max_wait_s) as ticket:
+                yield ticket
+        except WindowBusy as exc:
+            # The outage callers already handle: nothing was sent, so the job waits without a slot and is not charged.
+            raise ProviderUnavailableError(
+                f"{provider}: no room within the model's rate limit yet; not calling it",
+                provider=provider, retry_after=exc.retry_after, sent=sent_any, chargeable=charged > 0, pk=pk,
+                size_class=cls, requests=requests, charged=charged,
+            ) from exc
 
     def breaker(self, provider: str) -> CircuitBreaker:
         with self._lock:
@@ -660,6 +658,7 @@ class LLMGateway:
                 ) as ticket, self._member_slot(
                     provider, pk, cls, sent_any=sent_any, requests=requests_total, charged=charged_total
                 ):
+                    await ticket.confirm()
                     # Admitted with the slot held, right before the request: a call that waited for a slot while others
                     # opened the breaker must see the breaker as it is now.
                     if fleet is None and not (process_probe and attempt == 0) and breaker.is_open:
@@ -701,7 +700,7 @@ class LLMGateway:
                                         self._cut_off_call_outcome, seen, started=started, call_timeout=call_timeout,
                                         caller_budget=caller_budget,
                                     ),
-                                    functools.partial(self._settle_orphan, fleet, breaker, pk, cls, admission, provider),
+                                    functools.partial(self._settle_orphan, fleet, breaker, pk, cls, admission, provider, ticket=ticket),
                                     lease,
                                 )
                             else:
@@ -723,6 +722,7 @@ class LLMGateway:
                                 trace.abandoned += seen.requests
                             if trial:
                                 lease = None  # the trial's request runs on, and its lease ends when it settles
+                                ticket.handed_over = True  # and so does its place in the window
                             raise
                         except Exception as exc:
                             if seen.allowance_refused:
@@ -1076,16 +1076,21 @@ class LLMGateway:
 
     async def _settle_orphan(
         self, fleet: FleetBreaker | None, breaker: CircuitBreaker, pk: str, cls: str, admission: Admission | None,
-        provider: str, verdict: str,
+        provider: str, verdict: str, *, ticket: Ticket | None = None,
     ) -> None:
         """Record the outcome of a trial that outlived its caller; an undecided one is released."""
-        if verdict == wire.NEUTRAL:
-            if fleet is not None and admission is not None:
-                await self._release_trial(fleet, pk, cls, admission.token)
-            return
-        await self._settle_outcome(fleet, breaker, pk, cls, admission, verdict)
-        if verdict == wire.OK:
-            platform_events.emit("llm.circuit.changed", provider=provider, open=False)
+        try:
+            if verdict == wire.NEUTRAL:
+                if fleet is not None and admission is not None:
+                    await self._release_trial(fleet, pk, cls, admission.token)
+                return
+            await self._settle_outcome(fleet, breaker, pk, cls, admission, verdict)
+            if verdict == wire.OK:
+                platform_events.emit("llm.circuit.changed", provider=provider, open=False)
+        finally:
+            if ticket is not None and ticket.finish is not None:
+                ticket.succeeded = verdict == wire.OK
+                await ticket.finish()
 
     def _cut_off_call_outcome(
         self, seen: wire.WireOutcome, exc: BaseException | None, *, started: float, call_timeout: float, caller_budget: bool
