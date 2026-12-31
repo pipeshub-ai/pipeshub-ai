@@ -69,7 +69,10 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
 from app.connectors.sources.atlassian.jira_cloud.connector import JiraConnector
 from app.core import org_context
 from app.models.entities import RecordType
-from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.entity_permissions import (
+    EntityAccessContext,
+    get_entity_access_context,
+)
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_query.policy import COMMENTERS_NOT_ALL_READ
@@ -223,7 +226,6 @@ class Org:
         self.processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, provider), self.config)
         self.processor.org_id = org
         self.processor.messaging_producer = Producer()
-        self.kinds: dict[str, str] = {}
 
     async def setup(self, people: list[dict[str, Any]]) -> None:
         await self.config.set_config("/services/platform/settings", {"featureFlags": {"ENABLE_SOFT_DELETE": False}})
@@ -254,6 +256,12 @@ class Org:
             "permissionModel": "RECORD_LEVEL", "isActive": True, "isConfigured": True, "isAuthenticated": True,
             "authType": "API_TOKEN", "createdBy": "it-admin", "createdAtTimestamp": TS, "updatedAtTimestamp": TS}],
             collection=CollectionNames.APPS.value)
+        # Every member uses the connector, as the access read of a question finds it (``get_entity_access_context``).
+        assert await self.p.batch_create_edges([{
+            "from_id": key, "from_collection": CollectionNames.USERS.value, "to_id": app_id,
+            "to_collection": CollectionNames.APPS.value, "syncState": "COMPLETED", "lastSyncUpdate": TS,
+            "createdAtTimestamp": TS, "updatedAtTimestamp": TS} for key in self.email_of],
+            collection=CollectionNames.USER_APP_RELATION.value)
         cls = JiraConnector if kind == Connectors.JIRA.value else ConfluenceConnector
         connector = cls(logger, self.processor, GraphDataStore(logger, self.p), self.config, app_id, "team", "it-admin")
 
@@ -263,7 +271,6 @@ class Org:
         connector.notify = notify
         connector._notification_service = Notifications()
         await connector.init()
-        self.kinds[app_id] = kind
         return connector
 
     async def full_sync(self, connector: Any) -> None:  # noqa: ANN401
@@ -318,17 +325,15 @@ class Org:
         assert found, f"no record group {short_name} of {app_id}"
         return str(found[0].get("id") or found[0].get("_key"))
 
-    def context(self, email: str, apps: list[str]) -> EntityAccessContext:
-        types = {a: self.kinds[a] for a in apps}
-        return EntityAccessContext(
-            org_id=self.org, user_key=self.user_key[email.lower()], app_level_app_ids=frozenset(),
-            record_level_app_ids=frozenset(apps), record_group_ids=frozenset(), app_names=types, app_types=types)
+    async def context(self, email: str) -> EntityAccessContext:
+        """What the asker can reach, read from the store as a request reads it."""
+        return await get_entity_access_context(self.p, org_id=self.org, user_id=f"user-{self.user_key[email.lower()]}")
 
     async def ask(self, email: str, apps: list[str], *where: dict[str, Any]) -> tuple[int, bool, set[str]]:
         """(total, whether the commenter line was said, record ids of the rows) of a question asked as ``email``."""
-        result = await run_record_query(self.p, self.context(email, apps),
+        result = await run_record_query(self.p, await self.context(email),
                                         RecordQuery.model_validate({"where": list(where), "limit": 50}),
-                                        deadline_seconds=120)
+                                        deadline_seconds=120, apps=apps)
         rows = {str(r.get("record_id")) for r in result.rows}
         return result.total, COMMENTERS_NOT_ALL_READ in result.not_exact, rows
 
