@@ -1,5 +1,9 @@
 import { emitPlatformEvent } from '../platform-events';
 
+/** Text as both document stores compare it: PostgreSQL cannot hold U+0000, so Mongo compares without it too. */
+export const textAsStored = (text: string): string =>
+  text.split('\u0000').join('');
+
 /**
  * Removes U+0000 from every string and every object key in `value` (PostgreSQL rejects it in text and jsonb;
  * Mongo stored it). Returns the same value when nothing contains one. Counted per repository and field.

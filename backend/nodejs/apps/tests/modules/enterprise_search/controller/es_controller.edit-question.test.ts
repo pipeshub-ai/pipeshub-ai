@@ -486,6 +486,25 @@ describe('es_controller editing the last question', () => {
     expect(body.answers).to.deep.equal(ids)
   })
 
+  it('words that differ from the stored ones only by U+0000 keep the stored decision and ids, as both stores do', async () => {
+    // Both stores compare the text without U+0000 and so keep the old decision: the AI service must be told the same.
+    const ids = [{ questionUuid: 'q-1', optionIds: ['opt_eu'] }]
+    const card = { name: 'ask_user_question', questions: [{ uuid: 'q-1', question: 'Which region?', options: [] }], expiresAt: '2001-01-01T00:00:00.000Z' }
+    const run = await startStream(
+      editFlow({ edit: 'the Euro\u0000pean one', question: 'the European one', questionFields: { openCardReply: true, answers: ids }, cardBefore: card }),
+      controllerModule, undefined, { wait: false },
+    )
+    await settle()
+    run.ai.send('RUN_FINISHED', finalAnswer('Here is the European report.'))
+    run.ai.finish()
+    await run.res.ended
+    await run.done
+    await settle()
+    const body = run.ai.streamCalls[0]?.body as { openCardReply?: unknown; answers?: unknown }
+    expect(body.openCardReply).to.equal(true)
+    expect(body.answers).to.deep.equal(ids)
+  })
+
   for (const [when, expiresAt, open] of [
     ['has expired', '2001-01-01T00:00:00.000Z', false],
     ['is still open', '2099-01-01T00:00:00.000Z', true],
