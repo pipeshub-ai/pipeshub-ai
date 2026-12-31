@@ -136,11 +136,7 @@ from app.config.constants.service_accounts import cypher_not_a_service_account
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import (
-    PARTIAL_MARKS,
-    mark_name,
-    partial_mark,
-)
+from app.connectors.core.base.data_processor.partial_marks import partial_mark
 from app.core.org_context import (
     MissingOrgContext,
     current_org_id,
@@ -1453,14 +1449,6 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 # SEEK, because a plain hint lets it scan the whole index (every org's records) and filter.
 _RECORD_UNDECIDED_INDEX = "record_org_extraction_status"
 _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
-
-
-def _partial_mark_index(field: str) -> str:
-    """The index of one ``PARTIAL_MARK_OF`` mark on (org, true). The record query's probe does not start from it: it cannot find
-    an absent mark, which reads as true, so the probe filters its own scan."""
-    return f"record_org_{mark_name(field)}"
-
-
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
 # The unique id index of records (``_unique_id_constraint``): a by-id read of a page names it so the org tested beside the id cannot move the seek to (orgId, id).
 _RECORD_ID_INDEX = "record_id_unique"
@@ -2756,12 +2744,6 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             "FOR (n:Record) ON (n.orgId, n.extractionStatus)"
         )
 
-        # COMPOSITE: orgId + each partial mark. The record query's probe seeks the org's records whose edges of a role
-        # may be a lower bound (partial_marks.PARTIAL_MARK_OF): few once a connector's backfill ran.
-        indexes.extend(
-            f"CREATE INDEX {_partial_mark_index(field)} IF NOT EXISTS FOR (n:Record) ON (n.orgId, n.{field})"
-            for field in sorted(PARTIAL_MARKS)
-        )
 
         # SINGLE: parsingStatus. The indexing service's stale-record recovery
         # pages on it every tick; unindexed, each tick scans every Record.

@@ -122,7 +122,7 @@ _UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".j
 
 def _partially_marked(field: str) -> str:
     """The record's mark is not false: true, or absent, which reads as true (an older build's write, or a path that
-    missed it). A filter on the question's own scan; graph_0061's index of true marks cannot find an absent one."""
+    missed it). A filter on the question's own scan, which bounds it; no index of the mark could find an absent one."""
     return f"r.doc->'{partial_mark(field)}' IS DISTINCT FROM 'false'::jsonb"
 
 
