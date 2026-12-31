@@ -318,7 +318,9 @@ async def test_the_processor_writes_commenters_only_for_a_commenter_writer() -> 
     assert [e["edgeType"] for e in tx.replace_record_entity_relations.await_args.args[-1]] == [COMMENTED_BY]
     # The edges and the count are one transaction even where transactions are off by default.
     fake._sync_transaction.assert_called_once_with(explicit=True)
-    tx.batch_update_nodes.assert_awaited_once()
+    # The mark before the edges, then the count with it, both in that transaction.
+    assert [sorted(c.args[0][0]) for c in tx.batch_update_nodes.await_args_list] == [
+        ["commentersPartial", "id"], ["commenterCount", "commentersPartial", "id"]]
 
 
 class _Clock:
@@ -413,7 +415,7 @@ async def test_the_processor_settles_a_counted_record_from_its_commenter_edges()
         {"_key": "unread"}, {"_key": "flag", COMMENTER_COUNT_FIELD: True},
     ])
     edges = {
-        "records/whole": [{"edgeType": COMMENTED_BY, "_to": "users/u-1"}, {"edgeType": COMMENTED_BY, "_to": "people/p-1"},
+        "records/whole": [{"edgeType": COMMENTED_BY, "_to": "users/u-1"}, {"edgeType": COMMENTED_BY, "_to": "person/p-1"},
                           {"edgeType": "ASSIGNED_TO", "_to": "users/u-1"}],
         "records/capped": [{"edgeType": COMMENTED_BY, "_to": "users/u-1"}, {"edgeType": COMMENTED_BY, "_to": "users/u-2"}],
     }
