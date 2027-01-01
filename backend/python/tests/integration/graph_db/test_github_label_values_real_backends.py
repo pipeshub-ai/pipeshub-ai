@@ -39,7 +39,13 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.github import issue_labels
 from app.core.org_context import OrgContext, bind
 from app.models import entities
-from app.models.entities import RecordType, TicketRecord
+from app.models.entities import (
+    FileRecord,
+    PullRequestRecord,
+    Record,
+    RecordType,
+    TicketRecord,
+)
 from app.modules.attributes.claims import SOURCE_ATTRIBUTES, decode_map
 from app.modules.attributes.coverage import INDEXED
 from app.modules.attributes.definition import Visibility
@@ -134,12 +140,14 @@ async def _seed(w: World) -> None:
                                      "fullName": "Ann", "isActive": True}], C.USERS.value)
     await graph.batch_create_edges([_edge(ann, C.USERS.value, w.app, C.APPS.value, syncState="COMPLETED", lastSyncUpdate=1)],
                                    C.USER_APP_RELATION.value)
-    await graph.batch_upsert_records([_ticket(w, n) for n in ISSUES])
+    await graph.batch_upsert_records([_ticket(w, n) for n in ISSUES] + _others(w))
+    held = [*ISSUES, *OTHERS]
     await graph.batch_create_edges([_edge(w.app, C.APPS.value, w.rid(n), C.RECORDS.value, relationshipType="PARENT_CHILD")
-                                    for n in ISSUES], C.NODE_RELATIONS.value)
-    await graph.batch_create_edges([_edge(w.rid(n), C.RECORDS.value, w.app, C.APPS.value) for n in ISSUES], C.BELONGS_TO.value)
+                                    for n in held], C.NODE_RELATIONS.value)
+    await graph.batch_create_edges([_edge(w.rid(n), C.RECORDS.value, w.app, C.APPS.value) for n in held], C.BELONGS_TO.value)
     await graph.batch_create_edges([_edge(ann, C.USERS.value, w.rid(n), C.RECORDS.value, type="USER", role="READER")
-                                    for n, (_, _, readable) in ISSUES.items() if readable], C.PERMISSION.value)
+                                    for n in [*(n for n, (_, _, readable) in ISSUES.items() if readable), *OTHERS]],
+                                   C.PERMISSION.value)
     assert await _write_values(w, found)
 
 
@@ -154,6 +162,25 @@ def _ticket(w: World, name: str) -> TicketRecord:
         indexing_status=ProgressStatus.COMPLETED.value, record_type=RecordType.TICKET, status="OPEN",
         source_status="open",
     )
+
+
+#: Records of the same connector filed in acme/web that are no issue: a pull request (its labels are its own field) and a
+#: file of the repository's code. Ann can open both; neither can hold a label key.
+OTHERS = ("g", "h")
+
+
+def _others(w: World) -> list[Record]:
+    common = {"org_id": w.org, "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.GITHUB, "connector_id": w.app,
+              "version": 1, "source_created_at": VERSION - 1000, "source_updated_at": VERSION,
+              "indexing_status": ProgressStatus.COMPLETED.value}
+    return [
+        PullRequestRecord(id=w.rid("g"), record_name="g pull request", record_type=RecordType.PULL_REQUEST,
+                          external_record_id="101/pull/7", external_record_group_id="101-pull-requests",
+                          mime_type="text/markdown", **common),
+        FileRecord(id=w.rid("h"), record_name="h.py", record_type=RecordType.FILE, external_record_id="101/blob/h.py",
+                   external_record_group_id="101-code-repository", mime_type="text/x-python", is_file=True,
+                   extension="py", size_in_bytes=64, **common),
+    ]
 
 
 async def _write_values(w: World, found: Any) -> bool:  # noqa: ANN401
@@ -366,10 +393,11 @@ async def test_off_the_list_its_keys_read_unknown_never_as_the_stored_values(
 
 async def test_issues_of_another_repository_are_outside_a_repository_s_label_key(world: World, ask: Any) -> None:  # noqa: ANN401
     """d (acme/payroll) and f (acme/quiet) hold no value for Labels (acme/web) because it is not their repository's
-    field, not because they lack a label: neither a ``missing`` match nor an unknown."""
+    field, and g (a pull request) and h (a code file) of acme/web because they are no issue: not because they lack a
+    label. None is a ``missing`` match nor an unknown."""
     key = world.key(101)
     ok, text = await ask(where=[{"field": key, "missing": True}], limit=0)
     assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines()[:2], text
     ok, text = await ask(group_by={"field": key})
     # They are grouped as outside the key, never as holding no label.
-    assert ok and f"- ({key} does not apply): 2 (exact)" in text and f"(no {key})" not in text, text
+    assert ok and f"- ({key} does not apply): 4 (exact)" in text and f"(no {key})" not in text, text
