@@ -33,6 +33,8 @@ from app.services.vector_db.scope_sweep import (
     read_state,
 )
 
+from tests.support.log_capture import logged_line
+
 from .model import Mutation as M
 from .rewrite_kit import Env, Log, Tap
 from .scenario import WorldStore
@@ -288,8 +290,8 @@ async def test_a_connector_deleted_during_its_pass_has_ended_and_not_failed(capl
     with caplog.at_level(logging.INFO):
         assert row(await sweep.run_once(ORG), "gone").action == "gone"
     assert "gone" not in env.graph.app_docs      # no failure is written for it
-    [line] = [r for r in caplog.records if "scope sweep of gone" in r.getMessage()]
-    assert line.levelno == logging.INFO
+    logged_line(caplog.records, logging.INFO, "scope sweep of gone")
+    assert not [r for r in caplog.records if r.levelno > logging.INFO]
 
 
 async def test_an_unknown_connector_that_cannot_be_read_again_is_still_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:

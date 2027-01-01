@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from typing import TYPE_CHECKING
 
 import pytest
@@ -28,6 +29,7 @@ from harness_core.testing.sandbox import (
     FakeSandboxBroker,
     SandboxBrokerContract,
 )
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from harness_core.sandbox.types import SandboxSpec
@@ -207,8 +209,7 @@ async def test_ch16_a_provider_whose_health_fails_is_logged_with_what_it_failed_
 
     primary.health = unreachable  # type: ignore[method-assign]
     assert (await _failover(primary, _Flaky(clock), slept=[]).health()).ok
-    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("sandbox.health_unavailable")]
-    assert said in line and "errorType=BrokerUnavailable" in line
+    logged_line(caplog.records, logging.WARNING, "sandbox.health_unavailable", said, "errorType=BrokerUnavailable")
 
 
 class TestFailoverSandboxBroker(SandboxBrokerContract):

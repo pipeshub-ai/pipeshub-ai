@@ -20,6 +20,7 @@ from app.services.llm_gateway.fleet_breaker import (
 )
 from app.services.llm_gateway.fleet_redis import FleetRedis
 from app.services.llm_gateway.gateway import LLMGateway
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.support.spend_world import SimClock
 
 PK, S, L = "pk0", "s", "l"
@@ -463,7 +464,6 @@ async def test_an_outcome_that_could_not_be_recorded_says_why_and_which(
         )
 
     assert settled is None
-    [line] = caplog.records
-    assert line.getMessage() == "could not record a model call's outcome on the fleet breaker"
+    line = logged_line(caplog.records, logging.WARNING, "could not record a model call's outcome on the fleet breaker")
     assert (line.error_class, line.error_type, line.judged, line.trial) == ("timeout", "TimeoutError", "ok", trial)
-    assert "redis-host" not in str(line.__dict__)
+    assert_text_free([line], "redis-host")
