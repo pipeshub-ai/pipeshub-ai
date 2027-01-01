@@ -32,6 +32,7 @@ from app.modules.agents.privacy.ledger import (
     note_shown,
     note_unnamed,
 )
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.dashboards import availability
 from app.modules.dashboards.contract import (
@@ -246,8 +247,12 @@ class ProposeTool(_DashboardTool):
         sink = self._context.tool_state.get("event_sink")
         if sink is None:
             return False
+        # For Node alone, as the run's other frames say it (``AGUIEventEmitter``): a record named by this call reaches the
+        # person in the card, before the call's own result says it was read.
+        read = sources_read_of_state(self._context.tool_state)
         try:
-            await sink.write(frame(AGUIEventType.CUSTOM, name=PROPOSED_FRAME, value=proposal, runId=self._context.run_id))
+            await sink.write(frame(AGUIEventType.CUSTOM, name=PROPOSED_FRAME, value=proposal, runId=self._context.run_id,
+                                   **({"sourcesRead": read} if read is not None else {})))
         except Exception as exc:
             log_failure(logger, "dashboards.proposal_not_shown", exc, include_error_text=False)
             return False

@@ -21,6 +21,7 @@ import { runTranscript } from '../../../src/modules/agent-harness/projection/tra
 import { configureVisibility, resetVisibility } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { conversationForViewer } from '../../../src/modules/enterprise_search/utils/utils'
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config'
+import { modelResponse } from './support/model-response'
 
 /** What tells something of the dashboard, and what the model only said on its way there. */
 const TOLD = ['Quokkatitle', 'Quokkafilter', 'Quokkaperson', '73219', 'dpr_quokka', 'u-quokka-9', 'dashboard_propos']
@@ -43,12 +44,14 @@ const journal = (specs: Spec[]): JournalEvent[] => specs.map(([type, data, write
   orgId: 'org-1', sessionId: 'ses-1', streamId: 'ses-1', seq: n + 1, runId: RUN, attemptId: 'a-1', fence: 1, type, schemaVersion: 1, critical: !type.startsWith('x.'),
   ts: `2026-12-27T12:00:${String(n).padStart(2, '0')}.000Z`, writer, visibility: 'owner', data,
 }) as JournalEvent)
-const turn = (n: number, name: string): Spec[] => {
+/** `wrapped`: reached through `call_tool`, as a tool the model found while the chat ran. */
+const turn = (n: number, name: string, wrapped = false): Spec[] => {
   const args = JSON.stringify({ definition: DEFINITION })
+  const made = { id: `c${n}`, name, args: { definition: DEFINITION } }
   const said = JSON.stringify({ proposalId: 'dpr_quokka', tiles: [{ value: 73219, counts: 'assignee is “Quokkaperson”' }] })
   return [
     ['turn.started', { turn: n }], ['model.request', { modelAttempt: 1 }],
-    ['model.response', { messageRef: inline('Quokkanarration'), toolCalls: [{ callId: `c${n}`, name, argsRef: inline(args) }] }],
+    ['model.response', modelResponse('Quokkanarration', [wrapped ? { ...made, name: 'call_tool', args: { name, arguments: made.args } } : made])],
     ['x.pipeshub.message.presented', { text: 'Quokkanarration', reasoning: 'Quokkareason' }],
     ['x.pipeshub.tool.call_presented', { callId: `c${n}`, toolName: name, argsJson: args, argsSummary: 'Quokkatitle' }],
     ['tool.intent', { invocationId: `t${n}.0`, toolId: `pipeshub@dashboards/${name.split('__')[1]}`, effect: 'read' }],
@@ -56,12 +59,14 @@ const turn = (n: number, name: string): Spec[] => {
     ['x.pipeshub.tool.result_presented', { callId: `c${n}`, status: 'completed', content: said, resultSummary: 'Quokkaperson' }],
   ]
 }
-const WHOLE: Spec[] = [
+const suggesting = (wrapped: boolean): Spec[] => [
   ['run.admitted', { runKind: 'interactive', principalRef: 'p_user' }, 'node'], ['run.claimed', { attempt: 1, fence: 1, leaseMs: 60_000 }, 'node'],
   ['x.pipeshub.goal.presented', { description: 'q' }],
-  ...turn(1, 'dashboards__preview'), ...turn(2, 'dashboards__propose'), ['x.pipeshub.dashboard.proposed', { proposalId: 'dpr_quokka', definition: DEFINITION }],
-  ['turn.started', { turn: 3 }], ['model.request', { modelAttempt: 1 }], ['model.response', { messageRef: inline(TEXT), toolCalls: [] }], ['x.pipeshub.message.presented', { text: TEXT }],
+  ...turn(1, 'dashboards__preview', wrapped), ...turn(2, 'dashboards__propose', wrapped), ['x.pipeshub.dashboard.proposed', { proposalId: 'dpr_quokka', definition: DEFINITION }],
+  ['turn.started', { turn: 3 }], ['model.request', { modelAttempt: 1 }], ['model.response', modelResponse(TEXT)], ['x.pipeshub.message.presented', { text: TEXT }],
 ]
+const WHOLE = suggesting(false)
+const WRAPPED = suggesting(true)
 /** The same after a record query, whose figures' records are all named: alone, such an answer shows to who can open them. */
 const QUERIED = 8
 const AFTER_A_QUERY: Spec[] = [
@@ -79,8 +84,8 @@ const ENDS: Record<string, Spec[]> = {
   'still open': [],
 }
 
-/** The first event to cut after: an answer can tell of a dashboard from its first call on. */
-const firstCut = (end: string): number => (end === 'answered' ? 8 : 3)
+/** The first event to cut after: an answer can tell of a dashboard from the response that first calls for one. */
+const firstCut = (end: string): number => (end === 'answered' ? WHOLE.findIndex(([type]) => type === 'model.response') + 1 : 3)
 
 interface Saved { kind: string; message?: string; parts?: unknown[]; completion?: { answer?: string; parts?: unknown[] } }
 const saved = (events: JournalEvent[]): Saved | null => runTranscript(events, RUN) as unknown as Saved | null
@@ -127,14 +132,14 @@ describe('a run that suggested a dashboard, cut anywhere', function () {
     let telling = 0
     for (const [end, tail] of Object.entries(ENDS)) {
       if (tail.length === 0) continue
-      for (let cut = firstCut(end); cut <= WHOLE.length; cut += 1) {
-        const row = saved(journal([...WHOLE.slice(0, cut), ...tail]))
+      for (const run of [WHOLE, WRAPPED]) for (let cut = firstCut(end); cut <= run.length; cut += 1) {
+        const row = saved(journal([...run.slice(0, cut), ...tail]))
         const told = inside(row, TOLD)
         telling += Number(told.length > 0)
-        if (told.length > 0) expect(holdsDashboard(partsOf(row)), `${end} after event ${cut}: ${told.join(', ')}`).to.equal(true)
+        if (told.length > 0) expect(holdsDashboard(partsOf(row)), `${end} after event ${cut}${run === WRAPPED ? ', wrapped' : ''}: ${told.join(', ')}`).to.equal(true)
       }
     }
-    expect(telling, 'rows that tell something').to.be.greaterThan(20)
+    expect(telling, 'rows that tell something').to.be.greaterThan(40)
   })
 
   /** What another person is given of `events`: the page, and live after each frame they could come back after. */
@@ -165,10 +170,10 @@ describe('a run that suggested a dashboard, cut anywhere', function () {
 
   for (const [end, tail] of Object.entries(ENDS)) {
     it(`${end}: another person is given no word of it, on the page or live, whenever they come back`, async () => {
-      for (const [run, from, kept] of [[WHOLE, 0, LISTS], [AFTER_A_QUERY, QUERIED, [TALLIED]]] as const) for (let cut = from + firstCut(end); cut <= run.length; cut += 1) {
+      for (const [run, from, kept] of [[WHOLE, 0, LISTS], [WRAPPED, 0, LISTS], [AFTER_A_QUERY, QUERIED, [TALLIED]]] as const) for (let cut = from + firstCut(end); cut <= run.length; cut += 1) {
         for (const lists of kept) {
           const { page, live } = await givenToAnother(journal([...run.slice(0, cut), ...tail]), tail.length > 0, lists)
-          const where = `cut after ${cut} (${run[cut - 1]![0]}), ${JSON.stringify(lists).slice(0, 60)}`
+          const where = `cut after ${cut} (${run[cut - 1]![0]}${run === WRAPPED ? ', wrapped' : ''}), ${JSON.stringify(lists).slice(0, 60)}`
           expect(inside(page), `the page, ${where}`).to.deep.equal([])
           for (const { after, frames } of live) expect(inside(frames), `live after ${String(after)}, ${where}`).to.deep.equal([])
         }
