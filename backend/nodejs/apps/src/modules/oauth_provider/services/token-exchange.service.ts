@@ -294,7 +294,9 @@ export class TokenExchangeService {
     let payload;
     try {
       payload = await this.oauthTokenService.verifyAccessToken(subjectToken);
-    } catch {
+    } catch (error) {
+      // A store that failed is our outage: `invalid_grant` would make the caller drop a good token.
+      if (!(error instanceof OAuthError)) throw error;
       throw new TokenExchangeError(
         'invalid_grant',
         'The subject token is not valid.',

@@ -41755,6 +41755,9 @@ paths:
             signed `client_assertion` (a new `jti`): the one sent may already be recorded as used. The
             `error_description` is then "The authorization server could not complete the request".
 
+            Also any failure on PipesHub's side during a token exchange (for example, its store did not
+            answer): keep the `subject_token` and retry.
+
             Any other failure on PipesHub's side is the `500`.
           content:
             application/json:
