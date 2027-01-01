@@ -988,15 +988,24 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
         "subject": "Joint draft", "toRecipients": to(partner), "body": {"contentType": "Text", "content": phrase_body}},
         ok=(201,))
 
-    async def mailbox(person: dict[str, Any]) -> list[dict[str, Any]]:
+    async def pages(path: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        path = (f"/v1.0/users/{person['oid']}/messages?$top=1000&$select=id,subject,from,toRecipients,ccRecipients,"
-                "hasAttachments,isDraft,body")
         while path:
             page = await sim.call("GET", path)
             out += page["value"]
             path = (page.get("@odata.nextLink") or "").replace("https://graph.microsoft.com", "")
         return out
+
+    async def mailbox(person: dict[str, Any]) -> list[dict[str, Any]]:
+        """The mail the connector syncs by default: every folder but Deleted Items and the folders under it
+        (OutlookFolders.DEFAULT_EXCLUDED)."""
+        user = f"/v1.0/users/{person['oid']}"
+        deleted = [(await sim.call("GET", f"{user}/mailFolders/deleteditems"))["id"]]
+        for folder in deleted:
+            deleted += [c["id"] for c in await pages(f"{user}/mailFolders/{folder}/childFolders?$top=100")]
+        served = await pages(f"{user}/messages?$top=1000&$select=id,subject,from,toRecipients,ccRecipients,"
+                             "hasAttachments,isDraft,body,parentFolderId")
+        return [m for m in served if m["parentFolderId"] not in deleted]
 
     connector = await org.add_connector(
         OutlookConnector, Connectors.OUTLOOK.value, "Microsoft",
