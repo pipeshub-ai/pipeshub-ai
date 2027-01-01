@@ -170,5 +170,8 @@ async def check_commenters_partial_marks(
     await provider.batch_update_nodes([{"id": record_id, COMMENTER_COUNT_FIELD: 4}], CollectionNames.RECORDS.value)
     await proc.settle_commenters_partial([record_id])
     assert await mark() is True
+    # From a settled mark, so the write is what makes it true.
+    await provider.batch_update_nodes([{"id": record_id, COMMENTERS_PARTIAL_FIELD: False}], CollectionNames.RECORDS.value)
+    assert await mark() is False
     await proc.mark_partial([record_id], EntityRelations.COMMENTED_BY)
     assert await mark() is True

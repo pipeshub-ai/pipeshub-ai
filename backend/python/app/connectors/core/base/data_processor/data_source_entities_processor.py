@@ -4088,32 +4088,33 @@ class DataSourceEntitiesProcessor:
         may also count another org's member, which reads as partial here: a lower bound said too often, never too
         rarely. A commenters write can land between the reads and the write, so a record marked settled is read again
         after it, and one whose count or edges changed is marked partial: the safe side, until the next write settles
-        it. A failed read or write raises."""
+        it. The marks and that second read are one transaction: a second read that fails rolls a settled mark back, so
+        it never outlives the check that had to confirm it. A failed read or write raises."""
         if not record_ids:
             return
-        graph = self.data_store_provider.graph_provider
         field = PARTIAL_MARK_OF[EntityRelations.COMMENTED_BY.value]
-        read = await _commenter_state(graph, record_ids)
-        if not read:
-            return
-        ensure_written(
-            await graph.batch_update_nodes(
-                [{"id": key, field: count != linked} for key, (count, linked) in read.items()],
-                CollectionNames.RECORDS.value,
-            ),
-            "the commenter marks of a backfill page",
-        )
-        settled = [key for key, (count, linked) in read.items() if count == linked]
-        if not settled:
-            return
-        after = await _commenter_state(graph, settled)
-        changed = [key for key in settled if after.get(key) != read[key]]
-        if changed:
+        async with self._sync_transaction(explicit=True) as tx_store:
+            read = await _commenter_state(tx_store, record_ids)
+            if not read:
+                return
             ensure_written(
-                await graph.batch_update_nodes([{"id": key, field: True} for key in changed],
-                                               CollectionNames.RECORDS.value),
+                await tx_store.batch_update_nodes(
+                    [{"id": key, field: count != linked} for key, (count, linked) in read.items()],
+                    CollectionNames.RECORDS.value,
+                ),
                 "the commenter marks of a backfill page",
             )
+            settled = [key for key, (count, linked) in read.items() if count == linked]
+            if not settled:
+                return
+            after = await _commenter_state(tx_store, settled)
+            changed = [key for key in settled if after.get(key) != read[key]]
+            if changed:
+                ensure_written(
+                    await tx_store.batch_update_nodes([{"id": key, field: True} for key in changed],
+                                                      CollectionNames.RECORDS.value),
+                    "the commenter marks of a backfill page",
+                )
 
     async def mark_partial(self, record_ids: list[str], role: EntityRelations) -> None:
         """Mark ``record_ids``' ``role`` edges a lower bound (``PARTIAL_MARK_OF``) before a backfill reads them: one it
@@ -10914,7 +10915,7 @@ class DataSourceEntitiesProcessor:
     #         return False
 
 
-async def _commenter_state(graph: IGraphDBProvider, record_ids: list[str]) -> dict[str, tuple[int, int]]:
+async def _commenter_state(graph: TransactionStore, record_ids: list[str]) -> dict[str, tuple[int, int]]:
     """For each of ``record_ids`` that stores a ``commenterCount``: that count and how many of its commenter edges reach
     a person. A failed read raises."""
     docs = await graph.get_nodes_by_field_in(
