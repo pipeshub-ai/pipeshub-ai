@@ -1,0 +1,122 @@
+"""The owed pass: the comments on the blocks of pages a first read saved without them, read by the comment re-check
+after the walk, the most recently edited first, within a request budget. The owed mark on each page is the checkpoint."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from app.connectors.sources.notion.connector import NotionConnector
+from app.connectors.sources.notion.per_user import acting_as
+from tests.unit.connectors.sources.test_notion_per_user_access import _connection
+from tests.unit.connectors.sources.test_notion_sync_cost import _bare
+
+_MINUTE = 60 * 1000
+
+
+def _stored(page_id: str, edited: str, owed: bool = True) -> SimpleNamespace:
+    revision = f"{edited}|comments:none" + ("|bc:owed" if owed else "")
+    return SimpleNamespace(id=f"r-{page_id}", external_record_id=page_id, external_revision_id=revision)
+
+
+def _reads(connector: NotionConnector, cost: int = 11, fail: frozenset = frozenset()) -> list[str]:
+    """Fake page reads that each spend ``cost`` requests; a page in ``fail`` cannot be read."""
+    reads: list[str] = []
+
+    async def read(obj: dict, _type: str, *, recheck_comments: bool = False) -> list | None:
+        assert recheck_comments
+        reads.append(obj["id"])
+        connector._requests += cost
+        return [] if obj["id"] in fail else None
+
+    connector._records_for_search_object = read
+    return reads
+
+
+def _world(*pages: tuple[str, str, bool]) -> tuple[dict[str, dict[str, Any]], dict[str, SimpleNamespace]]:
+    stored = {p: _stored(p, edited, owed) for p, edited, owed in pages}
+    return {p: {"id": p} for p in stored}, stored
+
+
+@pytest.mark.asyncio
+async def test_owed_pages_are_read_the_most_recently_edited_first() -> None:
+    connector = _bare()
+    reads = _reads(connector)
+    live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True), ("b", "2026-03-01T00:00:00.000Z", True),
+                          ("c", "2026-02-01T00:00:00.000Z", True), ("d", "2026-04-01T00:00:00.000Z", False))
+    await connector._read_owed_block_comments(live, stored)
+    assert reads == ["b", "c", "a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("since_ms", "pages"), [(None, 491), (10 * _MINUTE, 82), (0, 0)])
+async def test_the_pass_spends_at_most_half_of_what_the_time_since_the_last_run_allows(
+        since_ms: int | None, pages: int) -> None:
+    """3 requests a second, half of it: an hour assumed with no record of the last run is 5,400 requests, and pages
+    of 11 requests each fit 491 times (the last one starts within the budget)."""
+    from unittest.mock import patch
+
+    now = 10**12
+    connector = _bare({} if since_ms is None else {"after": "", "at": now - since_ms})
+    reads = _reads(connector, cost=11)
+    live, stored = _world(*((f"p{i:04d}", f"2026-01-01T00:{i % 60:02d}:00.000Z", True) for i in range(1000)))
+    with patch("app.connectors.sources.notion.connector.get_epoch_timestamp_in_ms", return_value=now):
+        await connector._read_owed_block_comments(live, stored)
+    assert len(reads) == pages
+
+
+@pytest.mark.asyncio
+async def test_the_budget_is_shared_by_every_persons_pass_in_a_run() -> None:
+    connector = _bare({"after": "", "at": 10**12})
+    reads = _reads(connector, cost=100)
+    connector._owed_budget = 250
+    live, stored = _world(*((f"p{i}", "2026-01-01T00:00:00.000Z", True) for i in range(10)))
+    await connector._read_owed_block_comments(live, stored)
+    await connector._read_owed_block_comments(live, stored)
+    assert len(reads) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_page_the_pass_could_not_read_stays_owed_and_the_run_stays_complete() -> None:
+    connector = _bare()
+    _reads(connector, fail=frozenset({"a"}))
+    live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True))
+    await connector._read_owed_block_comments(live, stored)
+    coverage = connector.full_sync_coverage()
+    assert coverage.complete is True and coverage.read_failed is True
+    connector._report_incomplete_reasons()
+    assert connector.last_sync_summary["blockCommentsPending"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_rotation_leaves_owed_pages_to_the_owed_pass() -> None:
+    _, stored = _world(("a", "2026-01-01T00:00:00.000Z", True), ("b", "2026-01-01T00:00:00.000Z", False))
+    assert NotionConnector._read_page_ids(stored) == {"b"}
+
+
+@pytest.mark.asyncio
+async def test_a_person_whose_token_reads_no_comments_clears_no_mark() -> None:
+    connector = _bare(comments_status=403)
+    reads = _reads(connector)
+    live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True))
+    with acting_as(_connection("u1")):
+        await connector._read_owed_block_comments(live, stored)
+    assert reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_page_read_in_full_leaves_the_pending_count() -> None:
+    connector = _bare()
+    live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True), ("b", "2026-01-02T00:00:00.000Z", True))
+
+    async def read(obj: dict, _type: str, *, recheck_comments: bool = False) -> None:
+        connector._block_comments_deferred.discard(obj["id"])  # what a full read does
+        if obj["id"] == "b":
+            connector._owed_budget = 0
+
+    connector._records_for_search_object = read
+    await connector._read_owed_block_comments(live, stored)
+    connector._report_incomplete_reasons()
+    assert connector.last_sync_summary == {"blockCommentsPending": 1}

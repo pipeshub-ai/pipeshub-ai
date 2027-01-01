@@ -399,8 +399,16 @@ async def test_a_page_placeholder_owes_them_too() -> None:
 
 
 def test_the_owed_mark_lives_beside_the_row_mark_and_the_digest() -> None:
-    from app.connectors.sources.notion.connector import _edit_part, _is_unread, _owes_block_comments
-    from app.connectors.sources.notion.row_properties import ROW_FORMAT, row_mark_of, with_row_mark
+    from app.connectors.sources.notion.connector import (
+        _edit_part,
+        _is_unread,
+        _owes_block_comments,
+    )
+    from app.connectors.sources.notion.row_properties import (
+        ROW_FORMAT,
+        row_mark_of,
+        with_row_mark,
+    )
 
     revision = with_row_mark(f"{_EDITED}|comments:0123456789abcdef|bc:owed", ROW_FORMAT)
     assert revision == f"{_EDITED}|view:{ROW_FORMAT}|comments:0123456789abcdef|bc:owed"

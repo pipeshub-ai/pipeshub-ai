@@ -696,6 +696,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     _COMMENT_RECHECK_UNTIMED_MS = 60 * 60 * 1000
     # Times a run tries one page, so a page one person cannot read may still be read as another.
     _COMMENT_RECHECK_TRIES_PER_RUN = 2
+    # Notion's average limit per connection (https://developers.notion.com/reference/request-limits), as the
+    # connector declares it. The owed block comments a run reads cost at most half of what the time since the
+    # last run allows, so the walk and the rest of the next run keep the other half.
+    _REQUESTS_PER_S = 3
+    _OWED_SHARE_OF_INTERVAL = 0.5
     # Pages with comments whose sync-time comments are kept for the stream that indexes them. A page
     # with none needs no slot: its revision says so, and its stream reads no comments at all.
     _SYNC_COMMENTS_CACHE_MAX = 20000
@@ -787,6 +792,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_refused: set[str] = set()
         # Pages this run saved with their block comments owed: the run's status says how many.
         self._block_comments_deferred: set[str] = set()
+        # Requests the owed block comments may still cost this run (None: not planned yet), and every
+        # block-listing and comments request the connector made, which that budget is spent from.
+        self._owed_budget: int | None = None
+        self._requests = 0
         # Pages whose last read had a comments read refused: their comments are unknown, not none.
         self._comments_partly_read: set[str] = set()
         self._reindex_comments_unread = 0
@@ -1938,6 +1947,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if not await self._save_content_records(batch):
                     self._mark_read_failed(_ROW_VALUES_UNSTORED)
             if object_type == "page":
+                await self._read_owed_block_comments(live, stored)
                 await self._recheck_page_comments(live, self._read_page_ids(stored))
 
             # One a person deleted here is left as it is: brought back, it is granted and indexed by the next sync.
@@ -2119,6 +2129,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                         self._mark_read_failed(_ROW_VALUES_UNSTORED)
 
             if object_type == "page":
+                await self._read_owed_block_comments(live, stored)
                 await self._recheck_page_comments(live, self._read_page_ids(stored))
 
             # No guard for an empty listing: each candidate is confirmed by id, so a search that
@@ -2158,8 +2169,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
     @staticmethod
     def _read_page_ids(stored: dict[str, Record]) -> set[str]:
-        """The stored pages a comment recheck covers: an unread one is read by the reconcile itself."""
-        return {i for i, record in stored.items() if not _is_unread(record.external_revision_id)}
+        """The stored pages a comment recheck covers: an unread one is read by the reconcile itself, and one owing its
+        blocks' comments by the owed pass, within its budget."""
+        return {i for i, record in stored.items()
+                if not _is_unread(record.external_revision_id) and not _owes_block_comments(record.external_revision_id)}
 
     def _stored_pages_to_save_again(
         self, live: dict[str, dict[str, Any]], stored: dict[str, Record], data_source_ids: set[str],
@@ -2582,6 +2595,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_saved = set()
         self._comments_refused = set()
         self._block_comments_deferred = set()
+        self._owed_budget = None
+        self._requests = 0
         self._recheck = None
         self._recheck_tries = Counter()
         self._property_read = _PropertyRead()
@@ -2630,6 +2645,55 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_saved.update(i for i in read if i not in self._comments_refused)
         # The whole rest of the plan: if the run stops here, the next one reads it.
         await self._write_recheck_point(run, [i for i in run.plan if i not in self._comments_saved])
+
+    async def _read_owed_block_comments(self, live: dict[str, dict[str, Any]], stored: dict[str, Record]) -> None:
+        """Read every comment of the stored pages that still owe their blocks' comments, the most recently edited
+        first, within this run's request budget. Their mark is the checkpoint: one left unread is read by a later
+        run, one whose blocks carry none keeps its indexed text and loses only the mark (``_records_for_search_object``).
+        In per-user mode each person's pass reads the owed pages they list, from the same budget."""
+        owed = {i: _edit_part(r.external_revision_id) or "" for i, r in stored.items()
+                if _owes_block_comments(r.external_revision_id)}
+        self._block_comments_deferred |= owed.keys()
+        todo = [
+            i for i in sorted(owed, key=lambda i: (owed[i], i), reverse=True)
+            if i in live and self._recheck_tries[i] < self._COMMENT_RECHECK_TRIES_PER_RUN
+        ]
+        if not todo:
+            return
+        if self._owed_budget is None:
+            self._owed_budget = await self._owed_request_budget()
+        # A person's token may lack "Read comments": it would read every block as having none.
+        if active_connection() is not None and not await self._token_reads_comments(todo[0]):
+            return
+        batch: list[tuple[Record, list[Permission]]] = []
+        read = 0
+        for obj_id in todo:
+            if self._owed_budget <= 0:
+                break
+            self._recheck_tries[obj_id] += 1
+            before = self._requests
+            records = await self._records_for_search_object(live[obj_id], "page", recheck_comments=True)
+            self._owed_budget -= self._requests - before
+            if records:
+                batch.extend(records)
+            if records is None or records:
+                read += 1
+                self._comments_saved.add(obj_id)
+            else:
+                # Indexed and kept as it was, with its mark: a later run reads it again.
+                self._mark_read_failed("The comments on the blocks of some pages could not be read yet.")
+        if batch and not await self._save_content_records(batch):
+            self._mark_read_failed(_ROW_VALUES_UNSTORED)
+        log_event(self.logger, "notion.block_comments.owed_pass", connector_id=self.connector_id,
+                  pages=read, owed=len(owed), budget_left=max(self._owed_budget, 0))
+
+    async def _owed_request_budget(self) -> int:
+        """Half the requests Notion allows in the time since the comment re-check last ran, within one cycle."""
+        saved = (await self.pages_sync_point.read_sync_point(self._recheck_sync_point_key())) or {}
+        at = saved.get("at")
+        now = get_epoch_timestamp_in_ms()
+        elapsed = self._COMMENT_RECHECK_UNTIMED_MS if at is None else min(max(now - at, 0), self._COMMENT_RECHECK_CYCLE_MS)
+        return int(elapsed / 1000 * self._REQUESTS_PER_S * self._OWED_SHARE_OF_INTERVAL)
 
     async def _plan_comment_recheck(self, stored_ids: set) -> _CommentRecheck | None:
         ids = sorted(stored_ids - self._comments_saved)
@@ -5081,6 +5145,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         while True:
             datasource = await self._get_fresh_datasource()
+            self._requests += 1
             response = await datasource.retrieve_block_children(
                 block_id=block_id,
                 start_cursor=cursor,
@@ -5183,6 +5248,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         while True:
             try:
                 datasource = await self._get_fresh_datasource()
+                self._requests += 1
                 response = await datasource.retrieve_comments(
                     block_id=block_id,
                     start_cursor=cursor,
