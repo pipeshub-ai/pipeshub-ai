@@ -207,7 +207,7 @@ class TestOneReaderOneReadSite:
         asked: list[str] = []
 
         class _Graph:
-            async def check_access(self, user_key: str, org_id: str, **_kwargs: Any) -> AccessCheck:
+            async def check_access(self, user_key: str, org_id: str, **_kwargs: object) -> AccessCheck:
                 asked.append(user_key)
                 return AccessCheck(records_by_vrid={"v1": "r1"}, all_records_by_vrid={"v1": ("r1", "r2")})
 

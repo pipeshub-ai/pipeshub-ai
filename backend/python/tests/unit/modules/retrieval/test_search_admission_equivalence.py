@@ -643,20 +643,48 @@ async def test_a_review_runs_beside_the_rest_of_the_search_not_after_it(service:
     assert review_saw_records.is_set()
 
 
+class _HeldClock:
+    """``review_clock`` and its wait, held by the test: a wait for a positive time blocks until ``release``, then moves
+    the clock on by that time. No real time passes, so a slow host cannot spend a deadline before the test looks."""
+
+    def __init__(self) -> None:
+        self.now = 100.0
+        self.waiting = asyncio.Event()
+        self.release = asyncio.Event()
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            await asyncio.sleep(0)
+            return
+        self.waiting.set()
+        await self.release.wait()
+        self.now += seconds
+
+
 async def _pending_once_its_work_is_done(service: Any, behave: Any, budget: float) -> tuple[set[str], set[str], float]:  # noqa: ANN401
-    """The search, checked once its record fetch is done and every step ready to run has run: it is still waiting,
-    so what holds it is the review's deadline, not how long the rest of the search took."""
+    """The search, checked once its record fetch is done and it waits on the review's deadline: it is still pending, so
+    what holds it is that deadline, not how long the rest of the search took. Returns the time the search's review
+    clock moved on before it answered."""
+    from app.modules.retrieval import retrieved_review as rr
+
     fetched = asyncio.Event()
 
     async def records() -> None:
         fetched.set()
 
-    task = asyncio.ensure_future(_with_review(service, WITH_HITS[0], behave, budget=budget, records_wait=records))
-    await settle(fetched.wait())
-    for _ in range(50):
-        await asyncio.sleep(0)
-    assert not task.done(), "the search returned before its review's deadline"
-    return await settle(task)
+    clock = _HeldClock()
+    with patch.object(rr, "_monotonic", clock), patch.object(rr, "_sleep", clock.sleep):
+        task = asyncio.ensure_future(_with_review(service, WITH_HITS[0], behave, budget=budget, records_wait=records))
+        await settle(fetched.wait())
+        await settle(clock.waiting.wait())
+        assert not task.done(), "the search returned before its review's deadline"
+        started = clock.now
+        clock.release.set()
+        hits, expected, _ = await settle(task)
+    return hits, expected, clock.now - started
 
 
 @pytest.mark.asyncio
@@ -874,6 +902,21 @@ def _split_by_connector(world: World, req: Req, expected: set[str]) -> str | Non
     return next((a for a in APPS if any(a in s for s in apps_of) and any(a not in s for s in apps_of)), None)
 
 
+def _citable_in(world: World, req: Req, expected: set[str], app: str) -> set[str]:
+    """Of the admitted records, those with a copy in ``app`` the search may cite (readable, indexed, in the request's
+    apps and selection). Left out where a publication or a delegated caller decides the copy instead."""
+    if req.publications or req.delegated:
+        return set()
+    return {
+        v for v in expected
+        if any(
+            r.vrid == v and r.app == app and "u" in r.readers and r.indexed and not r.placeholder
+            and (req.apps is None or r.app in req.apps) and (req.group is None or req.group in r.groups)
+            for r in world.records
+        )
+    }
+
+
 def _connector_narrowable(seed: int) -> bool:
     world, req = _world(seed)
     return bool(req.group) and not req.leaky and _split_by_connector(world, req, reference(world, req)) is not None
@@ -901,9 +944,21 @@ async def test_a_vector_narrowing_to_connectors_bounds_what_the_admission_admits
         assert set(admitted) <= expected, f"seed={seed}"
         app_of = {r.rid: r.app for r in world.records}
         assert {app_of[rid] for rid in admitted.values()} <= {kept}, f"seed={seed} admitted={admitted}"
+        # Never narrower either: a record with a copy it may cite in that connector stays admitted.
+        assert _citable_in(world, req, expected, kept) <= set(admitted), f"seed={seed} admitted={admitted}"
     finally:
         for patcher in service._patches:
             patcher.stop()
+
+
+def test_a_connector_narrowed_world_has_a_record_the_narrowing_keeps() -> None:
+    """The check that a narrowing is never narrower than the search has a case to check (seed 22: ``v1``)."""
+    seeds = [s for s in FIXED if _connector_narrowable(s)][:20]
+    kept = {
+        s: _citable_in(world, req, reference(world, req), _split_by_connector(world, req, reference(world, req)) or "")
+        for s in seeds for world, req in [_world(s)]
+    }
+    assert any(kept.values()), kept
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ the review module has no way to build one.
 
 from __future__ import annotations
 
-import re
+import ast
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -192,14 +192,43 @@ class TestNothingAsksFromInsideATool:
         assert result.output == "Waiting for your answer."
 
 
+def code_of(source: str) -> str:
+    """``source`` as code alone: every comment and every bare string statement (a docstring) gone, all else kept."""
+
+    class _NoDocstrings(ast.NodeTransformer):
+        def visit_Expr(self, node: ast.Expr) -> ast.AST | None:
+            if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                return ast.Pass()
+            return self.generic_visit(node)
+
+    return ast.unparse(_NoDocstrings().visit(ast.parse(source)))
+
+
+ASKING_WORDS = ["PENDING_APPROVAL", "PendingApproval", "needs_input", "ask_user_question", "requests_input", "ask_later"]
+
+
 class TestTheReviewModuleHasNoWayToAsk:
     SOURCE = Path(retrieved_review.__file__).read_text(encoding="utf-8")
 
-    @pytest.mark.parametrize("word", ["PENDING_APPROVAL", "PendingApproval", "needs_input", "ask_user_question", "requests_input", "ask_later"])
+    @pytest.mark.parametrize("word", ASKING_WORDS)
     def test_it_does_not_name_the_machinery_that_asks(self, word: str) -> None:
-        code = "\n".join(line for line in self.SOURCE.splitlines() if not line.lstrip().startswith(("#", '"')))
-        body = re.sub(r'""".*?"""', "", code, flags=re.S)
-        assert word not in body
+        assert word not in code_of(self.SOURCE)
+
+    @pytest.mark.parametrize("where", ["review_call", "register_review_notice", "_checked"])
+    def test_the_check_sees_a_word_in_any_function_of_the_module(self, where: str) -> None:
+        """A docstring is left out, never the code beside it: the word put into any function is found."""
+        func = next(
+            n for n in ast.walk(ast.parse(self.SOURCE))
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == where
+        )
+        lines = self.SOURCE.splitlines()
+        indent = " " * func.body[0].col_offset
+        lines.insert(func.body[0].end_lineno or func.lineno, f"{indent}needs_input = True")
+        assert "needs_input" in code_of("\n".join(lines))
+
+    def test_a_string_that_is_not_a_docstring_is_still_code(self) -> None:
+        assert "ask_later" in code_of('"""Module."""\nx = "ask_later"\n')
+        assert "ask_later" not in code_of('def f():\n    """ask_later"""\n    # ask_later\n    return 1\n')
 
     def test_the_seam_does_not_take_or_return_a_question(self) -> None:
         import inspect
