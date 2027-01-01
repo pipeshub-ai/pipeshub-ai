@@ -48,6 +48,15 @@ class DiscoveryTest(unittest.TestCase):
             self.assertNotIn(f"tests/integration/graph_db/{name}", self.files)
             self.assertTrue(sg.has_postgres_case((PYTHON / sg.SUITE / name).read_text()), f"{name} has no PostgreSQL case to run elsewhere")
 
+    def test_it_finds_a_file_whose_backend_fixture_comes_from_another_file(self) -> None:
+        # test_chat_thread_fields takes its store fixture, and with it a PostgreSQL case, from test_chat_channel_fields.
+        self.assertIn("tests/integration/graph_db/test_chat_thread_fields_real_backends.py", self.files)
+        suite = PYTHON / sg.SUITE
+        channel = "from tests.integration.graph_db.test_chat_channel_fields_real_backends import "
+        self.assertTrue(sg.has_postgres_case(channel + "store\n", suite))
+        # A helper of that file is no fixture: it brings no PostgreSQL case.
+        self.assertFalse(sg.has_postgres_case(channel + "_message\n", suite))
+
     def test_a_local_run_takes_the_files_that_only_have_a_shard_of_their_own(self) -> None:
         script = ROOT / "scripts/pg_shared_graph_files.py"
         local = subprocess.run([sys.executable, str(script), "--local"], cwd=PYTHON, capture_output=True, text=True, check=True).stdout.split()
