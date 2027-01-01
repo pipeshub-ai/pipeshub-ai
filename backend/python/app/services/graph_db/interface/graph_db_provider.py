@@ -11617,7 +11617,7 @@ class IGraphDBProvider(ABC):
           ``_key``, ``externalRecordId`` (the source's id), ``recordName``,
           ``recordType``, ``connectorName``,
           ``connectorId``, ``recordGroupId``, ``externalParentId`` (the parent's id at
-          the source), ``webUrl``, ``createdAt``
+          the source), ``externalGroupId`` (the record group's id at the source), ``webUrl``, ``createdAt``
           (``sourceCreatedAtTimestamp``), ``updatedAt``
           (``sourceLastModifiedTimestamp``), ``version``, ``sourceAttributes``
           (the JSON text of the source's own fields, ``Record.source_attributes``);
