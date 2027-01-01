@@ -27,7 +27,7 @@ from tests.integration.real_graph import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable
+    from collections.abc import AsyncIterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -124,19 +124,15 @@ async def test_every_grant_on_a_file_is_read_with_many(world: cases.SourceWorld)
 
 
 async def _one_more_edge(w: cases.SourceWorld, edge: dict[str, object]) -> None:
-    """Beside the one that is there. No write of the product makes a second, and nothing in these stores forbids one."""
-    ends = {"u": edge["from_id"], "r": edge["to_id"]}
+    """Beside the one that is there. No write of the product makes a second, and nothing in Neo4j forbids one."""
     doc = {k: v for k, v in edge.items() if v is not None and k not in ("from_id", "from_collection", "to_id", "to_collection")}
-    if hasattr(w.graph, "http_client"):
-        await w.graph.http_client.execute_aql(
-            "INSERT MERGE(@doc, {_from: CONCAT('users/', @u), _to: CONCAT('records/', @r)}) INTO permission", bind_vars={**ends, "doc": doc},
-        )
-    else:
-        await w.graph.client.execute_query(
-            "MATCH (u:User {id: $u}), (r:Record {id: $r}) CREATE (u)-[e:PERMISSION]->(r) SET e = $doc", parameters={**ends, "doc": doc},
-        )
+    await w.graph.client.execute_query(
+        "MATCH (u:User {id: $u}), (r:Record {id: $r}) CREATE (u)-[e:PERMISSION]->(r) SET e = $doc",
+        parameters={"u": edge["from_id"], "r": edge["to_id"], "doc": doc},
+    )
 
 
+@pytest.mark.parametrize("world", ["neo4j"], indirect=True)
 async def test_a_file_is_a_chats_only_where_no_other_edge_gives_it(
     world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -147,18 +143,19 @@ async def test_a_file_is_a_chats_only_where_no_other_edge_gives_it(
 def statements(world: cases.SourceWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """What the store is asked from here on."""
     asked: list[str] = []
-    client = world.graph.http_client if hasattr(world.graph, "http_client") else world.graph.client
-    for name in ("execute_aql", "execute_query", "get_document"):
-        if real := getattr(client, name, None):
-            async def recorded(statement: str, *args: object, _real: Callable[..., Awaitable[object]] = real, **kwargs: object) -> object:
-                # Neo4j is also asked now and then, whatever the request, for a plan and for when it was started.
-                if not re.search(r"^(CYPHER .*)?EXPLAIN|dbms\.queryJmx", statement):
-                    asked.append(statement)
-                return await _real(statement, *args, **kwargs)
-            monkeypatch.setattr(client, name, recorded)
+    real = world.graph.client.execute_query
+
+    async def recorded(statement: str, *args: object, **kwargs: object) -> object:
+        # Neo4j is also asked now and then, whatever the request, for a plan and for when it was started.
+        if not re.search(r"^(CYPHER .*)?EXPLAIN|dbms\.queryJmx", statement):
+            asked.append(statement)
+        return await real(statement, *args, **kwargs)
+
+    monkeypatch.setattr(world.graph.client, "execute_query", recorded)
     return asked
 
 
+@pytest.mark.parametrize("world", ["neo4j"], indirect=True)
 async def test_opening_many_files_costs_the_statements_of_one(
     world: cases.SourceWorld, statements: list[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:

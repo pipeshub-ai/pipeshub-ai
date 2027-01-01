@@ -5199,7 +5199,8 @@
         "notion": {
           "accessMode": {
             "label": "Wer synchronisierte Seiten sehen kann",
-            "help": "Mitglieder des Notion-Workspace in Ihrer Organisation: Personen, deren E-Mail-Adresse zu einem Mitglied des Notion-Workspace passt, können jede Seite durchsuchen, die dieser Konnektor lesen kann. Notion-Gäste sind nicht enthalten. Nur Personen, die ihr Notion-Konto verbinden: Jede Person findet nur die Seiten, die sie aus diesem Konto freigibt, und wer nicht verbunden ist, findet nichts. Nach einer Änderung werden die Suchergebnisse bei der nächsten Synchronisierung aktualisiert. Beim Wechsel auf verbundene Personen lassen sich Seiten möglicherweise sofort nicht mehr öffnen.",
+            "help": "Nur Personen, die ihr Notion-Konto verbinden: Jede Person findet nur die Seiten, die sie aus diesem Konto freigibt, und wer nicht verbunden ist, findet nichts.\nMitglieder des Notion-Workspace in Ihrer Organisation: Zuordnung per E-Mail-Adresse, Notion-Gäste sind nicht enthalten.\nNach einer Änderung werden die Suchergebnisse bei der nächsten Synchronisierung aktualisiert. Beim Wechsel auf verbundene Personen lassen sich Seiten möglicherweise sofort nicht mehr öffnen.",
+            "warning": "Alle, deren E-Mail-Adresse zu einem Mitglied dieses Notion-Workspace passt, können jede Seite durchsuchen, die dieser Konnektor synchronisiert, auch Seiten, die sie in Notion nicht öffnen können. Um das zu vermeiden, wählen Sie Nur Personen, die ihr Notion-Konto verbinden.",
             "options": {
               "workspace": "Mitglieder des Notion-Workspace in Ihrer Organisation",
               "per_user": "Nur Personen, die ihr Notion-Konto verbinden"

@@ -5451,7 +5451,8 @@
         "notion": {
           "accessMode": {
             "label": "Kdo může vidět synchronizované stránky",
-            "help": "Členové pracovního prostoru Notion ve vaší organizaci: lidé, jejichž e-mail odpovídá členovi pracovního prostoru Notion, mohou prohledávat každou stránku, kterou tento konektor může číst. Hosté Notion zahrnuti nejsou. Jen lidé, kteří připojí svůj účet Notion: každý najde jen stránky, které z tohoto účtu sdílí, a kdo se nepřipojil, nenajde nic. Po změně se výsledky vyhledávání aktualizují při další synchronizaci. Po přepnutí jen na připojené lidi se některé stránky mohou hned přestat otevírat.",
+            "help": "Jen lidé, kteří připojí svůj účet Notion: každý najde jen stránky, které z tohoto účtu sdílí, a kdo se nepřipojil, nenajde nic.\nČlenové pracovního prostoru Notion ve vaší organizaci: přiřazují se podle e-mailu, hosté Notion zahrnuti nejsou.\nPo změně se výsledky vyhledávání aktualizují při další synchronizaci. Po přepnutí jen na připojené lidi se některé stránky mohou hned přestat otevírat.",
+            "warning": "Každý, jehož e-mail odpovídá členovi tohoto pracovního prostoru Notion, bude moci prohledávat všechny stránky, které tento konektor synchronizuje, včetně stránek, které v Notion otevřít nemůže. Chcete-li tomu zabránit, zvolte Jen lidé, kteří připojí svůj účet Notion.",
             "options": {
               "workspace": "Členové pracovního prostoru Notion ve vaší organizaci",
               "per_user": "Jen lidé, kteří připojí svůj účet Notion"

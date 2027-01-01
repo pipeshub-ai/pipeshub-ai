@@ -1428,6 +1428,9 @@ class MessageRecord(Record):
     thread_id: str | None = None
     has_replies: bool = False
     is_reply: bool = False
+    # Whether the record is part of a thread at its source; None when this save did not read it, and then not written.
+    # Kept apart from is_reply, which older records hold as a False they never read.
+    in_thread: bool | None = None
     mentioned_user_ids: list[str] = Field(default_factory=list)
     mentioned_group_ids: list[str] = Field(default_factory=list)
     is_edited: bool = False
@@ -1477,6 +1480,7 @@ class MessageRecord(Record):
             "threadId": self.thread_id,
             "hasReplies": self.has_replies,
             "isReply": self.is_reply,
+            **({"inThread": self.in_thread} if self.in_thread is not None else {}),
             "isEdited": self.is_edited,
             "authorId": self.author_id,
             "authorEmail": self.author_email,
@@ -1533,6 +1537,7 @@ class MessageRecord(Record):
                 "hasReplies", message_doc.get("isThreadParent", False)
             ),
             is_reply=message_doc.get("isReply", False),
+            in_thread=message_doc.get("inThread"),
             is_edited=message_doc.get("isEdited", False),
             author_id=message_doc.get("authorId"),
             author_email=message_doc.get("authorEmail"),
@@ -3910,6 +3915,10 @@ class RecordGroup(StampedOnce):
     web_url: str | None = Field(default=None, description="Web URL of the record group")
     # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
     hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
+    # A chat conversation's kind (PUBLIC, PRIVATE, DM, GROUP_DM) and sharing (EXTERNAL, ORG, NONE); None when the source
+    # did not say, so a save that did not read them keeps what an earlier one stored.
+    channel_type: str | None = Field(default=None, description="A chat conversation's kind; None when not read")
+    channel_sharing: str | None = Field(default=None, description="A chat conversation's sharing; None when not read")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3963,6 +3972,8 @@ class RecordGroup(StampedOnce):
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
             **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
+            **({"channelType": self.channel_type} if self.channel_type is not None else {}),
+            **({"channelSharing": self.channel_sharing} if self.channel_sharing is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3996,6 +4007,8 @@ class RecordGroup(StampedOnce):
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
             hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
+            channel_type=arango_base_record_group.get("channelType"),
+            channel_sharing=arango_base_record_group.get("channelSharing"),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),

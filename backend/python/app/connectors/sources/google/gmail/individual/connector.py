@@ -81,6 +81,7 @@ from app.connectors.sources.google.common.gmail_call_policy import GmailCallPoli
 from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import classify
+from app.connectors.sources.google.common.gmail_mail_fields import gmail_core_fields
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
@@ -585,6 +586,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 cc_emails=cc_emails,
                 bcc_emails=bcc_emails,
                 internet_message_id=internet_message_id,
+                # This sync does not read the account's Google id, and an address is never a mailbox id.
+                **gmail_core_fields(message, parsed_headers, None),
             )
 
             # App-level: the creator passes the gate. A message inherits from its
