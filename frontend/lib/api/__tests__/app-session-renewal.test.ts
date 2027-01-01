@@ -38,6 +38,7 @@ const { fakeApi } = await import('./fake-api');
 const { apiClient } = await import('../axios-instance');
 const { ErrorType } = await import('../api-error');
 const { REFRESH_TOKEN_ENDPOINT } = await import('../token-refresh');
+const { markServerMode } = await import('@/lib/electron/api-base-url-storage');
 const { streamRequest, streamSSERequest, streamSSEGet, streamSSEUpload } = await import('../streaming');
 const { sessionUnavailableMessage } = await import('../session-notice');
 const { useToastStore } = await import('@/lib/store/toast-store');
@@ -437,6 +438,8 @@ describe('the desktop app', () => {
         clearRefreshToken: async () => true,
       },
     };
+    // The app's start screen says so once it is connected to a server; until then a refresh waits.
+    markServerMode();
     try {
       const route = guarded();
       fakeApi({ [`POST ${PATS}`]: route.reply });

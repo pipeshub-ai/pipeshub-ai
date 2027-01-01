@@ -15,6 +15,7 @@
  */
 import { isElectron } from '@/lib/electron';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
+import { whenApiBaseUrlReady } from '@/lib/electron/api-base-url-storage';
 import {
   isRetryableRefreshStatus,
   parseRetryAfterMs,
@@ -184,6 +185,23 @@ async function endsSession(response: Response, refused: RefusalReader | null): P
   return ends;
 }
 
+/**
+ * In the desktop app's local mode the server's port is new at each launch: waits for this launch's, so the refresh token
+ * never goes to a port an earlier launch used. False when it was not there within one attempt's time, or when the person
+ * signed out, or in again, meanwhile: these credentials are then not for the server that is current.
+ */
+async function waitForServer(waiter: AbortController, ready: Promise<void>): Promise<boolean> {
+  sessionRequests.add(waiter);
+  const timer = setTimeout(() => waiter.abort(), REFRESH_ATTEMPT_TIMEOUT_MS);
+  try {
+    await ready;
+    return !waiter.signal.aborted;
+  } finally {
+    clearTimeout(timer);
+    sessionRequests.delete(waiter);
+  }
+}
+
 /** Counts refresh attempts, so a replacement token that arrives late is kept only while no later attempt has started. */
 let refreshGeneration = 0;
 
@@ -197,6 +215,10 @@ async function postRefresh(
   keepLate?: (refreshToken: string) => Promise<void>,
   refused: RefusalReader | null = null,
 ): Promise<AccessTokenAnswer> {
+  const waiter = new AbortController();
+  const ready = whenApiBaseUrlReady(waiter.signal);
+  // Only then: on the web the request leaves in the same step, so that a sign-out right after it can cut it off.
+  if (ready && !(await waitForServer(waiter, ready))) return { outcome: 'unreachable' };
   const generation = ++refreshGeneration;
   // One attempt may not hang the refresh: no answer within the limit counts as no answer.
   const controller = new AbortController();
