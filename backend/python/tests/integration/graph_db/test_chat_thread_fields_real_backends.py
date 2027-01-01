@@ -34,3 +34,33 @@ async def test_a_chat_row_carries_whether_it_is_part_of_a_thread(store: tuple[An
     assert (rows[reply.id].get("message") or {}).get("inThread") is True
     assert (rows[top.id].get("message") or {}).get("inThread") is False
     assert (rows[old.id].get("message") or {}).get("inThread") is None
+
+
+async def test_a_chat_row_carries_its_flags_and_a_save_that_did_not_decide_them_keeps_them(store: tuple[Any, str, str, dict]) -> None:  # noqa: F811
+    from app.config.constants.arangodb import (
+        Connectors,
+        OriginTypes,
+        ProgressStatus,
+        RecordRelations,
+    )
+    from app.models.entities import FileRecord, RecordType
+    graph, org, run, made = store
+    flagged = _message(org, run, "flagged", None)
+    flagged.has_attachments, flagged.has_links, flagged.has_edits = True, False, True
+    older = _message(org, run, "older", None)
+    file = FileRecord(id=f"{run}-file", org_id=org, record_name="f.pdf", record_type=RecordType.FILE, external_record_id="ext-f",
+                      version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.SLACK_WORKSPACE, connector_id=f"{run}-slack",
+                      is_file=True, indexing_status=ProgressStatus.COMPLETED.value)
+    await graph.batch_upsert_records([flagged, older, file])
+    made[CollectionNames.RECORDS.value] = {flagged.id, older.id, file.id}
+    await graph.create_record_relation(older.id, file.id, RecordRelations.ATTACHMENT.value)
+    # An older writer's save of the same record: it decides no flag.
+    await graph.batch_upsert_records([_message(org, run, "flagged", None)])
+
+    rows = {r["_key"]: r for r in await graph.get_record_query_rows(
+        org, admitted=AdmittedIds.for_system_job(org, [flagged.id, older.id]), pushdown=Pushdown())}
+    kept = rows[flagged.id].get("message") or {}
+    assert (kept.get("hasAttachments"), kept.get("hasLinks"), kept.get("hasEdits")) == (True, False, True)
+    assert not rows[flagged.id].get("attachedFile")
+    assert (rows[older.id].get("message") or {}).get("hasAttachments") is None
+    assert rows[older.id].get("attachedFile") is True

@@ -246,6 +246,9 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         return None
     value = _pull_request_value(row, spec) if _reads_pull_request(row, spec) else stored_value(row, spec)
     if spec.flag:
+        if value is None and name == "has_file" and row.get(ATTACHED_FILE_ROW_KEY) is True:
+            # Saved before the flag existed, with a file stored as its attachment. No such file says nothing.
+            return "TRUE"
         return {True: "TRUE", False: "FALSE"}.get(value) if isinstance(value, bool) else None
     if name in _LOWER_CASED and isinstance(value, str):
         # One form per value, so a group never splits pdf, PDF and .pdf.
@@ -338,6 +341,10 @@ def _file_size(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - a number a
     if not value:
         value = (row.get(ROW_SECTIONS[Store.FILE]) or {}).get(spec.row_name)
     return value or None
+
+
+# Whether the record has a file record stored as its attachment, read with the row.
+ATTACHED_FILE_ROW_KEY = "attachedFile"
 
 
 def _iso(epoch_ms: int) -> str:
