@@ -6,9 +6,11 @@ raises ``LLMNotConfiguredError`` exactly as it does on an instance nobody has co
 
 from __future__ import annotations
 
+import io
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import openpyxl
 import pytest
 from docling_core.types.doc.document import DoclingDocument
 
@@ -19,6 +21,8 @@ from app.models.blocks import (
     GroupType,
     TableRowMetadata,
 )
+from app.modules.parsers.csv.csv_parser import CSVParser
+from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.html_parser.docling_html_parser import DoclingHtmlParser
 from app.modules.parsers.html_parser.html_to_blocks import HtmlToBlocksConverter
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
@@ -258,3 +262,25 @@ async def test_a_runaway_reply_raised_from_its_parse_error_is_a_bad_answer() -> 
     ):
         stats = await enhance_tables_with_llm(container, _unconfigured_config_service(), MagicMock(), llm=MagicMock())
     assert stats.attempted == stats.failed == 1
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+async def test_a_spreadsheet_keeps_every_row_and_its_headers(extension: str) -> None:
+    config_service = _unconfigured_config_service()
+    if extension == "csv":
+        parser, content = CSVParser(config_service), b"Name,Role\nPriya,Lead\nSam,Engineer\n"
+    else:
+        book, out = openpyxl.Workbook(), io.BytesIO()
+        for row in (["Name", "Role"], ["Priya", "Lead"], ["Sam", "Engineer"]):
+            book.active.append(row)
+        book.save(out)
+        parser, content = ExcelParser(logging.getLogger("t"), config_service), out.getvalue()
+
+    container = (await parser.parse(content, f"team.{extension}")).block_container
+
+    texts = _row_texts(container)
+    assert len(texts) == 2
+    for text, cells in zip(texts, (("Name", "Priya", "Role", "Lead"), ("Name", "Sam", "Role", "Engineer")), strict=True):
+        assert all(cell in text for cell in cells), text
+    [table] = [g for g in container.block_groups if g.type == GroupType.TABLE]
+    assert "2 rows" in table.data["table_summary"]

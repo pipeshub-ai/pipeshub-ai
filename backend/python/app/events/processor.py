@@ -183,6 +183,7 @@ from app.utils.libreoffice_convert import (
     convert_with_libreoffice,
 )
 from app.utils.llm import (
+    LLMNotConfiguredError,
     LLMUnavailableError,
     ModelNotAllowedError,
     get_embedding_model_config,
@@ -330,6 +331,18 @@ class Processor:
         return await get_llm_for_role(
             self.config_service, role, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
         )
+
+    async def _table_llm_or_none(self) -> Any | None:  # noqa: ANN401
+        """The model a spreadsheet's tables are summarised with, or None when no model is set up: the rows are then
+        indexed as plain text. A model that cannot be built or settings that cannot be read still raise."""
+        try:
+            llm, _ = await self._get_llm_for_role(
+                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+            )
+        except LLMNotConfiguredError:
+            self.logger.info("No AI model is set up: the spreadsheet is indexed with plain row text")
+            return None
+        return llm
 
     def _pipeline(self) -> IndexingPipeline:
         return IndexingPipeline(
@@ -1802,9 +1815,7 @@ class Processor:
             # An org whose AI mode turns table summaries off indexes plain rows, with no model built or called.
             llm = None
             if await indexing_allows(TABLE_LLM, orgId):
-                llm, _ = await self._get_llm_for_role(
-                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-                )
+                llm = await self._table_llm_or_none()
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
             if not excel_binary and spool_handle is None:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
@@ -1925,9 +1936,7 @@ class Processor:
             # indexes plain rows, with no model built or called.
             llm = None
             if await indexing_allows(TABLE_LLM):
-                llm, _ = await self._get_llm_for_role(
-                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-                )
+                llm = await self._table_llm_or_none()
 
             # A large file is read, and its tables found, in a parse worker
             # process: both steps hold the GIL, so a thread would not free the loop.

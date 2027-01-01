@@ -228,11 +228,6 @@ class TestParsing:
         assert classify_error(raised) == MessageErrorType.TRANSIENT, f"{type(raised).__name__}: {raised}"
         assert to_user_reason(raised) == TEMPORARY_PROBLEM
 
-    async def test_in_process_a_csv_with_no_model_is_still_final(self) -> None:
-        raised = await _csv_in_process(_nothing_saved())
-        assert isinstance(raised, LLMNotConfiguredError)
-        assert classify_error(raised) == MessageErrorType.TERMINAL
-
     async def test_through_the_parsing_service_the_outage_is_one_424(self) -> None:
         parser = _route_parser(_down())
         statuses: list[int] = []

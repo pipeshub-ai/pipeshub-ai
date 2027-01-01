@@ -62,7 +62,7 @@ from app.modules.parsers.plain_table_layout import (
     table_row_cap,
     table_summary_lead,
 )
-from app.services.paid_calls.accessors import indexing_table_model, mode_is_private
+from app.services.paid_calls.accessors import mode_is_private
 from app.services.paid_calls.interface import TablePurpose
 from app.services.paid_calls.table_sites import table_call
 from app.services.parsing.interface import ParseError, ParseErrorCode, ParseResult
@@ -86,6 +86,7 @@ from app.utils.table_enrichment import (
     RetryBudget,
     describe_row_dicts,
     fallback_table_summary,
+    indexing_llm_or_none,
     stored_row_texts,
     tables_without_model,
     with_plain_table_summaries,
@@ -602,9 +603,8 @@ class ExcelParser:
     ) -> ParseResult:
             document_parser = self.new_document_parser()
             plain = await tables_without_model(config)
-            llm = None
-            if not plain:
-                llm = await indexing_table_model(self.config_service)
+            # None when no model is set up too: the rows are indexed as plain text, as tables in documents are.
+            llm = None if plain else await indexing_llm_or_none(self.config_service, self.logger)
             # openpyxl's load is synchronous and can take seconds on large
             # workbooks; keep it off the event loop.
             await asyncio.to_thread(document_parser.load_workbook_from_binary, content)
