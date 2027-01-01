@@ -4,6 +4,7 @@
  */
 import { expect } from 'chai';
 import { journalRecordIds, redactEventData } from '../../../src/modules/agent-harness/domain/journal-record-redaction';
+import { holdsDashboard } from '../../../src/modules/agent-harness/domain/dashboard-proposals';
 import type { JournalEvent } from '../../../src/modules/agent-harness/domain/journal';
 import { NODE_CAPABILITIES } from '../../../src/modules/agent-harness/domain/node-capabilities';
 import { ArtifactAccess } from '../../../src/modules/agent-harness/projection/artifact-access';
@@ -13,6 +14,7 @@ import { RunProjector } from '../../../src/modules/agent-harness/projection/run-
 import { foldTimeline } from '../../../src/modules/agent-harness/projection/timeline';
 import { parseStreamId } from '../../../src/modules/agent-harness/projection/stream-id';
 import { runTranscript } from '../../../src/modules/agent-harness/projection/transcript';
+import { modelResponse } from './support/model-response';
 
 const RUN = 'run-1';
 const TITLE = 'Zanzibar title';
@@ -51,7 +53,7 @@ const call = (turn: number, name: string): Spec[] => {
   return [
     ['turn.started', { turn }],
     ['model.request', { modelAttempt: 1 }],
-    ['model.response', { messageRef: inline(''), toolCalls: [{ callId, name, argsRef: inline(args) }] }],
+    ['model.response', modelResponse('', [{ id: callId, name, args: { definition: DEFINITION } }])],
     ['x.pipeshub.message.presented', { text: '' }],
     ['x.pipeshub.tool.call_presented', { callId, toolName: name, argsJson: args, argsSummary: 'Suggested a dashboard' }],
     ['tool.intent', { invocationId: `t${turn}.0`, toolId: 'pipeshub@dashboards/propose', effect: 'read' }],
@@ -72,7 +74,7 @@ const ANSWERED: Spec[] = [
   ...MADE,
   ['turn.started', { turn: 3 }],
   ['model.request', { modelAttempt: 1 }],
-  ['model.response', { messageRef: inline('Here it is.'), toolCalls: [] }],
+  ['model.response', modelResponse('Here it is.')],
   ['x.pipeshub.message.presented', { text: 'Here it is.' }],
   ['x.pipeshub.answer.finalized', { outcome: 'answered', answer: 'Here it is.', partTexts: ['', '', 'Here it is.'], citations: [], confidence: 'High' }],
   ['run.completed', { outcome: 'answered' }, 'node'],
@@ -92,11 +94,12 @@ const sent = (specs: Spec[], audience: Audience, has: string | null = null) => {
     answer: () => 'shown',
   }, has === null ? null : parseStreamId(has)!.position);
   const events = journal(specs);
-  const saved = runTranscript(events, RUN)!;
+  const saved = runTranscript(events, RUN);
+  const begun = [...projector.begin(), ...projector.project(events)];
+  if (saved === null) return begun;
   const parts = saved.kind === 'answer' ? saved.completion['parts'] : saved.parts;
   return [
-    ...projector.begin(),
-    ...projector.project(events),
+    ...begun,
     ...projector.finish({ messages: [{ messageType: 'bot_response', content: 'Here it is.', parts }] }, {}),
   ];
 };
@@ -122,6 +125,20 @@ describe('who sees a dashboard a run suggests', () => {
       expect(JSON.stringify(stream(ANSWERED, audience))).to.include('Here it is.');
     });
   }
+
+  it('from the moment the model asked for it: its asker sees which call it is, nobody else what was asked', () => {
+    for (const name of ['dashboards__preview', 'dashboards__propose']) {
+      const asked: Spec[] = [...MADE.slice(0, 3), ...call(1, name).slice(0, 3)];
+      expect(asked.at(-1)![0]).to.equal('model.response');
+      const timeline = foldTimeline(journal(asked), RUN);
+      expect(timeline.turns.flatMap((turn) => turn.calls).map((made) => [made.name, JSON.parse(made.argsJson)]))
+        .to.deep.equal([[name, { definition: DEFINITION }]]);
+      expect(holds(stream(asked, 'owner'))).to.include.members([TITLE, VALUE, 'u-priya-5']);
+      for (const end of [[], FAILED.slice(-1)])
+        for (const audience of ['shared', 'external', 'slack'] as const)
+          expect(holds(stream([...asked, ...end], audience)), `${name}, ${audience}, ${end.length}`).to.deep.equal([]);
+    }
+  });
 
   it('a client that comes back after any frame: its asker has it once, nobody else ever', () => {
     for (const specs of [ANSWERED, FAILED]) {
@@ -188,6 +205,22 @@ describe('what is kept of a dashboard a run suggests', () => {
       data: redactEventData(event.type, event.data as Record<string, unknown>, gone, true)?.data ?? event.data,
     })) as JournalEvent[];
     expect(holds(runTranscript(after, RUN))).to.deep.equal([]);
+  });
+
+  it('a step is known for one of theirs by every name the call may bear', () => {
+    const asked = { definition: DEFINITION };
+    const through = (name: unknown, args: unknown = asked) => JSON.stringify({ arguments: args, name });
+    const step = (toolName: string, args: unknown = JSON.stringify(asked)) => holdsDashboard([{ type: 'tool_call', toolName, args }]);
+    for (const name of ['dashboards__preview', 'dashboards__propose', 'dashboards__previewdashboards__preview', 'dashboards']) {
+      expect(step(name), name).to.equal(true);
+      expect(step('call_tool', through(name)), `${name}, through call_tool`).to.equal(true);
+      expect(step('call_tool', through('call_tool', { name, arguments: asked })), `${name}, wrapped twice`).to.equal(true);
+    }
+    expect(step('call_tool', through('dashboards__propose').slice(0, 40)), 'arguments that were cut').to.equal(true);
+    for (const args of [through('knowledgegraph__search', { query: 'dashboards__propose' }), '{}', 'null'])
+      expect(step('call_tool', args), args).to.equal(false);
+    for (const name of ['knowledgegraph__search', 'dashboards_of_others', 'my__dashboards__preview'])
+      expect(step(name), name).to.equal(false);
   });
 
   it('a worker proposes only under a Node that keeps it from others: this one', () => {

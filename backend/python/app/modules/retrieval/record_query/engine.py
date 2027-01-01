@@ -878,8 +878,9 @@ async def marked_readable(
     """Whether a record of the writers ``kinds`` names (connector id -> the record types that may hold ``role``), in the
     question's scope (``_probe_pushdown``), carries ``role``'s mark (``PARTIAL_MARK_OF``) and is readable by the asker.
     The scan is the question's own, through the same access check, and stops at the first record admitted; a record the
-    asker cannot open never changes the answer. Raises ``PartialMarkProbeUnfinished`` when the candidates outgrow
-    ``PROBE_CANDIDATE_CEILING`` or the deadline before one is admitted, and whatever the store or the check raises. The
+    asker cannot open never makes it True. Raises ``PartialMarkProbeUnfinished`` when the candidates outgrow
+    ``PROBE_CANDIDATE_CEILING`` or the deadline before one is admitted, readable or not: the caller keeps the line then,
+    since False would call a count exact over records never checked. Raises whatever the store or the check raises. The
     deadline bounds every awaited read, the access checks too."""
     if deadline is None:
         return await _marked_readable(graph_provider, context, query, kinds, role, None)

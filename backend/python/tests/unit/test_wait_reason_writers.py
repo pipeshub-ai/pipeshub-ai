@@ -126,6 +126,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/web/connector.py', 'keyword', 'failed_page_reason(site_status)'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason'): 1,
     ('connectors/sources/web/connector.py', 'keyword', 'reason or failed_page_reason(status_code)'): 1,
+    ('connectors/sources/zendesk/connector.py', 'keyword', 'reason'): 1,  # a log field: which step of the account time zone read failed; never a record's
     ('events/events.py', 'dict', 'None'): 2,
     ('events/events.py', 'dict', 'RETRY_SCHEDULED'): 1,
     ('events/events.py', 'dict', "record.get('reason')"): 1,

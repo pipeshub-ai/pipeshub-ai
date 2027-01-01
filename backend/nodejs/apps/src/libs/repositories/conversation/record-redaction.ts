@@ -10,8 +10,8 @@
  */
 import { labelContentHash } from '../../../modules/enterprise_search/services/conversation/privacy/label';
 import {
+  callsDashboardTool,
   DASHBOARD_PROPOSAL_PART,
-  DASHBOARD_TOOLS,
 } from '../../../modules/agent-harness/domain/dashboard-proposals';
 import { citationSourceKind, isChatCitation } from './citation-fields';
 import { isObj, type Obj } from './stored-shapes';
@@ -271,7 +271,7 @@ function partsWithout(
         (clearText === 'earlier' && part.isFinal !== true));
     const dropped = new Set<string>([
       ...TOOL_RESULT_KEYS,
-      ...(reads || (unread && DASHBOARD_TOOLS.has(String(part.toolName)))
+      ...(reads || (unread && callsDashboardTool(part))
         ? [...STEP_KEYS, ...APPROVAL_ARG_KEYS]
         : []),
       ...(clearsText || (unread && part.type === 'text') ? NOTE_KEYS : []),
