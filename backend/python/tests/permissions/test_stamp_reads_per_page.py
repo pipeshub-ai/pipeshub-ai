@@ -7,18 +7,22 @@ per-record membership sync reads a record's ancestry and its app's facts in one 
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
+from app.core.org_context import for_org
 from app.services.permissions.fakes import InMemoryStampGraph
 from app.services.permissions.ports import StampApp, StampNode
 from app.services.permissions.projector import ScopeProjector
+from app.services.permissions.scope_fields import ScopeFields
 from app.services.vector_db import membership
 
 from .rewrite_kit import Env
 from .scenario import WorldStore
 from .stamp_world import ORG
+from .store_harness import read_stamps
 
 W = WorldStore()
 
@@ -52,6 +56,42 @@ async def test_a_rewrite_page_costs_the_same_stamp_reads_whatever_its_size() -> 
     for v in vrids:
         alone, _ = await env.job._plans(ORG, [v])
         assert alone[v] == page[v], v
+
+
+async def _all_deleted(monkeypatch: pytest.MonkeyPatch, failure: Exception | None = None) -> tuple[Env, list[str], list[dict[str, bool]]]:
+    """A stamped world whose records are all deleted since, its virtual records, and the collection listings made from now on."""
+    env = await Env.make(W.world("golden/confluence_hr"))
+    vrids = sorted(set(env.vrids().values()))
+    assert len(vrids) >= 5
+    stamps = env.graph.permission_stamp_graph()
+    stamps.node_map = {i: replace(n, deleted=True) if n.kind == "record" else n for i, n in stamps.node_map.items()}
+    listings: list[dict[str, bool]] = []
+    real = env.loaded.locator.all_collections
+
+    async def counted(**kwargs: bool) -> Any:
+        listings.append(kwargs)
+        if failure is not None:
+            raise failure
+        return await real(**kwargs)
+
+    monkeypatch.setattr(env.loaded.locator, "all_collections", counted)
+    return env, vrids, listings
+
+
+async def test_a_page_of_deleted_records_lists_the_collections_once_to_write_and_once_to_prove(monkeypatch: pytest.MonkeyPatch) -> None:
+    env, vrids, listings = await _all_deleted(monkeypatch)
+    with for_org(ORG, job="test"):
+        await env.job.write_gone(ORG, env.apps[0], vrids)
+    assert listings == [{"fresh": True, "strict": True}] * 2, f"{len(listings)} listings for {len(vrids)} virtual records"
+    stored = await read_stamps(env.vdb, env.loaded)
+    assert {stored[v] for v in env.loaded.points} == {ScopeFields.legacy()}
+
+
+async def test_a_failed_collection_listing_leaves_every_deleted_record_of_the_page_unplaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    env, vrids, listings = await _all_deleted(monkeypatch, ConnectionError("down"))
+    plans, unplaced = await env.job._plans(ORG, vrids)
+    assert not plans and unplaced == dict.fromkeys(vrids, "ConnectionError: down")
+    assert len(listings) == 1
 
 
 def _chain(org: str) -> InMemoryStampGraph:
@@ -123,8 +163,6 @@ async def test_the_sync_projects_from_the_prefetch(monkeypatch: pytest.MonkeyPat
         await real(self, org_id, ids)
 
     monkeypatch.setattr(ScopeProjector, "prefetch", spy)
-    from app.core.org_context import for_org
-
     with for_org(ORG, job="test"):
         await membership.sync_vector_membership(env.vdb, env.loaded.locator, env.graph, vrid, None)
     assert prefetched, "the sync did not read the stamp graph alongside the membership"
