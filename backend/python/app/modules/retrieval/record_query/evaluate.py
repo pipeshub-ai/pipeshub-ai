@@ -39,6 +39,7 @@ from app.modules.retrieval.carried_fields import (
     PULL_REQUEST_MILESTONE_CONNECTORS,
     Carries,
     carries,
+    reads_page_labels,
 )
 from app.modules.retrieval.person_identity import (
     Viewer,
@@ -171,6 +172,26 @@ def reads_pull_request(row: Row, name: str) -> bool:
     return _reads_pull_request(row, field_spec(name))
 
 
+# The part of a row that holds a page's Webpage node (``carried_fields.reads_page_labels``).
+PAGE_ROW_SECTION = "webpage"
+
+
+def _reads_page(row: Row, spec: RecordField) -> bool:
+    """Whether ``row``'s value for ``spec`` is read from its Webpage node: the labels of a page whose connector stores them."""
+    return spec.name == "labels" and reads_page_labels(row)
+
+
+def reads_page(row: Row, name: str) -> bool:
+    """Whether ``row``'s value for the field ``name`` is read from its Webpage node."""
+    return _reads_page(row, field_spec(name))
+
+
+def _page_value(row: Row) -> list[Any] | None:
+    # A list only: anything else stored is no value, so a page whose labels were not read stays unknown.
+    labels = (row.get(PAGE_ROW_SECTION) or {}).get("labels")
+    return labels if isinstance(labels, list) else None
+
+
 def _pull_request_unwritten(row: Row, spec: RecordField) -> bool:
     """Whether a pull request without a value for ``spec`` may have one: a milestone its connector does not store, or
     a resolved date it lacks though it is closed or its state is not known. An open one has no resolved date."""
@@ -246,7 +267,10 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     if name == "extension" and _folder(row):
         # OneDrive stores an extension for a folder whose name has a dot (``Plans.pdf``); a folder has none.
         return None
-    value = _pull_request_value(row, spec) if _reads_pull_request(row, spec) else stored_value(row, spec)
+    if _reads_pull_request(row, spec):
+        value = _pull_request_value(row, spec)
+    else:
+        value = _page_value(row) if _reads_page(row, spec) else stored_value(row, spec)
     if spec.flag:
         if value is None and name == "has_file" and row.get(ATTACHED_FILE_ROW_KEY) is True:
             # Saved before the flag existed, with a file stored as its attachment. No such file says nothing.
@@ -473,8 +497,8 @@ def _may_be_unknown(spec: RecordField) -> bool:
 def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: ANN401 - the field's value, already read
     """Whether ``row`` holds no value for the field ``name`` that is known to be none, as ``missing`` and a grouping
     by the field both judge it: a field that can be not known (``missing_is_unknown``, ``unknown_values``, a mail field)
-    whose value is not known, a mail's content state with no draft flag read, or a pull request that may hold one and has
-    not written it (``_pull_request_may_hold``). A ticket without its node still has none: its fields have no such
+    whose value is not known, a mail's content state with no draft flag read, a pull request that may hold one and has
+    not written it (``_pull_request_may_hold``), or a page whose labels are read and none are stored (``reads_page``). A ticket without its node still has none: its fields have no such
     marker."""
     if value is None:
         value = field_value(row, name)
@@ -487,7 +511,8 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
     spec = field_spec(name)
     if _may_be_unknown(spec) and _of_types(spec, row) and _not_written(spec, row):
         return True
-    return _pull_request_may_hold(row, spec)
+    # A page of a connector that stores its labels, with none stored: they were not read.
+    return _pull_request_may_hold(row, spec) or _reads_page(row, spec)
 
 
 def _not_written(spec: RecordField, row: Row) -> bool:
@@ -1153,4 +1178,4 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 __all__ = ["ROLES_HELD", "ROLE_CARRIERS", "OTHER", "bounded_groups", "may_be_in_another_group", "other_group", "EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NOT_KEPT", "NO_VALUE", "VALUE_UNKNOWN", "WITHOUT_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "AggregateValue", "aggregate_value", "evaluate", "evaluate_all",
-           "field_value", "groups", "reads_pull_request", "record_type", "settle", "stored_value", "tally", "without_group"]
+           "field_value", "groups", "reads_page", "reads_pull_request", "record_type", "settle", "stored_value", "tally", "without_group"]

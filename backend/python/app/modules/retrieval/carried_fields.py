@@ -82,6 +82,21 @@ CARRIED_FIELDS: dict[str, Mapping[str, Carries]] = {t.value: carried for t, carr
 # is not known, never empty.
 PULL_REQUEST_MILESTONE_CONNECTORS: frozenset[str] = frozenset({Connectors.GITHUB.value, Connectors.GITHUB_TEAMS.value})
 
+# The connectors whose Confluence pages and blog posts store the source's labels on their Webpage node
+# (app.models.page_labels). Outside it a page's labels are never carried, stored or not, so taking a connector out stops
+# every answer from them; in it, a page with none stored is not known, never "no labels". A connector joins only once its
+# writer and backfill have run.
+PAGE_LABEL_CONNECTORS: frozenset[str] = frozenset()
+PAGE_LABEL_TYPES: frozenset[str] = frozenset({RecordType.CONFLUENCE_PAGE.value, RecordType.CONFLUENCE_BLOGPOST.value})
+
+
+def reads_page_labels(row: Mapping[str, Any]) -> bool:
+    """Whether ``row``'s labels are read from its Webpage node: a page or blog post of a connector that stores them, with
+    no ticket or pull request node (whose labels win)."""
+    return (not row.get("ticket") and not row.get("pullRequest") and str(row.get("recordType")) in PAGE_LABEL_TYPES
+            and str(row.get("connectorName")) in PAGE_LABEL_CONNECTORS)
+
+
 _PULL_REQUEST_HOLDS = frozenset(n for n, said in CARRIED_FIELDS[RecordType.PULL_REQUEST.value].items() if said is _YES)
 
 # A field held beside another one, by the name the table knows.
@@ -91,14 +106,15 @@ _HELD_WITH = {"iteration_id": "iteration"}
 def carries(name: str, row: Mapping[str, Any]) -> Carries | None:
     """Whether ``row`` can hold the field ``name``; None for a field the table does not speak of. A record that holds a
     ticket node carries every field, one with a project node its state, one with a pull request node its state and
-    labels, whatever its type. A record without a type, or of one the table does not list, is undecided."""
+    labels, whatever its type, and a page of a connector in ``PAGE_LABEL_CONNECTORS`` its labels. A record without a type, or of one the table does not list, is undecided."""
     name = _HELD_WITH.get(name, name)
     if name not in _NOTHING:
         return None
     if row.get("ticket") or (name == "state_category" and row.get("project")) or (
-            name in _PULL_REQUEST_HOLDS and row.get("pullRequest")):
+            name in _PULL_REQUEST_HOLDS and row.get("pullRequest")) or (name == "labels" and reads_page_labels(row)):
         return Carries.YES
     return CARRIED_FIELDS.get(str(row.get("recordType")), _NOTHING_SAID)[name]
 
 
-__all__ = ["CARRIED_FIELDS", "PULL_REQUEST_MILESTONE_CONNECTORS", "Carries", "carries"]
+__all__ = ["CARRIED_FIELDS", "PAGE_LABEL_CONNECTORS", "PAGE_LABEL_TYPES", "PULL_REQUEST_MILESTONE_CONNECTORS", "Carries", "carries",
+           "reads_page_labels"]

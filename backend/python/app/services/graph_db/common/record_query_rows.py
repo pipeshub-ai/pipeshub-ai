@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from app.config.constants.arangodb import ProgressStatus
+from app.modules.retrieval import carried_fields
 from app.modules.retrieval.record_fields import (
     MAIL_RECIPIENT_LISTS,
     ORGANIZATION_EDGES,
@@ -24,6 +25,15 @@ if TYPE_CHECKING:
 # derived from the field registry, so the query-text guard can prove the name
 # closed; a unit test keeps it equal to the registry's multi-valued fields.
 PUSHED_LIST_PROPERTIES: frozenset[str] = frozenset({"labels", "components", "fixVersions", "iterations", "iterationIds"})
+
+
+
+def page_label_prune() -> tuple[list[str], list[str]] | None:
+    """The connectors and record types whose pages a pushed ``labels`` entry may drop by their Webpage node's labels, read
+    at call time; None while no connector stores them, so the query is the one it was before pages had labels."""
+    connectors = carried_fields.PAGE_LABEL_CONNECTORS
+    return (sorted(connectors), sorted(carried_fields.PAGE_LABEL_TYPES)) if connectors else None
+
 
 # The Mail node properties a pushed ``mail`` entry may name, each with whether it holds a list. Spelled out, as the
 # list properties are, so the query-text guard can prove the name closed; a unit test keeps it equal to the pushdown's.
@@ -59,7 +69,7 @@ CLASSIFICATION_FAILED: tuple[str, ...] = (ProgressStatus.FAILED.value,)
 CLASSIFICATION_UNDECIDED: tuple[str, ...] = CLASSIFICATION_PENDING + CLASSIFICATION_FAILED
 
 __all__ = [
-    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "pushed_list_property", "pushed_mail_properties", "pushed_mail_held", "mail_lists_guarded", "ORGANIZATION_EDGES", "PERSON_EDGES",
+    "CLASSIFICATION_FAILED", "CLASSIFICATION_PENDING", "CLASSIFICATION_UNDECIDED", "CLASSIFIED_ENTITY_TYPES", "LINKED_PER_ROW", "PUSHED_LIST_PROPERTIES", "PUSHED_MAIL_PROPERTIES", "PUSHED_MAIL_TEXT", "page_label_prune", "pushed_list_property", "pushed_mail_properties", "pushed_mail_held", "mail_lists_guarded", "ORGANIZATION_EDGES", "PERSON_EDGES",
     "WALK_EDGES_PER_NODE", "WALK_PARENTS_PER_RECORD", "CandidateKey", "RecordCandidates", "Seed", "WalkEdge",
     "bounded_walk", "walk_levels", "with_walked_records", "classification_failed", "classification_pending", "classified_entities", "has_searchable_text", "matches_nothing", "never_has_text",
     "record_query_seed",

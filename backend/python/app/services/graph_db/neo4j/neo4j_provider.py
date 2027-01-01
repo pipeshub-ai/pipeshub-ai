@@ -314,6 +314,7 @@ from app.services.graph_db.common.record_query_rows import (
     classified_entities,
     mail_lists_guarded,
     matches_nothing,
+    page_label_prune,
     pushed_list_property,
     pushed_mail_held,
     pushed_mail_properties,
@@ -31930,6 +31931,10 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     RETURN {{inThread: mg.inThread, hasAttachments: mg.hasAttachments, hasLinks: mg.hasLinks,
                             hasEdits: mg.hasEdits}} LIMIT 1
                   }}),
+                  webpage: head(COLLECT {{
+                    MATCH (rec)-[:IS_OF_TYPE]->(wp:Webpage)
+                    RETURN {{labels: wp.labels}} LIMIT 1
+                  }}),
                   attachedFile: CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
                     MATCH (rec)-[af:NODE_RELATION]->(f:Record)
                     WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
@@ -32087,12 +32092,20 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(w) WHERE (w:Ticket OR w:Project OR w:Prs) "
                 f"AND w.stateCategory IS NOT NULL AND NOT w.stateCategory IN $state_categories_{i} }}"
             )
-        for i, entry in enumerate(pushed.get("lists", [])):
+        lists = pushed.get("lists", [])
+        page = ""
+        if any(entry.get("property") == "labels" for entry in lists) and (pages := page_label_prune()) is not None:
+            # A page's labels, where its connector stores them and it has no ticket or pull request node (whose labels win).
+            params["page_label_connectors"], params["page_label_types"] = pages
+            page = (" OR (t:Webpage AND rec.connectorName IN $page_label_connectors AND rec.recordType IN $page_label_types"
+                    " AND NOT EXISTS { MATCH (rec)-[:IS_OF_TYPE]->(:Ticket|Prs) })")
+        for i, entry in enumerate(lists):
             prop = pushed_list_property(entry)
             params[f"lists_{i}"] = [str(v).upper() for v in entry["values"]]
+            held = page if prop == "labels" else ""
             where.append(
                 # A pull request's list only where the record has no ticket: the evaluator reads a ticket's first.
-                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR (t:Prs AND NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(:Ticket) }})) "
+                f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t) WHERE (t:Ticket OR (t:Prs AND NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(:Ticket) }}){held}) "
                 f"AND t.{prop} IS NOT NULL "
                 f"AND none(v IN t.{prop} WHERE NOT toString(v) =~ '[ -~]*' "
                 f"OR toUpper(trim(toString(v))) IN $lists_{i}) }}"
