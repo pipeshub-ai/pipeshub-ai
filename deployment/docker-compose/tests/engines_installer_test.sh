@@ -77,8 +77,9 @@ INSTALLER="$COMPOSE_DIR/install.sh"
 HOST_PYTHON="$(command -v python3 || true)"
 [[ -n "$HOST_PYTHON" ]] || { echo "these tests need python3 to play the app image's python" >&2; exit 1; }
 
-TMP_ROOT="$(mktemp -d)"
+TMP_ROOT="$(cd "$(mktemp -d)" && pwd -P)" # macOS: /var is a link, and the installer names the real folder
 trap 'rm -rf "$TMP_ROOT"' EXIT
+. "$SCRIPT_DIR/roomy_mac.sh"
 
 PASS_FILE="$TMP_ROOT/.pass"; FAIL_FILE="$TMP_ROOT/.fail"
 : >"$PASS_FILE"; : >"$FAIL_FILE"
@@ -293,6 +294,10 @@ if [[ "$1" == compose ]]; then
         case "$1" in -w|--workdir) wd="$2"; shift 2 ;; *) shift ;; esac
       done
       svc="$1"; shift
+      # Qdrant has opened its volume. Without an answer the installer asks again for two minutes, at every start.
+      if [[ "$svc $*" == "qdrant cat "*/.pipeshub-qdrant-opened ]]; then
+        config_image qdrant | sed 's/.*:v//'; exit 0
+      fi
       # The readiness check: the app image's python (this host's) in the fake image tree, its CLI played by STATE's node.
       if [[ "${1:-}" == python3 && "$*" == *pxh-doctor* ]]; then
         awk -v s="$svc" '$1 == s' "$STATE/running" | grep . >/dev/null || { echo "service \"$svc\" is not running" >&2; exit 1; }
@@ -555,7 +560,7 @@ run_install() { # args: installer args... ; extra environment in RUN_ENV (array)
   RC=0
   OUT="$(cd "$WORK" && env PATH="$BIN:$PATH" HOME="$TMP_ROOT" STATE="$STATE" DOCKER_LOG="$DOCKER_LOG" \
     CURL_LOG="$CURL_LOG" BUILD_LOG="$BUILD_LOG" APP_IMAGE_FS="${APP_IMAGE_FS:-}" HOST_PYTHON="$HOST_PYTHON" \
-    ALLOW_HOST_PYTHON=1 DOCKER_DEFAULT_PLATFORM= ${caps[@]+"${caps[@]}"} \
+    ALLOW_HOST_PYTHON=1 DOCKER_DEFAULT_PLATFORM= DOCKER_HOST= ${caps[@]+"${caps[@]}"} \
     RUNTIMES_JSON="{\"runc\":{\"path\":\"runc\"},\"runsc\":{\"path\":\"$BIN/runsc\",\"runtimeArgs\":[\"--oci-seccomp\"]}}" \
     PIPESHUB_GVISOR_BIN_DIR="$BIN" HEALTH_WAIT_SECS=6 SANDBOX_BROKER_WAIT_SECS=6 ENGINES_DOCTOR_WAIT_SECS=0 \
     ${RUN_ENV[@]+"${RUN_ENV[@]}"} bash ./install.sh "$@" <"${RUN_STDIN:-/dev/null}" 2>&1)" || RC=$?
@@ -2043,7 +2048,9 @@ upgrade_ready
 printf '#!/bin/sh\ncase "$1" in -m) echo aarch64 ;; *) echo Linux ;; esac\n' >"$BIN/uname"
 # A sudo that grants the probe and nothing else: gVisor could be installed here, whoever runs the test.
 printf '#!/bin/sh\necho "sudo $*" >>"$DOCKER_LOG"\n[ "$*" = "-n true" ]\n' >"$BIN/sudo"
-chmod +x "$BIN/uname" "$BIN/sudo"
+# On a Mac the stat behind that Linux is BSD's, which has no -c: the group of Docker's socket is said here.
+printf '#!/bin/sh\n[ "$1 $2" != "-c %%g" ] || { echo 0; exit 0; }\nfor s in /usr/bin/stat /bin/stat; do [ ! -x "$s" ] || exec "$s" "$@"; done\n' >"$BIN/stat"
+chmod +x "$BIN/uname" "$BIN/sudo" "$BIN/stat"
 RUN_ENV=(DOCKER_ARCH=aarch64 'RUNTIMES_JSON={"runc":{"path":"runc"}}')
 run_install --upgrade --enable-engines --no-pull --yes
 eq "an upgrade on arm64 without gVisor goes on" "$RC" "0"

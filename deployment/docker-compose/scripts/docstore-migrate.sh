@@ -115,7 +115,7 @@ import_login_open() {
   local pw verifier
   pw="$(env_get PG_IMPORT_PASSWORD)"
   if [ -z "$pw" ]; then
-    pw="$(set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 48)"
+    pw="$(head -c 24 /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
     env_set PG_IMPORT_PASSWORD "$pw"
   fi
   verifier="$(PG_IMPORT_PASSWORD="$pw" "${DC[@]}" exec -T -e PG_IMPORT_PASSWORD postgres scram-verifier.pl PG_IMPORT_PASSWORD)"
