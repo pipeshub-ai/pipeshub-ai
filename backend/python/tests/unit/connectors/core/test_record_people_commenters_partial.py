@@ -187,3 +187,72 @@ async def test_a_failed_count_write_leaves_the_record_marked_never_whole() -> No
     # Where the store committed the mark and the edges on their own, the record still reads as partial.
     assert written == [{"id": "rec-1", COMMENTERS_PARTIAL_FIELD: True}]
     store.replace_record_entity_relations.assert_awaited_once()
+
+
+class _Graph:
+    """One store both the writer and the backfill's settlement read and write: the record's node and its edges."""
+
+    def __init__(self) -> None:
+        self.node: dict = {"_key": "rec-1"}
+        self.edges: list[dict] = []
+
+    async def replace_record_entity_relations(self, _rid: str, _collections: object, _origin: object,
+                                              edges: list[dict], **_: object) -> None:
+        self.edges = list(edges)
+
+    async def batch_update_nodes(self, nodes: list[dict], _collection: str) -> bool:
+        for node in nodes:
+            self.node.update({k: v for k, v in node.items() if k != "id"})
+        return True
+
+    async def get_nodes_by_field_in(self, *_: object, **__: object) -> list[dict]:
+        return [dict(self.node)]
+
+    async def get_edges_from_node(self, *_: object, **__: object) -> list[dict]:
+        return list(self.edges)
+
+
+@pytest.mark.parametrize("commenters, unlinked", [
+    ([Commenter(source_id="src-1"), Commenter()], 0),
+    ([Commenter(source_id="src-1"), Commenter(), Commenter()], 0),
+    ([Commenter(source_id="src-1")], 1),
+    ([Commenter(source_id="src-1"), Commenter(source_id="not-a-member")], 0),
+    ([Commenter(source_id=f"src-{i}") for i in range(MAX_COMMENTERS_PER_RECORD + 1)], 0),
+], ids=["shown_without_id_or_email", "two_shown_without_id_or_email", "counted_unlinked", "not_written", "past_cap"])
+async def test_a_record_written_partial_stays_partial_when_the_backfill_settles_it(
+    commenters: list[Commenter], unlinked: int,
+) -> None:
+    # The settlement reads only the stored count and edges, so whatever made the write partial must show in the count:
+    # an unknown commenter must never read as complete there.
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+
+    graph = _Graph()
+    store = _store()
+    store.replace_record_entity_relations = AsyncMock(side_effect=graph.replace_record_entity_relations)
+    store.batch_update_nodes = AsyncMock(side_effect=graph.batch_update_nodes)
+    await link_record_people(_ticket(commenters, commenters_unlinked=unlinked), store, LOG)
+    assert graph.node[COMMENTERS_PARTIAL_FIELD] is True
+    fake = MagicMock()
+    fake.data_store_provider.graph_provider = graph
+    await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["rec-1"])
+    assert graph.node[COMMENTERS_PARTIAL_FIELD] is True
+    assert graph.node[COMMENTER_COUNT_FIELD] > len(graph.edges)
+
+
+async def test_a_record_whose_commenters_are_all_linked_is_settled_whole() -> None:
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+
+    graph = _Graph()
+    store = _store()
+    store.replace_record_entity_relations = AsyncMock(side_effect=graph.replace_record_entity_relations)
+    store.batch_update_nodes = AsyncMock(side_effect=graph.batch_update_nodes)
+    app = Commenter(source_id="src-bot", is_service_account=True)
+    await link_record_people(_ticket([Commenter(source_id="src-1"), Commenter(source_id="src-2"), app]), store, LOG)
+    fake = MagicMock()
+    fake.data_store_provider.graph_provider = graph
+    await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["rec-1"])
+    assert graph.node == {"_key": "rec-1", COMMENTER_COUNT_FIELD: 2, COMMENTERS_PARTIAL_FIELD: False}

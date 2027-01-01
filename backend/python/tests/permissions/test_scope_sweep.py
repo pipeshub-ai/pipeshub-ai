@@ -26,6 +26,7 @@ from app.services.vector_db.scope_backfill import BACKFILL_KEYS
 from app.services.vector_db.scope_sweep import (
     BACKOFF_FIRST_SECONDS,
     BACKOFF_MAX_SECONDS,
+    CURRENT_KEY,
     SWEEP_KEY,
     ScopeSweep,
     read_state,
@@ -281,6 +282,51 @@ async def test_a_connector_that_works_again_loses_its_failure_record() -> None:
     env.graph.app_docs["ghost"].update({PENDING_KEY: None, **current})      # whatever was wrong is gone: it reads as current
     clock.now += BACKOFF_FIRST_SECONDS + 1
     assert row(await sweep.run_once(ORG), "ghost").action == "idle" and not env.graph.app_docs["ghost"].get(SWEEP_KEY)
+
+
+async def test_the_time_a_connector_was_last_current_moves_only_while_it_is_and_once_an_hour() -> None:
+    env, sweep, clock = await swept()
+    seen = lambda: env.graph.app_docs[APP].get(CURRENT_KEY)      # noqa: E731
+    start = int(clock.now)
+    await sweep.run_once(ORG)
+    assert seen() == start
+    clock.now += 1800
+    await sweep.run_once(ORG)
+    assert seen() == start                                       # written at most once an hour
+    from app.services.permissions.rewrite_lease import RewriteLease
+
+    clock.now += 3600
+    await env.change((MOVE,))
+    held = RewriteLease(env.graph, APP, clock=clock)
+    assert await held.acquire() and row(await sweep.run_once(ORG)).action == "busy"
+    assert seen() == start                                       # not finished: it stays where it was
+    await held.release()
+    assert row(await sweep.run_once(ORG)).action == "done" and seen() == int(clock.now)
+
+
+async def test_a_time_that_cannot_be_written_is_not_a_failed_sweep() -> None:
+    env, sweep, _ = await swept()
+    env.graph.app_docs[APP].pop(CURRENT_KEY, None)
+    real = env.graph.update_node
+
+    async def refuse(key: str, collection: str, updates: dict, *a: Any) -> bool:
+        if CURRENT_KEY in updates:
+            raise RuntimeError("refused")
+        return await real(key, collection, updates, *a)
+
+    env.graph.update_node = refuse      # type: ignore[method-assign]
+    assert row(await sweep.run_once(ORG)).action == "idle" and not env.graph.app_docs[APP].get(SWEEP_KEY)
+
+
+async def test_a_connector_first_seen_unfinished_gets_a_time_to_count_from() -> None:
+    from app.services.permissions.rewrite_lease import RewriteLease
+
+    env, sweep, clock = await swept()
+    await env.change((MOVE,))
+    env.graph.app_docs[APP].pop(CURRENT_KEY, None)
+    held = RewriteLease(env.graph, APP, clock=clock)
+    assert await held.acquire() and row(await sweep.run_once(ORG)).action == "busy"
+    assert env.graph.app_docs[APP][CURRENT_KEY] == int(clock.now)
 
 
 async def test_a_second_sweeper_does_not_work_a_connector_another_rewriter_holds() -> None:

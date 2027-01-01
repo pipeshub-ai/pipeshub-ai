@@ -124,6 +124,7 @@ export type ConnectorType =
   | 'clay'
   | 'attio'
   // Generic / Fallback
+  | 'custom-source'
   | 'web'
   | 'api'
   | 'generic';
@@ -251,6 +252,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'clay': { svg: `${CONNECTOR_ICONS_BASE_PATH}/clay.png`, fallback: 'hub' },
   'attio': { svg: `${CONNECTOR_ICONS_BASE_PATH}/attio.png`, fallback: 'contacts', needDarkModeInvert: true },
   // Generic / Fallback
+  'custom-source': { svg: svg('customsource'), fallback: 'code' },
   'web': { svg: svg('web'), fallback: 'language' },
   // API toolsets (admin-uploaded OpenAPI specs)
   'api': { svg: null, fallback: 'api' },
@@ -370,6 +372,8 @@ export function resolveConnectorType(input: string): ConnectorType {
   if (normalized in CONNECTOR_ICONS) return normalized as ConnectorType;
   const bare = BARE_GOOGLE_NAMES.get(normalized);
   if (bare) return bare;
+  // Some callers look up type and name together ("Custom Source GitHub feed"), or drop the space. The type comes first.
+  if (/^custom-?source/.test(normalized)) return 'custom-source';
 
   // Fuzzy match
   const words = normalized.split(/[^a-z0-9]+/);

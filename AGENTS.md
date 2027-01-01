@@ -27,6 +27,7 @@ Some folders have their own `AGENTS.md`: what the code does, the rules it must k
 | Folder | Read before you change |
 | --- | --- |
 | [`frontend/`](./frontend/AGENTS.md) | Any UI: naming, routing, styling, i18n, data fetching |
+| [`frontend/app/(main)/dashboards/`](<./frontend/app/(main)/dashboards/AGENTS.md>) | The dashboards page: what a tile may show, refresh, what is kept and cleared |
 | [`backend/nodejs/apps/src/libs/`](./backend/nodejs/apps/src/libs/AGENTS.md) | Node errors, calls to other services, retries |
 | [`backend/nodejs/apps/src/libs/middlewares/`](./backend/nodejs/apps/src/libs/middlewares/AGENTS.md) | Error handling, path params, validation, access lines for any Node route |
 | [`backend/nodejs/apps/src/libs/services/`](./backend/nodejs/apps/src/libs/services/AGENTS.md) | The Node logger, its typed fields, and log redaction |

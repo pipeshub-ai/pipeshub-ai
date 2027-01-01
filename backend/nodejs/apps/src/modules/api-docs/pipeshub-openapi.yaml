@@ -77698,6 +77698,8 @@ paths:
         Each entry's `appGroup` (for example Google Workspace or Microsoft 365) and
         `appCategories` say what kind of system it connects to.
 
+        A type that is off until an admin turns it on in Labs, such as `Custom Source`, is listed only while it is on.
+
         **Filtering:**
 
         Use `scope` to filter by team or personal connectors.
@@ -79531,7 +79533,7 @@ paths:
                         description: Virtual records that search reads by the classic check.
                   attention:
                     type: array
-                    description: Codes of what needs a person or hides content.
+                    description: Codes of what needs a person or hides content. `sweep_failing` is listed from the third failure in a row; `not_finishing` when the connector is not up to date and was last seen up to date over a day ago (or, if never, was first seen then).
                     items:
                       type: string
                   warnings:
@@ -79648,6 +79650,12 @@ paths:
                               type: string
                             type:
                               type: string
+                            workspaceName:
+                              type: string
+                              nullable: true
+                              description: |-
+                                The source workspace to choose when connecting, as the source names it. Null when not
+                                known yet.
                             optedOut:
                               type: boolean
                               description: True when the caller asked not to be reminded to connect.
@@ -80204,6 +80212,10 @@ paths:
                     type: boolean
                   signInAvailable:
                     type: boolean
+                  workspaceName:
+                    type: string
+                    nullable: true
+                    description: The source workspace to choose when connecting; null when not known yet.
                   expiresAt:
                     type: integer
                     format: int64
