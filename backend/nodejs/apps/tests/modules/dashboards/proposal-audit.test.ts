@@ -17,6 +17,7 @@ import {
   proposalsInChats,
   type SavedDashboard,
 } from '../../../src/modules/dashboards/services/proposal-origin';
+import { assertNotLogged } from '../../helpers/mock-logger';
 import { asRequestUser } from '../../helpers/request-org-context';
 import { InMemoryChatStore, oid } from '../enterprise_search/controller/chat-test-harness';
 
@@ -174,15 +175,20 @@ describe('where a saved dashboard came from', () => {
 
   it('a store that does not answer is no proof, stops nothing, and no line holds a word of the dashboard', async () => {
     const { save } = world();
-    const lines: string[] = [];
-    for (const level of ['debug', 'info', 'warn', 'error'] as const)
-      sinon.stub(Logger.prototype, level).callsFake((...said: unknown[]) => void lines.push(JSON.stringify(said)));
+    const logger = {
+      debug: sinon.stub(Logger.prototype, 'debug'),
+      info: sinon.stub(Logger.prototype, 'info'),
+      warn: sinon.stub(Logger.prototype, 'warn'),
+      error: sinon.stub(Logger.prototype, 'error'),
+    };
     const failing = proposalsInChats(() => ({
       findMessage: () => Promise.reject(new Error(`could not read ${TITLE}`)),
       findById: () => Promise.resolve(null),
     }));
     expect(await failing.originOf(save)).to.equal('page');
-    expect(lines, 'the failure is said').to.have.length(1);
-    expect(lines.join()).to.include('dashboard.proposal_unread').and.not.include('Zanzibar');
+    const lines = Object.values(logger).flatMap((level) => level.getCalls());
+    expect(lines.map(({ args }) => args[0]), 'the failure is said, once').to.deep.equal(['dashboard.proposal_unread']);
+    // Whole, an error inside another field included.
+    assertNotLogged(logger, 'Zanzibar');
   });
 });

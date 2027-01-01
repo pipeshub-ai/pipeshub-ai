@@ -353,8 +353,9 @@ def test_node_knows_the_tools_the_part_the_event_and_the_frame_by_the_names_writ
     """Node keeps a suggestion from everybody but its person by these names: one that differs would be shown to them."""
     harness = Path(__file__).resolve().parents[4] / "nodejs/apps/src/modules/agent-harness"
     said = (harness / "domain/dashboard-proposals.ts").read_text(encoding="utf-8")
-    listed = re.search(r"DASHBOARD_TOOLS: ReadonlySet<string> = new Set\(\[(.*?)\]\)", said, re.DOTALL)
-    assert listed and set(re.findall(r"'([^']+)'", listed.group(1))) == set(tools.TOOL_IDS)
+    theirs = re.search(r"DASHBOARD_TOOL = /(.+)/;", said)
+    assert theirs and all(re.search(theirs.group(1), name) for name in (*tools.TOOL_IDS, tools.TOOLSET))
+    assert not any(re.search(theirs.group(1), name) for name in ("knowledgegraph__find_records", "call_tool"))
     assert f"DASHBOARD_PROPOSAL_PART = '{tools.PROPOSAL_PART}'" in said
     assert f"DASHBOARD_PROPOSED = '{EVENT}'" in said
     assert f"DASHBOARD_PROPOSED: '{tools.PROPOSED_FRAME}'" in (harness / "projection/frames.ts").read_text(encoding="utf-8")

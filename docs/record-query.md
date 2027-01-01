@@ -69,6 +69,7 @@ graph providers, or the `find_records` agent tool.
 | `channel_type` | value: PUBLIC, PRIVATE, DM, GROUP_DM | chat message | `RecordGroup.channelType` of the record's root group (`Record.rootRecordGroupId`, its channel); absent is unknown |
 | `shared_channel` | value: EXTERNAL, ORG, NONE | chat message | `RecordGroup.channelSharing` of the record's root group; absent is unknown, never NONE |
 | `in_thread` | value: TRUE, FALSE | chat message | `Message.inThread`, written on each save that read the messages (a thread's records, and a channel message or run of them that are all thread replies, are TRUE); absent is unknown, so a record saved before the field existed reads not known until it is read again. `isReply` is not read: older records hold it false without having read it. There is no `has_replies`: the channel record that holds a thread's parent is not saved again when the first reply comes, so its stored `hasReplies` can stay false |
+| `has_file`, `has_link`, `edited` | value: TRUE, FALSE | chat message | `Message.hasAttachments`, `.hasLinks`, `.hasEdits`: any message the record holds carries a shared file (a legacy message attachment is not a file), links a web address (`<https://...>` in Slack's text or mrkdwn, a rich_text link element in its blocks, or a legacy attachment's title link, text, pretext, field values or its own blocks; mentions, channels and mail addresses do not count), or was edited (`slack/common/message_flags.py`). Written true or false on every save, never null; a record saved before they existed holds none and is unknown, except that one with a live file stored as its `ATTACHMENT` has an attachment. Only a chat record's row reads that file (`attachedFile`), so a mail never matches `has_file`. The stored `isEdited` is not offered. A save that only adds them leaves the revision, so it publishes no indexing event |
 | `person` | person in a role | all | `ENTITYRELATIONS` edge `edgeType`; `{"role": r, "missing": true}` is "nobody holds r". An edge of r decides it on any record: the condition is false. With no edge of r it is true only where the connector's role carriers say it writes r for the record type and the connector does not write r on some of its records only (`PARTIAL_ROLE_WRITERS`) or, for the assignee, where the source tells of every one (`STATED_ASSIGNEES`) and the record's own node names nobody; an assignee the node names decides it like an edge; else unknown |
 | `organization` | organisation | all | `ENTITYRELATIONS` `FOR_ACCOUNT` / `MENTIONS` |
 | `linked_to` | record | all | `RECORD_LINK` edge, any `relationshipType` (only records the user can read); a `relation` matches the link in either direction, and the answer says so in a fixed line |
@@ -1605,8 +1606,8 @@ record never read (no `commenterCount`).
   `PARTIAL_MARK_OF` (`connectors/core/base/data_processor/partial_marks.py`),
   one boolean per person role: the mark writer and the probe take the
   property from that table, so another role adds a row and its property.
-  `link_record_people` is its one
-  writer: true when a writer creates a record of a comment-bearing type
+  `link_record_people` writes it on every
+  sync and commenters write: true when a writer creates a record of a comment-bearing type
   (its commenters are read later: at indexing for Confluence, by the
   backfill); true before a commenters write replaces the edges, then written
   with the count: true exactly when a commenter the source named got no edge
@@ -1615,7 +1616,10 @@ record never read (no `commenterCount`).
   edge the store refused). An app and another org's member never set it:
   neither is a person of this org a question can name. A write with
   `commenters=None` leaves the mark as stored, and so does an upsert from a
-  build that does not know it. A record with no mark reads as true (an
+  build that does not know it. The commenter backfill writes it too:
+  `mark_partial` sets it true on the records it is about to read, and
+  `settle_commenters_partial` sets a counted record's mark from its stored
+  count and edges. A record with no mark reads as true (an
   older build's write, or a path that missed it). No store indexes the
   mark: an index of true marks could not find an absent one, so the probe
   reads it as a filter on a scan the question already bounds.
@@ -1663,14 +1667,20 @@ record never read (no `commenterCount`).
   writers' comment-bearing types and to records whose mark is not false
   (`partial_mark`: true or absent, a filter on that scan), through the
   access check every row goes through, stopping at the first record
-  admitted. A marked record the asker cannot open changes nothing. Its
+  admitted. A marked record the asker cannot open changes nothing while the
+  probe finishes; one that makes it stop keeps the line (below). Its
   scans start at `PROBE_SCAN_CAP` (500) candidates and grow to
   `PROBE_CANDIDATE_CEILING` (8,000). It has a budget of its own
   (`engine.probe_deadline`): at most `PROBE_WAIT_SECONDS` (2 s) and at most a
   quarter of what is left of the question's time, over every read it awaits,
   the access checks too, so it never takes the time the answer's own scan
   needs. A probe that reaches the ceiling or its budget without admitting
-  one, or that fails, says the line: an outage is never an absence. A question
+  one, or that fails, says the line: an outage is never an absence. So a
+  scope with more marked records than the ceiling, none of which the asker
+  can open, keeps the line, as a slow store does. That is the chosen side:
+  the line only qualifies a count, and dropping it would call a count exact
+  over records the probe never checked. The main scan makes the same choice
+  when it stops before admitting a record (`stopped_before_any`). A question
   that names a person in another role (`assignee`, say) says nothing: the
   commenter edges play no part in it. Over sources
   that do not write commenters it says nothing, so every answer that ignored
@@ -1696,10 +1706,12 @@ record never read (no `commenterCount`).
 - **Rollback.** A process of a release before the mark keeps it on an upsert
   and never reads it; that release says "at least" for every question that
   names a person over commenters, so nothing it answers is too exact. A record
-  it creates after the stamp reaches 2 has neither a count nor a mark, and an
-  absent mark reads as true, so after rolling forward again the probe counts
-  it and the answer keeps its line while it is in scope and readable, until a
-  write settles it. A record that already existed is different: when that
+  it creates after the stamp reaches 2 has no mark, and a count too when that
+  release read its comments (a Jira issue its sync read, a Confluence page it
+  indexed). An absent mark reads as true, so after rolling forward again the
+  probe counts it and the answer keeps its line while it is in scope and
+  readable, until a write settles it, or the pass here settles it from its
+  count. A record that already existed is different: when that
   release writes its commenters it stores the new `commenterCount` and keeps
   the old mark, so a record marked settled can come to miss a commenter (51
   read, 50 linked) while still marked settled, and the probe passes it by.
@@ -1708,7 +1720,11 @@ record never read (no `commenterCount`).
   pass here runs again and settles every counted record's mark from its count
   and edges. If the older release ran but its pass did not end, the stamp is
   still 2 and nothing settles those marks: remove `commentersBackfilled` from
-  the connector's app node, and the pass runs again on the next sync.
+  the connector's app node and the connector's `commenters_backfill` sync
+  point, and the pass runs again from the start on the next sync. Both go:
+  that release saves its cursor without a version, and a sync point write
+  merges fields, so its `afterKey` can sit beside this version's `version`,
+  and a pass resumed from it would skip the marks before that key.
 - **A settle under a newer write.** The backfill settles a counted record's
   mark from its stored count and edges. A commenters write can land between
   those reads and the mark, so a record marked settled is read again after

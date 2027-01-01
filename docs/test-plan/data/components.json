@@ -1246,6 +1246,7 @@
         "backend/nodejs/apps/src/modules/agent-harness/transport/followups-controller.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/activity-journal.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/projection/r27rest-fu1-file-kinds.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/model-response.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/stream-http.ts",
         "backend/python/app/harness/activity.py",
         "backend/python/harness_core/activity/__init__.py",

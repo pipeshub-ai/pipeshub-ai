@@ -120,6 +120,8 @@ RECORD_PROPERTIES = frozenset({
     # Whether a record's commenters are a lower bound: accepted and written in one release. A process of an older
     # release never narrows a live schema of a higher generation, keeps the property on an upsert and never reads it.
     "commentersPartial",
+    # Whether a chat record's authors are a lower bound: accepted and written in one release, as commentersPartial.
+    "authorsPartial",
 })
 
 

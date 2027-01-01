@@ -194,9 +194,14 @@ async def test_the_offer_goes_when_the_source_goes(monkeypatch: pytest.MonkeyPat
 
 
 async def test_a_chat_handed_over_counts_as_its_new_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each may read another number of its tickets, so a count as whoever had the chat before is another number."""
+    mine = dict(zip(w.ASKERS, (3, 5, 9), strict=True))
+    world = [r for asker, many in mine.items() for r in tickets(f"of-{asker}", many, direct=frozenset({asker}))]
+    store, counted = in_run.Store(world), {}
     with in_run.offering(monkeypatch):
-        for asker in w.ASKERS:
-            store = in_run.Store(WORLD)
+        for asker in (*w.ASKERS, w.ASKERS[0]):
             got = await tools.PreviewTool(_context(store, asker, {"apps": [], "kb": [K]}, [])).execute(definition=dashboard())
-            mine = sum(w.readable(r, asker) for r in WORLD if r.app == K)
-            assert (got.data["tiles"][0].get("value") or 0) == mine, asker
+            assert got.success, got.error
+            counted[asker] = got.data["tiles"][0].get("value")
+            assert counted[asker] == sum(w.readable(r, asker) for r in world), asker
+    assert counted == mine
