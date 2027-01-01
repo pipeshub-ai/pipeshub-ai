@@ -889,7 +889,7 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 returns the rows of the ids in `admitted`, the access check's proof
 (Permissions, below), read in windows of `WINDOW` ids; a proof for another
 org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
-`connectorName`, `connectorId`, `recordGroupId`, `externalParentId`, `webUrl`, created/updated
+`connectorName`, `connectorId`, `recordGroupId`, `externalParentId`, `externalGroupId`, `webUrl`, created/updated
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
