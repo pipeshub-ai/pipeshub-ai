@@ -9,6 +9,7 @@ import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
 import type { UserAccessLinkInfo } from '@/app/(main)/workspace/connectors/types';
+import { workspaceHint } from '@/app/(main)/workspace/connectors/components/user-access/workspace-hint';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { webUrlOrThrow } from '@/lib/utils/web-url';
@@ -144,6 +145,17 @@ export function ConnectAccountClient() {
     case 'ready': {
       const { info } = view;
       const source = info.sourceType || info.connectorName;
+      const which = workspaceHint(t, {
+        workspaceName: info.workspaceName,
+        source,
+        name: info.connectorName,
+        pasteToken: !info.signInAvailable,
+      });
+      const whichLine = which ? (
+        <Text size="3" weight="medium" style={{ overflowWrap: 'anywhere' }}>
+          {which}
+        </Text>
+      ) : null;
       body = (
         <Flex direction="column" align="center" gap="4">
           <Heading as="h1" size="5" weight="medium">
@@ -159,6 +171,7 @@ export function ConnectAccountClient() {
             </>
           ) : info.signInAvailable ? (
             <>
+              {whichLine}
               <Text size="2" color="gray">
                 {t('workspace.connectors.userAccess.connectDialog.signInHint', { source })}
               </Text>
@@ -168,6 +181,7 @@ export function ConnectAccountClient() {
             </>
           ) : (
             <>
+              {whichLine}
               <Text size="3">{t('workspace.connectors.userAccess.link.noSignIn')}</Text>
               <OpenAppButton href="/" />
             </>

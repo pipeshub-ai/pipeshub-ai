@@ -30,6 +30,7 @@ from app.services.permissions.structure_generation import (
     whole_number,
 )
 from app.services.vector_db.scope_backfill import BACKFILL_KEYS
+from app.services.vector_db.scope_sweep import SWEEP_KEY, read_state
 from app.services.vector_db.scope_view import connector_view
 
 if TYPE_CHECKING:
@@ -41,6 +42,8 @@ if TYPE_CHECKING:
 WARNINGS_KEY = K.PERMISSION_WARNINGS
 #: `scope_view` lines that are not "attention" for the card: the roots have their own row.
 _NOT_LISTED = {"pending_roots"}
+#: The card says updates "keep failing", so one that the next try puts right is not listed (three take about ten minutes).
+SWEEP_FAILURES_LISTED = 3
 
 
 def _iso(ms: object) -> str | None:
@@ -96,6 +99,8 @@ def status(app: Mapping[str, Any], *, reach_minutes: int | None = None, now: dat
     roots list) is an ``attention`` code, not a state: a connector that is not current is read by the legacy filter, which hides nothing."""
     view = connector_view("", app, store_time=store_time)
     codes = [a.split(":", 1)[0] for a in view.attention]
+    if read_state(app.get(SWEEP_KEY)).failures < SWEEP_FAILURES_LISTED:
+        codes = [c for c in codes if c != "sweep_failing"]
     try:
         roots = parse(app.get(PENDING_KEY))
         unreadable = False

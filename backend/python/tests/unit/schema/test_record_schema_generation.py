@@ -86,6 +86,7 @@ PINNED = {
     25: "d63eef6d1bd5401a14626fd75b9763eb2b45aad163fdd38a78518e5bbf91cce7",  # + CUSTOM SOURCE connectorName
     26: "07218bcee9231afec2e8d0a3150fbe4734eac0f004f9f097c90ae1828b0b9013",  # + rebuildClaimToken
     27: "98ac9f8f889fbf5dd29171e14a97b09ec302643582e6b689b067ff3d4a6c6a0f",  # + commenterCount
+    28: "3e801d313effc7a848d8b0a981416fa7a1faaec838e369f998332f23371e5ad4",  # + commentersPartial
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -144,6 +145,7 @@ APPS_PINNED = {
     22: "17bb4fcbb5d93c357d3c06279514930abdb414959b45423232435d443392ea4d",  # + commentersBackfilled
     23: "7551cd75354b554d17c7ebdcc048cf1c7dbf22682c85a646c79cfafb3facab9b",  # + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion
     24: "8d37e7f29bc77611df6bb394398951709d8ea5a0e96d6da660d08d8ec5b010ca",  # + permissionWarnings
+    25: "cbc5485bb318d12903a7fa78181577bfc72bb6df2a11fe961977875323dc6c60",  # + scopeCurrentAt
 }
 # Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
 MESSAGES_PINNED = {
@@ -272,6 +274,7 @@ def test_the_agent_skills_rule_hashes_are_pinned_to_their_generation(
 # Change mail_record_schema's rule (MAIL_RECIPIENTS_STORED_MAX included) -> bump MAIL_SCHEMA_GENERATION, then pin the new hash here.
 MAILS_PINNED = {
     1: "0c7f7e79bd226b5b37e062303df7d7fe1340323b79ed30c10c851268c0b66fec",  # the address fields, the mailbox id, the attachment flag
+    2: "13e24aeec268938480425f66a7bf1c376636126c04749fde72e296385c5a1747",  # + isRead, flagStatus, importance, attachmentNames, listId, recipientsPartial
 }
 
 

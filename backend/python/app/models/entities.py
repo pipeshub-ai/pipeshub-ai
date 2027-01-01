@@ -31,6 +31,7 @@ from app.models.blocks import (
 )
 from app.models.citation_source import is_live_record_id
 from app.models.mail_fields import MAIL_FIELD_PROPERTIES, writes_mail_fields
+from app.models.mail_state import MAIL_STATE_PROPERTIES
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     SOURCE_VERSION_FIELDS,
@@ -1427,6 +1428,9 @@ class MessageRecord(Record):
     thread_id: str | None = None
     has_replies: bool = False
     is_reply: bool = False
+    # Whether the record is part of a thread at its source; None when this save did not read it, and then not written.
+    # Kept apart from is_reply, which older records hold as a False they never read.
+    in_thread: bool | None = None
     mentioned_user_ids: list[str] = Field(default_factory=list)
     mentioned_group_ids: list[str] = Field(default_factory=list)
     is_edited: bool = False
@@ -1476,6 +1480,7 @@ class MessageRecord(Record):
             "threadId": self.thread_id,
             "hasReplies": self.has_replies,
             "isReply": self.is_reply,
+            **({"inThread": self.in_thread} if self.in_thread is not None else {}),
             "isEdited": self.is_edited,
             "authorId": self.author_id,
             "authorEmail": self.author_email,
@@ -1532,6 +1537,7 @@ class MessageRecord(Record):
                 "hasReplies", message_doc.get("isThreadParent", False)
             ),
             is_reply=message_doc.get("isReply", False),
+            in_thread=message_doc.get("inThread"),
             is_edited=message_doc.get("isEdited", False),
             author_id=message_doc.get("authorId"),
             author_email=message_doc.get("authorEmail"),
@@ -1583,6 +1589,14 @@ class MailRecord(Record):
     is_draft: bool | None = None
     received_at_timestamp: int | None = None
     mailbox_id: str | None = None
+    recipients_partial: bool | None = None
+    # The mail's own state (app.models.mail_state); None is unknown. Not written to the store yet: the rule that
+    # accepts them ships a release before any connector writes them, and a writer leaves out every None.
+    is_read: bool | None = None
+    flag_status: str | None = None
+    importance: str | None = None
+    attachment_names: list[str] | None = None
+    list_id: str | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Returns formatted email-specific metadata for LLM context"""
@@ -1691,6 +1705,7 @@ class MailRecord(Record):
             conversation_index=mail_doc.get("conversationIndex"),
             label_ids=mail_doc.get("labelIds", []),
             **{attribute: mail_doc.get(prop) for attribute, prop in MAIL_FIELD_PROPERTIES.items()},
+            **{attribute: mail_doc.get(prop) for attribute, prop in MAIL_STATE_PROPERTIES.items()},
             access_rule=read_access_rule(record_doc),
             **Record.delete_state_from_arango(record_doc),
             **Record.stored_content_from_arango(record_doc),
@@ -3900,6 +3915,10 @@ class RecordGroup(StampedOnce):
     web_url: str | None = Field(default=None, description="Web URL of the record group")
     # None leaves hideWeburl out of the stored group: a store whose record-group schema predates it refuses a group that carries it.
     hide_weburl: bool | None = Field(default=None, description="Flag indicating if web URL should be hidden; None when the group does not set it")
+    # A chat conversation's kind (PUBLIC, PRIVATE, DM, GROUP_DM) and sharing (EXTERNAL, ORG, NONE); None when the source
+    # did not say, so a save that did not read them keeps what an earlier one stored.
+    channel_type: str | None = Field(default=None, description="A chat conversation's kind; None when not read")
+    channel_sharing: str | None = Field(default=None, description="A chat conversation's sharing; None when not read")
     group_type: RecordGroupType | None = Field(description="Type of the record group")
     created_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group creation")
     updated_at: int = Field(default_factory=get_epoch_timestamp_in_ms, description="Epoch timestamp in milliseconds of the record group update")
@@ -3953,6 +3972,8 @@ class RecordGroup(StampedOnce):
             "permissionModel": (self.permission_model.value if self.permission_model else None),
             "webUrl": self.web_url,
             **({"hideWeburl": self.hide_weburl} if self.hide_weburl is not None else {}),
+            **({"channelType": self.channel_type} if self.channel_type is not None else {}),
+            **({"channelSharing": self.channel_sharing} if self.channel_sharing is not None else {}),
             "createdAtTimestamp": self.created_at,
             "updatedAtTimestamp": self.updated_at,
             "sourceCreatedAtTimestamp": self.source_created_at,
@@ -3986,6 +4007,8 @@ class RecordGroup(StampedOnce):
             group_type=arango_base_record_group.get("groupType", RecordGroupType.KB),
             web_url=arango_base_record_group.get("webUrl"),
             hide_weburl=None if (hide := arango_base_record_group.get("hideWeburl")) is None else bool(hide),
+            channel_type=arango_base_record_group.get("channelType"),
+            channel_sharing=arango_base_record_group.get("channelSharing"),
             created_at=arango_base_record_group.get("createdAtTimestamp", get_epoch_timestamp_in_ms()),
             updated_at=arango_base_record_group.get("updatedAtTimestamp", get_epoch_timestamp_in_ms()),
             source_created_at=arango_base_record_group.get("sourceCreatedAtTimestamp"),

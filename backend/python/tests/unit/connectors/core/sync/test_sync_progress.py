@@ -167,6 +167,17 @@ def test_history_is_newest_first_and_capped() -> None:
     assert runs[0]["runId"] == f"r{SYNC_RUNS_KEPT + 2}"
 
 
+def test_history_keeps_the_last_finished_full_run() -> None:
+    stored: object = None
+    for name, full, outcome in [
+        ("old", True, "succeeded"), ("last", True, "succeeded"), ("stopped", True, "stopped"),
+        *((f"q{i}", False, "succeeded") for i in range(SYNC_RUNS_KEPT * 2)),
+    ]:
+        stored = merged_run_history(stored, {"runId": name, "full": full, "outcome": outcome})
+    names = [run["runId"] for run in parse_run_history(stored)]
+    assert names == [*(f"q{i}" for i in range(SYNC_RUNS_KEPT * 2 - 1, SYNC_RUNS_KEPT, -1)), "last"]
+
+
 def test_unreadable_history_reads_as_empty() -> None:
     assert parse_run_history("not json") == []
     assert parse_run_history(None) == []

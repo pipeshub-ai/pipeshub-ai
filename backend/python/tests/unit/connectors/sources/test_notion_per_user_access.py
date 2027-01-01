@@ -1365,8 +1365,8 @@ class TestConnectorDeletion:
         assert await delete_connector_credentials(MagicMock(), config, "c1") is True
         deleted = [call.args[0] for call in config.delete_config.await_args_list]
         assert deleted == ["/services/connectors/c1/users/u1", "/services/connectors/c1/users/u2",
-                           "/services/connectors/c1/sign-in/u3", "/services/connectors/c1/members",
-                           "/services/connectors/c1/config"]
+                           "/services/connectors/c1/sign-in/u3", "/services/connectors/c1/workspace",
+                           "/services/connectors/c1/members", "/services/connectors/c1/config"]
 
     async def test_a_credential_left_behind_is_reported(self) -> None:
         from app.connectors.services.storage_release import delete_connector_credentials
@@ -2837,6 +2837,17 @@ class TestOtherPagesTitles:
         expected = ["f-own"] if per_user else ["f-theirs", "f-own"]
         assert [b["id"] for b in attachments] == expected
         assert ("theirs" in block_ids) is not per_user
+
+    @pytest.mark.parametrize("source", [{"type": "block_id", "block_id": "orig"}, {"block_id": "orig"}, {"type": "block_id"}])
+    async def test_a_copy_of_a_synced_block_gives_the_page_no_text_however_it_names_its_original(self, source: dict) -> None:
+        notion = _Workspace({
+            "page": [_block("copy", "synced_block", {"synced_from": source}, has_children=True),
+                     _block("own", "synced_block", {"synced_from": None}, has_children=True)],
+            "copy": [_paragraph("copied", _typed(_SECRET))], "orig": [_paragraph("original", _typed(_SECRET))],
+            "own": [_paragraph("mine", _typed("Kept text"))],
+        })
+        body = json.dumps(await _streamed(_reader(notion)))
+        assert _SECRET not in body and "Kept text" in body
 
 
 class TestPlaceholdersInPerUserMode:
