@@ -863,7 +863,7 @@ def _aql_log_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> 
 
 #: The field of a ``recordValues`` tombstone (the Unix time in seconds its record was deleted), and how long the TTL index
 #: keeps it: far longer than one write of resolved values (at most ``attr_rev.FEED_PAGE_MAX`` rows) takes.
-_RECORD_VALUES_GONE_AT = "goneAt"
+RECORD_VALUES_GONE_AT = "goneAt"
 RECORD_VALUES_TOMBSTONE_TTL_S = 600
 
 
@@ -881,7 +881,7 @@ def _aql_remove_record_values(collection: str, old: str = "OLD", *, suffix: str 
         return ""
     return f"""
         LET valuesRemoved{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
-            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {_RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
+            LET tombstone = {{orgId: gone.orgId, connectorId: gone.connectorId, {RECORD_VALUES_GONE_AT}: DATE_NOW() / 1000}}
             UPSERT {{_key: gone._key}} INSERT MERGE(tombstone, {{_key: gone._key}}) REPLACE tombstone IN {attr_rev.RECORD_VALUES})"""
 
 
@@ -3361,7 +3361,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         if not await self.http_client.ensure_persistent_index(attr_rev.RECORD_VALUES, ["orgId", "connectorId"],
                                                               name="record_values_org_connector"):
             raise RuntimeError("the record values index could not be created")
-        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, _RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
+        await self.http_client.ensure_ttl_index(attr_rev.RECORD_VALUES, RECORD_VALUES_GONE_AT, RECORD_VALUES_TOMBSTONE_TTL_S,
                                                 name="record_values_tombstone_ttl")
         self.__dict__["_record_values_ready"] = True
 
@@ -17309,7 +17309,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 RETURN row.k
             """,
             {"@records": CollectionNames.RECORDS.value, "@values": attr_rev.RECORD_VALUES, "org_id": org_id,
-             "gone_at": _RECORD_VALUES_GONE_AT,
+             "gone_at": RECORD_VALUES_GONE_AT,
              "rows": [{"k": row.key, "c": row.connector_id, "n": row.attr_rev, "v": row.stored()} for row in ordered]},
         )
         return list(written or [])
