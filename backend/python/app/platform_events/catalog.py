@@ -1464,6 +1464,7 @@ _event(
     "store",
     "operation",
     "duration_seconds",
+    "error_class",
 )
 _event(
     "connector.inventory.counted",
