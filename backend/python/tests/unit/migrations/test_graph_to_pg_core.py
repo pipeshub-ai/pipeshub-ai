@@ -46,6 +46,12 @@ from app.migrations.graph_to_pg.stage import (
     GraphStage,
     Stores,
 )
+from app.services.artifact_registry.lineage import (
+    every_source,
+    parse_provenance,
+    stored_provenance,
+)
+from app.services.artifact_registry.models import ArtifactProvenance
 from app.services.graph_db.postgres.graph_import import _bad_text
 
 if TYPE_CHECKING:
@@ -56,6 +62,16 @@ def test_a_node_is_kept_as_the_provider_stores_it() -> None:
     r = node_row("records", {"_key": "r1", "_id": "records/r1", "_rev": "_x", "recordName": "Q3", "gone": None, "nested": {"a": None}})
     assert (r.kind, r.coll, r.key) == (NODE, "records", ("r1",))
     assert r.doc == {"id": "r1", "recordName": "Q3", "nested": {"a": None}}      # top-level nulls go, as every writer drops them
+
+
+def test_what_a_report_was_made_from_arrives_whole() -> None:
+    """Who may read it, and which deletion takes it, is decided by these ids alone."""
+    ids = [f"rec-{n}" for n in range(20_000)]
+    made = ArtifactProvenance(version=1, run_id="", task_id="dashboard-report", named_record_ids=ids, made_for_another=True)
+    doc = {"_key": "a1", "orgId": "o", "name": "Report", "artifactType": "DASHBOARD_SNAPSHOT", "provenance": stored_provenance([made])}
+    (entry,) = parse_provenance("a1", node_row("artifacts", doc).doc["provenance"])
+    assert every_source(entry) == set(ids)
+    assert entry.source_record_ids is None and entry.made_for_another
 
 
 @pytest.mark.parametrize("key", [None, "", 7])

@@ -564,6 +564,8 @@ jobs:
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh" pipeshub_shared)"
           mapfile -t files < <(python3 "$GITHUB_WORKSPACE/scripts/pg_shared_graph_files.py")
+          # Fresh generated worlds each night, as in backend-matrix.yml: 20 reports of dashboards instead of 5 (test_report_access_real_backends.py).
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export DASHBOARD_WORLDS=200 DASHBOARD_SEED="$GITHUB_RUN_ID"; fi
           sel=("${files[@]}" -m integration -k 'postgres and not neo4j and not arango' -p no:cacheprovider)
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/shared.collected" "${sel[@]}"
           python -m pytest "${sel[@]}" --timeout=600 -rs --durations=20 --junitxml="$RUNNER_TEMP/shared-junit.xml"
