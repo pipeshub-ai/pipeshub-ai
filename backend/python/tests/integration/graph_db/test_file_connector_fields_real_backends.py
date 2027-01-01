@@ -27,6 +27,8 @@ from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.box.connector import BoxConnector
 from app.connectors.sources.dropbox.connector import DropboxConnector
 from app.connectors.sources.dropbox.team_directory import TeamMembers
+from app.modules.retrieval.record_query.engine import run_record_query
+from app.modules.retrieval.record_query.model import RecordQuery
 from app.sources.client.dropbox.dropbox_ import DropboxResponse
 from tests.integration.graph_db import test_record_query_real_backends as rq
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
@@ -73,7 +75,9 @@ async def _roles_of_ann(g: rq.Graph, name: str) -> list[str]:
 
 
 async def _ids(g: rq.Graph, *where: dict[str, Any]) -> tuple[list[str], dict[str, int]]:
-    told = await rq._told(g, *where)
+    # As an install with the people fields on asks: a role condition reads the people part of each row.
+    told = await run_record_query(g.graph, rq._context(g), RecordQuery.model_validate({"where": list(where), "limit": 20}),
+                                  window=2, deadline_seconds=120, people_and_companies=True)
     return rq._names(g, told), dict(told.unknown)
 
 
