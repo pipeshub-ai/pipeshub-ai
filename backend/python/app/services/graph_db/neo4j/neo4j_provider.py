@@ -31917,11 +31917,11 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                             hasEdits: mg.hasEdits, writerKind: mg.writerKind, appIds: mg.appIds,
                             appNames: mg.appNames}} LIMIT 1
                   }}),
-                  attachedFile: rec.recordType IN $attached_file_types AND EXISTS {{
+                  attachedFile: CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
                     MATCH (rec)-[af:NODE_RELATION]->(f:Record)
                     WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
-                      AND coalesce(f.isDeleted, false) = false
-                  }},
+                      AND {cypher_live_record("f")}
+                  }} ELSE false END,
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
                     RETURN {{channelType: cg.channelType, channelSharing: cg.channelSharing}} LIMIT 1

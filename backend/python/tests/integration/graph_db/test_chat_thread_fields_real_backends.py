@@ -100,3 +100,29 @@ async def test_only_a_chat_row_reads_its_attached_file(store: tuple[Any, str, st
         org, admitted=AdmittedIds.for_system_job(org, [mail.id]), pushdown=Pushdown())}
     # has_file's fallback is a chat record's: a mail's attached file is its has_attachment.
     assert rows[mail.id].get("attachedFile") is False
+
+
+async def test_an_attached_file_whose_deleted_flag_is_no_boolean_is_live(store: tuple[Any, str, str, dict]) -> None:
+    from app.config.constants.arangodb import (
+        Connectors,
+        OriginTypes,
+        ProgressStatus,
+        RecordRelations,
+    )
+    from app.models.entities import FileRecord, RecordType
+    from app.modules.retrieval.record_query.evaluate import field_value
+    graph, org, run, made = store
+    older = _message(org, run, "older-string-flag", None)
+    file = FileRecord(id=f"{run}-sfile", org_id=org, record_name="s.pdf", record_type=RecordType.FILE, external_record_id=f"ext-{run}-sf",
+                      version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.SLACK_WORKSPACE, connector_id=f"{run}-slack",
+                      is_file=True, indexing_status=ProgressStatus.COMPLETED.value)
+    await graph.batch_upsert_records([older, file])
+    made[CollectionNames.RECORDS.value] = {older.id, file.id}
+    await graph.create_record_relation(older.id, file.id, RecordRelations.ATTACHMENT.value)
+    # Live under the shared record visibility rule on every store: only a stored true is deleted.
+    await graph.update_node(file.id, CollectionNames.RECORDS.value, {"isDeleted": "false"})
+
+    rows = {r["_key"]: r for r in await graph.get_record_query_rows(
+        org, admitted=AdmittedIds.for_system_job(org, [older.id]), pushdown=Pushdown())}
+    assert rows[older.id].get("attachedFile") is True
+    assert field_value(rows[older.id], "has_file") == "TRUE"
