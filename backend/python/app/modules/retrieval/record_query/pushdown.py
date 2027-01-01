@@ -157,6 +157,12 @@ class Pushdown(TypedDict, total=False):
     - ``role_missing``: each entry is a list of person-role edge types; a
       record with an edge of one of them to a person of the org is dropped
       (a known miss for "nobody holds the role"), every other record stays.
+    - ``partial_mark``: a record property of ``PARTIAL_MARK_OF``; only
+      records where it is not false, true or absent (the record query's probe
+      of a role's lower bound, never a question's own condition). Absent reads
+      as true: a record an older build wrote, or a path that missed the mark,
+      may lack an edge. A filter on the question's own scan, never its start:
+      an index of the marked records cannot find the absent ones.
     - ``mail``: a record is dropped only when it has a Mail node that stores every one of ``properties`` (a value or
       a list), none of them holding one of ``values``, no list among them at ``MAIL_RECIPIENTS_STORED_MAX`` entries,
       and its connector answers mail fields (``record_fields.answers_mail_fields``). Every other record stays.
@@ -183,6 +189,7 @@ class Pushdown(TypedDict, total=False):
     role_missing: list[list[str]]
     attributes: list[PushedAttribute]
     any_attributes: list[list[PushedAttribute]]
+    partial_mark: str
     mail: list[PushedMail]
     any_mail: list[list[PushedMail]]
     facts: PushedFacts
