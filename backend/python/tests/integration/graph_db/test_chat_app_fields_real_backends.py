@@ -119,3 +119,41 @@ async def test_a_burst_re_saved_with_an_app_that_names_none_no_longer_holds_the_
     assert (message.get("writerKind"), message.get("appIds"), message.get("appNames")) == ("APP", None, None)
     query = RecordQuery.model_validate({"group_by": {"field": "posting_app"}})
     assert groups(query, rows) == [] and may_be_in_another_group(query, rows[0])
+
+
+async def test_the_skipped_mark_and_its_bound_are_written_lowered_and_cleared_together(
+    store: tuple[Any, str, str, dict],
+) -> None:
+    """The processor's writes of ``appMessagesSkipped`` and ``appMessagesSkippedFrom`` on the app document: the bound is
+    read back as stored, only lowered by its writer, and a clear leaves neither behind."""
+    from types import SimpleNamespace
+
+    from app.config.constants.arangodb import Connectors
+    from app.connectors.core.base.data_processor.data_source_entities_processor import (
+        DataSourceEntitiesProcessor,
+    )
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    graph, org, run, made = store
+    app_id, now = f"{run}-slack", get_epoch_timestamp_in_ms()
+    assert await graph.batch_upsert_nodes(
+        [{"id": app_id, "orgId": org, "name": "Slack", "type": Connectors.SLACK_WORKSPACE.value, "appGroup": "Slack",
+          "scope": "team", "isActive": True, "isConfigured": True, "isAuthenticated": True, "authType": "API_TOKEN",
+          "createdBy": "it-admin", "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.APPS.value)
+    made[CollectionNames.APPS.value] = {app_id}
+    processor = DataSourceEntitiesProcessor.__new__(DataSourceEntitiesProcessor)
+    processor.data_store_provider = SimpleNamespace(graph_provider=graph)
+
+    assert await processor.app_messages_skipped_from(app_id) is None
+    await processor.mark_app_messages_skipped(app_id, skipped=True)
+    await processor.lower_app_messages_skipped_from(app_id, 1_700_000_100_000)
+    await processor.lower_app_messages_skipped_from(app_id, 1_700_000_000_000)
+    doc = await graph.get_document(app_id, CollectionNames.APPS.value)
+    assert (doc.get("appMessagesSkipped"), doc.get("appMessagesSkippedFrom")) == (True, 1_700_000_000_000)
+    assert await processor.app_messages_skipped_from(app_id) == 1_700_000_000_000
+
+    await processor.mark_app_messages_skipped(app_id, skipped=False)
+    doc = await graph.get_document(app_id, CollectionNames.APPS.value)
+    assert doc.get("appMessagesSkipped") is None and doc.get("appMessagesSkippedFrom") is None
+    assert await processor.app_messages_skipped_from(app_id) is None
