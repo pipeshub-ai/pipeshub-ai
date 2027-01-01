@@ -3513,12 +3513,15 @@ class ConfluenceDataSource:
         self,
         page_id: str,
         body_format: str = "storage",
-        headers: Optional[Dict[str, Any]] = None
+        headers: Optional[Dict[str, Any]] = None,
+        status: list[str] | None = None,
     ) -> HTTPResponse:
         """Fetch page content using v2 pages API with body-format parameter.
 
         Args:
             page_id: The page ID
+            status: The statuses the content may have (``status`` in the OpenAPI, a form-style array sent as one
+                ``status`` key per value). The API states no default, so callers name the statuses they accept.
             body_format: Format for body content (storage, atlas_doc_format, etc.)
 
         Returns:
@@ -3539,7 +3542,7 @@ class ConfluenceDataSource:
             url=url,
             headers=_as_str_dict(_headers),
             path=_as_str_dict(_path),
-            query=_as_str_dict(_query),
+            query=list(_as_str_dict(_query).items()) + [("status", str(s)) for s in (status or [])],
             body=None,
         )
 
@@ -3550,12 +3553,15 @@ class ConfluenceDataSource:
         self,
         blogpost_id: str,
         body_format: str = "export_view",
-        headers: Optional[Dict[str, Any]] = None
+        headers: Optional[Dict[str, Any]] = None,
+        status: list[str] | None = None,
     ) -> HTTPResponse:
         """Fetch blogpost content using v2 blogposts API with body-format parameter.
 
         Args:
             blogpost_id: The blogpost ID
+            status: The statuses the content may have (``status`` in the OpenAPI, a form-style array sent as one
+                ``status`` key per value). The API states no default, so callers name the statuses they accept.
             body_format: Format for body content (export_view, storage, atlas_doc_format, etc.)
 
         Returns:
@@ -3576,7 +3582,7 @@ class ConfluenceDataSource:
             url=url,
             headers=_as_str_dict(_headers),
             path=_as_str_dict(_path),
-            query=_as_str_dict(_query),
+            query=list(_as_str_dict(_query).items()) + [("status", str(s)) for s in (status or [])],
             body=None,
         )
 

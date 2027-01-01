@@ -321,6 +321,13 @@ def atlassian_error(response: HTTPResponse) -> str:
 # Largest page the v2 space content listings return
 V2_CONTENT_LIST_LIMIT = 250
 
+# GET /pages/{id} and GET /blogposts/{id} filter by ``status`` and state no default, and an archived page is not found
+# unless ``archived`` is named. Every read by id names what it accepts; a trashed or deleted page still reads as gone.
+# The blog post's status enum has no ``archived``.
+PAGE_READ_STATUSES = ["current", "archived"]
+BLOGPOST_READ_STATUSES = ["current"]
+
+
 class GoneAtSource(Exception):
     """Confluence answered 404 for a stored record: it was deleted or the account lost access."""
 
@@ -4994,9 +5001,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         if found:
             return adf_value
         if content_type == "page":
-            response = await datasource.get_page_content_v2(page_id=item_id, body_format="atlas_doc_format")
+            response = await datasource.get_page_content_v2(
+                page_id=item_id, body_format="atlas_doc_format", status=PAGE_READ_STATUSES,
+            )
         else:
-            response = await datasource.get_blogpost_content_v2(blogpost_id=item_id, body_format="atlas_doc_format")
+            response = await datasource.get_blogpost_content_v2(
+                blogpost_id=item_id, body_format="atlas_doc_format", status=BLOGPOST_READ_STATUSES,
+            )
         if not response or response.status != HttpStatusCode.SUCCESS.value:
             raise Exception(f"Failed to fetch ADF content: status={response.status if response else 'None'}")
         adf_value = _adf_value_of(response.json())
@@ -5403,11 +5414,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
             if record_type == RecordType.CONFLUENCE_PAGE:
                 response = await datasource.get_page_content_v2(
+                    status=PAGE_READ_STATUSES,
                     page_id=page_id,
                     body_format="styled_view"
                 )
             elif record_type == RecordType.CONFLUENCE_BLOGPOST:
                 response = await datasource.get_blogpost_content_v2(
+                    status=BLOGPOST_READ_STATUSES,
                     blogpost_id=page_id,
                     body_format="styled_view"
                 )
@@ -6787,11 +6800,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         if record_type == RecordType.CONFLUENCE_PAGE:
             response = await datasource.get_page_content_v2(
+                status=PAGE_READ_STATUSES,
                 page_id=page_id,
                 body_format="atlas_doc_format"  # ADF format
             )
         elif record_type == RecordType.CONFLUENCE_BLOGPOST:
             response = await datasource.get_blogpost_content_v2(
+                status=BLOGPOST_READ_STATUSES,
                 blogpost_id=page_id,
                 body_format="atlas_doc_format"  # ADF format
             )
@@ -7041,6 +7056,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             # The document format, which the page's links are read from (``page_mentions``).
             response = await datasource.get_page_content_v2(
+                status=PAGE_READ_STATUSES,
                 page_id=page_id,
                 body_format="atlas_doc_format"
             )
@@ -7112,6 +7128,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_blog_post_by_id(
                 id=int(blogpost_id),
+                status=BLOGPOST_READ_STATUSES,
                 body_format="atlas_doc_format"
             )
 
