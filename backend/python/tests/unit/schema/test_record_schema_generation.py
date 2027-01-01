@@ -148,11 +148,13 @@ APPS_PINNED = {
     24: "8d37e7f29bc77611df6bb394398951709d8ea5a0e96d6da660d08d8ec5b010ca",  # + permissionWarnings
     25: "cbc5485bb318d12903a7fa78181577bfc72bb6df2a11fe961977875323dc6c60",  # + scopeCurrentAt
     26: "d7c95961d1f0057d595170c87d9cd7e45119369ef7b7da7dd216ee2689b6280c",  # + appMessagesSkipped
+    27: "10bfa89d6bfc519591066d9566ea7718b34ca33973aa8ba73d54255ed4356b95",  # + appMessagesSkippedFrom
 }
 # Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
 MESSAGES_PINNED = {
     1: "8bee417d8ffda7d5a258db46cf62e6d714c0ef1571c818dcdb7d8e1b6130b917",  # + hasAttachments, hasLinks, hasEdits, inThread
     2: "f975a9a9fe379dfa9f1ac3f51f68dfcef1b9d77e3e67d8a8c624887fca8c8a02",  # + writerKind, appIds, appNames
+    3: "e1336c4f4ebc858bb33ca9d6c71d3197800efed6383d5c7b96e1103ac04ca852",  # + writerKind, appIds, appNames null where not told
 }
 
 
