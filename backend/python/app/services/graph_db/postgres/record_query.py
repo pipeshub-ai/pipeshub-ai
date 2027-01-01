@@ -465,9 +465,11 @@ def _commenter_edges_of_row(p: Params) -> str:
     return f"(SELECT count(*) FROM (SELECT 1 {edges}) c)"
 
 
-# The kind and sharing of the record's root record group (a chat record's channel), by its key in the org.
-_CHANNEL_OF_ROW = (f"(SELECT jsonb_build_object('channelType', g.doc->'channelType', 'channelSharing', g.doc->'channelSharing') "
-                   f"FROM {sql_node('g', f"(SELECT '{CollectionNames.RECORD_GROUPS.value}'::text)", "r.doc->>'rootRecordGroupId'")})")
+# The kind and sharing of the record's root record group (a chat record's channel), by its key in the org. The key is taken first: row
+# security keeps a condition on ``->>`` (not leakproof) out of the index, and every record group of the org would be read for each record.
+_GROUPS = f"(SELECT '{CollectionNames.RECORD_GROUPS.value}'::text)"
+_FROM_ITS_CHANNEL = f"FROM (SELECT r.doc->>'rootRecordGroupId' AS id OFFSET 0) k CROSS JOIN {sql_node('g', _GROUPS, 'k.id')}"
+_CHANNEL_OF_ROW = f"(SELECT jsonb_build_object('channelType', g.doc->'channelType', 'channelSharing', g.doc->'channelSharing') {_FROM_ITS_CHANNEL})"
 
 
 # Whether a chat record has a live file record stored as its attachment; false for any other type (a mail's attached
