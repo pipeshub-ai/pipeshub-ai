@@ -1214,7 +1214,7 @@ class TestGetGroupsDeltaResponse:
             await client.get_groups_delta_response("https://graph/delta")
 
     @pytest.mark.asyncio
-    async def test_only_delta_link(self):
+    async def test_only_delta_link(self) -> None:
         client = _make_client()
         result = MagicMock()
         result.value = ["g1"]
