@@ -132,6 +132,8 @@ interface ConnectorsState {
   connectorTypeInfo: Connector | null;
   /** Show configuration success dialog */
   showConfigSuccessDialog: boolean;
+  /** The connector a save switched off, which the success dialog is turning back on by itself. */
+  autoStartingId: string | null;
   /** Newly created connector ID (for success dialog) */
   newlyConfiguredConnectorId: string | null;
   /** Bumped after connector list should refetch (create/save/delete). */
@@ -250,6 +252,7 @@ interface ConnectorsState {
   setInstancePanelTab: (tab: InstancePanelTab) => void;
   setConnectorTypeInfo: (connector: Connector | null) => void;
   setShowConfigSuccessDialog: (show: boolean) => void;
+  setAutoStartingId: (id: string | null) => void;
   setNewlyConfiguredConnectorId: (id: string | null) => void;
   /** Update the name of a connector instance in all relevant store slices. */
   renameConnectorInstance: (connectorId: string, newName: string) => void;
@@ -342,6 +345,7 @@ const initialState = {
   instancePanelTab: 'overview' as InstancePanelTab,
   connectorTypeInfo: null as Connector | null,
   showConfigSuccessDialog: false,
+  autoStartingId: null as string | null,
   newlyConfiguredConnectorId: null as string | null,
   catalogRefreshToken: 0,
   deletedInstanceIds: [] as string[],
@@ -1004,6 +1008,12 @@ export const useConnectorsStore = create<ConnectorsState>()(
       setShowConfigSuccessDialog: (show) =>
         set((s) => {
           s.showConfigSuccessDialog = show;
+          if (!show) s.autoStartingId = null;
+        }),
+
+      setAutoStartingId: (id) =>
+        set((s) => {
+          s.autoStartingId = id;
         }),
 
       setNewlyConfiguredConnectorId: (id) =>

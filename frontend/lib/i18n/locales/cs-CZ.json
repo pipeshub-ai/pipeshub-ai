@@ -4902,6 +4902,8 @@
         "message": "{{name}} je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "messageNoName": "Tento konektor je momentálně povolen. Aby bylo možné {{action}}, bude nejprve automaticky zakázán. Chcete pokračovat?",
         "removeMessage": "{{name}} bude zakázán a smazán se všemi svými záznamy. Tuto akci nelze vrátit zpět.",
+        "restartMessage": "{{name}} je zapnutý. Aby se změny uložily, PipesHub ho na chvíli vypne a pak znovu zapne, čímž se spustí synchronizace s novým nastavením.",
+        "restartProceed": "Uložit a restartovat",
         "proceed": "Zakázat a pokračovat",
         "proceeding": "Zakazování...",
         "cancel": "Zrušit",

@@ -414,6 +414,15 @@ function PersonalConnectorsPageContent() {
   );
 
   // ── Handlers (type page view) ──────────────────────────────
+  // However the page is left, a start still under way must not open its dialog on another connector's page.
+  useEffect(() => {
+    if (!showConnectorTypePage) return;
+    return () => {
+      setShowConfigSuccessDialog(false);
+      setNewlyConfiguredConnectorId(null);
+    };
+  }, [showConnectorTypePage, setShowConfigSuccessDialog, setNewlyConfiguredConnectorId]);
+
   const handleBackToList = useCallback(() => {
     setConnectorTypeInfo(null);
     clearInstanceData();
@@ -562,6 +571,11 @@ function PersonalConnectorsPageContent() {
         return 'done';
       },
     });
+    const store = useConnectorsStore.getState();
+    if ((result === 'failed' || result === 'skipped') && store.autoStartingId === instanceId) {
+      // Not started: from here on it is an ordinary dialog, open until the person answers it.
+      store.setAutoStartingId(null);
+    }
     if (result === 'failed') {
       // Stay open so the person can try again from the button they pressed.
       await refreshConnectorRowQuiet(instanceId).catch(() => {});

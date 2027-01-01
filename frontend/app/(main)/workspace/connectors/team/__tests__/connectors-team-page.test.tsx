@@ -609,6 +609,56 @@ describe('Team connectors page: starting a sync from the setup dialog', () => {
   });
 });
 
+describe('Team connectors page: a connector the save switched off', () => {
+  function openAfterSave() {
+    const instance = makeInstance({ isActive: false });
+    nav.params = new URLSearchParams('connectorType=Jira');
+    api.getActiveConnectors.mockResolvedValue({ connectors: [instance] });
+    api.getConnectorInstance.mockResolvedValue(instance);
+    const store = useConnectorsStore.getState();
+    store.setNewlyConfiguredConnectorId('conn-1');
+    store.setAutoStartingId('conn-1');
+    store.setShowConfigSuccessDialog(true);
+    return renderInTheme(<TeamConnectorsPage />);
+  }
+
+  it('keeps the dialog open, with a busy button, while a failed start is tried again', async () => {
+    api.toggleConnector.mockRejectedValueOnce(new Error('Check the API token.'));
+    api.toggleConnector.mockReturnValue(new Promise(() => {}));
+    openAfterSave();
+    const dialog = await screen.findByRole('dialog', { name: 'Instance is configured and ready to sync!' });
+    const start = () => within(dialog).getByRole('button', { name: /Start syncing now/ });
+    await waitFor(() => expect(start().hasAttribute('disabled')).toBe(false));
+
+    fireEvent.click(start());
+
+    await waitFor(() => expect(api.toggleConnector).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(start().hasAttribute('disabled')).toBe(true);
+  });
+
+  it.each(['back to the list', 'another page'])('leaves no dialog behind when the admin goes to %s during the start', async (to) => {
+    api.toggleConnector.mockReturnValue(new Promise(() => {}));
+    const { unmount } = openAfterSave();
+    await waitFor(() => expect(api.toggleConnector).toHaveBeenCalled());
+
+    if (to === 'another page') {
+      unmount();
+    } else {
+      // As the browser's Back button does: only the address changes.
+      nav.params = new URLSearchParams();
+      act(() => useConnectorsStore.getState().setConnectorTypeInfo(null));
+    }
+
+    const { showConfigSuccessDialog, autoStartingId, newlyConfiguredConnectorId } = useConnectorsStore.getState();
+    expect({ showConfigSuccessDialog, autoStartingId, newlyConfiguredConnectorId }).toEqual({
+      showConfigSuccessDialog: false,
+      autoStartingId: null,
+      newlyConfiguredConnectorId: null,
+    });
+  });
+});
+
 describe("Team connectors page: a notice's link to one connector's settings", () => {
   it('opens that connector on its settings, then drops the parameter', async () => {
     nav.params = new URLSearchParams('connectorType=Jira&settingsFor=c2');

@@ -618,6 +618,8 @@ describe('ConnectorPanel: saving the sync configuration', () => {
     expect(s.isPanelOpen).toBe(false);
     expect(s.showConfigSuccessDialog).toBe(true);
     expect(s.newlyConfiguredConnectorId).toBe('conn-1');
+    // It was off before the save: turning it on stays the admin's choice.
+    expect(s.autoStartingId).toBeNull();
   });
 
   it('does not save when the user backs out of the confirmation', async () => {
@@ -632,7 +634,7 @@ describe('ConnectorPanel: saving the sync configuration', () => {
     expect(useConnectorsStore.getState().isPanelOpen).toBe(true);
   });
 
-  it('disables an enabled connector first, then saves', async () => {
+  it('turns an enabled connector off, saves, and has it turned back on', async () => {
     await startEdit({ isActive: true });
 
     fireEvent.click(saveButton());
@@ -640,18 +642,37 @@ describe('ConnectorPanel: saving the sync configuration', () => {
     expect(await screen.findByText('Connector is currently enabled')).toBeTruthy();
     expect(
       screen.getByText(
-        '"Jira (Engineering)" is currently enabled. To save configuration changes, it will be automatically disabled first. Do you want to proceed?'
+        '"Jira (Engineering)" is on. To save your changes, PipesHub turns it off for a moment and then on again, which starts a sync with the new settings.'
       )
     ).toBeTruthy();
-    expect(screen.getByText(/Changes to sharing in Jira won't reach PipesHub until you enable it again/)).toBeTruthy();
+    expect(screen.getByText(/could sync a large number of records/)).toBeTruthy();
+    // It does not stay off, so nothing is said about sharing that stops being read.
+    expect(screen.queryByText(/Changes to sharing in Jira/)).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save and restart' }));
 
     await waitFor(() => expect(api.toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: true }));
     await waitFor(() => expect(api.saveFiltersSyncConfig).toHaveBeenCalledTimes(1));
     expect(api.toggleConnector.mock.invocationCallOrder[0]).toBeLessThan(
       api.saveFiltersSyncConfig.mock.invocationCallOrder[0]
     );
+    await waitFor(() => expect(useConnectorsStore.getState().showConfigSuccessDialog).toBe(true));
+    expect(useConnectorsStore.getState().autoStartingId).toBe('conn-1');
+  });
+
+  it('still turns it back on when the save succeeds only the second time', async () => {
+    api.saveFiltersSyncConfig.mockRejectedValueOnce({ type: 'SERVER_ERROR', message: 'Could not reach the sync service.' });
+    await startEdit({ isActive: true });
+    fireEvent.click(saveButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Save and restart' }));
+    await waitFor(() => expect(api.saveFiltersSyncConfig).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(saveButton().hasAttribute('disabled')).toBe(false));
+
+    fireEvent.click(saveButton());
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => expect(useConnectorsStore.getState().showConfigSuccessDialog).toBe(true));
+    expect(useConnectorsStore.getState().autoStartingId).toBe('conn-1');
   });
 
   it('keeps the panel open with its changes when saving fails', async () => {
