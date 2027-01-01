@@ -16,6 +16,9 @@ from app.config.constants.arangodb import (
     OriginTypes,
 )
 from app.connectors.core.base.data_processor import record_people
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    _BatchLookups,
+)
 from app.connectors.core.base.data_processor.partial_marks import (
     AUTHORS_PARTIAL_FIELD,
     PARTIAL_MARK_OF,
@@ -154,8 +157,6 @@ async def test_a_store_that_does_not_say_what_it_wrote_leaves_it_partial() -> No
 async def test_a_held_write_is_sent_before_the_mark_and_a_person_it_missed_leaves_it_partial() -> None:
     """Where the store holds entity-relation writes back to send a slice's together (``defers_writes``), the writer sends
     this record's before it settles the mark, and reads what the store could not link."""
-    from app.connectors.core.base.data_processor.data_source_entities_processor import _BatchLookups
-
     events: list[str] = []
     inner = _store(events)
     inner.graph_provider = SimpleNamespace(defers_writes=True)
