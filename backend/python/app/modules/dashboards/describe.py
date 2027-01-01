@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Final
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import spawn_in_request
 from app.modules.dashboards.contract import QueryKey
-from app.modules.dashboards.words import Word, Words, named
+from app.modules.dashboards.words import A_PERSON, Word, Words, named
 from app.modules.retrieval.entity_permissions import (
     PERSON_ENTITY_TYPE,
     _person_ref,
@@ -48,7 +48,8 @@ logger = logging.getLogger(__name__)
 
 # Kept back from the deadline, so that the answer is put together before it.
 _MARGIN_SECONDS: Final = 0.25
-_A_PERSON: Final = Word("a person")
+# People asked for in one read, so that all nodes of each are inside what it gives (MAX_PERSON_NODES).
+_PEOPLE_AT_ONCE: Final = 20
 
 
 class NamesUnread(Exception):
@@ -65,7 +66,7 @@ class Names:
     def words(self, sentence: Iterable[Word]) -> Words:
         """``sentence`` with names in place of keys. A person who is not shown is "a person", anything else
         "something you can't open"."""
-        shown = (_A_PERSON if w.kind == "person" and self.of.get(QueryKey(w.kind, w.text)) is None else w for w in sentence)
+        shown = (A_PERSON if w.kind == "person" and self.of.get(QueryKey(w.kind, w.text)) is None else w for w in sentence)
         return named(shown, self.of.get)
 
 
@@ -202,10 +203,34 @@ async def _readable_people(
     return {i: named_as.get(person.key) for person in group_people(nodes) for i in person.ids}
 
 
+async def names_person(viewer: Viewer, record_id: str, person_id: str) -> bool:
+    """Whether the record ``record_id`` itself holds the person of ``person_id``, by a name the viewer may see; not when they
+    can't open it. What only another record says of them, another account's name, does not count. A failed read raises."""
+    if viewer.context is None:
+        return False
+    proof = await admit(viewer.graph, viewer.context, [record_id])
+    rows = await viewer.graph.get_record_query_rows(viewer.context.org_id, admitted=proof, pushdown=Pushdown()) if proof.ids else []
+    accounts = {i for person in await people_of(viewer.graph, viewer.context.org_id, [person_id]) for i in person.ids}
+    held = [p for row in rows for p in row.get("people") or () if str(p.get("id") or "") in accounts]
+    return any(_name(person) for person in group_people(held))
+
+
+async def ids_to_keep(viewer: Viewer, ids: Iterable[str]) -> dict[str, str]:
+    """For each of ``ids`` the id of its person that may be stored: a member's own node where they have one, since the erase of a
+    member takes that and leaves the node of the outsider they once were. An id of nobody stays. A failed read raises."""
+    asked = sorted(set(ids))
+    kept = {i: i for i in asked}
+    for start in range(0, len(asked), _PEOPLE_AT_ONCE):
+        for person in await people_of(viewer.graph, viewer.org_id, asked[start:start + _PEOPLE_AT_ONCE]):
+            members = [i for collection, i in person.nodes if collection == CollectionNames.USERS.value]
+            kept |= {i: min(members or person.ids) for i in person.ids if i in kept}
+    return kept
+
+
 def _name(person: Person) -> str | None:
     """Their name; without one a member's email, which every member of the organisation can look up, and never the email
     of anyone else."""
     return person.name or (person.email if person.member and not emails_hidden() else "") or None
 
 
-__all__ = ["Names", "NamesUnread", "describe", "places", "with_people"]
+__all__ = ["Names", "NamesUnread", "describe", "ids_to_keep", "names_person", "places", "with_people"]

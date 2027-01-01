@@ -13179,6 +13179,7 @@
       "options": "Opciones de {{title}}",
       "counts": "Qué se cuenta aquí",
       "hideCounts": "Ocultar qué se cuenta aquí",
+      "notDescribed": "Se podrá guardar cuando cada recuadro indique qué cuenta.",
       "asTable": "Ver como tabla",
       "asChart": "Ver como gráfico",
       "asNumber": "Ver como número",

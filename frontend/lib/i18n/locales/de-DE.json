@@ -12962,6 +12962,7 @@
       "options": "Optionen für {{title}}",
       "counts": "Was hier gezählt wird",
       "hideCounts": "Ausblenden, was hier gezählt wird",
+      "notDescribed": "Speichern ist möglich, sobald jede Kachel angibt, was sie zählt.",
       "asTable": "Als Tabelle anzeigen",
       "asChart": "Als Diagramm anzeigen",
       "asNumber": "Als Zahl anzeigen",

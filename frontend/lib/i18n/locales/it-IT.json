@@ -13205,6 +13205,7 @@
       "options": "Opzioni per {{title}}",
       "counts": "Che cosa conta",
       "hideCounts": "Nascondi che cosa conta",
+      "notDescribed": "Si potrà salvare quando ogni riquadro indicherà che cosa conta.",
       "asTable": "Mostra come tabella",
       "asChart": "Mostra come grafico",
       "asNumber": "Mostra come numero",

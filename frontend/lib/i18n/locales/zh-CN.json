@@ -12844,6 +12844,7 @@
       "options": "{{title}} 的选项",
       "counts": "统计内容",
       "hideCounts": "隐藏统计内容",
+      "notDescribed": "每个图块都说明统计内容后才能保存。",
       "asTable": "以表格查看",
       "asChart": "以图表查看",
       "asNumber": "以数字查看",

@@ -28,6 +28,13 @@ describe('artifacts validators', () => {
     expect(parsed.query.artifactTypes).to.equal('OTHER');
   });
 
+  it('accepts DASHBOARD_SNAPSHOT, a report of a dashboard', () => {
+    const parsed = listArtifactsSchema.parse({
+      query: { artifactTypes: 'DASHBOARD_SNAPSHOT' },
+    });
+    expect(parsed.query.artifactTypes).to.equal('DASHBOARD_SNAPSHOT');
+  });
+
   it('accepts a known artifact type list', () => {
     const parsed = listArtifactsSchema.parse({
       query: { artifactTypes: 'IMAGE,CHART', sortBy: 'name', sortOrder: 'asc' },
