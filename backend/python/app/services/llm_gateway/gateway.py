@@ -73,6 +73,7 @@ from app.services.spend_guard.retry_policy import (
     process_retry_budget,
 )
 from app.utils.embedding_retry import is_quota_exhausted
+from app.utils.error_class import classify_error
 from app.utils.indexing_metrics import note_llm_call, note_rate_limit_retry
 from app.utils.llm import LLMUnavailableError, is_provider_unavailable
 
@@ -1224,9 +1225,15 @@ class LLMGateway:
             return await fleet.settle(
                 pk, cls, judged, token=admission.token if admission.trial else "", was_closed=not admission.trial
             )
-        except FleetBreakerUnavailable:
+        except FleetBreakerUnavailable as exc:
             # The call already happened; the next admission finds Redis unreadable and pauses.
-            self._logger.warning("could not record a model call's outcome on the fleet breaker")
+            self._logger.warning(
+                "could not record a model call's outcome on the fleet breaker",
+                extra={
+                    "error_class": classify_error(exc), "error_type": type(exc.__cause__ or exc).__name__,
+                    "judged": judged, "trial": admission.trial,
+                },
+            )
             return None
 
     def _raise_for(

@@ -194,6 +194,23 @@ class TestApply:
         orch.graph_provider.create_node_if_absent.assert_not_awaited()
         orch.graph_provider.batch_upsert_nodes.assert_not_awaited()
 
+    @pytest.mark.parametrize(("again", "level"), [
+        (None, "info"),
+        ({"isDeleted": True}, "info"),
+        ({"indexingStatus": "IN_PROGRESS"}, "warning"),
+        (ConnectionError("graph down"), "warning"),
+    ], ids=["deleted", "in_trash", "saved_meanwhile", "unreadable"])
+    async def test_a_completion_not_recorded_is_a_warning_unless_the_record_is_gone(self, again: object, level: str) -> None:
+        orch = _make_orchestrator()
+        orch.graph_provider.update_node_fields_if.return_value = False
+        orch.graph_provider.get_document = AsyncMock(side_effect=[again])
+
+        assert await orch._update_indexing_status(_make_ctx()) is False
+
+        said = {name: [c.args[0] for c in getattr(orch.logger, name).call_args_list if "COMPLETED not recorded" in c.args[0]]
+                for name in ("info", "warning")}
+        assert len(said.pop(level)) == 1 and not any(said.values())
+
 
 class TestSkipBlob:
     @pytest.mark.asyncio

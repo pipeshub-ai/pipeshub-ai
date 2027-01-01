@@ -44,6 +44,7 @@ from app.services.distributed.interface import IDistributedLeaseManager, IRetryT
 from app.services.messaging import broker_events, dead_letters, record_budget
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.backpressure import BackpressureEpisode
+from app.services.messaging.cleanup_lane import log_envelope_rejected
 from app.services.messaging.config import (
     IndexingEvent,
     IndexingMessageHandler,
@@ -4442,7 +4443,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     stream_name, raw, StreamMessage, accepted_at=entry_ms / 1000.0 if entry_ms else None,
                 )
             except EnvelopeRejected as e:
-                self.logger.error("Envelope rejected for %s on %s: %s", message_id, stream_name, e.describe())
+                log_envelope_rejected(self.logger, f"{message_id} on {stream_name}", e)
                 # The caller acknowledges what this answers None for. A failure to keep it raises: the entry is read again.
                 await dead_letters.keep_value(
                     stream_name, self.config.group_id, message_id, value_str, reason="envelope_rejected", attempts=1,

@@ -193,6 +193,24 @@ async def test_ch16_health_detail_skips_a_primary_that_is_down(clock: ManualCloc
     assert (await _failover(primary, fallback, slept=[]).health()).detail == {"provider": "fallback"}
 
 
+@pytest.mark.parametrize(
+    ("cause", "said"),
+    [(ConnectionRefusedError("host"), " causeType=ConnectionRefusedError "), (TimeoutError(), " causeType=TimeoutError ")],
+)
+async def test_ch16_a_provider_whose_health_fails_is_logged_with_what_it_failed_from(
+    clock: ManualClock, caplog: pytest.LogCaptureFixture, cause: Exception, said: str
+) -> None:
+    primary = _Flaky(clock)
+
+    async def unreachable() -> BrokerHealth:
+        raise BrokerUnavailable("broker unreachable") from cause
+
+    primary.health = unreachable  # type: ignore[method-assign]
+    assert (await _failover(primary, _Flaky(clock), slept=[]).health()).ok
+    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("sandbox.health_unavailable")]
+    assert said in line and "errorType=BrokerUnavailable" in line
+
+
 class TestFailoverSandboxBroker(SandboxBrokerContract):
     """SB-1..SB-30 through the failover broker over the in-memory one: a provider wrapped in it is still a broker."""
 

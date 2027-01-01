@@ -8,6 +8,7 @@ before it, a connector with a write in flight or a root pending is not current.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -22,7 +23,7 @@ from app.services.permissions.structure_generation import (
     open_write,
     unclosed_writes,
 )
-from app.services.vector_db.scope_backfill import BACKFILL_KEYS
+from app.services.vector_db.scope_backfill import BACKFILL_KEYS, UnknownConnector
 from app.services.vector_db.scope_sweep import (
     BACKOFF_FIRST_SECONDS,
     BACKOFF_MAX_SECONDS,
@@ -272,6 +273,38 @@ async def test_a_failing_connector_backs_off_and_does_not_hold_the_others() -> N
         clock.now += BACKOFF_MAX_SECONDS + 1
         await sweep.run_once(ORG)
     assert read_state(env.graph.app_docs["ghost"][SWEEP_KEY]).retry_at - int(clock.now) == BACKOFF_MAX_SECONDS
+
+
+async def test_a_connector_deleted_during_its_pass_has_ended_and_not_failed(caplog: pytest.LogCaptureFixture) -> None:
+    env, sweep, _clock = await swept(extra=("gone",))
+    listed = env.graph.get_org_apps
+
+    async def then_deleted(org: str, **kw: Any) -> list[dict]:
+        apps = await listed(org, **kw)
+        del env.graph.app_docs["gone"]
+        return apps
+
+    env.graph.get_org_apps = then_deleted      # type: ignore[attr-defined]
+    with caplog.at_level(logging.INFO):
+        assert row(await sweep.run_once(ORG), "gone").action == "gone"
+    assert "gone" not in env.graph.app_docs      # no failure is written for it
+    [line] = [r for r in caplog.records if "scope sweep of gone" in r.getMessage()]
+    assert line.levelno == logging.INFO
+
+
+async def test_an_unknown_connector_that_cannot_be_read_again_is_still_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    env, sweep, _clock = await swept()
+    await env.change((MOVE,))      # work for the sweep to do
+
+    async def unknown(*a: object, **k: object) -> None:
+        async def down(*a: object, **k: object) -> dict:
+            raise ConnectionError("graph down")
+
+        monkeypatch.setattr(env.graph, "get_document", down)
+        raise UnknownConnector("not a connector of this organisation")
+
+    monkeypatch.setattr(sweep, "_work", unknown)
+    assert row(await sweep.run_once(ORG)).action == "failed"
 
 
 async def test_a_connector_that_works_again_loses_its_failure_record() -> None:

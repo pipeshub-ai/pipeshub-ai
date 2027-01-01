@@ -134,7 +134,7 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.messaging.rebuild_handback import RecordSavedMeanwhile
 from app.services.parsing.wait_reason import clearing_fields
-from app.utils.error_class import error_text
+from app.utils.error_class import error_text, log_failure
 from app.utils.image_utils import INDEX_RECORD_IMAGE_BYTES, fit_image_for_index
 from app.utils.indexing_timing import note, stage
 from app.utils.llm import LLMUnavailableError
@@ -1416,10 +1416,14 @@ class SinkOrchestrator(Transformer):
         if landed is not None:
             landed.append(bool(updated))
         if not updated:
-            self.logger.warning(
-                "Record %s no longer exists, is in the trash or was saved meanwhile; indexingStatus=COMPLETED not recorded",
-                record.id,
-            )
+            if await self._is_gone(record.id):
+                self.logger.info(
+                    "Record %s no longer exists or is in the trash; indexingStatus=COMPLETED not recorded", record.id,
+                )
+            else:
+                self.logger.warning(
+                    "Record %s was saved meanwhile or could not be read again; indexingStatus=COMPLETED not recorded", record.id,
+                )
             return False
         record.record_status = ProgressStatus.COMPLETED
         record.indexing_status = ProgressStatus.COMPLETED.value
@@ -1440,6 +1444,15 @@ class SinkOrchestrator(Transformer):
         if swap is None:  # a swap is finished first: the hook runs after `swap.finish` then
             await self._tell_record_indexed(ctx)
         return True
+
+    async def _is_gone(self, record_id: str) -> bool:
+        """Whether the record was deleted or is in the trash, for a log level only: a read that fails says no."""
+        try:
+            doc = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        except Exception as exc:
+            log_failure(self.logger, "index.record_reread_failed", exc, level=logging.DEBUG, include_error_text=False)
+            return False
+        return doc is None or not is_live_record(doc)
 
     async def _still_reads(self, record_id: str, same: list[Cond]) -> bool:
         """Whether the record is live and its text is still the one the run read."""

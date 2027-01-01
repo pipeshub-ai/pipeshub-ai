@@ -25,7 +25,11 @@ from app.services.messaging.config import Topic
 from app.services.messaging.interface.producer import IMessagingProducer
 
 if TYPE_CHECKING:
+    from logging import Logger
+
     from pydantic import JsonValue
+
+    from app.core.envelope import EnvelopeRejected
 
 CLEANUP_EVENT_TYPES = frozenset({
     EventTypes.DELETE_RECORD.value,
@@ -34,6 +38,13 @@ CLEANUP_EVENT_TYPES = frozenset({
     EventTypes.DELETE_CONNECTOR_ENTITIES.value,
     EventTypes.SOFT_DELETE_RECORDS.value,
     EventTypes.DELETE_STORED_DOCUMENTS.value,
+})
+
+# A connector's cleanup, which the late-write sweep (app/connectors/services/late_write_sweep.py) sends again on every pass
+# while the connector's delete is being swept. One refused for its age only is not lost work.
+_SWEPT_EVENT_TYPES = frozenset({
+    EventTypes.DELETE_CONNECTOR_EMBEDDINGS.value,
+    EventTypes.DELETE_CONNECTOR_ENTITIES.value,
 })
 
 _BASE = Topic.RECORD_EVENTS.value
@@ -54,6 +65,18 @@ def _is_record_events(topic: str) -> bool:
 def cleanup_topic(topic: str, event_type: object) -> str:
     """The topic an event goes to: the priority topic for a cleanup event bound for ``record-events``."""
     return PRIORITY_TOPIC if event_type in CLEANUP_EVENT_TYPES and _is_record_events(topic) else topic
+
+
+def log_envelope_rejected(logger: Logger, where: str, rejected: EnvelopeRejected) -> None:
+    """The line of a message the indexing consumer drops because its envelope was refused: ERROR, or WARNING for a
+    stale connector cleanup, which the late-write sweep sends again."""
+    if rejected.reason == "stale" and rejected.event_type in _SWEPT_EVENT_TYPES:
+        logger.warning(
+            "Envelope rejected for %s: %s; the late-write sweep sends this cleanup again", where, rejected.describe(),
+            stacklevel=2,
+        )
+        return
+    logger.error("Envelope rejected for %s: %s", where, rejected.describe(), stacklevel=2)
 
 
 class CleanupLaneProducer(IMessagingProducer):
@@ -110,4 +133,4 @@ class CleanupLaneProducer(IMessagingProducer):
         return results
 
 
-__all__ = ["CLEANUP_EVENT_TYPES", "PRIORITY_TOPIC", "CleanupLaneProducer", "cleanup_lane_enabled", "cleanup_topic"]
+__all__ = ["CLEANUP_EVENT_TYPES", "PRIORITY_TOPIC", "CleanupLaneProducer", "cleanup_lane_enabled", "cleanup_topic", "log_envelope_rejected"]

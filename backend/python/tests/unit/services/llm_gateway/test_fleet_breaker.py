@@ -1,9 +1,12 @@
 """The fleet breaker scripts on a real Lua engine (fakeredis, or Redis with ``SPEND_IT_REDIS_URL``)."""
 
 import asyncio
+import logging
+from unittest.mock import MagicMock
 
 import pytest
 
+from app.services.llm_gateway import gateway as gateway_module
 from app.services.llm_gateway.fleet_breaker import (
     ALLOW,
     BASE_COOLDOWN_MS,
@@ -11,10 +14,12 @@ from app.services.llm_gateway.fleet_breaker import (
     TRIAL,
     TRIAL_LEASE_MS,
     TRIAL_MAX_MS,
+    Admission,
     FleetBreaker,
     FleetBreakerUnavailable,
 )
 from app.services.llm_gateway.fleet_redis import FleetRedis
+from app.services.llm_gateway.gateway import LLMGateway
 from tests.support.spend_world import SimClock
 
 PK, S, L = "pk0", "s", "l"
@@ -443,3 +448,22 @@ def provider_pk_for(provider: str) -> str:
     from app.services.llm_gateway.fleet_breaker import provider_pk
 
     return provider_pk(provider, "")
+
+
+@pytest.mark.parametrize(("code", "trial"), [(TRIAL, True), (ALLOW, False)])
+async def test_an_outcome_that_could_not_be_recorded_says_why_and_which(
+    caplog: pytest.LogCaptureFixture, code: int, trial: bool,
+) -> None:
+    async def refused(*args: object, **kwargs: object) -> None:
+        raise FleetBreakerUnavailable("TimeoutError: redis-host.internal") from TimeoutError("redis-host.internal")
+
+    with caplog.at_level(logging.WARNING, logger=gateway_module.__name__):
+        settled = await LLMGateway(1)._settle_outcome(
+            MagicMock(settle=refused), MagicMock(), PK, S, Admission(code, token="t"), "ok",
+        )
+
+    assert settled is None
+    [line] = caplog.records
+    assert line.getMessage() == "could not record a model call's outcome on the fleet breaker"
+    assert (line.error_class, line.error_type, line.judged, line.trial) == ("timeout", "TimeoutError", "ok", trial)
+    assert "redis-host" not in str(line.__dict__)
