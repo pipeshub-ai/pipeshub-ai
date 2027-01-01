@@ -65,3 +65,13 @@ def test_a_stored_page_reads_its_labels_back_and_none_stored_stays_unknown() -> 
     assert WebpageRecord.from_arango_record({"labels": ["ops"]}, record_doc).labels == ["ops"]
     assert WebpageRecord.from_arango_record({}, record_doc).labels is None
     assert WebpageRecord.from_arango_record({"labels": "ops"}, record_doc).labels is None
+
+
+@pytest.mark.parametrize("labels", [[""], ["x" * 256], [f"l{i}" for i in range(PAGE_LABELS_STORED_MAX + 1)]])
+def test_a_webpage_record_refuses_labels_outside_the_rule(labels: list[str]) -> None:
+    with pytest.raises(ValueError, match="outside the webpages rule"):
+        _page(labels)
+
+
+def test_a_webpage_record_keeps_each_label_once_in_order() -> None:
+    assert _page(["b", "a", "b"]).labels == ["b", "a"]
