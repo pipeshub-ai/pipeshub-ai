@@ -79,6 +79,24 @@ async def test_expiry_with_many_callers_refreshes_once_and_nobody_waits_for_it()
 
 
 @pytest.mark.asyncio
+async def test_a_refresh_of_a_recorded_collection_lists_no_keys() -> None:
+    """A listing scans the whole keyspace on Redis: on a loaded store it timed out, and the refresh failed with it."""
+    registry, _ = _registry(delay=0.0)
+    ctx = RecordContext(org_id="org-1")
+    await registry.ensure_collection(ctx, 768)
+    listing = registry.manifest_store.config_service.list_keys_in_directory
+    listing.reset_mock()
+    listing.side_effect = ConnectionError("the configuration store did not answer in time")
+    _expire(registry)
+
+    await registry.ensure_collection(ctx, 768)
+    await registry.drain_refreshes()
+
+    listing.assert_not_awaited()
+    assert registry._existence.matches_dimension("records", 768)  # the refresh succeeded and renewed the entry
+
+
+@pytest.mark.asyncio
 async def test_an_expired_entry_of_another_width_is_not_served() -> None:
     registry, _ = _registry(dimension=768)
     ctx = RecordContext(org_id="org-1")
