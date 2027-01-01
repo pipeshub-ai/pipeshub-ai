@@ -8,7 +8,8 @@ known field values and a phrase no generated text holds), reads the truth back f
 would, and scopes the connector to it where the connector has a filter for that. The text part runs the engine's text
 step over the streamed text (``harness.StreamedText``); no vector store is started.
 
-One simulator per run, since the simulators' paths overlap (``/graphql`` is Linear's and GitHub's); pick its case
+It needs a simulator (CONNSIM_URL), which no CI job serves, so scripts/graph_shards.py leaves it out of the graph shards
+and it runs by hand. One simulator per run, since the simulators' paths overlap (``/graphql`` is Linear's and GitHub's); pick its case
 with ``-k``:
 
   rtest-remote.sh --stores neo4j,postgres --sim main --sim-serve jira oss <branch> <label> -- \\
