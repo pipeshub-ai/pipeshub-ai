@@ -7,6 +7,10 @@ from app.agent_loop_lib.modules.providers.workspace.base import (
     GrepMatch,
     WorkspaceBackend,
 )
+from app.agent_loop_lib.modules.providers.workspace.bounded import (
+    matching_lines,
+    run_search,
+)
 
 
 def _normalize(path: str) -> str:
@@ -62,17 +66,14 @@ class InMemoryWorkspaceBackend(WorkspaceBackend):
         return sorted(p for p in self._files if fnmatch.fnmatch(p, pattern))
 
     async def grep(self, pattern: str, path: str | None = None) -> list[GrepMatch]:
-        regex = re.compile(pattern)
+        re.compile(pattern)  # an invalid one is refused here
         scope = _normalize(path) if path else None
-        matches: list[GrepMatch] = []
-        for full_path in sorted(self._files):
-            if scope and not (full_path == scope or full_path.startswith(scope + "/")):
-                continue
-            content = self._files[full_path]
-            for i, line in enumerate(content.splitlines(), start=1):
-                if regex.search(line):
-                    matches.append(GrepMatch(path=full_path, line_number=i, line=line))
-        return matches
+        files = [
+            (full_path, self._files[full_path])
+            for full_path in sorted(self._files)
+            if not scope or full_path == scope or full_path.startswith(scope + "/")
+        ]
+        return await run_search(matching_lines, pattern, files)
 
     async def exists(self, path: str) -> bool:
         return _normalize(path) in self._files

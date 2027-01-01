@@ -56,14 +56,15 @@ class WorkspaceBackend(ABC):
     @abstractmethod
     async def glob(self, pattern: str) -> list[str]:
         """Return every path matching the shell-style `pattern` (fnmatch
-        semantics, `**` supported by implementations that can), sorted."""
+        semantics, `**` supported by implementations that can), sorted.
+        Raises TimeoutError when that takes too long."""
         ...
 
     @abstractmethod
     async def grep(self, pattern: str, path: str | None = None) -> list[GrepMatch]:
         """Regex-search file contents, line by line. `path` scopes the
         search to one file or a directory prefix; omitted searches every
-        file in the workspace."""
+        file in the workspace. Raises TimeoutError when that takes too long."""
         ...
 
     @abstractmethod

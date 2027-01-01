@@ -20,6 +20,11 @@ read-only is enforced here, not just described in the prompt.
 """
 
 
+def _stopped(exc: TimeoutError) -> ToolOutput:
+    """A search stopped at the workspace's time limit; its text is the workspace's own advice."""
+    return ToolOutput(success=False, error=str(exc), error_code="timeout", public_reason=str(exc))
+
+
 class LsTool(Tool):
     """List files and directories in the workspace."""
 
@@ -198,7 +203,10 @@ class GlobTool(Tool):
         ]
 
     async def execute(self, pattern: str, **kwargs: Any) -> ToolOutput:
-        return ToolOutput(success=True, data=await self._backend.glob(pattern))
+        try:
+            return ToolOutput(success=True, data=await self._backend.glob(pattern))
+        except TimeoutError as exc:
+            return _stopped(exc)
 
 
 class GrepTool(Tool):
@@ -231,5 +239,8 @@ class GrepTool(Tool):
         ]
 
     async def execute(self, pattern: str, path: str | None = None, **kwargs: Any) -> ToolOutput:
-        matches = await self._backend.grep(pattern, path)
+        try:
+            matches = await self._backend.grep(pattern, path)
+        except TimeoutError as exc:
+            return _stopped(exc)
         return ToolOutput(success=True, data=[m.model_dump() for m in matches])
