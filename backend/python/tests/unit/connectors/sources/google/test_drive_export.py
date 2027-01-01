@@ -101,7 +101,7 @@ async def test_a_file_under_the_limit_streams_from_export_media() -> None:
     assert TOKEN not in "\n".join(messages)
 
 
-async def test_export_size_limit_falls_back_to_an_allowed_export_link() -> None:
+async def test_export_size_limit_falls_back_to_an_allowed_export_link(caplog: pytest.LogCaptureFixture) -> None:
     logger, messages = _logger()
     seen: dict[str, str] = {}
     timeouts: list[aiohttp.ClientTimeout] = []
@@ -166,6 +166,9 @@ async def test_export_size_limit_falls_back_to_an_allowed_export_link() -> None:
     logged = "\n".join(messages)
     assert TOKEN not in logged
     assert "docs.google.com" not in logged
+    # The export went on with the link, so the refusal is no error.
+    assert not [record for record in caplog.records if record.levelno > logging.INFO]
+    assert "using exportLinks" in logged
 
 
 async def test_a_non_google_export_link_is_refused() -> None:

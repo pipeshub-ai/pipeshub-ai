@@ -769,10 +769,13 @@ class KnowledgeBaseService:
             return None
         if not bound_org_id():
             return _no_org()
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
+        # A failed read raises: read as empty, it would tell the person that their teams are gone.
+        requester = await self.graph_provider.get_user_by_user_id(
+            user_id=requester_id, org_id=bound_org_id(), raise_on_error=True,
+        )
         org_id = requester.get("orgId") if requester else None
         teams = await self.graph_provider.get_nodes_by_field_in(
-            CollectionNames.TEAMS.value, "id", team_ids, ["id", "orgId"]
+            CollectionNames.TEAMS.value, "id", team_ids, ["id", "orgId"], raise_on_error=True,
         )
         in_org = {t.get("id") for t in teams or [] if org_id and t.get("orgId") == org_id}
         # Another org's team reads as missing, so team ids can't be probed across tenants.

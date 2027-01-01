@@ -128,7 +128,7 @@ from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES, GoogleClie
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
-from app.utils.error_class import error_text, log_skipped_part
+from app.utils.error_class import classify_error, error_text, level_for, log_skipped_part
 from app.utils.filename_utils import temp_path_for
 from app.utils.logging_fields import log_fields
 from app.utils.mail_address import split_address_header
@@ -1990,7 +1990,10 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             await policy.run(lambda: self.gmail_data_source.users_get_profile(userId=admin_email), "mailbox check")
             return True
         except Exception as e:
-            self.logger.error(f"❌ Gmail Workspace connection test failed ({classify(e).value}): {error_text(e)}")
+            failure = classify(e)
+            # Google does not know the admin email, or the account is suspended: a setting to correct, not our fault.
+            level = logging.WARNING if failure is GmailFailure.USER_UNAVAILABLE else level_for(classify_error(e))
+            self.logger.log(level, f"❌ Gmail Workspace connection test failed ({failure.value}): {error_text(e)}")
             self._raise_setup_problem(e, auth)
             if is_source_outage(e):
                 raise

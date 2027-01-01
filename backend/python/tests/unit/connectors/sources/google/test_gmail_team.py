@@ -1,6 +1,7 @@
 """Tests for GoogleGmailTeamConnector (app/connectors/sources/google/gmail/team/connector.py)."""
 
 import base64
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator
@@ -2117,6 +2118,22 @@ class TestTeamGmailConnectionTestSetupProblems:
 
         with pytest.raises(ConnectorInitError, match=r"admin email .*\(admin@example.com\)"):
             await connector_fullcov.test_connection_and_access()
+
+    @pytest.mark.parametrize(("error", "level"), [
+        pytest.param(lambda: _refresh_error("invalid_grant", "Invalid email or User ID"), logging.WARNING, id="admin-email"),
+        pytest.param(lambda: RuntimeError("boom"), logging.ERROR, id="our-own-fault"),
+    ])
+    async def test_a_failed_test_is_logged_at_the_level_of_its_cause(
+        self, connector_fullcov, caplog: pytest.LogCaptureFixture, error, level,
+    ) -> None:
+        connector_fullcov.config = {"credentials": _WORKSPACE_CONFIG}
+        connector_fullcov.admin_data_source.users_get = AsyncMock(side_effect=error())
+        connector_fullcov.logger = logging.getLogger("gmail-connection-test")
+
+        with contextlib.suppress(ConnectorInitError):
+            await connector_fullcov.test_connection_and_access()
+
+        assert [r.levelno for r in caplog.records if "connection test failed" in r.getMessage()] == [level]
 
     async def test_a_passing_outage_is_raised_without_a_setup_message(self, connector_fullcov) -> None:
         """The route answers it as an outage (502), not "verify your credentials"."""

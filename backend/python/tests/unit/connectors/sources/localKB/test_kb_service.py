@@ -20,6 +20,7 @@ Covers:
 - list_kb_permissions (success, user not found, no permission, exception)
 """
 
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -79,7 +80,7 @@ def _setup_kb_owner_resolve(service):
 
 
 def _teams_in_org(teams_by_org):
-    async def lookup(collection, field, values, return_fields=None):
+    async def lookup(collection, field, values, return_fields=None, *, raise_on_error=False):
         assert (collection, field) == (CollectionNames.TEAMS.value, "id")
         return [
             {"id": team, "orgId": org}
@@ -2352,6 +2353,37 @@ class TestCreateKbPermissions:
         assert result["success"] is True
         kwargs = service.graph_provider.create_kb_permissions.await_args.kwargs
         assert kwargs["team_ids"] == ["t1", "t2"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failed_read", ["requester", "teams"])
+    async def test_a_failed_read_is_an_outage_not_a_missing_team(self, service, failed_read: str) -> None:
+        _setup_kb_owner_resolve(service)
+        graph = service.graph_provider
+        graph.create_kb_permissions = AsyncMock()
+
+        def failing(empty: list | None) -> Callable[..., Awaitable[list | None]]:
+            # As the providers do: a failed read is empty unless the caller asks for the error.
+            async def read(*_args: object, raise_on_error: bool = False, **_kwargs: object) -> list | None:
+                if raise_on_error:
+                    raise GraphQueryError("unavailable") from ConnectionError("down")
+                return empty
+            return read
+
+        if failed_read == "teams":
+            graph.get_nodes_by_field_in = AsyncMock(side_effect=failing([]))
+        else:
+            # Only the read of the team check fails; the ones before it answer.
+            team_check = service._teams_not_in_requester_org
+
+            async def check(*args: object, **kwargs: object) -> dict | None:
+                graph.get_user_by_user_id = AsyncMock(side_effect=failing(None))
+                return await team_check(*args, **kwargs)
+
+            service._teams_not_in_requester_org = check
+        result = await service.create_kb_permissions("kb1", "requester1", [], ["t1"], "")
+
+        assert result == {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+        graph.create_kb_permissions.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_graph_create_failure(self, service):
