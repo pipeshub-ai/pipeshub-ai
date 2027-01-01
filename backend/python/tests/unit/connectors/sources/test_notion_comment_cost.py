@@ -199,8 +199,6 @@ class _Store:
         self.revisions.update({key: new for key, _, new in rows if key in written})
         return written
 
-    async def execute_in_transaction(self, work: object) -> object:
-        return await work(self)  # type: ignore[operator]
 
 
 def _reindexing(connector: NotionConnector, stored: SimpleNamespace, store: _Store) -> list:
@@ -563,3 +561,31 @@ async def test_a_re_check_with_a_refused_read_keeps_the_owed_mark(stored: str) -
     assert rows is None or all(_owes_block_comments(r.external_revision_id) for r, _ in rows
                                if r.external_record_id == _PAGE)
     assert _PAGE in connector._comments_refused
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_marks_the_comments_unknown_through_the_real_data_store() -> None:
+    """The stand-in above supplies the write itself: this one goes through ``GraphDataStore`` to the provider."""
+    from unittest.mock import MagicMock
+
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+
+    class _Provider:
+        def __init__(self, revisions: dict[str, str | None]) -> None:
+            self.revisions = revisions
+
+        async def compare_and_set_nodes(self, collection: str, field: str, rows: list) -> list[str]:
+            assert (collection, field) == ("records", "externalRevisionId")
+            written = [key for key, _, expected in rows if self.revisions.get(key) == expected]
+            self.revisions.update({key: updates[field] for key, updates, _ in rows if key in written})
+            return written
+
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    revision = await _sync_edited(connector)
+    stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
+    provider = _Provider({"r-1": revision})
+    _reindexing(connector, stored, _Store({}))
+    connector.data_store_provider = GraphDataStore(MagicMock(), provider)  # type: ignore[arg-type]
+    await connector.reindex_records([stored])
+    assert provider.revisions == {"r-1": _EDITED}

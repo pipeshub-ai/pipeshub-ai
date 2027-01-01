@@ -3676,9 +3676,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return 0
         rows = [(p.id, p.external_revision_id, _without_comments_none(p.external_revision_id)) for p in pages]
         try:
-            written = set(await self.data_store_provider.execute_in_transaction(
-                lambda tx_store: tx_store.compare_and_set_record_revisions(rows)
-            ))
+            written = set(await self.data_store_provider.compare_and_set_record_revisions(rows))
         except ReindexSuperseded:
             raise
         except Exception as e:
