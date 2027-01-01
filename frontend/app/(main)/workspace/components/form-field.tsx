@@ -117,7 +117,7 @@ export function FormField({
         {typeof children === 'function' ? children(control) : children}
       </FormFieldControlContext.Provider>
       {description && (
-        <Text id={helpId} size="1" style={{ color: 'var(--gray-11)', marginTop: 2 }}>
+        <Text id={helpId} size="1" style={{ color: 'var(--gray-11)', marginTop: 2, whiteSpace: 'pre-line' }}>
           {description}
         </Text>
       )}

@@ -5313,7 +5313,8 @@
         "notion": {
           "accessMode": {
             "label": "Who can see synced pages",
-            "help": "Notion workspace members in your organization: people whose email matches a Notion workspace member can search every page this connector can read. Notion guests are not included. Only people who connect their Notion account: each person finds only the pages they share from that account, and people who have not connected find nothing. After a change, search results update at the next sync. Switching to connected people only can stop pages opening right away.",
+            "help": "Only people who connect their Notion account: each person finds only the pages they share from that account, and people who have not connected find nothing.\nNotion workspace members in your organization: matched by email, Notion guests not included.\nAfter a change, search results update at the next sync. Switching to connected people only can stop pages opening right away.",
+            "warning": "Everyone whose email matches a member of this Notion workspace will be able to search every page this connector syncs, including pages they can't open in Notion. To avoid this, choose Only people who connect their Notion account.",
             "options": {
               "workspace": "Notion workspace members in your organization",
               "per_user": "Only people who connect their Notion account"
