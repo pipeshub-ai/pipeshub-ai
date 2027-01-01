@@ -32,6 +32,7 @@ from app.models.blocks import (
 from app.models.citation_source import is_live_record_id
 from app.models.mail_fields import MAIL_FIELD_PROPERTIES, writes_mail_fields
 from app.models.mail_state import MAIL_STATE_PROPERTIES
+from app.models.page_labels import PAGE_LABELS_PROPERTY
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     SOURCE_VERSION_FIELDS,
@@ -1729,6 +1730,8 @@ class WebpageRecord(Record):
     # None: the connector did not read the page's links on this save, so the stored ones are kept. A connector that
     # reads a page's body for links (Confluence) sets the list; every other webpage holds no links.
     related_external_records: list[RelatedExternalRecord] | None = Field(default=None, description="Related records the page names; None keeps the stored ones (not persisted)")
+    # None: not read on this save, so the stored list is kept; [] is a known "no labels" (app.models.page_labels).
+    labels: list[str] | None = Field(default=None, description="The page's global labels; None keeps the stored ones")
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1751,6 +1754,7 @@ class WebpageRecord(Record):
         return {
             "_key": self.id,
             "orgId": self.org_id,
+            **({PAGE_LABELS_PROPERTY: list(self.labels)} if self.labels is not None else {}),
         }
 
     @staticmethod
@@ -1762,6 +1766,7 @@ class WebpageRecord(Record):
         except ValueError:
             connector_name = Connectors.KNOWLEDGE_BASE
 
+        stored_labels = (webpage_doc or {}).get(PAGE_LABELS_PROPERTY)
         return WebpageRecord(
             id=record_doc.get("id", record_doc.get("_key")),
             org_id=record_doc["orgId"],
@@ -1790,6 +1795,7 @@ class WebpageRecord(Record):
             preview_renderable=record_doc.get("previewRenderable", True),
             is_dependent_node=record_doc.get("isDependentNode", False),
             parent_node_id=record_doc.get("parentNodeId"),
+            labels=stored_labels if isinstance(stored_labels, list) else None,
             is_placeholder=record_doc.get("isPlaceholder", False),
             access_rule=read_access_rule(record_doc),
             edition_fields=edition_fields_of(record_doc),
