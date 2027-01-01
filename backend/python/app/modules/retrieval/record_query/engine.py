@@ -139,7 +139,12 @@ from app.modules.retrieval.record_query.paging import (
     in_order,
     page,
 )
-from app.modules.retrieval.record_query.pushdown import Pushdown, PushedWalk, pushdown
+from app.modules.retrieval.record_query.pushdown import (
+    Pushdown,
+    PushedWalk,
+    pruned_keys,
+    pushdown,
+)
 from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.modules.retrieval.record_query.role_carriers import known_role_carriers
 from app.modules.retrieval.selection_scope import candidate_filters
@@ -451,6 +456,7 @@ async def run_record_query(
                                 *_partly_written_roles(context, query, connector_ids), *chat_authors_note],
                      stopped=stopped is not None, rows_in_order=rows_in_order)
     result.roles_unchecked = dict(unchecked)
+    result.not_applicable_uncounted = [k for k in pruned_keys(pushed) if attributes is not None and k in attributes.definitions]
     if not result.total and not result.not_exact and not ROLE_EDGES.keys().isdisjoint(result.unknown):
         result.not_exact.append(policy.ROLES_NOT_JUDGED)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (

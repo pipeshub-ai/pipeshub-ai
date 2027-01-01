@@ -1061,7 +1061,12 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   key and the row alone: nothing
   is stored, and no store prunes on it (a `missing: true` pushes nothing, and
   a value condition's prune drops only records without the key, which are
-  misses here too). A record of another connector is left out the same way:
+  misses or records the key does not apply to, never matches). After such a
+  prune those records are not read, so neither is counted: the answer says
+  records the attribute does not apply to are not counted for that key
+  (`RecordQueryResult.not_applicable_uncounted`, from `pushdown.pruned_keys`)
+  instead of giving a short count. `missing: true` and a negation prune
+  nothing, and count them. A record of another connector is left out the same way:
   a condition on the key that must hold scans the key's connector alone
   (`engine._attribute_connectors`, `missing` included), and a negated,
   `any_of` or grouping use, which reads every connector, leaves the other

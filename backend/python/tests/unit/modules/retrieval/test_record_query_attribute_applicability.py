@@ -226,3 +226,13 @@ def test_grouped_by_a_key_another_connectors_record_does_not_apply() -> None:
     by_why = {why: sorted(r["_key"] for r in rows)
               for why, rows in without_group(query, _resolved(_jira_and_linear(), _def())).items()}
     assert by_why == {NO_VALUE: ["j-empty"], NOT_KEPT: ["lin-1", "lin-2"]}
+
+
+def test_the_keys_whose_condition_prunes_are_the_ones_the_answer_cannot_count() -> None:
+    from app.modules.retrieval.record_query.pushdown import pruned_keys, pushdown
+
+    binding = attr.AttributeBinding({KEY: _def()}, frozenset({KEY}))
+    for where in ([{"field": KEY, "in": ["Web"]}], [{"field": KEY, "missing": False}]):
+        assert pruned_keys(pushdown(RecordQuery.model_validate({"where": where}), binding)) == [KEY]
+    for where in ([{"field": KEY, "missing": True}], [{"not": {"field": KEY, "in": ["Web"]}}]):
+        assert pruned_keys(pushdown(RecordQuery.model_validate({"where": where}), binding)) == []
