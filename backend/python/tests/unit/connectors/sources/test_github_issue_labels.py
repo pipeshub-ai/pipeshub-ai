@@ -372,6 +372,43 @@ async def test_every_record_of_the_personal_connector_is_readable_by_every_user_
     assert all(g.inherit_permissions for g in groups)
 
 
+def _sets_hides_by_grants_false(tree: ast.AST) -> list[str]:
+    """The classes whose code sets ``<...>.hides_by_grants = False``."""
+    def sets(node: ast.AST) -> bool:
+        return isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and node.value.value is False \
+            and any(isinstance(t, ast.Attribute) and t.attr == "hides_by_grants" for t in node.targets)
+
+    return [cls.name for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef) for node in ast.walk(cls) if sets(node)]
+
+
+async def test_an_open_label_key_has_no_holder_hidden_from_a_reader_of_the_connector() -> None:
+    """A label key is open (``shown_to_every_reader``) only where ``repo_scope.hides_by_grants`` is False. That must mean
+    every reader of the connector opens every one of its issues, so an open key has no holder any reader cannot open, and
+    a probe of whether a record holds it tells nobody of a record hidden from them. Only the personal connector sets it:
+    app-level permissions, personal scope only, no grant on a repository of any visibility, and issues that inherit.
+    A connector that mirrors grants (the team one) keeps it True, and its keys stay restricted."""
+    app = Path(inspect.getfile(GithubConnector)).parents[2]
+    setters = {str(f.relative_to(app)): names for f in app.rglob("*.py")
+               if "hides_by_grants" in (text := f.read_text()) and (names := _sets_hides_by_grants_false(ast.parse(text)))}
+    assert setters == {"sources/github/connector.py": ["GithubConnector"]}
+
+    declared = GithubConnector._connector_metadata
+    assert (declared["config"]["permissionModel"], declared["connectorScopes"]) == ("APP_LEVEL", ["personal"])
+
+    c = make_mock_connector()
+    c.scope = "personal"
+    sync = GitHubPersonalProjectsSync(c)
+    for owner_type, private, visibility in (("User", True, "private"), ("Organization", True, "internal"),
+                                            ("Organization", False, "public")):
+        repo = make_repo(repo_id=901, name="r", owner_type=owner_type)
+        repo.private, repo.visibility = private, visibility
+        assert await sync._repo_permissions("acme", "r", repo) == [], (owner_type, visibility)
+        assert sync._visibility_permissions(repo) == []
+
+    teams = GitHubTeamsConnector(MagicMock(), MagicMock(), MagicMock(), MagicMock(), "t-1", "team", "user-1")
+    assert teams.repo_scope.hides_by_grants is True
+
+
 # ---------------------------------------------------------------- the personal connector's wiring
 
 
