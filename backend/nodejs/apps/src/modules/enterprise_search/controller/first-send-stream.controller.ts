@@ -17,6 +17,7 @@ import {
   scheduledTurnDetachMs,
   scheduledTurnHeaders,
 } from '../../agent-harness/transport/scheduled-turn-mark';
+import { attachedDashboardPayload } from '../../dashboards/middlewares/attach-dashboard.middleware';
 import { expandedChatCommand } from '../utils/chat-command';
 import { RunLostError } from '../services/conversation/domain/errors';
 import {
@@ -266,7 +267,10 @@ export const firstSendStream = (
           previousConversations: [],
           ...unnamedWordsGiven(run),
           isNewConversation: true,
-          extraPayload: turns.aiPayloadFields(conversation),
+          extraPayload: {
+            ...turns.aiPayloadFields(conversation),
+            ...attachedDashboardPayload(res),
+          },
           project: link.project,
           inProject: link.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,

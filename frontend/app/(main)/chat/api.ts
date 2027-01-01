@@ -1272,6 +1272,7 @@ export const ChatApi = {
       chatMode: StreamChatRequest['chatMode'];
       filters: StreamChatRequest['filters'];
       noSources?: boolean;
+      dashboardId?: string;
       /** Universal agent mode: explicit tool subset (null = all, [] = none). */
       agentStreamTools?: string[];
       agentCapabilities?: StreamChatRequest['agentCapabilities'];
@@ -1321,6 +1322,9 @@ export const ChatApi = {
     }
     if (request.noSources) {
       body.noSources = true;
+    }
+    if (request.dashboardId) {
+      body.dashboardId = request.dashboardId;
     }
     // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
     Object.assign(body, requestExtrasOf());

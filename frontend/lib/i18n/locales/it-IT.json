@@ -13137,6 +13137,32 @@
       "unread": "Al momento non è stato possibile leggere che cosa conta questo riquadro.",
       "confirm": "Salva"
     },
+    "chat": {
+      "dashboard": "Dashboard",
+      "changes": "Questa chat modifica la dashboard \"{{title}}\"",
+      "remove": "Non modificare più \"{{title}}\" in questa chat",
+      "gone": "Questa dashboard non si può più aprire. Rimuovila qui per continuare.",
+      "newer": "Questa dashboard è stata salvata da una versione più recente di PipesHub, quindi qui non si può modificare.",
+      "hidden": "Questa dashboard nomina qualcosa che non puoi aprire. Prima toglilo nella sua pagina.",
+      "later": "Al momento non è possibile verificare ciò che questa dashboard nomina. Riprova tra un minuto."
+    },
+    "change": {
+      "heading": "Che cosa cambia",
+      "renamed": "\"{{from}}\" diventa \"{{to}}\"",
+      "added": "Nuovo riquadro: \"{{title}}\"",
+      "removed": "\"{{title}}\" viene rimosso",
+      "counts": "\"{{title}}\" conta qualcos'altro",
+      "shown": "\"{{title}}\" lo mostra in un altro modo",
+      "width": "\"{{title}}\" cambia larghezza",
+      "order": "I riquadri sono in un altro ordine",
+      "settings": "Il fuso orario o la frequenza di aggiornamento",
+      "save": "Salva modifiche",
+      "saved": "Queste modifiche sono nella tua dashboard.",
+      "changedSince": "Questa dashboard è stata salvata di nuovo dopo questo suggerimento. Chiedi ancora la modifica.",
+      "gone": "La dashboard per cui è stato fatto non si può più aprire.",
+      "keepAsNew": "Tienila come nuova dashboard",
+      "notNow": "Al momento non si può leggere che cosa contano i suoi riquadri, quindi non si può salvare. Riprova più tardi."
+    },
     "history": {
       "title": "Cronologia delle versioni",
       "hint": "Le 50 versioni precedenti a questa vengono conservate. Ripristinarne una crea una nuova versione, quindi puoi sempre tornare indietro.",
@@ -13191,7 +13217,9 @@
       "moreSources": "Altre app: {{value}}",
       "timezone": "I giorni sono contati nel fuso orario {{zone}}.",
       "narrowed": "Un limite dell'app con cui hai effettuato l'accesso riduce questi numeri.",
+      "busy": "Sono appena stati contati molti numeri per te. I prossimi possono richiedere fino a un minuto.",
       "usesHidden": "Questa dashboard usa qualcosa che non puoi aprire.",
+      "editInChat": "Modifica in chat",
       "takeOutHint": "Per modificarla, bisogna prima toglierlo. Un riquadro che lo chiedeva non conterà più nulla.",
       "takeOut": "Togli",
       "takeOutFailed": "Non è stato possibile toglierlo. Riprova.",

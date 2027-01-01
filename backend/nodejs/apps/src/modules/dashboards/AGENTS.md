@@ -22,6 +22,7 @@ flowchart LR
 | `availability.ts`, `feature.ts`            | The constant of the build, the organisation's flag, and the mount that needs both |
 | `routes/dashboards.routes.ts`              | Every route with its checks                                                       |
 | `middlewares/require-person.middleware.ts` | `requirePerson`: a live member of the token's organisation, read at each request  |
+| `middlewares/attach-dashboard.middleware.ts` | "Edit in chat": the dashboard a turn of the assistant's chat is about, read for its owner |
 | `controller/dashboards.controller.ts`      | The handlers, the answers, the audit lines                                        |
 | `services/copying.ts`                      | A copy, made while the right to open what it was made of is held                  |
 | `services/sharing.ts`                      | Shares with live members only, held until the share is written                    |
@@ -53,6 +54,9 @@ A dashboard can be handed to somebody who never saw what it names, and an owner 
 
 **What somebody cannot see is marked where it was, never dropped.**
 `POST /:dashboardId/copy` and `POST /:dashboardId/take-out-unseen` put the contract's `removed: true` in place of such keys (`withoutUnseen`), and a tile of that query counts nothing until it is repaired. Without the filter it would count more. When the query service cannot say what they see, both refuse and change nothing. The names the author gave the queries stay behind too (`definitionToCopy`): no reader is told them, so the owner was never asked about them. Pinned by `copy.test.ts`.
+
+**A chat turn is handed a dashboard by the server, never by the page.**
+The body of a turn says an id (`dashboardId`) and nothing else. `attachDashboard` reads the definition and the version as the person who asks, before the turn is stored or streamed: only for its owner, in the web app, whole or not at all. One that names what they cannot see is refused (`not_all_visible`), for the model would be told it and a save would lose it. What the model suggests carries the id and the version from there, so a save over a later version is refused like any other. Every route that takes a question and is not on that list refuses the field with 400, so that no turn is answered as if it had been read; a new one gets that from the shared body schema. Pinned by `attach-dashboard.test.ts`.
 
 **A copy is made only by somebody who may open the dashboard when it is written.**
 A copy stays with them, and the query service is asked for seconds before it. So `makeCopy` holds the right to open it and the version (`holdOpenable`) in the unit of work that writes the copy. A standalone MongoDB has no such unit: there the copy is written `pending`, which nothing shows, the right is looked at again, and one write (`settle`) opens it. A crash leaves one that nobody sees and that MongoDB deletes within the hour. A new way to read or change dashboards needs `OPEN` in its filter (`mongo.ts`). Pinned by `dashboard-sharing.contract.ts` on every store.

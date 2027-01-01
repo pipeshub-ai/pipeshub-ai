@@ -278,6 +278,8 @@ class ChatQuery(BaseModel):
     # project read that answer.
     projectId: str | None = None
     attachments: list[dict[str, Any]] = []
+    # The person's own dashboard this turn is about to change (`{id, version, definition}`), read by Node as them.
+    dashboard: dict[str, Any] | None = None
     # AG-UI is the only supported SSE wire protocol. This field is
     # accepted but ignored — `resolve_protocol` always returns "agui".
     protocol: str | None = None
@@ -3200,6 +3202,7 @@ async def _stream_chat_via_agent_loop(
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
         "nodeFeatures": chat_features(request.headers),
+        "dashboard": query_info.dashboard,
         "nodeAuthorization": request.headers.get("authorization"),
         "canWriteSkills": not token_lacks_scope(user, OAuthScopes.SKILL_WRITE),
     }

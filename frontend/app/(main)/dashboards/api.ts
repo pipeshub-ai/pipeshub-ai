@@ -2,7 +2,6 @@ import { apiClient } from '@/lib/api';
 import type {
   Dashboard,
   DashboardCapabilities,
-  DashboardDefinition,
   DashboardList,
   DashboardVersion,
   DraftDescription,
@@ -85,7 +84,7 @@ export const DashboardsApi = {
   },
 
   /** The next version. */
-  async save(id: string, change: SeenState & { definition: DashboardDefinition }): Promise<void> {
+  async save(id: string, change: SeenState & { definition: unknown; suggestedIn?: SaveRequest['suggestedIn'] }): Promise<void> {
     await apiClient.put(`${BASE_URL}/${encodeURIComponent(id)}`, change, quiet);
   },
 

@@ -12894,6 +12894,32 @@
       "unread": "Was diese Kachel zählt, konnte gerade nicht gelesen werden.",
       "confirm": "Speichern"
     },
+    "chat": {
+      "dashboard": "Dashboard",
+      "changes": "Dieser Chat ändert das Dashboard „{{title}}“",
+      "remove": "„{{title}}“ in diesem Chat nicht mehr ändern",
+      "gone": "Dieses Dashboard kann nicht mehr geöffnet werden. Entfernen Sie es hier, um fortzufahren.",
+      "newer": "Dieses Dashboard wurde mit einer neueren Version von PipesHub gespeichert und kann hier nicht geändert werden.",
+      "hidden": "Dieses Dashboard nennt etwas, das Sie nicht öffnen können. Entfernen Sie das zuerst auf seiner Seite.",
+      "later": "Was dieses Dashboard nennt, lässt sich gerade nicht prüfen. Versuchen Sie es in einer Minute erneut."
+    },
+    "change": {
+      "heading": "Was sich ändert",
+      "renamed": "„{{from}}“ heißt dann „{{to}}“",
+      "added": "Neue Kachel: „{{title}}“",
+      "removed": "„{{title}}“ wird entfernt",
+      "counts": "„{{title}}“ zählt etwas anderes",
+      "shown": "„{{title}}“ zeigt es anders",
+      "width": "„{{title}}“ bekommt eine andere Breite",
+      "order": "Die Kacheln stehen in anderer Reihenfolge",
+      "settings": "Die Zeitzone oder wie oft aktualisiert wird",
+      "save": "Änderungen speichern",
+      "saved": "Diese Änderungen sind in Ihrem Dashboard.",
+      "changedSince": "Dieses Dashboard wurde nach diesem Vorschlag erneut gespeichert. Bitten Sie noch einmal um die Änderung.",
+      "gone": "Das Dashboard, für das dies gemacht wurde, kann nicht mehr geöffnet werden.",
+      "keepAsNew": "Als neues Dashboard behalten",
+      "notNow": "Was die Kacheln zählen, kann gerade nicht gelesen werden. Deshalb kann nicht gespeichert werden. Versuchen Sie es später erneut."
+    },
     "history": {
       "title": "Versionsverlauf",
       "hint": "Die 50 Versionen vor dieser werden aufbewahrt. Beim Wiederherstellen entsteht eine neue Version, Sie können also immer zurück.",
@@ -12948,7 +12974,9 @@
       "moreSources": "Weitere Apps: {{value}}",
       "timezone": "Tage werden in der Zeitzone {{zone}} gezählt.",
       "narrowed": "Eine Beschränkung der App, über die Sie angemeldet sind, schränkt diese Zahlen ein.",
+      "busy": "Für Sie wurden gerade viele Zahlen gezählt. Die nächsten können bis zu einer Minute dauern.",
       "usesHidden": "Dieses Dashboard verwendet etwas, das Sie nicht öffnen können.",
+      "editInChat": "Im Chat bearbeiten",
       "takeOutHint": "Zum Bearbeiten muss das zuerst entfernt werden. Eine Kachel, die danach gefragt hat, zählt dann nichts.",
       "takeOut": "Entfernen",
       "takeOutFailed": "Es konnte nicht entfernt werden. Versuchen Sie es erneut.",

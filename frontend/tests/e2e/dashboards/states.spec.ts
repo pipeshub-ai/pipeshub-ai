@@ -250,7 +250,7 @@ test.describe('by keyboard alone', () => {
     await expect(tile(page, 'Past due').getByText('7', { exact: true })).toBeVisible();
     await tabTo(page, 'Options for this dashboard', 'button');
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('menuitem', { name: 'Edit' })).toBeFocused();
+    await expect(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused();
     await page.keyboard.press('End');
     await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeFocused();
     await page.keyboard.press('Enter');

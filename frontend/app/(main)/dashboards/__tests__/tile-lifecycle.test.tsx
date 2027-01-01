@@ -427,6 +427,18 @@ describe('what narrows the numbers', () => {
     }
   });
 
+  it('is said why numbers are not there yet while the server takes no more questions, and no longer once they are', async () => {
+    api.results.mockRejectedValueOnce(failure(429, { originalError: { response: { headers: { 'retry-after': '40' } } } }));
+    renderPage();
+    await settle();
+    await settle();
+    const why = () => screen.queryByText('Many numbers were just counted for you. The next ones can take up to a minute.');
+    expect(why()?.getAttribute('role')).toBe('status');
+    await pass(MINUTE);
+    expect(screen.getByText('4,321')).toBeTruthy();
+    expect(why()).toBeNull();
+  });
+
   it('shows no dashboard that answers after the session ended', async () => {
     const late = deferred<ReturnType<typeof dashboard>>();
     api.open.mockReturnValueOnce(late.promise);

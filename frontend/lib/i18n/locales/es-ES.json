@@ -13111,6 +13111,32 @@
       "unread": "No se pudo leer ahora qué cuenta este recuadro.",
       "confirm": "Guardar"
     },
+    "chat": {
+      "dashboard": "Panel",
+      "changes": "Este chat cambia el panel «{{title}}»",
+      "remove": "Dejar de cambiar «{{title}}» en este chat",
+      "gone": "Este panel ya no se puede abrir. Quítelo aquí para continuar.",
+      "newer": "Este panel se guardó con una versión más reciente de PipesHub, así que no se puede cambiar aquí.",
+      "hidden": "Este panel nombra algo que usted no puede abrir. Quítelo primero en su página.",
+      "later": "Ahora mismo no se puede comprobar lo que nombra este panel. Inténtelo de nuevo en un minuto."
+    },
+    "change": {
+      "heading": "Qué cambia",
+      "renamed": "«{{from}}» pasa a llamarse «{{to}}»",
+      "added": "Recuadro nuevo: «{{title}}»",
+      "removed": "Se quita «{{title}}»",
+      "counts": "«{{title}}» cuenta otra cosa",
+      "shown": "«{{title}}» lo muestra de otra forma",
+      "width": "«{{title}}» cambia de ancho",
+      "order": "Los recuadros cambian de orden",
+      "settings": "La zona horaria o cada cuánto se actualiza",
+      "save": "Guardar cambios",
+      "saved": "Estos cambios están en su panel.",
+      "changedSince": "Este panel se volvió a guardar después de esta sugerencia. Pida el cambio otra vez.",
+      "gone": "El panel para el que se hizo esto ya no se puede abrir.",
+      "keepAsNew": "Conservarlo como panel nuevo",
+      "notNow": "Ahora no se puede leer qué cuentan sus recuadros, así que no se puede guardar. Inténtelo más tarde."
+    },
     "history": {
       "title": "Historial de versiones",
       "hint": "Se conservan las 50 versiones anteriores a esta. Al restaurar una se crea una versión nueva, así que siempre puede volver.",
@@ -13165,7 +13191,9 @@
       "moreSources": "Más aplicaciones: {{value}}",
       "timezone": "Los días se cuentan en la zona horaria {{zone}}.",
       "narrowed": "Un límite de la aplicación con la que ha iniciado sesión reduce estas cifras.",
+      "busy": "Se acaban de contar muchas cifras para usted. Las siguientes pueden tardar hasta un minuto.",
       "usesHidden": "Este panel usa algo que usted no puede abrir.",
+      "editInChat": "Editar en el chat",
       "takeOutHint": "Para editarlo, primero hay que quitar eso. Un recuadro que lo pedía no contará nada.",
       "takeOut": "Quitarlo",
       "takeOutFailed": "No se pudo quitar. Inténtelo de nuevo.",

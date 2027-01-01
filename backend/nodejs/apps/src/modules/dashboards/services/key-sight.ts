@@ -1,3 +1,5 @@
+import { leaveTimeOutOfLogs } from '../../../libs/context/request-context';
+import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
   queryKeys,
   type DefinitionData,
@@ -5,7 +7,7 @@ import {
   type StoredQuery,
 } from '../contract/reader';
 import { KEY_CONDITIONS } from '../contract/generated/enums';
-import type { TileDescription } from './tile-service';
+import type { TileDescription, TileService } from './tile-service';
 
 /** What the person who asks can see now: for each key the query service was asked about, whether it gave them a name. */
 export type KeySight = ReadonlyMap<string, boolean>;
@@ -37,6 +39,26 @@ export function sightOf(description: TileDescription | null): KeySight {
         ? [[textOf(entry.kind, entry.id), entry.name !== null] as const]
         : [],
     ),
+  );
+}
+
+export const namesByKey = (query: StoredQuery | undefined): boolean =>
+  query !== undefined && queryKeys(query).length > 0;
+
+/** Whether it names a person, a container or a parent anywhere, also for a tile that only a newer version knows. */
+export const holdsKeys = ({ queries }: DefinitionData): boolean =>
+  Object.values(queries).some(namesByKey);
+
+/** Asks the query service, as this person, what of `data` they can see. How long it takes tells something, so no log says it. */
+export async function askSight(
+  tiles: Pick<TileService, 'describe'>,
+  req: Pick<AuthenticatedUserRequest, 'headers'>,
+  data: DefinitionData,
+): Promise<KeySight> {
+  leaveTimeOutOfLogs();
+  // The names do not depend on the zone.
+  return sightOf(
+    await tiles.describe(req, { definition: data, timezone: 'UTC' }),
   );
 }
 

@@ -7,6 +7,7 @@ import { Dashboard } from '../../../src/modules/dashboards/schema/dashboard.sche
 import { OAuthApp } from '../../../src/modules/oauth_provider/schema/oauth.app.schema';
 import { Org } from '../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../src/modules/user_management/schema/users.schema';
+import { describeEditInChat } from '../../stores/contract/dashboard-edit-in-chat.contract';
 import { describeDashboardRoutes, type RoutesWorld } from '../../stores/contract/dashboard-routes.contract';
 import { describeSharingRoutes } from '../../stores/contract/dashboard-sharing-routes.contract';
 
@@ -56,3 +57,4 @@ const world: RoutesWorld = {
 
 describeDashboardRoutes(world);
 describeSharingRoutes(world);
+describeEditInChat(world);

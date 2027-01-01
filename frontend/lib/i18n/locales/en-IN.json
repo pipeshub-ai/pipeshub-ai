@@ -12894,6 +12894,32 @@
       "unread": "What this tile counts could not be read just now.",
       "confirm": "Save"
     },
+    "chat": {
+      "dashboard": "Dashboard",
+      "changes": "This chat changes the dashboard \"{{title}}\"",
+      "remove": "Stop changing \"{{title}}\" in this chat",
+      "gone": "This dashboard can't be opened any more. Remove it here to go on.",
+      "newer": "This dashboard was saved by a newer version of PipesHub, so it can't be changed here.",
+      "hidden": "This dashboard names something you can't open. Take that out on its page first.",
+      "later": "What this dashboard names can't be checked just now. Try again in a minute."
+    },
+    "change": {
+      "heading": "What changes",
+      "renamed": "\"{{from}}\" is renamed \"{{to}}\"",
+      "added": "New tile: \"{{title}}\"",
+      "removed": "\"{{title}}\" is removed",
+      "counts": "\"{{title}}\" counts something else",
+      "shown": "\"{{title}}\" shows it in another way",
+      "width": "\"{{title}}\" gets another width",
+      "order": "The tiles are in another order",
+      "settings": "The time zone or how often it refreshes",
+      "save": "Save changes",
+      "saved": "These changes are in your dashboard.",
+      "changedSince": "This dashboard was saved again after this was suggested. Ask for the change once more.",
+      "gone": "The dashboard this was made for can't be opened any more.",
+      "keepAsNew": "Keep it as a new dashboard",
+      "notNow": "What its tiles count can't be read just now, so it can't be saved. Try again later."
+    },
     "history": {
       "title": "Version history",
       "hint": "The 50 versions before this one are kept. Restoring one makes a new version, so you can always go back.",
@@ -12948,7 +12974,9 @@
       "moreSources": "More apps: {{value}}",
       "timezone": "Days are counted in the time zone {{zone}}.",
       "narrowed": "A limit on the app you are signed in through narrows these numbers.",
+      "busy": "Many numbers were just counted for you. The next ones can take up to a minute.",
       "usesHidden": "This dashboard uses something you can't open.",
+      "editInChat": "Edit in chat",
       "takeOutHint": "To edit it, take that out first. A tile that asked for it then counts nothing.",
       "takeOut": "Take it out",
       "takeOutFailed": "It could not be taken out. Try again.",

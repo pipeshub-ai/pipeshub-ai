@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, override
 
 from app.agents.actions.dashboards import words
+from app.agents.actions.dashboards.attached import attached_in, is_attached
 from app.agents.agent_loop.knowledge_graph_policy import (
     RECORD_QUERY_PROVIDER_METHOD,
     knowledge_graph_policy_in,
@@ -91,7 +92,7 @@ TOOLSET: Final = "dashboards"
 _TOOLSET_SAYS: Final = 'Make a live dashboard of tickets, projects, deals or files ("show my overdue tickets as a dashboard")'
 _CUES: Final = (r"\bdashboards?\b",)
 _HINTS: Final = (r"\b(?:charts?|widgets?|tiles?|kpis?)\b",)
-# The name of the stream's frame that carries a proposal: ``{proposalId, definition}``.
+# The name of the stream's frame that carries a proposal: ``{proposalId, definition, dashboardId?, baseVersion?}``.
 PROPOSED_FRAME: Final = "dashboard_proposed"
 # The part of a saved answer that holds one. Its type is what keeps it from everybody but the person who asked: a reader of
 # somebody else's answer is given text parts and job cards alone, while a field of the message would be copied to them.
@@ -232,7 +233,9 @@ class ProposeTool(_DashboardTool):
         never = [tile["says"] for tile in counted["tiles"] if tile["status"] == "unsupported"]
         if never:
             raise _Refused(never[0])
-        proposal = {"proposalId": f"dpr_{uuid.uuid4().hex}", "definition": definition.data}
+        proposal: dict[str, Any] = {"proposalId": f"dpr_{uuid.uuid4().hex}", "definition": definition.data}
+        if (attached := attached_in(self._context.tool_state)) is not None:
+            proposal |= attached.target
         if not await self._show(proposal):
             return ToolOutput(success=False, error=f"The card could not be shown. {self._undone}", error_code="unavailable")
         log_event(logger, "dashboards.proposed", tiles=len(counted["tiles"]))
@@ -256,16 +259,19 @@ class ProposeTool(_DashboardTool):
 
 
 def _checked(raw: object, state: dict[str, Any]) -> Definition:
-    """``raw`` as it would be stored, with the ids the model was shown short written out."""
+    """``raw`` as it would be stored, with the ids the model was shown short written out. A tile may carry the id it has in the
+    dashboard the turn is about to change, and no other."""
+    attached = attached_in(state)
+    issued = attached.tile_ids if attached is not None else frozenset[str]()
     try:
-        definition = check_draft(raw)
+        definition = check_draft(raw, issued=issued)
         if (shortener := get_record_id_shortener_if_enabled(state)) is not None:
             for query in definition.data["queries"].values():
                 for condition in query_conditions(query):
                     for kind in KEY_CONDITIONS:
                         if "ids" in condition.get(kind, {}):
                             condition[kind]["ids"] = [shortener.resolve(key) for key in condition[kind]["ids"]]
-            definition = check_draft(definition.data)
+            definition = check_draft(definition.data, issued=issued)
     except DefinitionRefused as exc:
         why = exc.refusal
         at = f" at {why.path}" if why.path else ""
@@ -327,7 +333,9 @@ async def _counted(context: AgentContext, definition: Definition) -> dict[str, A
             raise got
         bodies.append(got.body)
     _note(state, definition, read, bodies)
-    tiles = sorted((_said(tile) for body in bodies for tile in body["tiles"]), key=lambda tile: tile["tile"])
+    # In the author's order: a tile that is saved is known by its id, a new one by its place.
+    places = {tile.get("id", place): place for place, tile in enumerate(definition.data["tiles"])}
+    tiles = sorted((_said(tile) for body in bodies for tile in body["tiles"]), key=lambda tile: places[tile["tile"]])
     told = {part: body[part] for body in bodies for part in ("today", "timezone", "note") if part in body}
     return {"tiles": tiles, **told}
 
@@ -395,12 +403,16 @@ def dashboard_tools(context: AgentContext) -> list[Tool]:
 
 
 def add_to(registry: ToolRegistry, context: AgentContext) -> list[str]:
-    """Registers both as one group the model sees as a line until a request asks for a dashboard; their names."""
+    """Registers both as one group the model sees as a line until a request asks for a dashboard; their names. In a turn about
+    a dashboard that is open they are listed from the start: "make it red" names no dashboard."""
+    at_once = is_attached(context.tool_state)
     tools = dashboard_tools(context)
     for tool in tools:
         registry.register_tool(tool)
     names = [tool.name for tool in tools]
-    registry.register_toolset(TOOLSET, _TOOLSET_SAYS, names, on_demand=True, cues=_CUES, hints=_HINTS)
+    registry.register_toolset(TOOLSET, _TOOLSET_SAYS, names, on_demand=not at_once, cues=_CUES, hints=_HINTS)
+    if at_once and TOOLSET not in context.essential_toolset_names:
+        context.essential_toolset_names.append(TOOLSET)
     return names
 
 

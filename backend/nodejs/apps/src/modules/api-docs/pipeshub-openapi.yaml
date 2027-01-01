@@ -15385,6 +15385,8 @@ components:
                 - web_search
               default: agent
               description: Execution mode. Omitted, the turn runs in `agent` mode.
+            dashboardId:
+              $ref: '#/components/schemas/TurnDashboardId'
             compareTurn:
               type: boolean
               description: |
@@ -16053,6 +16055,25 @@ components:
                 - web_search
             harness:
               $ref: '#/components/schemas/AssistantHarness'
+            dashboardId:
+              $ref: '#/components/schemas/TurnDashboardId'
+
+    TurnDashboardId:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: |
+        The caller's own dashboard this turn is about to change. The server reads what it says as the
+        caller and gives that to the model; a dashboard suggested in the answer then names this one
+        (`dashboardId`, `baseVersion`), so that saving it makes its next version. Send it with every
+        turn that is about the dashboard. Only a person signed in to the web app may send it (`403`
+        otherwise), only on the assistant's stream routes and its regenerate (`400` elsewhere), and
+        the classic chat answers the turn.
+
+        Refused before the turn is stored: `404` with `error.reasonCode` `dashboard_not_found` for a
+        dashboard that is not the caller's, one only shared with them included, and where dashboards are off; `409` with `error.reasonCode`
+        `not_all_visible` when it names something the caller can't see, or `newer_version` when a newer
+        version of PipesHub saved it; `503` with `unavailable` when that can't be told now.
 
     AssistantHarness:
       type: string
@@ -16308,6 +16329,8 @@ components:
                 - web_search
               default: agent
               description: Execution mode. Omitted, the turn runs in `agent` mode.
+            dashboardId:
+              $ref: '#/components/schemas/TurnDashboardId'
             compareTurn:
               type: boolean
               description: |
@@ -63225,7 +63248,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: The `projectId` names a project that does not exist or that the caller cannot see (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
+          description: The `projectId` names a project that does not exist or that the caller cannot see, or `dashboardId` a dashboard that is not theirs (`HTTP_NOT_FOUND`, `error.reasonCode` `dashboard_not_found`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -63234,6 +63257,7 @@ paths:
           description: |
             The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Returned before the SSE stream opens.
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+            Also when the dashboard `dashboardId` names can't be given to the turn (`error.reasonCode`, see the field).
           content:
             application/json:
               schema:
@@ -63255,6 +63279,7 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also when nobody can tell now whether the caller sees all `dashboardId` names (`error.reasonCode` `unavailable`).
           headers:
             Retry-After:
               schema:
@@ -66163,13 +66188,16 @@ paths:
           description: |
             Answered before the stream opens when the conversation does not
             exist, is deleted, belongs to another user or is an agent
-            conversation (`CONVERSATION_NOT_FOUND`, "Conversation not found").
+            conversation (`CONVERSATION_NOT_FOUND`, "Conversation not found"), or when `dashboardId`
+            names a dashboard that is not the caller's (`HTTP_NOT_FOUND`, `error.reasonCode` `dashboard_not_found`).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+          description: |
+            Returned before the SSE stream opens when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+            Also when the dashboard `dashboardId` names can't be given to the turn (`error.reasonCode`, see the field).
           content:
             application/json:
               schema:
@@ -66211,6 +66239,7 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also when nobody can tell now whether the caller sees all `dashboardId` names (`error.reasonCode` `unavailable`).
           headers:
             Retry-After:
               schema:
@@ -67480,7 +67509,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Conversation or message not found
+          description: Conversation or message not found, or `dashboardId` names a dashboard that is not the caller's
           content:
             application/json:
               schema:
@@ -67492,6 +67521,7 @@ paths:
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
             Also when this `runId` was already sent (`HTTP_CONFLICT`); send a new one.
+            Also when the dashboard `dashboardId` names can't be given to the turn (`error.reasonCode`, see the field).
           content:
             application/json:
               schema:
@@ -67513,6 +67543,7 @@ paths:
           description: |
             The server is shutting down and starts no new answers. Retry after the
             `Retry-After` seconds; another server takes the request.
+            Also when nobody can tell now whether the caller sees all `dashboardId` names (`error.reasonCode` `unavailable`).
           headers:
             Retry-After:
               schema:

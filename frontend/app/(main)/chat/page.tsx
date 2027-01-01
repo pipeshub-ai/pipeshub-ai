@@ -101,7 +101,7 @@ import { useSplitWidth } from '@/chat/hooks/use-split-width';
 import { userDisplayName } from '@/lib/utils/formatters';
 import {
   useFeatureFlagsStore,
-  selectProjectsEnabled,
+  selectDashboardsEnabled, selectProjectsEnabled,
   selectApiToolsetsEnabled,
   selectContinuePrivatelyEnabled,
 } from '@/lib/store/feature-flags-store';
@@ -289,6 +289,10 @@ function ChatContent() {
   // Before the flags load (a full page load from a notice), a chat link naming a project waits too, not in the plain view.
   const flagsPending = useFeatureFlagsStore((s) => s.flags === null);
   const projectViewWaiting = shownWaiting || (flagsPending && !agentId && Boolean(conversationId && rawProjectParam?.trim()));
+  // "Edit in chat": a new chat of the assistant's that is about one dashboard.
+  const dashboardsEnabled = useFeatureFlagsStore(selectDashboardsEnabled);
+  const rawDashboardParam = embedded || agentId || conversationId || !dashboardsEnabled ? null : searchParams.get('dashboardId');
+  const addressDashboardId = rawDashboardParam?.trim() ? rawDashboardParam : null;
   // Read when the chat's history answers (see the history load).
   const addressProjectIdRef = useRef(addressProjectId);
   useEffect(() => {
@@ -660,6 +664,16 @@ function ChatContent() {
     useChatStore.setState({ addressProjectId });
     return () => useChatStore.setState({ addressProjectId: null });
   }, [addressProjectId]);
+  useEffect(() => {
+    useChatStore.setState({ addressDashboardId });
+    const { activeSlotId, slots, updateSlot } = useChatStore.getState();
+    const draft = activeSlotId ? slots[activeSlotId] : undefined;
+    // A draft that had another one, or none any more, goes by the address again.
+    if (addressDashboardId && activeSlotId && draft && !draft.convId && !draft.isStreaming) {
+      updateSlot(activeSlotId, { dashboardId: undefined, dashboardProblem: null });
+    }
+    return () => useChatStore.setState({ addressDashboardId: null });
+  }, [addressDashboardId]);
 
   // ── URL → Store sync ──────────────────────────────────────────────
   // When URL changes (sidebar click, browser back), create/reuse a slot.

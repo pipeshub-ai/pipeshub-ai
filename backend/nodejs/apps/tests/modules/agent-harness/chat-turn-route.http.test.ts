@@ -71,6 +71,19 @@ describe('agent-harness: external surfaces on the durable route (C-5) over HTTP'
     ]);
   });
 
+  it('a turn about an open dashboard, a new chat, a follow-up or an answer again, is served by the loop that is handed what it says', async () => {
+    http = await start({ conversation, publicSurface: 'web' });
+    const id = new Types.ObjectId().toHexString();
+    const body = { query: 'Leave the first one out', chatMode: 'internal_search' };
+    for (const path of ['/conversations/stream', `/conversations/${id}/messages/stream`, `/conversations/${id}/message/${id}/regenerate`]) {
+      const reply = await http.post(path, 'pat', { ...body, dashboardId: id }, {});
+      expect(await reply.text(), path).to.equal('legacy');
+    }
+    expect(http.submit.called, 'no durable run is admitted').to.equal(false);
+    const without = await http.post('/conversations/stream', 'pat', body, {});
+    expect(await without.text(), 'the same turn without it is not').to.not.equal('legacy');
+  });
+
   it('SYNCMAIN2: a token limited to some knowledge keeps its turn on legacy, which holds it to the limit (main #4451)', async () => {
     http = await start({ conversation });
     const reply = await http.post('/conversations/stream', 'patLimited', { query: 'q', chatMode: 'internal_search' }, MCP);

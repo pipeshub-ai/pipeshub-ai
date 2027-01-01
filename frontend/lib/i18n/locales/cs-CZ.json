@@ -13328,6 +13328,32 @@
       "unread": "Co tato dlaždice počítá, se teď nepodařilo načíst.",
       "confirm": "Uložit"
     },
+    "chat": {
+      "dashboard": "Přehled",
+      "changes": "Tento chat mění přehled „{{title}}“",
+      "remove": "Přestat v tomto chatu měnit „{{title}}“",
+      "gone": "Tento přehled už nelze otevřít. Chcete-li pokračovat, odeberte ho zde.",
+      "newer": "Tento přehled uložila novější verze PipesHubu, takže ho zde nelze změnit.",
+      "hidden": "Tento přehled uvádí něco, co nemůžete otevřít. Nejprve to odeberte na jeho stránce.",
+      "later": "To, co tento přehled jmenuje, teď nelze ověřit. Zkuste to znovu za minutu."
+    },
+    "change": {
+      "heading": "Co se změní",
+      "renamed": "„{{from}}“ se přejmenuje na „{{to}}“",
+      "added": "Nová dlaždice: „{{title}}“",
+      "removed": "„{{title}}“ se odebere",
+      "counts": "„{{title}}“ počítá něco jiného",
+      "shown": "„{{title}}“ to zobrazí jinak",
+      "width": "„{{title}}“ bude mít jinou šířku",
+      "order": "Dlaždice budou v jiném pořadí",
+      "settings": "Časové pásmo nebo jak často se obnovuje",
+      "save": "Uložit změny",
+      "saved": "Tyto změny jsou ve vašem přehledu.",
+      "changedSince": "Tento přehled byl po tomto návrhu znovu uložen. Požádejte o změnu ještě jednou.",
+      "gone": "Přehled, pro který to vzniklo, už nelze otevřít.",
+      "keepAsNew": "Ponechat jako nový přehled",
+      "notNow": "Co jeho dlaždice počítají, se teď nedá načíst, takže ho nelze uložit. Zkuste to později."
+    },
     "history": {
       "title": "Historie verzí",
       "hint": "Uchovává se 50 verzí před touto. Obnovením vznikne nová verze, takže se můžete vždy vrátit.",
@@ -13382,7 +13408,9 @@
       "moreSources": "Další aplikace: {{value}}",
       "timezone": "Dny se počítají v časovém pásmu {{zone}}.",
       "narrowed": "Omezení aplikace, přes kterou jste přihlášeni, tato čísla zužuje.",
+      "busy": "Právě pro vás bylo spočítáno mnoho čísel. Další mohou trvat až minutu.",
       "usesHidden": "Tento přehled používá něco, co nemůžete otevřít.",
+      "editInChat": "Upravit v chatu",
       "takeOutHint": "Abyste ho mohli upravit, je třeba to nejprve odebrat. Dlaždice, která se na to ptala, pak nepočítá nic.",
       "takeOut": "Odebrat",
       "takeOutFailed": "Nepodařilo se to odebrat. Zkuste to znovu.",

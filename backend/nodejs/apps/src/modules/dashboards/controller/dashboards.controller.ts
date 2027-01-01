@@ -4,7 +4,6 @@ import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import {
   ConflictError,
   NotFoundError,
-  ServiceUnavailableError,
   UnprocessableEntityError,
 } from '../../../libs/errors/http.errors';
 import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
@@ -25,10 +24,8 @@ import { audit } from '../../../libs/services/audit';
 import { getIdempotencyKey } from '../../storage/utils/idempotency';
 import {
   DefinitionRefused,
-  queryKeys,
   type DashboardDefinition,
   type DefinitionData,
-  type StoredQuery,
 } from '../contract/reader';
 import { personOf } from '../middlewares/require-person.middleware';
 import { principalsOf } from '../principals';
@@ -38,9 +35,18 @@ import {
   readerForm,
   resultsForm,
 } from '../reader-form';
-import { codeAlone, refusedDefinition } from '../refusals';
+import {
+  codeAlone,
+  dashboardNotFound,
+  namesUnread,
+  newerVersion,
+  refusedDefinition,
+} from '../refusals';
 import { readersSeeChanges } from '../services/audience';
 import {
+  askSight,
+  holdsKeys,
+  namesByKey,
   NOT_ASKED,
   sightOf,
   withheldFrom,
@@ -73,9 +79,6 @@ import type {
   SharedQuery,
   TakeOutBody,
 } from '../validators/dashboards.validators';
-
-/** The same for a dashboard of somebody else, of another organisation, for none and for an id that is no id. */
-export const DASHBOARD_NOT_FOUND = 'Dashboard not found';
 
 /** Asks what can be counted for the person at all: every record they can open, by no name. */
 export const PROBE = {
@@ -156,7 +159,7 @@ const notTheirs = (act: Act, id: string): NotFoundError => {
     outcome: 'failure',
     reason: 'not_found',
   });
-  return new NotFoundError(DASHBOARD_NOT_FOUND);
+  return dashboardNotFound();
 };
 
 /** The dashboard as this person may have it now: theirs, or shared with them. Read again at every request. */
@@ -176,12 +179,6 @@ const changedMeanwhile = (): ConflictError =>
   new ConflictError('This dashboard has changed since it was opened.', {
     reasonCode: 'version_changed',
   });
-
-const newerVersion = (): ConflictError =>
-  new ConflictError(
-    'This dashboard was saved by a newer version of PipesHub.',
-    { reasonCode: 'newer_version' },
-  );
 
 /** For its owner. Its keys go out only as far as this answer asked what they can see (`sight`). */
 const shown = (
@@ -236,13 +233,6 @@ const shownWithReaders = async (
     ownedSince: d.ownedSince,
   };
 };
-
-const namesByKey = (query: StoredQuery | undefined): boolean =>
-  query !== undefined && queryKeys(query).length > 0;
-
-/** Whether it names a person, a container or a parent anywhere, also for a tile that only a newer version knows. */
-const holdsKeys = ({ queries }: DefinitionData): boolean =>
-  Object.values(queries).some(namesByKey);
 
 /** Whether one of these tiles counts by one. */
 const countByKey = (data: DefinitionData, tiles: readonly string[]): boolean =>
@@ -339,17 +329,9 @@ export function createDashboardsController(
     if (!definition || definition.unsupported.size > 0) throw newerVersion();
     const { data } = definition;
     if (!holdsKeys(data)) return { data, sight: NOT_ASKED, whole: true };
-    leaveTimeOutOfLogs();
-    // The names do not depend on the zone.
-    const sight = sightOf(
-      await tiles.describe(req, { definition: data, timezone: 'UTC' }),
-    );
+    const sight = await askSight(tiles, req, data);
     const cut = withoutUnseen(data, sight);
-    if (cut === null)
-      throw new ServiceUnavailableError(
-        'What this dashboard names could not be read now. Try again in a minute.',
-        { reasonCode: 'unavailable' },
-      );
+    if (cut === null) throw namesUnread();
     return { data: cut, sight, whole: withheldFrom(data, sight) === null };
   };
 

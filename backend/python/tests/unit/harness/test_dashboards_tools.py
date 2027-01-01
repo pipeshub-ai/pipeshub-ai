@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.agents.actions.dashboards import tools
+from app.agents.actions.dashboards import tools, words
 from app.agents.agent_loop.hooks.citations import CitationCollector
 from app.agents.agent_loop.knowledge_graph_policy import (
     KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
@@ -31,6 +31,7 @@ from app.harness.contracts.generated.pipeshub.event_catalog import EVENT_MODELS
 from app.harness.journal_node.client import node_accepts
 from app.harness.labels import own_work_label, tool_kind
 from app.harness.presentation import PipesHubPresenter
+from app.harness.testing_adapters import ScriptedModelTransport
 from app.harness.tool_provenance import platform_rule
 from app.modules.dashboards import availability
 from app.modules.dashboards.contract import check_draft
@@ -248,6 +249,81 @@ async def test_an_answer_that_failed_or_was_stopped_keeps_what_it_proposed(monke
 
 
 # --- the presenter ----------------------------------------------------------------------------------------------------------------
+
+
+OPEN: dict[str, Any] = {"id": "65f0c0ffee00000000000001", "version": 7, "definition": {
+    **GOOD, "title": "As it was saved", "tiles": [{**tile, "id": f"t{n}"} for n, tile in enumerate(GOOD["tiles"], 1)]}}
+
+
+def _heard(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """What each call of the model is sent."""
+    asked: list[dict[str, Any]] = []
+    stream = ScriptedModelTransport.stream
+
+    def listening(self: ScriptedModelTransport, messages: list[Any], *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        asked.append({"messages": [str(m.content) for m in messages], "rest": str((args, kwargs))})
+        return stream(self, messages, *args, **kwargs)
+
+    monkeypatch.setattr(ScriptedModelTransport, "stream", listening)
+    return asked
+
+
+@pytest.mark.parametrize(("route", "mode"), [
+    (legacy_driver.CHAT_ROUTE, "internal_search"), (legacy_driver.CHAT_ROUTE, "agent"), (legacy_driver.AGENT_ROUTE, "quick")])
+async def test_a_turn_about_an_open_dashboard_proposes_a_change_of_it(
+    world: served.Leases, monkeypatch: pytest.MonkeyPatch, route: str, mode: str,
+) -> None:
+    """Through each route of the classic chat, as Node calls it: the model has the definition before its first call, and the
+    card and the saved part name the dashboard and the version that Node read."""
+    asked = _heard(monkeypatch)
+    sent, saved = OPEN, OPEN["definition"]
+    changed = {**saved, "title": "Changed", "tiles": saved["tiles"][1:]}
+    script = ModelScript(id="edit", turns=[_calls(tools.PROPOSE_TOOL, {"change": changed}), Turn(reply=Reply(text="Here it is."))])
+    driven = await legacy_driver.drive(DriveSpec(
+        scenario="dashboards", query="Leave the first one out", script=script, fake_toolsets=(), timezone="UTC", route=route, chat_mode=mode,
+        current_time=w.NOW.isoformat(), knowledge_search=True, dashboard=sent))
+    (shown,) = _frames(driven.sse)
+    final = legacy_driver.final_result(driven.sse)
+    (kept,) = [part for part in final["parts"] if part["type"] == tools.PROPOSAL_PART]
+    assert (shown["dashboardId"], shown["baseVersion"]) == (kept["dashboardId"], kept["baseVersion"]) == (sent["id"], 7)
+    assert [tile["id"] for tile in shown["definition"]["tiles"]] == ["t2", "t3"]
+    assert final["sourcesRead"]["complete"] is False
+    # The last message of the first call is the person's, with the definition after their words.
+    said = asked[0]["messages"][-1]
+    assert said.startswith("Leave the first one out") and words.ATTACHED in said and json.dumps("As it was saved") in said
+    assert tools.PROPOSE_TOOL in asked[0]["rest"]
+    assert sent["id"] not in str(asked), "the model is never told which dashboard it is"
+
+
+async def test_a_run_that_is_not_offered_the_tools_is_not_told_what_the_dashboard_says(
+    world: served.Leases, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _heard(monkeypatch)
+
+    async def none(*_args: Any, **_kwargs: Any) -> None: ...  # noqa: ANN401
+
+    monkeypatch.setattr("app.agents.agent_loop.factory.register_dashboard_tools", none)
+    await legacy_driver.drive(DriveSpec(
+        scenario="dashboards", query="Leave the first one out", script=ModelScript(id="edit", turns=[Turn(reply=Reply(text="No."))]), fake_toolsets=(),
+        timezone="UTC", route=legacy_driver.CHAT_ROUTE, chat_mode="internal_search", current_time=w.NOW.isoformat(), knowledge_search=True, dashboard=OPEN))
+    said = asked[0]["messages"][-1]
+    assert words.NOT_CHANGEABLE in said
+    assert OPEN["definition"]["title"] not in str(asked)
+
+
+async def test_the_answer_to_a_question_card_comes_with_the_dashboard(world: served.Leases, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run goes on under the card, with no message of the person to read the dashboard after."""
+    asked = _heard(monkeypatch)
+    card = {"tool_id": "ask-1", "tool_name": "internaltools__ask_user_question", "status": "success",
+            "result": json.dumps({"questions": [{"question": "Which one?"}]})}
+    await legacy_driver.drive(DriveSpec(
+        scenario="dashboards", query='User selections:\n1. "Which one?" \u2192 The first', script=ModelScript(id="edit", turns=[Turn(reply=Reply(text="Done."))]),
+        fake_toolsets=(), timezone="UTC", route=legacy_driver.AGENT_ROUTE, chat_mode="quick", current_time=w.NOW.isoformat(), knowledge_search=True,
+        dashboard=OPEN, previous_turns=[
+            {"role": "user_query", "content": "Leave one out"},
+            {"role": "bot_response", "content": "Which one?", "tool_results": [card]}]))
+    assert "The first" in str(asked[0]["messages"]), "the answer is there"
+    assert OPEN["definition"]["title"] in str(asked[0]["messages"])
 
 
 async def test_calls_that_run_side_by_side_each_journal_their_own_proposal() -> None:

@@ -2,7 +2,8 @@
  * An answer of a run that called a dashboard tool stays with the person who asked until they share it, as one of the other
  * tool that counts does: its text may hold the dashboard's title, a filter value, a person's name and a number, or say that
  * nothing was found, and no list of records stands for those. So the lists an answer keeps never open it, whatever they say:
- * whole, empty, missing, or that they name everything. Shared, its text is theirs to read, and never the dashboard itself,
+ * whole, empty, missing, or that they name everything. The same goes for the answer of a turn about an open dashboard that called
+ * no tool: the model was told what the dashboard says, so its list is left open and it is marked as its asker's. Shared, its text is theirs to read, and never the dashboard itself,
  * the calls that made it or the reasoning.
  *
  * Each path a stored answer takes to somebody else, or to somebody else's model, is taken by a reader who can open
@@ -65,6 +66,7 @@ const PARTS = [...STEPS, FINAL, PROPOSAL]
 
 const WHOLE = { recordIds: [R], complete: true, callsCounted: true, memories: false }
 const EMPTY = { ...WHOLE, recordIds: [] }
+const LEFT_OPEN = { ...EMPTY, complete: false }
 /** What a record query's figures rest on is named in full: such an answer alone shows to whoever can open all of it. */
 const TALLIED = { ...WHOLE, tallied: [R] }
 const FIGURES = { sourcesRead: TALLIED, sourcesGiven: { ...EMPTY } }
@@ -75,6 +77,8 @@ interface Shape {
   /** The records its label names. */
   labelled?: string[]
   parts?: unknown[]
+  /** Marked as resting on something only its asker has. */
+  personal?: boolean
   more?: Record<string, unknown>
 }
 const SHAPES: Record<string, Shape> = {
@@ -93,13 +97,17 @@ const SHAPES: Record<string, Shape> = {
   'the same, and lists that say they name everything': { lists: { ...FIGURES, sourcesRead: { ...TALLIED, allNamed: true } }, parts: [QUERY, ...PARTS] },
   'a record query that failed, all named': { lists: FIGURES, parts: [{ ...QUERY, status: 'failed' }, ...PARTS] },
   'a record query, and a sub-agent that previewed': { lists: FIGURES, parts: [QUERY, { type: 'sub_agent', parts: STEPS }, FINAL] },
+  'talk of an open dashboard, and no tool': { lists: { sourcesRead: LEFT_OPEN, sourcesGiven: EMPTY }, labelled: [], parts: [FINAL], personal: true },
+  'the same, and no list of what it was given': { lists: { sourcesRead: LEFT_OPEN }, labelled: [], parts: [FINAL], personal: true },
+  'the same beside a search': { lists: { sourcesRead: { ...WHOLE, complete: false }, sourcesGiven: EMPTY }, parts: [{ ...QUERY, toolName: 'knowledgegraph__search' }, FINAL], personal: true },
+  'the same beside a record query, whose figures are all named': { lists: { sourcesRead: { ...TALLIED, complete: false }, sourcesGiven: EMPTY }, parts: [QUERY, FINAL], personal: true },
   'a run that was stopped': { lists: { sourcesRead: WHOLE, sourcesGiven: WHOLE }, more: { status: 'stopped' } },
   'a run that failed': { lists: { sourcesRead: WHOLE, sourcesGiven: WHOLE }, more: { messageType: 'error' } },
 }
 
 /** Dana's answer with the dashboard it suggested, stored with a label or without. */
-const suggested = ({ lists = {}, labelled = [R], parts = PARTS, more = {} }: Shape, labels = true): Row => {
-  const row = answer(SAID, DANA, { direct: { records: labelled }, ...lists })
+const suggested = ({ lists = {}, labelled = [R], parts = PARTS, personal = false, more = {} }: Shape, labels = true): Row => {
+  const row = answer(SAID, DANA, { direct: { records: labelled, ...(personal && { personal: [DANA] }) }, ...lists })
   const provenance = { ...(row.provenance as object), contentHash: labelContentHash(SAID, parts) }
   return { ...row, parts, ...(labels ? { provenance } : { provenance: undefined }), ...more }
 }

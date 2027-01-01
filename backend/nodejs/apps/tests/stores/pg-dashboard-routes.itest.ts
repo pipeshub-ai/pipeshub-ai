@@ -9,6 +9,7 @@ import { setOAuthAppRepository } from '../../src/libs/repositories/oauth-app';
 import { setOrgRepository } from '../../src/libs/repositories/org';
 import { setSessionFamilyRepository } from '../../src/libs/repositories/session-family';
 import { setUserRepository } from '../../src/libs/repositories/user';
+import { describeEditInChat } from './contract/dashboard-edit-in-chat.contract';
 import { describeDashboardRoutes, type RoutesWorld } from './contract/dashboard-routes.contract';
 import { describeSharingRoutes } from './contract/dashboard-sharing-routes.contract';
 import { IdentityWorld } from './pg-identity-harness';
@@ -85,5 +86,6 @@ if (haveStack)
   for (const bin of PG_BINS) {
     describeDashboardRoutes(worldOn(bin));
     describeSharingRoutes(worldOn(bin));
+    describeEditInChat(worldOn(bin));
   }
 else describe.skip('who may do what with a dashboard, on a real PostgreSQL', () => undefined);

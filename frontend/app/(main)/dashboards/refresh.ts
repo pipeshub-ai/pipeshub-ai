@@ -15,6 +15,8 @@ const KEYED_AT_ONCE = 2;
 const BUSY_WAIT_MS = 5_000;
 /** The longest a tile waits because the server asked for it; after that it says that it could not be read. */
 const BUSY_WAIT_MOST_MS = 60_000;
+/** A wait this long is said on the page. */
+const BUSY_SAID_FROM_MS = 10_000;
 const JITTER = 0.1;
 
 export interface TileState {
@@ -34,6 +36,8 @@ export interface RefresherState {
   phase: 'live' | 'denied' | 'outdated';
   tiles: ReadonlyMap<string, TileState>;
   refreshing: boolean;
+  /** The server takes no more questions of this person just now: tiles wait for it, or were given up because of it. */
+  busy: boolean;
   /** When the last refresh that brought an answer ended. */
   checkedAt: number | null;
   sources: TileSource[];
@@ -102,7 +106,7 @@ export class UnreadTiles implements Tiles {
 
   private with(tile: Partial<TileState>, refreshing: boolean): RefresherState {
     return {
-      phase: 'live', refreshing, checkedAt: null, sources: [], moreSources: 0, narrowed: false, fixedTimezone: null,
+      phase: 'live', refreshing, busy: false, checkedAt: null, sources: [], moreSources: 0, narrowed: false, fixedTimezone: null,
       tiles: new Map(this.tiles.filter((t) => t.type !== 'text').map((t) => [t.id, { ...EMPTY, ...tile }])),
     };
   }
@@ -131,6 +135,8 @@ export class TileRefresher {
   private lastEndedAt = 0;
   private askAgain = false;
   private begun = false;
+  private busyWaits = 0;
+  private refusedAsBusy = false;
   /** The next answer is the first of a refresh: what the last one said about apps and limits goes. */
   private anew = true;
 
@@ -151,6 +157,7 @@ export class TileRefresher {
       // A tile that the server put in no request cannot be asked for.
       tiles: new Map([...asks].map((id) => [id, this.books.has(id) ? { ...EMPTY, loading: true } : { ...EMPTY, failure: 'unavailable' as const }])),
       refreshing: false,
+      busy: false,
       checkedAt: null,
       sources: [],
       moreSources: 0,
@@ -213,7 +220,7 @@ export class TileRefresher {
     if (this.expiry) clearTimeout(this.expiry);
     this.timer = this.expiry = null;
     this.set({
-      phase, refreshing: false, checkedAt: null, sources: [], moreSources: 0, narrowed: false, fixedTimezone: null,
+      phase, refreshing: false, busy: false, checkedAt: null, sources: [], moreSources: 0, narrowed: false, fixedTimezone: null,
       tiles: new Map([...this.books.keys()].map((id) => [id, phase === 'outdated' ? { ...EMPTY, loading: true } : EMPTY])),
     });
   }
@@ -253,7 +260,8 @@ export class TileRefresher {
     const asked = due.flatMap((g) => g.tiles);
     for (const id of asked) this.books.get(id)!.turn += 1;
     this.anew = true;
-    this.patch(asked, { loading: true, loadingMore: false }, { refreshing: true });
+    this.refusedAsBusy = false;
+    this.patch(asked, { loading: true, loadingMore: false }, { refreshing: true, busy: this.busyWaits > 0 });
     const answered = await Promise.all(due.map((g) => this.ask(g.tiles, g.keyed, byPerson ? { askedByPerson: true } : {})));
     if (this.stopped) return;
     this.lastEndedAt = Date.now();
@@ -338,8 +346,8 @@ export class TileRefresher {
         const status = statusOf(error);
         // 401: the session was renewed meanwhile, and the client never sends a POST a second time by itself.
         if (status !== 429 && status !== 401) throw error;
-        if (status === 429) await new Promise((resolve) => setTimeout(resolve, this.busyWait(error)));
-        return await this.sendNow(request);
+        if (status === 401) return await this.sendNow(request);
+        return await this.sendAfter(request, this.busyWait(error));
       }
     } finally {
       if (keyed) {
@@ -347,6 +355,27 @@ export class TileRefresher {
         this.keyedWaiting.shift()?.();
       }
     }
+  }
+
+  private async sendAfter(request: Omit<ResultsRequest, 'version' | 'timezone'>, wait: number): Promise<ResultsAnswer> {
+    const said = wait >= BUSY_SAID_FROM_MS;
+    if (said) this.busyWaits += 1;
+    this.sayBusy();
+    try {
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      return await this.sendNow(request);
+    } catch (error) {
+      if (statusOf(error) === 429) this.refusedAsBusy = true;
+      throw error;
+    } finally {
+      if (said) this.busyWaits -= 1;
+      this.sayBusy();
+    }
+  }
+
+  private sayBusy(): void {
+    const busy = this.busyWaits > 0 || this.refusedAsBusy;
+    if (!this.stopped && busy !== this.state.busy) this.set({ busy });
   }
 
   /** As long as the server asked, and a little longer, each page by another amount. */

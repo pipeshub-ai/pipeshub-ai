@@ -3,9 +3,10 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Button, Flex, IconButton, Select, Text, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Button, Flex, IconButton, Select, Text, VisuallyHidden } from '@radix-ui/themes';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
+import { buildChatHref } from '@/app/(main)/chat/build-chat-url';
 import { useNow } from '@/app/(main)/jobs/use-now';
 import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import { PinButton, usePinAction, usePinnedItems } from '@/app/components/pins';
@@ -20,6 +21,7 @@ import { createDashboardShareAdapter } from '../share-adapter';
 import { sharedBy } from '../sharing-words';
 import type { Dashboard, OwnDashboard, SharingState } from '../types';
 import { useOpenDashboard } from '../use-open-dashboard';
+import { BusyLine } from './busy-line';
 import { CopyButton } from './copy-button';
 import { usePrinting } from '../use-printing';
 import { DeleteDialog, type ToDelete } from './delete-dialog';
@@ -141,6 +143,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
               actions={[
                 // While its tiles cannot be described nobody could see what they change.
                 canChange(own) && { icon: 'edit', label: t('action.edit'), onClick: () => onEdit(own) },
+                canChange(own) && { icon: 'chat', label: t('dashboards.page.editInChat'), onClick: () => router.push(buildChatHref({ dashboardId: dashboard.id })) },
                 { icon: 'history', label: t('dashboards.history.title'), onClick: () => setIsHistoryOpen(true) },
                 pin,
                 print,
@@ -191,6 +194,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
         <Flex gap="3" wrap="wrap" mb="3">
           {aboutLines(state, t, ageOf).map((line) => <Text key={line} size="1" style={{ color: 'var(--text-secondary)' }}>{line}</Text>)}
         </Flex>
+        {state.busy ? <Box mb="3" data-print="no"><BusyLine /></Box> : null}
         <TileGrid
           tiles={definition.tiles}
           descriptions={dashboard.description?.tiles ?? []}

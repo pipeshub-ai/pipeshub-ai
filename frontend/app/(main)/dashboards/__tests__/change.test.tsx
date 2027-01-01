@@ -5,7 +5,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { canChange, canRemove, changed, moveTile } from '../edit';
 import type { OwnDashboard, ResultsRequest } from '../types';
 import { SECRET, answer, dashboard, deferred, definition, failure, result, tile } from './fixtures';
-import { go } from './navigation';
+import { go, router } from './navigation';
 import { renderPage, switchOn } from './setup-page';
 
 vi.mock('next/navigation', async () => (await import('./navigation')).navigation);
@@ -53,6 +53,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  router.push.mockClear();
   vi.restoreAllMocks();
   Object.values(api).forEach((mock) => mock.mockReset());
   useToastStore.setState({ toasts: [] });
@@ -92,6 +93,23 @@ const edit = async () => {
 /** The tiles in the order on the page. */
 const order = () => within(screen.getByRole('list', { name: 'Tiles' })).getAllByRole('textbox').map((field) => (field as HTMLInputElement).value);
 const sent = () => api.save.mock.calls[0][1] as { version: number; shareRevision: number; definition: { title: string; queries: object; tiles: { id: string; title: string; width: string }[] } };
+
+describe('changing it in the chat', () => {
+  it('is beside Edit for the owner, in a new chat about it', async () => {
+    await choose('Edit in chat');
+    expect(router.push.mock.calls).toEqual([['/chat/?dashboardId=d-1']]);
+  });
+
+  it.each([
+    ['when nobody can say what its tiles count', { description: null, descriptionReason: 'unavailable' }],
+    ['when its owner is not shown all of it', { withheld: 'not_visible', definition: { ...kept().definition!, queries: undefined } }],
+  ])('is not offered %s', async (_when, over) => {
+    api.open.mockResolvedValue(kept(over as Partial<OwnDashboard>));
+    renderPage();
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Options for this dashboard' }), { key: 'Enter' });
+    expect(within(await screen.findByRole('menu')).queryByRole('menuitem', { name: 'Edit in chat' })).toBeNull();
+  });
+});
 
 describe('what a change is', () => {
   it('a tile moves to its place, and no further than the ends', () => {

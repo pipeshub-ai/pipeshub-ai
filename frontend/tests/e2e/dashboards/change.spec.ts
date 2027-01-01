@@ -22,7 +22,7 @@ const names = (page: Page) => page.getByRole('list', { name: 'Tiles' }).getByRol
 async function choose(page: Page, item: string): Promise<void> {
   await expect(page.getByRole('region', { name: 'Past due' }).getByText('7', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Options for this dashboard' }).click();
-  await page.getByRole('menuitem', { name: item }).click();
+  await page.getByRole('menuitem', { name: item, exact: true }).click();
 }
 
 for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const) {

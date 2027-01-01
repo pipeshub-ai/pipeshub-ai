@@ -1252,7 +1252,7 @@ person, `copy` for a copy of a dashboard they could open, else `page`. Never a t
 | `dashboard.save` | `success`, `failure` | failure: `not_found` | `version` and `origin` on success, also when the owner took out what they cannot open; a save that lost against another one (409) writes none |
 | `dashboard.restore` | `success`, `failure` | failure: `not_found` | an earlier version saved once more; `version` is the new one; none when it lost against another save, the version is no longer kept, or its readers have to be told first (409) |
 | `dashboard.delete` | `success`, `failure` | failure: `not_found` | |
-| `dashboard.open` | `failure` | `not_found` | opening it, or asking for its results or its versions |
+| `dashboard.open` | `failure` | `not_found` | opening it, asking for its results or its versions, or naming it in a chat turn |
 | `dashboard.share`, `dashboard.unshare` | `success`, `failure` | failure: `not_found` | `count`: the people named in the request, so not how many were added or taken off; `version` of the words that were shared |
 | `dashboard.admin_unshare` | `success`, `failure` | failure: `not_found` | an administrator took every reader off; the actor is the administrator, `count` how many read it |
 | `dashboard.hand_over`, `dashboard.give_back` | `success` | | a delete gave a person's dashboards to an admin, a restore gave them back; `target` is the person, `count` how many; none is written for none |

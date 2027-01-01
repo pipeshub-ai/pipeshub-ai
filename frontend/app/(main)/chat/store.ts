@@ -637,6 +637,8 @@ interface ChatState {
   activeProjectId: string | null;
   /** The project the address names, shown or not: `activeProjectId` stays null while a chat in it could not be read. */
   addressProjectId: string | null;
+  /** The dashboard that the address of a new chat names (`/chat?dashboardId=…`), or null. */
+  addressDashboardId: string | null;
   /** The last project rail shown: kept after it leaves, so coming back to that project lists its chats at once. */
   projectRail: ProjectRail | null;
   /**
@@ -1308,6 +1310,7 @@ const initialState = {
   projectsLoadedAt: null as number | null,
   activeProjectId: null as string | null,
   addressProjectId: null as string | null,
+  addressDashboardId: null as string | null,
   projectRail: null as ProjectRail | null,
   onlyMeChatIn: null as string | null,
   addressAsk: null as { convId: string; n: number } | null,

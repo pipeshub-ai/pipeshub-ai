@@ -116,6 +116,36 @@ describe('how the tiles are asked for', () => {
     expect(asked()).toHaveLength(1);
   });
 
+  it('says that it waits while the server takes no more questions, and that it gave up because of that', async () => {
+    const wait = { originalError: { response: { headers: { 'retry-after': '40' } } } };
+    send.mockRejectedValueOnce(failure(429, wait));
+    const made = refresher([tile({ id: 't1' })]);
+    expect(made.state.busy).toBe(false);
+    made.start();
+    await settle();
+    expect(made.state.busy).toBe(true);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(made.state).toMatchObject({ busy: false, refreshing: false });
+
+    send.mockRejectedValue(failure(429, wait));
+    made.refresh(true);
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(made.state).toMatchObject({ busy: true, refreshing: false });
+
+    send.mockImplementation(answers());
+    made.refresh(true);
+    await settle();
+    expect(made.state.busy).toBe(false);
+  });
+
+  it('says nothing of a wait of a few seconds, which passes for counting', async () => {
+    send.mockRejectedValueOnce(failure(429, { originalError: { response: { headers: { 'retry-after': '2' } } } }));
+    const made = refresher([tile({ id: 't1' })]);
+    made.start();
+    await settle();
+    expect(made.state).toMatchObject({ busy: false, refreshing: true });
+  });
+
   it('asks again, once, when the server was busy', async () => {
     send.mockRejectedValueOnce(failure(429));
     const made = refresher([tile({ id: 't1' })]);

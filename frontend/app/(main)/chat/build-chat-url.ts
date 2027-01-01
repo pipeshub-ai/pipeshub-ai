@@ -9,6 +9,8 @@ export function buildChatHref(options: {
   conversationId?: string | null;
   /** Ignored when `agentId` is set — a thread can't be scoped to both an agent and a project. */
   projectId?: string | null;
+  /** A new chat of the assistant's that changes this dashboard. Ignored with `agentId` or `conversationId`. */
+  dashboardId?: string | null;
   /** Open the chat scrolled to this message instead of the latest. Needs `conversationId`. */
   messageId?: string | null;
 }): string {
@@ -18,12 +20,12 @@ export function buildChatHref(options: {
   if (options.conversationId) {
     q.set('conversationId', options.conversationId);
     if (options.messageId) q.set('messageId', options.messageId);
-  }
+  } else if (options.dashboardId && !options.agentId) q.set('dashboardId', options.dashboardId);
   const qs = q.toString();
   return qs ? `/chat/?${qs}` : '/chat/';
 }
 
-const CHAT_HREF_PARAMS = new Set(['agentId', 'projectId', 'conversationId', 'messageId']);
+const CHAT_HREF_PARAMS = new Set(['agentId', 'projectId', 'conversationId', 'messageId', 'dashboardId']);
 
 /**
  * The chat page's address (`search`, as `window.location.search`) with its project set, replaced or removed
@@ -36,6 +38,7 @@ export function chatHrefWithProject(search: string, projectId: string | null): s
     projectId,
     conversationId: current.get('conversationId'),
     messageId: current.get('messageId'),
+    dashboardId: current.get('dashboardId'),
   });
   const q = new URLSearchParams(href.split('?')[1] ?? '');
   current.forEach((value, key) => {
