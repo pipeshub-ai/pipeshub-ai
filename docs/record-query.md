@@ -338,7 +338,8 @@ that links its writers (`chat_authors.CHAT_AUTHOR_WRITERS`) may have a human wri
 shown with neither an id nor an email, past the per-record limits, a person node that could not be written, an edge the
 store refused. An app and another org's member never set it. `link_record_people` is its one writer: true when such a
 record is created without its authors; on a write that reads them, true before the edges are replaced, then whether a
-human writer got no edge; a write with `authors=None` leaves it as stored. Absent (a record stored before it) reads as
+human writer got no edge, from the edges the store wrote (a person removed after the look-up is saved without its edge,
+and `replace_record_entity_relations` returns it); a write with `authors=None` leaves it as stored. Absent (a record stored before it) reads as
 true. No store indexes the mark: an index of true marks could not find an absent one, so the probe below reads it as
 a filter on a scan the question already bounds. Slack's `message_authors` drops
 only messages with no `user`, which Slack sends for app posts (`bot_message`, with a `bot_id`), so no human writer is
@@ -350,8 +351,10 @@ decides "no author" for a condition: `_role_held` still reads no edge on a chat 
 Chat records stored before their connector named every writer as author hold
 their writers only as involved. `backfill_chat_authors` copies those members to
 author, page by page and with no call to the source, on every chat record that has
-no author edge yet, and stamps the connector `CHAT_AUTHORS_COPIED_VERSION` (`chatAuthorsVersion`) with its last
-page. The Slack connectors start it beside each sync. The runner then asks the store whether a chat record of the
+no author edge yet and whose mark is not false (a record the writer settled, an app's burst among them, keeps the edges
+it wrote), and stamps the connector `CHAT_AUTHORS_COPIED_VERSION` (`chatAuthorsVersion`) with its last
+page. A claim on a connector stamped with either version pages nothing (`CHAT_AUTHORS_COPIED_VERSIONS`), so a process
+that read the stamp before another settled it never lowers it. The Slack connectors start it beside each sync. The runner then asks the store whether a chat record of the
 connector has no mark (`chat_records_unmarked`, stopping at the first) and only when none is left stamps
 `CHAT_AUTHORS_VERSION`: the pass copies edges, not the source's writers, so it cannot settle an old record's mark; a sync
 that rewrites the record does. Until that stamp is there, an author question over the connector, in the author role or

@@ -12017,12 +12017,17 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """Replace the record's ``entityRelations`` edges of ``origin`` to nodes of
         ``to_collections`` with *edges*. A failed write must leave the old edges,
         even with no transaction, or a caller that logs the failure and commits.
         Old edges whose ``edgeType`` is in *keep_edge_types* are not deleted;
         new edges of those types are still written.
+
+        Returns the ``_to`` of each edge to a ``person`` node that was removed
+        after the caller looked it up and that the record is saved without
+        (empty when every one was linked): a caller that counts or marks what it
+        linked counts only the rest.
         """
 
     #: True where a failed write fails its whole transaction, so a caller never retries one record's write alone and may
@@ -12037,13 +12042,17 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> dict[str, frozenset[str]]:
         """``replace_record_entity_relations`` for each record of *edges_by_record*, with the same collections, origin
-        and kept types. One call per record here; a store may write them together."""
+        and kept types; by record, the people each is saved without (records with none left out). One call per
+        record here; a store may write them together."""
+        gone: dict[str, frozenset[str]] = {}
         for record_id, edges in edges_by_record.items():
-            await self.replace_record_entity_relations(
+            if missing := await self.replace_record_entity_relations(
                 record_id, to_collections, origin, edges, transaction, keep_edge_types=keep_edge_types,
-            )
+            ):
+                gone[record_id] = frozenset(missing)
+        return gone
 
     @abstractmethod
     async def get_organization_record_reach(

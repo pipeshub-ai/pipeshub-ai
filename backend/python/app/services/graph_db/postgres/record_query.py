@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
     CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_COPIED_VERSIONS,
     CHAT_AUTHORS_CURSOR_FIELD,
     CHAT_AUTHORS_VERSION_FIELD,
 )
@@ -551,7 +552,7 @@ _CHAT_STAMPS = f"""/* pipeshub:graph.get_chat_author_stamps */ SELECT a.id, a.do
 # The app's row is locked before its claim is read, so two processes that claim at once do not both read it as free.
 _CLAIM_CHAT_AUTHORS = f"""/* pipeshub:graph.claim_chat_authors */ WITH a AS (SELECT n.id, n.doc FROM graph.nodes n
       WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND {app_of_org('n', '$1')} FOR UPDATE),
-    s AS (SELECT a.id, coalesce(a.doc->>'{CHAT_AUTHORS_VERSION_FIELD}' = $4::text, false) AS done,
+    s AS (SELECT a.id, coalesce(a.doc->>'{CHAT_AUTHORS_VERSION_FIELD}' = ANY($4::text[]), false) AS done,
         (a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' IS NULL OR a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' = $3
           OR coalesce((a.doc->>'{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}')::numeric, 0) <= {_NOW_MS}) AS free,
         a.doc->>'{CHAT_AUTHORS_CURSOR_FIELD}' AS after FROM a),
@@ -574,10 +575,11 @@ def _a_person(edge: str) -> str:
             f"AND {sql_not_a_service_account('u.doc')})")
 
 
-# Of those, the ones with no author edge to a user or person and at least one member involved in them.
+# Of those, the ones with no author edge to a user or person and at least one member involved in them, except one the writer settled
+# (``authorsPartial`` false): it has every author edge it can have, and an app's burst has none.
 _BARE_CHAT_RECORDS = f"""/* pipeshub:graph.bare_chat_records */ SELECT r.id FROM unnest($2::text[]) AS q(id)
     CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
-    WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3
+    WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3 AND coalesce(r.doc->>'{AUTHORS_PARTIAL_FIELD}', '') <> 'false'
       AND NOT EXISTS (SELECT 1 {sql_edges_at('x', 'from', 'r.id', f"x.coll = 'entityRelations' AND x.to_coll IN {_PEOPLE} AND x.ekey = $4")})
       AND EXISTS (SELECT 1 {sql_edges_at('i', 'to', 'r.id', f"i.coll = 'entityRelations' AND i.from_coll = '{CollectionNames.USERS.value}' AND i.ekey = $5 AND {_a_person('i')}")})
     ORDER BY r.id"""
@@ -918,7 +920,8 @@ class RecordQueryMixin(PgBase):
         org, owner = _bound(org_id), self._role_carrier_owner
         size = min(max(1, int(limit)), PAGE)
         message, authored, involved = RecordType.MESSAGE.value, EntityRelations.AUTHORED_BY.value, EntityRelations.INVOLVED_IN.value
-        claimed = await self._q(lambda tx: _first(tx, _CLAIM_CHAT_AUTHORS, org, app_id, owner, str(CHAT_AUTHORS_COPIED_VERSION), CHAT_AUTHORS_CLAIM_TTL_MS),
+        claimed = await self._q(lambda tx: _first(tx, _CLAIM_CHAT_AUTHORS, org, app_id, owner, [str(v) for v in CHAT_AUTHORS_COPIED_VERSIONS],
+                                                     CHAT_AUTHORS_CLAIM_TTL_MS),
                                 None, write=True)
         if claimed is None or claimed["done"]:
             return True

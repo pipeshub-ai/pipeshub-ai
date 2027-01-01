@@ -176,7 +176,7 @@ class PeopleStore(Protocol):
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
         *, keep_edge_types: Collection[str] = (),
-    ) -> None: ...
+    ) -> Collection[str] | None: ...
     def is_transient_error(self, error: BaseException) -> bool: ...
 
 
@@ -622,10 +622,12 @@ async def link_record_people(
     origin = EntityOrigin.INFERRED.value
     # After the reads, and one replace: where a store commits each statement, a
     # failed read or write must leave the old edges.
+    # What the written counts and marks below need: whether each edge was written, not only asked for.
+    counted = commenters is not None or chat_authors
     try:
-        await store.replace_record_entity_relations(
+        gone = await _people_gone(store, record.id, await store.replace_record_entity_relations(
             record.id, collections, origin, edges, keep_edge_types=keep,
-        )
+        ), wanted=counted)
     except Exception as exc:  # see _NEW_EDGE_TYPES
         established = [e for e in edges if e["edgeType"] not in _NEW_EDGE_TYPES]
         if (
@@ -638,25 +640,17 @@ async def link_record_people(
             "Record %s: %d person edges not written: %s", record.id, len(edges) - len(established), type(exc).__name__,
         )
         # An empty replace would clear the links this failure is meant to keep.
-        if established:
-            await store.replace_record_entity_relations(
-                record.id, collections, origin, established, keep_edge_types=keep,
-            )
-        if commenters is not None:
-            await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets,
-                                         written=established, elsewhere=resolver.elsewhere)
-        if chat_authors:
-            await _mark_partial(record, EntityRelations.AUTHORED_BY, store, logger, propagate,
-                                value=authors_partial(record, _linked(author_targets, established, EntityRelations.AUTHORED_BY),
-                                                      elsewhere=resolver.elsewhere))
-        return len(established)
+        gone = await _people_gone(store, record.id, await store.replace_record_entity_relations(
+            record.id, collections, origin, established, keep_edge_types=keep,
+        ), wanted=counted) if established else frozenset()
+        edges = established
     if commenters is not None:
-        await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets, written=edges,
-                                     elsewhere=resolver.elsewhere)
+        await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets,
+                                     written=_written(edges, gone, unknown=edges), elsewhere=resolver.elsewhere)
     if chat_authors:
         await _mark_partial(record, EntityRelations.AUTHORED_BY, store, logger, propagate,
-                            value=authors_partial(record, _linked(author_targets, edges, EntityRelations.AUTHORED_BY),
-                                                  elsewhere=resolver.elsewhere))
+                            value=authors_partial(record, _linked(author_targets, _written(edges, gone, unknown=[]),
+                                                                  EntityRelations.AUTHORED_BY), elsewhere=resolver.elsewhere))
     return len(edges)
 
 
@@ -733,6 +727,23 @@ def _holds_writers(record: Record) -> bool:
     ``authorsPartial``. Another connector's chat records never had author edges, and the record query never asks."""
     return ((_value(record.connector_name), _value(record.record_type)) in MULTI_AUTHOR_SOURCES
             and writes_chat_authors(record.connector_name))
+
+
+async def _people_gone(store: PeopleStore, record_id: str, reported: Collection[str] | None, *, wanted: bool) -> Collection[str] | None:
+    """The ``_to`` of the edges the replace saved the record without, their person removed since the look-up. A store that
+    held the write back (``defers_writes``) sends it now when what it linked is counted, as the count's own write would;
+    None where the store does not say."""
+    if reported is not None or not wanted:
+        return reported
+    flush = getattr(type(store), "flush", None)
+    return (await store.flush()).get(record_id, frozenset()) if flush is not None else None
+
+
+def _written(edges: list[dict], gone: Collection[str] | None, *, unknown: list[dict]) -> list[dict]:
+    """The edges of ``edges`` the store wrote, ``unknown`` where it did not say."""
+    if gone is None:
+        return unknown
+    return [e for e in edges if str(e["_to"]) not in gone] if gone else edges
 
 
 def _linked(
