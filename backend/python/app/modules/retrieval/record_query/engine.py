@@ -37,6 +37,7 @@ from app.connectors.core.base.data_processor.commenters import (
     comment_record_types,
     writes_commenters,
 )
+from app.connectors.core.base.data_processor.partial_marks import PARTIAL_MARK_OF
 from app.connectors.core.base.data_processor.record_people import (
     PARTIAL_ROLE_NOTES,
     PARTIAL_ROLE_WRITERS,
@@ -147,6 +148,9 @@ from app.services.graph_db.common.record_query_rows import (
     has_searchable_text,
     never_has_text,
 )
+from app.services.graph_db.common.record_query_rows import (
+    matches_nothing as matches_nothing_pushed,
+)
 from app.utils import clock
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
@@ -184,6 +188,13 @@ SELF_ID = "me"
 # Names no node: a node key never holds a space. A person condition whose name matched no one carries it, so it
 # matches nothing while the conditions around it are still evaluated.
 NO_PERSON_ID = "no person"
+# The commenter probe (``marked_readable``): candidates read per scan at first, how much a capped scan grows,
+# and the most it reads before it gives up and the answer keeps its line.
+PROBE_SCAN_CAP = 500
+PROBE_CANDIDATE_CEILING = 8_000
+# The most the probe may take, and at most a quarter of what is left of the query's own time: it only decides a note, so
+# it never takes the time the answer's own scan needs. Past it the answer keeps its line.
+PROBE_WAIT_SECONDS = 2.0
 # Records one query hands to classification on first use, as one search does.
 MAX_TO_CLASSIFY = 50
 _FIRST_USE_FIELDS = ("_key", "virtualRecordId", "contentRev", "connectorId", "connectorName", "mimeType",
@@ -318,7 +329,8 @@ async def run_record_query(
     # Out of the query's own time, and at most a part of it.
     carriers = await _role_carriers(graph_provider, context, query, connector_ids,
                                     wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4))
-    commenters_note = await _commenters_not_all_read(graph_provider, context, query, connector_ids)
+    commenters_note = await _commenters_not_all_read(graph_provider, context, query, connector_ids, deadline=deadline,
+                                                     query_id=qid)
     # Read before the scan: like the role check, out of the query's own time.
     chat_authors_note = await _chat_authors_not_all_read(
         graph_provider, context, query, connector_ids,
@@ -781,16 +793,18 @@ def _commenter_question(query: RecordQuery) -> tuple[bool, bool, bool]:
 
 
 async def _commenters_not_all_read(
-    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str], *,
+    deadline: float | None = None, query_id: str = "",
 ) -> list[str]:
-    """The one fixed line that withholds "exact" from a person question commenters may answer, while a connector in
-    scope may hold commenters it has not written. In the commenter role, that is any connector whose records can carry
-    comments and which has not finished its commenter backfill, or which declares nothing (the scan reads only the
-    edges, so their records never reach the evaluator). A named commenter is a lower bound even after the backfill: a
-    record keeps at most ``MAX_COMMENTERS_PER_RECORD`` edges, and the store's filter drops a record without the
-    person's edge before the evaluator could read its count; that holds for a person named in no role too, over a
-    connector that writes commenters. In no role, only such a connector: a connector that does not write them answers
-    as it always has. A failed read of the stamps reads as not finished."""
+    """The one fixed line that withholds "exact" from a person question commenters may answer, while a record the
+    question could count may hold a commenter no edge names. In the commenter role, a connector in scope whose records
+    can carry comments and which does not write commenters, or which declares nothing, always says it (the scan reads
+    only the edges, so their records never reach the evaluator). Over writers only, it is said while a writer's commenter
+    backfill is not stamped at this version, and, for a named person (in the commenter role or in no role), when a record
+    the asker can open in the question's scope is marked ``commentersPartial`` (``marked_readable``): past
+    ``MAX_COMMENTERS_PER_RECORD``, shown without a name, or not read yet. Whether anyone commented, over stamped writers,
+    reads the counts on its rows instead. In no role, only a writer counts: a connector that does not write commenters
+    answers as it always has. A failed read of the stamps, or a probe that failed or did not finish, says the line."""
     by_role, no_role, named = _commenter_question(query)
     if not (by_role or no_role):
         return []
@@ -804,7 +818,7 @@ async def _commenters_not_all_read(
     if not asked:
         return []
     writers = [app for app in asked if writes_commenters(types[app])]
-    if named or len(writers) < len(asked):
+    if len(writers) < len(asked):
         return [policy.COMMENTERS_NOT_ALL_READ]
     try:
         stamps = await graph_provider.get_commenter_backfill_stamps(context.org_id, writers)
@@ -813,7 +827,105 @@ async def _commenters_not_all_read(
         return [policy.COMMENTERS_NOT_ALL_READ]
     if any(stamps.get(app) != COMMENTERS_BACKFILL_VERSION for app in writers):
         return [policy.COMMENTERS_NOT_ALL_READ]
-    return []
+    if not named:
+        return []
+    kinds = {app: comment_record_types(types[app]) or frozenset() for app in writers}
+    try:
+        marked = await marked_readable(graph_provider, context, query, kinds, EntityRelations.COMMENTED_BY,
+                                       deadline=probe_deadline(deadline))
+    except Exception as exc:  # an outage is not an absence: a probe that did not answer keeps the line
+        log_failure(logger, "record_query.partial_mark_probe_failed", exc, level=logging.INFO,
+                    include_error_text=False, query_id=query_id, role=EntityRelations.COMMENTED_BY.value)
+        return [policy.COMMENTERS_NOT_ALL_READ]
+    log_event(logger, "record_query.partial_mark_probe", level=logging.DEBUG, query_id=query_id,
+              role=EntityRelations.COMMENTED_BY.value, writers=len(writers), marked=marked)
+    return [policy.COMMENTERS_NOT_ALL_READ] if marked else []
+
+
+class PartialMarkProbeUnfinished(Exception):
+    """The probe of a role's mark stopped before it could say whether a marked record is readable: the line stays."""
+
+
+def probe_deadline(deadline: float | None) -> float:
+    """When the probe of a role's mark must stop (``PROBE_WAIT_SECONDS``), given the query's own ``deadline``."""
+    now = clock.monotonic()
+    left = PROBE_WAIT_SECONDS if deadline is None else max(0.0, (deadline - now) / 4)
+    return now + min(PROBE_WAIT_SECONDS, left)
+
+
+def _probe_pushdown(query: RecordQuery, kinds: Iterable[str], field: str) -> Pushdown | None:
+    """The question's own scan, as ``pushdown`` builds it, without the people it names and without its walk (both only
+    widen it), restricted to ``kinds`` (the record types that may hold the role) and to records whose mark ``field`` is
+    true. None when the question's record types leave none of ``kinds``: no record it could count holds the role."""
+    kept = [c for c in query.where if not isinstance(c, PersonCondition)
+            and not (isinstance(c, EntityCondition) and c.entity.type == "person")]
+    widened = query.model_copy(update={"where": kept}) if len(kept) < len(query.where) else query
+    pushed: dict[str, Any] = {k: v for k, v in pushdown(widened).items() if k not in ("walk", "facts")}
+    wanted = set(kinds)
+    if "record_types" in pushed:
+        wanted &= set(pushed["record_types"])
+    if not wanted:
+        return None
+    pushed["record_types"] = sorted(wanted)
+    pushed["partial_mark"] = field
+    return Pushdown(**pushed)
+
+
+async def marked_readable(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery,
+    kinds: Mapping[str, frozenset[str]], role: EntityRelations, *, deadline: float | None = None,
+) -> bool:
+    """Whether a record of the writers ``kinds`` names (connector id -> the record types that may hold ``role``), in the
+    question's scope (``_probe_pushdown``), carries ``role``'s mark (``PARTIAL_MARK_OF``) and is readable by the asker.
+    The scan is the question's own, through the same access check, and stops at the first record admitted; a record the
+    asker cannot open never changes the answer. Raises ``PartialMarkProbeUnfinished`` when the candidates outgrow
+    ``PROBE_CANDIDATE_CEILING`` or the deadline before one is admitted, and whatever the store or the check raises. The
+    deadline bounds every awaited read, the access checks too."""
+    if deadline is None:
+        return await _marked_readable(graph_provider, context, query, kinds, role, None)
+    try:
+        async with asyncio.timeout(max(0.0, deadline - clock.monotonic())):
+            return await _marked_readable(graph_provider, context, query, kinds, role, deadline)
+    except TimeoutError as exc:
+        raise PartialMarkProbeUnfinished("deadline") from exc
+
+
+async def _marked_readable(
+    graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery,
+    kinds: Mapping[str, frozenset[str]], role: EntityRelations, deadline: float | None,
+) -> bool:
+    field = PARTIAL_MARK_OF[role.value]
+    by_kinds: dict[frozenset[str], list[str]] = {}
+    for app, declared in kinds.items():
+        if declared:
+            by_kinds.setdefault(frozenset(declared), []).append(app)
+    checked: set[str] = set()
+    for declared, apps in sorted(by_kinds.items(), key=lambda kv: sorted(kv[1])):
+        pushed = _probe_pushdown(query, declared, field)
+        if pushed is None or matches_nothing_pushed(pushed):
+            continue
+        cap = PROBE_SCAN_CAP
+        while True:
+            left = None if deadline is None else deadline - clock.monotonic()
+            if left is not None and left <= 0:
+                raise PartialMarkProbeUnfinished("deadline")
+            found = await graph_provider.get_record_query_candidates(
+                context.org_id, connector_ids=sorted(apps), pushdown=pushed, scan_cap=cap,
+                timeout_seconds=None if left is None else left + _SERVER_GRACE_SECONDS,
+                within=candidate_filters(context.row_scopes),
+            )
+            todo = [k.id for k in found.keys if k.id not in checked]
+            for start in range(0, len(todo), WINDOW):
+                chunk = todo[start:start + WINDOW]
+                checked.update(chunk)
+                if (await admit(graph_provider, context, chunk)).ids:
+                    return True
+            if not found.capped:
+                break
+            if cap >= PROBE_CANDIDATE_CEILING:
+                raise PartialMarkProbeUnfinished("ceiling")
+            cap = min(cap * RESCAN_GROWTH, PROBE_CANDIDATE_CEILING)
+    return False
 
 
 def _author_bounds(conditions: list[Condition], *, negated: bool = False) -> set[bool]:
