@@ -207,12 +207,24 @@ def test_a_page_too_long_to_parse_is_cut_between_words() -> None:
     assert transcript.html_text(page) == "Start"
 
 
-def test_a_private_key_the_cut_goes_through_is_left_out() -> None:
+@pytest.mark.parametrize(("label", "before_body"), [
+    ("PRIVATE KEY", ""),
+    ("PGP PRIVATE KEY BLOCK", "Comment: ----- generated -----\n\n"),
+    ("PRIVATE KEY", "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n"),
+    ("PRIVATE\u00a0KEY", ""),
+])
+def test_a_private_key_the_cut_goes_through_is_left_out(label: str, before_body: str) -> None:
     body = "\n".join(["q7Zk" * 16] * 20)
-    start, block = "<p>Start</p><pre>", f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+    start, block = "<p>Start</p><pre>", f"-----BEGIN {label}-----\n{before_body}{body}\n-----END {label}-----"
     for kept in (block.index(body) + 200, len(block) - 3):
         page = start + " " * (transcript.MAX_MARKUP - len(start) - kept) + block + "</pre>"
         assert transcript.html_text(page) == "Start"
+
+
+def test_a_key_block_that_ends_before_the_cut_does_not_take_the_text_after_it_away() -> None:
+    block = "-----BEGIN PRIVATE KEY-----\nq7Zk\n-----END PRIVATE KEY-----"
+    page = f"<pre>{block}\nAfter </pre>" + " " * transcript.MAX_MARKUP
+    assert transcript.html_text(page) == f"{block}\nAfter"
 
 
 @pytest.mark.parametrize("after_cut", [0, 3, 17, 25])

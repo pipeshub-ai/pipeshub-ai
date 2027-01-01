@@ -94,14 +94,33 @@ def test_the_scan_stops_at_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None
 
 @pytest.mark.parametrize("pattern", [
     'f"{e}"', r"f\"{e}\"", "x{s}", "{e<=1}", "a{}", "a{,x}", "[{e}]+", r"[\]{]e}", "[]{e]+}", "o{2}", "o{1,}", "o{,2}k",
-    r"\N{QUOTATION MARK}{e}", r"\{e}", "(?i)F\"{E}",
+    r"\N{QUOTATION MARK}{e}", r"\{e}", "(?i)F\"{E}", "(?# [)a{e}[]]", r"\(?#[{]e}",
 ])
 def test_a_pattern_finds_what_re_finds(pattern: str) -> None:
     """``regex`` reads ``"{e}`` as a fuzzy match; a brace in a code search is text."""
-    texts = ['log(f"{e}")', 'log(f"")', "x{s}", "x", "xs", "{e<=1}", "a{}", "a{,x}", "a", "e", "{", "]e}", "book", "ok", "k"]
+    texts = ['log(f"{e}")', 'log(f"")', "x{s}", "x", "xs", "{e<=1}", "a{}", "a{,x}", "a", "e", "{", "]e}", "book", "ok", "k",
+             "a]", "a{e}]", "(#{e}"]
     matcher = search._line_matcher(pattern)
     assert [(m.span() if (m := matcher.search(t)) else None) for t in texts] == [
         (m.span() if (m := re.search(pattern, t)) else None) for t in texts]
+
+
+@pytest.mark.parametrize("pattern", [
+    "a{10000000}", "a{10000000,}", "a{0,10000000}?", "(?:(?:a{100}){100}){100}", "(?=(b|a{10000000}))", "a{99999999999}",
+])
+async def test_a_regex_with_huge_repeat_counts_is_refused_before_it_is_compiled(
+    monkeypatch: pytest.MonkeyPatch, pattern: str,
+) -> None:
+    def compiled(_pattern: str) -> None:
+        raise AssertionError("compiled")
+
+    monkeypatch.setattr(search, "_line_matcher", compiled)
+    assert "repeat counts are too large" in (await _search("a", pattern))["error"]
+
+
+async def test_a_regex_with_ordinary_repeat_counts_is_searched() -> None:
+    out = await _search("foo(bar)\nother", r"fo{1,2}.{0,300}(?:b[a-z]{1,40}){1,20}\)")
+    assert [m["line"] for m in out["matches"]] == [1]
 
 
 async def test_an_invalid_regex_is_still_refused() -> None:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import re._parser as sre_parse
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -110,8 +111,14 @@ _MATCH_SECS = 10.0
 # catastrophic-backtracking shape. Only an early, clear refusal: other shapes
 # are as costly, and the time limits are what bound them.
 _NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]")
-# Group 1: what holds a brace that is not plain text (a named character, an escape, a set, a repeat count).
-_BRACE = re.compile(r"(\\N\{[^}]*\}|\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|\{(?:\d+(?:,\d*)?|,\d*)\})|\{", re.DOTALL)
+# The items a pattern may come to with its repeat counts multiplied out: ``regex`` can build a state per repetition,
+# and compiling has no time limit.
+_MAX_PATTERN_ITEMS = 5000
+_REPEATS = (sre_parse.MAX_REPEAT, sre_parse.MIN_REPEAT, sre_parse.POSSESSIVE_REPEAT)
+_REPEATS_TOO_MUCH = "the regex's repeat counts are too large; use smaller ones, or * or +"
+# Group 1: what holds a brace or bracket that is not plain text (a named character, an escape, a comment, a set, a repeat count).
+_BRACE = re.compile(
+    r"(\\N\{[^}]*\}|\\.|\(\?#(?:\\.|[^)\\])*\)|\[\^?\]?(?:\\.|[^\]\\])*\]|\{(?:\d+(?:,\d*)?|,\d*)\})|\{", re.DOTALL)
 _TOO_SLOW = ("Matching the pattern took too long, so some lines were not checked; use a simpler pattern or a "
              "narrower `path`.")
 _RECORD_FIELDS = ["_key", "orgId", "connectorId", "recordGroupId", "virtualRecordId",
@@ -135,6 +142,21 @@ def _line_matcher(pattern: str) -> regex.Pattern[str]:
     ``regex`` reads a brace after a character as fuzzy matching (``"{e}`` is a quote with any errors), where ``re``
     reads plain text, which source code is full of: such a brace is escaped, so the pattern means what it did."""
     return regex.compile(_BRACE.sub(lambda m: m.group(1) or r"\{", pattern))
+
+
+def _pattern_items(node: Any) -> int:  # noqa: ANN401 - a parsed pattern, or the argument of one of its items
+    """How many items a parsed pattern comes to with its repeat counts, nested ones too, multiplied out."""
+    if isinstance(node, sre_parse.SubPattern):
+        items = 0
+        for op, arg in node:
+            if op in _REPEATS:
+                low, high, body = arg
+                times = low if high == sre_parse.MAXREPEAT else high
+                items += max(1, times) * max(1, _pattern_items(body))
+            else:
+                items += 1 + _pattern_items(arg)
+        return items
+    return sum(map(_pattern_items, node)) if isinstance(node, (tuple, list)) else 0
 
 
 async def search_code_impl(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - the arguments of ``_search_code``
@@ -203,8 +225,12 @@ async def _search_code(
         if _NESTED_QUANTIFIER.search(pattern):
             return public_error("nested quantifiers like (a+)+ are not allowed; simplify the regex")
         try:
+            if _pattern_items(sre_parse.parse(pattern)) > _MAX_PATTERN_ITEMS:  # parsing does not expand a repeat
+                return public_error(_REPEATS_TOO_MUCH)
             re.compile(pattern)  # decides what is valid, and words the error
             matcher = _line_matcher(pattern)
+        except OverflowError:  # a count past what ``re`` can hold
+            return public_error(_REPEATS_TOO_MUCH)
         except (re.error, regex.error) as exc:
             return {"error": f"invalid regex: {exc}"}
     else:
