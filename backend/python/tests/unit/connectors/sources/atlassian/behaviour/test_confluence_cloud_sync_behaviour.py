@@ -7,6 +7,7 @@ in-memory fakes.
 """
 
 import asyncio
+import json
 import logging
 import re
 import time
@@ -180,7 +181,8 @@ class ContentSearch:
     When ``folders`` or ``blogposts`` is set, those searches get it instead. When ``indexed`` is
     set, a search narrowed to ``id in (...)`` gets the indexed items among those
     ids, less any a ``NOT (id in (...))`` filter clause names, or ``indexed``
-    itself if it is a response.
+    itself if it is a response. Archived items (``archived``) are found only by a search whose ``cqlcontext``
+    names the archived status, narrowed to ``id in (...)``, as Confluence holds current content only otherwise.
     """
 
     def __init__(self) -> None:
@@ -191,6 +193,7 @@ class ContentSearch:
         self.comments: list[dict[str, Any]] | httpx.Response | None = None
         self.attachments: list[dict[str, Any]] = []
         self.indexed: dict[str, dict[str, Any]] | httpx.Response | None = None
+        self.archived: dict[str, dict[str, Any]] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         q = AtlassianApiStub.query(request)
@@ -207,6 +210,9 @@ class ContentSearch:
                 return self.comments
             return json_response(search_page(self.comments or []))
         by_id = re.search(r"(?:^| AND )id in \(([^)]*)\)", cql)
+        if "archived" in (json.loads(q.get("cqlcontext") or "{}").get("contentStatuses") or []):
+            ids = [i.strip() for i in by_id.group(1).split(",")] if by_id else list(self.archived)
+            return json_response(search_page([self.archived[i] for i in ids if i in self.archived]))
         if self.indexed is not None and by_id:
             if isinstance(self.indexed, httpx.Response):
                 return self.indexed
@@ -1533,6 +1539,54 @@ class TestContentGoneFromSource:
         search.indexed = {"10": v1_page("10")}  # search never returns archived content
         await connector._sync_spaces_content([ENG])
         assert "11" in db.records, "a full sync keeps it too"
+
+    async def test_a_page_archived_before_the_first_sync_is_stored_with_its_access(
+        self, api, db, checkpoints, search
+    ) -> None:
+        db.add_user("acc-ana", "ana@acme.com")
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([v1_page("10")])}  # the search never returns archived content
+        search.archived = {"11": v1_page("11")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        api.on("GET", f"{V1}/content/11/restriction", read_restricted_to("acc-ana"))
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_spaces_content([ENG])
+
+        assert {"10", "11"} <= set(db.records), "a full sync stores what it keeps"
+        assert db.records["11"].access_rule == AccessRule.RESTRICTED, "its restrictions are read as a current page's"
+        assert {p.email for p in db.record_permissions["11"]} == {"ana@acme.com"}
+        archived_reads = [q for q in search.queries if "archived" in q.get("cqlcontext", "")]
+        assert len(archived_reads) == 1 and re.search(r"id in \(11\)", archived_reads[0]["cql"]), (
+            "one search by id for the archived pages, not a read per page")
+        self._hold_checkpoint_at_old_value(checkpoints)
+        search.queries.clear()
+        await connector._sync_spaces_content([ENG])
+        assert not [q for q in search.queries if "archived" in q.get("cqlcontext", "")], "a stored page is not read again"
+
+    async def test_an_archived_page_the_search_does_not_return_is_asked_for_again_only_a_day_later(
+        self, api, db, checkpoints, search
+    ) -> None:
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([v1_page("10")])}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_spaces_content([ENG])
+        assert "11" not in db.records, "the filters or the account leave it out of the search"
+
+        def archived_reads() -> int:
+            return sum(1 for q in search.queries if "archived" in q.get("cqlcontext", ""))
+
+        search.queries.clear()
+        await connector._sync_spaces_content([ENG])
+        assert archived_reads() == 0
+        key = next(k for k in checkpoints.sync_points if "unstored-archived" in k)
+        checkpoints.sync_points[key]["at"] -= 2 * 24 * 3600
+        await connector._sync_spaces_content([ENG])
+        assert archived_reads() == 1
 
     async def test_a_failed_delete_holds_the_checkpoint_and_the_next_incremental_sync_finishes_it(
         self, api, db, checkpoints, search

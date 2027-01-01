@@ -2465,7 +2465,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _sync_content(
         self, space_key: str, record_type: RecordType, *, defer_checkpoint: bool = False,
-        within_ids: list[str] | None = None,
+        within_ids: list[str] | None = None, archived: bool = False,
     ) -> ContentListing:
         """
         Unified sync for pages and blogposts from Confluence using v1 API.
@@ -2481,6 +2481,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 once the space's removals have succeeded.
             within_ids: Sync only these items, whatever their last modified time,
                 still within the sync filters; the checkpoint is neither read nor moved.
+            archived: Read archived pages (with ``within_ids``): the search holds current content only otherwise.
 
         Returns:
             What the listing read, for removing records the source no longer has.
@@ -2604,6 +2605,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         sort_order="asc",
                         expand=CONTENT_EXPAND_PARAMS,
                         within_ids=within_ids,
+                        content_statuses=["archived"] if archived else None,
                     )
                 else:  # CONFLUENCE_BLOGPOST
                     response = await datasource.get_blogposts_v1(
@@ -3437,6 +3439,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         settled = True
         if not listing.full:
             settled, recovered = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing)
+        # The search never returns an archived page, so a full listing (the first sync's too) stores none by itself.
+        archived_ok, archived_synced = await self._sync_listed_but_not_stored(
+            space, record_type, existing, stored, listing, archived=True,
+        )
+        settled, recovered = settled and archived_ok, recovered | archived_synced
         # After the recovery, so a page brought back in this sync is stated in it too.
         settled = await self._store_content_states(space, stored, existing, recovered) and settled
         if listing.full:
@@ -3608,8 +3615,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         existing: dict[str, str],
         stored: list[Record],
         listing: ContentListing,
+        *,
+        archived: bool = False,
     ) -> tuple[bool, set[str]]:
-        """Sync current items the space lists that are not stored, whatever their last modified time.
+        """Sync current items (``archived``: archived ones) the space lists that are not stored, whatever their last
+        modified time.
 
         An item removed because the account lost sight of it comes back here once
         the account can see it again: regaining access does not change its last
@@ -3619,14 +3629,21 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         Items the search did not return (left out by the filters, or placeholder
         ancestors) are searched again once a day or when the filters change, not every run.
+        Archived pages are read by id in the same chunks, with the search told to hold archived content: the listing
+        is the only place they show, and a full sync keeps them once stored.
         """
+        wanted = "archived" if archived else "current"
         # One this connector put in the trash is not held: the write here is what takes it out again.
         stored_ids = {r.external_record_id for r in stored if not in_connector_trash(r)}
         unstored = {
             item_id for item_id, status in existing.items()
-            if status == "current" and item_id not in stored_ids and item_id not in listing.seen
+            if status == wanted and item_id not in stored_ids and item_id not in listing.seen
         }
-        key = generate_record_sync_point_key(RecordType.WEBPAGE.value, "unstored", f"{record_type.value}/{space.short_name}")
+        if not unstored:
+            return True, set()
+        # Each kind remembers what the search did not return apart, so one run never drops the other's ids.
+        kind = "unstored-archived" if archived else "unstored"
+        key = generate_record_sync_point_key(RecordType.WEBPAGE.value, kind, f"{record_type.value}/{space.short_name}")
         filters_tag = hashlib.sha256(
             json.dumps(self._content_filter_kwargs(record_type), sort_keys=True, default=str).encode()
         ).hexdigest()
@@ -3646,7 +3663,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         synced: set[str] = set()
         for start in range(0, len(unseen), ID_SEARCH_CHUNK):
             chunk = unseen[start:start + ID_SEARCH_CHUNK]
-            result = await self._sync_content(space.short_name, record_type, defer_checkpoint=True, within_ids=chunk)
+            result = await self._sync_content(
+                space.short_name, record_type, defer_checkpoint=True, within_ids=chunk, archived=archived,
+            )
             complete = complete and result.complete
             synced |= set(result.seen) & set(chunk)
             if result.complete:

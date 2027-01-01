@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime, timedelta
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Union
@@ -2963,7 +2964,8 @@ class ConfluenceDataSource:
         cursor: Optional[str] = None,
         limit: Optional[int] = None,
         time_offset_hours: int = 0,
-        headers: Optional[Dict[str, Any]] = None
+        headers: Optional[Dict[str, Any]] = None,
+        content_statuses: list[str] | None = None,
     ) -> HTTPResponse:
         """Fetch pages using v1 content-search API with time-based filtering.
 
@@ -3067,6 +3069,10 @@ class ConfluenceDataSource:
             cql_query += f" order by {order_by} {sort_order}"
 
         _query["cql"] = cql_query
+        if content_statuses:
+            # The search holds current content only unless its context names other statuses (cqlcontext
+            # ``contentStatuses``): an archived page is found only so.
+            _query["cqlcontext"] = json.dumps({"contentStatuses": list(content_statuses)}, separators=(",", ":"))
 
         # Add pagination parameters (prefer cursor if both are provided)
         if cursor is not None:
