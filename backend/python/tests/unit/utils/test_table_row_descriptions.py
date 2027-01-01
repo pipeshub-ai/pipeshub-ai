@@ -246,6 +246,47 @@ async def test_unknown_headers_align_the_first_call_by_key_past_the_header_row()
     assert model.calls == [("combined", 50), ("rows", 50), ("rows", 21)]
 
 
+class _TakesRowOneForAHeader(FakeTableModel):
+    """Calls row 1 a header and leaves it undescribed, as the prompt asks, unless told that no row is a header."""
+
+    def __init__(self) -> None:
+        super().__init__(lambda _k, _i, _n: "ok" if self.header_row_count == 0 else "skip:0")
+        self.told_no_header: list[bool] = []
+
+    async def ainvoke(self, messages: list, **kwargs: object) -> object:
+        told = "None of the rows above is a header row" in messages[-1].content
+        self.told_no_header.append(told)
+        self.header_row_count = 0 if told else 1
+        return await super().ainvoke(messages, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_the_only_row_of_a_table_is_described_not_taken_for_a_header(caplog: pytest.LogCaptureFixture) -> None:
+    """The only row is always data, so a model must not be left to skip it as a header."""
+    caplog.set_level(logging.WARNING)
+    model = _TakesRowOneForAHeader()
+
+    result = await enrich(model, make_rows(1), known=None)
+
+    assert result.header_row_count == 0
+    assert result.descriptions == ["desc of REG0"]
+    assert not result.degraded
+    assert model.calls == [("combined", 1)]
+    assert not any("Table row batch degraded" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_a_table_of_two_rows_still_lets_the_model_decide_the_header() -> None:
+    model = _TakesRowOneForAHeader()
+
+    result = await enrich(model, [HEAD, *make_rows(1)], known=None)
+
+    assert model.told_no_header == [False]
+    assert result.header_row_count == 1
+    assert result.descriptions == ["desc of REG0"]
+    assert not result.degraded
+
+
 # ---------------------------------------------------------------------------------------------------------
 # Adaptive split and its cost
 # ---------------------------------------------------------------------------------------------------------

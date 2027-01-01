@@ -901,6 +901,10 @@ async def enrich_table_grid(
     else:
         header_rows = 0
         send_rows = rows
+        if len(rows) == 1:
+            # The only row is always kept as data (below), so the prompt says it is no header:
+            # a model that took it for one would leave it undescribed, as it is told to.
+            known_headers = []
 
     first_batch = send_rows[:batch_size]
 

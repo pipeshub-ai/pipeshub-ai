@@ -785,7 +785,22 @@ class CSVParser:
 
                     return parsed_response
 
-            # Fallback: assume single-row headers exist if LLM fails
+                # The call worked, but only a high-confidence answer is used.
+                logger.warning(
+                    "Header detection answer was not high confidence, defaulting to no headers",
+                    extra={
+                        "has_headers": parsed_response.has_headers,
+                        "num_header_rows": parsed_response.num_header_rows,
+                    },
+                )
+                return CSVHeaderDetection(
+                    has_headers=False,
+                    num_header_rows=0,
+                    confidence="low",
+                    reasoning="LLM answer was not high confidence, defaulting to no headers"
+                )
+
+            # Fallback: treat the table as having no headers when the LLM gave no usable answer
             logger.warning("Header detection LLM call failed, defaulting to no headers")
             return CSVHeaderDetection(
                 has_headers=False,
