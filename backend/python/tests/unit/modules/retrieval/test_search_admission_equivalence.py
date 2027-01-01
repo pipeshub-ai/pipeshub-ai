@@ -1160,3 +1160,53 @@ async def test_a_record_whose_enumerated_copy_is_denied_is_admitted_by_its_reada
     finally:
         for patcher in service._patches:
             patcher.stop()
+
+
+def _plain_with_hits(seed: int) -> bool:
+    _, req = _world(seed)
+    return _has_hits(seed) and not req.publications and not req.delegated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", [s for s in FIXED if _plain_with_hits(s)][:5])
+async def test_the_deeper_read_keeps_the_admission_the_review_bound_is_only_what_is_handed_over(
+    service: Any, seed: int,  # noqa: ANN401
+) -> None:
+    """Under a narrowing no row holds, only what a review is handed is held to the first hits: the search's deeper read
+    for source variety checks its own candidates with the admission itself, so a record only it finds can be admitted."""
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    world, req = _world(seed)
+    _install(service, world, req, [])
+    deeper: list[Any] = []
+
+    async def candidates(*_a: Any, **kw: Any) -> tuple[list, dict]:  # noqa: ANN401
+        deeper.append(kw.get("admission"))
+        return [], {}
+
+    diversity = MagicMock()
+    diversity.fetch_limit = lambda limit: limit + 10
+    service._diversity_candidates = candidates
+    try:
+        groups = _filters(req)
+        if req.group:
+            groups["recordGroups"] = [req.group]
+        if req.entity_vrids is not None:
+            groups["entityFilters"] = {"ids": ["e1"]}
+        sink: list[Any] = []
+        narrowing = VectorNarrowing(key="metadata.blockType", values=["record_summary"])
+        with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)), \
+                patch.object(mod, "active_source_diversity", lambda **_: diversity), \
+                patch.object(mod, "_vary_sources", lambda _d, hits, records, _p: (hits, records, None)):
+            result = await service.search_with_filters(
+                queries=["q"], user_id="u", org_id=ORG, filter_groups=groups or None, limit=20,
+                virtual_record_ids_from_tool=list(req.caller_vrids) if req.caller_vrids is not None else None,
+                time_range=req.time_range, admission_sink=sink, knowledge_search=True,
+            )
+        hits = {r["metadata"]["virtualRecordId"] for r in result.get("searchResults", [])}
+        assert deeper, f"seed={seed}: the deeper read did not run"
+        assert deeper[0].unchecked_narrowing and deeper[0].narrowed_vrids is None, f"seed={seed}"
+        assert len(sink) == 1 and sink[0].narrowed_vrids == frozenset(hits), f"seed={seed}"
+    finally:
+        for patcher in service._patches:
+            patcher.stop()

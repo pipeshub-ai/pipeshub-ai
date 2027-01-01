@@ -2569,11 +2569,11 @@ class RetrievalService:
                     )
 
             # A search that found nothing still admitted its scope: a review may name a record it would admit.
-            # From here on the admission answers for others than the search itself: held to the hits it admitted, when
-            # a narrowing no access-check row can show bounds what else it may admit.
-            admission = admission.handed_over(_hit_vrids(search_results))
+            # What a review is handed is held to the hits the search admitted, when a narrowing no access-check row can
+            # show bounds what else it may admit. The search's own later checks (a deeper read) keep the admission itself.
+            handed = admission.handed_over(_hit_vrids(search_results))
             if admission_sink is not None:
-                admission_sink.append(admission)
+                admission_sink.append(handed)
             if not search_results:
                 self.logger.debug("No search results found")
                 return empty(NO_RELEVANT_DOCUMENTS_MESSAGE, Status.EMPTY_RESPONSE)
@@ -2581,7 +2581,7 @@ class RetrievalService:
             under_chunks = _narrowing is not None or (_chunk_sink is not None and _chunk_sink.get("narrowing") is not None)
             # Only the hits this search admitted: a point the store returned outside its own filter is not one.
             review = self._start_review(
-                admission,
+                handed,
                 [h for h in search_results if isinstance(h, dict) and hit_record_id(h) in accessible_virtual_id_to_record_id],
                 call_id, review_clock(),
                 not_after=_deadline if under_chunks else None,

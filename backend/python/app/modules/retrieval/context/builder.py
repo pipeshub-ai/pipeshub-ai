@@ -15,6 +15,7 @@ neighbours are added as without a plan.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -27,9 +28,12 @@ from app.utils.chat_helpers import (
     enrich_records_with_address_links,
     enrich_records_with_graph_context,
     enrich_virtual_record_id_to_result_with_fk_children,
+    folders_named,
     get_flattened_results,
     keep_record_text_inside_connection,
 )
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Mapping
@@ -74,6 +78,23 @@ def withholding(
         return {rid for rid in kept if (vrid_of or {}).get(rid) not in withheld}
 
     return _admit
+
+
+async def keep_locations_not_withheld(records: Iterable[Any], admit: AdmitIds) -> None:
+    """Takes the ``Location`` line out of each record's text that names a parent ``admit`` leaves out (a record the review
+    withheld); a folder stays. When that cannot be told, no such line stays."""
+    located = [r for r in records if isinstance(r, dict) and folders_named(r.get("context_metadata"))]
+    if not located:
+        return
+    try:
+        kept = await admit({i for r in located for i in folders_named(r["context_metadata"])})
+    except Exception as exc:
+        logger.warning("context.location_withheld_check_unavailable", extra={"error_class": type(exc).__name__})
+        kept = set()
+    for record in located:
+        record["context_metadata"] = "\n".join(
+            line for line in record["context_metadata"].split("\n") if kept is None or folders_named(line) <= kept
+        )
 
 
 class KnowledgeContextBuilder:
@@ -194,6 +215,8 @@ class KnowledgeContextBuilder:
             admit_ids=admit_ids,
         )
         await keep_shown_locations(self._choice, records.values())
+        if withheld:
+            await keep_locations_not_withheld(records.values(), withholding(None, withheld, self._graph_provider))
         if selection is not None and evidence is not None and evidence.evidence_tokens is not None:
             # Enrichment appended related tables and record headers past the first cut: the budget holds for what is shown.
             selection.units = ranked

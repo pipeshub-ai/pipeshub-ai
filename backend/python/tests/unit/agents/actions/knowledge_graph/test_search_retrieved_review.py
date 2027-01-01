@@ -654,3 +654,59 @@ class TestAFailedSecondSearchKeepsTheMatchesOutsideTheDates:
         assert "r-o_ok" in text
         assert DEFAULT_REVIEW_NOTICE in text
         assert "r-v0" not in text
+
+
+class TestALocationNamesNoParentTheReviewLeftOut:
+    @staticmethod
+    async def _located(records: dict[str, Any], admit: Any) -> dict[str, Any]:  # noqa: ANN401
+        from app.modules.retrieval.context.builder import keep_locations_not_withheld
+
+        await keep_locations_not_withheld(records.values(), admit)
+        return records
+
+    @staticmethod
+    def _records() -> dict[str, Any]:
+        return {
+            "va": {"context_metadata": "Record ID: r-a\nLocation: Parent B (Record ID: r-b)\nName: A"},
+            "vc": {"context_metadata": "Record ID: r-c\nLocation: Docs (Record Group ID: g-1)\nName: C"},
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_withheld_parent_leaves_the_location_and_a_folder_stays(self) -> None:
+        from app.modules.retrieval.context.builder import withholding
+
+        graph = AsyncMock()
+        graph.get_virtual_record_ids_for_record_ids = AsyncMock(return_value={"r-b": "vb"})
+        records = await self._located(self._records(), withholding(None, frozenset({"vb"}), graph))
+        assert "r-b" not in records["va"]["context_metadata"] and "Name: A" in records["va"]["context_metadata"]
+        assert "Location: Docs (Record Group ID: g-1)" in records["vc"]["context_metadata"]
+
+    @pytest.mark.asyncio
+    async def test_when_the_ids_cannot_be_resolved_no_location_stays(self) -> None:
+        from app.modules.retrieval.context.builder import withholding
+
+        graph = AsyncMock()
+        graph.get_virtual_record_ids_for_record_ids = AsyncMock(side_effect=RuntimeError("down"))
+        records = await self._located(self._records(), withholding(None, frozenset({"vb"}), graph))
+        assert all("Location:" not in r["context_metadata"] for r in records.values())
+
+    @pytest.mark.asyncio
+    async def test_the_search_drops_the_location_naming_a_record_the_review_left_out(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from tests.support.retrieved_review_world import flatten_world
+
+        async def located(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+            units = await flatten_world(*args, **kwargs)
+            vr_map = args[4]
+            if "v0" in vr_map:
+                vr_map["v0"]["context_metadata"] += "\nLocation: Old plan (Record ID: r-old)"
+            return units
+
+        install(monkeypatch, keep_all_but("v_old"))
+        state = search_state(world())
+        _resolving(state, {"r-v0": "v0", "r-old": "v_old"})
+        with Rendering(), patch(f"{BUILDER}.get_flattened_results", side_effect=located):
+            text = await execute_search(state, "q")
+        assert "Record ID: r-v0" in text
+        assert "r-old" not in text
