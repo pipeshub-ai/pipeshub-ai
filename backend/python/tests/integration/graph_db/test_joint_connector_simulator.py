@@ -237,7 +237,7 @@ async def test_linear_state_and_label_filter_with_text(org: Org, monkeypatch: py
              "description": f"Seen near the dock: {PHRASE}." if phrase else "Nothing of note."}
             for n, (state, labelled, phrase) in enumerate(seeded)]
     done = await sim.call("POST", "/_sim/linear/ops", ops)
-    team_id = done[0]["id"] if isinstance(done, list) else done["done"][0]["id"]
+    team_id = done["results"][0]["id"]
     served = (await gql("query($t: String!) { team(id: $t) { issues(first: 100) { nodes { id title state { name }"
                         " labels { nodes { name } } } } } }", {"t": team_id}))["team"]["issues"]["nodes"]
     assert len(served) == len(seeded), served
