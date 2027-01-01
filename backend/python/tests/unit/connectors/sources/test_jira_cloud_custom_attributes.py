@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.definition import AttributeDefinition, Visibility
 from tests.support.config_double import bridge_cas
@@ -103,7 +104,7 @@ def _unconfirmed(stored: tuple[AttributeDefinition, ...], before: tuple[Attribut
 def values_written(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.models import entities
 
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
 
 
 @pytest.mark.asyncio
@@ -112,6 +113,17 @@ async def test_until_values_are_written_the_fields_are_registered_but_no_issue_s
     connector = _connector(_make_mock_response(200, FIELD_LIST))
     await connector._load_attribute_fields()
     assert await _labels(connector) == {"Story point estimate", "Support level"}
+    assert connector._attribute_fields == {}
+    assert "customfield_10050" not in connector._issue_search_fields("10000")
+
+
+@pytest.mark.asyncio
+async def test_every_other_connector_on_the_writers_list_leaves_jira_fields_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.models import entities
+
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset(Connectors) - {Connectors.JIRA})
+    connector = _connector(_make_mock_response(200, FIELD_LIST))
+    await connector._load_attribute_fields()
     assert connector._attribute_fields == {}
     assert "customfield_10050" not in connector._issue_search_fields("10000")
 

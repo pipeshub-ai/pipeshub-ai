@@ -59,7 +59,7 @@ def _ticket(key: str, values: dict[str, Any] | None, updated: int = 1_700_000_00
 
 @pytest.fixture
 def claims_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
 
 
@@ -88,7 +88,7 @@ async def test_chunk_one_is_written_for_the_batch_at_the_version_jira_gave_the_r
 
 @pytest.mark.asyncio
 async def test_nothing_is_written_while_the_release_does_not_write_claims(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     connector = await _loaded()
     await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8})])
     connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
@@ -196,7 +196,7 @@ async def test_a_reindex_in_claims_mode_leaves_the_issue_changed_for_the_sync_th
         monkeypatch: pytest.MonkeyPatch, claims: bool, stored_values: dict[str, Any] | None) -> None:
     """A reindex writes no claims: storing its read's time would make them stale and the next sync skip the issue. That
     holds when no claim write has landed yet (no stored map): the next sync must still read it and write them."""
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", claims)
     connector = rc._connector()
     rc._stored_below(connector, {})
@@ -217,7 +217,7 @@ async def test_a_reindex_in_claims_mode_leaves_the_issue_changed_for_the_sync_th
 
 def test_in_claims_mode_the_upsert_records_the_source_version_and_leaves_the_map_to_the_claim_writer(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     base = _ticket("t1", {"k": 1}, updated=42).to_arango_base_record()
     assert "sourceAttributes" not in base
