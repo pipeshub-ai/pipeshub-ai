@@ -148,6 +148,7 @@ def _ticket(w: World, name: str) -> TicketRecord:
     return TicketRecord(
         id=w.rid(name), org_id=w.org, external_record_id=f"{repo}/issues/{name}", record_name=f"{name} issue",
         origin=OriginTypes.CONNECTOR, connector_name=Connectors.GITHUB, connector_id=w.app, version=1,
+        external_record_group_id=f"{repo}-work-items",  # as the issue sweep files it (github_teams.issues)
         external_revision_id=f"rev-{name}", source_created_at=VERSION - 1000, source_updated_at=VERSION,
         source_version=VERSION, weburl=f"https://example.test/{name}", extraction_status=ProgressStatus.COMPLETED.value,
         indexing_status=ProgressStatus.COMPLETED.value, record_type=RecordType.TICKET, status="OPEN",
@@ -363,13 +364,12 @@ async def test_off_the_list_its_keys_read_unknown_never_as_the_stored_values(
     _free_of_hidden(text)
 
 
-@pytest.mark.xfail(strict=True, reason="the record query applies a key to every record of its connector; a label key "
-                                       "names one repository, so issues of other repositories read as holding none")
 async def test_issues_of_another_repository_are_outside_a_repository_s_label_key(world: World, ask: Any) -> None:  # noqa: ANN401
     """d (acme/payroll) and f (acme/quiet) hold no value for Labels (acme/web) because it is not their repository's
     field, not because they lack a label: neither a ``missing`` match nor an unknown."""
     key = world.key(101)
     ok, text = await ask(where=[{"field": key, "missing": True}], limit=0)
-    assert ok and text.splitlines()[0] == "Total: 0 matching records you can open (exact)", text
+    assert ok and "Total: 0 matching records you can open (exact)" in text.splitlines()[:2], text
     ok, text = await ask(group_by={"field": key})
-    assert ok and "d issue" not in text and "f issue" not in text, text
+    # They are grouped as outside the key, never as holding no label.
+    assert ok and f"- ({key} does not apply): 2 (exact)" in text and f"(no {key})" not in text, text
