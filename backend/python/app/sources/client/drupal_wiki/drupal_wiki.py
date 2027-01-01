@@ -16,6 +16,7 @@ from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
 from app.utils.error_class import error_text
+from app.utils.log_redaction import REDACTED, redact_secrets_in_text
 from app.utils.url_fetcher import vetted_addresses
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -85,6 +86,17 @@ _HTML_TITLE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL
 _HTML_NOISE = re.compile(r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
 _TAG = re.compile(r"<[^>]+>")
 _WHITESPACE = re.compile(r"\s+")
+# A personal access token as the wiki shows it, echoed without "Bearer" before it.
+_ACCESS_TOKEN = re.compile(r"(?<![A-Za-z0-9])pat:[^\s'\",;<>]{8,}")
+
+
+def _masked(text: str) -> str:
+    """One text of an answer without the credentials it echoes.
+
+    Each text on its own, before they are joined: in ``INVALID_TOKEN: The token expired`` the
+    filter would take the code for a name and hide the first word of the reason as its value.
+    """
+    return _ACCESS_TOKEN.sub(REDACTED, redact_secrets_in_text(_WHITESPACE.sub(" ", text)))
 
 
 def _clean(text: str) -> str:
@@ -103,18 +115,18 @@ def problem_reason(body: object) -> str:
         first = errors[0]
         extensions = first.get("extensions")
         code = extensions.get("code") or extensions.get("classification") if isinstance(extensions, dict) else None
-        message = first.get("message")
+        texts = [first.get("message")]
     else:
         error = body.get("error")
         # Another server at the wiki's address, or a proxy, can nest its reason: {"error": {"code", "message"}}.
         nested = error if isinstance(error, dict) else None
         code = body.get("errorCode") or (error if nested is None else nested.get("code"))
         title, detail = body.get("title"), body.get("detail")
-        message = detail if detail else title
         if title and detail and str(title) not in str(detail):
-            message = f"{title}: {detail}"
-        message = message or (nested or {}).get("message") or body.get("message")
-    parts = [str(part) for part in (code, message) if part not in (None, "")]
+            texts = [title, detail]
+        else:
+            texts = [detail or title or (nested or {}).get("message") or body.get("message")]
+    parts = [_masked(str(part)) for part in (code, *texts) if part not in (None, "")]
     return _clean(": ".join(parts)) if parts else ""
 
 
@@ -130,8 +142,8 @@ def text_reason(text: object) -> str:
             return f"broken JSON, {len(text)} characters"
     title = _HTML_TITLE.search(text)
     if title and title.group(1).strip():
-        return _clean(title.group(1))
-    return _clean(_TAG.sub(" ", _HTML_NOISE.sub(" ", text)))
+        return _clean(_masked(title.group(1)))
+    return _clean(_masked(_TAG.sub(" ", _HTML_NOISE.sub(" ", text))))
 
 
 def describe_response(response: object) -> str:

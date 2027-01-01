@@ -240,10 +240,13 @@ def create_fetch_url_tool(
             # The hint is for the model; `error` is what the step card shows people. An error that says what to do
             # next (a spent allowance: stop fetching) keeps its own hint.
             answer = _site_answer(e)
-            times = refusals.count(url, answer)
+            # A short link's host did not refuse what the site it leads to refused.
+            refused_url = answer.page_url or url
+            times = refusals.count(refused_url, answer)
             if times is None:
                 return json.dumps({"hint": _URL_FALLBACK_HINT, **e.to_tool_payload()})
-            payload = {"hint": HostRefusals.hint(url, answer, times), **e.to_tool_payload(), "refused_by_host": times}
+            hint = HostRefusals.hint(refused_url, answer, times)
+            payload = {"hint": hint, **e.to_tool_payload(), "refused_by_host": times}
             if times >= REFUSALS_BEFORE_STOP:
                 payload["retryable"] = False
             return json.dumps(payload)

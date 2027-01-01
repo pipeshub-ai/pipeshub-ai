@@ -126,6 +126,20 @@ async def test_a_site_that_refuses_the_real_fetch_service_is_counted(fake_web: F
     assert missing["error_type"] == "upstream_error" and "refused_by_host" not in missing
 
 
+async def test_a_refusal_after_a_redirect_counts_for_the_host_that_refused(fake_web: FakeWeb) -> None:
+    for link, page in (("1", "one.test/a"), ("2", "two.test/a"), ("3", "one.test/b")):
+        fake_web.redirect(f"http://short.test/{link}", f"http://{page}")
+        fake_web.add(f"http://{page}", Page(status=403, body=b"no"))
+    tool = _service_tool(BuiltinFetcher())
+    for link in ("1", "2"):
+        payload = await _read(tool, f"http://short.test/{link}")
+        assert payload["refused_by_host"] == 1 and "Stop calling it" not in str(payload["hint"])
+    again = await _read(tool, "http://short.test/3")
+    assert again["refused_by_host"] == 2 and again["retryable"] is False
+    assert "one.test refuses this reader: it has refused 2 requests" in str(again["hint"])
+    assert "short.test" not in str(again["hint"])
+
+
 async def test_a_rate_limit_through_the_service_is_named_as_one() -> None:
     tool = _service_tool(FailingFetcher("builtin", 429))
     first = await _read(tool, "https://docs.example.com/a")

@@ -40,6 +40,8 @@ class WebError(Exception):
         # About one page (the site refused it, rate limited it), not about the source that read it:
         # such a failure never makes the source sit out other pages.
         self.page_level = False
+        # Where the page answered, when the site itself did: after a redirect, not the address asked for.
+        self.page_url: str | None = None
 
     @property
     def retryable(self) -> bool:
