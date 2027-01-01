@@ -111,7 +111,10 @@ from app.modules.indexing.copy_checksum import (
 )
 from app.modules.indexing.deleted_org import org_deleted
 from app.modules.indexing.duplicate_reconcile import (
+    RECONCILE_INLINE_LIMIT_S,
+    RECONCILE_SLICE_S,
     DuplicateReconciler,
+    OwnPromotion,
     clear_pending_reconcile,
     read_reconcile_token,
     rearm_failed_reconcile,
@@ -324,6 +327,7 @@ if TYPE_CHECKING:
 
 RECONCILE_ATTEMPTS = 2
 RECONCILE_RETRY_DELAY_SECONDS = 1.0
+COPY_READS_AT_ONCE = 16
 
 
 async def _no_copies(_record_id: str, _virtual_record_id: str | None) -> bool:
@@ -1313,6 +1317,7 @@ class RecordEventHandler(BaseEventService):
         self,
         record_id: str,
         virtual_record_id: str | None,
+        own: OwnPromotion | None = None,
     ) -> None:
         """Reconcile the primary's promoted duplicates and clear its
         ``duplicateReconcilePending`` flag once every sibling has its taxonomy.
@@ -1320,22 +1325,30 @@ class RecordEventHandler(BaseEventService):
         The flag is set by the promotion write itself (both providers), so no
         crash between promotion and copy can lose it; an attempt that fails
         leaves it for ``retry_pending_duplicate_reconciles`` in stale-record
-        recovery.
+        recovery, and so does one that runs out of time. Neither fails the
+        delivery: the record is indexed, and a redelivery would start over.
         """
-        # The arm token this reconcile starts from: a promotion made meanwhile keeps its flag.
-        token = await read_reconcile_token(self.event_processor.graph_provider, record_id)
-        for attempt in range(RECONCILE_ATTEMPTS):
-            if attempt:
-                await asyncio.sleep(RECONCILE_RETRY_DELAY_SECONDS)
-            if await self._reconcile_promoted_duplicates(record_id, virtual_record_id):
-                try:
-                    await clear_pending_reconcile(self.event_processor.graph_provider, record_id, token)
-                except Exception as e:
-                    # Only costs one redundant reconcile on the next event.
-                    self.logger.warning(
-                        "Could not clear the reconcile flag on record %s: %s", record_id, error_text(e),
-                    )
-                return
+        try:
+            async with asyncio.timeout(RECONCILE_INLINE_LIMIT_S):
+                # The arm token this reconcile starts from: a promotion made meanwhile keeps its flag.
+                token = own.token if own else await read_reconcile_token(self.event_processor.graph_provider, record_id)
+                for attempt in range(RECONCILE_ATTEMPTS):
+                    if attempt:
+                        await asyncio.sleep(RECONCILE_RETRY_DELAY_SECONDS)
+                    done = await self._reconcile_promoted_duplicates(record_id, virtual_record_id, own.copy_ids if own else None)
+                    if done is None:
+                        break
+                    if done:
+                        try:
+                            await clear_pending_reconcile(self.event_processor.graph_provider, record_id, token)
+                        except Exception as e:
+                            # Only costs one redundant reconcile on the next event.
+                            self.logger.warning(
+                                "Could not clear the reconcile flag on record %s: %s", record_id, error_text(e),
+                            )
+                        return
+        except Exception as e:
+            self.logger.warning("The duplicates of record %s were not all reconciled: %s", record_id, type(e).__name__)
         if await rearm_failed_reconcile(self.event_processor.graph_provider, self.logger, record_id):
             self.logger.warning(
                 "Duplicates of record %s still need reconciling; left pending for the recovery retry",
@@ -1346,7 +1359,8 @@ class RecordEventHandler(BaseEventService):
         self,
         record_id: str,
         virtual_record_id: str | None,
-    ) -> bool:
+        only: frozenset[str] | None = None,
+    ) -> bool | None:
         """Copy taxonomy edges and entities-collection state to duplicates
         that were parked QUEUED while this record indexed, now that
         ``update_queued_duplicates_status`` has promoted them.
@@ -1359,7 +1373,8 @@ class RecordEventHandler(BaseEventService):
         finished — this fills in the taxonomy-edge copy and entities-vector
         sync that path was missing.
 
-        Idempotent; returns whether every sibling was reconciled. See
+        Idempotent; returns whether every sibling (``only``: every one of those) was reconciled, None when the time
+        ran out first. See
         ``DuplicateReconciler``, which the stale-record recovery loop also
         uses to retry a reconcile left pending.
         """
@@ -1368,7 +1383,7 @@ class RecordEventHandler(BaseEventService):
             sink=getattr(self.event_processor, "sink_orchestrator", None),
             sync_vector_membership=self.event_processor.sync_vector_membership,
             logger=self.logger,
-        ).reconcile(record_id, virtual_record_id)
+        ).reconcile(record_id, virtual_record_id, only=only, budget_s=RECONCILE_SLICE_S)
 
     async def _switch_off_again(self, record_id: str, record: dict) -> None:
         """Automatic indexing is off for a record the rebuild claimed, and its own run must see that: a rebuild does not index newer content."""
@@ -1863,9 +1878,11 @@ class RecordEventHandler(BaseEventService):
         try:
             keys = copy_ids if copy_ids is not None else await graph_provider.get_records_by_virtual_record_id(virtual_record_id) or []
             scopes = set()
-            for key in keys:
-                if key and key != record_id:
-                    copy = await graph_provider.get_document(key, CollectionNames.RECORDS.value)
+            keys = [key for key in keys if key and key != record_id]
+            for start in range(0, len(keys), COPY_READS_AT_ONCE):
+                for copy in await asyncio.gather(*(
+                    graph_provider.get_document(key, CollectionNames.RECORDS.value) for key in keys[start:start + COPY_READS_AT_ONCE]
+                )):
                     scope = edge_build_trigger.publishable_scope(copy)
                     if scope is not None:
                         scopes.add(scope)

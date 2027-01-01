@@ -621,7 +621,7 @@ class TestTheCountRuleOfEveryRevisionWriter:
             ("models/record_metadata.py", "<module>"): (1, "a field list"),
             ("connectors/core/base/data_processor/data_source_entities_processor.py", "DataSourceEntitiesProcessor.drop_indexed_copies"): (1, "cleared together with the page count, as the record leaves its copy"),
             ("modules/artifacts/retention.py", "_held_revs"): (1, "a read"),
-            ("modules/indexing/duplicate_reconcile.py", "DuplicateReconciler.reconcile"): (3, "a match condition, a check that both records have one, and the fence of the copy; no write of it"),
+            ("modules/indexing/duplicate_reconcile.py", "DuplicateReconciler._reconcile_copy"): (3, "a match condition, a check that both records have one, and the fence of the copy; no write of it"),
             ("modules/indexing/embed_resume.py", "<module>"): (1, "a point field name"),
             ("modules/retrieval/record_query/engine.py", "<module>"): (1, "a field list the record query reads"),
             ("modules/indexing/replaced_content.py", "without_a_copy"): (1, "takes the revision off a record whose text was taken away, with every field bound to it in the same write"),

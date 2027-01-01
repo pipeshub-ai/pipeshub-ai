@@ -529,8 +529,8 @@ class TestTokenFencedFlag:
         reconciler, _ = _reconciler(graph)
         real = reconciler.reconcile
 
-        async def reconcile_while_promoted(record_id: str, vrid: str | None) -> bool:
-            done = await real(record_id, vrid)
+        async def reconcile_while_promoted(record_id: str, vrid: str | None, **kwargs: object) -> bool | None:
+            done = await real(record_id, vrid, **kwargs)
             # Armed so that its due time equals the one the sweep read: only the token tells the arms apart.
             await arm_pending_reconcile(graph, record_id, now_ms=lambda: NOW - 600_001)
             return done
