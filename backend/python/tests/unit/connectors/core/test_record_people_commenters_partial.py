@@ -1,5 +1,5 @@
-"""``commentersPartial``, written on one path (``link_record_people``): true when a writer creates a record that shows
-comments, true before a commenters write replaces the edges, then settled with the count; left as stored by a write that
+"""``commentersPartial`` as ``link_record_people`` writes it and the backfill settles it: true when a writer creates a
+record that shows comments, true before a commenters write replaces the edges, then settled with the count; left as stored by a write that
 did not read commenters. Partial means a commenter the source named has no edge: another org's member is nobody here."""
 from __future__ import annotations
 
@@ -234,8 +234,11 @@ async def test_a_record_written_partial_stays_partial_when_the_backfill_settles_
     store.batch_update_nodes = AsyncMock(side_effect=graph.batch_update_nodes)
     await link_record_people(_ticket(commenters, commenters_unlinked=unlinked), store, LOG)
     assert graph.node[COMMENTERS_PARTIAL_FIELD] is True
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=graph)
+    transaction.__aexit__ = AsyncMock(return_value=None)
     fake = MagicMock()
-    fake.data_store_provider.graph_provider = graph
+    fake._sync_transaction = MagicMock(return_value=transaction)
     await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["rec-1"])
     assert graph.node[COMMENTERS_PARTIAL_FIELD] is True
     assert graph.node[COMMENTER_COUNT_FIELD] > len(graph.edges)
@@ -252,7 +255,10 @@ async def test_a_record_whose_commenters_are_all_linked_is_settled_whole() -> No
     store.batch_update_nodes = AsyncMock(side_effect=graph.batch_update_nodes)
     app = Commenter(source_id="src-bot", is_service_account=True)
     await link_record_people(_ticket([Commenter(source_id="src-1"), Commenter(source_id="src-2"), app]), store, LOG)
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=graph)
+    transaction.__aexit__ = AsyncMock(return_value=None)
     fake = MagicMock()
-    fake.data_store_provider.graph_provider = graph
+    fake._sync_transaction = MagicMock(return_value=transaction)
     await DataSourceEntitiesProcessor.settle_commenters_partial(fake, ["rec-1"])
     assert graph.node == {"_key": "rec-1", COMMENTER_COUNT_FIELD: 2, COMMENTERS_PARTIAL_FIELD: False}
