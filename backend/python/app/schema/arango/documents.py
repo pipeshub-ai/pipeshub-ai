@@ -19,6 +19,11 @@ from app.models.mail_state import (
     MAIL_IMPORTANCES,
     MAIL_LIST_ID_MAX_LENGTH,
 )
+from app.models.page_labels import (
+    PAGE_LABEL_MAX_LENGTH,
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_STORED_MAX,
+)
 from app.utils.mail_address import MAIL_RECIPIENTS_STORED_MAX
 
 
@@ -1034,12 +1039,26 @@ webpage_record_schema = {
         "properties": {
             "orgId": {"type": "string"},
             "domain": {"type": ["string", "null"]},
+            # Absent is unknown and [] is none, so never null (app.models.page_labels).
+            PAGE_LABELS_PROPERTY: {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": PAGE_LABEL_MAX_LENGTH},
+                "maxItems": PAGE_LABELS_STORED_MAX,
+                "uniqueItems": True,
+            },
         },
         "additionalProperties": False,
     },
     "level": "strict",
     "message": "Document does not match the webpage record schema.",
 }
+
+# Raised by one with every change to ``webpage_record_schema``'s rule (the bounds of app.models.page_labels are part of
+# it); applied as ``RECORD_SCHEMA_GENERATION`` is (a row of ``TYPED_SCHEMA_GUARDS`` in the ArangoDB provider). Before it,
+# the rule had no generation and the last process to start put its own back. Generation 1 adds a page's labels.
+# tests/unit/schema/test_record_schema_generation.py pins each hash.
+WEBPAGE_SCHEMA_GENERATION = 1
+webpage_record_schema["rule"]["$comment"] = f"pipeshub-webpage-schema gen={WEBPAGE_SCHEMA_GENERATION}"
 
 comment_record_schema = {
     "rule": {

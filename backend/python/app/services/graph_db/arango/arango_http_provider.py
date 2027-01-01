@@ -159,6 +159,7 @@ from app.schema.arango.documents import (
     RECORD_GROUP_SCHEMA_GENERATION,
     RECORD_SCHEMA_GENERATION,
     USER_SCHEMA_GENERATION,
+    WEBPAGE_SCHEMA_GENERATION,
     agent_schema,
     agent_skill_candidates_schema,
     agent_skill_versions_schema,
@@ -621,6 +622,7 @@ MAX_REINDEX_DEPTH = 100  # Maximum depth for reindexing records (unlimited depth
 TYPED_SCHEMA_GUARDS: tuple[tuple[str, dict[str, Any], int], ...] = (
     (CollectionNames.MAILS.value, mail_record_schema, MAIL_SCHEMA_GENERATION),
     (CollectionNames.MESSAGES.value, message_record_schema, MESSAGE_SCHEMA_GENERATION),
+    (CollectionNames.WEBPAGES.value, webpage_record_schema, WEBPAGE_SCHEMA_GENERATION),
 )
 
 # Collection definitions with their schemas
