@@ -4,7 +4,8 @@
 # fails the job before any test runs.
 #
 #   docker_pull_retry.sh IMAGE...                pull each image
-#   docker_pull_retry.sh --compose FILE          pull every image FILE names
+#   docker_pull_retry.sh --compose FILE... [-- SERVICE...]
+#                                                pull every image the files name, or those of the services
 set -euo pipefail
 
 attempts=5
@@ -12,7 +13,14 @@ delay=10
 
 if [ "${1:-}" = "--compose" ]; then
   [ -n "${2:-}" ] || { echo "::error::--compose needs a file"; exit 2; }
-  pull=(docker compose -f "$2" pull --quiet)
+  shift
+  pull=(docker compose)
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    pull+=(-f "$1")
+    shift
+  done
+  [ "${1:-}" != "--" ] || shift
+  pull+=(pull --quiet "$@")
 else
   [ "$#" -gt 0 ] || { echo "::error::no image to pull"; exit 2; }
   pull=()
