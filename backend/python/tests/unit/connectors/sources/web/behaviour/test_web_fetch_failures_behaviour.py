@@ -21,6 +21,12 @@ from web_behaviour_fakes import (
 
 from app.config.constants.arangodb import ProgressStatus
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.sync.sync_progress import (
+    SyncProgress,
+    SyncTrigger,
+    reset_current_sync_progress,
+    set_current_sync_progress,
+)
 from app.connectors.sources.web.politeness import shared_fetch_slots, shared_host_gate
 
 PAGE = "http://site.test/page"
@@ -162,6 +168,27 @@ async def test_the_sync_summary_counts_the_pages_that_failed(
     summary = (await notifications.delivered())[-1]
     assert summary["title"] == "Web crawl completed"
     assert summary["message"].startswith("Failed to crawl 1 pages.")
+
+
+@pytest.mark.parametrize("trigger, page, told", [
+    (SyncTrigger.SCHEDULE, Page(body=b"<title>Page</title>ok"), []),
+    (SyncTrigger.UNKNOWN, Page(body=b"<title>Page</title>ok"), []),
+    (SyncTrigger.SCHEDULE, Page(status=503, body=b""), ["Web crawl completed"]),
+    (SyncTrigger.MANUAL, Page(body=b"<title>Page</title>ok"), ["Web crawl completed"]),
+    (SyncTrigger.ENABLE, Page(body=b"<title>Page</title>ok"), ["Web crawl completed"]),
+], ids=["scheduled", "unnamed", "scheduled, a page failed", "by hand", "first"])
+async def test_a_crawl_nobody_asked_for_is_told_of_only_when_something_failed(
+    site: FakeWeb, notifications: RecordingNotifications, make_connector: MakeConnector, trigger: SyncTrigger, page: Page, told: list[str],
+) -> None:
+    _home_linking_to_page(site)
+    site.add(PAGE, page)
+    connector = await make_connector()
+    run = set_current_sync_progress(SyncProgress(connector.connector_id, "run", full=False, trigger=trigger))
+    try:
+        await connector.run_sync()
+    finally:
+        reset_current_sync_progress(run)
+    assert [n["title"] for n in await notifications.delivered()] == told
 
 
 async def test_the_connection_check_reports_an_unreachable_site(
