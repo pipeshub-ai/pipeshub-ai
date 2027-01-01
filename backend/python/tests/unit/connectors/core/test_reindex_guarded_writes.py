@@ -108,6 +108,7 @@ ALLOWED: dict[str, str] = {
     "queue_waiting_records": NOT_ACCESS,
     "owe_full_sync": NOT_ACCESS,
     "mark_app_messages_skipped": NOT_ACCESS,
+    "lower_app_messages_skipped_from": NOT_ACCESS,
     "on_pr_file_changes": NOT_ACCESS,
     "create_record_relation": NOT_ACCESS,
     "holds_source_account": READS,
