@@ -12,7 +12,7 @@ Every repository is treated as hostile, and so is its host:
   and every object checked as it arrives (``transfer.fsckObjects``).
 - **how much**: a bare clone (no working tree anywhere on the host), shallow (``--depth 1``) unless the whole history
   is asked for, one branch, under a time limit and a size cap the folder is watched against; past either the clone is
-  killed and nothing is kept.
+  killed and nothing is kept. The listing of its files has its own cap (``LISTING_MAX_BYTES``, ``LISTING_MAX_ENTRIES``).
 
 The result is a tar of the bare repository in the deployment's cache (``cache.RepositoryCache``), which the worker
 hands to the run's sandbox; the sandbox clones from it and checks out there, where a filter or a link acts only on
@@ -67,7 +67,7 @@ from harness_core.workspace.sync.archive import Owner
 from harness_core.workspace.sync.storage_classes import REFERENCES_DIR
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable, Iterator
     from pathlib import Path
 
     from harness_core.sandbox.egress.policy import Network
@@ -88,8 +88,15 @@ REPO_MAX_MB: Final = 1024
 REPO_MAX_CEILING_MB: Final = 4096
 # What the folder holds beyond the largest repository: the tar's own folders and the file system's bookkeeping.
 HAND_OFF_SLACK_MB: Final = 16
+# The most ``git ls-tree`` may list of one commit, which the size of the fetched objects says nothing about, and how long
+# it may take. A million files of a page each are 4 GB checked out, as much as ``REPO_MAX_CEILING_MB``.
+LISTING_MAX_BYTES: Final = 128 * MIB
+LISTING_MAX_ENTRIES: Final = 1_000_000
+LISTING_TIMEOUT_S: Final = 60.0
 _WATCH_S: Final = 0.2
 _PAGE: Final = 4096
+_READ: Final = 64 * 1024
+_PIECE: Final = 4 * MIB
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,12 +221,17 @@ def failure_of(stderr: str) -> RepositoryRefused:
     return RepositoryRefused("repository_fetch_failed", "The repository could not be fetched from its host.")
 
 
+def _pieces(listing: bytes) -> Iterator[bytes]:
+    """``listing`` cut up, so that parsing it never holds all its records at once."""
+    return (listing[at : at + _PIECE] for at in range(0, len(listing), _PIECE))
+
+
 def parse_tree_listing(listing: bytes) -> RepositoryTree:
     """``git ls-tree -r -t -z``'s output (``<mode> <type> <object>\t<path>`` records) as the commit's files and
     folders."""
     files: set[str] = set()
     folders: set[str] = set()
-    for entry in iter_ls_tree([listing]):
+    for entry in iter_ls_tree(_pieces(listing)):
         path = entry.path.decode("utf-8", "replace")
         if entry.kind == b"tree":
             folders.add(path)
@@ -231,7 +243,15 @@ def parse_tree_listing(listing: bytes) -> RepositoryTree:
 def tree_bytes(listing: bytes) -> int:
     """What the files of ``git ls-tree -r -t -z -l``'s output take checked out, in whole pages, as a memory folder
     holds them."""
-    return sum(-(-entry.size // _PAGE) * _PAGE for entry in iter_ls_tree([listing]))
+    return sum(-(-entry.size // _PAGE) * _PAGE for entry in iter_ls_tree(_pieces(listing)))
+
+
+def _save_tree(listing: bytes, out: Path) -> int:
+    """Writes the listing's paths to ``out``, piece by piece rather than as one text; the bytes its files take."""
+    tree = parse_tree_listing(listing)
+    with out.open("w") as handle:
+        json.dump({"files": sorted(tree.files), "folders": sorted(tree.folders)}, handle)
+    return tree_bytes(listing)
 
 
 def _tar_bare(bare: Path, out: Path, name: str, owner: Owner | None = None) -> None:
@@ -566,27 +586,51 @@ class RepositoryFetcher:
 
     async def _write_tree(self, bare: Path, home: Path, out: Path) -> int | None:
         """Writes the commit's paths to ``out``; the bytes its files take, ``None`` when git did not list them."""
+        listing = await self._listing(bare, home)
+        return None if listing is None else await asyncio.to_thread(_save_tree, listing, out)
+
+    async def _listing(self, bare: Path, home: Path) -> bytes | None:
+        """``git ls-tree``'s output, refused past ``LISTING_MAX_BYTES`` or ``LISTING_MAX_ENTRIES``, since the size of
+        the fetched objects does not limit it. ``None``: git failed or took too long."""
+        chunks: list[bytes] = []
+        size = entries = 0
+        async with self._reading(bare, home, "ls-tree", "-r", "-t", "-z", "-l", "HEAD") as process:
+            assert process.stdout is not None
+            try:
+                async with asyncio.timeout(LISTING_TIMEOUT_S):
+                    while chunk := await process.stdout.read(_READ):
+                        size += len(chunk)
+                        entries += chunk.count(b"\0")
+                        if size > LISTING_MAX_BYTES or entries > LISTING_MAX_ENTRIES:
+                            raise RepositoryRefused(
+                                "repository_too_large",
+                                "The repository lists more files and folders than one clone may bring; nothing was kept.",
+                            )
+                        chunks.append(chunk)
+                    _ = await process.wait()
+            except TimeoutError:
+                return None
+        return b"".join(chunks) if process.returncode == 0 else None
+
+    @contextlib.asynccontextmanager
+    async def _reading(self, bare: Path, home: Path, *args: str) -> AsyncIterator[asyncio.subprocess.Process]:
+        """A git command that reads the fetched repository, its output piped; killed and reaped if still running when
+        the block is left (a limit, an error, a cancelled fetch)."""
         process = await asyncio.create_subprocess_exec(
-            self.config.git_bin, "--git-dir", str(bare), "ls-tree", "-r", "-t", "-z", "-l", "HEAD",
-            env=git_env(home, reads=True), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            self.config.git_bin, "--git-dir", str(bare), *args, env=git_env(home, reads=True),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
         )
         try:
-            listing, _ = await asyncio.wait_for(process.communicate(), 60)
-        except TimeoutError:
-            kill_group(process.pid)
-            return None
-        if process.returncode != 0:
-            return None
-        tree = parse_tree_listing(listing)
-        await asyncio.to_thread(out.write_text, json.dumps({"files": sorted(tree.files), "folders": sorted(tree.folders)}))
-        return tree_bytes(listing)
+            yield process
+        finally:
+            if process.returncode is None:
+                kill_group(process.pid)
+                # Not ``wait``: it may not return while output nobody read is left in the pipe.
+                _ = await process.communicate()
 
     async def _head(self, bare: Path, home: Path) -> str:
-        process = await asyncio.create_subprocess_exec(
-            self.config.git_bin, "--git-dir", str(bare), "rev-parse", "HEAD",
-            env=git_env(home, reads=True), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        )
-        out, _ = await asyncio.wait_for(process.communicate(), 30)
+        async with self._reading(bare, home, "rev-parse", "HEAD") as process:
+            out, _ = await asyncio.wait_for(process.communicate(), 30)
         head = out.decode("ascii", "replace").strip()
         if process.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", head):
             raise RepositoryRefused("repository_empty", "The repository has no commits to clone.")

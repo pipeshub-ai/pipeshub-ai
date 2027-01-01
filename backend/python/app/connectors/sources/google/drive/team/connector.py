@@ -45,6 +45,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.data_store.graph_data_store import retry_on_deadlock
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.sync.run_context import withhold_from_reindex
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -69,11 +70,13 @@ from app.connectors.core.registry.filters import (
     FilterOperator,
     FilterOption,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     FilterType,
     IndexingFilterKey,
     OptionSourceType,
     SyncFilterKey,
     load_connector_filters,
+    read_saved_filters,
 )
 from app.connectors.sources.google.common.apps import GoogleDriveTeamApp
 from app.connectors.sources.google.common.directory_listing import partial_directory_reason
@@ -221,7 +224,7 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.graph_db.common.record_visibility import RecordVisibility, in_connector_trash
+from app.services.graph_db.common.record_visibility import RecordVisibility, in_connector_trash, is_live_record
 from app.sources.client.google.google import GoogleClient
 from app.sources.client.utils.utils import merge_scopes
 from app.sources.external.google.admin.admin import GoogleAdminDataSource
@@ -311,6 +314,10 @@ LIMITED_SUBTREES_SYNC_POINT_KEY = "limited_subtrees_pending"
 UNDECIDED_KEPT_KEY = f"{UNDECIDED_REMOVALS_SYNC_POINT_PREFIX}kept"
 # Records noted kept through a full sync per call.
 KEPT_RECORDS_BATCH = 100
+# A reindexed record that is not queued: the sync filters leave it out, so it was removed.
+NOT_REINDEXED = ("not-reindexed",)
+
+
 class _Withdrawal(Enum):
     """What applying a deletion or removal did, recorded for the user's sync only from that outcome (never before
     it): `_record_withdrawal`."""
@@ -361,6 +368,9 @@ class _ItemNotes:
     holders_asked: dict[str, object | None] = field(default_factory=dict)
     # The groups of restricted drives already noted by `_add_group_mark`, which need no second write.
     groups_marked: set[tuple[str, str, str | None]] = field(default_factory=set)
+    # The saved sync filters a re-index judges its records by: the connector's own may be stale, or empty when it has
+    # not synced. None in a sync, which uses the connector's own.
+    filters: FilterCollection | None = None
 
 
 # The notes of the re-index this runs in; a sync's are on the connector (`_notes`).
@@ -3136,13 +3146,18 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """Parse datetime object or string to epoch timestamp in milliseconds."""
         return parse_drive_datetime(dt_obj)
 
+    def _filters_to_judge_by(self) -> FilterCollection:
+        """The saved filters in a re-index, once it has read them; else the ones this connector syncs by."""
+        saved = self._notes.filters
+        return self.sync_filters if saved is None else saved
+
     def _pass_date_filters(self, metadata: dict) -> bool:
         """Checks if the Google Drive file passes the configured date filters."""
-        return passes_date_filters(metadata, self.sync_filters)
+        return passes_date_filters(metadata, self._filters_to_judge_by())
 
     def _pass_extension_filter(self, metadata: dict) -> bool:
         """Checks if the Google Drive file passes the configured extension filter."""
-        return passes_extension_filter(metadata, self.sync_filters)
+        return passes_extension_filter(metadata, self._filters_to_judge_by())
 
     async def _apply_folder_scope_to_change(
         self,
@@ -4723,6 +4738,42 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self._parent_grant_cache[key] = None if walk.incomplete else (grants or None)
         return self._parent_grant_cache[key]
 
+    async def _left_the_filters(self, metadata: dict, source: GoogleDriveDataSource) -> RecordUpdate | dict | None:
+        """What an item the date or extension filter leaves out means for its record: one stored from when the filters
+        let it in (a rename, say) leaves like a deleted one, as its access is no longer kept up to date.
+
+        A list or a change may be behind Drive, so a stored item is read by id first and leaves only when the filters
+        still leave it out as it is now. The metadata to go on with when they do not. None when nothing is stored, it is
+        already in the trash, or this reader cannot say: not shown it now, or it is in another drive, whose own list has
+        it. Any other failed read raises: None would let the feed move past the item."""
+        file_id = metadata["id"]
+        if _reindex_notes.get() is None:  # a re-index has just read it by id, for a record it holds
+            existing = await self.data_entities_processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=file_id, raise_on_error=True
+            )
+            if existing is None or not is_live_record(existing):
+                return None
+            try:
+                now = await source.files_get(fileId=file_id, supportsAllDrives=True, fields=DRIVE_WORKSPACE_FILE_GET_FIELDS)
+            except HttpError as e:
+                if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
+                    return None
+                raise
+            if not now or now.get("trashed") or now.get("driveId") != metadata.get("driveId"):
+                return None
+            if self._pass_date_filters(now) and self._pass_extension_filter(now):
+                return {**now, LISTED_IN_FOLDER: metadata.get(LISTED_IN_FOLDER, False)}
+        return RecordUpdate(
+            record=None,
+            is_new=False,
+            is_updated=False,
+            is_deleted=True,
+            metadata_changed=False,
+            content_changed=False,
+            permissions_changed=False,
+            external_record_id=file_id,
+        )
+
     async def _process_drive_item(
         self,
         metadata: dict,
@@ -4759,7 +4810,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 fetch.
 
         Returns:
-            RecordUpdate object or None if entry should be skipped
+            RecordUpdate object or None if entry should be skipped. A stored item the date or extension filter
+            now leaves out is answered with a deleted update that has no record.
         """
         try:
 
@@ -4772,15 +4824,23 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.logger.debug(f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to folder filter.")
                 return None  # Skip this item
 
-            # Apply Date Filters
-            if not self._pass_date_filters(metadata):
-                self.logger.debug(f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to date filters.")
-                return None  # Skip this item
-
-            # Apply Extension Filters
-            if not self._pass_extension_filter(metadata):
-                self.logger.debug(f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to extension filters.")
-                return None  # Skip this item
+            # Apply Date and Extension Filters
+            left_out_by = (
+                "date" if not self._pass_date_filters(metadata)
+                else "extension" if not self._pass_extension_filter(metadata) else None
+            )
+            if left_out_by:
+                self.logger.debug(
+                    f"Skipping item {metadata.get('name', 'unknown')} (ID: {file_id}) due to {left_out_by} filters.")
+                left = await self._left_the_filters(
+                    metadata, drive_data_source or self.drive_data_source)
+                if not isinstance(left, dict):
+                    return left
+                return await self._process_drive_item(  # the row was behind Drive
+                    left, user_id, user_email, drive_id, is_shared_drive, drive_data_source, tracked_folder_ids,
+                    bypass_folder_filter=bypass_folder_filter, force_shared_with_me=force_shared_with_me,
+                    raise_on_failure=raise_on_failure,
+                )
 
             org_id = self.data_entities_processor.org_id
 
@@ -5159,6 +5219,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         record_update.record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
                     yield (record_update.record, record_update.new_permissions or [], record_update)
+                elif record_update and record_update.is_deleted:
+                    yield (None, [], record_update)
                 await asyncio.sleep(0)
             except Exception as e:
                 log_skipped_part(self.logger, e, f"Error processing item in generator: {e}")
@@ -5168,9 +5230,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         """Handle different types of record updates (new, updated, deleted)."""
         try:
             if record_update.is_deleted:
+                # A failed read must raise: None would read as "already gone", and the feed moves past the item.
                 existing_record = await self.data_entities_processor.get_record_by_external_id(
                     connector_id=self.connector_id,
-                    external_record_id=record_update.external_record_id
+                    external_record_id=record_update.external_record_id,
+                    raise_on_error=True,
                 )
                 if existing_record is None:
                     self.logger.debug(
@@ -5389,7 +5453,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             )
 
             backfills: List[Tuple[Record, List[Permission]]] = []
-            async for record, permissions, _update in self._process_drive_items_generator(
+            async for record, permissions, update in self._process_drive_items_generator(
                 list(metadata_by_id.values()),
                 user_id,
                 user_email,
@@ -5398,6 +5462,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 drive_data_source=drive_data_source,
                 bypass_folder_filter=True,
             ):
+                if record is None:  # left out by the filters: nothing to fill in
+                    await self._handle_record_updates(update)
+                    continue
                 record.is_placeholder = False
                 backfills.append((record, permissions))
 
@@ -8047,6 +8114,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 for record in records:
                     try:
                         updated_record_data = await self._check_and_fetch_updated_record(org_id, record)
+                        if updated_record_data is NOT_REINDEXED:
+                            withhold_from_reindex(record.id)
+                            continue
                         if updated_record_data:
                             updated_record, permissions = updated_record_data
                             updated_records.append((updated_record, permissions))
@@ -8058,6 +8128,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         # The others are still read: one that turned limited stops inheriting all the same.
                         superseded = superseded or e
                         await self._owe_check_of_refused_write(record.external_record_id)
+                    except FilterSettingsUnavailableError:
+                        # Nothing says which of them the filters leave out, so the batch's recovery must not send
+                        # them as stored.
+                        for unchecked in records:
+                            withhold_from_reindex(unchecked.id)
+                        raise
                     except Exception as e:
                         log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                         continue
@@ -8067,7 +8143,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if unreadable:
                     # Skipped, not processed: the caller marked them NOT_STARTED for this run. FAILED is what a
                     # retry of failed records selects, so they are reindexed once their permissions can be read.
-                    self.logger.warning(f"{len(unreadable)} records were not reindexed: their permissions could not be read")
+                    self.logger.warning(
+                        f"{len(unreadable)} records were not reindexed: their permissions could not be read, "
+                        "or the sync filters leave them out and they could not be removed"
+                    )
                     await self.data_store_provider.compare_and_set_indexing_status(
                         [r.id for r in unreadable], ProgressStatus.NOT_STARTED.value, ProgressStatus.FAILED.value
                     )
@@ -8092,8 +8171,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record
-    ) -> Optional[Tuple[Record, List[Permission]]]:
-        """Fetch record from Google Drive and return data for reindexing if changed."""
+    ) -> Optional[Tuple[Record, List[Permission]]] | tuple[str]:
+        """Fetch record from Google Drive and return data for reindexing if changed; NOT_REINDEXED for one the date or
+        extension filter leaves out, which is removed instead. A re-index judges by the saved filters, and stops when they
+        cannot be read."""
         try:
             file_id = record.external_record_id
             record_group_id = record.external_record_group_id
@@ -8175,6 +8256,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             in_shared_drive = 'driveId' in file_metadata
             is_shared_with_me = in_shared_drive and record_group_id is None
 
+            if (notes := _reindex_notes.get()) is not None and notes.filters is None:
+                notes.filters, _ = await read_saved_filters(self.config_service, self.connector_id, self.logger)
+
             # Use existing logic to detect changes and transform to FileRecord
             record_update = await self._process_drive_item(
                 file_metadata,
@@ -8188,8 +8272,17 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 raise_on_failure=True,
             )
 
-            if not record_update or record_update.is_deleted:
+            if not record_update:
                 return None
+            if record_update.is_deleted:
+                try:
+                    await self._handle_record_updates(record_update)
+                except ReindexSuperseded:
+                    raise
+                except Exception as e:
+                    # Not re-queued as stored: the filters leave it out.
+                    raise _ItemReadFailed(str(file_id)) from e
+                return NOT_REINDEXED
 
             record_update.record.id = record.id
             # Only new content goes through the write path, which queues indexing for it. Reading the
@@ -8204,7 +8297,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             return None
 
-        except (_ItemReadFailed, ReindexSuperseded):
+        except (_ItemReadFailed, ReindexSuperseded, FilterSettingsUnavailableError):
             raise
         except Exception as e:
             log_skipped_part(self.logger, e, f"Error checking Google Drive enterprise record {record.id} at source: {e}")

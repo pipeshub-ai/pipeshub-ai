@@ -1297,6 +1297,10 @@ chart creates them and renameCheck already lists them on every upgrade.
 {{- lookup "autoscaling/v2" "HorizontalPodAutoscaler" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
 {{- end -}}
 
+{{- define "pipeshub-ai.live.appIngress" -}}
+{{- lookup "networking.k8s.io/v1" "Ingress" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
+{{- end -}}
+
 {{/*
 Refuses moving a release off Kafka while its Kafka StatefulSet (.statefulSet, or empty) exists: events still queued in
 Kafka would never be read, and nothing here drains them. .type is messageBroker.type. The cause is the live StatefulSet,
@@ -1324,6 +1328,19 @@ Helm's ownership annotations name this release), which an upgrade deletes now th
 {{- if .Release.IsUpgrade -}}
 {{- $hpa := include "pipeshub-ai.live.appHpa" . | fromJson -}}
 {{- if and $hpa (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $hpa) .Release.Name) (eq (dig "metadata" "annotations" "meta.helm.sh/release-namespace" "" $hpa) .Release.Namespace) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when this upgrade deletes the Ingress the release has: ingress.enabled is off, and the live one is this release's.
+Read only while ingress.hosts is set, so a release that never had an Ingress needs no right to read them.
+*/}}
+{{- define "pipeshub-ai.ingressDropped" -}}
+{{- if and .Release.IsUpgrade (not .Values.ingress.enabled) .Values.ingress.hosts -}}
+{{- $ingress := include "pipeshub-ai.live.appIngress" . | fromJson -}}
+{{- if and $ingress (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $ingress) .Release.Name) (eq (dig "metadata" "annotations" "meta.helm.sh/release-namespace" "" $ingress) .Release.Namespace) -}}
 true
 {{- end -}}
 {{- end -}}

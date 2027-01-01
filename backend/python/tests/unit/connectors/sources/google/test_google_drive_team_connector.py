@@ -4366,7 +4366,9 @@ class TestCheckAndFetchUpdatedRecord:
         assert mock_process.await_args.args[1] == ""
 
     @pytest.mark.asyncio
-    async def test_deleted_update_returns_none(self):
+    async def test_deleted_update_removes_the_record_and_is_not_reindexed(self):
+        from app.connectors.sources.google.drive.team.connector import NOT_REINDEXED
+
         user_with_perm = MagicMock()
         user_with_perm.email = "u@x.com"
         user_with_perm.source_user_id = "su-1"
@@ -4391,9 +4393,11 @@ class TestCheckAndFetchUpdatedRecord:
             with patch("app.connectors.sources.google.drive.team.connector.GoogleDriveDataSource",
                        return_value=mock_ds):
                 with patch.object(conn, "_process_drive_item", new_callable=AsyncMock, return_value=mock_update):
-                    result = await conn._check_and_fetch_updated_record("org-1", record)
+                    with patch.object(conn, "_handle_record_updates", new_callable=AsyncMock) as removed:
+                        result = await conn._check_and_fetch_updated_record("org-1", record)
 
-        assert result is None
+        assert result is NOT_REINDEXED
+        removed.assert_awaited_once_with(mock_update)
 
     @pytest.mark.asyncio
     async def test_none_update_returns_none(self):

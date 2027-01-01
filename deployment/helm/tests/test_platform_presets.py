@@ -10,6 +10,7 @@ The OpenShift and k3s presets.
 - PLT-5: the settings each guide tells the reader to save render an image that releases up to 1.3.0 can run, keep the
   network policies and, on OpenShift, keep the stores within restricted-v2; the host-network router block admits them.
 - PLT-6: the guides' own commands keep the app private until the admin account exists and never overwrite the secrets;
+  these presets and values-cloud.yaml render no Ingress until ingress.enabled is set;
   the k3s preset fits the server its guide asks for; the OpenShift guide states what its settings request. BREAKS
   lists ways of breaking these that the checks must notice.
 - PLT-4: without a preset, DNS egress stays on port 53, and Neo4j still refuses a read-only root with no user id.
@@ -40,6 +41,7 @@ HOST = ["--set", "ingress.enabled=true", "--set", "ingress.hosts[0].host=p.examp
         "--set", "ingress.hosts[0].paths[0].pathType=Prefix"]
 OPENSHIFT = ["-f", str(CHART / "values-openshift.yaml"), *RWX, *HOST]
 K3S = ["-f", str(CHART / "values-k3s.yaml"), *HOST]
+CLOUD = ["-f", str(CHART / "values-cloud.yaml"), "--set", "config.sandboxMode=off", "--set", "ingress.className=nginx", *HOST]
 STORES = {
     "default": [],
     "kafka": ["--set", "messageBroker.type=kafka"],
@@ -144,8 +146,9 @@ class K3sPreset(unittest.TestCase):
 class PresetDefaults(unittest.TestCase):
     def test_plt6_a_preset_alone_has_no_public_address(self) -> None:
         # Hosts are set and nothing turns the ingress on: the first visitor would become the administrator.
-        for name, args in (("openshift", OPENSHIFT), ("k3s", K3S)):
+        for name, args in (("openshift", OPENSHIFT), ("k3s", K3S), ("cloud", CLOUD)):
             with self.subTest(preset=name):
+                self.assertEqual(len([d for d in render(*args) if d["kind"] == "Ingress"]), 1)
                 private = [a for i, a in enumerate(args)
                            if a != "ingress.enabled=true" and args[i + 1:i + 2] != ["ingress.enabled=true"]]
                 docs = render(*private)

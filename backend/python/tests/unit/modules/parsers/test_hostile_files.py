@@ -18,8 +18,11 @@ from app.modules.parsers.encryption import raise_if_odf_encrypted
 from app.modules.parsers.json.json_parser import _loads_allowing_comments
 from app.modules.parsers.markdown.mdx_parser import MDXParser
 from app.modules.parsers.ooxml.main_part import as_plain_package
+from app.modules.parsers.yaml.structural_yaml_parser import StructuralYAMLParser
 from app.modules.parsers.yaml.template_dialect import (
     _ANY_TAG,
+    _BARE_TAG_POSITION,
+    _GO_MARKERS,
     DIALECTS,
     TagScan,
     TemplateDialect,
@@ -264,3 +267,34 @@ def test_template_openers_that_are_never_closed_cost_no_more_than_their_size(tex
     _in_time(lambda: detect_template_dialect(text))
     for spec in DIALECTS.values():
         _in_time(lambda spec=spec: spec.tag.findall(text))
+
+
+def test_template_positions_and_go_markers_are_recognised_as_before() -> None:
+    bare = re.compile(r"^\s*(?:-\s+)*(?:[^\s\"'#{<][^:]*:\s+)?(?:\{\{|\{%|<%)")
+    go = re.compile(r"\{\{-|-\}\}|\{\{\s*-?\s*(end|if|range|with|define)\b")
+    rng = random.Random(5)
+    for _ in range(50_000):
+        line = "".join(rng.choice(["- ", "-", " ", "\t", ":", ": ", "a", '"', "#", "{", "{{", "{%", "<%"]) for _ in range(rng.randint(1, 9)))
+        assert bool(_BARE_TAG_POSITION.match(line)) == bool(bare.match(line)), repr(line)
+        tag = "".join(rng.choice(["{{", "}}", "-", " ", "\t", "end", "if", "x"]) for _ in range(rng.randint(1, 7)))
+        assert bool(_GO_MARKERS.search(tag)) == bool(go.search(tag)), repr(tag)
+
+
+@pytest.mark.parametrize(
+    ("text", "dialect"),
+    [
+        ("a: b: c\n" + "- " * 200_000 + "x{{ a }}\n", None),
+        ("a: b: c\n" + "- " * 200_000 + "x: {{ a }}\n", TemplateDialect.GO),
+        ("{{#a}}\nk: {{" + " " * 100_000 + "x }}\n", TemplateDialect.MUSTACHE),
+    ],
+    ids=["list-markers", "list-markers-before-a-key", "blanks-in-a-tag"],
+)
+def test_a_long_line_costs_no_more_than_its_size_to_detect(text: str, dialect: TemplateDialect | None) -> None:
+    assert _in_time(lambda: detect_template_dialect(text)) == dialect
+
+
+@pytest.mark.parametrize("dialect", [None, TemplateDialect.GO])
+def test_a_long_run_of_list_markers_costs_no_more_than_its_size_to_chunk(dialect: TemplateDialect | None) -> None:
+    text = "a: b: c\n" + "- " * 200_000 + "x{{ a }}\n"
+    parsed = _in_time(lambda: StructuralYAMLParser().parse_text(text, "markers.yaml", dialect))
+    assert "".join(block.data for block in parsed.container.blocks) == text.strip("\n")

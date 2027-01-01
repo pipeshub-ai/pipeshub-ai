@@ -309,7 +309,7 @@ Neo4j:
 
 == NEXT STEPS ==
 
-1. Configure ingress (if needed):
+1. Configure ingress (if needed), once the first account exists (step 4 reaches the app without it):
    --set ingress.enabled=true --set ingress.className=nginx
 
 2. Verify deployment:
@@ -353,6 +353,12 @@ the address ranges that need access with the annotation
 alb.ingress.kubernetes.io/inbound-cidrs (ingress.annotations).
 {{- end }}
 
+{{- else if include "pipeshub-ai.ingressDropped" . }}
+
+WARNING: this upgrade deletes the release's Ingress, because ingress.enabled is false: its public address stops
+answering. values-cloud.yaml no longer turns the Ingress on. To publish the release again:
+
+  helm upgrade {{ .Release.Name }} <chart> --namespace {{ .Release.Namespace }} --reset-then-reuse-values --set ingress.enabled=true
 {{- end }}
 
 {{- $path := include "pipeshub-ai.sandboxPath" . }}
