@@ -45,6 +45,7 @@ def backoff_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     for module in (
         "app.sources.client.http.http_retry",
         "app.sources.client.http.http_resilient_transport",
+        "app.connectors.sources.atlassian.confluence_cloud.connector",
         "app.connectors.sources.atlassian.jira_cloud.connector",
         "app.connectors.sources.atlassian.jira_data_center.connector",
     ):

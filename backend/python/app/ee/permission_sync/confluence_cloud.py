@@ -173,11 +173,11 @@ class ConfluenceCloudPermissionsMixin:
                     "group list",
                     lambda ds, start=start: ds.get_groups(start=start, limit=batch_size),
                     refused=(HttpStatusCode.UNAUTHORIZED.value,),
+                    position=start,
                 )
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.error(f"Failed to fetch groups: {response.status if response else 'No response'}")
                     self._note_problem("Couldn't read the Confluence group list (HTTP %s)" % (response.status if response else "no response"))
                     every_member_list_read = False
                     group_list_complete = False

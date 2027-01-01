@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict
@@ -300,8 +301,24 @@ SITE_LISTING_REFUSALS = {
 
 
 
+# Seconds before a listing page that failed is asked for once more.
+SITE_LISTING_RETRY_DELAY = 2.0
+
+# What an error text may quote from a person or a request, and what the log shows instead: a URL, a query
+# string, an email address (raw or percent-encoded), a cursor or token, and quoted text, which can be a name.
+# Quotes go first, before another pattern takes a closing quote with it; one left open hides the rest of the text.
+_PRIVATE_IN_ERROR_TEXT = (
+    (re.compile(r"\"[^\"]*(?:\"|$)|(?<!\w)'.*?(?:'(?!\w)|$)|\u201c[^\u201d]*(?:\u201d|$)"), '"..."'),
+    (re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE), "[url]"),
+    (re.compile(r"\?\S+"), "?..."),
+    (re.compile(r"\S*(?:@|%(?:25)*40)\S*"), "[address]"),
+    (re.compile(r"\b(\w*(?:cursor|token))(\s*[=:]\s*)\S+", re.IGNORECASE), r"\1\2..."),
+)
+
+
 def atlassian_error(response: HTTPResponse) -> str:
-    """Atlassian's own code and message from an error answer, bounded and without URLs, for the log."""
+    """Atlassian's own code and message from an error answer, for the log: bounded, and without URLs, addresses,
+    query values or quoted text."""
     try:
         body = response.json()
     except Exception:
@@ -315,7 +332,12 @@ def atlassian_error(response: HTTPResponse) -> str:
     else:  # v1 and the API gateway: {"statusCode"/"code", "message"}
         code, message = body.get("code") or body.get("statusCode"), body.get("message") or body.get("reason")
     text = f"{code}: {message}" if code is not None else str(message or "no error message")
-    return redact_urls_in_text(" ".join(text.split()))[:200]
+    text = " ".join(text.split())
+    if len(text) > 2000:  # bounds the patterns' work; a word cut in half could be part of an address
+        text = text[:2000].rpartition(" ")[0]
+    for pattern, shown in _PRIVATE_IN_ERROR_TEXT:
+        text = pattern.sub(shown, text)
+    return redact_urls_in_text(text)[:200]
 
 
 # Largest page the v2 space content listings return
@@ -1179,21 +1201,44 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         listing: str,
         call: Callable[[ConfluenceDataSource], Awaitable[HTTPResponse | None]],
         refused: tuple[int, ...] = tuple(SITE_LISTING_REFUSALS),
+        *,
+        position: int,
+        retry: bool = True,
     ) -> HTTPResponse | None:
         """One page of a whole-site listing (``listing``: "user list", "group list", "space list").
 
         Raises ReconnectRequiredError when Confluence refuses the listing itself with a status in
         ``refused``, before the caller reads, saves or removes anything. Any other answer is the
-        caller's to handle.
+        caller's to handle; a failed one is logged here, with ``position`` (how many rows come before
+        the page) and Atlassian's reason. With ``retry``, a page that failed is asked for once more,
+        unless the status is a refusal or one the HTTP client has already retried.
         """
-        response = await call(await self._get_fresh_datasource())
-        renewed = response is not None and response.status == HttpStatusCode.UNAUTHORIZED.value and (
-            await renew_access_token(self) is None
-        )
-        if renewed:
+        async def read() -> HTTPResponse | None:
             response = await call(await self._get_fresh_datasource())
+            renewed = response is not None and response.status == HttpStatusCode.UNAUTHORIZED.value and (
+                await renew_access_token(self) is None
+            )
+            return await call(await self._get_fresh_datasource()) if renewed else response
+
+        def failure(response: HTTPResponse | None) -> str:
+            answer = f"HTTP {response.status}, {atlassian_error(response)}" if response is not None else "no response"
+            return f"Could not read the Confluence {listing} at position {position} ({answer})"
+
+        response = await read()
+        if (
+            retry
+            and response is not None
+            and response.status != HttpStatusCode.SUCCESS.value
+            and response.status not in SITE_LISTING_REFUSALS
+            and not is_retryable_status(response.status)
+        ):
+            self.logger.warning(f"{failure(response)}: trying the page once more")
+            await asyncio.sleep(SITE_LISTING_RETRY_DELAY)
+            response = await read()
         why = SITE_LISTING_REFUSALS.get(response.status) if response is not None and response.status in refused else None
         if why is None:
+            if response is None or response.status != HttpStatusCode.SUCCESS.value:
+                self.logger.warning(f"{failure(response)}: the rest of the list is not read in this sync")
             return response
         # The raised error is for the customer; Atlassian's own reason is only here.
         self.logger.warning(
@@ -1645,17 +1690,26 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             total_skipped = 0
             seen_account_ids: set[str] = set()
             user_list_complete = True
+            # Atlassian's search answers an error from this position on: https://jira.atlassian.com/browse/CONFCLOUD-77805
+            unreadable_from = USER_SEARCH_CAP - 1
 
             # Paginate through all users
             while True:
+                past_cap = start >= unreadable_from
                 response = await self._read_site_listing(
-                    "user list", lambda ds, start=start: ds.search_users(cql="type=user", start=start, limit=batch_size)
+                    "user list",
+                    lambda ds, start=start: ds.search_users(cql="type=user", start=start, limit=batch_size),
+                    position=start,
+                    retry=not past_cap,
                 )
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(f"❌ Failed to fetch users: {response.status if response else 'No response'}")
-                    self._note_problem("Couldn't read the Confluence user list (HTTP %s)" % (response.status if response else "no response"))
+                    if not past_cap:  # past it, the cap itself is reported below
+                        self._note_problem(
+                            "Couldn't read the Confluence user list (HTTP %s); no user was removed for missing from it, and "
+                            "users not read yet get access once it can be read" % (response.status if response else "no response")
+                        )
                     user_list_complete = False
                     listing.cut("a user page could not be read")
                     break
@@ -1720,7 +1774,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 # page can come back short before the end, so only an empty page ends the list.
                 start += len(users_data)
 
-            if len(seen_account_ids) >= USER_SEARCH_CAP:
+            # By rows read, not distinct users: a user listed twice must not make a capped list look complete.
+            capped = start >= unreadable_from
+            if capped:
                 listing.cut("the user search is capped")
                 # Atlassian: "cql=type=user will return up to 10k users".
                 self._note_problem(
@@ -1734,7 +1790,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             await self._settle_authenticator(listing)
 
             try:
-                if user_list_complete and len(seen_account_ids) < USER_SEARCH_CAP:
+                if user_list_complete and not capped:
                     await self._link_platform_users_via_jira(seen_account_ids)
                 else:
                     # A Jira account can only be trusted as a Confluence user when Confluence's list confirms it.
@@ -2129,6 +2185,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             batch_size = 20
             cursor = None
             followed: set[str] = set()
+            spaces_listed = 0
             total_spaces_synced = 0
             total_permissions_synced = 0
             base_url = None  # Extract from first response
@@ -2139,12 +2196,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             while True:
                 # keys: None for NOT_IN (fetch all then filter), a list for IN
                 response = await self._read_site_listing(
-                    "space list", lambda ds, cursor=cursor: ds.get_spaces(limit=batch_size, cursor=cursor, keys=included_space_keys)
+                    "space list",
+                    lambda ds, cursor=cursor: ds.get_spaces(limit=batch_size, cursor=cursor, keys=included_space_keys),
+                    position=spaces_listed,
                 )
 
                 # Check response
                 if not response or response.status != HttpStatusCode.SUCCESS.value:
-                    self.logger.warning(f"❌ Failed to fetch spaces: {response.status if response else 'No response'}")
                     self._note_problem(
                         "Couldn't read the Confluence space list (HTTP %s); no space was removed" % (response.status if response else "no response")
                     )
@@ -2159,6 +2217,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     listing_complete = False
                     break
                 spaces_data = space_page.results
+                spaces_listed += len(spaces_data)
 
                 # Extract base URL from first response
                 self._remember_site_wiki_url(response_data)
