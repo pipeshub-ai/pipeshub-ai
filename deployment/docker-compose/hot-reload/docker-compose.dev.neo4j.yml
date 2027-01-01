@@ -163,7 +163,8 @@ services:
       # true hides members' emails from other users, in the API (Node) and in agent answers (Python).
       - HIDE_EMAIL=${HIDE_EMAIL:-}
 
-      # Data of deleted organizations: "false" erases it after the waiting period, blank only logs it
+      # Data of deleted organizations: "false" erases it for good after the waiting period, "true" only logs it. Blank follows
+      # the switch stored in the app, which only logs it unless someone changed it.
       - JANITOR_ORG_PURGE_DRY_RUN=${JANITOR_ORG_PURGE_DRY_RUN:-}
       # Answers citing a record deleted before deletes cleaned conversations: "false" empties them for good, "true" makes the
       # clean-up report only. Blank follows the switch stored in the app, so they are emptied if that one says so.

@@ -23,7 +23,7 @@ SWITCH = re.compile(r"\bJANITOR_[A-Z0-9_]*[A-Z0-9]\b")
 def _whole_app_files() -> dict[str, dict[str, str]]:
     """What each Compose file that defines the whole app passes to it, by the file's path in the folder."""
     files: dict[str, dict[str, str]] = {}
-    for path in sorted(COMPOSE_DIR.rglob("*.yml")):
+    for path in sorted(COMPOSE_DIR.rglob("docker-compose*.yml")):
         where = path.relative_to(COMPOSE_DIR)
         app = None if TEST_STACKS & set(where.parts) else compose_services(path).get(APP)
         if app and not is_fragment(app):
