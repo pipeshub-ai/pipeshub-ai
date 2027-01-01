@@ -2538,7 +2538,11 @@ async def merge_pattern_match_results(
     viewer_email = await _viewer_email_for(graph_by_vrid.values(), graph_provider, user_id, org_id, logger_instance)
 
     # The run's journal keeps these copies. The reader is asked once for all, before any of them is handed over.
-    copies_of = {vrid: {**graph_by_vrid[vrid]} for rec in accessible_records if graph_by_vrid.get(vrid := rec["virtual_record_id"])}
+    copies_of: dict[str, dict] = {}
+    for rec in accessible_records:
+        graph_rec = graph_by_vrid.get(rec["virtual_record_id"])
+        if graph_rec:
+            copies_of[rec["virtual_record_id"]] = {**graph_rec}
     await keep_shown_fields(copies_of.values())
 
     results: list[dict] = []
