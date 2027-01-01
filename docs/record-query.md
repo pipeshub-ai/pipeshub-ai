@@ -1042,8 +1042,20 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   parent at the source (the row's `externalParentId`) is that data source, and
   a Salesforce key (`Case.Region__c`) only to a record of its object's type.
   Such a record is in neither `missing` nor its negation, is not unknown, and
-  is not counted as empty: grouped by the key it is `(<key> does not apply)`,
-  never `(no <key>)`. A custom source's key applies to every record of the
+  is not counted as empty: a condition on the key leaves it out, negated or
+  not, and the answer counts it as a record the attribute does not apply to
+  (`never_carried`, the key's own line); grouped by the key it is
+  `(<key> does not apply)`, never `(no <key>)`. Inside that floor a definition
+  may narrow further with stored applicability contexts
+  (`AttributeDefinition.applicability`), judged against the row alone
+  (`attribute_key_scope.applicability_subject`: its connector and record
+  group; no row carries the source's own type of a record, such as a Jira
+  issue type, yet): a stored value decides; a context that rules the record
+  out leaves it out as above; a dimension the row does not carry leaves it
+  unknown; a key not answering is unknown on every record inside the floor,
+  never applying everywhere; at most `MAX_APPLICABILITY_CONTEXTS` contexts a
+  definition, and `describe` names no record group. Contexts never widen what
+  the floor allows, and nothing writes them yet. A custom source's key applies to every record of the
   source (`KEYS_FOR_EVERY_RECORD`); every connector that writes
   `source_attributes` is in one of these tables. The scope is read from the
   key and the row alone: nothing

@@ -12,6 +12,9 @@ key and the record query row alone:
 - the record's type, named by the sObject the field id begins with: a Salesforce ``Case.Region__c`` is held only by a
   case, never by a task or an opportunity.
 
+Inside that, a definition may narrow further with stored applicability contexts (``AttributeDefinition.applicability``,
+judged against ``applicability_subject``): they only ever narrow, never widen, what the tables here allow.
+
 A connector whose items carry whatever fields their sender gives them (``KEYS_FOR_EVERY_RECORD``) has keys that apply
 to every record of the connector. Every connector that writes ``Record.source_attributes`` is in one of these tables
 (a guard test holds it). Nothing here is stored: the code and the key say it.
@@ -24,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import Connectors
 from app.models.entities import RecordType
+from app.modules.attributes.definition import ApplicabilityContext
 from app.modules.attributes.keys import InvalidKey, parse_key
 
 if TYPE_CHECKING:
@@ -80,7 +84,19 @@ def in_key_scope(connector_name: str, key: str, row: Mapping[str, Any]) -> bool:
     return row.get(PARENT_ROW_KEY) == first
 
 
+
+def applicability_subject(row: Mapping[str, Any]) -> ApplicabilityContext:
+    """The record query row as the subject a stored applicability context is judged against: its connector and its
+    record group, both from the row alone. No store's row carries the source's own type of a record (a Jira issue type)
+    or its form yet, so a context naming either reads unknown, never out."""
+    group = row.get("recordGroupId")
+    connector = row.get("connectorId")
+    return ApplicabilityContext(connector=str(connector) if connector else None,
+                                record_group=str(group) if group else None)
+
+
 __all__ = [
+    "applicability_subject",
     "KEYS_FOR_EVERY_RECORD",
     "KEYS_SCOPED_BY_OBJECT",
     "KEYS_SCOPED_BY_PARENT",

@@ -383,9 +383,14 @@ _NEVER_CARRIED = "never_carried:"
 
 
 def _attribute(cond: FieldCondition, row: Row) -> Verdict:
-    """A condition on an attribute key. A record outside the key (another connector) is a miss, never ``missing``; an
-    applicable record without a value is ``missing`` and a miss for any value or range; an unknown one is neither."""
+    """A condition on an attribute key. A record of another connector is a miss, never ``missing``; one of the key's
+    connector the key does not apply to (``attr.NOT_APPLICABLE``) is left out, negated or not; an applicable record
+    without a value is ``missing`` and a miss for any value or range; an unknown one is neither."""
     key = cond.field
+    if attr.not_applicable(row, key):
+        # A record of the key's connector that the key does not apply to: out of the condition, negated or not, and
+        # counted as such (``settle``), like a field its type never carries.
+        return Verdict(None, frozenset({_NEVER_CARRIED + key}))
     if attr.is_unknown(row, key):
         return Verdict(None, frozenset({key}))
     value = attr.value_of(row, key)

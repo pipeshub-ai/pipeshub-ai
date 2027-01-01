@@ -152,9 +152,10 @@ def test_a_jira_file_or_comment_is_not_counted_as_lacking_the_key() -> None:
     found = tally(RecordQuery.model_validate({"where": [{"field": JIRA_KEY, "in": ["Web"]}]}),
                   [attr.resolve_row(dict(r), binding) for r in rows])
     assert {r["_key"] for r in found.matched} == {"j1"}
-    # Only the ticket without a value lacks it; the attachment and the comment are not told of at all.
+    # Only the ticket without a value lacks it; the attachment and the comment are counted as outside the key.
     assert dict(found.lacking) == {JIRA_KEY: 1}
-    assert found.told == {"j1", "j2"}
+    assert dict(found.never_carried) == {JIRA_KEY: 2}
+    assert not found.unknown
 
 
 def test_grouped_by_a_jira_key_a_file_or_comment_is_apart_from_those_without_a_value() -> None:
