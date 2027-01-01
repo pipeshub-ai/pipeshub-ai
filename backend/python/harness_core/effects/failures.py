@@ -27,7 +27,7 @@ class ToolFailure(Exception):
         self.code: ToolErrorCode = code
 
 
-class ToolRefusal(ToolFailure):
+class ToolCallRefused(ToolFailure):
     """A call refused on purpose before it ran: expected, so it is logged as a denial and not as a fault."""
 
 
@@ -164,4 +164,4 @@ def known_code(value: object) -> ToolErrorCode | None:
     return value if isinstance(value, str) and value in TOOL_ERROR_CODES else None  # pyright: ignore[reportReturnType]
 
 
-__all__ = ["ToolFailure", "ToolRefusal", "known_code", "payload_error_code", "retry_after_s", "tool_error_code"]
+__all__ = ["ToolFailure", "ToolCallRefused", "known_code", "payload_error_code", "retry_after_s", "tool_error_code"]

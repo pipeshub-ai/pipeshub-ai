@@ -67,7 +67,7 @@ from app.sources.client.config_error import ClientConfigError
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event, log_once
 from app.utils.record_access import knowledge_user_id_of
-from harness_core.effects.failures import ToolRefusal
+from harness_core.effects.failures import ToolCallRefused
 from harness_core.mcp_hub.names import export_description
 from harness_core.tool_identity import ToolBinding, scoped_group, scoped_tool
 
@@ -434,7 +434,7 @@ class PeopleListGate:
             if not await PeopleListGate(self._context).hold(
                 ts_name, [tool], selected, instance_id=instance_id, account=account,
             ):
-                raise ToolRefusal("failed", TOOL_WAITS_FOR_CONFIRMATION)
+                raise ToolCallRefused("failed", TOOL_WAITS_FOR_CONFIRMATION)
 
         return tool.also_gated(still_confirmed)
 

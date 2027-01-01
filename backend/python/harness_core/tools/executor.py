@@ -35,7 +35,7 @@ from harness_core.effects.ambiguity import (
     unknown_effect,
 )
 from harness_core.effects.failures import (
-    ToolRefusal,
+    ToolCallRefused,
     known_code,
     retry_after_s,
     tool_error_code,
@@ -767,7 +767,7 @@ class ToolExecutor:
             # A tool's own "may have happened" is an ambiguous send of this call.
             note_ambiguous_send(type(exc).__name__)
             return ToolOutput(success=False, error=str(exc), cause=exc, end_fields=_EXCEPTION)
-        except ToolRefusal as exc:
+        except ToolCallRefused as exc:
             return ToolOutput(success=False, error=str(exc), error_code=exc.code, end_fields=_REFUSED)
         except Exception as exc:
             return ToolOutput(
