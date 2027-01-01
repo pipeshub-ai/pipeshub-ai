@@ -1856,6 +1856,8 @@ def _connector_pipeline_ready():
     c.data_entities_processor.on_updated_record_permissions = AsyncMock()
     c.data_entities_processor.reindex_existing_records = AsyncMock()
     c.data_entities_processor.mark_app_messages_skipped = AsyncMock()
+    c.data_entities_processor.app_messages_skipped_from = AsyncMock(return_value=None)
+    c.data_entities_processor.lower_app_messages_skipped_from = AsyncMock()
     c.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_by_weburl = AsyncMock(return_value=None)
     c.data_entities_processor.get_record_group_by_external_id = AsyncMock(return_value=None)

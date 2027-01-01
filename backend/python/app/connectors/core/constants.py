@@ -131,9 +131,13 @@ class ConnectorStateKeys:
     # When a switch-off for revoked credentials turned the connector off and its appDisabled event and owner notice are still
     # owed. Written with isActive false, removed once both are out; the refresh scan delivers one older than its lease.
     SWITCH_OFF_NOTICE_PENDING_AT = "switchOffNoticePendingAt"
-    # True once a sync left out the records only apps posted (a bot-message filter off); a full sync that read every
-    # conversation with the filter on clears it. While set, an answer on who posted is not exact.
+    # True once a sync left out the records only apps posted (a bot-message filter off). While set, an answer on who
+    # posted is not exact. Cleared, with the bound below, by a full sync with the filter on that read every conversation
+    # from at or before the bound.
     APP_MESSAGES_SKIPPED = "appMessagesSkipped"
+    # Epoch ms: the earliest conversation start (a thread's first message, else the message) of any app-only message a
+    # sync left with no record. Only lowered while the mark is set; absent under a set mark, no such message was left out.
+    APP_MESSAGES_SKIPPED_FROM = "appMessagesSkippedFrom"
     PENDING_FULL_SYNC = "pendingFullSync"
     # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
     SCOPE_CHANGED_AT = "scopeChangedAt"

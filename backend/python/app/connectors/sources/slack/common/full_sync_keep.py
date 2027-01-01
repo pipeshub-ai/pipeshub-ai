@@ -172,6 +172,7 @@ class SlackFullSyncKeepMixin:
             for ts in [t for t in pending_threads if t not in handled_ts]:
                 if await self._retry_pending_thread(channel_id, ts):
                     pending_threads.remove(ts)
+        await self._before_sync_point_moves()
         if pending_threads != pending_before:
             await self._write_pending_threads(channel_id, pending_threads)
         if pending_threads:
@@ -437,6 +438,9 @@ class SlackFullSyncKeepMixin:
                 self.logger, exc, f"Retry of thread ts={ts} in {channel_id} failed: {exc}"
             )
             return False
+
+    async def _before_sync_point_moves(self) -> None:
+        """Called before the channel's pending threads or checkpoint are written; raises to stop the run."""
 
     def _thread_lost_messages(self, parent: dict[str, Any], sync_point: dict[str, Any]) -> bool:
         """Whether a thread read before lost messages since, so it must be read in full.

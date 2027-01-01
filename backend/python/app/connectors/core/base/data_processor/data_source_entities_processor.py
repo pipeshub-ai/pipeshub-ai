@@ -2418,13 +2418,32 @@ class DataSourceEntitiesProcessor:
         return full_sync
 
     async def mark_app_messages_skipped(self, connector_id: str, *, skipped: bool) -> None:
-        """Say on the connector whether its syncs left out the records only apps posted; cleared as null, which reads
-        as not set. A failed write raises: a sync that skips them must not leave answers reading as exact."""
+        """Say on the connector whether its syncs left out the records only apps posted. Cleared as null together with
+        ``appMessagesSkippedFrom`` in one write, so no reader sees the mark without its bound. A failed write raises: a
+        sync that skips them must not leave answers reading as exact."""
+        update: dict[str, Any] = ({ConnectorStateKeys.APP_MESSAGES_SKIPPED: True} if skipped else
+                                  {ConnectorStateKeys.APP_MESSAGES_SKIPPED: None, ConnectorStateKeys.APP_MESSAGES_SKIPPED_FROM: None})
+        ensure_written(
+            await self.data_store_provider.graph_provider.update_node(connector_id, CollectionNames.APPS.value, update),
+            f"whether connector {connector_id} skipped app messages",
+        )
+
+    async def app_messages_skipped_from(self, connector_id: str) -> int | None:
+        """The stored ``appMessagesSkippedFrom``; a failed read raises, never reads as absent."""
+        app = await self.data_store_provider.graph_provider.get_document(
+            connector_id, CollectionNames.APPS.value, raise_on_error=True,
+        )
+        value = (app or {}).get(ConnectorStateKeys.APP_MESSAGES_SKIPPED_FROM)
+        return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    async def lower_app_messages_skipped_from(self, connector_id: str, from_ms: int) -> None:
+        """Store a lower ``appMessagesSkippedFrom``; the caller passes only a value below the stored one. A failed
+        write raises: records after a skip must not be committed while the bound says less was left out."""
         ensure_written(
             await self.data_store_provider.graph_provider.update_node(
-                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.APP_MESSAGES_SKIPPED: True if skipped else None}
+                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.APP_MESSAGES_SKIPPED_FROM: int(from_ms)}
             ),
-            f"whether connector {connector_id} skipped app messages",
+            f"where connector {connector_id} began skipping app messages",
         )
 
     async def owe_full_sync(self, connector_id: str) -> None:

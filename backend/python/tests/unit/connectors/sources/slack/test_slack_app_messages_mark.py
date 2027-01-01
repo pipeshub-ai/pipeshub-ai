@@ -140,3 +140,133 @@ async def test_a_thread_left_pending_keeps_the_mark() -> None:
 
     assert c._full_sync_read_failed is False
     mark.assert_not_awaited()
+
+
+DAY_MS = 86_400_000
+
+
+async def _recovery(stored_from: int | None, window_start_ms: int, *, clear_fails: bool = False) -> tuple[AsyncMock, AsyncMock]:
+    """A full sync with app messages indexed that read every conversation from ``window_start_ms``."""
+    c = _connector_pipeline_ready()
+    mark = AsyncMock(side_effect=RuntimeError("store down") if clear_fails else None)
+    c.data_entities_processor.mark_app_messages_skipped = mark
+    c.data_entities_processor.app_messages_skipped_from = AsyncMock(return_value=stored_from)
+    notify = AsyncMock()
+    c.notify = notify
+    with (
+        patch("app.connectors.sources.slack.team.connector.load_connector_filters", new_callable=AsyncMock,
+              return_value=(c.sync_filters, _filters(True))),
+        patch.object(SlackConnector, "_sync_users", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_sync_workspace_roles", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_sync_user_groups", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_sync_channels", new_callable=AsyncMock,
+                     return_value=[MagicMock(external_group_id="C1")]),
+        patch.object(SlackConnector, "sync_channel_messages", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_sync_thread_growth", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_compute_sync_window_oldest", return_value=f"{window_start_ms / 1000:.6f}"),
+    ):
+        await c.run_sync()
+    return mark, notify
+
+
+async def test_a_recovery_whose_window_starts_after_the_first_skip_keeps_the_mark_and_tells_the_admin() -> None:
+    """Skipped with a 30-day window on day 0, an app post 29 days old; recovered on day 2, reading from day -28."""
+    day0 = 1_800_000_000_000
+    mark, notify = await _recovery(day0 - 29 * DAY_MS, day0 + 2 * DAY_MS - 30 * DAY_MS)
+    mark.assert_not_awaited()
+    notify.assert_awaited_once()
+    assert "Sync Messages From" in notify.call_args.kwargs["message"]
+
+
+@pytest.mark.parametrize("window_start", [-DAY_MS, 0], ids=["before", "at"])
+async def test_a_recovery_that_reads_from_the_bound_or_earlier_clears_the_mark_and_the_bound(window_start: int) -> None:
+    """A Sync Messages From date at or before the bound, or a relative window widened to reach it."""
+    bound = 1_800_000_000_000
+    mark, notify = await _recovery(bound, bound + window_start)
+    mark.assert_awaited_once()
+    assert mark.await_args.kwargs == {"skipped": False}
+    notify.assert_not_awaited()
+
+
+async def test_a_mark_with_no_bound_left_out_no_app_message_and_clears() -> None:
+    mark, _ = await _recovery(None, 1_800_000_000_000)
+    assert mark.await_args.kwargs == {"skipped": False}
+
+
+async def test_a_failed_clear_keeps_both_and_the_run_ends() -> None:
+    bound = 1_800_000_000_000
+    mark, _ = await _recovery(bound, bound - DAY_MS, clear_fails=True)
+    mark.assert_awaited_once()
+
+
+async def test_a_failed_read_of_the_bound_stops_the_run_before_any_channel_is_read() -> None:
+    c = _connector_pipeline_ready()
+    c.data_entities_processor.app_messages_skipped_from = AsyncMock(side_effect=RuntimeError("store down"))
+    with (
+        patch("app.connectors.sources.slack.team.connector.load_connector_filters", new_callable=AsyncMock,
+              return_value=(c.sync_filters, _filters(False))),
+        patch.object(SlackConnector, "_sync_users", new_callable=AsyncMock) as users,
+        pytest.raises(RuntimeError),
+    ):
+        await c.run_sync()
+    users.assert_not_awaited()
+
+
+def _skipping_connector(stored_from: int | None) -> SlackConnector:
+    c = _connector_pipeline_ready()
+    c.indexing_filters = _filters(False)
+    c._app_skip_from_stored = c._app_skip_from = stored_from
+    return c
+
+
+async def test_a_skipped_message_stores_its_own_time_and_a_skipped_reply_its_threads_start() -> None:
+    c = _skipping_connector(None)
+    c._note_app_skip({"ts": "1700000500.000100", "bot_id": "B1"})
+    await c._store_app_skip_bound()
+    c.data_entities_processor.lower_app_messages_skipped_from.assert_awaited_once_with(c.connector_id, 1_700_000_500_000)
+    c._note_app_skip({"ts": "1700000900.000000", "thread_ts": "1700000100.000000", "bot_id": "B1"})
+    await c._store_app_skip_bound()
+    assert c.data_entities_processor.lower_app_messages_skipped_from.await_args.args[1] == 1_700_000_100_000
+
+
+async def test_a_later_skip_only_lowers_the_bound() -> None:
+    c = _skipping_connector(1_700_000_100_000)
+    c._note_app_skip({"ts": "1700000500.000000", "bot_id": "B1"})
+    await c._store_app_skip_bound()
+    c.data_entities_processor.lower_app_messages_skipped_from.assert_not_awaited()
+    c._note_app_skip({"ts": "1700000000.000000", "bot_id": "B1"})
+    await c._store_app_skip_bound()
+    c.data_entities_processor.lower_app_messages_skipped_from.assert_awaited_once_with(c.connector_id, 1_700_000_000_000)
+
+
+async def test_a_single_app_message_left_out_lowers_the_run_bound() -> None:
+    c = _skipping_connector(None)
+    ctx = MagicMock(channel_id="C1", channel_groups_map={"C1": "rg"})
+    recs, _ = await c._process_single({"ts": "1700000300.000000", "bot_id": "B1", "text": "x"}, ctx)
+    assert recs == [] and c._app_skip_from == 1_700_000_300_000
+
+
+async def test_a_failed_bound_write_stops_the_run_before_the_page_is_saved_or_the_checkpoint_moves() -> None:
+    from app.connectors.sources.slack.team.connector import AppSkipBoundNotStoredError
+    c = _connector_pipeline_ready()
+    c.channel_groups_cache["C1"] = "rg"
+    c.data_entities_processor.lower_app_messages_skipped_from = AsyncMock(side_effect=RuntimeError("store down"))
+    ds = MagicMock()
+    ds.conversations_history = AsyncMock(return_value=MagicMock(success=True, data={
+        "messages": [{"ts": "1700000300.000000", "bot_id": "B1", "text": "deployed"}], "response_metadata": {}}))
+    with (
+        patch("app.connectors.sources.slack.team.connector.load_connector_filters", new_callable=AsyncMock,
+              return_value=(c.sync_filters, _filters(False))),
+        patch.object(SlackConnector, "_sync_users", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_sync_workspace_roles", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_sync_user_groups", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_sync_channels", new_callable=AsyncMock,
+                     return_value=[MagicMock(external_group_id="C1")]),
+        patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds),
+        patch.object(SlackConnector, "_sync_thread_growth", new_callable=AsyncMock),
+        patch.object(SlackConnector, "_save_and_delete_regrouped", new_callable=AsyncMock) as saved,
+        pytest.raises(AppSkipBoundNotStoredError),
+    ):
+        await c.run_sync()
+    saved.assert_not_awaited()
+    c.messages_sync_point.update_sync_point.assert_not_awaited()
