@@ -686,11 +686,10 @@ async def test_box_extension_and_size_filter_with_text(org: Org, monkeypatch: py
         auth={"authType": "API_TOKEN", "clientId": BOX_CLIENT["client_id"], "clientSecret": BOX_CLIENT["client_secret"],
               "enterpriseId": BOX_ENTERPRISE})
     await org.full_sync(connector)
-    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE" and d.get("isFile") is not False]
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE"]
     ids = _by_external(docs)
     assert set(files) <= set(ids), (sorted(set(files) - set(ids)), sorted(ids))
-    # Only the seeded files are read: the filters are on stored metadata, and the text part needs only these.
-    await org.index(connector, kinds={"FILE"}, skip=set(ids) - set(uploaded))
+    await org.index(connector, kinds={"FILE"})
     apps, asker = [connector.connector_id], alice["login"]
     await _ask_and_check(org, asker, apps, [{"field": "extension", "in": ["txt"]}], want={ids[e] for e in txt},
                          marked={ids[e] for e in marked_ext}, label="extension")
@@ -742,7 +741,7 @@ async def test_dropbox_extension_and_size_filter_with_text(org: Org, monkeypatch
         credentials={"access_token": "", "refresh_token": DROPBOX_REFRESH, "token_type": "bearer", "isTeam": True},
         created_by=f"user-{org.user_key[alice.lower()]}")
     await org.full_sync(connector)
-    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE" and d.get("isFile") is not False]
+    docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "FILE"]
     ids = _by_external(docs)
     assert set(key_id.values()) <= set(ids), (sorted(key_id.values()), sorted(ids))
     await org.index(connector, kinds={"FILE"})
