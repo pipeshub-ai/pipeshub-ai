@@ -311,6 +311,8 @@ def _connector(answers: list[Any]) -> tuple[NotionConnector, InMemoryConfigServi
     connector._get_fresh_datasource = AsyncMock(return_value=datasource)
     connector._per_user = False
     connector.pages_sync_point = _SyncPoints()  # type: ignore[assignment]
+    # A reindex also reads each unchanged page's comments again: test_notion_comment_cost covers that.
+    connector._read_comments_again = AsyncMock()  # type: ignore[method-assign]
     return connector, config
 
 
