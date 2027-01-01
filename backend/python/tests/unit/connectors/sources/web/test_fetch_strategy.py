@@ -497,7 +497,7 @@ class TestFetchUrlWithFallback:
     )
     async def test_a_refused_size_check_is_announced_as_expected_and_the_page_is_still_fetched(
         self, log, head_status, expected,
-    ):
+    ) -> None:
         async def answer(_request: web.Request) -> web.Response:
             return web.Response(status=head_status)
 

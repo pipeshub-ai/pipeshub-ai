@@ -8,13 +8,13 @@ other host that refuses twice in a run is a host to stop calling.
 from __future__ import annotations
 
 import json
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from web_behaviour_fakes import FakeWeb, Page
 
 from app.web.chain import Cooldowns
-from app.web.deadline import Deadline
 from app.web.errors import (
     AuthFailed,
     Blocked,
@@ -27,9 +27,12 @@ from app.web.fetch.builtin import BuiltinFetcher
 from app.web.fetch.http import FetchedBody, check_page_status
 from app.web.gate import DefaultWebAccessGate
 from app.web.models import CallerContext, WebPage
-from app.web.ports import HopCheck
 from app.web.services import WebFetchService
 from app.web.tools.fetch_url import REFUSALS_BEFORE_STOP, create_fetch_url_tool
+
+if TYPE_CHECKING:
+    from app.web.deadline import Deadline
+    from app.web.ports import HopCheck
 
 CALLER = CallerContext(org_id="org-1", user_id="user-1")
 

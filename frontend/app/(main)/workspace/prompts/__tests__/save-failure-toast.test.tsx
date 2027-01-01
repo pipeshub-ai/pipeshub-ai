@@ -26,12 +26,15 @@ vi.mock('@/app/components/ui/service-gate', () => ({
 }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+vi.mock('@/app/components/theme-provider', () => ({ useThemeAppearance: () => ({ appearance: 'light' }) }));
+vi.mock('@/lib/hooks/use-is-mobile', async (actual) => ({ ...(await actual<object>()), useIsMobile: () => false }));
 
 const { useAuthStore } = await import('@/lib/store/auth-store');
 const { fakeApi } = await import('@/lib/api/__tests__/fake-api');
 const { useToastStore } = await import('@/lib/store/toast-store');
 const { useUserStore } = await import('@/lib/store/user-store');
 const { clearRecentErrors, getRecentErrors, installRecentErrorRecorder } = await import('@/lib/support/recent-errors');
+const { ToastContainer } = await import('@/app/components/feedback/toast-container');
 const { default: PromptsPage } = await import('../page');
 
 const URL_PATH = '/api/v1/configurationManager/prompts/system';
@@ -115,13 +118,14 @@ describe('Prompts: a refused save', () => {
     expect(getRecentErrors()).toMatchObject([{ method: 'PUT', path: URL_PATH, status: 403, requestId: 'req-7' }]);
   });
 
-  it('Try again sends the save again, and its success ends the error', async () => {
+  it('Try again closes the error and sends the save again, and its success is the one toast left', async () => {
     const api = fakeApi({ [`GET ${URL_PATH}`]: LOADED, [`PUT ${URL_PATH}`]: [FORBIDDEN, { status: 200 }] });
+    render(<ToastContainer />);
     await editAndSave();
 
-    act(() => {
-      shown()[0].action?.onClick?.();
-    });
+    // The real button: pressing it is what closes the error. A success does not, as a request to a settings address
+    // is never matched to an earlier one (see `requestKeyOf`).
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
 
     await waitFor(() => expect(shown().map((t) => t.variant)).toEqual(['success']));
     expect(api.count(`PUT ${URL_PATH}`)).toBe(2);
