@@ -89,6 +89,7 @@ async def test_chunk_one_is_written_for_the_batch_at_the_version_jira_gave_the_r
 @pytest.mark.asyncio
 async def test_nothing_is_written_while_the_release_does_not_write_claims(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)
     connector = await _loaded()
     await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8})])
     connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
