@@ -133,7 +133,7 @@ class ConnectorStateKeys:
     SWITCH_OFF_NOTICE_PENDING_AT = "switchOffNoticePendingAt"
     # True once a sync left out the records only apps posted (a bot-message filter off). While set, an answer on who
     # posted is not exact. Cleared, with the bound below, by a full sync with the filter on that read every conversation
-    # from at or before the bound.
+    # from strictly before the bound (Slack's ``oldest`` is exclusive).
     APP_MESSAGES_SKIPPED = "appMessagesSkipped"
     # Epoch ms: the earliest conversation start (a thread's first message, else the message) of any app-only message a
     # sync left with no record. Only lowered while the mark is set; absent under a set mark, no such message was left out.
