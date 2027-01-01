@@ -12,9 +12,6 @@ claims (``AttributeKit.write_first_chunk``). Ann, a member who is not an admin, 
 - A value write leaves the record's content revision and indexing state as they were, so it starts no indexing.
 - Taken off the list, the connector's keys stop answering: a stored value that is no longer refreshed reads unknown.
 
-The record query is not offered on PostgreSQL yet (``IGraphDBProvider.serves``); there the claim writes are checked, so the
-values are stored and wait for it.
-
 Environment: NEO4J_IT_URI/NEO4J_IT_PASSWORD, ARANGO_IT_URL/ARANGO_IT_PASSWORD, PG_CORE_URL (scripts/prepare_pg_test_db.sh).
 """
 
@@ -194,15 +191,9 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         yield w
 
 
-def _queries(w: World) -> None:
-    if w.store == "postgres":
-        pytest.skip("the record query is not offered on PostgreSQL yet; the claim writes are checked there")
-
-
 @pytest.fixture
 async def ask(world: World, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
     """``find_records`` as Ann, over the real graph, with every GitHub key ``indexed`` (a finished label pass)."""
-    _queries(world)
     w = world
     context = EntityAccessContext(org_id=w.org, user_key=f"{w.org}-ann", app_level_app_ids=frozenset(),
                                   record_level_app_ids=frozenset({w.app}), record_group_ids=frozenset(),
