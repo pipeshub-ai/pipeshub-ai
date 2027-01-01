@@ -452,7 +452,7 @@ class TestAChangeIsIndexedAgain:
         del other["Account"]
         first, second = _Notion(), _Notion(_page(other))
         revisions = [await _saved_revision(_connector(n), n.page) for n in (first, second)]
-        assert revisions[0] == revisions[1] == f"{_EDITED}|view:{ROW_FORMAT}|comments:none"
+        assert revisions[0] == revisions[1] == f"{_EDITED}|view:{ROW_FORMAT}|comments:none|bc:owed"  # a first read
         second.page["last_edited_time"] = "2026-02-01T00:00:00.000Z"
         assert await _saved_revision(_connector(second), second.page) != revisions[0]
 
@@ -461,8 +461,9 @@ class TestAChangeIsIndexedAgain:
         connector = _connector(notion)
         connector._fetch_page_attachments_and_comments = AsyncMock(
             return_value=([], {_PAGE_ID: [({"id": "c1", "last_edited_time": _EDITED}, _PAGE_ID)]}))
-        edited, view, comments = (await _saved_revision(connector, notion.page)).split("|")
+        edited, view, comments, owed = (await _saved_revision(connector, notion.page)).split("|")
         assert edited == _EDITED and view.startswith("view:") and comments.startswith("comments:")
+        assert owed == "bc:owed"  # a first read: its blocks' comments are read by the re-check
 
 
 class TestRecordsAlreadyIndexed:

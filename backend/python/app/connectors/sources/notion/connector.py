@@ -364,13 +364,35 @@ def _is_unread(revision: str | None) -> bool:
 
 
 def _comments_read_as_none(revision: str | None) -> bool:
-    """True only for a revision a read of every comment wrote when it found none. A revision without a comment
-    part says nothing: a placeholder promoted, or a page saved before this part was written, had none read."""
+    """True only for a revision a read of every comment it covers wrote when it found none. A revision without a
+    comment part says nothing: a placeholder promoted, or a page saved before this part was written, had none read.
+    With the page's block comments owed, that read covered its own comments, as its stream does."""
     return _COMMENTS_NONE in (revision or "").split("|")[1:]
 
 
 def _without_comments_none(revision: str | None) -> str | None:
     return "|".join(p for p in revision.split("|") if p != _COMMENTS_NONE) if revision else revision
+
+
+# A page first saved with its own comments read, but not its blocks': Notion has no way to find which
+# blocks carry comments, so reading them costs a request per block, most of a first sync. The comment
+# re-check reads them later; until then the page's text holds its body and its own comments.
+_BLOCK_COMMENTS_OWED = "bc:owed"
+
+
+def _owes_block_comments(revision: str | None) -> bool:
+    return _BLOCK_COMMENTS_OWED in (revision or "").split("|")[1:]
+
+
+def _with_block_comments_owed(revision: str | None) -> str | None:
+    return f"{revision}|{_BLOCK_COMMENTS_OWED}" if revision else revision
+
+
+def _as_indexed(revision: str | None) -> str | None:
+    """``revision`` without the parts that say what is still to read, not what was indexed."""
+    if not revision:
+        return revision
+    return "|".join(p for p in revision.split("|") if p not in (_BLOCK_COMMENTS_OWED, _COMMENTS_NONE))
 
 
 def _read_in_full(records: list[tuple[Record, list[Permission]]] | None) -> bool:
@@ -759,6 +781,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._comments_saved: set[str] = set()
         # Ids whose comments the reader of the last walk was not allowed to see: not read, not "none".
         self._comments_refused: set[str] = set()
+        # Pages this run saved with their block comments owed: the run's status says how many.
+        self._block_comments_deferred: set[str] = set()
         self._recheck: _CommentRecheck | None = None
         self._recheck_tries: Counter[str] = Counter()
         # Counts and ids of the person's pass now running, for its log line.
@@ -1023,6 +1047,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self.last_sync_summary = {"skipped": " ".join(
                 reason if count == 1 else f"{reason} ({count} times)" for reason, count in self._incomplete_reasons.items()
             )}
+        if self._block_comments_deferred:
+            # Not a part left unread: the page is indexed, and the comment re-check reads its blocks' comments.
+            pages = len(self._block_comments_deferred)
+            log_event(self.logger, "notion.block_comments.owed", connector_id=self.connector_id, pages=pages)
+            self.last_sync_summary = {**(self.last_sync_summary or {}), "blockCommentsPending": pages}
 
     @staticmethod
     def _is_unauthorized(error: BaseException) -> bool:
@@ -2545,6 +2574,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         self._failed_this_pass = set()
         self._comments_saved = set()
         self._comments_refused = set()
+        self._block_comments_deferred = set()
         self._recheck = None
         self._recheck_tries = Counter()
         self._property_read = _PropertyRead()
@@ -3522,7 +3552,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         else:
             if cached is not None and cached[0] != revision:
                 del self._sync_comments[page_id]  # a later or an earlier read's: never used by this revision
-            for comment, block_id in await self._fetch_comments_for_blocks(page_id, block_ids):
+            # Owed: the stream shows what the revision read, the page's own comments.
+            blocks = [] if _owes_block_comments(revision) else block_ids
+            for comment, block_id in await self._fetch_comments_for_blocks(page_id, blocks):
                 comments_by_block[block_id].append((comment, block_id))
         if comments_by_block:
             await self._attach_comments_to_blocks(
@@ -4547,10 +4579,16 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 self._keep_row_properties(obj_data, record.external_revision_id)
             return out
 
+        # Only a page never read in full, or still owing them: one read in full keeps its block comments in
+        # its text, and a re-check reads them all.
+        owed = not recheck_comments and (
+            existing is None or getattr(existing, "is_placeholder", False)
+            or _owes_block_comments(existing.external_revision_id)
+        )
         try:
             page_url = obj_data.get("url", "")
             attachment_records, comments_by_block = await self._fetch_page_attachments_and_comments(
-                obj_id, page_url
+                obj_id, page_url, block_comments=not owed,
             )
             files: list[FileRecord] = list(attachment_records)
             if comments_by_block:
@@ -4577,21 +4615,25 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self._touch_tables_of(record, existing)  # not before the read: one that fails is not saved, so moves nothing
         # Comments do not move last_edited_time, so their state is part of the revision: a
         # rechecked page whose comments changed is indexed again, an unchanged one is not.
-        record.external_revision_id = with_row_mark(_with_comment_digest(
-            _edit_part(record.external_revision_id), comments_by_block
-        ), mark)
+        revision = _with_comment_digest(_edit_part(record.external_revision_id), comments_by_block)
+        record.external_revision_id = with_row_mark(_with_block_comments_owed(revision) if owed else revision, mark)
+        if owed:
+            self._block_comments_deferred.add(obj_id)
+        else:
+            self._block_comments_deferred.discard(obj_id)
         self._walked_pages.add(obj_id)
         self._sync_comments.pop(obj_id, None)
         files_indexing_enabled = self._indexing_wanted(RecordType.FILE)
-        # Stored before a read wrote that it found none: the content is as indexed, so only the revision is written.
-        marked_none = (
+        # What was indexed is the whole page, and only the revision's comment state moves: a page stored before a
+        # read wrote that it found none, or one whose owed block comments turned out to be none. Not on one in our
+        # trash: that write would skip the save's own rules for it.
+        revision_only = (
             recheck_comments and same_edit and is_live_record(existing)
-            and _comments_read_as_none(record.external_revision_id)
-            and not _comments_read_as_none(existing.external_revision_id)
-            and existing.external_revision_id == _without_comments_none(record.external_revision_id)
+            and existing.external_revision_id != record.external_revision_id
+            and _as_indexed(existing.external_revision_id) == _as_indexed(record.external_revision_id)
         )
         if recheck_comments and same_edit and (
-            existing.external_revision_id == record.external_revision_id or marked_none
+            existing.external_revision_id == record.external_revision_id or revision_only
         ):
             children = await self.data_entities_processor.get_records_by_parent(self.connector_id, obj_id)
             stored = {c.external_record_id: c for c in children or [] if c.record_type == RecordType.FILE}
@@ -4608,8 +4650,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 # Notion's edit time has minute precision, so a file removed within the minute
                 # leaves the revision as it was.
                 await self._prune_removed_files(obj_id, current)
-                if marked_none:
-                    await self._write_revision_only(existing, record.external_revision_id)
+                if revision_only and not await self._write_revision_only(existing, record.external_revision_id):
+                    return None  # indexed as it was, its stored revision kept: a later re-check writes it
                 kept = [existing.id, *(stored[i].id for i in current)]
                 if is_live_record(existing):
                     self.progress.note_unchanged(kept)
@@ -4942,7 +4984,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
     async def _fetch_page_attachments_and_comments(
         self,
         page_id: str,
-        page_url: str = ""
+        page_url: str = "",
+        *,
+        block_comments: bool = True,
     ) -> Tuple[List[FileRecord], Dict[str, List[Tuple[Dict[str, Any], str]]]]:
         """
         Fetch all attachments and comments from a Notion page in a single traversal.
@@ -4972,7 +5016,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
 
         # Fetch comments for page and all collected block IDs
         self._comments_refused.discard(page_id)
-        all_comments = await self._fetch_comments_for_blocks(page_id, all_block_ids)
+        # Without block_comments, the page's own comments only: one request instead of one per block.
+        all_comments = await self._fetch_comments_for_blocks(page_id, all_block_ids if block_comments else [])
 
         # Group comments by block_id
         comments_by_block: Dict[str, List[Tuple[Dict[str, Any], str]]] = {}

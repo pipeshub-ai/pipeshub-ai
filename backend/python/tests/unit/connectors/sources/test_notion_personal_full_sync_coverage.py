@@ -507,7 +507,7 @@ class TestStoredButNotRewritten:
 
         assert conn.full_sync_coverage().complete is True
         assert conn.full_sync_coverage().read_failed is False
-        assert conn.last_sync_summary is None
+        assert "skipped" not in (conn.last_sync_summary or {})
 
     @pytest.mark.asyncio
     async def test_a_legacy_database_container_whose_retire_fails_stays_linked(self) -> None:
@@ -723,7 +723,7 @@ class TestAnswersThatCannotBeRead:
 class TestNewPageNotionWillNotShowInFull:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("part", [("blocks", "toggle", 404), ("blocks", "toggle", 403), ("blocks", "toggle", 400),
-                                      ("blocks", "new", 400), ("comments", "toggle", 400)])
+                                      ("blocks", "new", 400), ("comments", "new", 400)])
     async def test_it_is_saved_and_the_checkpoint_held(self, part: tuple[str, str, int]) -> None:
         notion = _workspace()
         conn, store = await _synced_past_t1(notion)
