@@ -34,13 +34,14 @@ NO_READABLE_PARENT = "(no parent you can open)"
 # Said, with the same words, whenever a person condition that commenters can answer meets a source whose commenters
 # are not all read yet: it names no record and no person, so it tells nothing about what the asker cannot open.
 COMMENTERS_NOT_ALL_READ = "at least: not every commenter of a source in scope is linked to its records"
-# Said, with the same words, whenever a question about authors meets a chat source whose older records are not all linked to
-# their authors yet (``chat_authors``).
-CHAT_AUTHORS_NOT_ALL_READ = "at least: older chat records of a source in scope do not all name their authors yet"
+# Said, with the same words, whenever a question about authors meets a chat source whose records may not all name their
+# authors (``chat_authors``): older records not backfilled, or one the asker can open marked ``authorsPartial``. It names no
+# record and no person, so it tells nothing about what the asker cannot open.
+CHAT_AUTHORS_NOT_ALL_READ = "at least: some chat records of a source in scope may not name every author"
 APP_MESSAGES_NOT_INDEXED = "messages posted only by apps are not indexed for this source"
 # The same, when a condition that an unlinked author makes true (nobody wrote it, not written by someone) is asked: the copy of
 # such an author can take a record out, so the total is no lower bound either.
-CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND = "not exact: older chat records of a source in scope do not all name their authors yet"
+CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND = "not exact: some chat records of a source in scope may not name every author"
 # Qualifiers that say a total may count records that do not match: a count that also stopped early is then no lower
 # bound either, so it is never shown as "at least".
 NO_LOWER_BOUND: frozenset[str] = frozenset({CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND})

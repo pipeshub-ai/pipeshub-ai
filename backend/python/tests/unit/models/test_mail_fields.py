@@ -31,9 +31,10 @@ def _record(connector: Connectors = Connectors.OUTLOOK, **fields: object) -> Mai
     )
 
 
-def test_no_connector_writes_them_yet() -> None:
+def test_both_outlook_connectors_write_them_and_gmail_does_not() -> None:
     # Each connector is added by its own reviewed change, a release after the schema that accepts the fields.
-    assert frozenset() == mail_fields.MAIL_FIELD_WRITERS
+    assert frozenset({Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL}) == mail_fields.MAIL_FIELD_WRITERS
+    assert not writes_mail_fields(Connectors.GOOGLE_MAIL) and not writes_mail_fields(Connectors.GOOGLE_MAIL_WORKSPACE)
 
 
 def test_the_schema_accepts_every_field_a_record_writes() -> None:
@@ -47,7 +48,7 @@ def test_the_gate_takes_a_member_or_its_value(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_a_record_outside_the_gate_writes_none_of_them() -> None:
-    doc = _record(**VALUES).to_arango_record()
+    doc = _record(Connectors.GOOGLE_MAIL, **VALUES).to_arango_record()
     assert not set(MAIL_FIELD_PROPERTIES.values()) & set(doc)
 
 

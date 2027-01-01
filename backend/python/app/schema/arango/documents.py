@@ -1200,9 +1200,10 @@ message_record_schema = {
 }
 
 # Raised by one with every change to ``message_record_schema``'s rule (1: + hasAttachments, hasLinks, hasEdits,
-# inThread; 2: + writerKind, appIds, appNames); applied as ``RECORD_SCHEMA_GENERATION`` is.
+# inThread; 2: + writerKind, appIds, appNames; 3: writerKind, appIds, appNames may be null); applied as
+# ``RECORD_SCHEMA_GENERATION`` is.
 # tests/unit/schema/test_record_schema_generation.py pins its hash.
-MESSAGE_SCHEMA_GENERATION = 2
+MESSAGE_SCHEMA_GENERATION = 3
 message_record_schema["rule"]["$comment"] = f"pipeshub-message-schema gen={MESSAGE_SCHEMA_GENERATION}"
 
 pull_request_record_schema = {

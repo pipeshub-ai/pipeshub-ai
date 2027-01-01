@@ -81,6 +81,7 @@ from app.agent_loop_lib.transport.opik_tracing import (
 )
 from app.agent_loop_lib.transport.prompt_cache import CacheScope, PromptCacheSettings
 from app.agent_loop_lib.transport.registry import TransportRegistry
+from app.agents.actions.dashboards.tools import register_dashboard_tools
 from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
 from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
@@ -852,6 +853,7 @@ class PipesHubAgentFactory:
         )
         tool_registry.register_tool(RetrieveArtifactContentTool(store=artifact_store))
         _ = await register_schedule_tool(tool_registry, context)
+        await register_dashboard_tools(tool_registry, context)
         _register_final_answer_if_enabled(tool_registry)
         if skill_manager is not None:
             register_skill_preloading(hooks, skill_manager)

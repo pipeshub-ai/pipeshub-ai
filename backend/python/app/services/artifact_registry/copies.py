@@ -18,7 +18,12 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
 
-from .access import AccessDeniedError, ArtifactNotFoundError
+from .access import (
+    AccessDeniedError,
+    ArtifactNotFoundError,
+    ArtifactStaysAsItIsError,
+    refuse_as_it_is,
+)
 from .lineage import copied
 
 if TYPE_CHECKING:
@@ -83,6 +88,10 @@ class ArtifactCopier:
             return self._refused(ref, "not_permitted")
         except ArtifactNotFoundError:
             return self._refused(ref, "version_missing")
+        try:
+            refuse_as_it_is(artifact)
+        except ArtifactStaysAsItIsError:
+            return self._refused(ref, "not_permitted")
         copy_id = copy_artifact_id(actor.org_id, to_conversation_id, ref.artifact_id, version)
         existing: dict[str, Any] | None = await self._graph.get_document(copy_id, CollectionNames.RECORDS.value)
         if existing is None:

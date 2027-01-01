@@ -65,14 +65,18 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_COPIED_VERSIONS,
     CHAT_AUTHORS_CURSOR_FIELD,
-    CHAT_AUTHORS_VERSION,
     CHAT_AUTHORS_VERSION_FIELD,
 )
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import partial_mark
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
+)
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
@@ -28485,7 +28489,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
                         "sizeInBytes": r.sizeInBytes,
-                        "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
+                        "commenterCount": r.commenterCount, "commenterEdges": commenterEdges, "authorsPartial": r.authorsPartial,
                         "assigneeStated": t != null
                             ? ((t.assignee || "") != "" OR (t.assigneeEmail || "") != "" OR LENGTH(t.assignee_source_id || []) > 0)
                             : (pull != null ? (LENGTH(pull.assignee || []) > 0 OR LENGTH(pull.assigneeEmail || []) > 0) : null),
@@ -29214,6 +29218,20 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return None
         return bool(rows[0]["done"] and rows[0]["forward"])
 
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`."""
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR r IN @@records
+                FILTER r.orgId == @org_id AND r.connectorId == @app_id AND r.recordType == @message
+                    AND r.{AUTHORS_PARTIAL_FIELD} == null
+                LIMIT 1
+                RETURN r._key
+            """,
+            {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "app_id": app_id, "message": RecordType.MESSAGE.value},
+        )
+        return bool(rows)
+
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
         if not app_ids:
@@ -29231,7 +29249,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
     _CLAIM_CHAT_AUTHORS = f"""
     FOR a IN @@apps
         FILTER a._key == @app_id AND {_APP_OF_ORG}
-            AND a.{CHAT_AUTHORS_VERSION_FIELD} != @version
+            AND a.{CHAT_AUTHORS_VERSION_FIELD} NOT IN @copied
             AND (a.{CHAT_AUTHORS_CLAIM_FIELD} == null OR a.{CHAT_AUTHORS_CLAIM_FIELD} == @owner
                  OR NOT_NULL(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) <= DATE_NOW())
         UPDATE a WITH {{{CHAT_AUTHORS_CLAIM_FIELD}: @owner, {CHAT_AUTHORS_CLAIM_UNTIL_FIELD}: DATE_NOW() + @ttl}} IN @@apps
@@ -29239,7 +29257,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
     """
     _CHAT_AUTHORS_STATE = f"""
     FOR a IN @@apps FILTER a._key == @app_id AND {_APP_OF_ORG}
-        RETURN {{done: a.{CHAT_AUTHORS_VERSION_FIELD} == @version}}
+        RETURN {{done: a.{CHAT_AUTHORS_VERSION_FIELD} IN @copied}}
     """
 
     async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
@@ -29250,12 +29268,13 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         claimed = await self.http_client.execute_aql(
             self._CLAIM_CHAT_AUTHORS,
             {"@apps": apps, "app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
-             "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS},
+             "copied": list(CHAT_AUTHORS_COPIED_VERSIONS), "ttl": CHAT_AUTHORS_CLAIM_TTL_MS},
         )
         if not claimed:
             # No such app, a stamped one (both: nothing to do), or another process holds it.
             state = await self.http_client.execute_aql(
-                self._CHAT_AUTHORS_STATE, {"@apps": apps, "app_id": app_id, "org_id": org_id, "version": CHAT_AUTHORS_VERSION},
+                self._CHAT_AUTHORS_STATE,
+                {"@apps": apps, "app_id": app_id, "org_id": org_id, "copied": list(CHAT_AUTHORS_COPIED_VERSIONS)},
             )
             return None if state and not state[0]["done"] else True
         after = claimed[0]["after"]
@@ -29275,7 +29294,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             )
             LET copies = (
                 FOR r IN page
-                    FILTER r.recordType == @message
+                    // A record the writer settled (authorsPartial false) has every author edge it can have: an app's burst has none.
+                    FILTER r.recordType == @message AND r.{AUTHORS_PARTIAL_FIELD} != false
                     FILTER LENGTH(FOR v, e IN OUTBOUND r @@relations
                         FILTER e.edgeType == @authored AND (IS_SAME_COLLECTION(@users, v) OR IS_SAME_COLLECTION(@people, v))
                         LIMIT 1 RETURN 1) == 0
@@ -29316,7 +29336,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 "@records": CollectionNames.RECORDS.value, "@relations": CollectionNames.ENTITY_RELATIONS.value,
                 "@apps": apps, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
                 "org_id": org_id, "app_id": app_id, "limit": limit, "owner": self._role_carrier_owner,
-                "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS, "message": RecordType.MESSAGE.value,
+                "version": CHAT_AUTHORS_COPIED_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS, "message": RecordType.MESSAGE.value,
                 "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
                 "inferred": EntityOrigin.INFERRED.value, "pair": pair, **({"after": after} if after else {}),
             },
@@ -29813,11 +29833,14 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """See :meth:`IGraphDBProvider.replace_record_entity_relations`."""
         if not record_id or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
         relations = CollectionNames.ENTITY_RELATIONS.value
+        translated = self._translate_edges_to_arango(edges)
+        person = f"{CollectionNames.PEOPLE.value}/"
+        people = sorted({str(e["_to"]) for e in translated if str(e.get("_to") or "").startswith(person)})
         # Without a caller's transaction the write and the delete are still one change: readers never see both link sets.
         # apps too: the write notes the roles the record's type carries on its connector (_NOTE_ROLE_CARRIERS).
         txn = transaction or await self.begin_transaction([relations], [relations, CollectionNames.APPS.value])
@@ -29836,16 +29859,31 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 bind_vars={
                     "from": f"{CollectionNames.RECORDS.value}/{record_id}", "collections": to_collections,
                     "origin": origin, "inferred": EntityOrigin.INFERRED.value, "keep": list(keep_edge_types),
-                    "kept": [[e["_to"], e["edgeType"]] for e in self._translate_edges_to_arango(edges)],
+                    "kept": [[e["_to"], e["edgeType"]] for e in translated],
                 },
                 txn_id=txn,
             )
+            # ArangoDB stores an edge to a person removed since the look-up, leading nowhere: it goes, as the other stores never
+            # write one, and the caller is told, so it does not count it.
+            gone = frozenset(await self.http_client.execute_aql(
+                f"""
+                LET gone = (FOR id IN @ids FILTER DOCUMENT(id) == null RETURN id)
+                FOR e IN {relations}
+                    FILTER e._from == @from AND e._to IN gone
+                    REMOVE e IN {relations}
+                    RETURN DISTINCT OLD._to
+                """,
+                bind_vars={"ids": people, "from": f"{CollectionNames.RECORDS.value}/{record_id}"}, txn_id=txn,
+            ) or []) if people else frozenset()
             if transaction is None:
                 await self.commit_transaction(txn)
         except Exception:
             if transaction is None:
                 await self.rollback_transaction(txn)
             raise
+        if gone:
+            self.logger.warning("%d people to link are missing; the record is saved without them", len(gone))
+        return gone
 
     async def get_organization_record_reach(
         self,

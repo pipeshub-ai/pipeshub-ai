@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import Connectors
 from app.utils.mail_address import (
     MAIL_RECIPIENTS_STORED_MAX,
     mail_domains,
@@ -25,10 +26,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from logging import Logger
 
-    from app.config.constants.arangodb import Connectors
     from app.utils.mail_address import MailAddressList
 
-MAIL_FIELD_WRITERS: frozenset[Connectors] = frozenset()
+# Gmail is not listed: its records answer no mail field (``record_fields.MAIL_FIELDS_NOT_ANSWERED``).
+MAIL_FIELD_WRITERS: frozenset[Connectors] = frozenset({Connectors.OUTLOOK, Connectors.OUTLOOK_INDIVIDUAL})
 
 # Mail record attribute -> stored property, in the order they are written.
 MAIL_FIELD_PROPERTIES: dict[str, str] = {
