@@ -12,6 +12,7 @@ import httpx
 from app.web.errors import UnknownProvider
 from app.web.ports import SearchProvider
 from app.web.search.brave import BraveSearch
+from app.web.search.context import ContextSearch
 from app.web.search.ddgs_search import DdgsSearch
 from app.web.search.duckduckgo_html import DuckDuckGoHtml
 from app.web.search.exa import ExaSearch
@@ -41,6 +42,7 @@ PROVIDERS: dict[str, ProviderSpec] = {
         ProviderSpec("serper", SerperSearch.name, SerperSearch),
         ProviderSpec("tavily", TavilySearch.name, TavilySearch),
         ProviderSpec("exa", ExaSearch.name, ExaSearch),
+        ProviderSpec("context", ContextSearch.name, ContextSearch),
         ProviderSpec("brave", BraveSearch.name, BraveSearch),
         ProviderSpec("searxng", SearxngSearch.name, SearxngSearch),
         ProviderSpec("firecrawl", FirecrawlSearch.name, FirecrawlSearch),
