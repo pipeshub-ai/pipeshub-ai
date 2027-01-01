@@ -12859,6 +12859,18 @@
       "switchedOff": "Exakte Datensatzabfragen sind in Labs ausgeschaltet.",
       "store": "Der Speicher des Wissensgraphen kann keine Datensatzabfragen beantworten."
     },
+    "card": {
+      "untitled": "Vorgeschlagenes Dashboard",
+      "show": "Zahlen anzeigen",
+      "save": "Dashboard speichern",
+      "saved": "Gespeichert. Nur Sie können es sehen.",
+      "savedBefore": "Sie haben dies bereits gespeichert.",
+      "open": "Dashboard öffnen",
+      "failed": "Das Dashboard konnte nicht gespeichert werden. Versuchen Sie es erneut.",
+      "changed": "Dieser Vorschlag kann nicht mehr verwendet werden. Fragen Sie erneut danach.",
+      "tooMany": "Sie haben so viele Dashboards, wie eine Person behalten kann. Löschen Sie eines, um ein weiteres zu speichern.",
+      "gone": "Dieser Vorschlag wurde entfernt, weil etwas, das er nannte, gelöscht wurde. Fragen Sie erneut danach."
+    },
     "page": {
       "back": "Alle Dashboards",
       "options": "Optionen für dieses Dashboard",
@@ -12883,6 +12895,7 @@
       "options": "Optionen für {{title}}",
       "counts": "Was hier gezählt wird",
       "hideCounts": "Ausblenden, was hier gezählt wird",
+      "notDescribed": "Speichern ist möglich, sobald jede Kachel angibt, was sie zählt.",
       "asTable": "Als Tabelle anzeigen",
       "asChart": "Als Diagramm anzeigen",
       "asNumber": "Als Zahl anzeigen",

@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.sources.linear import listing_checkpoint
 from app.connectors.sources.linear.api_gateway import (
     LinearAuthError,
@@ -148,7 +149,7 @@ class _Store:
 
 @pytest.fixture
 def claims_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.LINEAR}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
 
 
@@ -437,7 +438,7 @@ async def test_the_whole_read_mark_names_the_type_generation() -> None:
 
 
 async def test_values_parsed_without_the_claim_writer_keep_no_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.LINEAR}))
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)
     connector, _ = _world(_Linear(_workspace(), a=["s1"], b=["web"]))
     await _sync(connector)
@@ -582,14 +583,27 @@ async def test_groups_stop_answering_while_values_are_not_written(monkeypatch: p
     linear = _Linear(_workspace(), a=["s1"])
     connector, store = _world(linear)
     await _sync(connector)
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     linear.held = {"a": ["s2"]}
     await _sync(connector)
     assert set((await _coverage(connector)).values()) == {BUILDING}
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.LINEAR}))
     await _sync(connector)
     assert linear.since[-1] is None
     assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_every_other_connector_on_the_writers_list_leaves_linear_groups_unwritten(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset(Connectors) - {Connectors.LINEAR})
+    linear.held = {"a": ["s2"]}
+    await _sync(connector)
+    assert set((await _coverage(connector)).values()) == {BUILDING}
+    assert store.values("a") != {SEVERITY: ["s2"]}
 
 
 # ---------------------------------------------------------------- a read spread over several runs
@@ -851,11 +865,11 @@ async def test_the_switch_turned_off_is_noticed_though_the_labels_cannot_be_read
         await _sync(connector)
     else:
         await _interrupted(connector)
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     linear.failing, linear.held = True, {"a": ["s2"]}
     await _sync(connector)
     assert INDEXED not in (await _coverage(connector)).values()
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.LINEAR}))
     linear.failing = False
     await _sync(connector)
     assert linear.since[-1] is None
@@ -868,12 +882,12 @@ async def test_groups_that_could_not_be_closed_with_the_switch_off_are_closed_be
     linear = _Linear(_workspace(), a=["s1"])
     connector, store = _world(linear)
     await _sync(connector)
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     restore = _coverage_down(connector)
     linear.held = {"a": ["s2"]}
     await _sync(connector)
     assert (await _coverage(connector))[SEVERITY] == INDEXED, "it could not be stored"
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.LINEAR}))
     restore()
     await connector._load_label_groups(["team-1"])
     assert INDEXED not in (await _coverage(connector)).values()
@@ -888,7 +902,7 @@ async def test_groups_the_projector_hides_for_now_are_closed_too(monkeypatch: py
     await _sync(connector)
     coverage = CoverageStore(connector.config_service)
     await coverage.hold("org-1", CONNECTOR_ID, {}, first_pass=True)
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     await connector._load_label_groups(["team-1"])
     await coverage.release("org-1", CONNECTOR_ID, {}, first_pass=True)
     assert INDEXED not in (await _coverage(connector)).values()
@@ -899,14 +913,14 @@ async def test_groups_the_projector_hides_for_now_are_closed_too(monkeypatch: py
 async def test_groups_that_could_not_be_closed_are_closed_after_a_full_sync_was_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
     connector, _ = _world(_Linear(_workspace(), a=["s1"]))
     await _sync(connector)
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     restore = _coverage_down(connector)
     await _sync(connector)
     restore()
     points = connector.issues_sync_point.store
     for key in [k for k, v in points.items() if not v.get("keepOnFullSync")]:  # what asking for a full sync deletes
         del points[key]
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.LINEAR}))
     await connector._load_label_groups(["team-1"])
     assert INDEXED not in (await _coverage(connector)).values()
 
@@ -916,10 +930,10 @@ async def test_a_group_made_restricted_is_closed_while_the_groups_still_cannot_b
     linear = _Linear(_workspace(), a=["s1"])
     connector, store = _world(linear)
     await _sync(connector)
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     _coverage_down(connector)
     await _sync(connector)
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.LINEAR}))
     linear.labels = [*_workspace(), _label("s9", "Secret", parent="g-sev", team="team-1")]
     await _sync(connector)
     severity = (await _definitions(connector))[SEVERITY]
@@ -935,7 +949,7 @@ async def test_issues_sync_though_the_state_of_closing_the_groups_cannot_be_read
     connector, _ = _world(linear)
     connector._now.return_value = LATER
     await _sync(connector)
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", writes)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.LINEAR} if writes else ()))
     _coverage_down(connector)
     point, listings = connector.issues_sync_point, len(linear.since)
     for name in ("read_sync_point", "update_sync_point"):
@@ -1062,7 +1076,7 @@ async def test_a_group_deleted_while_the_groups_cannot_be_closed_is_restricted(m
     connector, _ = _world(linear)
     await _sync(connector)
     assert (await _definitions(connector))[AREA].visibility is Visibility.RECORD
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset())
     _coverage_down(connector)
     linear.labels = [x for x in _workspace() if x["id"] not in ("g-area", "web")]
     await _sync(connector)

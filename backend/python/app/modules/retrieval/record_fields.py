@@ -135,6 +135,9 @@ CHAT_TYPES = frozenset({"MESSAGE"})
 CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
 CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
 FLAG_VALUES = ("TRUE", "FALSE")
+WRITER_KINDS = ("HUMAN", "APP", "MIXED")
+# The posting apps' names, beside their keys in the row's message part: a posting_app condition matches either.
+POSTING_APP_NAMES_ROW_KEY = "appNames"
 
 def by_name(fields: tuple[RecordField, ...]) -> dict[str, RecordField]:
     """The registry, keyed by name. A taken name raises: a dict built from the tuple would keep the later field and
@@ -292,6 +295,14 @@ FIELDS: dict[str, RecordField] = by_name((
                 missing_is_unknown=True,
                 description="TRUE for a chat record any of whose messages was edited after it was posted; not known "
                             "for records saved before it was read"),
+    RecordField("writer_kind", FieldKind.VALUE, Store.MESSAGE, "writerKind", CHAT_TYPES, WRITER_KINDS,
+                missing_is_unknown=True,
+                description="who posted a chat record's messages: HUMAN (people only), APP (apps only) or MIXED (both); "
+                            "leave app noise out with in [HUMAN, MIXED]; not known for records saved before it was read"),
+    RecordField("posting_app", FieldKind.VALUE, Store.MESSAGE, "appIds", CHAT_TYPES, multi=True, missing_is_unknown=True,
+                description="an app that posted in a chat record, by the name it posts under or the group value a "
+                            "breakdown gives (app:<key>); a name matches records stored under that name, a group value "
+                            "follows that one app across a rename; none for records people alone wrote"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -381,8 +392,10 @@ RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
 # A word many trackers use for a value of a field with fixed values, and the value the connectors store for it.
 VALUE_ALIASES: dict[str, dict[str, str]] = {"priority": {"URGENT": Priority.HIGHEST.value}}
 # The list fields of a ticket or pull request node, which the carried-fields table and the list prune answer for. A
-# mail's recipient lists are multi too, but its Mail node says itself whether they are stored (absent is unknown).
-LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi and f.store is not Store.MAIL)
+# mail's recipient lists and a chat record's posting apps are multi too, but their own node says whether they are
+# stored (absent is unknown).
+LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values()
+                                     if f.multi and f.store not in (Store.MAIL, Store.MESSAGE))
 
 # A role a question names, and the one edge type that holds it. The one list
 # of person roles, in the order find_records_by_person offers them: the record

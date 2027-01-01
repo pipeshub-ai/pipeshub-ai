@@ -2347,7 +2347,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         """Set *ticket*'s label group values. When they cannot be told, claims mode stores only the version read, so
         the values of an issue that changed read as unknown, never as absent. One that did not change keeps its values:
         they fit the catalog, which is not renewed either, and a group whose options changed is reopened when it is."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(self.connector_name):
             return
         label_ids = issue_data.get("labelIds")
         groups = None

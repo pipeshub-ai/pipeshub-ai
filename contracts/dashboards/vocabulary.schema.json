@@ -246,7 +246,9 @@
         "in_thread",
         "has_file",
         "has_link",
-        "edited"
+        "edited",
+        "writer_kind",
+        "posting_app"
       ]
     },
     "Alias": {

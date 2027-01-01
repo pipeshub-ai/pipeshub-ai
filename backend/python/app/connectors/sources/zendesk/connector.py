@@ -816,7 +816,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     @staticmethod
     def _ticket_model() -> int:
-        return TICKET_VALUES_MODEL if entities.SOURCE_ATTRIBUTES_WRITE else TICKET_GRANT_MODEL
+        return TICKET_VALUES_MODEL if entities.writes_values(Connectors.ZENDESK) else TICKET_GRANT_MODEL
 
     def _page_checkpoint_model(self, saved_state: dict[str, Any], *, rebuild_over_stored: bool) -> int | None:
         """The model a mid-export checkpoint records. New pages carry the current grants, so a resumed first sync need
@@ -1073,7 +1073,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         """The ticket's custom field values from the export page itself. A run that could not read the field list
         keeps what the stored ticket holds, or, when values go through claims, stores only the version read, so its
         values read as unknown, never as cleared."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(Connectors.ZENDESK):
             return
         record.source_version = updated_at
         if self._ticket_fields_read:
@@ -1096,7 +1096,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
     @staticmethod
     def _ticket_includes(base: str) -> str:
         """``base``, plus what names a ticket's built-in values while values are written."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(Connectors.ZENDESK):
             return base
         return ",".join(dict.fromkeys([*base.split(","), *VALUE_SIDELOADS.split(",")]))
 
@@ -2041,7 +2041,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         """A task's due date as the midnight UTC that starts its day in the account's time zone. Zendesk returns
         ``due_at`` to end users too (Requests API), so every reader of the ticket may see it.
 
-        Written only with the ticket values (``SOURCE_ATTRIBUTES_WRITE``), whose first run re-reads every ticket: written
+        Written only with the ticket values (``entities.writes_values``), whose first run re-reads every ticket: written
         earlier, the tickets no run re-read would read "no due date" beside ones that have it.
 
         Zendesk takes a date only and stores an instant "based on the time zone of the user who set the due time", so
@@ -2049,7 +2049,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         user profile starts with. While the zone cannot be read the ticket keeps its stored due date, so its content and
         grants are still saved, and it is read again by id once a run reads the zone. Raises when the instant cannot be
         read, since a due date left out would read as none."""
-        if not entities.SOURCE_ATTRIBUTES_WRITE:
+        if not entities.writes_values(Connectors.ZENDESK):
             return None
         if value is None or (isinstance(value, str) and not value.strip()):
             return None
@@ -2532,7 +2532,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         ``dueDatePendingIds`` first. The re-read saves each one under its new group with its stored due date; recorded
         only after it, a run stopped in between would leave a ticket no later run reads again (its group is gone, and
         it is unchanged). A ticket without a due date costs one read once the zone reads."""
-        if not (entities.SOURCE_ATTRIBUTES_WRITE and ticket_ids) or await self._account_zone_readable():
+        if not (entities.writes_values(Connectors.ZENDESK) and ticket_ids) or await self._account_zone_readable():
             return
         state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
         carried = {str(ticket_id) for ticket_id in state.get("dueDatePendingIds") or []}

@@ -15,7 +15,7 @@ export type Opening =
 const UNREAD_WAIT_MS = 30_000;
 const UNREAD_WAIT_MOST_MS = 5 * 60_000;
 
-const viewerTimezone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+export const viewerTimezone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 /**
  * One dashboard and what its tiles show, held here only: gone when the page is left, at sign-out, and as soon as the

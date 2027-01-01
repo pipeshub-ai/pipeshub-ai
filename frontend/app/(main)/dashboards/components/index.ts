@@ -1,3 +1,4 @@
 export { DashboardView } from './dashboard-view';
-export { DashboardsList } from './dashboards-list';
+export { DashboardsList, dashboardHref } from './dashboards-list';
+export { TileGrid } from './tile-grid';
 export { Unavailable } from './unavailable';
