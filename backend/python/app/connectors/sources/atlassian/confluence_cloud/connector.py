@@ -2465,7 +2465,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
     async def _sync_content(
         self, space_key: str, record_type: RecordType, *, defer_checkpoint: bool = False,
-        within_ids: list[str] | None = None, archived: bool = False,
+        within_ids: list[str] | None = None,
     ) -> ContentListing:
         """
         Unified sync for pages and blogposts from Confluence using v1 API.
@@ -2481,7 +2481,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 once the space's removals have succeeded.
             within_ids: Sync only these items, whatever their last modified time,
                 still within the sync filters; the checkpoint is neither read nor moved.
-            archived: Read archived pages (with ``within_ids``): the search holds current content only otherwise.
 
         Returns:
             What the listing read, for removing records the source no longer has.
@@ -2605,7 +2604,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                         sort_order="asc",
                         expand=CONTENT_EXPAND_PARAMS,
                         within_ids=within_ids,
-                        content_statuses=["archived"] if archived else None,
+                        # A page read by id may be archived (recovered, owed its links, moved, or with changed files):
+                        # the search holds current content only unless told otherwise.
+                        content_statuses=["current", "archived"] if within_ids else None,
                     )
                 else:  # CONFLUENCE_BLOGPOST
                     response = await datasource.get_blogposts_v1(
@@ -3629,8 +3630,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
 
         Items the search did not return (left out by the filters, or placeholder
         ancestors) are searched again once a day or when the filters change, not every run.
-        Archived pages are read by id in the same chunks, with the search told to hold archived content: the listing
-        is the only place they show, and a full sync keeps them once stored.
+        Archived pages are read by id in the same chunks (a read by id holds archived pages too): the listing is the
+        only place they show, and a full sync keeps them once stored.
         """
         wanted = "archived" if archived else "current"
         # One this connector put in the trash is not held: the write here is what takes it out again.
@@ -3663,9 +3664,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         synced: set[str] = set()
         for start in range(0, len(unseen), ID_SEARCH_CHUNK):
             chunk = unseen[start:start + ID_SEARCH_CHUNK]
-            result = await self._sync_content(
-                space.short_name, record_type, defer_checkpoint=True, within_ids=chunk, archived=archived,
-            )
+            result = await self._sync_content(space.short_name, record_type, defer_checkpoint=True, within_ids=chunk)
             complete = complete and result.complete
             synced |= set(result.seen) & set(chunk)
             if result.complete:

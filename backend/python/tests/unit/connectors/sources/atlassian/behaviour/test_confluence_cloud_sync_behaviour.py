@@ -175,6 +175,10 @@ def read_restricted_to(*account_ids: str, groups: tuple[str, ...] = ()) -> dict[
 SPEC = {"id": "att2", "title": "spec.pdf", "mediaType": "application/pdf", "fileSize": 10, "version": {"number": 1}}
 
 
+def _ids_in(by_id: re.Match[str] | None) -> list[str]:
+    return [i.strip() for i in by_id.group(1).split(",")] if by_id else []
+
+
 class ContentSearch:
     """Answers v1 content search by cursor; remembers each query.
 
@@ -210,16 +214,18 @@ class ContentSearch:
                 return self.comments
             return json_response(search_page(self.comments or []))
         by_id = re.search(r"(?:^| AND )id in \(([^)]*)\)", cql)
-        if "archived" in (json.loads(q.get("cqlcontext") or "{}").get("contentStatuses") or []):
-            ids = [i.strip() for i in by_id.group(1).split(",")] if by_id else list(self.archived)
-            return json_response(search_page([self.archived[i] for i in ids if i in self.archived]))
+        statuses = json.loads(q.get("cqlcontext") or "{}").get("contentStatuses") or ["current"]
+        archived = [self.archived[i] for i in _ids_in(by_id) if i in self.archived] if "archived" in statuses else []
+        if archived and not (isinstance(self.indexed, dict) and "current" in statuses):
+            return json_response(search_page(archived))
         if self.indexed is not None and by_id:
             if isinstance(self.indexed, httpx.Response):
                 return self.indexed
             ids = [i.strip() for i in by_id.group(1).split(",")]
             excluded = re.search(r"NOT \(id in \(([^)]*)\)", cql)
             left_out = {i.strip() for i in excluded.group(1).split(",")} if excluded else set()
-            return json_response(search_page([self.indexed[i] for i in ids if i in self.indexed and i not in left_out]))
+            current = [self.indexed[i] for i in ids if i in self.indexed and i not in left_out] if "current" in statuses else []
+            return json_response(search_page(current + archived))
         answer = self.by_cursor.get(q.get("cursor"), search_page([]))
         return answer if isinstance(answer, httpx.Response) else json_response(answer)
 
@@ -1550,6 +1556,7 @@ class TestContentGoneFromSource:
         api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
         api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
         api.on("GET", f"{V1}/content/11/restriction", read_restricted_to("acc-ana"))
+        serve_bodies(api)
         connector, _ = await ready_connector(db, checkpoints)
 
         await connector._sync_spaces_content([ENG])
@@ -1564,6 +1571,33 @@ class TestContentGoneFromSource:
         search.queries.clear()
         await connector._sync_spaces_content([ENG])
         assert not [q for q in search.queries if "archived" in q.get("cqlcontext", "")], "a stored page is not read again"
+
+    async def test_an_archived_page_owed_its_links_is_read_again_until_they_are_read(
+        self, api, db, checkpoints, search
+    ) -> None:
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page([v1_page("10")])}
+        search.archived = {"11": v1_page("11")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        api.on("GET", f"{V2}/pages", json_response({"message": "busy"}, status=503))  # no body read, so no links
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        assert "11" in db.records
+
+        serve_bodies(api)
+        search.queries.clear()
+        await connector._sync_spaces_content([ENG])
+        retried = [q for q in search.queries if re.search(r"id in \([^)]*\b11\b", q.get("cql", ""))]
+        assert retried and all("archived" in q.get("cqlcontext", "") for q in retried), (
+            "a read by id holds archived pages, or the retry drops what it owes")
+        bodies = [r for r in api.calls("GET", f"{V2}/pages") if "11" in str(r.url)]
+        assert bodies, "the owed page's body, and so its links, is read again"
+
+        search.queries.clear()
+        await connector._sync_spaces_content([ENG])
+        assert not [q for q in search.queries if re.search(r"id in \([^)]*\b11\b", q.get("cql", ""))], (
+            "read once its links are saved")
 
     async def test_an_archived_page_the_search_does_not_return_is_asked_for_again_only_a_day_later(
         self, api, db, checkpoints, search
