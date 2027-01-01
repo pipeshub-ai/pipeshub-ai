@@ -1037,8 +1037,11 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   (`<connector id>/<data source id>:<property id>`) applies only to a row whose
   parent at the source (the row's `externalParentId`) is that data source, and
   a Salesforce key (`Case.Region__c`) only to a record of its object's type.
-  Such a record is in neither `missing` nor its negation, is not unknown, and
-  is not counted as empty; a key of any other connector applies to every record
+  Such a record, and a record of another connector, is in no condition on the
+  key, negated or not (`missing`, `in` and a range alike: the evaluator leaves
+  it out as it does a field the record's type never carries, so a `not` does
+  not turn the miss into a match), is not unknown, and is not counted as
+  empty; a key of any other connector applies to every record
   of the connector. The scope is read from the key and the row alone: nothing
   is stored, and no store prunes on it (a `missing: true` pushes nothing, and
   a value condition's prune drops only records without the key, which are

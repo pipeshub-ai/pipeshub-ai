@@ -1468,9 +1468,11 @@ def render(
     if result.lacking:
         lines.append("Not matched, because the record holds no value for the field: " + ", ".join(
             f"{n} lack {name}" + _of_kinds(query, result, "lacking", name) for name, n in result.lacking.items()))
-    if result.never_carried:
+    # An attribute key's records it does not apply to are left out too, but it is not a field "we do not keep".
+    never_kept = {name: n for name, n in result.never_carried.items() if name not in bound}
+    if never_kept:
         lines.append("Not matched: " + ", ".join(
-            f"{n} are of a kind whose {name} we do not keep" for name, n in result.never_carried.items())
+            f"{n} are of a kind whose {name} we do not keep" for name, n in never_kept.items())
             + " (whether the source has any is not known here).")
     if result.included_without_value:
         lines.append("Included because a negated condition matches a record with no value: " + ", ".join(
