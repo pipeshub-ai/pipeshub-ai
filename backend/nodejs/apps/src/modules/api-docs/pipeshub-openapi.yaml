@@ -25355,8 +25355,8 @@ components:
       type: object
       description: |
         SMTP email server configuration for sending system emails (invitations, notifications,
-        password resets). On a write, fields other than these five are dropped by the validator
-        and not stored.
+        password resets). On a write, fields other than `host`, `port`, `username`, `password`,
+        `fromEmail` and `allowUnencrypted` are dropped by the validator and not stored.
       required:
         - host
         - port
@@ -25381,7 +25381,8 @@ components:
           minimum: 1
           maximum: 65535
           description: |
-            SMTP server port. Common ports are 25 (unencrypted), 465 (SSL), 587 (TLS/STARTTLS).
+            SMTP server port. 465 uses TLS from the first byte. Any other port (commonly 25 or 587)
+            must offer STARTTLS, unless `allowUnencrypted` is `true`.
             Anything but a whole number from 1 to 65535 is refused with `400` on `body.port`.
           example: 587
         username:
@@ -25406,6 +25407,15 @@ components:
             else is refused with `400` on `body.fromEmail`. On a write, the masked placeholder
             `****************` keeps the stored sender.
           example: noreply@yourcompany.com
+        allowUnencrypted:
+          type: boolean
+          description: |
+            `true` accepts a server that does not offer STARTTLS: the login and every email,
+            sign-in codes and password reset links included, can then travel in clear text. Only
+            for a relay on a trusted network. STARTTLS is still used when the server offers it.
+            `false`, or left out on a write: PipesHub neither signs in nor sends without TLS. A write
+            always stores the value, so on a read it is absent only for settings saved before this
+            field existed: for those, STARTTLS is used when the server offers it. No effect on port 465.
         enabled:
           type: boolean
           readOnly: true
@@ -97236,7 +97246,8 @@ paths:
         `username` is set, signs in, as sending would (up to about 10 seconds per step). If the
         server refuses, nothing is stored and the answer is `400 HTTP_BAD_REQUEST` saying what
         to fix: the username or password was rejected, the host and port could not be reached,
-        or the server refused the connection for another reason.
+        the server does not offer STARTTLS and `allowUnencrypted` is not `true`, or the server
+        refused the connection for another reason.
       operationId: createSMTPConfig
       security:
         - bearerAuth: []
@@ -97300,9 +97311,10 @@ paths:
             empty.
 
             `error_code: credential_reentry_required` (`CredentialReentryRequiredError`) when the
-            `host` or `port` changes while `username` or `password` is sent as the mask
-            `****************`: the saved login is not sent to a new host or port (the port also picks
-            TLS). Send them in full. Host names are compared ignoring case and a trailing dot.
+            `host` or `port` changes, or `allowUnencrypted` goes from `false` to `true`, while
+            `username` or `password` is sent as the mask `****************`: the saved login is not
+            sent to a new host or port (the port also picks TLS), nor newly in clear text. Send them in
+            full. Host names are compared ignoring case and a trailing dot.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -117188,6 +117200,9 @@ paths:
               or sending paused after repeated failures (`The email wasn't sent because PipesHub couldn't
               reach the mail (SMTP) server. An admin can check the host and port in Workspace settings >
               Mail.`)
+            - it does not offer STARTTLS and `allowUnencrypted` is `false` (`The email wasn't sent because
+              the mail (SMTP) server doesn't offer an encrypted connection. An admin can change the port, or
+              allow an unencrypted connection, in Workspace settings > Mail.`)
             - it refused this message or a recipient, or failed (a generic message)
           content:
             application/json:

@@ -55,7 +55,7 @@ function smtpError(text: string, responseCode: number, command = 'RCPT TO', code
 }
 const err = (fields: Row, message = 'x'): Error => Object.assign(new Error(message), fields);
 
-const smtp = { host: 'smtp.example.com', port: 587, username: 'mailer', password: 'smtp-pass-x', fromEmail: SENDER };
+const smtp = { host: 'smtp.example.com', port: 587, username: 'mailer', password: 'smtp-pass-x', fromEmail: SENDER, allowUnencrypted: false };
 const appConfig = () => ({ smtp, frontendUrl: 'http://fe.test', scopedJwtSecret: 's' }) as unknown as AppConfig;
 const otpMail = (extra: Row = {}) => ({
   orgId: ORG,
@@ -133,6 +133,8 @@ describe('mail and notification logging', function () {
       ['DNS failure', err({ code: 'EDNS' }), 'unavailable'],
       ['an expired TLS certificate', err({ code: 'ESOCKET', originalCode: 'CERT_HAS_EXPIRED' }), 'misconfigured'],
       ['a failed TLS upgrade (ETLS)', err({ code: 'ETLS', command: 'CONN' }, 'Error initiating TLS'), 'misconfigured'],
+      ['STARTTLS refused', err({ code: 'ETLS', responseCode: 502, command: 'STARTTLS' }), 'misconfigured'],
+      ['STARTTLS refused for now', err({ code: 'ETLS', responseCode: 454, command: 'STARTTLS' }), 'unavailable'],
       ['ETIMEDOUT', err({ code: 'ETIMEDOUT' }), 'timeout'],
       ['the send deadline', err({ code: SMTP_DEADLINE_ERROR_CODE }), 'timeout'],
       ['a greeting timeout', err({ code: 'ECONNECTION', timeoutType: 'GREETING_TIMEOUT' }), 'timeout'],

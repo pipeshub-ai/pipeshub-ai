@@ -10,6 +10,7 @@ import { MailModel } from '../../../../src/modules/mail/schema/mailInfo.schema';
 import { setMailLogRepository } from '../../../../src/libs/repositories/mail-log';
 import { setIdentityPort } from '../../../../src/libs/repositories/identity';
 import { getCurrentOrgId } from '../../../../src/libs/context/orgContext';
+import { envGuard } from '../../../helpers/env-guard';
 
 describe('MailSenderService', () => {
   let mockLogger: any;
@@ -260,6 +261,53 @@ describe('MailSenderService', () => {
     expect(opts.socketTimeout, 'socketTimeout').to.equal(60_000);
     // No username configured, so no credentials are offered at all.
     expect(opts.auth, 'auth').to.equal(undefined);
+  });
+
+  it('stops using a connection that may be unencrypted once that is no longer allowed', async () => {
+    const sender = new MailSenderService(() => ({ smtp }) as any, mockLogger);
+    await sender.send(body, { ...smtp, allowUnencrypted: true });
+    await sender.send(body, { ...smtp, allowUnencrypted: false });
+
+    const createTransport = nodemailer.createTransport as sinon.SinonStub;
+    expect(createTransport.args.map(([opts]) => opts.requireTLS)).to.deep.equal([false, true]);
+  });
+
+  describe('settings saved before the choice existed', () => {
+    const env = envGuard();
+    beforeEach(() => env.snapshot());
+    afterEach(() => env.restore());
+
+    for (const [profile, hardened, consequence] of [
+      ['requires TLS when hardened', true, 'nothing is sent if the server does not offer STARTTLS'],
+      ['sends as it did then on the compatibility profile', false, 'it is sent unencrypted if the server does not offer STARTTLS'],
+    ] as const) {
+      it(`${profile}, and warns once per start`, async () => {
+        process.env.PIPESHUB_HARDENED = String(hardened);
+        const sender = new MailSenderService(() => ({ smtp }) as any, mockLogger);
+
+        await sender.send(body, { ...smtp, port: 587 });
+        await sender.send(body, { ...smtp, port: 25 });
+
+        const createTransport = nodemailer.createTransport as sinon.SinonStub;
+        expect(createTransport.args.map(([opts]) => opts.requireTLS)).to.deep.equal([hardened, hardened]);
+        const reminders = mockLogger.warn.args
+          .map(([message]: [string]) => message)
+          .filter((message: string) => message.includes('do not say whether mail must be encrypted'));
+        expect(reminders).to.have.lengthOf(1);
+        expect(reminders[0]).to.include(consequence);
+      });
+    }
+  });
+
+  it('does not warn when the choice was made, or on port 465', async () => {
+    for (const settings of [
+      { ...smtp, allowUnencrypted: true },
+      { ...smtp, allowUnencrypted: false },
+      { ...smtp, port: 465 },
+    ]) {
+      await new MailSenderService(() => ({ smtp }) as any, mockLogger).send(body, settings);
+    }
+    expect(mockLogger.warn.called).to.equal(false);
   });
 
   it('never lets an attachment read a local file or fetch a URL', async () => {

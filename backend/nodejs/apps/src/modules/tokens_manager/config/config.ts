@@ -69,6 +69,7 @@ export interface AppConfig {
     username?: string;
     password?: string;
     fromEmail: string;
+    allowUnencrypted?: boolean;
   } | null;
   storage: {
     storageType: string;

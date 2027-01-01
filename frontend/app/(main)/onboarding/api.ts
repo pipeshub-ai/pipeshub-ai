@@ -93,6 +93,7 @@ export async function saveSmtpConfig(form: SmtpFormData): Promise<void> {
     fromEmail: form.fromEmail,
     ...(form.username ? { username: form.username } : {}),
     ...(form.password ? { password: form.password } : {}),
+    allowUnencrypted: form.allowUnencrypted === true,
   });
 }
 

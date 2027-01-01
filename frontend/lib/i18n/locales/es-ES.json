@@ -6327,7 +6327,10 @@
         "usernameHint": "Usuario para la autenticación SMTP (si es necesario)",
         "usernamePlaceholder": "Introduce el usuario SMTP",
         "password": "Contraseña (opcional)",
-        "passwordHint": "Contraseña para la autenticación SMTP (si es necesaria)"
+        "passwordHint": "Contraseña para la autenticación SMTP (si es necesaria)",
+        "allowUnencrypted": "Permitir conexión sin cifrar",
+        "allowUnencryptedHint": "Solo para un servidor de correo sin TLS en una red de confianza. Otras personas en la red podrían leer tu contraseña SMTP y todos los correos, incluidos los enlaces para restablecer contraseñas.",
+        "encryptionNotChosen": "Esta configuración se guardó antes de que PipesHub pudiera exigir el cifrado, así que, si tu servidor no ofrece TLS, los correos se envían sin cifrar o, en una instalación con seguridad reforzada, no se envían. Guárdala de nuevo para exigir el cifrado, o permite una conexión sin cifrar más abajo."
       },
       "turnedOff": "Desactivado",
       "emailSending": "Enviar correo",

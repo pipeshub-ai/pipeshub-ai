@@ -4324,6 +4324,22 @@ describe('ConfigurationManager Controller', () => {
 
       const body = (password: string) => ({
         host: '127.0.0.1', port: server.port, fromEmail: 'noreply@example.com', username: 'mailer', password,
+        allowUnencrypted: true,
+      })
+
+      it('refuses a server without STARTTLS with a 400 that says so, before the login, and stores nothing', async () => {
+        const kvs = createMockKeyValueStore()
+        const next = createMockNext()
+
+        await createSmtpConfig(kvs, 'http://comm-backend:3002', 'jwt-secret')(
+          createMockRequest({ body: { ...body('right'), allowUnencrypted: false } }), createMockResponse(), next,
+        )
+
+        const error = next.firstCall.args[0]
+        expect(error.statusCode).to.equal(400)
+        expect(error.message).to.include('STARTTLS')
+        expect(server.logins).to.deep.equal([])
+        expect(kvs.set.called).to.be.false
       })
 
       it('refuses settings the server rejects, with a 400 naming the problem, and stores nothing', async () => {

@@ -6593,7 +6593,10 @@
         "usernameHint": "SMTP 인증용 사용자 이름 (필요한 경우)",
         "usernamePlaceholder": "SMTP 사용자 이름 입력",
         "password": "비밀번호 (선택 사항)",
-        "passwordHint": "SMTP 인증용 비밀번호 (필요한 경우)"
+        "passwordHint": "SMTP 인증용 비밀번호 (필요한 경우)",
+        "allowUnencrypted": "암호화되지 않은 연결 허용",
+        "allowUnencryptedHint": "신뢰하는 네트워크에 있는 TLS 미지원 메일 서버에만 사용하세요. 네트워크의 다른 사용자가 SMTP 비밀번호와 비밀번호 재설정 링크를 포함한 모든 이메일을 읽을 수 있습니다.",
+        "encryptionNotChosen": "이 설정은 PipesHub에서 암호화를 필수로 지정할 수 있기 전에 저장되었습니다. 따라서 서버가 TLS를 제공하지 않으면 이메일이 암호화되지 않은 상태로 전송되거나, 보안 강화 설치에서는 아예 전송되지 않습니다. 암호화를 필수로 하려면 설정을 다시 저장하고, 그렇지 않으면 아래에서 암호화되지 않은 연결을 허용하세요."
       },
       "turnedOff": "꺼짐",
       "emailSending": "이메일 보내기",

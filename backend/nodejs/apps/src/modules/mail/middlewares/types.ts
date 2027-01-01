@@ -4,6 +4,12 @@ export interface SmtpConfig {
   host: string;
   fromEmail: string;
   port: number;
+  /**
+   * `false`: nothing is sent, the login included, without TLS. `true`: an admin accepted a server without STARTTLS.
+   * Absent: saved before this setting existed; as `false` on the hardened security profile, else STARTTLS is used when
+   * the server offers it, as before.
+   */
+  allowUnencrypted?: boolean;
   /** Connect to this address of the host instead of looking it up again; null: the host may not be reached. Never stored. */
   connectAddress?: string | null;
 }

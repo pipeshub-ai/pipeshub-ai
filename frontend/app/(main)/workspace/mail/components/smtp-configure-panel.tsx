@@ -4,7 +4,7 @@ import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button
 import React, { useState, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Flex, Box, Text, TextField, Button } from '@radix-ui/themes';
+import { Flex, Box, Text, TextField, Button, Switch } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
 import { WorkspaceRightPanel } from '../../components/workspace-right-panel';
@@ -17,6 +17,8 @@ import type { SmtpConfig, SmtpFormData, SmtpFormErrors } from '../types';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
 const INHERITABLE_SECRET_KEYS = ['host', 'username', 'fromEmail', 'password'] as const;
+/** Always encrypted, so there is nothing to allow. */
+const IMPLICIT_TLS_PORT = 465;
 
 // ============================================================
 // Types
@@ -98,12 +100,19 @@ export function SmtpConfigurePanel({
     fromEmail: '',
     username: '',
     password: '',
+    allowUnencrypted: false,
   });
   const [errors, setErrors] = useState<SmtpFormErrors>({});
   const [isSaving, setIsSaving] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [touched, setTouched] = useState<Set<keyof SmtpFormData>>(new Set());
   const isInherited = !!initialConfig?.inherited;
+  // Saved before the choice existed: without TLS on the server, the security profile decides whether mail is sent.
+  const encryptionNeverChosen =
+    !!initialConfig?.host &&
+    !isInherited &&
+    initialConfig.allowUnencrypted === undefined &&
+    Number(initialConfig.port) !== IMPLICIT_TLS_PORT;
   const revealAvailable = useSecretRevealAvailable(open);
 
   // ── Sync initial config in ──────────────────────────────
@@ -116,9 +125,11 @@ export function SmtpConfigurePanel({
         fromEmail: initialConfig.fromEmail ?? '',
         username: initialConfig.username ?? '',
         password: initialConfig.password ?? '',
+        // The parent organization's choice is about its own server, not one entered here.
+        allowUnencrypted: !initialConfig.inherited && initialConfig.allowUnencrypted === true,
       });
     } else {
-      setForm({ host: '', port: 587, fromEmail: '', username: '', password: '' });
+      setForm({ host: '', port: 587, fromEmail: '', username: '', password: '', allowUnencrypted: false });
     }
     setErrors({});
     setShowPassword(false);
@@ -200,6 +211,7 @@ export function SmtpConfigurePanel({
         fromEmail: effectiveForm.fromEmail.trim(),
         ...(effectiveForm.username.trim() ? { username: effectiveForm.username.trim() } : {}),
         ...(effectiveForm.password ? { password: effectiveForm.password } : {}),
+        allowUnencrypted: effectiveForm.allowUnencrypted && Number(effectiveForm.port) !== IMPLICIT_TLS_PORT,
       };
       await onSave(payload);
       onSaveSuccess();
@@ -404,6 +416,27 @@ export function SmtpConfigurePanel({
                 </TextField.Slot>
               </SecretTextField>
             </Box>
+
+            {/* ── Allow unencrypted connection ── */}
+            {encryptionNeverChosen && (
+              <Text as="p" size="1" role="note" style={{ color: 'var(--amber-11)' }}>
+                {t('workspace.mail.fields.encryptionNotChosen')}
+              </Text>
+            )}
+            {Number(form.port) !== IMPLICIT_TLS_PORT && (
+              <Flex align="center" justify="between" gap="4">
+                <FieldLabel
+                  label={t('workspace.mail.fields.allowUnencrypted')}
+                  hint={t('workspace.mail.fields.allowUnencryptedHint')}
+                />
+                <Switch
+                  aria-label={t('workspace.mail.fields.allowUnencrypted')}
+                  checked={form.allowUnencrypted}
+                  onCheckedChange={(checked) => setForm((prev) => ({ ...prev, allowUnencrypted: checked }))}
+                  style={{ flexShrink: 0, cursor: 'pointer' }}
+                />
+              </Flex>
+            )}
           </Flex>
         </Box>
       </Flex>
