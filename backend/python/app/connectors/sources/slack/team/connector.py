@@ -628,6 +628,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
     # The run's ``appMessagesSkippedFrom`` (epoch ms), and the value stored for it; set from the store by ``run_sync``.
     _app_skip_from: int | None = None
     _app_skip_from_stored: int | None = None
+    _history_limited: bool = False
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync reads messages from the sync window on, and a thread only
@@ -910,6 +911,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             )
             self._read_from_sync_point = False
             self._threads_left_pending = False
+            self._history_limited = False
             app_messages_indexed = self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
             # Where app-only messages began to be left out: this run only lowers it, and the clear below reads it.
             self._app_skip_from_stored = await self.data_entities_processor.app_messages_skipped_from(self.connector_id)
@@ -1717,6 +1719,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                     break
 
             msgs: list[dict[str, Any]] = resp.data.get("messages", [])
+            # Slack hides history past a plan limit: app-only messages there are not read back by this run.
+            self._history_limited = self._history_limited or bool(resp.data.get("is_limited"))
             if not msgs:
                 break
 
@@ -3470,6 +3474,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             msgs: list[dict[str, Any]] = resp.data.get("messages", [])
             # Slack hides part of the history (a plan limit): what it leaves out is not deleted.
             limited = limited or bool(resp.data.get("is_limited"))
+            self._history_limited = self._history_limited or limited
             if not msgs:
                 break
             lookback_msgs.extend(
@@ -4749,11 +4754,13 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
     async def _settle_app_messages_mark(self) -> None:
         """After a run with app messages indexed: clear the mark and its bound together when this run read every
         conversation from at or before the bound (no bound: no app-only message was ever left out); else keep both and
-        tell the admin how to read them back."""
+        tell the admin how to read them back. Where Slack hid history (a plan limit), no sync reads it back and both
+        stay: Slack does not say how far back it hid, so the bound may lie there."""
         bound = self._app_skip_from_stored
         window_start = self.full_sync_coverage().window_start_ms
         read_all = self._read_every_message()
-        if read_all and (bound is None or (window_start is not None and window_start <= bound)):
+        limited = self._history_limited
+        if read_all and not limited and (bound is None or (window_start is not None and window_start <= bound)):
             try:
                 await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, skipped=False)
             except Exception as exc:
@@ -4763,8 +4770,8 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 )
             return
         log_event(self.logger, "slack.app_messages_mark.kept", connector_id=self.connector_id,
-                  skipped_from_ms=bound, window_start_ms=window_start, read_all=read_all)
-        if read_all and bound is not None:
+                  skipped_from_ms=bound, window_start_ms=window_start, read_all=read_all, history_limited=limited)
+        if read_all and not limited and bound is not None:
             since = datetime.fromtimestamp(bound / 1000, tz=timezone.utc).date().isoformat()
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,

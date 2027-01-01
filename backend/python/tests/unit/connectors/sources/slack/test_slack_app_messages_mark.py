@@ -145,7 +145,9 @@ async def test_a_thread_left_pending_keeps_the_mark() -> None:
 DAY_MS = 86_400_000
 
 
-async def _recovery(stored_from: int | None, window_start_ms: int, *, clear_fails: bool = False) -> tuple[AsyncMock, AsyncMock]:
+async def _recovery(
+    stored_from: int | None, window_start_ms: int, *, clear_fails: bool = False, history_limited: bool = False,
+) -> tuple[AsyncMock, AsyncMock]:
     """A full sync with app messages indexed that read every conversation from ``window_start_ms``."""
     c = _connector_pipeline_ready()
     mark = AsyncMock(side_effect=RuntimeError("store down") if clear_fails else None)
@@ -161,7 +163,8 @@ async def _recovery(stored_from: int | None, window_start_ms: int, *, clear_fail
         patch.object(SlackConnector, "_sync_user_groups", new_callable=AsyncMock),
         patch.object(SlackConnector, "_sync_channels", new_callable=AsyncMock,
                      return_value=[MagicMock(external_group_id="C1")]),
-        patch.object(SlackConnector, "sync_channel_messages", new_callable=AsyncMock),
+        patch.object(SlackConnector, "sync_channel_messages", new_callable=AsyncMock,
+                     side_effect=lambda _cid: setattr(c, "_history_limited", history_limited)),
         patch.object(SlackConnector, "_sync_thread_growth", new_callable=AsyncMock),
         patch.object(SlackConnector, "_compute_sync_window_oldest", return_value=f"{window_start_ms / 1000:.6f}"),
     ):
@@ -311,3 +314,22 @@ async def test_channels_storing_the_bound_side_by_side_never_leave_a_higher_one_
     gate.set()
     await asyncio.gather(first, second)
     assert stored[-1] == 1000 and c._app_skip_from_stored == 1000
+
+
+async def test_a_recovery_slack_answered_with_limited_history_keeps_the_mark_and_sends_no_date_advice() -> None:
+    """Slack hides history past a plan limit (``is_limited``); no Sync Messages From date reads it back."""
+    bound = 1_800_000_000_000
+    mark, notify = await _recovery(bound, bound - DAY_MS, history_limited=True)
+    mark.assert_not_awaited()
+    notify.assert_not_awaited()
+
+
+async def test_a_channel_read_slack_limits_is_recorded_for_the_run() -> None:
+    c = _connector_pipeline_ready()
+    c.channel_groups_cache["C1"] = "rg"
+    ds = MagicMock()
+    ds.conversations_history = AsyncMock(return_value=MagicMock(success=True, data={
+        "messages": [], "is_limited": True, "response_metadata": {}}))
+    with patch.object(SlackConnector, "_fresh_datasource", new_callable=AsyncMock, return_value=ds):
+        await c.sync_channel_messages("C1")
+    assert c._history_limited is True
