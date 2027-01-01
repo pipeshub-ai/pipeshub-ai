@@ -42,6 +42,22 @@ def test_no_line_for_another_question_another_connector_or_none_skipping() -> No
     assert engine._app_messages_not_indexed(_context(frozenset()), who, ["s", "t"]) == []
 
 
+def test_a_skipping_connector_the_question_filters_out_adds_no_line() -> None:
+    """The workspace connector skipped app messages, the personal one did not: a question on the personal one alone
+    (its source, or a record type no chat connector writes) is exact."""
+    context = EntityAccessContext(org_id="org-1", user_key="u-1", app_level_app_ids=frozenset({"w", "p"}),
+                                  record_level_app_ids=frozenset(), record_group_ids=frozenset(), app_names={},
+                                  app_types={"w": "SLACK WORKSPACE", "p": "SLACK"},
+                                  apps_skipping_app_messages=frozenset({"w"}))
+    def ask(where: list[dict]) -> list[str]:
+        query = RecordQuery.model_validate({"where": where, "group_by": {"field": "writer_kind"}})
+        return engine._app_messages_not_indexed(context, query, ["w", "p"])
+    assert ask([{"field": "source", "in": ["SLACK"]}]) == []
+    assert ask([{"field": "record_type", "in": ["TICKET"]}]) == []
+    assert ask([{"field": "source", "in": ["SLACK WORKSPACE"]}]) == NOTE
+    assert ask([]) == NOTE
+
+
 async def test_the_access_context_carries_the_connectors_that_skipped_app_messages() -> None:
     graph = MagicMock()
     graph.get_entity_access_context = AsyncMock(return_value={"user_key": "u-1", "record_group_ids": [], "apps": [

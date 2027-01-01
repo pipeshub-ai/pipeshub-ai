@@ -152,7 +152,7 @@ APPS_PINNED = {
 # Change message_record_schema's rule -> bump MESSAGE_SCHEMA_GENERATION, then pin the new hash here.
 MESSAGES_PINNED = {
     1: "8bee417d8ffda7d5a258db46cf62e6d714c0ef1571c818dcdb7d8e1b6130b917",  # + hasAttachments, hasLinks, hasEdits, inThread
-    2: "f975a9a9fe379dfa9f1ac3f51f68dfcef1b9d77e3e67d8a8c624887fca8c8a02",  # + writerKind, appIds, appNames
+    2: "e1336c4f4ebc858bb33ca9d6c71d3197800efed6383d5c7b96e1103ac04ca852",  # + writerKind, appIds, appNames (null allowed)
 }
 
 

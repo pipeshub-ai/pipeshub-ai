@@ -37,6 +37,7 @@ from app.modules.retrieval.record_fields import (
     CHAT_FIELDS,
     CHAT_TYPES,
     FILE_FIELDS,
+    LIST_FIELDS,
     MAIL_RECIPIENT_PROPERTIES,
     MAIL_TYPES,
     Store,
@@ -412,7 +413,8 @@ def _push(
     elif isinstance(cond, FieldCondition) and field(cond.field).store is Store.MAIL:
         # Decided in the evaluator (``subject``): a store cannot read it as the evaluator does.
         return
-    elif isinstance(cond, FieldCondition) and field(cond.field).multi and cond.in_:
+    elif isinstance(cond, FieldCondition) and cond.field in LIST_FIELDS and cond.in_:
+        # A ticket or pull request list only: a chat record's posting apps match by name too, which no store reads.
         out.setdefault("lists", []).append(PushedList(
             property=str(field(cond.field).property), values=_keywords(cond.in_),
         ))

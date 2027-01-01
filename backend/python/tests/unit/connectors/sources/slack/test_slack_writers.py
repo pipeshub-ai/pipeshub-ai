@@ -67,7 +67,7 @@ def test_an_app_keeps_one_key_and_its_newest_name() -> None:
 
 def test_more_apps_than_the_bound_leave_the_apps_unknown() -> None:
     many = [{"ts": f"{i}.0", "bot_id": f"B{i}", "bot_profile": {"name": f"app {i}"}} for i in range(MESSAGE_APPS_STORED_MAX + 1)]
-    assert message_app_fields(many) == {"writer_kind": "APP", "app_ids": None, "app_names": None}
+    assert message_app_fields(many) == {"writer_kind": "APP", "app_ids": None, "app_names": None, "writers_read": True}
     assert len(message_app_fields(many[:-1])["app_ids"]) == MESSAGE_APPS_STORED_MAX
 
 
@@ -93,7 +93,18 @@ def test_the_record_document_holds_the_fields_only_when_read() -> None:
             "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.SLACK_WORKSPACE, "connector_id": "c"}
     said = MessageRecord(**base, **message_app_fields([TYPED, BOT])).to_arango_record()
     assert (said["writerKind"], said["appIds"], said["appNames"]) == ("MIXED", ["A1"], ["Deploy Bot"])
-    unknown_apps = MessageRecord(**base, **message_app_fields([SLACKBOT])).to_arango_record()
-    assert unknown_apps["writerKind"] == "APP" and "appIds" not in unknown_apps and "appNames" not in unknown_apps
     unsaid = MessageRecord(**base).to_arango_record()
     assert not {"writerKind", "appIds", "appNames"} & set(unsaid)
+
+
+@pytest.mark.parametrize("messages", [[SLACKBOT], [TYPED, BOT, SLACKBOT], [SYSTEM]])
+def test_a_save_that_read_the_messages_writes_null_where_it_cannot_tell(messages: list[dict]) -> None:
+    """Null, not left out: every store merges a re-saved record's document, so a left-out key kept the apps an earlier
+    save stored, and a posting_app answer read them as the record's whole list."""
+    from app.config.constants.arangodb import Connectors, OriginTypes
+    from app.models.entities import MessageRecord, RecordType
+    base = {"record_name": "m", "record_type": RecordType.MESSAGE, "external_record_id": "e", "version": 1,
+            "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.SLACK_WORKSPACE, "connector_id": "c"}
+    doc = MessageRecord(**base, **message_app_fields(messages)).to_arango_record()
+    assert doc["appIds"] is None and doc["appNames"] is None
+    assert doc["writerKind"] == message_app_fields(messages)["writer_kind"]

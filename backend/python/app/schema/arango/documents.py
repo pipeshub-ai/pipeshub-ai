@@ -1178,12 +1178,14 @@ message_record_schema = {
             "inThread": {"type": "boolean"},
             # Who posted the record's messages: people only, apps only, or both; absent is unknown. appIds holds each
             # posting app's key (its app id, else its bot id) and appNames its name at the same index ("" for none),
-            # [] for a record people wrote; both are left out when there are more apps than the bound.
-            "writerKind": {"type": "string", "enum": ["HUMAN", "APP", "MIXED"]},
+            # [] for a record people wrote. Absent or null is not known: a save that read the messages writes null where
+            # it cannot tell (an app that names no key, more apps than the bound), so no earlier save's value stays.
+            "writerKind": {"type": ["string", "null"], "enum": ["HUMAN", "APP", "MIXED", None]},
             "appIds": {
-                "type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": MESSAGE_APPS_STORED_MAX,
+                "type": ["array", "null"], "items": {"type": "string", "minLength": 1},
+                "maxItems": MESSAGE_APPS_STORED_MAX,
             },
-            "appNames": {"type": "array", "items": {"type": "string"}, "maxItems": MESSAGE_APPS_STORED_MAX},
+            "appNames": {"type": ["array", "null"], "items": {"type": "string"}, "maxItems": MESSAGE_APPS_STORED_MAX},
             "authorId": {"type": ["string", "null"]},
             "authorEmail": {"type": ["string", "null"]},
             # Burst / thread range timestamps (Slack ts strings)

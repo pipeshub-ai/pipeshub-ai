@@ -286,6 +286,8 @@ class TestFinishChannelMessages:
         assert h.config_service.set_config.call_args.args[1] == {"thread_ts": ["5.0"]}
         h.audit_log_sync_point.update_sync_point.assert_not_awaited()
         h.messages_sync_point.update_sync_point.assert_awaited_once_with("key", {"last_sync_time": "9.0"})
+        # Nothing failed, but the thread's replies are unread: a run that counts what it read must not count it.
+        assert h._threads_left_pending is True and not h._full_sync_read_failed
 
     async def test_a_read_thread_saves_its_reply_checkpoint_and_leaves_pending(self) -> None:
         h = _Host()
@@ -298,6 +300,7 @@ class TestFinishChannelMessages:
         h.audit_log_sync_point.update_sync_point.assert_awaited_once()
         assert h.audit_log_sync_point.update_sync_point.call_args.args[1] == {"last_reply_ts": "7.0"}
         assert h.config_service.set_config.call_args.args[1] == {"thread_ts": []}
+        assert h._threads_left_pending is False
 
     async def test_a_refused_channel_holds_its_checkpoint_and_records_how_far_it_read(self) -> None:
         h = _Host()

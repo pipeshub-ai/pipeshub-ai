@@ -51,7 +51,8 @@ def app_name(msg: dict[str, Any]) -> str:
 
 
 def message_app_fields(messages: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """``writer_kind``, ``app_ids`` and ``app_names`` as ``MessageRecord`` keyword arguments.
+    """``writer_kind``, ``app_ids`` and ``app_names`` as ``MessageRecord`` keyword arguments, with ``writers_read`` so
+    the save writes all three even where one is not known: a value stored by an earlier save never outlives the read.
 
     A message with no user that no app posted (a system message) counts for neither kind; a record of only those has no
     kind. The lists are in the order the apps first posted, each name the newest that app gave; they are None (unknown)
@@ -70,10 +71,10 @@ def message_app_fields(messages: Iterable[dict[str, Any]]) -> dict[str, Any]:
             human = True
     kind = MIXED if human and app else APP if app else HUMAN if human else None
     if kind is None:
-        return {"writer_kind": None, "app_ids": None, "app_names": None}
+        return {"writer_kind": None, "app_ids": None, "app_names": None, "writers_read": True}
     if keyless or len(names) > MESSAGE_APPS_STORED_MAX:
-        return {"writer_kind": kind, "app_ids": None, "app_names": None}
-    return {"writer_kind": kind, "app_ids": list(names), "app_names": list(names.values())}
+        return {"writer_kind": kind, "app_ids": None, "app_names": None, "writers_read": True}
+    return {"writer_kind": kind, "app_ids": list(names), "app_names": list(names.values()), "writers_read": True}
 
 
 __all__ = ["APP", "HUMAN", "MIXED", "SLACKBOT_USER_ID", "app_key", "app_name", "app_posted", "message_app_fields"]

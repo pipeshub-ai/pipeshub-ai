@@ -45,6 +45,8 @@ class SlackFullSyncKeepMixin:
     _replies_page_size: int = 200
     # An emptied pending list deletes its KV key instead of storing an empty list.
     _delete_empty_pending_threads: bool = False
+    # Set by the run when a thread stays pending after it: its replies were not read, though nothing failed.
+    _threads_left_pending: bool = False
 
     async def _finish_channel_messages(
         self,
@@ -172,6 +174,8 @@ class SlackFullSyncKeepMixin:
                     pending_threads.remove(ts)
         if pending_threads != pending_before:
             await self._write_pending_threads(channel_id, pending_threads)
+        if pending_threads:
+            self._threads_left_pending = True
 
         if history_error or incomplete_threads:
             self._full_sync_read_failed = True
@@ -394,6 +398,7 @@ class SlackFullSyncKeepMixin:
 
     async def _add_pending_thread(self, channel_id: str, ts: str) -> None:
         pending = await self._read_pending_threads(channel_id)
+        self._threads_left_pending = True
         if ts not in pending:
             await self._write_pending_threads(channel_id, [*pending, ts])
 

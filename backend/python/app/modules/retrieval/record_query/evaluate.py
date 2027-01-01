@@ -458,6 +458,9 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
 POSTING_APP = "posting_app"
 # The label of a posting app that gave no name.
 UNNAMED_APP = "unnamed app"
+# Before an app's stored key in its group value. A wanted value in that form matches by key alone and any other by name
+# alone: an app may be named like another app's key, and a group value passed back must select that one app.
+APP_KEY_PREFIX = "app:"
 
 
 def _app_names(row: Row) -> list[str]:
@@ -470,18 +473,20 @@ def _folded(name: object) -> str:
 
 
 def _posting_app(cond: FieldCondition, row: Row, keys: list[str]) -> Verdict:
-    """A wanted value that is a stored key matches that app whatever it is called now; any other matches an app
-    stored under that name, case and blanks aside."""
+    """A group value (``APP_KEY_PREFIX`` and a stored key) matches that app whatever it is called now; any other value
+    matches an app stored under that name, case and blanks aside."""
     wanted = [str(v) for v in cond.in_ or []]
-    names = {_folded(w) for w in wanted} - {""}
-    hit = bool(set(wanted) & set(keys)) or any(_folded(n) in names for n in _app_names(row))
+    by_key = {w.removeprefix(APP_KEY_PREFIX) for w in wanted if w.startswith(APP_KEY_PREFIX)}
+    names = {_folded(w) for w in wanted if not w.startswith(APP_KEY_PREFIX)} - {""}
+    hit = bool(by_key & set(keys)) or any(_folded(n) in names for n in _app_names(row))
     return Verdict(hit, absent=frozenset() if keys else frozenset({cond.field}))
 
 
 def _posting_app_keys(row: Row) -> list[tuple[str, str]]:
     keys = field_value(row, POSTING_APP) or []
     names = _app_names(row)
-    return [(key, (names[i].strip() if i < len(names) else "") or UNNAMED_APP) for i, key in enumerate(keys)]
+    return [(APP_KEY_PREFIX + key, (names[i].strip() if i < len(names) else "") or UNNAMED_APP)
+            for i, key in enumerate(keys)]
 
 
 def _one_label_per_app(members: dict[tuple[str, str], list[Row]]) -> dict[tuple[str, str], list[Row]]:
@@ -996,12 +1001,17 @@ def bounded_groups(
     if by is None:
         return BoundedGroups([])
     members: dict[tuple[str, str], list[Row]] = defaultdict(list)
+    held: set[object] = set()
     capped = False
+    # A posting app is one group under each name it went by: the cap counts its key, so a rename loses no row.
+    per_app = by.field == POSTING_APP
     for row in rows:
         for key in dict.fromkeys(_group_keys(query, row)):
-            if key not in members and len(members) >= key_cap:
+            ident = key[0] if per_app else key
+            if ident not in held and len(held) >= key_cap:
                 capped = True
                 continue
+            held.add(ident)
             members[key].append(row)
     if by.field == POSTING_APP:
         members = _one_label_per_app(members)

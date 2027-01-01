@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.sources.slack.common.writers import message_app_fields
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.evaluate import groups, may_be_in_another_group
 from app.modules.retrieval.record_query.model import RecordQuery
@@ -37,7 +38,7 @@ async def store(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 UNKNOWN = "(not known)"
 GOLDENS: dict[str, dict[str, int]] = {
     "writer_kind": {"HUMAN": 1, "APP": 2, "MIXED": 1, UNKNOWN: 1},
-    "posting_app": {"A1": 2, "B2": 1, UNKNOWN: 2},
+    "posting_app": {"app:A1": 2, "app:B2": 1, UNKNOWN: 2},
 }
 
 
@@ -91,3 +92,30 @@ async def test_an_app_seen_only_in_a_record_the_asker_cannot_read_is_in_no_group
     labels = {g.label for g in groups(RecordQuery.model_validate({"group_by": {"field": "posting_app"}}),
                                       await _rows(graph, org, run, made))}
     assert "Secret Bot" not in labels, "the newest name is read from admitted rows only"
+
+
+DEPLOY = {"ts": "1.0", "bot_id": "B1", "app_id": "A1", "bot_profile": {"app_id": "A1", "name": "Deploy Bot"}, "text": "x"}
+# Slackbot posts as an app and names none.
+SLACKBOT = {"ts": "2.0", "user": "USLACKBOT", "text": "reminder"}
+
+
+async def test_a_burst_re_saved_with_an_app_that_names_none_no_longer_holds_the_earlier_apps(
+    store: tuple[Any, str, str, dict],
+) -> None:
+    """A burst keeps its id as it grows, so the second save merges into the first's document: a left-out list kept
+    A1 as the record's whole list, and a posting_app answer read it as exact."""
+    graph, org, run, made = store
+    record = _message(org, run, "burst", None)
+    for name, value in message_app_fields([DEPLOY]).items():
+        setattr(record, name, value)
+    await graph.batch_upsert_records([record])
+    made[CollectionNames.RECORDS.value] = {record.id}
+    for name, value in message_app_fields([DEPLOY, SLACKBOT]).items():
+        setattr(record, name, value)
+    await graph.batch_upsert_records([record])
+    rows = await graph.get_record_query_rows(org, admitted=AdmittedIds.for_system_job(org, [record.id]),
+                                             pushdown=Pushdown())
+    message = rows[0].get("message") or {}
+    assert (message.get("writerKind"), message.get("appIds"), message.get("appNames")) == ("APP", None, None)
+    query = RecordQuery.model_validate({"group_by": {"field": "posting_app"}})
+    assert groups(query, rows) == [] and may_be_in_another_group(query, rows[0])

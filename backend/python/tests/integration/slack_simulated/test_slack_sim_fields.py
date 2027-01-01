@@ -242,6 +242,11 @@ def _message(row: dict[str, Any]) -> dict[str, Any]:
     return row.get("message") or {}
 
 
+async def _drop_neo4j_org(graph: Any, org: str) -> None:  # noqa: ANN401
+    await graph.client.execute_query("MATCH (n) WHERE n.orgId = $org OR n.id = $org DETACH DELETE n",
+                                     parameters={"org": org})
+
+
 @pytest.fixture(params=["neo4j", "postgres"])
 async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[World]:
     if not SIM:
@@ -256,10 +261,18 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             except Exception as exc:  # reported as a skip or a failure by backend_unavailable
                 backend_unavailable("neo4j", exc)
             org = f"org-slacksim-{uuid.uuid4().hex[:8]}"
+            # Each run syncs a fresh workspace into a shared database: the callbacks run last in, first out, so the
+            # org's nodes go before the driver closes.
+            cleanup.push_async_callback(graph.disconnect)
+            cleanup.push_async_callback(_drop_neo4j_org, graph, org)
         _sim("POST", "/_sim/reset")
         w = World(graph, org)
         await w.setup()
-        yield w
+        try:
+            yield w
+        finally:
+            if w.connector is not None:
+                await w.connector.cleanup()
 
 
 async def test_tc_slsim_field_001_who_posted(world: World) -> None:

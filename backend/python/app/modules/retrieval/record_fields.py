@@ -294,8 +294,8 @@ FIELDS: dict[str, RecordField] = by_name((
                             "leave app noise out with in [HUMAN, MIXED]; not known for records saved before it was read"),
     RecordField("posting_app", FieldKind.VALUE, Store.MESSAGE, "appIds", CHAT_TYPES, multi=True, missing_is_unknown=True,
                 description="an app that posted in a chat record, by the name it posts under or the group value a "
-                            "breakdown gives; a name matches records stored under that name, a group value follows the "
-                            "app across a rename; none for records people alone wrote"),
+                            "breakdown gives (app:<key>); a name matches records stored under that name, a group value "
+                            "follows that one app across a rename; none for records people alone wrote"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,

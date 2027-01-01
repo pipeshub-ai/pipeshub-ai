@@ -900,6 +900,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 self.config_service, "slack_workspace", self.connector_id, self.logger
             )
             self._read_from_sync_point = False
+            self._threads_left_pending = False
             app_messages_indexed = self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
             if not app_messages_indexed:
                 # Before any record is written, so no answer over this sync reads as exact on who posted.
@@ -977,7 +978,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
                 )
                 raise RuntimeError("conversations.list failed; channels not listed were not synced")
 
-            if app_messages_indexed and not self._read_from_sync_point and not self._full_sync_read_failed:
+            if app_messages_indexed and self._read_every_message():
                 try:
                     await self.data_entities_processor.mark_app_messages_skipped(self.connector_id, skipped=False)
                 except Exception as exc:
@@ -4687,6 +4688,13 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         return related_for_urls([
             url for msg in msgs for url in self._extract_urls(msg.get("text", ""))
         ])
+
+    def _read_every_message(self) -> bool:
+        """Whether this run read every conversation from its start, so app-only records an earlier run left out are
+        stored now. A channel kept unread (refused, archived, gone, members not read) or a thread left pending is not
+        read, though no read failed: the deletion coverage (``_full_sync_read_failed``) does not count those."""
+        return not (self._read_from_sync_point or self._full_sync_read_failed or self._kept_channel_ids
+                    or self._threads_left_pending)
 
     @staticmethod
     def _bot_display_name(msg: dict[str, Any]) -> Optional[str]:

@@ -954,11 +954,20 @@ _APP_WRITER_FIELDS = frozenset({"writer_kind", "posting_app"})
 
 def _app_messages_not_indexed(context: EntityAccessContext, query: RecordQuery, connector_ids: list[str]) -> list[str]:
     """The fixed line for a question on who posted, over a connector whose syncs left out the records only apps posted
-    (``appMessagesSkipped``): what a stored record says of its own messages is exact, but those records are missing."""
+    (``appMessagesSkipped``): what a stored record says of its own messages is exact, but those records are missing.
+    A connector the question's own sources or record types leave out does not count, as in
+    ``_chat_authors_not_all_read``."""
     by = query.group_by
     asks = (by is not None and by.field in _APP_WRITER_FIELDS) or any(
         isinstance(c, FieldCondition) and c.field in _APP_WRITER_FIELDS for c in walk_conditions(query.where))
-    if asks and context.apps_skipping_app_messages & set(connector_ids):
+    marked = context.apps_skipping_app_messages & set(connector_ids)
+    if not asks or not marked:
+        return []
+    pushed = pushdown(query)
+    sources, kinds = pushed.get("sources"), pushed.get("record_types")
+    if not _admits(kinds, RecordType.MESSAGE.value):
+        return []
+    if any(_admits(sources, str(context.app_types.get(app))) for app in marked):
         return [policy.APP_MESSAGES_NOT_INDEXED]
     return []
 
