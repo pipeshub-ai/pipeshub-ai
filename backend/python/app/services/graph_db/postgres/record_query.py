@@ -559,14 +559,15 @@ _CLAIM_CHAT_AUTHORS = f"""/* pipeshub:graph.claim_chat_authors */ WITH a AS (SEL
     w AS (UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('{CHAT_AUTHORS_CLAIM_FIELD}', $3::text, '{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}', {_NOW_MS} + $5::bigint)
       FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.free AND NOT s.done RETURNING 1)
     SELECT s.done, s.free, s.after FROM s"""
+# Both read a page of ids by primary key. The collection is a subselect, as in ``sql_node``: a constant lets the planner, on the statistics of a first
+# sync, take a partial index of the records led by the org alone and read every record of the org for each page.
 # The page's chat records, locked in id order in a statement of their own (as the connector's writer locks a record before its edges), so the next
 # statement reads the author edges a save that waited for them committed.
-# Of a page of the connector's records (by the vetted read of them, ``records_after``), the first chat record no write has marked: by primary key, so
-# row-level security never keeps the condition on the document from the index.
-_UNMARKED_CHAT_RECORDS = f"""/* pipeshub:graph.unmarked_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
-    AND n.doc->>'recordType' = $3 AND NOT (n.doc ? '{AUTHORS_PARTIAL_FIELD}') LIMIT 1"""
-_LOCK_CHAT_RECORDS = """/* pipeshub:graph.lock_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
+_LOCK_CHAT_RECORDS = f"""/* pipeshub:graph.lock_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = {SQL_RECORDS} AND n.id = ANY($2::text[])
     AND n.doc->>'recordType' = $3 ORDER BY n.id FOR NO KEY UPDATE"""
+# Of a page of the connector's records (by the vetted read of them, ``records_after``), the first chat record no write has marked.
+_UNMARKED_CHAT_RECORDS = f"""/* pipeshub:graph.unmarked_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = {SQL_RECORDS} AND n.id = ANY($2::text[])
+    AND n.doc->>'recordType' = $3 AND NOT (n.doc ? '{AUTHORS_PARTIAL_FIELD}') LIMIT 1"""
 
 
 def _a_person(edge: str) -> str:

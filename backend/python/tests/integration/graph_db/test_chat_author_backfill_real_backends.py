@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -40,7 +42,7 @@ from tests.integration.real_graph import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -348,3 +350,41 @@ async def test_a_replace_says_which_person_it_saved_the_record_without(world: Wo
                 raise
     assert set(gone) == {gone_to}
     assert {a[0] for a in await w.authors(rid)} == {w.id("ann")}
+
+
+async def test_each_page_of_chat_records_is_read_by_primary_key_on_postgresql(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page reads of chat records by id take the primary key, never a partial index of the records led by the org alone
+    (``nodes_record_*``), which on the statistics of a first sync reads every record of the org for each page."""
+    w = world
+    if w.store != "postgres":
+        pytest.skip("a PostgreSQL plan")
+    from app.core.db import uow
+    from app.services.graph_db.postgres import record_query as pg
+
+    await w.old_message("old", "ann")
+    sent: dict[str, tuple[str, tuple[Any, ...]]] = {}
+    real = uow.Tx.fetch
+
+    async def fetch(self: Any, sql: str, *args: Any) -> Any:  # noqa: ANN401
+        if (tag := re.search(r"pipeshub:(graph\.(?:unmarked|lock)_chat_records)", sql)) is not None:
+            sent[tag.group(1)] = (sql, args)
+        return await real(self, sql, *args)
+    monkeypatch.setattr(uow.Tx, "fetch", fetch)
+    assert await w.graph.chat_records_unmarked(w.org, w.app) is True
+    await w.backfill()
+    monkeypatch.setattr(uow.Tx, "fetch", real)
+    assert set(sent) == {"graph.unmarked_chat_records", "graph.lock_chat_records"}, set(sent)
+    for tag, (sql, args) in sent.items():
+        (raw,) = await w.graph._q(lambda tx, sql=sql, args=args: tx.fetch("EXPLAIN (FORMAT JSON) " + sql, *args), None, custom_plan=True, settings=pg._BY_KEY)
+        reads = [n for n in _plan_nodes(json.loads(raw[0])[0]["Plan"]) if n.get("Relation Name") == "nodes"]
+        assert reads, (tag, raw[0])
+        for read in reads:
+            assert read["Node Type"].startswith("Index"), (tag, read)
+            assert not read.get("Index Name", "").startswith("nodes_record_"), (tag, read)
+            assert re.search(r"\bid = ANY", read.get("Index Cond", "")), (tag, read)
+
+
+def _plan_nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    yield plan
+    for child in plan.get("Plans", ()):
+        yield from _plan_nodes(child)

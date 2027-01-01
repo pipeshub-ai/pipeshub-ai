@@ -39,6 +39,16 @@ def test_no_aggregate_sits_beside_an_order_by_of_its_own_select() -> None:
                 assert not re.search(r"\b(count|sum|max|min|array_agg|jsonb_agg)\s*\(", select.split("ORDER BY")[0]), (tag, select)
 
 
+def test_no_page_of_records_is_read_by_id_with_a_constant_collection() -> None:
+    """A constant ``coll = 'records'`` lets the planner take a partial index of the records led by the org alone (the baseline's
+    ``nodes_record_*``), which on the statistics of a first sync reads every record of the org for each page looked up.
+    The collection is a subselect, as ``sql_node`` gives it, so only the primary key applies."""
+    for tag in _CHAT:
+        sql = _sent(tag)
+        for found in re.finditer(r"\b(\w+\.)?coll = '(\w+)' AND \1?id =", sql):
+            assert found.group(2) != "records", (tag, found.group(0))
+
+
 def test_the_claim_and_the_cursor_lock_the_app_row_first() -> None:
     for tag in ("graph.claim_chat_authors", "graph.advance_chat_authors"):
         sql = _sent(tag)
@@ -64,7 +74,7 @@ def test_the_unmarked_check_reads_one_page_by_primary_key_and_stops_at_the_first
     """The settle step's check: a page of ids the vetted read gave, by primary key (row-level security keeps a condition
     on the document from any other index), stopping at the first chat record that lacks the mark."""
     sql = _sent("graph.unmarked_chat_records")
-    assert "n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])" in sql
+    assert "n.org_id = $1 AND n.coll = (SELECT 'records'::text) AND n.id = ANY($2::text[])" in sql
     assert "n.doc->>'recordType' = $3 AND NOT (n.doc ? 'authorsPartial')" in sql
     assert sql.endswith("LIMIT 1") and "ORDER BY" not in sql and "count(" not in sql
 
