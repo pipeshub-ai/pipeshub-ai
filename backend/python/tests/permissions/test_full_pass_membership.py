@@ -11,14 +11,16 @@ and read back from the graph, the store and a search. A membership the graph can
 from __future__ import annotations
 
 import itertools
+from contextlib import asynccontextmanager
 from dataclasses import replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.services.permissions.rewrite_lease import RewriteLease
 from app.services.permissions.structure_generation import register_pending_roots
-from app.services.vector_db import scope_rewrite
-from app.services.vector_db.scope_backfill import DONE, FAILED
+from app.services.vector_db import membership, scope_rewrite
+from app.services.vector_db.scope_backfill import DONE, FAILED, PAGE_SIZE
 
 from . import gen
 from .model import Gate, Grant, Membership, Mutation, Node, Parent, Principal, World
@@ -26,6 +28,9 @@ from .rewrite_kit import Env, Log, Tap
 from .scenario import WorldStore
 from .stamp_world import ORG
 from .test_scope_projector import retyped
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 MEMBER_KEYS = ("connectorIds", "recordGroupIds", "rootRecordGroupIds")
 MOVE = Mutation("moved", "doc", "rgl", "rgl")
@@ -320,6 +325,44 @@ async def test_a_virtual_record_left_stale_by_both_steps_of_the_pass_is_counted_
     monkeypatch.setattr(scope_rewrite, "resolve_virtual_record_state", incomplete(scope_rewrite.resolve_virtual_record_state))
     done = await env.backfill.run_connector(ORG, "w:app", restart=True)
     assert done.state == DONE and done.stale == 1, done.line()
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["live-records", "deleted-records"])
+async def test_a_full_page_ends_inside_the_lock_limit_when_the_graph_is_slow(monkeypatch: pytest.MonkeyPatch, deleted: bool) -> None:
+    """The locks of a block are held under one fixed limit, and the graph is read record by record inside it. Time is counted, not waited for:
+    each read costs one second and a block that spent more than the limit ends as the real one does. The lease is renewed before every block."""
+    base = world()
+    docs = [replace(base.node("doc"), id=f"doc{i:03}") for i in range(PAGE_SIZE)]
+    env = await Env.make(replace(base, nodes=(*(n for n in base.nodes if n.id != "doc"), *docs)))
+    if deleted:
+        await env.change(tuple(Mutation("deleted", n.id) for n in docs), whole=True)
+    real_state, real_locks, real_renew = scope_rewrite.resolve_virtual_record_state, scope_rewrite.vrid_write_locks, RewriteLease.renew
+    spent, events = {"seconds": 0}, list[str]()
+
+    async def slow(*a: Any, **k: Any) -> Any:
+        spent["seconds"] += 1
+        return await real_state(*a, **k)
+
+    @asynccontextmanager
+    async def limited(vrids: Any) -> AsyncIterator[list[str]]:
+        events.append("block")
+        spent["seconds"] = 0
+        async with real_locks(vrids) as held:
+            yield held
+        if spent["seconds"] > membership.MEMBERSHIP_LOCK_TIMEOUT_SECONDS:
+            raise TimeoutError
+
+    async def renew(self: RewriteLease) -> None:
+        events.append("renew")
+        await real_renew(self)
+
+    monkeypatch.setattr(scope_rewrite, "resolve_virtual_record_state", slow)
+    monkeypatch.setattr(scope_rewrite, "vrid_write_locks", limited)
+    monkeypatch.setattr(RewriteLease, "renew", renew)
+    done = await env.backfill.run_connector(ORG, "w:B", restart=True)
+    assert done.state == DONE and done.records == PAGE_SIZE and done.stale == 0, done.line()
+    assert "block" in events and ("block", "block") not in itertools.pairwise(events), events
+    assert not await env.problems()
 
 
 def stamps_all_stale(monkeypatch: pytest.MonkeyPatch) -> None:
