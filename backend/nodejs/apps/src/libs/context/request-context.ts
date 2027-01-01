@@ -42,6 +42,8 @@ export interface RequestContextStore {
    * stream that answered 200, then failed). A tracing plug-in ends the request's span in error with it.
    */
   failure?: string;
+  /** Set by `leaveTimeOutOfLogs`. */
+  untimed?: true;
 }
 
 export const HEADER_MCP_RELAY = 'x-pipeshub-mcp-relay';
@@ -254,6 +256,20 @@ export function bindLogContext(fields: LogContextFields): void {
 export function markRequestFailed(errorClass: string): void {
   const ctx = storage.getStore();
   if (ctx) ctx.failure = errorClass;
+}
+
+/**
+ * How long this request takes stays off its log lines, its calls' included: for an answer whose time tells whether something
+ * the person named is there for them.
+ */
+export function leaveTimeOutOfLogs(): void {
+  const ctx = storage.getStore();
+  if (ctx) ctx.untimed = true;
+}
+
+/** `ms` for a log line, or nothing for a request that keeps its time to itself. */
+export function loggedDuration(ms: number): { duration_ms?: number } {
+  return storage.getStore()?.untimed ? {} : { duration_ms: Math.round(ms) };
 }
 
 export function getOrgId(): string | undefined {

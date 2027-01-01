@@ -37,6 +37,10 @@ export interface AuditFields {
   key?: string;
   /** The scopes a key was issued with; anything that is not a scope name is shown as `other`. */
   scopes?: readonly string[];
+  /** The version of the target a change made. */
+  version?: number;
+  /** Where what was saved came from, as a snake_case code (`proposal`, `page`). */
+  origin?: string;
   /** How many things the event was about, when it names none of them. */
   count?: number;
 }
@@ -105,6 +109,10 @@ export function audit(event: string, fields: AuditFields): void {
     ...(typeof teamId === 'string' && { team_id: teamId }),
     ...(typeof keyId === 'string' && { key_id: keyId }),
     ...(fields.scopes !== undefined && { scopes: shownScopes(fields.scopes) }),
+    ...(fields.version !== undefined && { version: fields.version }),
+    ...(fields.origin !== undefined && {
+      origin: SNAKE_TOKEN.test(fields.origin) ? fields.origin : 'other',
+    }),
     ...(fields.count !== undefined && { count: fields.count }),
     outcome: fields.outcome,
     reason,
