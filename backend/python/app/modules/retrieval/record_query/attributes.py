@@ -92,6 +92,10 @@ NAMED = "attributesNamed"
 #: a scope the key names that the record is outside, or a stored applicability context that rules it out. Left out of
 #: every condition on the key, with or without a negation, and counted as not applicable.
 NOT_APPLICABLE = "attributesNotApplicable"
+#: Keys in ``UNKNOWN`` only because the record holds no value and the key's contexts cannot say whether it applies (a
+#: dimension the row does not carry): the record lacks the key or the key does not apply to it, and either way it holds
+#: no value. ``evaluate.settle`` judges a condition under both readings and decides it when they agree.
+UNDECIDED = "attributesUndecided"
 #: Date keys whose value is a calendar date (the source wrote a bare ``YYYY-MM-DD``), not a time.
 CALENDAR = "attributesCalendar"
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -353,6 +357,7 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
     content_rev = str(row.get("contentRev") or "")
     named: list[str] = []
     outside: list[str] = []
+    undecided: list[str] = []
     for key, d in binding.definitions.items():
         if not _of_connector(d, row) or not _in_scope(d, row):
             outside.append(key)
@@ -373,6 +378,7 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
             continue
         if verdict is Applies.UNKNOWN:
             unknown.append(key)
+            undecided.append(key)
             continue
         resolution = resolve(
             d, connector_value=source.get(key), connector_stale=connector_stale(row, d),
@@ -389,7 +395,24 @@ def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[s
         else:
             absent.append(key)
     out[VALUES], out[UNKNOWN], out[ABSENT], out[EXTRACTED] = values, unknown, absent, extracted
-    out[CALENDAR], out[NAMED], out[NOT_APPLICABLE] = calendar, named, outside
+    out[CALENDAR], out[NAMED], out[NOT_APPLICABLE], out[UNDECIDED] = calendar, named, outside, undecided
+    return out
+
+
+def undecided(row: Mapping[str, Any]) -> tuple[str, ...]:
+    """The keys ``row`` holds no value of whose contexts cannot say whether they apply to it (``UNDECIDED``)."""
+    return tuple(row.get(UNDECIDED) or ())
+
+
+def read_as(row: Mapping[str, Any], applying: Iterable[str], not_applying: Iterable[str]) -> dict[str, Any]:
+    """``row`` with undecided keys read one way: those in ``applying`` held by it with no value, those in
+    ``not_applying`` not applying to it."""
+    on, off = set(applying), set(not_applying)
+    out = dict(row)
+    out[UNKNOWN] = [k for k in row.get(UNKNOWN) or () if k not in on | off]
+    out[UNDECIDED] = [k for k in row.get(UNDECIDED) or () if k not in on | off]
+    out[ABSENT] = [*(row.get(ABSENT) or ()), *sorted(on)]
+    out[NOT_APPLICABLE] = [*(row.get(NOT_APPLICABLE) or ()), *sorted(off)]
     return out
 
 

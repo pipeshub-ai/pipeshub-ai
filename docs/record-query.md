@@ -1059,8 +1059,12 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   (`attribute_key_scope.applicability_subject`: its connector and record
   group; no row carries the source's own type of a record, such as a Jira
   issue type, yet): a stored value decides; a context that rules the record
-  out leaves it out as above; a dimension the row does not carry leaves it
-  unknown; a key not answering is unknown on every record inside the floor,
+  out leaves it out as above; a dimension the row does not carry leaves a
+  record with no value undecided (`attributes.UNDECIDED`): it lacks the key or
+  the key does not apply to it, and `evaluate.settle` judges the conditions
+  under both readings, so it is an exact miss where both leave it out (`in`, a
+  range, `missing: false`) and unknown only where they differ (`missing: true`,
+  a negation), and unknown when grouped by the key; a key not answering is unknown on every record inside the floor,
   never applying everywhere; at most `MAX_APPLICABILITY_CONTEXTS` contexts a
   definition, and `describe` names no record group. Contexts never widen what
   the floor allows, and nothing writes them yet. A custom source's key applies to every record of the
@@ -1069,7 +1073,9 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   key and the row alone: nothing
   is stored, and no store prunes on it (a `missing: true` pushes nothing, and
   a value condition's prune drops only records without the key, which are
-  misses or records the key does not apply to, never matches). After such a
+  misses, records the key does not apply to, or records with no value whose
+  contexts cannot say which of the two they are: a miss under either reading,
+  so never a match and never unknown). After such a
   prune those records are not read, so neither is counted: the answer says
   records the attribute does not apply to are not counted for any key a
   condition names (`RecordQueryResult.not_applicable_uncounted`, set whenever

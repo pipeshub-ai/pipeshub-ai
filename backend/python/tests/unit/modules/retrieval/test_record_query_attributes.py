@@ -18,6 +18,7 @@ from app.modules.attributes.claims import (
     unreadable,
 )
 from app.modules.attributes.definition import (
+    ApplicabilityContext,
     AttributeDefinition,
     AttributeType,
     Cardinality,
@@ -750,3 +751,32 @@ async def test_an_aggregate_counts_an_unreadable_value_apart_from_a_record_holdi
                                                limit=0), POINTS, SEVERITY)
     by_key = {g.key: (g.count, g.value_unknown) for g in grouped.groups}
     assert by_key == {"High": (3, 0), "Low": (1, 1)}
+
+
+@pytest.mark.parametrize("where", [
+    [{"field": SEVERITY, "missing": False}],
+    [{"field": SEVERITY, "in": ["High"]}],
+])
+async def test_the_scan_prune_and_the_evaluator_agree_on_records_whose_applicability_is_unknown(
+        readable: set[str], where: list[dict[str, Any]]) -> None:
+    """A context naming an issue type the row does not carry leaves the empty tickets' applicability unknown. A value
+    condition or ``missing: false`` prunes them in the scan; the same condition under a double negation (which prunes
+    nothing) reaches the evaluator with them. Both give the same exact total with nothing unknown: holding no value,
+    neither ticket can match, whether the key applies to it or not. ``missing: true`` cannot tell them apart."""
+    readable.update({"r001", "r002", "r003"})
+    bug_only = _definition(SEVERITY, "Severity", AttributeType.KEYWORD,
+                           applicability=(ApplicabilityContext(connector=JIRA, record_type="10004"),))
+    binding = attr.AttributeBinding({SEVERITY: bug_only}, frozenset({SEVERITY}))
+
+    async def run(query_where: list[dict[str, Any]]) -> tuple[set[str], dict[str, int], int | None, int]:
+        provider = FakeProvider([_row(1, {SEVERITY: "High"}), _row(2, None), _row(3, None)])
+        with use_clock(NOW):
+            result = await engine.run_record_query(provider, CONTEXT, q(where=query_where), attributes=binding,
+                                                   people_and_companies=True)
+        return {r["record_id"] for r in result.rows}, dict(result.unknown), result.total, provider.row_reads
+
+    pruned = await run(where)
+    unpruned = await run([{"not": {"not": where[0]}}])
+    assert pruned[:3] == unpruned[:3]
+    assert pruned[1] == {}
+    assert (await run([{"field": SEVERITY, "missing": True}]))[1] == {SEVERITY: 2}
