@@ -109,10 +109,12 @@ async def _ask_and_check(org: Org, asker: str, apps: list[str], where: list[dict
     of them, counted completely; ranked by the phrase, those come first."""
     result, outcome = await org.ask(asker, apps, {"where": where, "text": {"about": PHRASE, "phrases": [PHRASE]}})
     got = {str(r["record_id"]) for r in result.rows}
+    matched = set(result.matched_ids)
     assert (result.total, exact(result)) == (len(want), True), (label, result.total, result.not_exact, result.unknown,
-                                                                 result.stopped, sorted(got ^ want)[:10])
-    if len(want) <= 50:
-        assert got == want, (label, sorted(got - want)[:5], sorted(want - got)[:5])
+                                                                 result.stopped, sorted(matched ^ want)[:10])
+    # Every match, not only the first page: past a page, the total and the phrase could agree with a wrong match.
+    assert matched == want, (label, sorted(matched - want)[:5], sorted(want - matched)[:5])
+    assert got <= want and len(got) == min(len(want), 50), (label, len(got), sorted(got - want)[:5])
     assert phrase_count(outcome, PHRASE) == (len(marked), True), (label, outcome)
     assert set(outcome.ranked[:len(marked)]) == marked, (label, outcome.ranked[:5], sorted(marked))
 
@@ -541,10 +543,12 @@ async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest
     author = {c: next(m for m in expected["channels"][c]["members"] if users.get(m, {}).get("active")
                       and users[m].get("email")) for c in (public, private)}
     # (channel, phrase): two phrase posts in the public channel, one in the private one, one plain post in each.
+    # Each text is its own, so every seeded message can be found in the record that holds it.
     seeded = [(public, True), (public, True), (public, False), (private, True), (private, False)]
-    await sim.call("POST", "/_sim/slack/ops", [
-        {"op": "post", "channel": c, "user": author[c],
-         "text": f"Seen near the dock: {PHRASE}." if phrase else "Nothing of note."} for c, phrase in seeded])
+    texts = [(c, f"Post {n}. Seen near the dock: {PHRASE}." if phrase else f"Post {n}. Nothing of note.")
+             for n, (c, phrase) in enumerate(seeded)]
+    await sim.call("POST", "/_sim/slack/ops", [{"op": "post", "channel": c, "user": author[c], "text": t}
+                                               for c, t in texts])
 
     connector = await org.add_connector(
         SlackConnector, Connectors.SLACK.value, "Slack", auth={"authType": "API_TOKEN", "apiToken": bot},
@@ -561,14 +565,26 @@ async def test_slack_channel_type_filter_with_text(org: Org, monkeypatch: pytest
         by_channel.setdefault(channel_of(d), set()).add(d["id"])
     assert set(by_channel) <= {public, private}, sorted(by_channel)
     await org.index(connector, kinds={"MESSAGE"})
-    # The phrase's messages as Slack serves them, matched to records by their ts.
-    said: set[str] = set()
+    # Messages a few minutes apart are stored as one record, so a record is found by the text it streamed, never by
+    # a message's ts. Every message Slack serves in the two channels is in a record of its channel.
+    text_of = {org.text.owner[v]: t for v, t in org.text.text.items()}
     for channel in (public, private):
-        history = await sim.call("POST", "/api/conversations.history", headers={"Authorization": f"Bearer {bot}"},
-                                 form={"channel": channel, "limit": "1000"})
-        said |= {m["ts"] for m in history["messages"] if PHRASE in (m.get("text") or "")}
-    holders = {d["id"] for d in docs if any(ts in str(d["externalRecordId"]) for ts in said)}
-    assert len(said) == len(holders) == sum(1 for _, p in seeded if p), (sorted(said), len(holders))
+        served: list[str] = []
+        cursor = ""
+        while True:
+            page = await sim.call("POST", "/api/conversations.history", headers={"Authorization": f"Bearer {bot}"},
+                                  form={"channel": channel, "limit": "200", **({"cursor": cursor} if cursor else {})})
+            served += [m["text"] for m in page["messages"] if m.get("text") and not m.get("subtype")]
+            cursor = (page.get("response_metadata") or {}).get("next_cursor") or ""
+            if not cursor:
+                break
+        assert {t for c, t in texts if c == channel} <= set(served), channel
+        # Text with Slack markup (mentions, emoji, formatting) streams rewritten, so only plain text is looked for.
+        plain = [t for t in served if not set(t) & set("<>&:*_~`")]
+        kept = [text_of.get(r, "") for r in by_channel.get(channel, set())]
+        missing = [t for t in plain if not any(t in k for k in kept)]
+        assert not missing, (channel, len(plain), missing[:3])
+    holders = {r for r, t in text_of.items() if PHRASE in t}
     asker = users[author[public]]["email"]
     # The asker reads the private channel too only when a member of it.
     apps = [connector.connector_id]
