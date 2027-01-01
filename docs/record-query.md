@@ -1040,7 +1040,12 @@ value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
   the key names (`retrieval/attribute_key_scope.py`): a Notion key
   (`<connector id>/<data source id>:<property id>`) applies only to a row whose
   parent at the source (the row's `externalParentId`) is that data source, and
-  a Salesforce key (`Case.Region__c`) only to a record of its object's type.
+  a Salesforce key (`Case.Region__c`) only to a record of its object's type,
+  and a GitHub label key (`<connector id>/labels:<repository id>`) only to an
+  issue whose group at the source (the row's `externalGroupId`) is that
+  repository's work items (`KEYS_SCOPED_BY_REPOSITORY`). Jira, Zendesk and
+  Linear keys name no narrower scope: `KEYS_CONNECTOR_WIDE` pins each with the
+  reason, and a guard fails on a value-writing connector in no such table.
   Such a record is in neither `missing` nor its negation, is not unknown, and
   is not counted as empty: grouped by the key it is `(<key> does not apply)`,
   never `(no <key>)`. A custom source's key applies to every record of the
