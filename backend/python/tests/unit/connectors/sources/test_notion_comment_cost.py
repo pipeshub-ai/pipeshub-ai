@@ -286,7 +286,7 @@ async def test_a_refused_read_stays_unknown_while_another_read_of_the_page_runs(
         return out
 
     connector._fetch_comments_for_blocks = read_then_another_starts
-    assert await _sync_edited(connector) == _EDITED
+    assert await _sync_edited(connector) == f"{_EDITED}|comments:refused"
 
 
 @pytest.mark.asyncio
@@ -338,7 +338,7 @@ async def test_a_refused_comments_read_stores_the_comments_as_unknown(status: in
     connector = _workspace(notion)
     _failing_comments(notion, connector, status)
     revision = await _sync_edited(connector)
-    assert revision == _EDITED  # no comment part: unknown
+    assert revision == (f"{_EDITED}|comments:refused" if status == 403 else _EDITED)  # unknown, never "none"
     assert connector._sync_comments == {}
     notion.comment_status.clear()
     notion.requests.clear()
@@ -589,3 +589,36 @@ async def test_a_reindex_marks_the_comments_unknown_through_the_real_data_store(
     connector.data_store_provider = GraphDataStore(MagicMock(), provider)  # type: ignore[arg-type]
     await connector.reindex_records([stored])
     assert provider.revisions == {"r-1": _EDITED}
+
+
+# ---- a refused read is stored as refused, and the run says so ----------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "revision", "summary"), [
+    (403, f"{_EDITED}|comments:refused", {"commentsUnread": 1}),
+    (404, _EDITED, None),
+])
+async def test_a_refused_read_stores_its_cause_and_the_run_counts_it(status: int, revision: str, summary: object) -> None:
+    notion = _Notion(blocks=4, comments={"b1": ["behind the refusal"]})
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = status
+    assert await _sync_edited(connector) == revision
+    connector.last_sync_summary = None
+    connector._report_incomplete_reasons()
+    assert connector.last_sync_summary == summary
+    notion.comment_status.clear()
+    notion.requests.clear()
+    assert "behind the refusal" in await _stream(connector, revision)  # never read as "none"
+
+
+@pytest.mark.asyncio
+async def test_a_page_read_in_full_again_leaves_the_refused_count() -> None:
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    await _sync_edited(connector)
+    notion.comment_status.clear()
+    assert await _sync_edited(connector) == f"{_EDITED}|comments:none"
+    connector.last_sync_summary = None
+    connector._report_incomplete_reasons()
+    assert connector.last_sync_summary is None
