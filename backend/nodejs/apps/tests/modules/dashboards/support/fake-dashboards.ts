@@ -43,6 +43,8 @@ export const oneDashboard = (d: DashboardDto = dashboard()): DashboardRepository
     findOpenable: async (who: never, id: string) => (theirs(who, id) ? { relation: 'owner', dashboard: d } : null),
     create: async () => d,
     saveVersion: async (who: never, id: string, expected: { version: number }) => (theirs(who, id) ? (expected.version === d.version ? { ...d, version: d.version + 1 } : 'conflict') : null),
+    history: async (who: never, id: string) => (theirs(who, id) ? [{ version: d.version, title: WORDS.title, savedBy: ADA, savedAt: d.savedAt }] : []),
+    findVersion: async (who: never, id: string, version: number) => (theirs(who, id) && version > 0 && version <= d.version ? d.definition : null),
     remove: async (who: never, id: string) => theirs(who, id),
     setShares: async (who: never, id: string) => (theirs(who, id) ? d : null),
     unshareAll: async () => null,

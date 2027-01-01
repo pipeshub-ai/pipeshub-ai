@@ -19,19 +19,25 @@ export interface World {
   /** From now on every request for results gets this status instead of an answer; null puts the answers back. */
   failWith: (status: number | null) => void;
   deleted: string[];
+  /** Bodies of the saves and of the restores, in order. */
+  saved: { version: number; shareRevision: number; confirmAudience?: number; definition: Dashboard['definition'] }[];
+  restored: { version: number; shareRevision: number; restore: number }[];
+  /** Somebody else saves it now. */
+  saveElsewhere: () => void;
 }
 
 export const THEME = process.env.AF_THEME === 'dark' ? 'dark' : 'light';
 export const TITLE = 'My overdue tickets';
 
-export async function serveDashboards(page: Page, tiles: ServedTile[], { admin = false } = {}): Promise<World> {
+/** `shared`: one colleague reads it, so a save asks first. `reader`: it is a colleague's, and the person reads it. */
+export async function serveDashboards(page: Page, tiles: ServedTile[], { admin = false, shared = false, reader = false } = {}): Promise<World> {
   await serveChatShell(page, THEME);
   // The shell signs an administrator in, whose set-up tour of a new workspace would lie over the page.
   if (!admin) {
     await page.route(/\/api\/v1\/users\/[^/?]+(\?|$)/, (route) =>
       json(route, { _id: ME.userId, userId: ME.userId, orgId: ME.orgId, fullName: 'Mei Lin', firstName: 'Mei', lastName: 'Lin', email: 'mei@example.test', hasLoggedIn: true, role: 'member' }));
   }
-  const world: World = { asked: [], deleted: [], failWith: () => undefined };
+  const world: World = { asked: [], deleted: [], saved: [], restored: [], failWith: () => undefined, saveElsewhere: () => undefined };
   let failing: number | null = null;
   world.failWith = (status) => {
     failing = status;
@@ -47,7 +53,8 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
     id: 'd-1',
     relation: 'owner',
     version: 3,
-    shareRevision: 0,
+    shareRevision: shared ? 1 : 0,
+    readers: shared ? [{ id: 'u-9', name: 'Ada Moreno', since: '2026-06-02T08:00:00Z' }] : [],
     definition: {
       schemaVersion: 1,
       title: TITLE,
@@ -71,14 +78,55 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
     },
   };
   await page.route('**/api/v1/dashboards/capabilities', (route) => json(route, { available: true, reasons: [] }));
+  await page.route('**/api/v1/pins', (route) => json(route, { items: [], incomplete: false }));
   await page.route(/\/api\/v1\/dashboards(\?|$)/, (route) => {
     const search = (new URL(route.request().url()).searchParams.get('search') ?? '').toLowerCase();
     const items = [TITLE, 'Releases of this quarter'].filter((title) => title.toLowerCase().includes(search) && !(title === TITLE && world.deleted.length))
       .map((title, i) => ({ id: `d-${i + 1}`, title, savedAt: new Date(Date.now() - 3_600_000).toISOString(), relation: 'owner', readers: 0 }));
     return json(route, { items, pagination: { page: 1, limit: 25, totalCount: items.length, totalPages: 1 } });
   });
+  const versions = [{ version: 3, title: TITLE, savedAt: '2026-06-03T08:00:00Z' }, { version: 2, title: 'Overdue tickets', savedAt: '2026-06-02T08:00:00Z' }, { version: 1, title: 'Tickets', savedAt: '2026-06-01T08:00:00Z' }];
+  const next = (title: string) => {
+    dashboard.version += 1;
+    versions.unshift({ version: dashboard.version, title, savedAt: '2026-06-04T08:00:00Z' });
+  };
+  world.saveElsewhere = () => next(TITLE);
+  const lost = { error: { code: 'HTTP_CONFLICT', message: 'It has changed.', reasonCode: 'version_changed' } };
+  await page.route('**/api/v1/dashboards/d-1/versions', (route) => json(route, { items: versions }));
+  await page.route('**/api/v1/dashboards/d-1/restore', (route) => {
+    const body = route.request().postDataJSON() as World['restored'][number];
+    world.restored.push(body);
+    if (body.version !== dashboard.version) return json(route, lost, 409);
+    dashboard.definition!.title = versions.find((one) => one.version === body.restore)!.title;
+    next(dashboard.definition!.title);
+    return json(route, dashboard);
+  });
   await page.route(/\/api\/v1\/dashboards\/d-1(\?|$)/, (route) => {
-    if (route.request().method() !== 'DELETE') return json(route, dashboard);
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON() as World['saved'][number];
+      world.saved.push(body);
+      if (body.version !== dashboard.version) return json(route, lost, 409);
+      if (shared && body.confirmAudience !== 1) {
+        const [first, ...others] = body.definition!.tiles;
+        const kept = new Set([first, ...others].map((one) => one.id));
+        const changes = [
+          { tile: null, parts: ['title'], title: body.definition!.title },
+          { tile: first.id, parts: ['title'], title: first.title, sentence: dashboard.description!.tiles.find((one) => one.tile === first.id)!.sentence },
+          ...dashboard.definition!.tiles.filter((one) => !kept.has(one.id)).map((one) => ({ tile: one.id, parts: ['removed'] })),
+        ];
+        return json(route, { error: { code: 'HTTP_CONFLICT', message: 'Others read it.', reasonCode: 'readers_see_changes', details: { readers: 1, shareRevision: 1, changes } } }, 409);
+      }
+      dashboard.definition = body.definition;
+      const left = new Set(body.definition!.tiles.map((one) => one.id));
+      dashboard.description!.tiles = dashboard.description!.tiles.filter((one) => left.has(one.tile));
+      dashboard.description!.requests = [{ tiles: [...left], keyed: false }];
+      next(body.definition!.title);
+      return json(route, dashboard);
+    }
+    if (route.request().method() !== 'DELETE') {
+      const { id: ofIt, version, definition, description } = dashboard;
+      return json(route, reader ? { id: ofIt, version, definition: { ...definition!, queries: undefined }, description, relation: 'reader', owner: { name: 'Ada Moreno', since: null } } : dashboard);
+    }
     world.deleted.push('d-1');
     return route.fulfill({ status: 204 });
   });

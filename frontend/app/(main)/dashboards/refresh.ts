@@ -69,7 +69,7 @@ interface Bookkeeping {
 const EMPTY: TileState = { result: null, checkedAt: null, loading: false, failure: null, loadingMore: false, moreFailed: false };
 
 /** What the page needs of whoever holds the tiles. */
-export type Tiles = Pick<TileRefresher, 'state' | 'subscribe' | 'refresh' | 'setInterval' | 'showMore' | 'stop'>;
+export type Tiles = Pick<TileRefresher, 'state' | 'interval' | 'subscribe' | 'refresh' | 'setInterval' | 'showMore' | 'stop'>;
 
 /** The tiles of a dashboard that opened while the server cannot say what they count: none is asked for, all can be tried again. */
 export class UnreadTiles implements Tiles {
@@ -93,6 +93,7 @@ export class UnreadTiles implements Tiles {
     this.tryAgain();
   }
 
+  readonly interval = null;
   setInterval(): void {}
   showMore(): void {}
   stop(): void {
@@ -179,6 +180,11 @@ export class TileRefresher {
   refresh(byPerson: boolean): void {
     if (this.state.refreshing) this.askAgain ||= byPerson;
     else void this.cycle(byPerson);
+  }
+
+  /** Seconds between two refreshes, as chosen last. */
+  get interval(): number | null {
+    return this.intervalMs === null ? null : this.intervalMs / 1000;
   }
 
   setInterval(seconds: number | null): void {

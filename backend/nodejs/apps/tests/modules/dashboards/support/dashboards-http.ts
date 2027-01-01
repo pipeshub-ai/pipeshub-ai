@@ -167,7 +167,10 @@ export const OPERATIONS = (id: string, definition: unknown, person = id): Operat
     { method: 'POST', path: `/${id}/results`, body: { version: 1, timezone: 'UTC', tiles: ['t1'] }, records: true },
     { method: 'POST', path: `/${id}/copy`, body: { version: 1 }, appOnly: true },
     { method: 'POST', path: `/${id}/take-out-unseen`, body: { version: 1, shareRevision: 0 }, appOnly: true },
+    { method: 'GET', path: `/${id}/versions` },
     { method: 'PUT', path: `/${id}`, body: { version: 1, shareRevision: 0, definition }, appOnly: true },
+    // Saved by the line before, where the asker may save.
+    { method: 'POST', path: `/${id}/restore`, body: { version: 2, shareRevision: 0, restore: 1 }, appOnly: true },
     { method: 'POST', path: `/${id}/share`, body: people, appOnly: true, sharing: 'owner' },
     { method: 'POST', path: `/${id}/unshare`, body: people, appOnly: true, sharing: 'owner' },
     { method: 'POST', path: `/${id}/admin-unshare`, appOnly: true, sharing: 'admin' },

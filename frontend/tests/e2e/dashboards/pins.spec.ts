@@ -6,6 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { injectAxe } from '../author-filters/support/axe';
 import { json, serveChatShell } from '../author-filters/support/chat-shell';
 import { shoot } from '../author-filters/support/shots';
+import { EVERYDAY, TITLE, serveDashboards } from './support/dashboards-world';
 
 const THEME = process.env.AF_THEME === 'dark' ? 'dark' : 'light';
 const GROUP = 'Pinned files and dashboards';
@@ -21,10 +22,8 @@ interface Pin {
 
 const dashboard = (n: number): Pin => ({ kind: 'dashboard', id: `d-${n}`, title: `Dashboard ${n}`, pinnedAt: new Date(Date.UTC(2026, 5, 1, 0, 60 - n)).toISOString() });
 
-/** The signed-in app with these pins; `asked` holds every change that was sent. */
+/** The signed-in app with these pins. */
 async function servePins(page: Page, pins: Pin[], { incomplete = false } = {}): Promise<{ asked: string[] }> {
-  const world = { asked: [] as string[] };
-  let now = [...pins];
   await serveChatShell(page, THEME);
   await page.route('**/api/v1/configurationManager/platform/feature-flags/effective', (route) =>
     json(route, { featureFlags: { ENABLE_DASHBOARDS: true }, agentHarness: { useHarness: false, harnessMajor: 2, reason: 'disabled', resumeInFlightRuns: false, harnessOn: false } }));
@@ -37,6 +36,13 @@ async function servePins(page: Page, pins: Pin[], { incomplete = false } = {}): 
       pagination: { page: 1, limit: 50, totalCount: FILES.length, totalPages: 1 },
       counts: { all: FILES.length, mine: FILES.length, shared: 0 },
     }));
+  return answerPins(page, pins, incomplete);
+}
+
+/** The pins' API over these pins; `asked` holds every change that was sent. */
+async function answerPins(page: Page, pins: Pin[], incomplete = false): Promise<{ asked: string[] }> {
+  const world = { asked: [] as string[] };
+  let now = [...pins];
   await page.route(/\/api\/v1\/pins(\/|\?|$)/, (route) => {
     const method = route.request().method();
     const [, kind, id] = /\/pins\/(\w+)\/([^/?]+)/.exec(route.request().url()) ?? [];
@@ -44,7 +50,7 @@ async function servePins(page: Page, pins: Pin[], { incomplete = false } = {}): 
     world.asked.push(`${method} ${kind}/${id}`);
     now = now.filter((p) => p.kind !== kind || p.id !== id);
     if (method === 'DELETE') return route.fulfill({ status: 204 });
-    const made = { kind: kind!, id: id!, title: FILES[Number(id!.slice(2)) - 1] ?? id!, pinnedAt: new Date(Date.UTC(2026, 6, 1)).toISOString() };
+    const made = { kind: kind!, id: id!, title: (kind === 'dashboard' ? TITLE : FILES[Number(id!.slice(2)) - 1]) ?? id!, pinnedAt: new Date(Date.UTC(2026, 6, 1)).toISOString() };
     now = [made, ...now];
     return json(route, made);
   });
@@ -114,6 +120,27 @@ test.describe('with a keyboard', () => {
     await expect(inRail(page).or(onPage(page))).toHaveCount(0);
     // The page is ahead of its request.
     await expect.poll(() => world.asked).toEqual(['PUT artifact/f-1', 'DELETE artifact/f-1']);
+  });
+
+  test('a dashboard is pinned from its page, is in the rail and above the list, and is unpinned there', async ({ page }) => {
+    await serveDashboards(page, EVERYDAY);
+    const world = await answerPins(page, []);
+    await page.goto('/dashboards/?dashboardId=d-1');
+    await page.getByRole('button', { name: 'Options for this dashboard' }).focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('menuitem', { name: 'Pin', exact: true }).press('Enter');
+    await expect(inRail(page).getByRole('link', { name: TITLE })).toHaveAttribute('href', /^\/dashboards\/?\?dashboardId=d-1$/);
+    await expect.poll(() => world.asked).toEqual(['PUT dashboard/d-1']);
+
+    await page.goto('/dashboards/');
+    await expect(onPage(page).getByRole('link', { name: TITLE })).toBeVisible();
+    await expectAccessible(page);
+    await shoot(page, 'pins-dashboards');
+    await onPage(page).getByRole('button', { name: `Unpin ${TITLE}` }).focus();
+    await page.keyboard.press('Enter');
+    await expect(inRail(page).or(onPage(page))).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Dashboards', exact: true })).toBeFocused();
+    await expect.poll(() => world.asked).toEqual(['PUT dashboard/d-1', 'DELETE dashboard/d-1']);
   });
 
   test('the rail shows five and See all, apart from the chats, without a violation', async ({ page }) => {

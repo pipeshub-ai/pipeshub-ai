@@ -79,6 +79,18 @@ export const takeOutUnseenSchema = z.object({
     .strict(),
 });
 
+export const restoreDashboardSchema = z.object({
+  body: z
+    .object({
+      version: counter,
+      shareRevision: counter,
+      /** The version to bring back. */
+      restore: counter,
+      confirmAudience: counter.optional(),
+    })
+    .strict(),
+});
+
 /** Who is a member is asked of the store, not of the form of an id. */
 const people = z.array(z.string().min(1).max(64)).min(1).max(100);
 
@@ -136,6 +148,7 @@ export type CreateBody = z.infer<typeof createDashboardSchema>['body'];
 export type SaveBody = z.infer<typeof saveDashboardSchema>['body'];
 export type CopyBody = z.infer<typeof copyDashboardSchema>['body'];
 export type TakeOutBody = z.infer<typeof takeOutUnseenSchema>['body'];
+export type RestoreBody = z.infer<typeof restoreDashboardSchema>['body'];
 export type PeopleBody = z.infer<typeof peopleSchema>['body'];
 export type SharedQuery = z.infer<typeof listSharedSchema>['query'];
 export type ResultsBody = z.infer<typeof resultsSchema>['body'];

@@ -67,6 +67,7 @@ import type {
   ListQuery,
   PeopleBody,
   PreviewBody,
+  RestoreBody,
   ResultsBody,
   SaveBody,
   SharedQuery,
@@ -105,7 +106,14 @@ type Handler = (
 /** Read after the save, for its audit line alone: neither kept with the dashboard nor told to anybody. */
 const origins = proposalsInChats(getConversationRepository);
 
-type Act = 'open' | 'save' | 'delete' | 'share' | 'unshare' | 'admin_unshare';
+type Act =
+  | 'open'
+  | 'save'
+  | 'restore'
+  | 'delete'
+  | 'share'
+  | 'unshare'
+  | 'admin_unshare';
 
 const paginationOf = (
   page: number,
@@ -257,6 +265,8 @@ export type DashboardsController = Record<
   | 'copy'
   | 'takeOutUnseen'
   | 'save'
+  | 'versions'
+  | 'restore'
   | 'remove'
   | 'share'
   | 'unshare'
@@ -296,6 +306,7 @@ export function createDashboardsController(
       definition: unknown;
       confirmed: boolean;
     },
+    act: 'save' | 'restore' = 'save',
   ): Promise<DashboardDto> => {
     const { id, expected, definition, confirmed } = save;
     const saved = await getDashboardRepository().saveVersion(
@@ -305,7 +316,7 @@ export function createDashboardsController(
       definition,
       confirmed,
     );
-    if (saved === null) throw notTheirs('save', id);
+    if (saved === null) throw notTheirs(act, id);
     if (saved === 'conflict') throw changedMeanwhile();
     if ('unconfirmed' in saved)
       throw await readersSeeChanges(
@@ -553,6 +564,54 @@ export function createDashboardsController(
           dashboardId: saved._id,
           definition,
         }),
+      });
+      res.json(shown(saved));
+    }),
+
+    /** What it was before, the version of now first. For its owner alone: who else reads it reads the one of now. */
+    versions: handle(async (person, req, res) => {
+      const id = idIn(req);
+      const kept = await getDashboardRepository().history(person, id);
+      if (kept.length === 0) throw notTheirs('open', id);
+      res.json({
+        items: kept.map(({ version, title, savedAt }) => ({
+          version,
+          title,
+          savedAt,
+        })),
+      });
+    }),
+
+    /** Saves an earlier version once more, as the next one: nothing is lost, and it can be taken back the same way. */
+    restore: handle(async (person, req, res) => {
+      const id = idIn(req);
+      const { restore, confirmAudience, ...expected } = req.body as RestoreBody;
+      const repository = getDashboardRepository();
+      const kept = await repository.findVersion(person, id, restore);
+      if (!kept) {
+        const found = await repository.findOpenable(person, id);
+        if (found?.relation !== 'owner') throw notTheirs('restore', id);
+        throw new ConflictError('This version is no longer kept.', {
+          reasonCode: 'version_not_kept',
+        });
+      }
+      // Of a tile it does not know this version holds the id alone: a save would lose the rest.
+      if (kept.unsupported.size > 0) throw newerVersion();
+      const saved = await saveAs(
+        person,
+        req,
+        {
+          id,
+          expected,
+          definition: kept.data,
+          confirmed: confirmAudience === expected.shareRevision,
+        },
+        'restore',
+      );
+      audit('dashboard.restore', {
+        target: saved._id,
+        outcome: 'success',
+        version: saved.version,
       });
       res.json(shown(saved));
     }),

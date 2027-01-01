@@ -13295,6 +13295,53 @@
       "loadFailedHint": "Zkontrolujte připojení a zkuste to znovu.",
       "readers": "Kolik lidí ho může číst: {{value}}"
     },
+    "edit": {
+      "heading": "Upravit přehled",
+      "tileTitle": "Název dlaždice",
+      "tiles": "Dlaždice",
+      "earlier": "Posunout „{{title}}“ dopředu",
+      "later": "Posunout „{{title}}“ dozadu",
+      "place": "„{{title}}“, místo {{place}} z {{count}}",
+      "width": "Šířka dlaždice „{{title}}“",
+      "widths": {
+        "third": "Třetina",
+        "half": "Polovina",
+        "full": "Celá šířka"
+      },
+      "remove": "Odebrat „{{title}}“",
+      "removed": "Odebráno: „{{title}}“.",
+      "needsTitle": "Název je povinný.",
+      "hint": "Co dlaždice počítá, změníte v chatu.",
+      "saved": "Přehled uložen",
+      "failed": "Změny se nepodařilo uložit. Zkuste to znovu.",
+      "changedMeanwhile": "Tento přehled byl po vašem otevření znovu uložen, takže vaše změny nelze uložit. Načtěte ho a proveďte je ještě jednou.",
+      "load": "Načíst",
+      "discardTitle": "Zahodit změny?",
+      "discardMessage": "Co jste zde změnili, není uloženo.",
+      "discard": "Zahodit",
+      "keepEditing": "Pokračovat v úpravách"
+    },
+    "consent": {
+      "title": "Ukázat to lidem, kteří ho čtou?",
+      "hint": "Tohle pro ně bude nové:",
+      "removed": "Tato dlaždice zmizí.",
+      "unread": "Co tato dlaždice počítá, se teď nepodařilo načíst.",
+      "confirm": "Uložit"
+    },
+    "history": {
+      "title": "Historie verzí",
+      "hint": "Uchovává se 50 verzí před touto. Obnovením vznikne nová verze, takže se můžete vždy vrátit.",
+      "version": "Verze {{value}} · {{when}}",
+      "now": "Aktuální",
+      "restore": "Obnovit",
+      "restoreOne": "Obnovit verzi {{value}}",
+      "restored": "Verze {{value}} je obnovena",
+      "loadFailed": "Verze se nepodařilo načíst.",
+      "changedMeanwhile": "Tento přehled byl po vašem otevření znovu uložen. Načtěte ho a vyberte ještě jednou.",
+      "gone": "Tuto verzi už nelze obnovit.",
+      "failed": "Verzi se nepodařilo obnovit. Zkuste to znovu.",
+      "close": "Zavřít"
+    },
     "delete": {
       "title": "Smazat přehled?",
       "message": "„{{name}}“ a jeho starší verze budou trvale smazány.",
@@ -13324,6 +13371,7 @@
       "options": "Možnosti tohoto přehledu",
       "whose": "Zobrazuje se to, co můžete otevřít",
       "checked": "Zkontrolováno {{when}}",
+      "print": "Vytisknout",
       "auto": "Automatické obnovení",
       "every": "Každých {{value}} min",
       "off": "Jen když obnovím",
@@ -13335,6 +13383,9 @@
       "timezone": "Dny se počítají v časovém pásmu {{zone}}.",
       "narrowed": "Omezení aplikace, přes kterou jste přihlášeni, tato čísla zužuje.",
       "usesHidden": "Tento přehled používá něco, co nemůžete otevřít.",
+      "takeOutHint": "Abyste ho mohli upravit, je třeba to nejprve odebrat. Dlaždice, která se na to ptala, pak nepočítá nic.",
+      "takeOut": "Odebrat",
+      "takeOutFailed": "Nepodařilo se to odebrat. Zkuste to znovu.",
       "denied": "Toto už nemůžete otevřít.",
       "loadFailed": "Tento přehled se nepodařilo načíst",
       "newer": "Tento přehled vyžaduje novější verzi {{productName}}."

@@ -26,6 +26,7 @@ import {
   openDashboardSchema,
   peopleSchema,
   previewSchema,
+  restoreDashboardSchema,
   resultsSchema,
   saveDashboardSchema,
   takeOutUnseenSchema,
@@ -101,6 +102,21 @@ export function createDashboardsRouter(container: Container): Router {
     readRecords,
     ValidationMiddleware.validate(resultsSchema),
     dashboards.results,
+  );
+  router.get(
+    '/:dashboardId/versions',
+    authenticate,
+    requirePerson,
+    readDashboards,
+    dashboards.versions,
+  );
+  router.post(
+    '/:dashboardId/restore',
+    authenticate,
+    requireAppSession,
+    requirePerson,
+    ValidationMiddleware.validate(restoreDashboardSchema),
+    dashboards.restore,
   );
   router.get(
     '/:dashboardId',

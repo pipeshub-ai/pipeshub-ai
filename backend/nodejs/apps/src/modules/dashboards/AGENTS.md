@@ -84,6 +84,9 @@ A dashboard of another person, of another organisation, a missing one and an id 
 **The wait for an answer is not shortened, and its time is not logged where a key decides it.**
 Tiles that name a person, a container or a parent are answered at a time the query service chooses, so that nobody can tell "hidden" from "none". So `TILE_WAIT_MS` and `DESCRIBE_WAIT_MS` are each longer than its longest answer to that question (20 s and 3 s), a client that leaves aborts nothing, and `leaveTimeOutOfLogs` keeps `duration_ms` off the request's lines.
 
+**Bringing a version back is a save.**
+`POST /:dashboardId/restore` reads the kept version and saves it once more as the next one, from the state the person saw, so nothing is lost and a race has one winner. It goes through `saveAs` like every next version, so its readers' new words are confirmed first. Versions are for the owner alone: a reader gets the 404 of a stranger. A version that is not kept any more is a 409 (`version_not_kept`), and one with a tile this build does not know is refused (`newer_version`): of that tile only the id is read, and a save would lose the rest. Pinned by `restore.test.ts` and `dashboard-routes.contract.ts`.
+
 **The author's words stay out of the log.**
 Titles, filter values, names of queries and the text of a search are the person's. A refusal's path can hold one, and so can the fields of a validation error, so refusals go through `refusals.ts`, and the router ends with its `quietValidation`. Pinned by `logs.test.ts`.
 

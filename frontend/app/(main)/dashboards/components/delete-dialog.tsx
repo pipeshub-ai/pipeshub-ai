@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { usePinsStore } from '@/app/components/pins';
 import { ConfirmationDialog } from '@/workspace/components';
 import { toast } from '@/lib/store/toast-store';
 import { DashboardsApi } from '../api';
@@ -15,19 +16,22 @@ export function DeleteDialog({ dashboard, onClose, onDeleted }: { dashboard: ToD
   const { t } = useTranslation();
   const [deleting, setDeleting] = useState(false);
 
+  const gone = (id: string) => {
+    toast.success(t('dashboards.delete.done'));
+    usePinsStore.getState().forget({ kind: 'dashboard', id });
+    onDeleted(id);
+  };
+
   const confirm = async () => {
     if (!dashboard || deleting) return;
     setDeleting(true);
     try {
       await DashboardsApi.remove(dashboard.id);
-      toast.success(t('dashboards.delete.done'));
-      onDeleted(dashboard.id);
+      gone(dashboard.id);
     } catch (error) {
       // 404: it is already gone.
-      if ((error as { statusCode?: number }).statusCode === 404) {
-        toast.success(t('dashboards.delete.done'));
-        onDeleted(dashboard.id);
-      } else toast.error(t('dashboards.delete.failed'));
+      if ((error as { statusCode?: number }).statusCode === 404) gone(dashboard.id);
+      else toast.error(t('dashboards.delete.failed'));
     } finally {
       setDeleting(false);
       onClose();

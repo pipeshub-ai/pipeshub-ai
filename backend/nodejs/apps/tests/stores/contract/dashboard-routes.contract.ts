@@ -171,16 +171,16 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
 
     describe('a shared dashboard, asked for in the app', () => {
       /** What each may do; the order is that of OPERATIONS. 409: allowed, but not from the state that was sent. */
-      const COLUMNS = ['capabilities', 'list', 'create', 'preview', 'open', 'results', 'copy', 'take-out-unseen', 'save', 'share', 'unshare', 'admin-unshare', 'admin/shared', 'delete'];
+      const COLUMNS = ['capabilities', 'list', 'create', 'preview', 'open', 'results', 'copy', 'take-out-unseen', 'versions', 'save', 'restore', 'share', 'unshare', 'admin-unshare', 'admin/shared', 'delete'];
       const RELATIONS: Record<string, number[]> = {
-        'its owner': [200, 200, 201, 200, 200, 200, 201, 409, 409, 409, 409, 403, 403, 204],
-        'a reader': [200, 200, 201, 200, 200, 200, 201, 404, 404, 404, 404, 403, 403, 404],
-        'somebody it was shared with before': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
-        'a colleague': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
-        'an administrator': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 200, 200, 404],
-        'an administrator who was demoted since signing in': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
-        'an administrator of another organisation': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 200, 404],
-        'an administrator who is its owner': [200, 200, 201, 200, 200, 200, 201, 409, 409, 409, 409, 200, 200, 204],
+        'its owner': [200, 200, 201, 200, 200, 200, 201, 409, 200, 409, 409, 409, 409, 403, 403, 204],
+        'a reader': [200, 200, 201, 200, 200, 200, 201, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'somebody it was shared with before': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'a colleague': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'an administrator': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 200, 404],
+        'an administrator who was demoted since signing in': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 403, 403, 404],
+        'an administrator of another organisation': [200, 200, 201, 200, 404, 404, 404, 404, 404, 404, 404, 404, 404, 404, 200, 404],
+        'an administrator who is its owner': [200, 200, 201, 200, 200, 200, 201, 409, 200, 409, 409, 409, 409, 200, 200, 204],
       };
       for (const [relation, wanted] of Object.entries(RELATIONS))
         it(`${relation}: ${COLUMNS.map((c, i) => `${c} ${String(wanted[i])}`).join(', ')}`, async () => {
@@ -273,7 +273,7 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
           const operation = `${method} ${path.replace(id, ':id')}`;
           answers.set(operation, (answers.get(operation) ?? new Set()).add(JSON.stringify(refusalOf(got))));
         }
-      expect(answers.size).to.equal(8);
+      expect(answers.size).to.equal(10);
       for (const [operation, said] of answers) expect([...said], operation).to.have.length(1);
       expect(new Set([...answers.values()].flatMap((said) => [...said])).size, 'the same for every operation').to.equal(1);
       expect(await world.stored()).to.deep.equal(before);
@@ -308,6 +308,46 @@ export function describeDashboardRoutes(world: RoutesWorld): void {
       expect((await api.call('DELETE', `/${id}`, headers)).status).to.equal(204);
       expect((await api.call('DELETE', `/${id}`, headers)).status).to.equal(404);
       expect(await world.as(ada, () => getDashboardRepository().findOpenable(ada, id))).to.equal(null);
+    });
+
+    it('brings a version back only after a yes when others read it, and keeps its versions from them', async () => {
+      const orgId = await world.newOrg();
+      const [ada, bob] = [await world.newPerson(orgId), await world.newPerson(orgId)];
+      const id = await make(ada, 'Agreed');
+      const as = (p: Person) => bearer(session(p));
+      expect((await api.call('PUT', `/${id}`, as(ada), { version: 1, shareRevision: 0, definition: definition('New words') })).status).to.equal(200);
+      expect((await api.call('POST', `/${id}/share`, as(ada), { version: 2, shareRevision: 0, people: [bob.userId] })).status).to.equal(200);
+      const read = async (): Promise<unknown> => (await api.call('GET', `/${id}?timezone=UTC`, as(bob))).body.definition.title;
+      const back = (more: object = {}): Promise<Answer> => api.call('POST', `/${id}/restore`, as(ada), { version: 2, shareRevision: 1, restore: 1, ...more });
+      for (const more of [{}, { confirmAudience: 0 }]) expect(refusalOf(await back(more))).to.include({ status: 409, reasonCode: 'readers_see_changes' });
+      expect(await read()).to.equal('New words');
+      expect((await back({ confirmAudience: 1 })).status).to.equal(200);
+      expect(await read()).to.equal('Agreed');
+      expect((await api.call('GET', `/${id}/versions`, as(bob))).status).to.equal(404);
+    });
+
+    it('says what its versions were, and brings one back as the next one', async () => {
+      const ada = await world.newPerson(await world.newOrg());
+      const headers = bearer(session(ada));
+      const { body: made } = await api.call('POST', '', headers, { definition: definition('First') });
+      const path = `/${String(made.id)}`;
+      const { body: second } = await api.call('PUT', path, headers, { version: 1, shareRevision: 0, definition: { ...made.definition, title: 'Second' } });
+      const versions = async (): Promise<unknown> => (await api.call('GET', `${path}/versions`, headers)).body;
+      expect(await versions()).to.deep.equal({
+        items: [
+          { version: 2, title: 'Second', savedAt: second.savedAt },
+          { version: 1, title: 'First', savedAt: made.savedAt },
+        ],
+      });
+      const restore = (body: object): Promise<Answer> => api.call('POST', `${path}/restore`, headers, body);
+      expect(refusalOf(await restore({ version: 1, shareRevision: 0, restore: 1 })), 'seen before the last save').to.deep.include({ status: 409, reasonCode: 'version_changed' });
+      for (const never of [0, 3, 999]) expect(refusalOf(await restore({ version: 2, shareRevision: 0, restore: never })), String(never)).to.deep.include({ status: 409, reasonCode: 'version_not_kept' });
+      for (const wrong of [-1, 1.5, '1', null, undefined]) expect((await restore({ version: 2, shareRevision: 0, restore: wrong })).status, String(wrong)).to.equal(400);
+      const back = await restore({ version: 2, shareRevision: 0, restore: 1 });
+      expect([back.status, back.body.version, back.body.definition]).to.deep.equal([200, 3, made.definition]);
+      expect(((await versions()) as { items: { version: number; title: string }[] }).items.map((v) => [v.version, v.title])).to.deep.equal([[3, 'First'], [2, 'Second'], [1, 'First']]);
+      const both = await Promise.all([restore({ version: 3, shareRevision: 0, restore: 2 }), restore({ version: 3, shareRevision: 0, restore: 2 })]);
+      expect(both.map((a) => a.status).sort(), 'two at once: one wins').to.deep.equal([200, 409]);
     });
 
     describe('at once', () => {

@@ -1,0 +1,96 @@
+/* A dashboard on paper: the page alone, at its full length, its tiles in the places they have on a wide screen.
+   Nothing here applies while no dashboards page is there. The parts are marked with data-print. */
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  /* The canvas behind everything is painted by this, not by a background: in the dark theme the whole sheet would be black. */
+  html:has([data-print='page']) {
+    color-scheme: light !important;
+  }
+
+  /* The app holds the page in boxes as high as the window, each of which would cut it. */
+  html:has([data-print='page']),
+  html:has([data-print='page']) :has([data-print='page']),
+  [data-print='page'],
+  [data-print='page'] > div {
+    display: block !important;
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    background: none !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+
+  /* Whatever stands beside the page or over it. */
+  :has([data-print='page']) > :not(:has([data-print='page']), [data-print='page']),
+  [data-print='page'] :is(button, [role='combobox'], [data-print='no']) {
+    display: none !important;
+  }
+
+  [data-print='page'] {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  [data-print='header'] h1 {
+    white-space: normal !important;
+    font-size: var(--font-size-5) !important;
+    line-height: var(--line-height-5) !important;
+  }
+
+  [data-print='grid'] {
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+  }
+
+  [data-print='tile'] {
+    grid-column: var(--print-span) !important;
+    break-inside: avoid;
+  }
+
+  /* A long table goes on over the page, between its rows, with its heads again. */
+  [data-print='tile']:has([data-table-scroll-area]) {
+    break-inside: auto;
+  }
+
+  /* Its frame would end too early on the last sheet: a head that is said again is not counted in the height. */
+  [data-print='tile']:has([data-table-scroll-area]) > * {
+    border: 0 !important;
+    background: none !important;
+    padding-inline: 0 !important;
+  }
+
+  [data-print='tile'] [data-table-scroll-area] {
+    overflow: visible !important;
+  }
+
+  [data-print='tile'] thead {
+    display: table-header-group;
+  }
+
+  [data-print='tile'] :is(tr, h2) {
+    break-inside: avoid;
+    break-after: auto;
+  }
+
+  [data-print='tile'] :is(th, td) {
+    white-space: normal !important;
+    font-size: var(--font-size-1) !important;
+    line-height: var(--line-height-1) !important;
+    padding-inline: 0 var(--space-2) !important;
+    overflow-wrap: anywhere !important;
+  }
+
+  /* `anywhere` lets a column be narrower than its words. A head and a number stay whole, and hold the column open. */
+  [data-print='tile'] :is(thead th, td[data-numeric]) {
+    overflow-wrap: break-word !important;
+  }
+}

@@ -12743,6 +12743,53 @@
       "loadFailedHint": "請檢查您的網路連線，然後重試。",
       "readers": "可以閱讀的人數：{{value}}"
     },
+    "edit": {
+      "heading": "編輯儀表板",
+      "tileTitle": "圖塊標題",
+      "tiles": "圖塊",
+      "earlier": "將「{{title}}」往前移",
+      "later": "將「{{title}}」往後移",
+      "place": "「{{title}}」，第 {{place}} 位，共 {{count}} 個",
+      "width": "「{{title}}」的寬度",
+      "widths": {
+        "third": "三分之一",
+        "half": "一半",
+        "full": "全寬"
+      },
+      "remove": "移除「{{title}}」",
+      "removed": "已移除「{{title}}」。",
+      "needsTitle": "需要標題。",
+      "hint": "若要變更圖塊統計的內容，請在聊天中提出。",
+      "saved": "儀表板已儲存",
+      "failed": "無法儲存您的變更。請再試一次。",
+      "changedMeanwhile": "您開啟此儀表板後它又被儲存過，因此無法儲存您的變更。請載入後重新修改。",
+      "load": "載入",
+      "discardTitle": "捨棄變更？",
+      "discardMessage": "您在此處的變更尚未儲存。",
+      "discard": "捨棄",
+      "keepEditing": "繼續編輯"
+    },
+    "consent": {
+      "title": "要讓能閱讀的人看到這些內容嗎？",
+      "hint": "以下內容對他們來說是新的：",
+      "removed": "此圖塊將被移除。",
+      "unread": "暫時無法讀取此圖塊統計的內容。",
+      "confirm": "儲存"
+    },
+    "history": {
+      "title": "版本記錄",
+      "hint": "會保留此版本之前的 50 個版本。還原某個版本會產生新版本，因此您隨時可以返回。",
+      "version": "版本 {{value}} · {{when}}",
+      "now": "目前",
+      "restore": "還原",
+      "restoreOne": "還原版本 {{value}}",
+      "restored": "已還原版本 {{value}}",
+      "loadFailed": "無法載入版本。",
+      "changedMeanwhile": "您開啟此儀表板後它又被儲存過。請載入後重新選擇。",
+      "gone": "此版本已無法還原。",
+      "failed": "無法還原該版本。請再試一次。",
+      "close": "關閉"
+    },
     "delete": {
       "title": "刪除儀表板？",
       "message": "「{{name}}」及其先前版本將被永久刪除。",
@@ -12772,6 +12819,7 @@
       "options": "此儀表板的選項",
       "whose": "顯示您可以開啟的內容",
       "checked": "檢查時間：{{when}}",
+      "print": "列印",
       "auto": "自動重新整理",
       "every": "每 {{value}} 分鐘",
       "off": "僅在我重新整理時",
@@ -12783,6 +12831,9 @@
       "timezone": "日期以 {{zone}} 時區計算。",
       "narrowed": "您登入所用應用程式的限制縮小了這些數字的範圍。",
       "usesHidden": "這個儀表板使用了您無法開啟的內容。",
+      "takeOutHint": "若要編輯，請先將該內容移除。使用該內容的圖塊之後不會統計任何內容。",
+      "takeOut": "移除該內容",
+      "takeOutFailed": "無法移除該內容。請再試一次。",
       "denied": "您無法再開啟此內容。",
       "loadFailed": "無法載入此儀表板",
       "newer": "此儀表板需要較新版本的 {{productName}}。"

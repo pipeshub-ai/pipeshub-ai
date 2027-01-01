@@ -73,6 +73,8 @@ describe('dashboards API: what its log lines say', () => {
       ['POST', `/${DASHBOARD}/copy`, { version: 3 }],
       ['POST', `/${DASHBOARD}/take-out-unseen`, { version: 3, shareRevision: 0 }],
       ['PUT', `/${DASHBOARD}`, { version: 3, shareRevision: 0, definition: twoTiles(), extra: 1 }],
+      ['GET', `/${DASHBOARD}/versions`],
+      ['POST', `/${DASHBOARD}/restore`, { version: 3, shareRevision: 0, restore: 1 }],
       ['PUT', `/${encodeURIComponent(WORDS.title)}`, { version: 3, shareRevision: 0, definition: twoTiles() }],
     ];
     const said: string[] = [];
@@ -93,7 +95,7 @@ describe('dashboards API: what its log lines say', () => {
     said.push(text(tooLong.lines));
     // the store fails, and its error repeats what it was given
     const failure = async (): Promise<never> => Promise.reject(Object.assign(new Error('duplicate key value'), { code: '23505', detail: `Key (title)=(${WORDS.title})` }));
-    setDashboardRepository({ list: failure, findOpenable: failure, create: failure, saveVersion: failure, remove: failure } as never);
+    setDashboardRepository({ list: failure, findOpenable: failure, create: failure, saveVersion: failure, history: failure, findVersion: failure, remove: failure } as never);
     for (const call of calls) said.push(text((await linesOf(...call)).lines));
     // a body that is no JSON
     said.push(text((await linesOf('POST', '', new RawBody(`{"definition":{"title":"${WORDS.title}"`))).lines));
@@ -137,12 +139,16 @@ describe('dashboards API: what its log lines say', () => {
     const target = DASHBOARD;
     expect(await said('POST', '', { definition })).to.deep.equal([{ event: 'dashboard.create', target, outcome: 'success', version: 3, origin: 'page' }]);
     expect(await said('PUT', `/${DASHBOARD}`, { version: 3, shareRevision: 0, definition })).to.deep.equal([{ event: 'dashboard.save', target, outcome: 'success', version: 4, origin: 'page' }]);
+    expect(await said('POST', `/${DASHBOARD}/restore`, { version: 3, shareRevision: 0, restore: 1 })).to.deep.equal([{ event: 'dashboard.restore', target, outcome: 'success', version: 4 }]);
+    expect(await said('GET', `/${DASHBOARD}/versions`), 'nor is reading its history').to.deep.equal([]);
     expect(await said('DELETE', `/${DASHBOARD}`)).to.deep.equal([{ event: 'dashboard.delete', target, outcome: 'success' }]);
     expect(await said('GET', `/${DASHBOARD}?timezone=UTC`), 'reading one’s own is no event').to.deep.equal([]);
     const refused = (event: string): unknown[] => [{ event, target: GONE, outcome: 'failure', reason: 'not_found' }];
     expect(await said('GET', `/${GONE}?timezone=UTC`)).to.deep.equal(refused('dashboard.open'));
     expect(await said('POST', `/${GONE}/results`, { version: 3, timezone: 'UTC', tiles: ['t1'] })).to.deep.equal(refused('dashboard.open'));
     expect(await said('PUT', `/${GONE}`, { version: 3, shareRevision: 0, definition })).to.deep.equal(refused('dashboard.save'));
+    expect(await said('GET', `/${GONE}/versions`)).to.deep.equal(refused('dashboard.open'));
+    expect(await said('POST', `/${GONE}/restore`, { version: 3, shareRevision: 0, restore: 1 })).to.deep.equal(refused('dashboard.restore'));
     expect(await said('DELETE', `/${GONE}`)).to.deep.equal(refused('dashboard.delete'));
     expect(await said('GET', `/${ADA}x?timezone=UTC`), 'what is no id is not repeated').to.deep.equal([{ event: 'dashboard.open', target: null, outcome: 'failure', reason: 'invalid_id' }]);
     expect(await said('PUT', `/${DASHBOARD}`, { version: 1, shareRevision: 0, definition }), 'a conflict decides nothing about access').to.deep.equal([]);

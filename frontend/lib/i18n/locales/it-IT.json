@@ -13104,6 +13104,53 @@
       "stoppedBy": "{{name}} ha interrotto la condivisione ({{when}}). Ora puoi aprirla solo tu.",
       "stopped": "Un amministratore ha interrotto la condivisione ({{when}}). Ora puoi aprirla solo tu."
     },
+    "edit": {
+      "heading": "Modifica dashboard",
+      "tileTitle": "Titolo del riquadro",
+      "tiles": "Riquadri",
+      "earlier": "Sposta \"{{title}}\" prima",
+      "later": "Sposta \"{{title}}\" dopo",
+      "place": "\"{{title}}\", posizione {{place}} di {{count}}",
+      "width": "Larghezza di \"{{title}}\"",
+      "widths": {
+        "third": "Un terzo",
+        "half": "Metà",
+        "full": "Larghezza intera"
+      },
+      "remove": "Rimuovi \"{{title}}\"",
+      "removed": "\"{{title}}\" rimosso.",
+      "needsTitle": "Serve un titolo.",
+      "hint": "Per cambiare ciò che un riquadro conta, chiedilo in una chat.",
+      "saved": "Dashboard salvata",
+      "failed": "Non è stato possibile salvare le modifiche. Riprova.",
+      "changedMeanwhile": "Questa dashboard è stata salvata di nuovo dopo che l'hai aperta, quindi le tue modifiche non possono essere salvate. Caricala e falle un'altra volta.",
+      "load": "Caricala",
+      "discardTitle": "Eliminare le modifiche?",
+      "discardMessage": "Ciò che hai cambiato qui non è stato salvato.",
+      "discard": "Elimina",
+      "keepEditing": "Continua a modificare"
+    },
+    "consent": {
+      "title": "Mostrare questo alle persone che la leggono?",
+      "hint": "Questo sarà nuovo per loro:",
+      "removed": "Questo riquadro sparisce.",
+      "unread": "Al momento non è stato possibile leggere che cosa conta questo riquadro.",
+      "confirm": "Salva"
+    },
+    "history": {
+      "title": "Cronologia delle versioni",
+      "hint": "Le 50 versioni precedenti a questa vengono conservate. Ripristinarne una crea una nuova versione, quindi puoi sempre tornare indietro.",
+      "version": "Versione {{value}} · {{when}}",
+      "now": "Attuale",
+      "restore": "Ripristina",
+      "restoreOne": "Ripristina la versione {{value}}",
+      "restored": "Versione {{value}} ripristinata",
+      "loadFailed": "Non è stato possibile caricare le versioni.",
+      "changedMeanwhile": "Questa dashboard è stata salvata di nuovo dopo che l'hai aperta. Caricala e scegli un'altra volta.",
+      "gone": "Questa versione non può più essere ripristinata.",
+      "failed": "Non è stato possibile ripristinare la versione. Riprova.",
+      "close": "Chiudi"
+    },
     "delete": {
       "title": "Eliminare la dashboard?",
       "message": "\"{{name}}\" e le sue versioni precedenti verranno eliminate definitivamente.",
@@ -13133,6 +13180,7 @@
       "options": "Opzioni di questa dashboard",
       "whose": "Mostra ciò che puoi aprire",
       "checked": "Controllato {{when}}",
+      "print": "Stampa",
       "auto": "Aggiornamento automatico",
       "every": "Ogni {{value}} min",
       "off": "Solo quando aggiorno io",
@@ -13144,6 +13192,9 @@
       "timezone": "I giorni sono contati nel fuso orario {{zone}}.",
       "narrowed": "Un limite dell'app con cui hai effettuato l'accesso riduce questi numeri.",
       "usesHidden": "Questa dashboard usa qualcosa che non puoi aprire.",
+      "takeOutHint": "Per modificarla, bisogna prima toglierlo. Un riquadro che lo chiedeva non conterà più nulla.",
+      "takeOut": "Togli",
+      "takeOutFailed": "Non è stato possibile toglierlo. Riprova.",
       "denied": "Non puoi più aprire questo elemento.",
       "loadFailed": "Impossibile caricare questa dashboard",
       "newer": "Questa dashboard richiede una versione più recente di {{productName}}."

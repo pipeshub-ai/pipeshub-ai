@@ -4,9 +4,11 @@ Read this before you change `/dashboards/`: the list, an open dashboard, its til
 
 ## How it fits
 
-`page.tsx` checks the switch, then whether the server can serve dashboards. `components/dashboards-list.tsx` is the second view of All artifacts (`app/components/library-views.tsx`). `use-open-dashboard.ts` opens one dashboard and gives it a `TileRefresher` (`refresh.ts`), a plain class that asks for tiles and holds what they show. `tile-words.ts` turns an answer into what a tile says. Charts are ours: `app/components/charts/`, one `ChartTile` for all kinds. Every request goes through `api.ts`.
+`page.tsx` checks the switch, then whether the server can serve dashboards. `components/dashboards-list.tsx` is the second view of All artifacts (`app/components/library-views.tsx`). `use-open-dashboard.ts` opens one dashboard and gives it a `TileRefresher` (`refresh.ts`), a plain class that asks for tiles and holds what they show. `tile-words.ts` turns an answer into what a tile says. Charts are ours: `app/components/charts/`, one `ChartTile` for all kinds. Every request goes through `api.ts`. A dashboard is pinned from its menu, and the pins stand above the list (`app/components/pins`).
 
 The card an answer shows for a suggested dashboard (`chat/components/message-area/dashboard-card.tsx`) is the same tiles over a definition nobody has saved (`use-draft.ts`). New tiles have no id there: their place in the list stands for them.
+
+`components/edit-dashboard.tsx` changes name, order, width and removal of an open dashboard; `edit.ts` holds what a change is. `components/version-history.tsx` lists the versions and brings one back. `print.css` and `use-printing.ts` make the sheet of paper.
 
 ## Rules
 
@@ -21,8 +23,15 @@ The card an answer shows for a suggested dashboard (`chat/components/message-are
 - **The card in the chat is a suggestion, not a dashboard.** Its numbers are the looking person's own request and stay on it: not in the chat's store, not in the save. It asks once for the newest answer and otherwise only when the person asks. Save stands beside the server's sentence for each tile, never without it, and sends the definition word for word with the suggestion's id as `Idempotency-Key`. Whether it was saved before is the server's word (`repeated`). The card is drawn on the reader's own answer only, whatever the server sent.
 - **A dashboard opens although nothing can be counted.** With `descriptionReason` the server says that it cannot describe the tiles now: the titles show, each tile says that it could not be read, and the dashboard is opened again when the person asks, or by itself after half a minute, then after twice as long each time, up to about five minutes (`UnreadTiles`). No tile is asked for meanwhile.
 - **Sharing shows every word first.** The share panel is the app's own (`components/share`) with our adapter (`share-adapter.tsx`): the words readers get stand in it (`words-shared.tsx`), and what is sent names the version they were read from. The server refuses another one; then the panel closes and the page reads the dashboard again. While what the tiles count could not be read (`descriptionReason`), nobody is added; taking somebody off still works.
-- **A reader sees a dashboard, not its definition.** `relation: 'reader'` has no `queries`, no share button and no menu to change it, but "Make my own copy" (`components/copy-button.tsx`), which names the version on the page. Whose it is, and that everybody sees their own numbers, stands above the tiles for owner and reader alike.
-- **An owner may be given the reader's form too.** `withheld` says that the definition came without its queries: `not_visible` stands above the tiles as a line, `unknown` claims nothing. Whatever changes a definition must first have it whole; `POST /:id/take-out-unseen` is the owner's own act for that.
+- **A reader sees a dashboard, not its definition.** `relation: 'reader'` has no `queries`, no share button and no menu to change it, but a pin button, Print and "Make my own copy" (`components/copy-button.tsx`), which names the version on the page. Whose it is, and that everybody sees their own numbers, stands above the tiles for owner and reader alike.
+- **An owner may be given the reader's form too.** `withheld` says that the definition came without its queries: `not_visible` stands above the tiles as a line, `unknown` claims nothing. Whatever changes a definition must first have it whole; `POST /:id/take-out-unseen` is the owner's own act for that, offered beside the line (`components/take-out.tsx`).
+- **A change is one save, of the version that was seen.** The editor works on a copy and keeps it while the page learns of another version: then it says so and offers the new one, and never saves over it. Only an ended session or an ended access takes away what was typed. What a tile counts is not changed here.
+- **A dialog gives the focus back to what opened it.** Radix does not where it was a menu item or a button that is off while it saves: `returnFocus` of the confirmation dialog, `useFocusReturn` of any other.
+- **What others read changes only after a yes.** The server refuses such a save (`readers_see_changes`) with the new words and the number of readers; `components/consent-dialog.tsx` shows them all, and the yes goes back as `confirmAudience`. So do a version that comes back and what is taken out. The page never decides by itself that nobody has to be asked. A save goes on from the readers of now, who may have changed on this page since it was opened.
+- **No Edit without the whole of it.** `canChange`: not with a tile of a newer version, whose id is all the page holds, not while `withheld`, and not while the tiles cannot be described. A save would lose the rest, or nobody could see what it changes.
+- **What can be dragged has arrows as well.** The focus stays on the arrow, and the place is announced.
+- **Paper shows the dashboard alone, whole, in the light theme.** Times are said in full, and each tile says what it counts. A new part of the page that is only for the screen gets `data-print="no"`; a box that scrolls gets a rule in `print.css`.
+- **A deleted dashboard leaves the pins with its row.** `DeleteDialog` tells the pins' store (`forget`); the next answer of the server says the same.
 - **Off means absent.** With `ENABLE_DASHBOARDS` off, unknown or unreadable, the page is the not-found page and asks nothing.
 
 ## Decisions
@@ -43,7 +52,7 @@ All from the pull request that added the page (#9788).
 
 ## Tests
 
-`npx vitest run dashboards components/charts` for the units. `tests/e2e/dashboards/` runs in the `served-ui` project against the built app and answers every request itself; `AF_THEME=dark` runs it dark.
+`npx vitest run dashboards components/charts` for the units. A new spec there, or another number of tests in one, changes the counts in `main.yml` (`held`). `tests/e2e/dashboards/` runs in the `served-ui` project against the built app and answers every request itself; `AF_THEME=dark` runs it dark.
 
 ## Keeping this file true
 
