@@ -181,9 +181,9 @@ def test_off_opens_no_file_for_lanes(lanes_off: None, monkeypatch: pytest.Monkey
 def test_shutdown_order_in_off_is_pool_first() -> None:
     """Both services stop their pool before the governor closes (the one change in off)."""
     root = Path(__file__).parents[4] / "app"
-    for name in ("parsing_main.py", "indexing_main.py"):
+    for name, function in (("parsing_main.py", "lifespan"), ("indexing_main.py", "_stop_service")):
         tree = ast.parse((root / name).read_text())
-        lifespan = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan")
+        lifespan = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == function)
         lines = {
             ast.unparse(n.func).rsplit(".", 1)[-1] if ast.unparse(n.func).endswith("shutdown_parse_pool") else ast.unparse(n.func): n.lineno
             for n in ast.walk(lifespan)

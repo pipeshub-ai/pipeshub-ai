@@ -26,9 +26,8 @@ def _line_of(function: ast.AST, suffix: str) -> int:
 )
 def test_docling_pool_shutdown_before_governor_close(module: str, closer: str) -> None:
     tree = ast.parse((ROOT / module).read_text())
-    lifespan = next(
-        n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"
-    )
+    function = "_stop_service" if module == "indexing_main.py" else "lifespan"
+    lifespan = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == function)
     assert _line_of(lifespan, "shutdown_docling_pool") < _line_of(lifespan, closer), module
 
 

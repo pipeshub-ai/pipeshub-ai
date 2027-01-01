@@ -152,8 +152,10 @@ def test_it_listens_only_on_the_configured_address(tmp_path: Path) -> None:
 
 def _lifespan_calls() -> list[str]:
     tree = ast.parse((PY / "app" / "indexing_main.py").read_text())
-    func = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan")
-    return [ast.unparse(n) for n in ast.walk(func) if isinstance(n, ast.Call)]
+    parts = {"lifespan", "_start_service", "_stop_service"}
+    funcs = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name in parts]
+    assert len(funcs) == len(parts)
+    return [ast.unparse(n) for func in funcs for n in ast.walk(func) if isinstance(n, ast.Call)]
 
 
 def test_the_lifespan_announces_the_governor_and_the_plugin_builds_the_exporter_from_the_env() -> None:

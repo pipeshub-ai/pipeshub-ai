@@ -5,7 +5,14 @@ import logging
 import math
 import os
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import partial
@@ -218,6 +225,7 @@ from app.utils.logger import install_log_redaction
 from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.loop_share import LoopShare
 from app.utils.process_hardening import mark_process_non_dumpable
+from app.utils.service_start import ServiceStart, StartGate, serve_while_starting
 from app.utils.spool import spool_status
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
@@ -3600,6 +3608,9 @@ async def _start_record_title_consumer(
         )
         try:
             await title_consumer.start()
+        except asyncio.CancelledError:
+            await title_consumer.stop()  # not among ``consumers`` yet, so nothing else would close its client
+            raise
         except Exception:
             await title_consumer.writer.aclose()
             raise
@@ -3620,6 +3631,8 @@ async def _start_record_title_consumer(
 
 
 PRIORITY_GROUP = "records_priority_consumer_group"
+# How long the start waits, once the record consumer is connected, for the priority, stage and title consumers.
+_SIDE_CONSUMERS_WAIT_S = 60.0
 
 
 def _stage_group(stage_name: str) -> str:
@@ -3671,6 +3684,10 @@ async def start_kafka_consumers(
     # Every consumer below runs its handlers on this one loop (see WorkerLoop).
     worker = WorkerLoop(logger)
     setattr(app_container, "worker_loop", worker)
+    # The indexing consumers connect side by side and take their first message together: one that worked while the
+    # others still connected slowed each of them down on the loop they share.
+    work_may_begin = asyncio.Event()
+    starting: list[asyncio.Task] = []
 
     try:
         logger.info(f"Starting Record Consumer (broker: {broker_type})...")
@@ -3751,6 +3768,7 @@ async def start_kafka_consumers(
             precision_filter=precision_filter,
             worker=worker,
             stream_ages=stream_ages,
+            work_may_begin=work_may_begin,
         )
         consumers.append(("record", record_kafka_consumer, retry_producer))
 
@@ -3775,9 +3793,6 @@ async def start_kafka_consumers(
         membership_sync_publisher = DeferredPublisher()
         membership_sync_publisher.bind(retry_producer, asyncio.get_running_loop())
         VectorStore.membership_sync_publisher = membership_sync_publisher
-
-        await record_kafka_consumer.start(record_message_handler)  # type: ignore[arg-type]
-        logger.info("Record message consumer started")
 
         # The priority lane: records someone is waiting to read are parsed ahead of the backlog, by the
         # same handler, on small caps of their own. Records stay indexable without it, so a broker that
@@ -3813,6 +3828,7 @@ async def start_kafka_consumers(
                 ),
                 worker=worker,
                 stream_ages=stream_ages,
+                work_may_begin=work_may_begin,
             )
             # The retry producer is owned by the record consumer's entry, so it is closed once.
             entry = (priority_topic, priority_consumer, None)
@@ -3828,24 +3844,25 @@ async def start_kafka_consumers(
                 raise
             logger.info("Priority record consumer started: %s", priority_topic)
 
-        try:
-            await admin.ensure_topics_exist([priority_topic])
-            await start_priority_consumer()
-        except Exception as e:
-            logger.error(
-                "The priority record consumer did not start (%s). Records are still indexed; reading a record "
-                "before it is indexed waits for it. Retrying in the background.",
-                error_text(e),
-            )
-            setattr(
-                app_container,
-                "priority_startup_task",
-                spawn_detached(
-                    _start_when_topics_exist(
-                        admin, [priority_topic], start_priority_consumer, logger, "Priority record"
-                    )
-                ),
-            )
+        async def bring_up_priority() -> None:
+            try:
+                await admin.ensure_topics_exist([priority_topic])
+                await start_priority_consumer()
+            except Exception as e:
+                logger.error(
+                    "The priority record consumer did not start (%s). Records are still indexed; reading a record "
+                    "before it is indexed waits for it. Retrying in the background.",
+                    error_text(e),
+                )
+                setattr(
+                    app_container,
+                    "priority_startup_task",
+                    spawn_detached(
+                        _start_when_topics_exist(
+                            admin, [priority_topic], start_priority_consumer, logger, "Priority record"
+                        )
+                    ),
+                )
 
         # Pipeline stages: one consumer per stage topic, each on its own permits and
         # cluster lease pool, so stage work (classification, entities, ...) never holds an indexing permit.
@@ -3911,6 +3928,7 @@ async def start_kafka_consumers(
                             live_limit=stage_slots.get(stage_name),
                         ),
                         worker=worker,
+                        work_may_begin=work_may_begin,
                     )
                     # The retry producer is owned by the record consumer's entry, so it is closed once.
                     entry = (topic, stage_consumer, None)
@@ -3939,6 +3957,7 @@ async def start_kafka_consumers(
                     governor=governor,
                     backpressure_coordinator=get_default_backpressure_coordinator(),
                     worker=worker,
+                    work_may_begin=work_may_begin,
                 )
                 follower_entry = (FOLLOWER_TOPIC, follower_consumer, None)
                 consumers.append(follower_entry)
@@ -3955,34 +3974,72 @@ async def start_kafka_consumers(
                         logger.error("Error stopping %s consumer after a failed start: %s", entry[0], error_text(exc))
                 raise
 
-        await _start_record_title_consumer(
-            app_container, admin, consumers,
-            broker_type=broker_type, retry_manager=retry_manager, worker=worker, logger=logger,
+        async def bring_up_stages() -> None:
+            try:
+                await admin.ensure_topics_exist(stage_topics)
+            except Exception as e:
+                # Records stay indexable without the stage topics; only the stages wait.
+                logger.error(
+                    "Pipeline stage topics %s are not available (%s). Records are still indexed and "
+                    "searchable; the pipeline stages wait until the topics exist. Create them, or allow this "
+                    "client to create topics. Retrying in the background.",
+                    stage_topics,
+                    error_text(e),
+                )
+                setattr(
+                    app_container,
+                    "stage_startup_task",
+                    spawn_detached(
+                        _start_when_topics_exist(admin, stage_topics, start_stage_consumers, logger)
+                    ),
+                )
+                return
+            await start_stage_consumers()
+
+        record_start = spawn_detached(
+            record_kafka_consumer.start(record_message_handler), name="record-consumer-start",  # type: ignore[arg-type]
         )
-        try:
-            await admin.ensure_topics_exist(stage_topics)
-        except Exception as e:
-            # Records stay indexable without the stage topics; only the stages wait.
+        priority_start = spawn_detached(bring_up_priority(), name="priority-consumer-start")
+        title_start = spawn_detached(
+            _start_record_title_consumer(
+                app_container, admin, consumers,
+                broker_type=broker_type, retry_manager=retry_manager, worker=worker, logger=logger,
+            ),
+            name="record-title-consumer-start",
+        )
+        stage_start = spawn_detached(bring_up_stages(), name="stage-consumers-start")
+        starting += [record_start, priority_start, title_start, stage_start]
+        # No limit on the record consumer: on Kafka joining waits for the group's other members. A start that hangs here
+        # is reported by the service start's own watch.
+        await record_start
+        logger.info("Record message consumer started")
+        done, late = await asyncio.wait(starting, timeout=_SIDE_CONSUMERS_WAIT_S)
+        for task in done:
+            task.result()
+        if late:
+            # Records stay indexable without them; each takes its messages once it is connected.
             logger.error(
-                "Pipeline stage topics %s are not available (%s). Records are still indexed and "
-                "searchable; the pipeline stages wait until the topics exist. Create them, or allow this "
-                "client to create topics. Retrying in the background.",
-                stage_topics,
-                error_text(e),
+                "Consumers still not connected after %.0fs: %s. Records are indexed without them meanwhile.",
+                _SIDE_CONSUMERS_WAIT_S, ", ".join(sorted(task.get_name() for task in late)),
             )
-            setattr(
-                app_container,
-                "stage_startup_task",
-                spawn_detached(
-                    _start_when_topics_exist(admin, stage_topics, start_stage_consumers, logger)
-                ),
-            )
-            return consumers
-        await start_stage_consumers()
+            if stage_start in late:
+                setattr(
+                    app_container, "stage_startup_task",
+                    spawn_detached(_retry_late_start(
+                        stage_start, _start_when_topics_exist(admin, stage_topics, start_stage_consumers, logger),
+                    )),
+                )
+        setattr(app_container, "late_consumer_starts", list(late))
+        work_may_begin.set()
 
         return consumers
-    except Exception as e:
-        logger.error(f"Error starting message consumers: {error_text(e)}")
+    except BaseException as e:
+        if isinstance(e, Exception):
+            logger.error(f"Error starting message consumers: {error_text(e)}")
+        for task in starting:
+            task.cancel()
+        await asyncio.gather(*starting, return_exceptions=True)
+        await _cancel_startup_tasks(app_container)
         # The started consumers first, then what they share (owned here, whether or
         # not any consumer had started).
         await _stop_consumers_then_shared_resources(
@@ -4082,17 +4139,40 @@ async def _run_provider_hold_leader(
     await run_hold_leader(keeper, is_leader, logger=logger, after_tick=after_tick)
 
 
+async def _retry_late_start(start: asyncio.Task, retry: Coroutine[Any, Any, None]) -> None:
+    """Wait for a start that outlasted the service's own; ``retry`` when it fails after all."""
+    try:
+        await asyncio.shield(start)
+    except Exception:
+        await retry
+    finally:
+        retry.close()
+
+
+async def _cancel_startup_tasks(container: IndexingAppContainer) -> None:
+    """End what still brings up consumers or runs beside them: none may start once the consumers stop."""
+    late = getattr(container, "late_consumer_starts", None)
+    await _cancel_tasks(late if isinstance(late, list) else [])
+    # Read after those have ended: one that failed meanwhile left its retry here.
+    await _cancel_tasks([
+        getattr(container, attr, None)
+        for attr in ("stage_startup_task", "record_title_startup_task", "priority_startup_task", "provider_hold_task", "llm_window_task")
+    ])
+
+
+async def _cancel_tasks(tasks: Sequence[object]) -> None:
+    for task in tasks:
+        if isinstance(task, asyncio.Task) and not task.done():
+            _ = task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+
+
 async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_loop: bool = True) -> None:
     """Stop all Kafka consumers and their associated producers"""
 
     logger = container.logger()
-    # A stage start still waiting for its topics must not start consumers once these stop.
-    for attr in ("stage_startup_task", "record_title_startup_task", "priority_startup_task", "provider_hold_task", "llm_window_task"):
-        startup = getattr(container, attr, None)
-        if isinstance(startup, asyncio.Task) and not startup.done():
-            _ = startup.cancel()
-            with suppress(asyncio.CancelledError):
-                await startup
+    await _cancel_startup_tasks(container)
     consumers = getattr(container, 'kafka_consumers', [])
     await _stop_consumers_then_shared_resources(consumers, logger)
     registry = getattr(container, "fleet_redis_registry", None)
@@ -4175,12 +4255,31 @@ def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppConta
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Lifespan context manager for FastAPI"""
+    """Lifespan context manager for FastAPI. ``serve_while_starting`` enters it beside the server."""
+    try:
+        await _start_service(app)
+    except asyncio.CancelledError:
+        # A stop during the start: leases, cells and clients taken so far are given back.
+        await _stop_service(app)
+        raise
+    try:
+        yield
+    finally:
+        # Also on cancellation: the monitor's task is detached and its watchdog is a thread.
+        main_loop_lag_monitor = getattr(app.state, "main_loop_lag_monitor", None)
+        if main_loop_lag_monitor is not None:
+            main_loop_lag_monitor.stop()
+    await _stop_service(app)
+
+
+async def _start_service(app: FastAPI) -> None:
     mark_process_non_dumpable()
     install_log_redaction()
 
+    service_start.at("stores")
     app_container = await get_initialized_container()
     app.container = app_container
+    service_start.at("prepare")
     logger = app.container.logger()
     logger.info("Starting application")
 
@@ -4226,7 +4325,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.governor = governor
     app_container.resource_governor = governor
     attach_parse_admission_config(app_container.config_service())
-    governor_task = asyncio.create_task(governor.run())
+    app.state.governor_task = asyncio.create_task(governor.run())
     platform_events.emit("resource_governor.started", service="indexing")
     app.state.record_status_task = None
     # Counted only while something listens (the ops exporter, when it is on).
@@ -4282,6 +4381,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
     # Start all message consumers centrally
+    service_start.at("consumers")
     try:
         consumers = await start_kafka_consumers(app_container, governor)
         app_container.kafka_consumers = consumers
@@ -4291,6 +4391,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error(f"Failed to start message consumers: {error_text(e)}")
         raise
 
+    service_start.at("background_work")
     # Continuously recover abandoned statuses. Distributed per-record leases
     # protect active handlers; processingStartedAt is the single-instance fallback.
     # Must happen AFTER consumers start: for Neo4j, start_kafka_consumers
@@ -4403,13 +4504,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.main_loop_lag_monitor = main_loop_lag_monitor
     if main_loop_lag_monitor is not None:
         main_loop_lag_monitor.start()
-    try:
-        yield
-    finally:
-        # Also on cancellation: the monitor's task is detached and its watchdog is a thread.
-        if main_loop_lag_monitor is not None:
-            main_loop_lag_monitor.stop()
-    # Shutdown
+
+
+async def _stop_service(app: FastAPI) -> None:
+    """Undo ``_start_service``, whole or as far as it had come."""
+    app_container = getattr(app, "container", None)
+    if app_container is None:
+        return
+    logger = app_container.logger()
     logger.info("Shutting down application")
     await plugin_host.stop()  # a plug-in's failure is logged there; a shutdown-timeout cancellation propagates
 
@@ -4705,17 +4807,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Stop the resource governor's sample loop after consumers (which hold
     # its gates) have drained, so nothing races a limit change mid-shutdown.
-    governor.stop()
-    _stop_cell(app)
-    governor_task.cancel()
-    try:
-        await governor_task
-    except asyncio.CancelledError:
-        pass
-    except Exception as e:
-        logger.error(f"Error during resource governor shutdown: {error_text(e)}")
-    governor.close()
-    platform_events.emit("resource_governor.stopped", service="indexing")
+    governor: ResourceGovernor | None = getattr(app.state, "governor", None)
+    governor_task = getattr(app.state, "governor_task", None)
+    if governor is not None and governor_task is not None:
+        governor.stop()
+        _stop_cell(app)
+        governor_task.cancel()
+        try:
+            await governor_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"Error during resource governor shutdown: {error_text(e)}")
+        governor.close()
+        platform_events.emit("resource_governor.stopped", service="indexing")
 
     try:
         accessible_records_cache = getattr(app.state, "accessible_records_cache", None)
@@ -4759,6 +4864,8 @@ def _boot_store(app: FastAPI) -> object | None:
     return container.key_value_store() if container is not None else None
 
 
+service_start = ServiceStart("indexing")
+
 app = FastAPI(
     lifespan=boot_guard("indexing", lifespan, _boot_store, logging.getLogger("indexing.boot")),
     title="Vector Search API",
@@ -4773,11 +4880,18 @@ install_request_logging(app)
 # Plug-ins (app.plugins_manifest) add their request middleware here; started and stopped in lifespan.
 plugin_host = load_plugins("indexing_service")
 plugin_host.install(app)
+# Last, so outermost: before the start is done no route or middleware has what it needs, nor has an extension's or a
+# router's own lifespan, which run inside this one.
+app.router.lifespan_context = serve_while_starting(
+    app.router.lifespan_context, service_start, logging.getLogger("indexing.boot"),
+)
+app.add_middleware(StartGate, start=service_start)
 
 
 @app.get("/health")
 async def health_check(request: Request) -> JSONResponse:
-    """Health check endpoint for the indexing service itself"""
+    """Whether the indexing service serves. While it starts, ``StartGate`` answers 503 ``starting`` in its place, and
+    ``/health/live`` says only that the process answers."""
     try:
         governor: ResourceGovernor | None = getattr(
             request.app.state, "governor", None

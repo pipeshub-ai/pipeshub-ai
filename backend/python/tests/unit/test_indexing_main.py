@@ -1549,6 +1549,8 @@ class TestStartKafkaConsumers:
             patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
             patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
             patch("app.indexing_main.MessagingFactory.create_consumer", return_value=mock_consumer),
+            patch("app.indexing_main.MessagingFactory.create_admin", return_value=MagicMock(ensure_topics_exist=AsyncMock())),
+            patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
             patch.dict("os.environ", {"DATA_STORE": "arangodb"}),
         ):
             with pytest.raises(RuntimeError, match="start fail"):
@@ -1695,7 +1697,7 @@ class TestPriorityTopicUnavailable:
             consumers = await start_kafka_consumers(mock_container)
 
             # The follower consumer is not a stage and does not wait for the priority topic.
-            assert [entry[0] for entry in consumers] == ["record", "pipeline-followers"]
+            assert [entry[0] for entry in consumers[:2]] == ["record", "pipeline-followers"]
             record_consumer.start.assert_awaited_once()
             await mock_container.priority_startup_task
 
@@ -2793,6 +2795,9 @@ class TestStartKafkaConsumersCleanupPath:
             patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
             patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
             patch("app.indexing_main.MessagingFactory.create_consumer", return_value=mock_consumer),
+            patch("app.indexing_main.MessagingFactory.create_admin", return_value=MagicMock(ensure_topics_exist=AsyncMock())),
+            patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.indexing_main._start_record_title_consumer", new_callable=AsyncMock),
             patch.dict("os.environ", {"DATA_STORE": "neo4j"}),
             patch(
                 "app.indexing_main.asyncio.run_coroutine_threadsafe",

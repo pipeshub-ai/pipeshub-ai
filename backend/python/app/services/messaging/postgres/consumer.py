@@ -285,6 +285,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         stage_admission: "StageAdmission | None" = None,
         priority_lane: "PriorityLane | None" = None,
         worker: "WorkerLoop | None" = None,
+        work_may_begin: asyncio.Event | None = None,
         precision_filter: "PrecisionHandBack | None" = None,
         fairness: "IndexingFairness | None" = None,
         inbox: Inbox | None = None,
@@ -292,6 +293,8 @@ class PgMessagingConsumer(IMessagingConsumer):
         self.inbox = inbox  # simple consumers: skips events this group already finished (see app.services.messaging.inbox)
         self.precision_filter = precision_filter  # hands back events that would write vectors of the wrong precision
         self._fairness = fairness  # claim steps: which topics to claim from, in what order and amounts
+        # Set once every indexing consumer is connected: until then this one claims nothing.
+        self._work_may_begin = work_may_begin
         self._worker = worker  # the loop the indexing handler runs on; claims, heartbeats and settling stay on this one
         self.stage_admission = stage_admission  # a pipeline-stage consumer: its own permits and lease pool, no record lease
         self.priority_lane = priority_lane  # the consumer of the priority topic: its own handler cap and lease pool
@@ -434,6 +437,8 @@ class PgMessagingConsumer(IMessagingConsumer):
 
     # -- loops ---------------------------------------------------------------------------------------------------
     async def _consume_loop(self) -> None:
+        if self._work_may_begin is not None:
+            await self._work_may_begin.wait()
         poll_s = (
             self.config.block_ms / 1000.0
             if self._listener is not None

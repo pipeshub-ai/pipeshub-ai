@@ -841,11 +841,12 @@ def test_every_service_installs_redaction_at_startup() -> None:
     assert len(mains) >= 8
     for path in mains:
         tree = ast.parse(path.read_text())
-        lifespans = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"]
+        lifespans = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name in ("lifespan", "_start_service")]
         assert lifespans, path.name
         calls = {
             c.func.id
-            for c in ast.walk(lifespans[0])
+            for lifespan in lifespans
+            for c in ast.walk(lifespan)
             if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
         }
         assert "install_log_redaction" in calls, path.name
