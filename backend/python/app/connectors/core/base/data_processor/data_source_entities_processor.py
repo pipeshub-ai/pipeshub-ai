@@ -684,9 +684,10 @@ class _BatchLookups:
 
     async def replace_record_entity_relations(
         self, record_id: str, to_collections: list[str], origin: str, edges: list[dict], *, keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str] | None:
         """Held back where the store fails the whole transaction on a failed write (``defers_writes``), and
-        sent with the slice's others by ``flush``; sent now everywhere else."""
+        sent with the slice's others by ``flush``; sent now everywhere else. The people the record is saved without
+        (``IGraphDBProvider.replace_record_entity_relations``); None while held: ``flush`` returns them."""
         if not self._hold:
             return await self._store.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types)
         if not record_id or not to_collections or not origin:
@@ -724,16 +725,19 @@ class _BatchLookups:
             await self.flush()
         self._held_edges.setdefault(collection, []).append(edge)
 
-    async def flush(self) -> None:
+    async def flush(self) -> dict[str, frozenset[str]]:
         """Send the held writes: the entity-relations replaces in one call, the edges in one call per collection.
-        Before the slice commits, and before any call that may see them."""
+        Before the slice commits, and before any call that may see them. By record, the people a held replace saved
+        it without."""
+        gone: dict[str, frozenset[str]] = {}
         if self._held:
             held, (collections, origin, keep) = self._held, self._held_shape
             self._held, self._held_shape = {}, None
-            await self._store.replace_records_entity_relations(held, list(collections), origin, keep_edge_types=keep)
+            gone = await self._store.replace_records_entity_relations(held, list(collections), origin, keep_edge_types=keep) or {}
         while self._held_edges:
             collection, edges = self._held_edges.popitem()
             await self._store.batch_create_edges(edges, collection=collection)
+        return gone
 
     async def get_record_by_external_id(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         connector_id = kwargs.get("connector_id", args[0] if args else None)

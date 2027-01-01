@@ -311,7 +311,7 @@ class FakeBlobStore:
         document_id = self._new_document_id()
         self.documents[document_id] = {
             "org_id": org_id, "file_name": file_name, "content": file_bytes,
-            "content_type": content_type, "versions": [file_bytes], "version_history": [],
+            "content_type": content_type, "versions": [file_bytes], "version_history": [], "folder": conversation_id,
         }
         return {"documentId": document_id}
 

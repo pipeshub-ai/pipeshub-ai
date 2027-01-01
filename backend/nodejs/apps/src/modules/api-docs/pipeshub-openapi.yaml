@@ -57133,12 +57133,13 @@ paths:
           in: query
           description: |
             Comma-separated gallery artifact types, upper case: `CODE_OUTPUT`, `CHART`,
-            `DOCUMENT`, `IMAGE`, `SPREADSHEET`, `PRESENTATION`, `DATA_FILE`, `CODE`, `OTHER`
-            (not `TOOL_RESULT`). Whitespace around an item and empty items are ignored.
+            `DOCUMENT`, `IMAGE`, `SPREADSHEET`, `PRESENTATION`, `DATA_FILE`, `CODE`,
+            `DASHBOARD_SNAPSHOT` (a report of a dashboard), `OTHER` (not `TOOL_RESULT`).
+            Whitespace around an item and empty items are ignored.
           schema:
             type: string
             maxLength: 200
-            pattern: ^\s*(?:CODE_OUTPUT|CHART|DOCUMENT|IMAGE|SPREADSHEET|PRESENTATION|DATA_FILE|CODE|OTHER)?\s*(?:,\s*(?:CODE_OUTPUT|CHART|DOCUMENT|IMAGE|SPREADSHEET|PRESENTATION|DATA_FILE|CODE|OTHER)?\s*)*$
+            pattern: ^\s*(?:CODE_OUTPUT|CHART|DOCUMENT|IMAGE|SPREADSHEET|PRESENTATION|DATA_FILE|CODE|DASHBOARD_SNAPSHOT|OTHER)?\s*(?:,\s*(?:CODE_OUTPUT|CHART|DOCUMENT|IMAGE|SPREADSHEET|PRESENTATION|DATA_FILE|CODE|DASHBOARD_SNAPSHOT|OTHER)?\s*)*$
         - name: conversationId
           in: query
           schema:
@@ -57500,6 +57501,8 @@ paths:
       summary: Share an artifact
       description: |
         Give users of the caller's organization read access (view and download, including later versions) and notify them. Only the owner may share. Users who already have direct access are skipped.
+
+        A report of a dashboard (`DASHBOARD_SNAPSHOT`) cannot be viewed in the app yet. Where it refers to a person its file holds an id and not a name. Titles of records, and text that was typed in, such as the report's title, text tiles and filter values, are kept as they are and may name people. It is shared only when every user named can open every record in it, and never when a part of it is empty, incomplete or about records that are not in it, or when it was made from more than 2,000 records; otherwise the answer is 400 and it is shared with nobody.
 
         An OAuth token holding `connector:write` instead of `kb:write` is accepted too.
       operationId: shareArtifact

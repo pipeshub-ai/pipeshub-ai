@@ -33,17 +33,22 @@ from app.models.entities import (
     deserialize_artifact_versions,
     serialize_artifact_versions,
 )
+from app.services.cache.invalidation_hooks import notify_principals_changed
+from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 from app.utils.spool import SpoolHandle
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from harness_core.engines.durable.inputs import input_name
 from harness_core.workspace.safe_names import safe_name
 
-from .access import AccessPolicy, looking_up
+from .access import AccessPolicy, looking_up, refuse_as_it_is
+from .lineage import stored_provenance
 from .models import Actor, ArtifactMetadata, ArtifactVersion, written_by_service_agent
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    from .models import ArtifactProvenance
 
 
 def storage_file_name(name: str) -> str:
@@ -416,6 +421,16 @@ async def complete_pending_version(
     return True
 
 
+def _type_for_storage(mime_type: str) -> str:
+    """Storage takes the types of its table and no other. A type of our own says by its ending what it is written in."""
+    return "application/json" if mime_type.startswith("application/vnd.pipeshub.") and mime_type.endswith("+json") else mime_type
+
+
+# Reports of dashboards lie in a folder of their own in storage, so that a file no report leads to can be found there. Storage
+# lists what lies below a folder and not what lies in it, so they are one further down and nothing else is listed with them.
+REPORTS_FOLDER = "dashboards/reports/files"
+
+
 class VersionManager:
     def __init__(self, graph_provider: Any, blob_store: Any, access_policy: AccessPolicy) -> None:
         self._graph_provider = graph_provider
@@ -440,18 +455,21 @@ class VersionManager:
         result_schema: dict | None = None,
         artifact_id: str | None = None,
         lifecycle_status: LifecycleStatus = LifecycleStatus.PUBLISHED,
+        provenance: ArtifactProvenance | None = None,
     ) -> ArtifactMetadata:
         """Create a brand-new, version-1 artifact: blob doc (version-enabled)
         + `records`/`artifacts` graph docs + owner permission edge, all
         written together so a partial failure never leaves an orphaned
-        permission-less record."""
+        permission-less record. `provenance` is stored as it is with the
+        artifact's own document, for one that may at no moment be without it:
+        such an artifact is written whole or not at all, its bytes included."""
         content_hash = compute_content_hash(content)
         upload_info = await self._blob_store.save_versioned_artifact_to_storage(
             org_id=actor.org_id,
-            conversation_id=conversation_id or "unscoped",
+            conversation_id=conversation_id or (REPORTS_FOLDER if artifact_type is ArtifactType.DASHBOARD_SNAPSHOT else "unscoped"),
             file_name=storage_file_name(name),
             file_bytes=content,
-            content_type=mime_type,
+            content_type=_type_for_storage(mime_type),
         )
         document_id = upload_info.get("documentId")
         if not document_id:
@@ -493,26 +511,57 @@ class VersionManager:
             )],
         )
 
-        permission_edge = await self._access.grant_owner_permission(actor, artifact_id, now=now)
-        is_of_type_edge = {
-            "from_id": artifact_id,
-            "from_collection": CollectionNames.RECORDS.value,
-            "to_id": artifact_id,
-            "to_collection": CollectionNames.ARTIFACTS.value,
-            "createdAtTimestamp": now,
-            "updatedAtTimestamp": now,
-        }
+        try:
+            permission_edge = await self._access.grant_owner_permission(actor, artifact_id, now=now)
+            is_of_type_edge = {
+                "from_id": artifact_id,
+                "from_collection": CollectionNames.RECORDS.value,
+                "to_id": artifact_id,
+                "to_collection": CollectionNames.ARTIFACTS.value,
+                "createdAtTimestamp": now,
+                "updatedAtTimestamp": now,
+            }
 
-        await self._graph_provider.batch_upsert_nodes([record.to_arango_base_record()], CollectionNames.RECORDS.value)
-        await self._graph_provider.batch_upsert_nodes([record.to_arango_artifact_record()], CollectionNames.ARTIFACTS.value)
-        await self._graph_provider.batch_create_edges([permission_edge], CollectionNames.PERMISSION.value)
-        await self._graph_provider.batch_create_edges([is_of_type_edge], CollectionNames.IS_OF_TYPE.value)
+            made_from = {} if provenance is None else {"provenance": stored_provenance([provenance])}
+            written = [
+                await self._graph_provider.batch_upsert_nodes([record.to_arango_base_record()], CollectionNames.RECORDS.value),
+                await self._graph_provider.batch_upsert_nodes(
+                    [{**record.to_arango_artifact_record(), **made_from}], CollectionNames.ARTIFACTS.value,
+                ),
+                await self._graph_provider.batch_create_edges([permission_edge], CollectionNames.PERMISSION.value),
+                await self._graph_provider.batch_create_edges([is_of_type_edge], CollectionNames.IS_OF_TYPE.value),
+            ]
+            if provenance is not None and False in written:
+                raise VersionSyncError("a graph write of a new artifact was refused")
+        except BaseException:
+            if provenance is not None:
+                await self._take_back(actor, artifact_id, str(document_id))
+            raise
 
         logger.info(
             "Created artifact %s (name=%r type=%s conversation=%s user=%s)",
             artifact_id, name, artifact_type.value, conversation_id, actor.user_id,
         )
         return to_metadata(record, document_id=str(document_id))
+
+    async def _take_back(self, actor: Actor, artifact_id: str, document_id: str) -> None:
+        """What `create` wrote before it failed. Never raises. The bytes first: the graph is likely down, and once its nodes
+        are gone nothing leads to the bytes, so where these can't go the nodes stay."""
+
+        async def nodes() -> None:
+            try:
+                for collection in (CollectionNames.RECORDS.value, CollectionNames.ARTIFACTS.value):
+                    await self._graph_provider.delete_nodes_and_edges([artifact_id], collection)
+            finally:
+                # The owner's edge may have been there for a moment, and what they may open been read with it.
+                await notify_principals_changed(actor.org_id, user_ids=[actor.user_id])
+
+        for what, undo in (("bytes", lambda: self._blob_store.purge_document(actor.org_id, document_id)), ("nodes", nodes)):
+            try:
+                await undo()
+            except Exception as exc:
+                log_failure(logger, "artifacts.not_taken_back", exc, include_error_text=False, artifact_id=artifact_id, what=what)
+                return
 
     async def create_from_existing_document(
         self,
@@ -615,6 +664,7 @@ class VersionManager:
         if not artifact_doc:
             from .access import ArtifactNotFoundError
             raise ArtifactNotFoundError(f"Artifact metadata missing for: {artifact_id}")
+        refuse_as_it_is(artifact_doc)
 
         current_version = int(record.get("version", 1))
         if expected_version is not None and expected_version != current_version:
