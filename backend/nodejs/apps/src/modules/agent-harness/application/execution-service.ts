@@ -150,6 +150,11 @@ import {
 } from '../domain/capabilities';
 import { settledCapabilities } from './capability-service';
 import {
+  classifyChosenRecordIds,
+  type ChosenRecordsOutcome,
+} from '../domain/chosen-records';
+import {
+  CHOSEN_RECORDS_FEATURE,
   PinnedRunSpec,
   pinRunSpec,
   RELEASE_PIN_FEATURE,
@@ -1308,6 +1313,27 @@ export class ExecutionService {
     }
   }
 
+  /**
+   * The records chosen for the conversation as the root run's admission read them (`input.chosenRecords`), only for a
+   * run admitted to require `chosen_records` (a child run's set is its parent's, carried at its admission). `none`
+   * where there is no requirement; `unavailable` where the source failed at admission, or a run requires the set
+   * without admission's record of it, which the spec pins as a marker, never as "none".
+   */
+  private chosenRecordsOf(run: HarnessRun): ChosenRecordsOutcome {
+    if (
+      run.parent !== undefined ||
+      !(run.requires?.features ?? []).includes(CHOSEN_RECORDS_FEATURE)
+    ) {
+      return { kind: 'none' };
+    }
+    const read = run.input?.chosenRecords;
+    const outcome =
+      read?.kind === 'ids'
+        ? classifyChosenRecordIds(read.ids)
+        : ({ kind: 'unavailable' } as const);
+    return outcome.kind === 'none' ? { kind: 'unavailable' } : outcome;
+  }
+
   private async preparePin(subject: SpecSubject): Promise<ClaimPinning> {
     const pinsImage =
       subject.engineProfile !== undefined &&
@@ -1320,8 +1346,18 @@ export class ExecutionService {
           runLogFields(subject.run),
         )
       : null;
+    const chosen = this.chosenRecordsOf(subject.run);
     const pinned = this.resolveSpec(
-      engineImages !== null ? { ...subject, engineImages } : subject,
+      engineImages !== null || chosen.kind !== 'none'
+        ? {
+            ...subject,
+            ...(engineImages !== null ? { engineImages } : {}),
+            ...(chosen.kind === 'ids' ? { chosenRecordIds: chosen.ids } : {}),
+            ...(chosen.kind === 'unavailable'
+              ? { chosenRecordsUnavailable: true }
+              : {}),
+          }
+        : subject,
       pinnableCapabilities(await this.claimCapabilities(subject.run)),
     );
     const prepared = await this.journals.prepare({

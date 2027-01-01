@@ -307,19 +307,29 @@ class GroundingGate:
         name = next((n for n in PROBE_TOOLS if n in self._offered), None)
         if name is None or self._registry is None or not self._registry.has(name):
             return None
+        from app.modules.retrieval.retrieved_review import (
+            mark_review_notice_due,
+            review_notice_due,
+        )
+
         state = self._context.tool_state
         saved = _snapshot(state)
+        owed = False
         try:
             tool = self._registry.resolve_by_name(name)
             with self._scope() if self._scope is not None else contextlib.nullcontext():
                 out = await tool.execute(query=subject)
-            return hits_from_state(state), not out.success
+            # A failed review the probe made dropped its results: no absence, and the run owes its notice.
+            owed = review_notice_due(state) and not review_notice_due(saved)
+            return hits_from_state(state), not out.success or owed
         except Exception as exc:
             self._log.warning("grounding.probe_failed", error=type(exc).__name__)
             return None
         finally:
             state.clear()
             state.update(saved)
+            if owed:
+                mark_review_notice_due(state)
 
     async def _probe(self, subject: str) -> PrefetchResult | None:
         """One search for the subject alone, within the turn's own knowledge filters. Its results are read here and
@@ -327,13 +337,14 @@ class GroundingGate:
         from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
         from app.agents.chat_modes.prefetch import prefetch_retrieval
         from app.harness.knowledge.caller import caller_user_id_of
+        from app.modules.retrieval.retrieved_review import mark_review_notice_due
         from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 
         chat = self._chat
         assert chat is not None
         query_info = chat.setup.query_info
         try:
-            return await prefetch_retrieval(
+            found = await prefetch_retrieval(
                 query=subject,
                 org_id=self._context.org_id,
                 user_id=self._context.user_id,
@@ -348,6 +359,9 @@ class GroundingGate:
                 force=True,
                 caller_user_id=caller_user_id_of(self._context.user_info),
                 can_fetch=False,
+                # Reviewed like the model's own search, since what it finds names the records offered as options.
+                # A copy: what the review notes on the request's state is not the run's (the model never saw this).
+                review_context=dict(self._context.tool_state),
                 time_range=query_info.get(TURN_TIME_RANGE_KEY),
                 admit_ids=lambda ids: ids_by_turn_filters(
                     self._context.tool_state, chat.graph_provider, self._context.org_id, ids,
@@ -356,6 +370,10 @@ class GroundingGate:
         except Exception as exc:
             self._log.warning("grounding.probe_failed", error=type(exc).__name__)
             return None
+        if found is not None and _failed(found) and found.review_notice is not None:
+            # The review's failure is the run's to tell, as for the model's own search; its citations stay apart.
+            mark_review_notice_due(self._context.tool_state)
+        return found
 
 
 PROBE_LIMIT = 10
@@ -384,8 +402,13 @@ def _snapshot(state: dict[str, Any]) -> dict[str, Any]:
 
 
 def _failed(result: PrefetchResult) -> bool:
-    """The search could not run, or its filter was refused: nothing is known to be missing."""
-    return result.failure_notice is not None or result.filter_notice is not None
+    """The search could not run, its filter was refused, or a failed review dropped its results: nothing is known to
+    be missing."""
+    return (
+        result.failure_notice is not None
+        or result.filter_notice is not None
+        or (result.review_notice is not None and not result.final_results)
+    )
 
 
 def _proceeded(grounding: Grounding) -> Grounding:

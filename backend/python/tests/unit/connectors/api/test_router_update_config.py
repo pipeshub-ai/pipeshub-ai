@@ -748,7 +748,9 @@ class TestUpdateConfigCleanup:
             },
         )
 
-        result = await update_connector_instance_config("conn1", request)
+        with patch(f"{_ROUTER}.forget_workspace_name", new_callable=AsyncMock) as forget:
+            result = await update_connector_instance_config("conn1", request)
+        forget.assert_not_awaited()
 
         assert result["success"] is True
         assert "conn1" in container.connectors_map
@@ -785,7 +787,9 @@ class TestUpdateConfigCleanup:
             },
         )
 
-        result = await update_connector_instance_config("conn1", request)
+        with patch(f"{_ROUTER}.forget_workspace_name", new_callable=AsyncMock) as forget:
+            result = await update_connector_instance_config("conn1", request)
+        forget.assert_awaited_once_with(config_service, "conn1")
 
         assert result["success"] is True
         # Connector was popped from map

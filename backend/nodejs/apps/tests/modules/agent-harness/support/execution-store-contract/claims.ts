@@ -1710,6 +1710,7 @@ export function describeClaimCases(
         'child_asks',
         'child_models',
         'child_runs',
+        'chosen_records',
         'code_task_tool',
         'command_input',
         'compact_request',

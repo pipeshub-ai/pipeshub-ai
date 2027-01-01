@@ -210,6 +210,9 @@ class AccessCheck:
     node_ids: frozenset[str] = frozenset()
     #: Each accessible virtual record id, with the record to cite for it.
     records_by_vrid: dict[str, str] = field(default_factory=dict)
+    #: Every admitted record per accessible virtual record id, in id order, for callers that need a
+    #: specific copy. Same filters as ``records_by_vrid``; its first id is the one cited there.
+    all_records_by_vrid: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The accessible asked nodes that every given scope admits (all of
     #: ``node_ids`` when no scope was given).
     node_ids_in_scope: frozenset[str] = frozenset()
@@ -9928,6 +9931,7 @@ class IGraphDBProvider(ABC):
                 )
             raise PermissionVerificationUnavailableError() from exc
         records_by_vrid: dict[str, str] = {}
+        admitted_by_vrid: dict[str, set[str]] = {}
         for row in rows:
             vrid, record_id = row.get("vrid"), row.get("id")
             if vrid not in asked_vrids or not record_id or row.get("isPlaceholder"):
@@ -9939,12 +9943,14 @@ class IGraphDBProvider(ABC):
                 continue
             if not all(scope.admits(row) for scope in scopes):
                 continue
+            admitted_by_vrid.setdefault(vrid, set()).add(record_id)
             keep_smallest(records_by_vrid, vrid, record_id)
         accessible_nodes = [row for row in rows if row.get("id") in asked_nodes]
         undecided_vrids = {row["vrid"] for row in asked_rows if row["id"] in undecided and row.get("vrid") in asked_vrids}
         return AccessCheck(
             node_ids=frozenset(row["id"] for row in accessible_nodes),
             records_by_vrid=records_by_vrid,
+            all_records_by_vrid={vrid: tuple(sorted(ids)) for vrid, ids in admitted_by_vrid.items()},
             node_ids_in_scope=frozenset(
                 row["id"] for row in accessible_nodes
                 if all(scope.admits(row) for scope in scopes)
@@ -11738,6 +11744,28 @@ class IGraphDBProvider(ABC):
         only add pairs, each as a write of its own that never replaces
         another's, and the cursor is written only by the claim's owner and
         only forward."""
+        pass
+
+    @abstractmethod
+    async def backfill_chat_authors(self, org_id: str, app_id: str, *, limit: int = 500) -> bool | None:
+        """One page of the chat-author backfill (``chat_authors``): the connector's next ``limit`` records by id after
+        the cursor its node keeps. Each ``MESSAGE`` record among them that has no ``AUTHORED_BY`` edge to a user or
+        person gets one to each user with an ``INVOLVED_IN`` edge to it, as the connector's writer would write it
+        (origin INFERRED, ``source`` the connector, ``sourceTimestamp`` the record's source created time); a record that
+        has an author edge is left as it is. The pair ``MESSAGE:AUTHORED_BY`` is noted on the connector before the
+        edges. One unit of work per page: a record is copied whole or not at all, and the cursor moves in the same
+        unit; the page that comes back short writes ``chatAuthorsVersion`` there too. No call to the source.
+
+        Returns True when the connector is stamped (True too for a connector with no node), False when more pages
+        remain, and None when another process holds the backfill (a claim with an owner and a time limit on the
+        connector node): ask again later. A failed page raises and leaves the cursor where it was.
+        """
+        pass
+
+    @abstractmethod
+    async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
+        """``{app id: chatAuthorsVersion}`` of the connectors of ``org_id`` among ``app_ids`` (None where it is not
+        written); a connector with no node is left out. Raises on a failed read."""
         pass
 
     @abstractmethod

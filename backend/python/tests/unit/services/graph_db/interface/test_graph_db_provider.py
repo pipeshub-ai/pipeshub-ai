@@ -386,6 +386,8 @@ class TestAbstractMethodInventory:
         "get_connector_declarations",
         "set_connector_declaration",
         "backfill_role_carriers",
+        "backfill_chat_authors",
+        "get_chat_author_stamps",
         "get_record_people",
         "get_records_people_summary",
         "get_record_organizations",

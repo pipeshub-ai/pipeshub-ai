@@ -163,6 +163,30 @@ class VectorNarrowing:
     alternatives: list[VectorNarrowing] = field(default_factory=list)
 
 
+#: The vector fields an access-check row holds as the vector producer writes them (``vector_db/membership.py``): the
+#: record's connector, and the record groups it belongs to directly (``groupIds``). A root group, or any other field,
+#: is not on the row, so no row can be shown to satisfy it.
+ROW_NARROWING_FIELDS = frozenset({CONNECTOR_IDS_FIELD, RECORD_GROUP_IDS_FIELD})
+
+
+@dataclass(frozen=True)
+class NarrowingScope:
+    """A vector narrowing on a field of ``ROW_NARROWING_FIELDS``, as an access-check row scope: the cited copy itself
+    lies in one of ``values``. Stricter than the vector condition, which holds when any copy of the virtual record does, so
+    what it admits the search could also have matched. Matched as the vector field is: the row's own connector, its
+    direct groups (never a group above them)."""
+
+    key: str
+    values: frozenset[str]
+
+    def admits(self, row: Mapping[str, Any]) -> bool:
+        if self.key == CONNECTOR_IDS_FIELD:
+            return row.get("connectorId") in self.values
+        if self.key == RECORD_GROUP_IDS_FIELD:
+            return any(i in self.values for i in row.get("groupIds") or ())
+        return False
+
+
 @dataclass(frozen=True)
 class SelectionScope:
     """What a selection covers, read from the hierarchy alone (no permissions)."""

@@ -7,6 +7,7 @@ import {
 import { quotaCapsOfPin } from '../domain/admission-quotas';
 import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
+import type { ChosenRecordIdsSource } from '../domain/chosen-records';
 import type { RunInputSnapshot } from '../domain/execution';
 import type { RunPlacement } from '../ports/run-placement';
 import type {
@@ -227,6 +228,11 @@ function recordDecisions(
   );
   setOrClear(
     command,
+    'chosenRecords',
+    decided.chosenRecords !== undefined ? true : undefined,
+  );
+  setOrClear(
+    command,
     'notices',
     decided.notices?.length ? decided.notices : undefined,
   );
@@ -243,8 +249,15 @@ function recordDecisions(
       ? undefined
       : (command.input.cardAnswers ?? command.withheldCardAnswers),
   );
+  // What this admission read is what the claim pins; a request's own value is never kept.
+  const { chosenRecords: _sent, ...input } = command.input;
   command.input = withoutGuardedFields(
-    withOutputLocale(command.input, decided.outputLocale),
+    withOutputLocale(
+      decided.chosenRecords === undefined
+        ? input
+        : { ...input, chosenRecords: decided.chosenRecords },
+      decided.outputLocale,
+    ),
     (feature) =>
       (feature !== KEYWORD_SEARCH_BUDGET_FEATURE ||
         decided.keywordSearchBudget === true) &&
@@ -402,6 +415,11 @@ export interface RunAdmissionServiceOptions {
    * exist yet. Absent: required whenever the sandbox is proven.
    */
   workerFeatures?: Pick<WorkerFeatureAvailability, 'live' | 'metrics'>;
+  /**
+   * The configured source of the records chosen for a conversation: a turn whose conversation has some, while a live
+   * worker reads them, requires `chosen_records`, and its claim pins the set admission read. Absent: none, as before.
+   */
+  chosenRecordIds?: ChosenRecordIdsSource;
   /** Where an existing session sits (UX3): a project's turn routes to legacy. Absent: not checked. */
   sessions?: Pick<ChatSessionRepository, 'placement'>;
   /** Whether any worker was seen lately (UX3): absent, a turn is admitted whoever is there. */
@@ -532,6 +550,9 @@ export class RunAdmissionService {
         : {}),
       ...(options.workerFeatures !== undefined
         ? { workerFeatures: options.workerFeatures }
+        : {}),
+      ...(options.chosenRecordIds !== undefined
+        ? { chosenRecordIds: options.chosenRecordIds }
         : {}),
       ...(options.roles !== undefined ? { roles: options.roles } : {}),
       ...(options.memory !== undefined ? { memory: options.memory } : {}),

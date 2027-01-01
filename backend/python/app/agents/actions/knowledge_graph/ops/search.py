@@ -10,8 +10,10 @@ LLM-visible change; the resolution logic is identical.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
+import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -111,6 +113,23 @@ from app.modules.retrieval.result_merging import (
     ReciprocalRankFusionMerger,
     search_hit_identity,
 )
+from app.modules.retrieval.retrieved_review import (
+    CallReview,
+    RetrievedResults,
+    ReviewAdmission,
+    ReviewDeadline,
+    dropped_result,
+    keep_items,
+    merge_requeried,
+    requery_chosen,
+    review_call,
+    review_deadline,
+    reviewing,
+    vrids_of,
+    with_cited_docs,
+    withheld_by,
+)
+from app.modules.retrieval.retrieved_review import record_id_of as reviewed_record_id_of
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.modules.retrieval.title_hits import (
     TitleScope,
@@ -125,6 +144,7 @@ from app.modules.retrieval.turn_filters import (
     turn_record_filters,
 )
 from app.modules.transformers.blob_storage import BlobStorage
+from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.chat_helpers import (
     CitationRefMapper,
@@ -155,6 +175,8 @@ from app.utils.pattern_match import (
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping
+
     from app.agent_loop_lib.core.messages import Part
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.agents.record_escalation.models import FetchPlan
@@ -772,6 +794,124 @@ def with_json_preamble(result: str | list[Part], preamble: str) -> str | list[Pa
     return json.dumps({"entities": preamble.strip(), **payload})
 
 
+@dataclass
+class _Reviewed:
+    """What a call found, after the review of ``edition_services.review_retrieved`` (the same, with no review)."""
+
+    results: list[dict[str, Any]]
+    records: dict[str, Any]
+    keyword: list[dict[str, Any]]
+    outside_dates: list[OutsideDatesRecord]
+    unindexed: list[UnindexedMatch]
+    notice: str | None = None
+    dropped: str | None = None
+    #: Virtual record ids the review left out: no enrichment of a kept record names them.
+    withheld: frozenset[str] = frozenset()
+    #: The record ids of what the review left out, for the lists that name records by id alone (pending records).
+    withheld_ids: frozenset[str] = frozenset()
+    #: The record the review chose to cite, by virtual record id, for the keyword hits merged after the review.
+    cite_as: dict[str, str] = dataclasses.field(default_factory=dict)
+
+
+async def _review_found(
+    state: "ChatState",
+    call_id: str,
+    admissions: list[Any],
+    found: _Reviewed,
+    deadline: ReviewDeadline,
+    *,
+    narrowing: list[str] | None,
+    requery: Callable[[list[str]], Awaitable[tuple[list[dict[str, Any]], dict[str, Any]]]],
+) -> _Reviewed:
+    """``found`` after the review, before anything of it is rendered or remembered: the records the review keeps,
+    in every channel that names a record, the copy it chose to cite, and the hits of the narrowed second search
+    it asked for. ``deadline`` was taken when the last of those channels was known. ``dropped`` is the notice that
+    stands for the whole call when a strict request's review failed."""
+    cited = {vrid: rid for vrid, record in found.records.items() if (rid := reviewed_record_id_of(record))}
+    review = await review_call(
+        state, call_id,
+        RetrievedResults(
+            ranked=vrids_of(found.results),
+            keyword=vrids_of(found.keyword, key=lambda raw: raw.get("virtual_record_id")),
+            outside_dates=vrids_of(found.outside_dates, key=lambda o: o.virtual_record_id),
+            unindexed=vrids_of(found.unindexed, key=lambda m: m.virtual_record_id),
+            admission=ReviewAdmission(admissions, cited), cited=cited,
+        ),
+        deadline,
+        records=found.records,
+    )
+    if review.dropped:
+        return dataclasses.replace(found, dropped=dropped_result(review))
+    if review.keep is None and not review.cite_docs and not review.requery_vrids:
+        return found
+    results = keep_items(review, found.results)
+    records = with_cited_docs(review, found.records)
+    again = await requery_chosen(state, call_id, review, requery, narrowing=narrowing)
+    results, records = merge_requeried(results, records, again)
+    chosen = {**review.cite_docs, **again.cited}
+    withheld = withheld_by(review, vrids_of_found(found), again)
+    withheld_ids = {
+        rid for rid in (
+            *(m.record_id for m in found.unindexed if m.virtual_record_id in withheld),
+            *(o.record_id for o in found.outside_dates if o.virtual_record_id in withheld),
+            *(reviewed_record_id_of(doc) for vrid, doc in found.records.items() if vrid in withheld),
+        ) if rid
+    }
+    return _Reviewed(
+        results=results,
+        records=records,
+        keyword=keep_items(review, found.keyword, key=lambda raw: raw.get("virtual_record_id")),
+        outside_dates=[
+            _with_cited_record(o, review) for o in keep_items(review, found.outside_dates, key=lambda o: o.virtual_record_id)
+        ],
+        unindexed=[
+            cited for m in keep_items(review, found.unindexed, key=lambda m: m.virtual_record_id)
+            if (cited := _title_match_as_cited(m, chosen)) is not None
+        ],
+        notice=again.notice,
+        withheld=withheld,
+        withheld_ids=frozenset(withheld_ids),
+        cite_as={vrid: rid for vrid, doc in chosen.items() if (rid := reviewed_record_id_of(doc))},
+    )
+
+
+def vrids_of_found(found: _Reviewed) -> tuple[str, ...]:
+    """Every virtual record id the call found, in any channel."""
+    return tuple(dict.fromkeys((
+        *vrids_of(found.results),
+        *vrids_of(found.keyword, key=lambda raw: raw.get("virtual_record_id")),
+        *vrids_of(found.outside_dates, key=lambda o: o.virtual_record_id),
+        *vrids_of(found.unindexed, key=lambda m: m.virtual_record_id),
+    )))
+
+
+def _title_match_as_cited(match: UnindexedMatch, chosen: Mapping[str, dict[str, Any]]) -> UnindexedMatch | None:
+    """``match`` as the copy the review chose to cite for its record: that copy's id, name, app and status. None when
+    that copy's content is searchable, so it is no match by name only (the review asks a second search for its
+    passages)."""
+    doc = chosen.get(match.virtual_record_id or "")
+    if doc is None:
+        return match
+    if is_searchable_record(doc):
+        return None
+    return dataclasses.replace(
+        match,
+        record_id=reviewed_record_id_of(doc) or match.record_id,
+        name=" ".join(str(doc.get("recordName") or match.name).split()),
+        indexing_status=doc.get("indexingStatus") or match.indexing_status,
+        connector=doc.get("connectorName") or match.connector,
+        connector_id=doc.get("connectorId") or match.connector_id,
+        record_type=doc.get("recordType") or match.record_type,
+    )
+
+
+def _with_cited_record(item: OutsideDatesRecord, review: CallReview) -> OutsideDatesRecord:
+    doc = review.cite_docs.get(item.virtual_record_id)
+    if doc is None:
+        return item
+    return dataclasses.replace(item, record=doc, record_id=reviewed_record_id_of(doc) or item.record_id)
+
+
 async def _execute_search(
     state: "ChatState",
     query: str | None,
@@ -956,12 +1096,21 @@ async def _execute_search(
 
         outside_dates: list[OutsideDatesRecord] = []
         unindexed: list[UnindexedMatch] = []
+        # What a review left out, once it has run (nothing before): kept out of every list below.
+        review_withheld: frozenset[str] = frozenset()
+        review_withheld_ids: frozenset[str] = frozenset()
+        review_cite_as: dict[str, str] = {}
+        review_notice_text: str | None = None
         title_lookup_failed = False
         choice: HitChoice | None = None
 
         def _outside_dates_text() -> str:
             """The records the date bounds left out, listed for the model."""
             return outside_dates_for_model(state, outside_dates, FETCH_RECORD_TOOL_NAME)
+
+        def _review_note() -> str:
+            """Why a record the review chose is missing from this answer, once the review has said so."""
+            return f"\n\n{review_notice_text}" if review_notice_text else ""
 
         def _empty_result() -> str:
             if failed_sources:
@@ -972,7 +1121,7 @@ async def _execute_search(
                         f"{failed_sources} of the sources you named could not be searched "
                         "and the rest returned nothing, so this does not show the information is missing. "
                         "Try again, or search with source_ids omitted."
-                    ) + _outside_dates_text() + choice_note(choice),
+                    ) + _outside_dates_text() + choice_note(choice) + _review_note(),
                     "results": [],
                     "result_count": 0,
                 })
@@ -982,7 +1131,7 @@ async def _execute_search(
                     "message": (
                         f"{search_incomplete} The rest returned nothing, so this does not show "
                         "the information is missing. Try again."
-                    ) + _outside_dates_text() + choice_note(choice),
+                    ) + _outside_dates_text() + choice_note(choice) + _review_note(),
                     "results": [],
                     "result_count": 0,
                 })
@@ -1008,13 +1157,17 @@ async def _execute_search(
             coverage_note = render_pattern_match_coverage_note(grep_coverage, say_how_many=say_how_many)
             if coverage_note:
                 message = f"{message}{coverage_note}"
-            message += _outside_dates_text() + choice_note(choice)
+            message += _outside_dates_text() + choice_note(choice) + _review_note()
             return json.dumps({
                 "status": "success",
                 "message": message,
                 "results": [],
                 "result_count": 0,
             })
+
+        def _targets() -> list[str]:
+            """The records the person picked, but for one a review of this call left out."""
+            return [rid for rid in targeted_records(agent_filters) if rid not in review_withheld_ids]
 
         def _remember_by_name(shown: list[UnindexedMatch]) -> None:
             """A record shown by name only is one the model may now pass to fetch."""
@@ -1041,8 +1194,8 @@ async def _execute_search(
                 )
                 if shown:
                     _remember_by_name(shown)
-                    return head + block + choice_note(choice)
-            targets = targeted_records(agent_filters)
+                    return head + block + choice_note(choice) + _review_note()
+            targets = _targets()
             pending = await pending_records(state, targets)
             empty = _empty_result()
             answer = with_pending(empty, pending, every=len(pending) == len(targets))
@@ -1104,6 +1257,9 @@ async def _execute_search(
                 logger_instance,
             ))
 
+        # Each search of this call hands over its admission, for the review of what the call found.
+        review_call_id = uuid.uuid4().hex
+        review_admissions: list[Any] | None = [] if reviewing(state) else None
         is_service_account = bool(state.get("is_service_account", False))
         fan_out_sources = explicit_ids and (len(resolved_apps) > 1 or len(resolved_kbs) > 1)
         per_source_fan_out = fan_out_sources
@@ -1140,6 +1296,7 @@ async def _execute_search(
                 people_self_user_id=token_user_id_of(state),
                 **({"scope_flights": scope_flights} if scope_flights is not None else {}),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
+                **({} if review_admissions is None else {"admission_sink": review_admissions}),
                 evidence_for=query,
                 # A hosted rerank keeps one search's count and a fan-out has one per source: no such plan is asked for.
                 **({"hosted_rerank": False} if fan_out_sources else {}),
@@ -1353,6 +1510,35 @@ async def _execute_search(
             title_lookup_failed = found_by_name is None
             unindexed = found_by_name or []
 
+        if review_admissions is not None:
+            # Everything the call found is known now: the review answers by this moment plus its budget.
+            deadline = review_deadline(state)
+
+            async def _requery(vrids: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+                again, again_map, again_error = await _attempt(
+                    {} if entity_filter_dropped else entity_filter_groups, vrids, record_gaps=False,
+                )
+                if again_error is not None:
+                    raise RuntimeError("the narrowed search failed")
+                return again, again_map
+
+            reviewed = await _review_found(
+                state, review_call_id, review_admissions,
+                _Reviewed(search_results, virtual_to_record_map, raw_pattern_records, outside_dates, unindexed),
+                deadline,
+                narrowing=virtual_record_ids_from_tool, requery=_requery,
+            )
+            if reviewed.dropped is not None:
+                return reviewed.dropped
+            search_results, virtual_to_record_map = reviewed.results, reviewed.records
+            raw_pattern_records, outside_dates, unindexed = reviewed.keyword, reviewed.outside_dates, reviewed.unindexed
+            review_notice_text = reviewed.notice
+            review_withheld, review_withheld_ids = reviewed.withheld, reviewed.withheld_ids
+            review_cite_as = reviewed.cite_as
+            if review_notice_text and not (search_results or raw_pattern_records or unindexed or outside_dates):
+                return dropped_result(CallReview(notice=review_notice_text))
+
+        # After the review: what the review kept, re-searched or chose to cite passes the choice like any match.
         choice = get_chat_extension().hit_choice(state)
         if choice is not None:
             search_results = await choice.matches(search_results, hit_records(virtual_to_record_map))
@@ -1386,6 +1572,7 @@ async def _execute_search(
             is_multimodal_llm=is_multimodal_llm,
             # A fan-out already gave each source its own limit.
             max_units=None if per_source_fan_out else adjusted_limit,
+            withheld=review_withheld,
             evidence=evidence_plan,
         )
         if knowledge.storage_incomplete and not search_incomplete:
@@ -1416,6 +1603,7 @@ async def _execute_search(
                     config_service=config_service,
                     coverage=grep_coverage,
                     caller_user_id=caller_user_id_of(state.get("user_info")),
+                    cite_as=review_cite_as,
                 )
                 if choice is not None and pm_record_entries:
                     of_entry = {
@@ -1537,7 +1725,7 @@ async def _execute_search(
         if not has_semantic_blocks and not pm_shown:
             return await _no_content_result()
         # WP100-FU-3: results from one picked record must not hide that another picked one is still being indexed.
-        pending = await pending_records(state, targeted_records(agent_filters))
+        pending = await pending_records(state, _targets())
         entity_notes = _search_gap_notes(
             failed_sources=failed_sources, search_incomplete=search_incomplete,
             titles_failed=title_lookup_failed,
@@ -1550,6 +1738,8 @@ async def _execute_search(
             scope_truncated=entity_scope_truncated,
             entities_skipped=entities_skipped,
         )
+        if review_notice_text:
+            entity_notes += f"{review_notice_text}\n\n"
         # Closes the result; a line at the top points there.
         outside_dates_text = _outside_dates_text()
         if outside_dates_text:

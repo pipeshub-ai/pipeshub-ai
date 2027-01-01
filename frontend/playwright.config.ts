@@ -223,7 +223,7 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
 
-    // UI journeys that serve every API themselves (author-filters/*): only the built app is needed.
+    // UI journeys that serve every API themselves (author-filters/*, dashboards/*): only the built app is needed.
     // AF_THEME=dark runs them in the dark theme.
     {
       name: 'served-ui',

@@ -199,9 +199,9 @@ def _in_zone(epoch_ms: float, zone: tzinfo) -> datetime | None:
 
 
 def utc_day(epoch_ms: float) -> str | None:
-    """``2026-09-25`` in UTC; None for a date no calendar shows."""
+    """``2026-09-25`` in UTC, the year in four digits as every reader of a date expects; None for a date no calendar shows."""
     moment = _in_zone(epoch_ms, timezone.utc)
-    return f"{moment:%Y-%m-%d}" if moment else None
+    return moment.date().isoformat() if moment else None
 
 
 def utc_month(epoch_ms: float) -> str | None:

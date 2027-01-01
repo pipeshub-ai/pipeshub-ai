@@ -3,6 +3,7 @@
  * same cases against the in-memory adapter (unit suite) and MongoDB
  * (`execution-store.mongo.itest.ts`, real replica set), so the two cannot drift.
  */
+import type { ChosenRecordIdsSource } from '../../../../../src/modules/agent-harness/domain/chosen-records';
 import type { AdmitRunCommand } from '../../../../../src/modules/agent-harness/domain/admission';
 import type { PolicyContext } from '../../../../../src/modules/agent-harness/application/admission/context';
 import type { AdmissionStep } from '../../../../../src/modules/agent-harness/application/admission/pipeline';
@@ -199,6 +200,8 @@ export interface ContractHarness {
   setWorkerFeatures(availability: WorkerFeatureAvailability, guarded?: readonly WorkerFeature[]): void;
   /** Steps later admissions run after the policy steps (the control plane's pinning); none by default. */
   setPolicySteps(steps: readonly AdmissionStep<PolicyContext>[]): void;
+  /** The configured source of chosen records, for later admissions and claims; undefined: none (this build's default). */
+  setChosenRecordIds(source: ChosenRecordIdsSource | undefined): void;
   /** What later admissions, and later claims of a run that goes on, ask of their sender's earlier answers; undefined (the default): nothing. */
   setSenderHistory(check: SenderHistoryCheck | undefined): void;
 }
@@ -265,6 +268,7 @@ export function createContractHarness(
     clock,
     senderHistory: () => senderHistory,
   });
+  let chosenRecordIds: ChosenRecordIdsSource | undefined;
   const tenant = newTenant();
   let rollout = HARNESS_ENABLED;
   let inline: InlineClaimHint | undefined;
@@ -293,6 +297,7 @@ export function createContractHarness(
       ...(capabilities !== undefined ? { capabilities } : {}),
       ...(workerFeatures !== undefined ? { workerFeatures } : {}),
       ...(policySteps.length > 0 ? { policySteps } : {}),
+      ...(chosenRecordIds !== undefined ? { chosenRecordIds } : {}),
     });
   const submit = (
     overrides: Partial<SubmitDurableRun> = {},
@@ -354,6 +359,9 @@ export function createContractHarness(
     },
     setPolicySteps: (steps) => {
       policySteps = steps;
+    },
+    setChosenRecordIds: (source) => {
+      chosenRecordIds = source;
     },
     setSenderHistory: (check) => {
       senderHistory = check;

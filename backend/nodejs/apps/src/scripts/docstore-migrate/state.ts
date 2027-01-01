@@ -52,6 +52,11 @@ export interface Progress {
     /** Behind PostgreSQL by this much at the last batch; `alarm` is set above the alarm limit (`status` shows both). */
     lagMs: number;
     alarm?: boolean;
+    /**
+     * Ids by collection that were taken out of MongoDB for another document's sake by a write that has not ended: the log may not name
+     * them, so the next run writes them back first.
+     */
+    owed?: Record<string, string[]>;
   };
   follow?: {
     resumeToken: unknown;

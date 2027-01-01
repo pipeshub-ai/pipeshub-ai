@@ -43,6 +43,8 @@ export interface SharedMember {
   isCurrentUser: boolean;
   /** Nobody can change or remove this member here (a collection's creator): the row has no role menu. */
   isLocked?: boolean;
+  /** A service account, marked so it cannot pass for a colleague. */
+  isServiceAccount?: boolean;
 }
 
 /** An item selected in the search input (before submission) */
@@ -54,6 +56,8 @@ export interface ShareSelection {
   memberCount?: number;
   /** True when the email was typed manually but no matching org user was found */
   isInvalid?: boolean;
+  /** A service account, marked so it cannot pass for a colleague. */
+  isServiceAccount?: boolean;
 }
 
 /** What gets submitted when the user clicks "Share" */
@@ -81,6 +85,8 @@ export interface ShareUser {
   isInOrg: boolean;
   /** False for a deactivated user (set where the list comes from the users API). */
   isActive?: boolean;
+  /** A service account, marked so it cannot pass for a colleague. */
+  isServiceAccount?: boolean;
 }
 
 /** For the SharedAvatarStack component */

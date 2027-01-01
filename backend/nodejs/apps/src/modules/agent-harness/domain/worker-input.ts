@@ -68,16 +68,20 @@ export function withoutGuardedFields(
  * The input as a claiming worker reads it: each guarded field only for a run that requires its feature, so a run
  * relaxed off it reaches an older worker; and never a job's task parts (BGUI-10), which are its brief's, the worker
  * running it reading `query`, nor the thread Node posts the run's end to (D-SLACK-ASK), nor what the
- * build's answer fields are made from (`hostBasis`).
+ * build's answer fields are made from (`hostBasis`), nor the chosen records admission read, which reach the worker in
+ * the pinned spec.
  */
 export function workerInput(
   run: Pick<HarnessRun, 'input' | 'requires'>,
 ): RunInputSnapshot | undefined {
   const input = run.input ?? undefined;
   if (input === undefined) return input;
-  const { task, reply, hostBasis, ...rest } = input;
+  const { task, reply, hostBasis, chosenRecords, ...rest } = input;
   const own =
-    task === undefined && reply === undefined && hostBasis === undefined
+    task === undefined &&
+    reply === undefined &&
+    hostBasis === undefined &&
+    chosenRecords === undefined
       ? input
       : rest;
   const required = run.requires?.features ?? [];

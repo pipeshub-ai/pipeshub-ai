@@ -92,6 +92,9 @@ if TYPE_CHECKING:
 # block's question again and only read-only tools may run. Every worker of this build reads it.
 # `card_answers`: a run whose input carries `cardAnswers`, a card reply's option ids, which this worker checks against
 # the card the conversation saved and resumes by (the reply's text otherwise). Every worker of this build reads it.
+# `chosen_records`: a spec (a run's, or a durable child run's) carrying the records chosen for its conversation
+# (`x.pipeshub.chosenRecordIds`), which this worker exposes on the run's context as `chosen_record_ids`. Every worker
+# of this build reads it.
 # `pinned_history`: a spec pinning `x.pipeshub.history` `pinned` (a run whose host chose its earlier turns): the model
 # is given exactly the run input's `previousConversations` and the run's own turn, nothing else of the session's
 # journal. Every worker of this build.
@@ -117,6 +120,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "chat",
     "child_asks",
     "child_models",
+    "chosen_records",
     "code_task_tool",
     "command_input",
     "compact_request",

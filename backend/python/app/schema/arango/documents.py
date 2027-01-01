@@ -12,6 +12,13 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.models.entities import RecordGroupType, RecordType
+from app.models.mail_state import (
+    MAIL_ATTACHMENT_NAME_MAX_LENGTH,
+    MAIL_ATTACHMENT_NAMES_STORED_MAX,
+    MAIL_FLAG_STATUSES,
+    MAIL_IMPORTANCES,
+    MAIL_LIST_ID_MAX_LENGTH,
+)
 from app.utils.mail_address import MAIL_RECIPIENTS_STORED_MAX
 
 
@@ -341,6 +348,7 @@ app_schema = {
             "scopeProjectionClosed": {"type": ["number", "null"]},
             "scopeProjectionOpenWrites": {"type": ["string", "null"]},  # {token: {deadline, roots}} of the writes counted as opened (see open_write)
             "scopeSweepState": {"type": ["string", "null"]},  # {failures, error, retry time} of the sweep of this connector (see scope_sweep)
+            "scopeCurrentAt": {"type": ["number", "null"]},  # when a sweep last found the connector current (see scope_sweep.CURRENT_KEY)
             "scopeRewriteLease": {"type": ["string", "null"]},  # {holder, deadline} of the rewriter that holds the connector (see permissions.rewrite_lease)
             "aclFilterMode": {"type": ["string", "null"]},  # the admin's permission filter mode for this connector (see permissions.currency.MODE_KEY)
             # app.services.vector_db.scope_backfill: the checkpoint of the permission scope-field back-fill
@@ -461,9 +469,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled; 23: + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion; 24: + permissionWarnings); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled; 23: + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion; 24: + permissionWarnings; 25: + scopeCurrentAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 24
+APP_SCHEMA_GENERATION = 25
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -744,6 +752,10 @@ record_schema = {
             # How many people wrote a comment on the record that every reader of it can see, linked or not
             # (data_processor/commenters.py). Absent until the connector reads them; never written as null.
             "commenterCount": {"type": "integer", "minimum": 0},
+            # True while the record may have a commenter every reader can see and no COMMENTED_BY edge names (past the
+            # per-record cap, shown without a name, or not written); false once its commenters were written whole
+            # (data_processor/commenters.py). Never written as null.
+            "commentersPartial": {"type": "boolean"},
         },
         "required": [
             "recordName",
@@ -762,7 +774,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 27
+RECORD_SCHEMA_GENERATION = 28
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -975,6 +987,20 @@ mail_record_schema = {
             "receivedAtTimestamp": {"type": "number"},
             # The source's immutable mailbox id, never an address; the thread key is composed from it at read.
             "mailboxId": {"type": "string", "minLength": 1},
+            # The mail's own state (app.models.mail_state); none of them takes null, and NONE and [] are known answers.
+            "isRead": {"type": "boolean"},
+            "flagStatus": {"type": "string", "enum": list(MAIL_FLAG_STATUSES)},
+            "importance": {"type": "string", "enum": list(MAIL_IMPORTANCES)},
+            "attachmentNames": {
+                "type": "array",
+                "items": {"type": "string", "minLength": 1, "maxLength": MAIL_ATTACHMENT_NAME_MAX_LENGTH},
+                "maxItems": MAIL_ATTACHMENT_NAMES_STORED_MAX,
+                "uniqueItems": True,
+            },
+            "listId": {"type": "string", "minLength": 1, "maxLength": MAIL_LIST_ID_MAX_LENGTH},
+            # True when To or Cc named an entry that is not an address, false when both were read and every entry
+            # parsed; absent when neither was read. Bcc never sets it. Readers take an absent mark beside a list as true.
+            "recipientsPartial": {"type": "boolean"},
         },
         "required": ["threadId", "isParent"],
         "additionalProperties": False,
@@ -986,8 +1012,9 @@ mail_record_schema = {
 # Raised by one with every change to ``mail_record_schema``'s rule (``MAIL_RECIPIENTS_STORED_MAX`` is part of it); applied as
 # ``RECORD_SCHEMA_GENERATION`` is (a row of ``TYPED_SCHEMA_GUARDS`` in the ArangoDB provider). The rule is strict and ArangoDB checks
 # the whole document on an update, so a narrow rule an older start put back refuses every later write of a mail that holds a newer
-# field. Generation 1 is the first rule with the address fields. tests/unit/schema/test_record_schema_generation.py pins its hash.
-MAIL_SCHEMA_GENERATION = 1
+# field. Generation 1 is the first rule with the address fields; 2 adds the mail's own state (app.models.mail_state, its bounds
+# included) and the partly parsed recipients mark. tests/unit/schema/test_record_schema_generation.py pins each hash.
+MAIL_SCHEMA_GENERATION = 2
 mail_record_schema["rule"]["$comment"] = f"pipeshub-mail-schema gen={MAIL_SCHEMA_GENERATION}"
 
 webpage_record_schema = {
