@@ -93,11 +93,15 @@ class MemoryIndexHost:
         self._built: tuple[ConfiguredMemoryEmbedder, MemoryProjector, MemorySearch] | None = None
         self._lock = asyncio.Lock()
 
-    async def _model(self) -> str:
-        ai_models = await self._config.get_config(config_node_constants.AI_MODELS.value, use_cache=True, raise_on_error=True)
+    async def _model(self, *, use_cache: bool = True) -> str:
+        ai_models = await self._config.get_config(config_node_constants.AI_MODELS.value, use_cache=use_cache, raise_on_error=True)
         configs = (ai_models or {}).get("embedding") or []
         chosen = next((c for c in configs if c.get("isDefault", False)), configs[0] if configs else None)
         return embedding_identity(chosen) or "default"
+
+    async def _stored_model(self) -> str:
+        """Read the configured embedding model straight from the config store (bypassing local cache)."""
+        return await self._model(use_cache=False)
 
     async def _projector(self) -> MemoryProjector:
         return (await self._build())[1]
@@ -130,6 +134,7 @@ class MemoryIndexHost:
             embedder = ConfiguredMemoryEmbedder(embeddings, model, len(probe))
             projector = MemoryProjector(
                 index, self._authority, embedder, ProjectionWatermarks(self._config), self._logger, sparse=sparse,
+                configured_model=self._stored_model,
             )
             self._built = (embedder, projector, MemorySearch(index, embedder, self._logger, sparse))
             return self._built

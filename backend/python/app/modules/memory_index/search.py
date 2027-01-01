@@ -30,7 +30,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from app.modules.memory_index.index import Nearest, Outcome
-from app.services.vector_db.errors import FilterFieldNotReady
+from app.services.vector_db.errors import FilterFieldNotReady, SpaceMismatch
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
@@ -93,7 +93,7 @@ class MemorySearch:
     ) -> SearchAnswer:
         if not 0 < limit <= MAX_SEARCH_LIMIT:
             raise ValueError(f"a memory search asks for 1 to {MAX_SEARCH_LIMIT} parts")
-        coverage = await self._index.coverage(org_id, partition, authority_seq)
+        coverage = await self._index.coverage(org_id, partition, authority_seq, model=self._embedder.model)
         reasons = [coverage.reason] if coverage.outcome is Outcome.INCOMPLETE and coverage.reason else []
         vector, sparse = await asyncio.gather(self._dense_query(query, org_id, partition), self._lexical_query(query, org_id, partition))
         dense_ok, lexical_ok = vector is not None, sparse is not _UNAVAILABLE
@@ -116,11 +116,28 @@ class MemorySearch:
                     speakers=speakers)))
             answers = await asyncio.gather(*(read for _, read in reads), return_exceptions=True)
             failed = [(reason, a) for (reason, _), a in zip(reads, answers, strict=True) if isinstance(a, BaseException)]
+            # A dense-leg SpaceMismatch occurs on per-org spaces (pgvector) while the retained empty space still holds the
+            # outgoing model's dimension before the first new-model write replaces it: treat it as dense_unavailable +
+            # index_rebuilding so search falls back to lexical or returns INCOMPLETE instead of failing the request.
+            dense_mismatch = [
+                (reason, e) for reason, e in failed if reason == "dense_unavailable" and isinstance(e, SpaceMismatch)
+            ]
+            other_failed = [
+                (reason, e) for reason, e in failed if not (reason == "dense_unavailable" and isinstance(e, SpaceMismatch))
+            ]
             # One leg out of time while the other answered: its hits are kept and the missing leg named, never read as
-            # all there is. Any other failure, or both legs failing, fails the search.
-            if failed and (len(failed) == len(answers) or not all(self._index.leg_timed_out(e) for _, e in failed)):
-                raise next((e for _, e in failed if not self._index.leg_timed_out(e)), failed[0][1])
-            for reason, e in failed:
+            # all there is. Any other failure, or both legs failing (other than a dense SpaceMismatch), fails the search.
+            if other_failed and (
+                len(failed) == len(answers) or not all(self._index.leg_timed_out(e) for _, e in other_failed)
+            ):
+                raise next((e for _, e in other_failed if not self._index.leg_timed_out(e)), other_failed[0][1])
+            for reason, e in dense_mismatch:
+                log_failure(self._logger, "memory_search.dense_space_mismatch", e, level=logging.WARNING,
+                            include_error_text=False, org_id=org_id, partition_kind=partition.kind)
+                for added in (reason, "index_rebuilding"):
+                    if added not in reasons:
+                        reasons.append(added)
+            for reason, e in other_failed:
                 log_failure(self._logger, "memory_search.leg_timed_out", e, level=logging.WARNING, include_error_text=False,
                             org_id=org_id, partition_kind=partition.kind)
                 if reason not in reasons:
@@ -150,7 +167,7 @@ class MemorySearch:
                     if hit.part_id not in seen]
             found += sorted(more, key=lambda part: part.outside_period)[: limit - len(found)]
         if coverage.outcome is Outcome.COMPLETE and coverage.state is not None:
-            after = await self._index.coverage(org_id, partition, authority_seq)
+            after = await self._index.coverage(org_id, partition, authority_seq, model=self._embedder.model)
             if after.outcome is not Outcome.COMPLETE or after.state != coverage.state:
                 reasons.append(after.reason or "index_rebuilding")
         if partial:

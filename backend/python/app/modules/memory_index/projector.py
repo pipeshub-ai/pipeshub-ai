@@ -13,12 +13,13 @@
   sweep of these passes, and no write.
 - **Owner sweep** (``sweep``): partitions whose owner is gone are deleted whole, whatever the watermarks say.
 - The watermark moves only when the pass ended under the epoch it began with and every item verified.
-- **A pass an org-scoped reset overtook writes nothing more** (``_write``): the org's generation is read again after each
-  embed, right before the write, and a pass of a generation that is gone, or of one whose reset is still in progress, stops
-  incomplete. The check and the write are two calls to two stores, not one transaction: a reset that lands between them
-  still lets that one batch through, as a point of an older generation that the next full pass writes again (``reconcile``).
-  So does a pass that begins after the reset and before the new model is saved. On a store with one embedding space per org
-  such a point holds the org's space to the outgoing model until it is deleted.
+- **A pass an org-scoped reset overtook writes nothing more** (``_write``): the org's generation and stored embedding
+  model are read again after each embed, right before the write, and a pass whose generation is gone, whose reset is in
+  progress, or whose embedder no longer matches the stored model stops incomplete. If a batch still lands in either short
+  window around a reset (check-to-commit or reset-to-save), the reconciler recovers it: held points whose ``embeddingModel``
+  does not match the configured model are deleted (after confirming the stored model configuration fresh, so a worker with
+  a stale cache never deletes a newer model's points) before any new-model write runs, freeing the org's space on stores
+  with one embedding space per org.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from app.core.org_context import for_org
 from app.modules.memory_index.watermarks import Watermark
+from app.services.vector_db.errors import SpaceMismatch
 from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
@@ -197,6 +199,7 @@ class MemoryProjector(MemoryRemover):
         period_seconds: float = DEFAULT_RECONCILE_PERIOD_SECONDS,
         clock: Callable[[], float] = time.time,
         sparse: SparseMemoryEmbedder | None = None,
+        configured_model: Callable[[], Awaitable[str]] | None = None,
     ) -> None:
         super().__init__(index, authority, logger)
         self._embedder = embedder
@@ -204,6 +207,7 @@ class MemoryProjector(MemoryRemover):
         self._period = period_seconds
         self._clock = clock
         self._sparse = sparse if getattr(index, "keeps_sparse", False) else None
+        self._configured_model = configured_model
 
     # -- one wake-up -----------------------------------------------------------------------------------------
 
@@ -221,7 +225,12 @@ class MemoryProjector(MemoryRemover):
         await self._index.ensure(org_id, self._embedder.dimension, self._embedder.model)
         fence = await self._index.fence()
         generation = await self._index.generation(org_id)
-        if mark is None or mark.epoch != fence.token or mark.generation != generation:
+        if (
+            mark is None
+            or mark.epoch != fence.token
+            or mark.generation != generation
+            or (bool(self._embedder.model) and mark.model != self._embedder.model)
+        ):
             return await self.reconcile(org_id, partition)
         feed = await self._authority.changes_since(org_id, partition, mark.seq)
         if feed is None:
@@ -277,11 +286,46 @@ class MemoryProjector(MemoryRemover):
             sparse = await self._sparse.embed_documents(texts) if self._sparse is not None else None
             # Read after the embed (the slow step), right before the write: a reset for a new embedding model since this pass
             # began deleted the org's points so that its space can be replaced, and these vectors are the outgoing model's.
-            if await self._index.reset_since(org_id, generation):
+            if await self._index.reset_since(org_id, generation) or not await self._stored_model_matches():
                 raise _Superseded
             await self._index.upsert(org_id, batch, vectors, fence, self._embedder.model, generation, sparse)
             written.update((item.item_id, item) for item in batch)
         return written
+
+    async def _stored_model_matches(self) -> bool:
+        """Whether the model in the configuration store still matches this projector's embedder (bypassing local cache)."""
+        if self._configured_model is None:
+            return True
+        return await self._configured_model() == self._embedder.model
+
+    async def _clear_stale_model(
+        self, org_id: str, partitions: Sequence[PartitionKey],
+    ) -> set[PartitionKey] | None:
+        """Delete held points whose ``embeddingModel`` is not this projector's across ``partitions`` before any write.
+
+        Returns ``None`` (deleting nothing) when the stored model configuration has moved past this projector's embedder,
+        so a worker with a stale cache never deletes points of a newer model. Otherwise returns the partitions cleared
+        (forgetting each partition's watermark before deleting its points so coverage never vouches for removed points).
+        """
+        model = self._embedder.model
+        if not model or not partitions:
+            return set()
+        stale_by_partition: list[tuple[PartitionKey, list[str]]] = []
+        for partition in partitions:
+            held = await self._index.indexed(org_id, partition)
+            stale = sorted({h.item_id for h in held if h.model != model})
+            if stale:
+                stale_by_partition.append((partition, stale))
+        if not stale_by_partition:
+            return set()
+        if not await self._stored_model_matches():
+            return None
+        cleared: set[PartitionKey] = set()
+        for partition, stale in stale_by_partition:
+            await self._watermarks.forget(self._index.collection, org_id, partition)
+            await self._index.delete_stale_model_items(org_id, partition, stale, model)
+            cleared.add(partition)
+        return cleared
 
     # -- reconciliation --------------------------------------------------------------------------------------
 
@@ -297,12 +341,40 @@ class MemoryProjector(MemoryRemover):
             return PassResult(complete=False)  # a reset since this pass began: what it listed is of a generation that is gone
         await self._index.delete_epochs(org_id, partition, superseded)
         held = await self._index.indexed(org_id, partition)
-        current = {h.item_id for h in held
-                   if h.epoch == fence.token and h.generation == generation and wanted.get(h.item_id) == h.version}
+        model = self._embedder.model
+        stale_model = sorted({h.item_id for h in held if model and h.model != model})
+        if stale_model:
+            if not await self._stored_model_matches():
+                return PassResult(complete=False)
+            await self._watermarks.forget(self._index.collection, org_id, partition)
+            await self._index.delete_stale_model_items(org_id, partition, stale_model, model)
+            if getattr(self._index, "model_per_org", False):
+                others = sorted(await self._index.partitions_held(org_id) - {partition}, key=str)
+                if await self._clear_stale_model(org_id, others) is None:
+                    return PassResult(complete=False)
+        current = {
+            h.item_id
+            for h in held
+            if h.epoch == fence.token
+            and h.generation == generation
+            and (not model or h.model == model)
+            and wanted.get(h.item_id) == h.version
+        }
         # Everything else goes through project: the listing is a snapshot, so an item it did not see is deleted only when a fresh
         # read also lacks it, and one written again meanwhile is projected back.
         todo = sorted({h.item_id for h in held if h.item_id not in current} | {i for i in wanted if i not in current})
-        result = await self.project(org_id, partition, todo, fence, generation) if todo else PassResult(complete=not await self._index.moved(fence))
+        try:
+            result = await self.project(org_id, partition, todo, fence, generation) if todo else PassResult(complete=not await self._index.moved(fence))
+        except SpaceMismatch:
+            if not getattr(self._index, "model_per_org", False):
+                raise
+            others = sorted(await self._index.partitions_held(org_id) - {partition}, key=str)
+            cleared = await self._clear_stale_model(org_id, others)
+            if cleared is None:
+                return PassResult(complete=False)
+            if not cleared:
+                raise
+            result = await self.project(org_id, partition, todo, fence, generation)
         if result.complete and not await self._advance(org_id, partition, fence, generation, seq, full=True):
             return PassResult(False, result.projected, result.deleted)
         return result
@@ -314,19 +386,50 @@ class MemoryProjector(MemoryRemover):
         reconciled = failed = incomplete = 0
         epoch = (await self._index.fence()).token
         generation = await self._index.generation(org_id)
+        model = self._embedder.model
         held = await self._index.partitions_held(org_id)
         # The index's partitions too: one whose last item was erased while nothing verified it holds an orphan the authority no longer lists.
-        for partition in sorted(set(await self._authority.partitions(org_id)) | held, key=str):
+        partitions = sorted(set(await self._authority.partitions(org_id)) | held, key=str)
+        due_partitions: list[PartitionKey] = []
+        non_periodic_due = False
+        for partition in partitions:
             try:
                 mark = await self._watermarks.get(self._index.collection, org_id, partition)
                 # Due by the last *full* pass: incremental catch-ups move the watermark but never postpone the full pass.
-                due = (mark is None or mark.epoch != epoch or mark.generation != generation
-                       or self._clock() * 1000 - mark.full_at_ms >= self._period * 1000)
-                if due:
-                    if (await self.reconcile(org_id, partition)).complete:
-                        reconciled += 1
-                    else:
-                        incomplete += 1
+                if (
+                    mark is None
+                    or mark.epoch != epoch
+                    or mark.generation != generation
+                    or (bool(model) and mark.model != model)
+                ):
+                    due_partitions.append(partition)
+                    non_periodic_due = True
+                elif self._clock() * 1000 - mark.full_at_ms >= self._period * 1000:
+                    due_partitions.append(partition)
+            except Exception as e:
+                failed += 1
+                log_failure(self._logger, "memory_index.partition_reconcile_failed", e, include_error_text=False,
+                            org_id=org_id, partition_kind=partition.kind)
+        if non_periodic_due and held:
+            try:
+                cleared = await self._clear_stale_model(org_id, sorted(held, key=str))
+            except Exception as e:
+                failed += 1
+                log_failure(self._logger, "memory_index.stale_model_clear_failed", e, include_error_text=False,
+                            org_id=org_id)
+                swept, sweep_failed = await self._sweep(org_id, held)
+                return RoundResult(reconciled, failed, len(swept), incomplete + len(due_partitions), sweep_failed)
+            if cleared is None:
+                swept, sweep_failed = await self._sweep(org_id, held)
+                return RoundResult(reconciled, failed, len(swept), incomplete + len(due_partitions), sweep_failed)
+            if cleared:
+                due_partitions = sorted(set(due_partitions) | cleared, key=str)
+        for partition in due_partitions:
+            try:
+                if (await self.reconcile(org_id, partition)).complete:
+                    reconciled += 1
+                else:
+                    incomplete += 1
             except Exception as e:
                 failed += 1
                 log_failure(self._logger, "memory_index.partition_reconcile_failed", e, include_error_text=False,
@@ -342,8 +445,9 @@ class MemoryProjector(MemoryRemover):
                 return
 
     async def _advance(self, org_id: str, partition: PartitionKey, fence: Fence, generation: int, seq: int, *, full: bool) -> bool:
-        """Store the watermark; False when the pass is superseded (a reset moved the epoch or the org's generation since it began)."""
-        if await self._index.moved(fence):
+        """Store the watermark; False when the pass is superseded (a reset moved the epoch or the org's generation, or the
+        stored embedding model changed since it began)."""
+        if await self._index.moved(fence) or not await self._stored_model_matches():
             return False
-        mark = Watermark(fence.token, seq, int(self._clock() * 1000), generation)
+        mark = Watermark(fence.token, seq, int(self._clock() * 1000), generation, model=self._embedder.model)
         return await self._watermarks.advance(self._index.collection, org_id, partition, mark, full=full)
