@@ -165,6 +165,11 @@ on:
       - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
       - 'backend/python/app/modules/retrieval/title_hits.py'
       - 'backend/python/app/utils/pattern_match.py'
+      # postgres/test_search_under_filters.py also runs a turn's real set-up, with a file attached and without, and its searches
+      - 'backend/python/app/agents/chat_modes/setup.py'
+      - 'backend/python/app/harness/assembly/chat.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/scope.py'
+      - 'backend/python/tests/integration/graph_db/attached_file_support.py'
       # postgres/test_restricted_page_search.py: a restricted page never crowds a readable one out of the search
       - 'backend/python/tests/integration/graph_db/restricted_page_support.py'
       - 'backend/python/tests/integration/graph_db/provenance_property_support.py'

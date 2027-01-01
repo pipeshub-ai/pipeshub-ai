@@ -77,12 +77,14 @@ def test_the_seed_of_records_not_classified_yet_asks_for_an_order_only_its_index
     same_order = {name for name, ix in _online_indexes().items() if ix["table"] == "graph.nodes" and ix["cols"] == "org_id, (id COLLATE ucs_basic)"}
     assert same_order == {"nodes_record_unclassified_c", "nodes_record_refresh_intent"}
     assert "refreshIntentId' IS NOT NULL" in _online_indexes()["nodes_record_refresh_intent"]["where"]      # a condition the seed does not state
-    assert "commentersPartial" not in pg._UNDECIDED_SEED
+    for mark in ("commentersPartial", "authorsPartial"):
+        assert mark not in pg._UNDECIDED_SEED
 
 
-def test_the_probe_keeps_a_record_whose_mark_is_true_or_absent() -> None:
+@pytest.mark.parametrize("mark", ["commentersPartial", "authorsPartial"])
+def test_the_probe_keeps_a_record_whose_mark_is_true_or_absent(mark: str) -> None:
     # Absent reads as true; JSON false alone drops the record. No seed and no index of its own: a filter on the question's scan.
-    assert pg._partially_marked("commentersPartial") == "r.doc->'commentersPartial' IS DISTINCT FROM 'false'::jsonb"
+    assert pg._partially_marked(mark) == f"r.doc->'{mark}' IS DISTINCT FROM 'false'::jsonb"
     assert not hasattr(pg, "_PARTIAL_MARK_SEEDS")
 
 

@@ -314,6 +314,10 @@ tags:
       Beta: Skills (SKILL.md packages) that agents load on demand — CRUD, versioning,
       resources, import (npm/URL/upload), and learning-loop candidate review. Gated by
       the ENABLE_SKILLS platform feature flag; disabled orgs get 403 on every route.
+  - name: Dashboards
+    description: |
+      Numbers, charts and lists of records that a person keeps, counted each time for whoever is looking, from what they can open.
+      Not offered yet: these addresses answer `404` until a release turns them on.
   - name: Prompt Library
     description: |
       Prompts people save to use again. Each is private to its creator until an
@@ -660,6 +664,7 @@ x-pipeshub-nav:
           - Agent Conversations
           - Skills
           - Prompt Library
+          - Dashboards
   - name: Integrations
     modules:
       - name: Connector Manager
@@ -806,6 +811,21 @@ components:
         Names this turn so a client can send it again without a second run:
         a turn the durable agent harness admitted under the same key streams
         that run again. Without it, the body's `runId` names the turn.
+        1-128 characters of `A-Z a-z 0-9 . _ : -`; anything else is a `400`.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._:-]+$'
+    DashboardIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Makes it safe to send the request again: the same key with the same
+        definition answers with the dashboard that was made the first time, as it
+        is now. With another definition it is a `422`. It names nothing for
+        anybody else, and ends when the dashboard is deleted.
         1-128 characters of `A-Z a-z 0-9 . _ : -`; anything else is a `400`.
       schema:
         type: string
@@ -26412,6 +26432,302 @@ components:
     # -------------------- Skills Schemas --------------------
       additionalProperties: false
       required: [key, label, description, defaultEnabled]
+    # -------------------- Dashboards Schemas --------------------
+    DashboardDefinition:
+      type: object
+      additionalProperties: true
+      description: >-
+        What to count, never what was counted: a title, named queries and up to 12 tiles, at most 64 KiB. The contract is
+        `contracts/dashboards` in the PipesHub repository.
+    DashboardCapabilities:
+      type: object
+      additionalProperties: false
+      required: [available, reasons]
+      properties:
+        available:
+          type: boolean
+        reasons:
+          type: array
+          description: Such as `switched_off`, `store_cannot_answer` or `limited_to_folders`. Empty when available.
+          items:
+            type: string
+    DashboardList:
+      type: object
+      additionalProperties: false
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, title, savedAt]
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              savedAt:
+                type: string
+                format: date-time
+        pagination:
+          type: object
+          additionalProperties: false
+          required: [page, limit, totalCount, totalPages]
+          properties:
+            page:
+              type: integer
+            limit:
+              type: integer
+            totalCount:
+              type: integer
+            totalPages:
+              type: integer
+    Dashboard:
+      type: object
+      required: [id, version, shareRevision, definition, savedAt, createdAt]
+      properties:
+        id:
+          type: string
+        version:
+          type: integer
+          description: Goes up by one with every save.
+        shareRevision:
+          type: integer
+          description: Goes up with every change of who can read it.
+        definition:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: As `DashboardDefinition`. Null when a newer version of PipesHub saved it.
+        savedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    OpenedDashboard:
+      allOf:
+        - $ref: '#/components/schemas/Dashboard'
+        - type: object
+          required: [description]
+          properties:
+            description:
+              type: object
+              nullable: true
+              description: Null for a token that may not read records, beside a definition that is null, and with `descriptionReason`.
+              anyOf:
+                - $ref: '#/components/schemas/DashboardDescription'
+                - type: object
+                  nullable: true
+                  enum: [null]
+            descriptionReason:
+              type: string
+              enum: [unavailable, too_many_requests]
+              description: Why there is no description now, though there will be one later. The dashboard opens all the same; its tiles cannot be counted until then.
+    DashboardSuggestedIn:
+      type: object
+      additionalProperties: false
+      description: |
+        The suggestion of an answer that this dashboard was saved from. It is noted in the audit log when that answer, asked
+        for by the same person, holds this very dashboard. It changes nothing else.
+      required: [conversationId, messageId, proposalId]
+      properties:
+        conversationId: { type: string, minLength: 1, maxLength: 64 }
+        messageId: { type: string, minLength: 1, maxLength: 64 }
+        proposalId: { type: string, minLength: 1, maxLength: 64 }
+    DashboardCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [definition]
+      properties:
+        definition:
+          $ref: '#/components/schemas/DashboardDefinition'
+        suggestedIn:
+          $ref: '#/components/schemas/DashboardSuggestedIn'
+    DashboardSaveRequest:
+      type: object
+      additionalProperties: false
+      required: [version, shareRevision, definition]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        shareRevision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        definition:
+          $ref: '#/components/schemas/DashboardDefinition'
+        suggestedIn:
+          $ref: '#/components/schemas/DashboardSuggestedIn'
+    DashboardResultsRequest:
+      type: object
+      additionalProperties: false
+      required: [version, timezone, tiles]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: The version that was opened. Another one answers 409.
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tiles:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: The tiles of one entry of `requests` in the description.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 32
+        pageMarks:
+          type: array
+          maxItems: 12
+          description: The `nextPageMark` of a table's answer before, for its next rows.
+          items:
+            type: object
+            additionalProperties: false
+            required: [tile, mark]
+            properties:
+              tile:
+                type: string
+                minLength: 1
+                maxLength: 32
+              mark:
+                type: string
+                minLength: 1
+                maxLength: 8192
+        followUp:
+          type: boolean
+          description: |
+            Asks once more, with more time, for tiles that came back `too_slow`. A query has the longer time once a minute;
+            sooner, it is answered as without this.
+        askedByPerson:
+          type: boolean
+          description: |
+            The person pressed refresh: a tile that showed nothing is counted again before `checkAgainAfterSeconds` is over, at
+            most 3 times in 15 minutes. After that it is answered as without this.
+    DashboardPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [definition, timezone]
+      properties:
+        definition:
+          $ref: '#/components/schemas/DashboardDefinition'
+        timezone:
+          type: string
+          minLength: 1
+          maxLength: 64
+        tiles:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: A new tile has no id yet and is named by its place in the list, from 0.
+          items:
+            oneOf:
+              - type: string
+                minLength: 1
+                maxLength: 32
+              - type: integer
+                minimum: 0
+                maximum: 2147483647
+        pageMarks:
+          type: array
+          maxItems: 12
+          items:
+            type: object
+            additionalProperties: false
+            required: [tile, mark]
+            properties:
+              tile:
+                oneOf:
+                  - type: string
+                    minLength: 1
+                    maxLength: 32
+                  - type: integer
+                    minimum: 0
+                    maximum: 2147483647
+              mark:
+                type: string
+                minLength: 1
+                maxLength: 8192
+        followUp:
+          type: boolean
+          description: |
+            Asks once more, with more time, for tiles that came back `too_slow`. A query has the longer time once a minute;
+            sooner, it is answered as without this.
+        askedByPerson:
+          type: boolean
+          description: |
+            The person pressed refresh: a tile that showed nothing is counted again before `checkAgainAfterSeconds` is over, at
+            most 3 times in 15 minutes. After that it is answered as without this.
+    DashboardDescription:
+      type: object
+      required: [tiles, requests]
+      properties:
+        tiles:
+          type: array
+          description: Each tile's sentence in parts, or why it cannot be counted.
+          items:
+            type: object
+        requests:
+          type: array
+          description: How the tiles are to be asked for, one question for each entry.
+          items:
+            type: object
+            required: [tiles, keyed]
+            properties:
+              tiles:
+                type: array
+                items: {}
+              keyed:
+                type: boolean
+                description: The entry names a person, a container or a parent. At most two of these at once.
+        names:
+          type: array
+          description: What the definition names, and its name; null when you cannot open it or it is gone.
+          items:
+            type: object
+    DashboardResults:
+      type: object
+      required: [tiles]
+      properties:
+        tiles:
+          type: array
+          items:
+            type: object
+            required: [tile, type, status, reason, value]
+            properties:
+              tile: {}
+              type:
+                type: string
+                nullable: true
+              status:
+                type: string
+                enum: [ok, partial, failed, unsupported]
+              reason:
+                type: string
+                nullable: true
+                description: |
+                  Why the answer is not whole. `too_slow` also when the service was too busy to begin; `unavailable` also when what
+                  the tile names could not be read. Expect new values.
+              value:
+                type: number
+                nullable: true
+                description: Null means that no number may be shown, never zero.
+              checkAgainAfterSeconds:
+                type: integer
+                description: Only beside `nothing_visible`. The tile is not counted again before that, unless `askedByPerson`.
+        timezone:
+          type: string
+        timezoneOf:
+          type: string
+          enum: [viewer, dashboard]
     # -------------------- Prompt Library Schemas --------------------
     LibraryPrompt:
       type: object
@@ -91454,6 +91770,570 @@ paths:
         '503':
           $ref: '#/components/responses/StoreUnavailable'
 
+  # -------------------- Dashboards --------------------
+  /dashboards/capabilities:
+    get:
+      tags:
+        - Dashboards
+      summary: Tell whether dashboards can count anything here
+      description: >-
+        Whether tiles can be counted for you on this install, and why not.
+      operationId: getDashboardCapabilities
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Whether, and the reasons when not
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardCapabilities'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or may not read records, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            This person has too many questions about tiles open, or asked too many in a minute (`error.reasonCode` `too_many_requests`). `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: >-
+            The query service failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            What a tile counts could not be read now (`error.reasonCode` `unavailable`). Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >-
+            No answer came in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /dashboards:
+    get:
+      tags:
+        - Dashboards
+      summary: List dashboards
+      description: >-
+        Your own dashboards, last saved first.
+      operationId: listDashboards
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: search
+          in: query
+          description: Text in the title, ignoring case.
+          schema:
+            type: string
+            maxLength: 200
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: One page of dashboards
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardList'
+        '400':
+          description: >-
+            A query parameter is invalid or unknown (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+    post:
+      tags:
+        - Dashboards
+      summary: Save a new dashboard
+      description: >-
+        Keeps a definition as version 1. It is private to you.
+      operationId: createDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/DashboardIdempotencyKey'
+      requestBody:
+        description: What the dashboard counts.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardCreateRequest'
+      responses:
+        '201':
+          description: The dashboard as it was kept
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Dashboard'
+                  - type: object
+                    properties:
+                      repeated:
+                        type: boolean
+                        enum: [true]
+                        description: Only when the `Idempotency-Key` had made this dashboard before; nothing was made now.
+        '400':
+          description: >-
+            The definition is not one of the contract: `error.reasonCode` is `definition_refused` and `error.details.refusal` says what and where. Or the body names any other field (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            You have 200 dashboards or more, those taken over from others included, and can make no other (`error.reasonCode` `too_many_dashboards`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: >-
+            The `Idempotency-Key` was used for another request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/preview:
+    post:
+      tags:
+        - Dashboards
+      summary: Preview a dashboard that is not saved
+      description: >-
+        Without `tiles`: what each tile counts, in words, and how the tiles are to be asked for. With `tiles`: what those show now, for you. Nothing is kept.
+      operationId: previewDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The draft, and the tiles to count.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardPreviewRequest'
+      responses:
+        '200':
+          description: The words, or the results of the tiles that were named
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/DashboardDescription'
+                  - $ref: '#/components/schemas/DashboardResults'
+        '400':
+          description: >-
+            The draft or the question is not understood; `error.reasonCode` says which.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or may not read records, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The draft is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            This person has too many questions about tiles open, or asked too many in a minute (`error.reasonCode` `too_many_requests`). `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: >-
+            The query service failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            What a tile counts could not be read now (`error.reasonCode` `unavailable`). Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >-
+            No answer came in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /dashboards/{dashboardId}:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags:
+        - Dashboards
+      summary: Open a dashboard
+      description: >-
+        The definition, and what each of its tiles counts in words. No numbers: ask for those at `/results`.
+      operationId: getDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: timezone
+          in: query
+          required: true
+          description: The time zone of whoever is looking, such as `Europe/Berlin`.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+      responses:
+        '200':
+          description: The dashboard
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OpenedDashboard'
+        '400':
+          description: >-
+            `timezone` is missing or not known.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+    put:
+      tags:
+        - Dashboards
+      summary: Save a dashboard
+      description: >-
+        Makes the next version. The one before it is kept.
+      operationId: saveDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: The whole definition, and the state it was made from.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardSaveRequest'
+      responses:
+        '200':
+          description: The dashboard after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '400':
+          description: >-
+            As for a new dashboard. A tile keeps its id; a new one has none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            It has changed since `version` and `shareRevision` (`error.reasonCode` `version_changed`). Open it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+    delete:
+      tags:
+        - Dashboards
+      summary: Delete a dashboard
+      description: >-
+        Deletes it with all its versions.
+      operationId: deleteDashboard
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            Only a person in the app may do this: every token of a program is refused (`APP_SESSION_REQUIRED`), and so is a service account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+  /dashboards/{dashboardId}/results:
+    parameters:
+      - name: dashboardId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags:
+        - Dashboards
+      summary: Count the tiles of a dashboard
+      description: >-
+        What the tiles show now, counted for you from what you can open. Never kept, and never the same as what somebody else sees.
+      operationId: getDashboardResults
+      x-pipeshub-sdk: false
+      security:
+        - bearerAuth: []
+      requestBody:
+        description: Which tiles of which version.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DashboardResultsRequest'
+      responses:
+        '200':
+          description: The tiles
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardResults'
+        '400':
+          description: >-
+            The question is not understood; `error.reasonCode` says why, such as `unknown_tile` or `ask_apart`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: No bearer token, or the token or its account is not valid any more.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: >-
+            The token may not read dashboards, or may not read records, or stands for no person (`HTTP_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: >-
+            No such dashboard. The same answer for one of another person or another organisation, and for an id that is none (`HTTP_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            Another version is there now (`error.reasonCode` `version_changed`), or a newer PipesHub saved it (`newer_version`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: >-
+            The body is too large.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: >-
+            This person has too many questions about tiles open, or asked too many in a minute (`error.reasonCode` `too_many_requests`). `Retry-After` says when to ask again.
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/Retry-After'
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/RateLimitErrorResponse'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/BodyParserFailure'
+        '502':
+          description: >-
+            The query service failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            What a tile counts could not be read now (`error.reasonCode` `unavailable`). Try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: >-
+            No answer came in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   # -------------------- Skills --------------------
   # -------------------- Prompt Library --------------------
   /prompt-library:
