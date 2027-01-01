@@ -92,10 +92,11 @@ async def stream_media_request(
             try:
                 _status, done = await execute(downloader.next_chunk)
             except HttpError as http_error:
-                logger.error("HTTP error during %s: %s", error_context, http_error)
                 reasons = drive_http_reasons(http_error)
                 if EXPORT_SIZE_LIMIT_REASON in reasons:
+                    # Not logged here: the caller goes on with the export link, and logs that.
                     raise ExportSizeLimitExceeded(error_context) from http_error
+                logger.error("HTTP error during %s: %s", error_context, http_error)
                 status = http_error.resp.status
                 if status == HttpStatusCode.FORBIDDEN.value and reasons & QUOTA_403_REASONS:
                     # Drive reports rate and quota limits as 403; read as "access denied"
