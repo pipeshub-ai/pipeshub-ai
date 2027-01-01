@@ -932,14 +932,9 @@ async def test_gmail_record_type_filter_with_text_and_mail_fields_unknown(org: O
 GRAPH_DIRECTORY = "00000000-0000-0000-0000-00000000c1c1"
 
 
-class MailSeedingNotModelled(AssertionError):
-    """The simulator cannot yet take a mail with known text, so the case cannot seed its phrase."""
-
-
-@pytest.mark.xfail(strict=True, raises=MailSeedingNotModelled, reason=(
-    "The graph simulator has no way to put a mail with known text in a mailbox (no POST /users/{id}/sendMail), so "
-    "the phrase cannot be seeded; the connector side is wired."))
-async def test_outlook_sender_filter_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shared mail fields Outlook writes, each asked once, against what the simulator serves: the expected
+    records are read from each mailbox as Graph lists it, so the generated mail counts as well as the seeded."""
     import azure.identity.aio as azure_aio
     from azure.core.credentials import AccessToken
 
@@ -947,7 +942,7 @@ async def test_outlook_sender_filter_with_text(org: Org, monkeypatch: pytest.Mon
     from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 
     class Credential:
-        """Signs nothing: the simulator accepts any bearer for its directory."""
+        """Signs nothing: the simulator takes a bearer that is not a token as the application."""
 
         def __init__(self, *_: Any, **__: Any) -> None:  # noqa: ANN401
             pass
@@ -970,31 +965,82 @@ async def test_outlook_sender_filter_with_text(org: Org, monkeypatch: pytest.Mon
     sim = Sim({"Host": "graph.microsoft.com", "Authorization": "Bearer simulator-token"})
     await sim.call("DELETE", "/_sim/faults")
     people = [p for p in await sim.call("GET", "/_sim/graph/users") if p["active"] and p["user_type"] != "Guest"]
-    alice, bob = people[0], people[1]
+    alice, bob, carol = people[0], people[1], people[2]
     await org.setup([(p["email"], p["display_name"]) for p in people])
-    # Mail sent as alice to bob, as Graph takes it: https://learn.microsoft.com/en-us/graph/api/user-sendmail
-    # (202 Accepted; saved to Sent Items by default).
-    seeded = [True, True, False]
-    for n, phrase in enumerate(seeded):
-        r = await sim.http.post(f"/v1.0/users/{alice['oid']}/sendMail", json={"message": {
-            "subject": f"Joint mail {n}", "toRecipients": [{"emailAddress": {"address": bob["email"]}}],
-            "body": {"contentType": "Text", "content": f"Seen near the dock: {PHRASE}." if phrase else "Nothing."}}})
-        if r.status_code in (404, 405, 501):
-            raise MailSeedingNotModelled(r.status_code)
-        assert r.status_code == 202, r.text[:300]
+    partner = "joint.partner@outside.example"
+
+    def to(*who: str) -> list[dict[str, Any]]:
+        return [{"emailAddress": {"address": a}} for a in who]
+
+    phrase_body, plain_body = f"Seen near the dock: {PHRASE}.", "Nothing of note."
+    note = {"@odata.type": "#microsoft.graph.fileAttachment", "name": "joint-notes.txt", "contentType": "text/plain",
+            "contentBytes": base64.b64encode(b"notes").decode()}
+    # Sent as alice, as Graph takes a mail to send (https://learn.microsoft.com/en-us/graph/api/user-sendmail, 202;
+    # a copy is saved to Sent Items by default), and one draft left in her Drafts.
+    sends = [({"subject": "Joint mail 0", "toRecipients": to(bob["email"]), "attachments": [note]}, phrase_body),
+             ({"subject": "Joint mail 1", "toRecipients": to(bob["email"]), "ccRecipients": to(carol["email"])},
+              phrase_body),
+             ({"subject": "Joint mail 2", "toRecipients": to(carol["email"], partner)}, plain_body)]
+    for message, body in sends:
+        await sim.call("POST", f"/v1.0/users/{alice['oid']}/sendMail", {
+            "message": {**message, "body": {"contentType": "Text", "content": body}}}, ok=(202,))
+    await sim.call("POST", f"/v1.0/users/{alice['oid']}/messages", {
+        "subject": "Joint draft", "toRecipients": to(partner), "body": {"contentType": "Text", "content": phrase_body}},
+        ok=(201,))
+
+    async def mailbox(person: dict[str, Any]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        path = (f"/v1.0/users/{person['oid']}/messages?$top=1000&$select=id,subject,from,toRecipients,ccRecipients,"
+                "hasAttachments,isDraft,body")
+        while path:
+            page = await sim.call("GET", path)
+            out += page["value"]
+            path = (page.get("@odata.nextLink") or "").replace("https://graph.microsoft.com", "")
+        return out
 
     connector = await org.add_connector(
         OutlookConnector, Connectors.OUTLOOK.value, "Microsoft",
         auth={"tenantId": GRAPH_DIRECTORY, "clientId": "simulator-client", "clientSecret": "simulator-secret"})
     await org.full_sync(connector)
     docs = [d for d in await org.records(connector.connector_id) if d.get("recordType") == "MAIL"]
-    await org.index(connector, kinds={"MAIL"})
-    text_of = {org.text.owner[v]: t for v, t in org.text.text.items()}
-    # bob's copies of what alice sent him: one record per seeded mail in his mailbox.
-    result, outcome = await org.ask(bob["email"], [connector.connector_id], {
-        "where": [{"field": "sender_address", "in": [alice["email"].lower()]}],
-        "text": {"about": PHRASE, "phrases": [PHRASE]}})
-    joint = {d["id"] for d in docs if "Joint mail" in json.dumps(d)}
-    assert joint, "no seeded mail was stored"
-    assert exact(result) and {str(i) for i in result.matched_ids} >= joint & set(text_of), result.total
-    assert phrase_count(outcome, PHRASE)[0] >= sum(seeded)
+    ids = _by_external(docs)
+    boxes = {p["email"]: await mailbox(p) for p in (alice, bob, carol)}
+    for email, served in boxes.items():
+        missing = {m["id"] for m in served} - set(ids)
+        assert not missing, (email, len(missing), sorted(missing)[:3])
+    joint = {m["id"] for served in boxes.values() for m in served if str(m.get("subject", "")).startswith("Joint")}
+    assert len(joint) == 3 + 2 + 2 + 1, len(joint)  # alice's 3 sent and 1 draft, bob's 2, carol's 2
+    await org.index(connector, kinds={"MAIL"}, skip=set(ids) - joint)
+    apps = [connector.connector_id]
+
+    def addr(r: dict[str, Any]) -> str:
+        return str(r["emailAddress"]["address"]).lower()
+
+    def phrased(served: list[dict[str, Any]]) -> set[str]:
+        return {m["id"] for m in served if m["id"] in joint and PHRASE in str((m.get("body") or {}).get("content"))}
+
+    async def check(asker: dict[str, Any], where: list[dict[str, Any]], pick: Any, label: str) -> None:  # noqa: ANN401
+        served = boxes[asker["email"]]
+        want = {m["id"] for m in served if pick(m)}
+        result, outcome = await org.ask(asker["email"], apps, {"where": where,
+                                                               "text": {"about": PHRASE, "phrases": [PHRASE]}})
+        matched = {str(i) for i in result.matched_ids}
+        expected = {ids[e] for e in want}
+        if exact(result):
+            assert matched == expected, (label, len(matched), len(expected))
+        else:
+            # The engine says "at least": every mail that holds the value is among the matches.
+            assert expected <= matched, (label, len(expected - matched), result.unknown, result.not_exact)
+        marked = {ids[e] for e in phrased(served) & want}
+        assert set(outcome.ranked[:len(marked)]) == marked, (label, outcome.ranked[:5], sorted(marked))
+
+    await check(bob, [{"field": "sender_address", "in": [alice["email"].lower()]}],
+                lambda m: addr(m["from"]) == alice["email"].lower(), "sender address")
+    await check(bob, [{"field": "has_attachment", "in": ["TRUE"]}], lambda m: m["hasAttachments"], "attachment")
+    await check(carol, [{"field": "recipient_address", "in": [carol["email"].lower()]}],
+                lambda m: carol["email"].lower() in {addr(r) for r in m["toRecipients"] + m["ccRecipients"]},
+                "recipient address")
+    await check(alice, [{"field": "recipient_domain", "in": ["outside.example"]}],
+                lambda m: "outside.example" in {addr(r).rsplit("@", 1)[-1] for r in m["toRecipients"] + m["ccRecipients"]},
+                "recipient domain")
+    await check(alice, [{"field": "content_state", "in": ["draft"]}], lambda m: m["isDraft"], "draft")
