@@ -195,6 +195,8 @@ on:
       - 'backend/python/app/harness/knowledge/read_gate.py'
       - 'backend/python/app/modules/retrieval/people_filter.py'
       - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      # test_file_connector_fields_real_backends.py: the file connectors' builders need the source-account stand-in
+      - 'backend/python/tests/unit/connectors/sources/microsoft/source_accounts_stub.py'
       - 'backend/python/app/modules/retrieval/person_roles.py'
       - 'backend/python/app/modules/retrieval/entity_permissions.py'
       - 'backend/python/tests/integration/test_duplicate_copies_found_by_real_search_e2e.py'
