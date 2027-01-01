@@ -47,6 +47,7 @@ from app.modules.attributes.definition import (
     ANY_SOURCE,
     ORG_SCOPE,
     AttributeDefinition,
+    AttributeType,
     DefinitionStatus,
     InvalidAttribute,
     Visibility,
@@ -307,6 +308,7 @@ class AttributeKit:
                        fetch_within: Callable[[Mapping[str, AttributeDefinition]], Mapping[str, AttributeDefinition]]
                        | None = None, *, floor: TypeGenFloor | None = None,
                        before_retype: Callable[[frozenset[str]], Awaitable[None]] | None = None,
+                       options_lost: Callable[[frozenset[str]], Awaitable[None]] | None = None,
                        **bounds: int) -> DefinitionsPass:
         """The definitions pass, saved as the connector's catalog scope; each key keeps the chunk the stored scope gave
         it, and a key this pass places in a later chunk loses any ``indexed`` before the placement is saved; when that
@@ -322,7 +324,10 @@ class AttributeKit:
         values the claim writer stores passes it. A scope with a floor and no pointer lost its history: every key is
         demoted as on a heal, since the save gives every key a new type generation; so is one whose pointer holds no count
         (a build from before the floor saved it). ``before_retype``: called with the keys this save will retype, before
-        the save and with their demotion; when it raises nothing is saved, so the next pass sees the change again."""
+        the save and with their demotion; when it raises nothing is saved, so the next pass sees the change again.
+        ``options_lost``: for a source that drops a removed option from its records without marking them changed, so a
+        listing from a watermark never reaches them: called, as ``before_retype`` is, with the enum keys that lost an
+        option the stored scope listed, which are demoted with the rest until the caller has read their records again."""
         store = GenerationalCatalogStore(config)
         stored: tuple[AttributeDefinition, ...] = ()
         if self.source.deprecates_removed:
@@ -361,10 +366,15 @@ class AttributeKit:
         placed = {d.key for d in found.definitions if d.key not in found.carried
                   and (d.values_chunk > FIRST_CHUNK or (d.values_chunk == FIRST_CHUNK and d.key in restored))}
         removed_keys = ({d.key for d in stored} | set(held)) - live
+        lost = frozenset() if options_lost is None else frozenset(
+            d.key for d in found.definitions if d.key not in retyped and (b := before.get(d.key)) is not None
+            and b.type is AttributeType.ENUM and {o for o, _ in b.enum_values} - {o for o, _ in d.enum_values})
         # A retyped key's records hold values read under the old type: none is current until it is read again.
-        demoted = placed | removed_keys | cut | retyped | joined
+        demoted = placed | removed_keys | cut | retyped | joined | lost
         if retyped and before_retype is not None:
             await before_retype(retyped)
+        if lost and options_lost is not None:
+            await options_lost(lost)
         if demoted:
             # Before the scope is saved: once saved, the next pass reads a placed key as carried and would keep an
             # ``indexed`` it earned in another chunk, and a removed key keeps an ``indexed`` the records read while it
@@ -374,7 +384,7 @@ class AttributeKit:
                 await CoverageStore(config).update(org_id, self.connector_id, lambda current: {
                     key: BUILDING if key in demoted and state == INDEXED else state for key, state in current.items()})
             except Exception as e:
-                if retyped:
+                if retyped or lost:
                     # Not saved: the next pass would compare against the new type, see no change and leave the key
                     # indexed while its records hold values read under the old one. The caller reads the pass as
                     # failed, as for a failed save, and the next run demotes and saves again.

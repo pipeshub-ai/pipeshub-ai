@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.connectors.core.attributes.kit import (
     AttributeKit,
     DefinitionsUnreadable,
@@ -30,7 +30,8 @@ from app.connectors.core.attributes.kit import (
 from app.connectors.core.attributes.visibility import hidden_from
 from app.connectors.core.base.content_cache.source_choice import AccountWindow
 from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
-from app.connectors.sources.github import issue_labels
+from app.connectors.sources.github import connector as github_connector
+from app.connectors.sources.github import issue_labels, label_attributes
 from app.connectors.sources.github.connector import (
     GithubConnector,
     GitHubPersonalIssuesSync,
@@ -61,6 +62,10 @@ from app.sources.client.github.github import GitHubClient, GitHubClientViaToken
 from app.sources.external.github.github_async import GitHubAsyncDataSource
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.log_capture import logged_line
+from tests.unit.connectors.core.test_data_processor import (
+    _make_processor,
+    _make_tx_store,
+)
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -944,20 +949,33 @@ async def test_a_claim_write_that_fails_reads_the_batch_again(claims_on: None) -
     assert c.label_attributes.claims_unwritten
 
 
-@pytest.mark.parametrize(("checkpoint", "state"), [
-    ({}, cov.INDEXED),
+@pytest.mark.parametrize(("checkpoint", "paced", "state"), [
+    ({}, True, cov.INDEXED),
     # A sweep from a watermark reads only the issues changed since: the older ones' values were never read.
-    ({"last_sync_time": 1}, cov.BUILDING),
-    ({"last_sync_time": 1, "listing_resume_page": 3}, cov.BUILDING),
+    ({"last_sync_time": 1}, False, cov.BUILDING),
+    ({"last_sync_time": 1, "listing_resume_page": 3}, False, cov.BUILDING),
+    # Unless the run's paced re-reads reach it: it is then listed from the first issue.
+    ({"last_sync_time": 1}, True, cov.INDEXED),
+    ({"last_sync_time": 1, "listing_resume_page": 3}, True, cov.INDEXED),
     # Reading on from a place a sweep with no watermark saved still lists every issue.
-    ({"listing_resume_page": 3}, cov.INDEXED),
+    ({"listing_resume_page": 3}, True, cov.INDEXED),
+    # Under a sync window no listing reaches the issues updated before it: never ``indexed``, however it starts.
+    ({"window": True}, True, cov.BUILDING),
+    ({"window": True, "last_sync_time": 1}, True, cov.BUILDING),
 ])
 async def test_the_keys_are_indexed_only_after_every_fetched_repository_was_listed_whole(
-    claims_on: None, monkeypatch: pytest.MonkeyPatch, checkpoint: dict, state: str,
+    claims_on: None, monkeypatch: pytest.MonkeyPatch, checkpoint: dict, paced: bool, state: str,
 ) -> None:
+    if not paced:  # a run whose paced re-reads are spent
+        monkeypatch.setattr(LabelAttributes, "_paced", lambda *_a: False)
     c = _connector()
     c.scope = "personal"
     c.sync_filters = None
+    checkpoint = dict(checkpoint)
+    if checkpoint.pop("window", False):
+        c.sync_filters = MagicMock()
+        monkeypatch.setattr(github_connector, "sync_window_start", lambda filters: filters)
+        monkeypatch.setattr(label_attributes, "sync_window_start", lambda filters: filters)
     c.run_state.raise_if_rejected = MagicMock()
     repo = make_repo(repo_id=901, name="api", owner_type="User")
     sync = _sweep(c, repo, [_listed_issue(5, [_label(12, "P1")])], ok_response([_label(12, "P1")]),
@@ -996,8 +1014,9 @@ async def test_no_coverage_is_recorded_without_this_run_s_definitions(claims_on:
     ([{"last_sync_time": 1}, RuntimeError("store")], False),
 ])
 async def test_a_sweep_counts_as_whole_by_the_checkpoint_it_started_from(
-    claims_on: None, reads: list[Any], whole: bool,
+    claims_on: None, monkeypatch: pytest.MonkeyPatch, reads: list[Any], whole: bool,
 ) -> None:
+    monkeypatch.setattr(LabelAttributes, "_paced", lambda *_a: False)  # a run whose paced re-reads are spent
     c = _connector()
     repo = make_repo(repo_id=901, name="api")
     sync = _sweep(c, repo, [_listed_issue(5, [_label(12, "P1")])], ok_response([_label(12, "P1")]))
@@ -1233,3 +1252,33 @@ async def test_a_repository_listing_that_is_not_a_list_is_a_failed_read(bad_page
     ds = GitHubAsyncDataSource(_github_client(), transport=httpx.MockTransport(handler))
     res = await ds.list_user_repos(None, "all")
     assert res.success is False and not res.data
+
+
+async def test_listing_an_unchanged_issue_again_starts_no_indexing(claims_on: None) -> None:
+    """An issue listed again with the same ``updated_at`` (a sweep from the first issue, as a re-read owed after a retype
+    or a deleted label lists every issue) is saved with its values and a claim write, and no indexing event: the
+    revision it is saved with is its ``updated_at``, and its claims are no part of what indexing reads."""
+    c = _connector()
+    repo = make_repo(repo_id=901, name="api")
+    sync = _sweep(c, repo, [_listed_issue(5, [_label(12, "P1")])], ok_response([_label(12, "P1")]))
+    c.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock()
+    await sync.fetch_issues_batched(repo)
+    (listed, _), = [x for call in c.data_entities_processor.on_new_records.await_args_list for x in call.args[0]]
+    assert listed.source_attributes == {f"{CONNECTOR}/{KIND}:901": ["12"]}
+
+    stored = listed.model_copy(update={"id": "stored-id", "version": 1, "source_attributes": None,
+                                       "indexing_status": ProgressStatus.COMPLETED.value})
+    proc, tx = _make_processor(), _make_tx_store()
+    tx.get_record_by_external_id.return_value = stored
+    ctx = AsyncMock()
+    ctx.__aenter__, ctx.__aexit__ = AsyncMock(return_value=tx), AsyncMock(return_value=False)
+    proc.data_store_provider.transaction.return_value = ctx
+
+    await proc.on_new_records([(listed, [])])
+
+    proc.messaging_producer.send_messages.assert_not_awaited()
+    assert listed.indexing_status == ProgressStatus.COMPLETED.value
+
+    moved = listed.model_copy(update={"external_revision_id": str(int(listed.external_revision_id) + 1)})
+    await proc.on_new_records([(moved, [])])
+    proc.messaging_producer.send_messages.assert_awaited_once()

@@ -24,6 +24,12 @@ lists every issue; one in a run without labels leaves both, so a waiting pass ne
 A sweep from the first issue in such a run stores issues without values, so it marks the repository owed itself. A
 place saved with no watermark is therefore always one a run with labels left, and a sweep that reads on from it still
 lists every issue.
+
+A repository swept from a watermark since before its values were written (an install that synced before the connector
+wrote them) was never listed whole, so its key would never read ``indexed`` without a full sync. A run that read the
+labels meets that owe itself, paced: it starts listing such repositories from their first issue until about
+``PACED_REREAD_PAGES`` issue pages are started (at least one repository a run), counted from each one's last known
+issue total. The rest keep their watermark until a later run.
 """
 
 from __future__ import annotations
@@ -36,7 +42,8 @@ from app.connectors.core.attributes.kit import DefinitionsPass, DefinitionsUnrea
 from app.connectors.core.attributes.type_gen_floor import type_gen_floor
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.sources.github import issue_labels
-from app.connectors.sources.github_teams.common.utils import resume_fields_to_clear
+from app.connectors.sources.github_teams.common.utils import resume_fields_to_clear, sync_window_start
+from app.connectors.sources.github_teams.constants import ISSUE_PAGE_SIZE
 from app.connectors.sources.github_teams.issues import IssuesSync
 from app.connectors.sources.github_teams.models import GitHubLiterals
 from app.models import entities
@@ -59,6 +66,9 @@ REREAD_OWED = "labels_reread_owed"
 #: In a repository's issues checkpoint: a sweep listed every issue with its values since the mark above was last met.
 LISTED_WHOLE = "labels_listed_whole"
 _WORK_ITEMS = "-work-items"
+#: Issue pages (of ``ISSUE_PAGE_SIZE``) a run starts re-reading for repositories never listed whole; a small share of the
+#: 5,000 calls an hour GitHub gives a token, so the re-reads never crowd out a sync's own calls.
+PACED_REREAD_PAGES = 50
 
 
 class _BudgetSpent(Exception):
@@ -88,6 +98,7 @@ class LabelAttributes:
         self.covered: set[str] = set()
         # Issues groups whose owe this run met by dropping the watermark: their sweep lists from the first issue.
         self.owe_met: set[str] = set()
+        self._paced_pages = 0  # issue pages this run's paced re-reads were counted at
         self.claims_unwritten = False
         self.claim_write_failures = 0  # counted, so a sweep can tell a failure of its own from another repository's
         self._unvalued: set[str] = set()  # issues stored this run without their values (claim writer only)
@@ -124,7 +135,8 @@ class LabelAttributes:
         try:
             found = await self.kit().register(self.c.config_service, self.c.data_entities_processor.org_id, definitions,
                                               floor=type_gen_floor(self.c.data_entities_processor.data_store_provider, self.c.connector_id, self.c.data_entities_processor.org_id),
-                                              before_retype=self._owe_retyped_values if self.claims_on() else None)
+                                              before_retype=self._owe_retyped_values if self.claims_on() else None,
+                                              options_lost=self._owe_retyped_values if self.claims_on() else None)
         except Exception as e:
             error_class.log_failure(self.c.logger, "github.labels.register_failed", e, include_error_text=False,
                                     connector_id=self.c.connector_id, repos=len(definitions))
@@ -136,7 +148,8 @@ class LabelAttributes:
         self.found = found
 
     async def _owe_retyped_values(self, keys: frozenset[str]) -> None:
-        """Before the save that retypes ``keys``: each one's repository is listed from its first issue at its next
+        """Before the save that retypes ``keys``, or drops a label they listed (GitHub removes a deleted label from every
+        issue, and its docs do not say the issues' ``updated_at`` moves): each one's repository is listed from its first issue at its next
         sweep. Stored in its issues checkpoint, so a run cut off after this still owes it; a write that fails fails the
         save, and the next pass sees the change again."""
         repo_ids = sorted({attribute_keys.parse_key(k).parts[-1] for k in keys})
@@ -154,7 +167,7 @@ class LabelAttributes:
             if checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is not None or checkpoint.get(REREAD_OWED):
                 return checkpoint
             change: dict[str, Any] = {REREAD_OWED: True, LISTED_WHOLE: None}
-        elif not checkpoint.get(REREAD_OWED):
+        elif not checkpoint.get(REREAD_OWED) and not self._paced(group_id, checkpoint):
             return checkpoint
         elif group_id.removesuffix(_WORK_ITEMS) in self.found.fetched:
             change = {REREAD_OWED: None, LISTED_WHOLE: None, GitHubLiterals.LAST_SYNC_TIME.value: None,
@@ -167,6 +180,23 @@ class LabelAttributes:
             log_event(self.c.logger, "github.labels.reread_started", connector_id=self.c.connector_id,
                       repo_id=group_id.removesuffix(_WORK_ITEMS))
         return {**checkpoint, **change}
+
+    def _paced(self, group_id: str, checkpoint: dict[str, Any]) -> bool:
+        """Whether this run starts listing from its first issue a fetched repository swept from a watermark that was
+        never listed whole (see the module docstring), within this run's ``PACED_REREAD_PAGES``. Not under a sync
+        window: its listing starts at the window, never lists the repository whole, and would be re-read every run."""
+        if (self.found is None or checkpoint.get(LISTED_WHOLE) or sync_window_start(self.c.sync_filters) is not None
+                or checkpoint.get(GitHubLiterals.LAST_SYNC_TIME.value) is None
+                or group_id.removesuffix(_WORK_ITEMS) not in self.found.fetched):
+            return False
+        total = checkpoint.get(GitHubLiterals.ISSUE_TOTAL.value)
+        pages = max(1, -(-int(total) // ISSUE_PAGE_SIZE)) if isinstance(total, int) and total > 0 else 1
+        if self._paced_pages and self._paced_pages + pages > PACED_REREAD_PAGES:
+            return False
+        self._paced_pages += pages
+        log_event(self.c.logger, "github.labels.reread_paced", connector_id=self.c.connector_id,
+                  repo_id=group_id.removesuffix(_WORK_ITEMS), pages=pages)
+        return True
 
     async def sweep_done(self, repo: GhObject, checkpoint: dict[str, Any], *, from_first: bool,
                          claims_written: bool) -> None:
