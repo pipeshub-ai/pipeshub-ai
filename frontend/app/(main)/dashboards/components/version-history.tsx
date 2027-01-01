@@ -10,7 +10,7 @@ import { toast } from '@/lib/store/toast-store';
 import { formatDateTime } from '@/lib/utils/formatters';
 import { DashboardsApi } from '../api';
 import { formatNumber } from '../format';
-import { readersAsked, reasonOf } from '../sharing-words';
+import { accessEnded, readersAsked, reasonOf } from '../sharing-words';
 import type { DashboardVersion, OwnDashboard, ReadersAsked } from '../types';
 import { ConsentDialog } from './consent-dialog';
 
@@ -68,7 +68,7 @@ export function VersionHistory({ dashboard, open, onOpenChange, onReload }: Vers
       const { statusCode } = (error ?? {}) as { statusCode?: number };
       const asked = readersAsked(error);
       setToConfirm(asked && { ...asked, old });
-      if (statusCode === 401 || statusCode === 403 || statusCode === 404) onReload();
+      if (accessEnded(error)) onReload();
       else if (statusCode !== 409) setFailure('failed');
       else if (!asked) setFailure(reasonOf(error) === 'version_changed' ? 'changed' : 'gone');
       setRestoring(null);

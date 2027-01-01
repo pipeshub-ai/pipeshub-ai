@@ -13,7 +13,7 @@ import { ConfirmationDialog } from '@/workspace/components';
 import { DashboardsApi } from '../api';
 import { canRemove, changed, moveTile, TITLE_MOST } from '../edit';
 import { formatNumber } from '../format';
-import { readersAsked } from '../sharing-words';
+import { accessEnded, readersAsked, reasonOf } from '../sharing-words';
 import type { OwnDashboard, ReadersAsked, SentencePart, TileDefinition, TileWidth } from '../types';
 import { ConsentDialog } from './consent-dialog';
 import { Page, PageHeader } from './page-header';
@@ -145,7 +145,8 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
   const [tiles, setTiles] = useState(definition.tiles);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<'changed' | 'failed' | null>(null);
-  const [asking, setAsking] = useState(false);
+  /** What would throw the changes away, and waits for a yes. */
+  const [leaving, setLeaving] = useState<'close' | 'reload' | null>(null);
   const [toConfirm, setToConfirm] = useState<ReadersAsked | null>(null);
   const [spoken, setSpoken] = useState('');
   const titleField = useRef<HTMLInputElement>(null);
@@ -205,13 +206,12 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
       toast.success(t('dashboards.edit.saved'));
       onReload();
     } catch (error) {
-      const { statusCode } = (error ?? {}) as { statusCode?: number };
       const asked = readersAsked(error);
       setToConfirm(asked);
       // Not theirs any more, or gone: the page says so when it opens it again.
-      if (statusCode === 401 || statusCode === 403 || statusCode === 404) onReload();
+      if (accessEnded(error)) onReload();
       else {
-        if (!asked) setFailure(statusCode === 409 ? 'changed' : 'failed');
+        if (!asked) setFailure(reasonOf(error) === 'version_changed' ? 'changed' : 'failed');
         setSaving(false);
       }
     }
@@ -220,7 +220,7 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
   return (
     <Page>
       <PageHeader title={t('dashboards.edit.heading')}>
-        <Button variant="soft" color="gray" size="1" className="touch-size" disabled={saving} onClick={() => (touched ? setAsking(true) : onClose())}>
+        <Button variant="soft" color="gray" size="1" className="touch-size" disabled={saving} onClick={() => (touched ? setLeaving('close') : onClose())}>
           {t('action.cancel')}
         </Button>
         <LoadingButton ref={saveButton} size="1" className="touch-size" loading={saving} disabled={!touched || !complete || lost} onClick={() => void save()}>
@@ -234,7 +234,7 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
             <Callout.Icon><MaterialIcon name="warning" size={18} /></Callout.Icon>
             <Callout.Text>{lost ? t('dashboards.edit.changedMeanwhile') : t('dashboards.edit.failed')}</Callout.Text>
             {lost ? (
-              <Button variant="soft" color="gray" size="1" className="touch-size" onClick={onReload} style={{ justifySelf: 'start', gridColumn: 2 }}>
+              <Button variant="soft" color="gray" size="1" className="touch-size" onClick={() => (touched ? setLeaving('reload') : onReload())} style={{ justifySelf: 'start', gridColumn: 2 }}>
                 {t('dashboards.edit.load')}
               </Button>
             ) : null}
@@ -287,8 +287,10 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
         </DndContext>
       </div>
       <ConfirmationDialog
-        open={asking}
-        onOpenChange={setAsking}
+        open={leaving !== null}
+        onOpenChange={(open) => {
+          if (!open) setLeaving(null);
+        }}
         size="compact"
         title={t('dashboards.edit.discardTitle')}
         message={t('dashboards.edit.discardMessage')}
@@ -296,7 +298,7 @@ export function EditDashboard({ dashboard, outdated, onClose, onReload }: EditDa
         cancelLabel={t('dashboards.edit.keepEditing')}
         confirmVariant="danger"
         returnFocus
-        onConfirm={onClose}
+        onConfirm={leaving === 'reload' ? onReload : onClose}
       />
       <ConsentDialog
         asked={toConfirm}

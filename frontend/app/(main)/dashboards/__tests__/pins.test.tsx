@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { usePinsStore } from '@/app/components/pins';
 import { clearSessionCache } from '@/lib/api/session-cache';
-import { answer, dashboard, result, tile } from './fixtures';
+import { answer, dashboard, failure, result, tile } from './fixtures';
 import { go } from './navigation';
 import { pinsApi } from './pins';
 import { renderPage, switchOn } from './setup-page';
@@ -80,7 +81,26 @@ describe('pinning a dashboard', () => {
     await waitFor(() => expect(group()).toBeTruthy());
     await choose('More options for Overdue', 'Delete');
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
-    await waitFor(() => expect(group()).toBeNull());
+    // While the question is open the page behind it has no roles, and the group would be "gone" whatever happened.
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    await screen.findByRole('button', { name: 'More options for Overdue' });
+    expect(group()).toBeNull();
+    expect(usePinsStore.getState().items).toEqual([]);
+    expect(pinsApi.unpin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['opened by its pin', () => { api.open.mockRejectedValue(failure(404)); }, []],
+    ['open while that happens', () => { api.results.mockRejectedValue(failure(403)); }, []],
+    ['only not to be read just now', () => { api.open.mockRejectedValue(failure(503)); }, ['d-1']],
+  ])('one that may not be opened any more leaves the pins with its page: %s', async (_when, closed, left) => {
+    pinsApi.list.mockResolvedValue({ items: [PINNED], incomplete: false });
+    await usePinsStore.getState().load();
+    closed();
+    go('dashboardId=d-1');
+    renderPage();
+    await screen.findByText(left.length ? "Couldn't load this dashboard" : "You can't open this any more.");
+    expect(usePinsStore.getState().items?.map((item) => item.id)).toEqual(left);
     expect(pinsApi.unpin).not.toHaveBeenCalled();
   });
 });

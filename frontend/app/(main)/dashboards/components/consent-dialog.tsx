@@ -1,5 +1,6 @@
 'use client';
 
+import { useLayoutEffect, useRef } from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ConfirmationDialog } from '@/workspace/components';
@@ -30,7 +31,7 @@ export interface ConsentDialogProps {
   /** As it is now, for the names of the tiles that go. */
   definition: DashboardDefinition;
   saving: boolean;
-  /** What asked for the save: it is off while a save runs, and has lost the focus by the time this opens. */
+  /** What asked for the save, and has the focus again after this. */
   returnTo: () => HTMLElement | null;
   onCancel: () => void;
   /** With the readers the yes is for. */
@@ -40,6 +41,16 @@ export interface ConsentDialogProps {
 /** Says who reads a dashboard, and every word that will be new to them, before it is saved. */
 export function ConsentDialog({ asked, definition, saving, returnTo, onCancel, onConfirm }: ConsentDialogProps) {
   const { t } = useTranslation();
+  const asker = useRef(returnTo);
+  const isAsked = asked !== null;
+  useLayoutEffect(() => {
+    asker.current = returnTo;
+  });
+  // The dialog returns to what has the focus when it opens. What was pressed lost it while it was off, or never had it: a click
+  // gives a button none in Safari.
+  useLayoutEffect(() => {
+    if (isAsked) asker.current()?.focus();
+  }, [isAsked]);
   if (!asked) return null;
   return (
     <ConfirmationDialog
@@ -65,7 +76,6 @@ export function ConsentDialog({ asked, definition, saving, returnTo, onCancel, o
       confirmLoadingLabel={t('dashboards.consent.confirm')}
       isLoading={saving}
       returnFocus
-      returnFocusFallback={returnTo}
       onConfirm={() => onConfirm(asked.shareRevision)}
     />
   );

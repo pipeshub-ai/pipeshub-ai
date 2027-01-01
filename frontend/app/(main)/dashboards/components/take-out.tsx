@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { toast } from '@/lib/store/toast-store';
 import { DashboardsApi } from '../api';
-import { readersAsked, reasonOf } from '../sharing-words';
+import { accessEnded, readersAsked, reasonOf } from '../sharing-words';
 import type { OwnDashboard, ReadersAsked } from '../types';
 import { ConsentDialog } from './consent-dialog';
 
@@ -24,14 +24,13 @@ export function TakeOut({ dashboard, onReload }: { dashboard: OwnDashboard; onRe
       await DashboardsApi.takeOutUnseen(dashboard.id, { version: dashboard.version, shareRevision: dashboard.shareRevision, confirmAudience });
       onReload();
     } catch (error) {
-      const { statusCode = 0 } = (error ?? {}) as { statusCode?: number };
       const asked = readersAsked(error);
       setToConfirm(asked);
       setSaving(false);
       if (asked) return;
       toast.error(t('dashboards.page.takeOutFailed'));
       // Changed, or no longer theirs: the page reads it again and says which.
-      if (reasonOf(error) === 'version_changed' || [401, 403, 404].includes(statusCode)) onReload();
+      if (reasonOf(error) === 'version_changed' || accessEnded(error)) onReload();
     }
   };
 

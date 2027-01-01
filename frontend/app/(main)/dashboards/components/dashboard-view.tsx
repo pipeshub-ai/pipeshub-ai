@@ -109,7 +109,8 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
   const asked = useRef(false);
   // The rail asks for the pins too, but a phone does not show it.
   usePinnedItems();
-  const pin = usePinAction({ kind: 'dashboard', id: dashboard.id, title: definition.title });
+  const pinnable = { kind: 'dashboard' as const, id: dashboard.id, title: definition.title };
+  const pin = usePinAction(pinnable);
   // The ages on the page grow while nothing else changes.
   useNow(true, 30_000);
 
@@ -150,7 +151,7 @@ function OpenDashboard({ dashboard, refresher, onEdit, onReload }: OpenDashboard
         ) : null}
         {dashboard.relation === 'reader' ? (
           <>
-            <PinButton item={{ kind: 'dashboard', id: dashboard.id, title: definition.title }} />
+            <PinButton item={pinnable} />
             <CopyButton dashboard={dashboard} onOutdated={onReload} />
             <HeaderButton icon={print.icon} label={print.label} onClick={print.onClick} />
           </>
@@ -232,7 +233,8 @@ export function DashboardView({ id }: { id: string }) {
     return (
       <EditDashboard
         dashboard={editing}
-        outdated={now?.version !== editing.version || now.shareRevision > editing.shareRevision}
+        // Not when it only could not be read again: then the server decides at the save.
+        outdated={phase === 'open' && (now?.version !== editing.version || now.shareRevision > editing.shareRevision)}
         onClose={() => setIsEditing(false)}
         onReload={reopen}
       />

@@ -21,7 +21,7 @@ export interface World {
   deleted: string[];
   /** Bodies of the saves and of the restores, in order. */
   saved: { version: number; shareRevision: number; confirmAudience?: number; definition: Dashboard['definition'] }[];
-  restored: { version: number; shareRevision: number; restore: number }[];
+  restored: { version: number; shareRevision: number; restore: number; confirmAudience?: number }[];
   /** Somebody else saves it now. */
   saveElsewhere: () => void;
 }
@@ -92,12 +92,15 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
   };
   world.saveElsewhere = () => next(TITLE);
   const lost = { error: { code: 'HTTP_CONFLICT', message: 'It has changed.', reasonCode: 'version_changed' } };
+  const othersRead = (changes: object[]) => ({ error: { code: 'HTTP_CONFLICT', message: 'Others read it.', reasonCode: 'readers_see_changes', details: { readers: 1, shareRevision: 1, changes } } });
   await page.route('**/api/v1/dashboards/d-1/versions', (route) => json(route, { items: versions }));
   await page.route('**/api/v1/dashboards/d-1/restore', (route) => {
     const body = route.request().postDataJSON() as World['restored'][number];
     world.restored.push(body);
     if (body.version !== dashboard.version) return json(route, lost, 409);
-    dashboard.definition!.title = versions.find((one) => one.version === body.restore)!.title;
+    const { title } = versions.find((one) => one.version === body.restore)!;
+    if (shared && body.confirmAudience !== 1) return json(route, othersRead([{ tile: null, parts: ['title'], title }]), 409);
+    dashboard.definition!.title = title;
     next(dashboard.definition!.title);
     return json(route, dashboard);
   });
@@ -114,7 +117,7 @@ export async function serveDashboards(page: Page, tiles: ServedTile[], { admin =
           { tile: first.id, parts: ['title'], title: first.title, sentence: dashboard.description!.tiles.find((one) => one.tile === first.id)!.sentence },
           ...dashboard.definition!.tiles.filter((one) => !kept.has(one.id)).map((one) => ({ tile: one.id, parts: ['removed'] })),
         ];
-        return json(route, { error: { code: 'HTTP_CONFLICT', message: 'Others read it.', reasonCode: 'readers_see_changes', details: { readers: 1, shareRevision: 1, changes } } }, 409);
+        return json(route, othersRead(changes), 409);
       }
       dashboard.definition = body.definition;
       const left = new Set(body.definition!.tiles.map((one) => one.id));

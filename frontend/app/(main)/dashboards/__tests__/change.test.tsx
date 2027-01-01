@@ -64,6 +64,11 @@ const press = (name: string | RegExp) => act(async () => {
   button(name).focus();
   fireEvent.click(button(name));
 });
+/** As in a browser where a click gives a button no focus. */
+const pressWithoutFocus = (name: string | RegExp) => act(async () => {
+  (document.activeElement as HTMLElement | null)?.blur();
+  fireEvent.click(button(name));
+});
 const type = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
 const toasts = () => useToastStore.getState().toasts.map((one) => one.title);
 /** The page's own status; the dragging library adds an empty one. */
@@ -200,14 +205,28 @@ describe('changing a dashboard on its page', () => {
     expect(button('Save')).toHaveProperty('disabled', true);
     api.open.mockResolvedValue(kept({ version: 5 }));
     await press('Load it');
+    await press('Keep editing');
+    await waitFor(() => expect(document.activeElement).toBe(button('Load it')));
+    expect(nameField()).toHaveProperty('value', 'Mine');
+    expect(api.open).toHaveBeenCalledTimes(1);
+    await press('Load it');
+    await press('Discard');
     await screen.findAllByText('4,321');
     expect(api.results.mock.calls.at(-1)![1]).toMatchObject({ version: 5 });
   });
 
-  it('says it as soon as the page learns of another version, and takes nothing away', async () => {
-    const answers: { reject: (e: unknown) => void }[] = [];
+  it('a refusal for another reason is not taken for a newer version', async () => {
+    api.save.mockRejectedValue(conflict('newer_version'));
     await edit();
-    cleanup();
+    type(nameField(), 'Mine');
+    await press('Save');
+    expect((await screen.findByRole('alert')).textContent).toContain('Your changes could not be saved. Try again.');
+    expect(button('Save')).toHaveProperty('disabled', false);
+  });
+
+  /** Opens the editor while a refresh is on its way; what comes back refuses that refresh. */
+  const editDuringRefresh = async () => {
+    const answers: { reject: (e: unknown) => void }[] = [];
     api.results.mockImplementationOnce(async (_id: string, request: ResultsRequest) => answer(request.tiles.map((id) => result(id, { value: 4321 }))));
     api.results.mockImplementation(() => {
       const late = deferred<never>();
@@ -220,10 +239,36 @@ describe('changing a dashboard on its page', () => {
     fireEvent.keyDown(button('Options for this dashboard'), { key: 'Enter' });
     await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' })); });
     type(nameField(), 'Half done');
+    return (error: unknown) => act(async () => { answers.forEach((late) => late.reject(error)); });
+  };
+
+  it('says it as soon as the page learns of another version, and takes nothing away', async () => {
+    const refuse = await editDuringRefresh();
     api.open.mockResolvedValue(kept({ version: 4 }));
-    await act(async () => { answers.forEach((late) => late.reject(conflict('version_changed'))); });
+    await refuse(conflict('version_changed'));
     expect((await screen.findByRole('alert')).textContent).toContain('This dashboard was saved again after you opened it');
     expect(nameField()).toHaveProperty('value', 'Half done');
+  });
+
+  it('claims no newer version when the dashboard only could not be read again: the save decides', async () => {
+    const refuse = await editDuringRefresh();
+    api.open.mockRejectedValue(failure(503));
+    await refuse(conflict('version_changed'));
+    expect(api.open).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(nameField()).toHaveProperty('value', 'Half done');
+    api.save.mockRejectedValue(conflict('version_changed'));
+    await press('Save');
+    expect(sent()).toMatchObject({ version: 3, definition: { title: 'Half done' } });
+    expect((await screen.findByRole('alert')).textContent).toContain('This dashboard was saved again after you opened it');
+  });
+
+  it('leaves nothing of what was typed when the access ends meanwhile', async () => {
+    const refuse = await editDuringRefresh();
+    await refuse(failure(404));
+    await screen.findByText("You can't open this any more.");
+    expect(screen.queryByRole('textbox')).toBeNull();
+    for (const word of ['Half done', SECRET.tileTitle]) expect(document.documentElement.outerHTML).not.toContain(word);
   });
 
   it('another failure says so and can be tried again; an ended access closes the page', async () => {
@@ -335,6 +380,30 @@ describe('changing a dashboard that others read', () => {
     await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Save' })); });
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect((await screen.findByRole('alert')).textContent).toContain('This dashboard was saved again after you opened it');
+  });
+
+  it('gives the keyboard back to the button that asked, also where the click gave it none', async () => {
+    const asks = readersSee(words.slice(0, 1));
+    const cancelled = async (asking: string) => {
+      await pressWithoutFocus(asking);
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(document.activeElement).toBe(button(asking)));
+    };
+    api.save.mockRejectedValue(asks);
+    await edit();
+    type(nameField(), 'For everybody');
+    await cancelled('Save');
+    cleanup();
+    api.restore.mockRejectedValue(asks);
+    await choose('Version history');
+    await screen.findAllByRole('listitem');
+    await cancelled('Restore version 2');
+    cleanup();
+    api.takeOutUnseen.mockRejectedValue(asks);
+    api.open.mockResolvedValue(shared({ withheld: 'not_visible', definition: { ...kept().definition!, queries: undefined } }));
+    renderPage();
+    await screen.findAllByText('4,321');
+    await cancelled('Take it out');
   });
 
   it('a version comes back only after the same question', async () => {

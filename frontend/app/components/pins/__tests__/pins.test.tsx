@@ -115,12 +115,51 @@ describe('the pin of a page', () => {
     show(<PinButton item={{ kind: 'artifact', id: 'f1', title: 'Chart' }} />);
     const button = await screen.findByRole('button', { name: 'Pin Chart' });
     let late: (value: unknown) => void = () => undefined;
-    api.get.mockReturnValue(new Promise((resolve) => { late = resolve; }));
+    api.get.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
     act(() => void usePinsStore.getState().load());
     fireEvent.click(button);
     await settle();
+    answers({ items: [pin(2, { id: 'f1', title: 'Chart' })], incomplete: false });
     await act(async () => late({ data: { items: [], incomplete: false } }));
     expect(screen.getByRole('button', { name: 'Unpin Chart' })).toBeTruthy();
+  });
+
+  it('a list that came during a change is asked for once more, when the change is through', async () => {
+    answers({ items: pins(2), incomplete: false });
+    show(<PinnedGroup />);
+    await screen.findByText('Item 2');
+    let late: (value: unknown) => void = () => undefined;
+    let through: (value: unknown) => void = () => undefined;
+    api.get.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+    api.delete.mockReturnValue(new Promise((resolve) => { through = resolve; }));
+    act(() => void usePinsStore.getState().load());
+    fireEvent.click(screen.getByRole('button', { name: 'Unpin Item 1' }));
+    // Somebody closed the second one meanwhile.
+    answers({ items: [], incomplete: false });
+    await act(async () => late({ data: { items: [pin(1)], incomplete: false } }));
+    await settle();
+    expect(links().map(([text]) => text?.slice(0, 6)), 'not shown, and not asked again yet').toEqual(['Item 2']);
+    expect(api.get).toHaveBeenCalledTimes(2);
+    await act(async () => through({}));
+    await waitFor(() => expect(screen.queryByText('Item 2')).toBeNull());
+    await settle();
+    expect(api.get).toHaveBeenCalledTimes(3);
+  });
+
+  it('sends one change of an item at a time, and the next press counts again', async () => {
+    let made: (value: unknown) => void = () => undefined;
+    api.put.mockReturnValue(new Promise((resolve) => { made = resolve; }));
+    show(<PinButton item={{ kind: 'dashboard', id: 'd1', title: 'Overdue' }} />);
+    const button = await screen.findByRole('button', { name: 'Pin Overdue' });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(api.delete).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Unpin Overdue' })).toBe(button);
+    await act(async () => made({ data: { kind: 'dashboard', id: 'd1', title: 'Overdue', pinnedAt: '2026-06-01T00:00:00.000Z' } }));
+    fireEvent.click(button);
+    expect(api.delete).toHaveBeenCalledTimes(1);
+    await settle();
+    expect(screen.getByRole('button', { name: 'Pin Overdue' })).toBe(button);
   });
 });
 
@@ -291,6 +330,17 @@ describe("a file's menu", () => {
 });
 
 describe('the end of a session', () => {
+  it('a change of the first person that is still on its way holds nothing up for the next', async () => {
+    const press = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
+    api.put.mockReturnValue(new Promise(() => undefined));
+    show(<PinButton item={{ kind: 'dashboard', id: 'd1', title: 'Overdue' }} />);
+    await press('Pin Overdue');
+    act(() => clearSessionCache({ refetch: true }));
+    act(() => flag(true));
+    await press('Pin Overdue');
+    expect(api.put).toHaveBeenCalledTimes(2);
+  });
+
   it('leaves nothing about pins in the browser, not even that there were any', async () => {
     window.sessionStorage.setItem('pipeshub.rail.somebody-else.pinnedRows', '{"v":3,"at":1}');
     window.localStorage.setItem('pipeshub.rail.somebody-else.projects', '{"v":1,"at":1}');

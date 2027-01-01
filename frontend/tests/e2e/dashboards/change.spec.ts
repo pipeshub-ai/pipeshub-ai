@@ -80,6 +80,17 @@ for (const [name, viewport] of [['desktop', DESKTOP], ['phone', PHONE]] as const
       await asked.getByRole('button', { name: 'Save' }).click();
       await expect(page.getByRole('heading', { name: 'Payments today' })).toBeVisible();
       expect(world.saved.map((one) => one.confirmAudience)).toEqual([undefined, undefined, 1]);
+
+      await page.getByRole('button', { name: 'Options for this dashboard' }).click();
+      await page.getByRole('menuitem', { name: 'Version history' }).click();
+      const restore = page.getByRole('button', { name: 'Restore version 1' });
+      await restore.click();
+      await asked.getByRole('button', { name: 'Cancel' }).click();
+      await expect(restore).toBeFocused();
+      await page.keyboard.press('Enter');
+      await asked.getByRole('button', { name: 'Save' }).click();
+      await expect(page.getByRole('heading', { name: 'Tickets', exact: true })).toBeVisible();
+      expect(world.restored.map((one) => one.confirmAudience)).toEqual([undefined, undefined, 1]);
     });
 
     test('the versions: one comes back as a new one', async ({ page }) => {
@@ -151,6 +162,12 @@ test.describe('on a desktop', () => {
     await expectAccessible(page);
     await shoot(page, 'dashboard-edit-lost');
     await page.getByRole('button', { name: 'Load it' }).click();
+    const sure = page.getByRole('alertdialog', { name: 'Discard your changes?' });
+    await sure.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(page.getByRole('button', { name: 'Load it' })).toBeFocused();
+    await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Mine');
+    await page.getByRole('button', { name: 'Load it' }).click();
+    await sure.getByRole('button', { name: 'Discard' }).click();
     await expect(page.getByRole('heading', { name: TITLE })).toBeVisible();
     await expect.poll(() => world.asked.at(-1)?.version).toBe(4);
   });

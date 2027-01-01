@@ -58,6 +58,8 @@ async function answerPins(page: Page, pins: Pin[], incomplete = false): Promise<
 }
 
 async function expectAccessible(page: Page): Promise<void> {
+  // An icon is a word in the icon font: until that font is there, the word counts as visible text of its button.
+  await page.evaluate(() => document.fonts.load('24px "Material Symbols Outlined"'));
   await injectAxe(page);
   const violations = await page.evaluate(async (name) => {
     const { axe } = window as unknown as { axe: { run: (ctx: unknown) => Promise<{ violations: { id: string; nodes: { html: string; failureSummary?: string }[] }[] }> } };
