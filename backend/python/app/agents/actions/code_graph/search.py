@@ -31,6 +31,7 @@ from app.utils.exact_text_index import (
     _word_specificity,
     anchor_words,
 )
+from app.utils.request_deadline import code_graph_deadline_seconds
 
 from .neighbours import page_note
 from .ops import (
@@ -99,18 +100,17 @@ _line_cache_size = 0
 # These bound what a model-written regex can cost.
 _MAX_PATTERN = 200
 _MAX_LINE = 1000
-# How long one search's regex may run. ``re`` cannot be stopped and keeps the GIL for a whole match, so it runs in a
-# process of its own, which is killed at the limit. Not the ``regex`` package and its time limit: it reads some patterns
-# another way (``\w``, ``(?i)i``, ``"{e}``, ``[[:x]``).
-_MATCH_SECS = 10.0
+# ``re`` cannot be stopped and keeps the GIL for a whole match, so a regex runs in a process of its own, which is killed at
+# ``_match_seconds``. Not the ``regex`` package and its time limit: it reads some patterns another way (``\w``, ``(?i)i``,
+# ``"{e}``, ``[[:x]``).
 _MATCH_SCRIPT = """
 import json, re, sys
 search = re.compile(json.loads(sys.stdin.readline())).search
-files = sys.stdin.readlines()
-print(json.dumps([[i for i, line in enumerate(json.loads(f)) if search(line)] for f in files]))
+print(json.dumps([[i for i, line in enumerate(json.loads(f)) if search(line)] for f in sys.stdin]))
 """
+_NO_DEADLINE_MATCH_SECS = 600.0  # for an installation that turned the route's deadline off
 # A quantified group that is itself quantified, e.g. (a+)+ -- the classic
-# catastrophic-backtracking shape. Only an early, clear refusal: other shapes cost as much, and ``_MATCH_SECS`` bounds them.
+# catastrophic-backtracking shape. Only an early, clear refusal: other shapes cost as much, and ``_match_seconds`` bounds them.
 _NESTED_QUANTIFIER = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]")
 _RECORD_FIELDS = ["_key", "orgId", "connectorId", "recordGroupId", "virtualRecordId",
                   "updatedAtTimestamp", "indexingStatus", "connectorName", "externalRecordId", "recordType"]
@@ -203,7 +203,8 @@ async def _search_code(
         return await _by_text(graph_provider, blob_store, org_id, connector_id, matcher, mode, path,
                               repo, limit, include_tests=include_tests, access=access)
     except subprocess.TimeoutExpired:
-        return public_error("the regex took too long to match; simplify it or narrow `path`")
+        return public_error("the regex took too long to match. Give a narrower `path`, or simplify the regex: "
+                            "fewer `.*` and repeated groups, or mode='text' for a fixed string")
 
 
 async def _by_identifier(
@@ -597,7 +598,7 @@ async def _grep(
     paths: dict[str, str], records: dict[str, dict[str, Any]], *, include_tests: bool, isolated: bool = False,
 ) -> _Grep:
     """Lines matching ``matcher`` in the stored source of ``records``, read in path order. ``isolated``: match in a
-    process with a time limit (``_MATCH_SECS``; ``subprocess.TimeoutExpired`` past it), for a pattern someone wrote."""
+    process with a time limit (``_match_seconds``; ``subprocess.TimeoutExpired`` past it), for a pattern someone wrote."""
     hidden = 0
     roles = await get_record_roles(graph_provider, org_id, set(records)) if records else {}
     if not include_tests and records:
@@ -638,7 +639,7 @@ async def _grep(
     loaded = await asyncio.gather(*(load(k) for k in ordered))
     # Matching every line of up to _TEXT_SEARCH_FILES files is CPU-bound: off the event loop, so the worker's
     # other requests are served meanwhile. The lists it reads are not changed while it runs. A cancelled
-    # request's match still runs to its end (bounded by _TEXT_SEARCH_FILES, and by _MATCH_SECS when isolated).
+    # request's match still runs to its end (bounded by _TEXT_SEARCH_FILES, and by _match_seconds when isolated).
     found, sources = await asyncio.get_running_loop().run_in_executor(
         _MATCH_POOL, _match_lines, matcher, paths, generated, loaded, isolated)
     unreadable = sum(lines is None for _, lines in loaded)
@@ -646,13 +647,19 @@ async def _grep(
                  files_capped, hidden, unreadable, sources - {None})
 
 
+def _match_seconds() -> float:
+    """How long one search's regex may run: a little less than the route's deadline, so that a search the route answers
+    is not stopped (but in its last seconds), and a stopped one says why instead of the route's "try again"."""
+    return 0.9 * (code_graph_deadline_seconds() or _NO_DEADLINE_MATCH_SECS)
+
+
 def _isolated_hits(pattern: str, files: list[list[str]]) -> list[set[int]]:
     """For each of ``files``, the positions of its lines that ``pattern`` matches; ``subprocess.TimeoutExpired`` when
-    finding them takes more than ``_MATCH_SECS``."""
+    finding them takes more than ``_match_seconds``."""
     done = subprocess.run(
         [sys.executable, "-I", "-c", _MATCH_SCRIPT],
         input="\n".join(json.dumps(part) for part in (pattern, *files)),
-        capture_output=True, encoding="ascii", timeout=_MATCH_SECS, check=True,
+        capture_output=True, encoding="ascii", timeout=_match_seconds(), check=True,
     )
     return [set(hits) for hits in json.loads(done.stdout)]
 

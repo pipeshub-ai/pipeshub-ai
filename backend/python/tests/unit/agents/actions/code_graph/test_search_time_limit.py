@@ -25,7 +25,7 @@ async def test_a_costly_regex_is_stopped_and_the_loop_runs_meanwhile(monkeypatch
             search._MATCH_POOL, search._match_lines, matcher, {"rec-a": "src/a.py"}, set(), loaded, True)
 
     monkeypatch.setattr(search, "_by_text", by_text)
-    monkeypatch.setattr(search, "_MATCH_SECS", 1.0)
+    monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", "1")
     assert not search._NESTED_QUANTIFIER.search(COSTLY)
     waits: list[float] = []
 
@@ -62,6 +62,12 @@ async def test_a_search_matches_a_regex_apart_and_plain_text_here(monkeypatch: p
             graph_provider=object(), blob_store=object(), connector_id="c", org_id="o", user_id="u",
             pattern="target", mode=mode, path="src/")
     assert apart == [True, False]
+
+
+@pytest.mark.parametrize(("deadline", "seconds"), [("", 40.5), ("120", 108.0), ("0", 540.0)])
+def test_the_limit_follows_the_deadline_of_the_route(monkeypatch: pytest.MonkeyPatch, deadline: str, seconds: float) -> None:
+    monkeypatch.setenv("CODE_GRAPH_DEADLINE_SECONDS", deadline)
+    assert search._match_seconds() == seconds
 
 
 @pytest.mark.parametrize(("pattern", "hit", "miss"), [
