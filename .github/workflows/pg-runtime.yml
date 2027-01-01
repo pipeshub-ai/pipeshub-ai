@@ -238,6 +238,8 @@ on:
       - 'backend/python/tests/unit/modules/retrieval/test_record_query_folded.py'
       - 'backend/python/tests/unit/services/graph_db/record_query_statements.py'
       - 'backend/python/tests/unit/modules/dashboards/**'
+      # What graph_db/test_dashboards_e2e_seed_real_backends.py writes to the store and counts there.
+      - 'deployment/e2e/seed_dashboards.py'
       - 'backend/python/app/modules/attributes/**'
       # postgres/test_drive_simulated_sync_pg.py, postgres/test_drive_returned_files_pg.py and postgres/test_drive_unconfirmed_folder_pg.py run cases of these files against the simulated Google Drive.
       - 'backend/python/tests/integration/graph_permissions/connectors/test_foreign_drive_simulated_sync.py'
