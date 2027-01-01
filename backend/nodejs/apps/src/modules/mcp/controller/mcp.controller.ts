@@ -61,6 +61,8 @@ import {
   withoutDisabledEntityTools,
   entityInstructions,
   registerEntityTools,
+  registerUnavailableEntityTools,
+  unavailableEntityInstructions,
 } from '../entity.tools';
 import {
   mcpAccessPolicyOf,
@@ -502,26 +504,35 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
       ) {
         // The flags behind each action are the deployment's and the org's:
         // only the actions this caller is served are mounted.
-        const capabilities = withoutDisabledEntityTools(
-          await callerEntityCapabilities(
-            codeDeps,
-            `${getCurrentOrgId()}:${req.user?.userId}:${createHash('sha256').update(codeDeps.authorization).digest('hex')}`,
-          ),
-          policy.disabledTools,
-        );
-        const entityTools = registerEntityTools(
-          // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- as for the code tools above: without it tsc exceeds its instantiation depth
-          mcpServer as unknown as ToolRegistrar,
+        const answered = await callerEntityCapabilities(
           codeDeps,
-          capabilities,
+          `${getCurrentOrgId()}:${req.user?.userId}:${createHash('sha256').update(codeDeps.authorization).digest('hex')}`,
         );
-        if (entityTools.length) {
+        // The cast is for tsc, as for the code tools above: without it, it exceeds its instantiation depth.
+        const registrar = mcpServer as unknown as ToolRegistrar;
+        let section: string;
+        if (answered) {
+          const capabilities = withoutDisabledEntityTools(
+            answered,
+            policy.disabledTools,
+          );
+          registerEntityTools(registrar, codeDeps, capabilities);
+          section = entityInstructions(capabilities);
+        } else {
+          // The query service is down: the tools say so instead of vanishing.
+          const names = ENTITY_TOOL_NAMES.filter(
+            (name) => !policy.disabledTools.includes(name),
+          );
+          registerUnavailableEntityTools(registrar, names);
+          section = unavailableEntityInstructions(names);
+        }
+        if (section !== '') {
           const server = mcpServer.server as unknown as {
             _instructions?: string;
           };
           server._instructions = servedWith(
             server._instructions ?? '',
-            entityInstructions(capabilities),
+            section,
             'entities',
           );
         }

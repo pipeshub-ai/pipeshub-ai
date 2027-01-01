@@ -18,11 +18,17 @@
  * `action` enum. Each forwards the caller's own bearer token to the query
  * service, which checks the OAuth scope, every record's ACL and the connected
  * app's limit, and refuses an action its deployment does not serve.
+ *
+ * While the query service cannot be asked and the caller's last answer is not
+ * known, both tools are listed as temporarily unavailable, with no action
+ * named, so an outage does not read as "not offered here".
  */
 
 import { z } from 'zod';
 import { AIServiceCommand } from '../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../libs/enums/http-methods.enum';
+import { unansweredKind } from '../../libs/errors/backend-error';
+import { serverFailureMessage } from '../../libs/errors/reader-friendly';
 import { OFFERED_PERSON_ROLES } from '../../libs/validators/person-roles';
 import { ToolRegistrar } from './code-graph.tools';
 
@@ -304,6 +310,10 @@ function rewriteFields(data: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/** What an entity tool answers while the query service cannot be reached. */
+export const ENTITY_LOOKUP_UNAVAILABLE_MESSAGE =
+  "PipesHub's search service is temporarily unavailable, so people, entities and records could not be looked up. Try again in a minute.";
+
 function errorResult(message: string): ToolResult {
   return {
     content: [{ type: 'text', text: JSON.stringify({ error: message }) }],
@@ -347,8 +357,12 @@ async function post(
         : JSON.stringify(shaped);
     return { content: [{ type: 'text', text }] };
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    return errorResult(`entity lookup unavailable: ${message}`);
+    // The call's own `upstream.call.end` line says why; the client's text is not for a reader.
+    return errorResult(
+      unansweredKind(error)
+        ? ENTITY_LOOKUP_UNAVAILABLE_MESSAGE
+        : serverFailureMessage('look up people, entities and records'),
+    );
   }
 }
 
@@ -367,12 +381,15 @@ function missing(action: string, ...names: string[]): ToolResult {
 // ---------------------------------------------------------------------------
 // Capabilities
 // ---------------------------------------------------------------------------
+// The budget of both attempts and the wait between them.
 const CAPS_TIMEOUT_MS = 5_000;
+const CAPS_ATTEMPTS = 2;
 const CAPS_TTL_MS = 60_000;
 const CAPS_MAX_ENTRIES = 10_000;
 // shortcut: per-process cache, so a flag turned on or off can take up to the
 // TTL to change the listing on each replica; every route checks its own gate,
-// so a stale listing can only offer an action that is then refused.
+// so a stale listing can only offer an action that is then refused. An entry
+// past the TTL is kept for that reason too: it is served during an outage.
 const capsCache = new Map<string, { caps: EntityCapabilities; at: number }>();
 
 function asCapabilities(data: unknown): EntityCapabilities | undefined {
@@ -389,32 +406,43 @@ function asCapabilities(data: unknown): EntityCapabilities | undefined {
 
 /**
  * Which entity actions the caller is served, asked of the query service with
- * the caller's token and cached per caller. When it cannot answer, nothing is
- * served and nothing is cached: a deployment's flags must never be guessed,
- * since guessing on would list tools that deployment turned off.
+ * the caller's token and cached per caller. A deployment's flags are never
+ * guessed, since guessing on would list tools that deployment turned off:
+ * during an outage this is the caller's own last answer, however old, or
+ * undefined when there is none. A refusal, or an answer that cannot be read,
+ * serves nothing.
  */
 export async function callerEntityCapabilities(
   deps: EntityToolDeps,
   cacheKey: string,
-): Promise<EntityCapabilities> {
+): Promise<EntityCapabilities | undefined> {
   const hit = capsCache.get(cacheKey);
   if (hit && Date.now() - hit.at < CAPS_TTL_MS) return hit.caps;
+  // Read again when it is needed: a refusal of another request may have deleted it meanwhile.
+  const lastAnswer = (): EntityCapabilities | undefined =>
+    capsCache.get(cacheKey)?.caps;
   try {
     const response = await new AIServiceCommand<unknown>({
       uri: `${deps.aiBackend}/api/v1/search/entities/capabilities`,
       method: HttpMethod.GET,
       headers: { Authorization: deps.authorization },
       timeoutMs: CAPS_TIMEOUT_MS,
-      maxAttempts: 1,
+      maxAttempts: CAPS_ATTEMPTS,
     }).execute();
-    if (response.statusCode >= 400) return NO_ENTITY_CAPABILITIES;
+    if (response.statusCode >= 500 || response.statusCode === 429)
+      return lastAnswer();
+    if (response.statusCode >= 400) {
+      // Refused: an earlier answer no longer holds for this token.
+      capsCache.delete(cacheKey);
+      return NO_ENTITY_CAPABILITIES;
+    }
     const caps = asCapabilities(response.data);
     if (!caps) return NO_ENTITY_CAPABILITIES;
     if (capsCache.size >= CAPS_MAX_ENTRIES) capsCache.clear();
     capsCache.set(cacheKey, { caps, at: Date.now() });
     return caps;
-  } catch {
-    return NO_ENTITY_CAPABILITIES;
+  } catch (error: unknown) {
+    return unansweredKind(error) ? lastAnswer() : NO_ENTITY_CAPABILITIES;
   }
 }
 
@@ -458,9 +486,48 @@ export function entityInstructions(caps: EntityCapabilities): string {
   return lines.join('\n');
 }
 
+/** Appended instead of `entityInstructions` when what the caller is served could not be asked. */
+export function unavailableEntityInstructions(
+  names: readonly string[],
+): string {
+  if (!names.length) return '';
+  return `
+
+## People, entities and values
+
+PipesHub's search service was unavailable when this session started, so what ${names.map((n) => `\`${n}\``).join(' and ')} can do is not known yet. List the tools again in a minute.`;
+}
+
 // ---------------------------------------------------------------------------
 // Tools
 // ---------------------------------------------------------------------------
+/**
+ * Registers the named tools for a caller whose capabilities could not be
+ * asked: each says so in the listing and answers a call with the outage. No
+ * action or argument is published, since which are served is not known; the
+ * next request asks again.
+ */
+export function registerUnavailableEntityTools(
+  server: ToolRegistrar,
+  names: readonly string[],
+): void {
+  for (const name of names) {
+    server.registerTool(
+      name,
+      {
+        description:
+          "Temporarily unavailable: PipesHub's search service could not be reached, so what this " +
+          'tool can look up is not known yet. Wait a minute, then list the tools again.',
+        annotations: {
+          ...READ_ONLY,
+          title: name === ENTITIES_TOOL ? 'Entities' : 'Find records',
+        },
+      },
+      () => Promise.resolve(errorResult(ENTITY_LOOKUP_UNAVAILABLE_MESSAGE)),
+    );
+  }
+}
+
 const limit = z
   .number()
   .int()

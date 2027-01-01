@@ -3,8 +3,10 @@ import { expect } from 'chai'
 import { CODE_GRAPH_INSTRUCTIONS } from '../../../src/modules/mcp/code-graph.tools'
 import {
   ALL_ENTITY_CAPABILITIES,
+  ENTITY_TOOL_NAMES,
   EntityCapabilities,
   entityInstructions,
+  unavailableEntityInstructions,
 } from '../../../src/modules/mcp/entity.tools'
 
 // Claude Code keeps only the first 4,096 characters of a server's instructions.
@@ -35,6 +37,9 @@ describe('the sections /mcp appends to the instructions', () => {
         largest = Math.max(largest, appended.length)
       }
     }
+    // Sent instead of the entity section while the query service cannot be asked.
+    const outage = CODE_GRAPH_INSTRUCTIONS + unavailableEntityInstructions(ENTITY_TOOL_NAMES)
+    expect(outage.length, 'the outage notice').to.be.at.most(APPENDED_MAX)
     // `?tools=code` sends the code section alone, which the loop above covers.
     expect(largest, 'largest appended text').to.be.at.most(APPENDED_MAX)
     expect(largest).to.equal(CODE_GRAPH_INSTRUCTIONS.length + entityInstructions(ALL_ENTITY_CAPABILITIES).length)

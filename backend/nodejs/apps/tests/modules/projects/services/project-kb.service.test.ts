@@ -2032,7 +2032,8 @@ describe('ProjectKnowledgeBaseService', () => {
           changedTeams.forEach((id: string) => grants.set(id, body.role));
           answer = respond(200, { changedTeams });
         } else if (method === HttpMethod.POST) {
-          body.teamIds.forEach((id: string) => grants.set(id, knowsLevels ? body.role : null));
+          // The organization's team never gets more than READER.
+          body.teamIds.forEach((id: string) => grants.set(id, knowsLevels ? (id === ALL ? 'READER' : body.role) : null));
         } else {
           body.teamIds.forEach((id: string) => grants.delete(id));
         }
@@ -2056,6 +2057,28 @@ describe('ProjectKnowledgeBaseService', () => {
       await sync('members');
       expect(grants.get('t')).to.equal('WRITER');
     });
+
+    for (const role of ['viewer', 'editor'] as const) {
+      for (const gives of ['members', 'all'] as const) {
+        it(`opens the files to the organization's team when it is a member as ${role}, asked for once (gives ${gives})`, async () => {
+          stored = project(team(ALL, role));
+          await sync(gives);
+          expect(Object.fromEntries(grants)).to.deep.equal({ [ALL]: 'READER' });
+          expect(sent().map((c) => c.args[3])).to.deep.equal([
+            { userIds: [], teamIds: [ALL], role: 'READER', byProject: true },
+          ]);
+        });
+      }
+
+      it(`closes the files to the organization's team when it is no longer a member (was ${role})`, async () => {
+        stored = project(team(ALL, role));
+        await sync('members');
+        expect(grants.has(ALL)).to.equal(true);
+        stored = project();
+        await ProjectKnowledgeBaseService.closeToRemovedMember(appConfig, HEADERS, stored, OWNER_ID, ALL, 'team');
+        expect(grants.has(ALL)).to.equal(false);
+      });
+    }
 
     it('opening a project with very many teams asks for at most 500 at once', async () => {
       const ids = Array.from({ length: 501 }, (_, i) => `t${i}`);

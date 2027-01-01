@@ -541,8 +541,8 @@ describe('MCP Controller — handleMCPRequest', () => {
       sdkServer = { _instructions: 'Documents.' }
       mcpServerExports.createMCPServer = sinon.stub().returns({
         server: {
-          registerTool: (name: string, config: any) => {
-            registered[name] = { config, remove: () => { delete registered[name] } }
+          registerTool: (name: string, config: any, handler: any) => {
+            registered[name] = { config, handler, remove: () => { delete registered[name] } }
             return registered[name]
           },
           _registeredTools: registered,
@@ -598,9 +598,46 @@ describe('MCP Controller — handleMCPRequest', () => {
       expect(sdkServer._instructions).to.equal(packageText)
     })
 
-    it('mounts nothing, and adds no instructions, when the capabilities cannot be read', async () => {
+    it('lists both tools as temporarily unavailable, naming no action, when the capabilities cannot be asked', async () => {
       answer({ detail: 'down' }, 503)
       await serve('et-down', list)
+      expect(entityNames()).to.deep.equal(['pipeshub_entities', 'pipeshub_find_records'])
+      for (const name of entityNames()) {
+        const { config, handler } = registered[name]
+        expect(config.description, name).to.include('Temporarily unavailable').and.include('search service')
+        expect(config.inputSchema, 'no action is guessed').to.equal(undefined)
+        expect(config.annotations.readOnlyHint, name).to.equal(true)
+        const result = await handler({})
+        expect(result.isError).to.equal(true)
+        expect(JSON.parse(result.content[0].text)).to.deep.equal({ error: entityTools.ENTITY_LOOKUP_UNAVAILABLE_MESSAGE })
+      }
+      expect(sdkServer._instructions).to.match(/^Documents\./).and.include("PipesHub's search service was unavailable")
+      expect(sdkServer._instructions).to.not.include('action:')
+    })
+
+    it('does the same when the query service refuses the connection', async () => {
+      fetchStub.callsFake(async (url: string) => {
+        if (/\/code-graph\/repos$/.test(url)) return json({ repos: [] })
+        throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
+      })
+      await serve('et-refused', list)
+      expect(capsCalls()).to.have.length(2)
+      expect(entityNames()).to.deep.equal(['pipeshub_entities', 'pipeshub_find_records'])
+      expect(registered.pipeshub_entities.config.description).to.include('Temporarily unavailable')
+    })
+
+    it('keeps a tool an admin turned off out of the outage notice', async () => {
+      answer({ detail: 'down' }, 503)
+      const res: any = { ...createMockResponse(), locals: { mcpAccessPolicy: { enabled: true, allowWriteTools: true, disabledTools: ['pipeshub_entities'] } } }
+      res.status.returns(res)
+      await serve('et-down-admin-off', list, {}, { res })
+      expect(entityNames()).to.deep.equal(['pipeshub_find_records'])
+      expect(sdkServer._instructions).to.include('pipeshub_find_records').and.not.include('pipeshub_entities')
+    })
+
+    it('mounts nothing, and adds no instructions, when the query service refuses the token', async () => {
+      answer({ detail: 'scope' }, 403)
+      await serve('et-refused-token', list)
       expect(entityNames()).to.deep.equal([])
       expect(sdkServer._instructions).to.equal('Documents.')
     })
