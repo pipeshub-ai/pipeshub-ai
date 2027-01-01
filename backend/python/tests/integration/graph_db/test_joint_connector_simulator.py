@@ -285,9 +285,10 @@ async def test_github_label_and_record_type_filter_with_text(org: Org, monkeypat
     await sim.call("DELETE", "/_sim/faults")
     await sim.call("POST", "/_sim/reset")
     expected = await sim.call("GET", "/_sim/github/expected?content=0")
-    people = [(u["email"], u.get("login") or u["email"]) for u in expected["users"] if u.get("email")]
-    await org.setup(people)
-    sync_email = next(u["email"] for u in expected["users"] if u.get("login") == GITHUB_SYNC and u.get("email"))
+    # An account's address is its public one, else the one its organisation verified (the sync account has only that).
+    address = {u["login"]: u.get("email") or u.get("corporate_email") for u in expected["users"]}
+    await org.setup([(a, login) for login, a in address.items() if a])
+    sync_email = address[GITHUB_SYNC]
     owner = next(o["login"] for o in expected["orgs"])
     name = f"joint-sim-{uuid.uuid4().hex[:6]}"
     # (title, state, labelled, phrase); the repository is the test's own, so these are its only issues.
