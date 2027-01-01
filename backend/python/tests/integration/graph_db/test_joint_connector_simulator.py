@@ -371,8 +371,7 @@ async def test_confluence_record_type_filter_with_text(org: Org, monkeypatch: py
         made[str(out["id"])] = kind
     marked_ext = {i for i, (kind, phrase) in zip(made, seeded, strict=True) if phrase}
     blogposts = {str(b["id"]) for b in await listing(f"/wiki/api/v2/spaces/{space['id']}/blogposts?limit=250")}
-    # The space's listing holds archived pages too. A first sync reads pages through the content search, which
-    # leaves archived pages out, so only current ones are expected.
+    # Archived pages are left to test_confluence_first_sync_holds_archived_pages.
     pages = {str(p["id"]) for p in await listing(f"/wiki/api/v2/spaces/{space['id']}/pages?limit=250&status=current")}
     assert set(made) <= blogposts | pages
 
@@ -713,6 +712,50 @@ async def test_dropbox_extension_and_size_filter_with_text(org: Org, monkeypatch
                          marked={ids[e] for e in marked_ext}, label="extension")
     await _ask_and_check(org, alice, apps, [{"field": "size_bytes", "from": 1000}], want={ids[e] for e in big},
                          marked=set(), label="size")
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "A page archived before the first sync is never stored: pages are read through the content search, which "
+    "leaves archived pages out, and the listing's recovery of unstored items takes only current ones. An archived "
+    "page stored earlier is kept, so the two differ."), raises=AssertionError)
+async def test_confluence_first_sync_holds_archived_pages(org: Org, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.sources.atlassian.confluence_cloud.connector import (
+        ConfluenceConnector,
+    )
+
+    Router(monkeypatch, _atlassian).install()
+    basic = "Basic " + base64.b64encode(f"{JIRA_SA}:sim-token".encode()).decode()
+    sim = Sim({"Authorization": basic})
+    await sim.call("DELETE", "/_sim/faults")
+    await sim.call("POST", "/_sim/reset")
+    people = [p for p in await sim.call("GET", "/_sim/users?detail=true") if p["email"] and p["account_type"] != "app"]
+    await org.setup([(p["email"], p["display_name"]) for p in people] + [(JIRA_SA, "Sync")])
+
+    async def listing(path: str) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        while path:
+            page = await sim.call("GET", path)
+            out += page["results"]
+            path = (page.get("_links") or {}).get("next") or ""
+        return out
+
+    archived: dict[str, set[str]] = {}
+    for space in [s for s in await listing("/wiki/api/v2/spaces?limit=250") if s.get("type") != "personal"]:
+        found = {str(p["id"]) for p in await listing(f"/wiki/api/v2/spaces/{space['id']}/pages?limit=250&status=archived")}
+        if found:
+            archived[space["key"]] = found
+            break
+    if not archived:  # not an AssertionError, so the expected failure above cannot stand for it
+        raise LookupError("the simulator's data holds no archived page in a shared space")
+    key, pages = next(iter(archived.items()))
+    connector = await org.add_connector(
+        ConfluenceConnector, Connectors.CONFLUENCE.value, "Atlassian",
+        auth={"authType": "API_TOKEN", "baseUrl": ATLASSIAN_SITE, "email": JIRA_SA, "apiToken": "sim-token"},
+        sync={"space_keys": {"operator": "in", "type": "list", "value": [key]}})
+    await org.full_sync(connector)
+    ids = _by_external([d for d in await org.records(connector.connector_id)
+                        if d.get("recordType") == "CONFLUENCE_PAGE"])
+    assert pages <= set(ids), sorted(pages - set(ids))
 
 
 # ---- Google Drive ----------------------------------------------------------------------------------------------
