@@ -265,7 +265,11 @@ from app.services.graph_db.common.cascade_retry import (
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
-from app.services.graph_db.common.containment import attachment_param, containment_param, walk_containment
+from app.services.graph_db.common.containment import (
+    attachment_param,
+    containment_param,
+    walk_containment,
+)
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (

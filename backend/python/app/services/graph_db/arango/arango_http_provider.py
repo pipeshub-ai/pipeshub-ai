@@ -276,7 +276,11 @@ from app.services.graph_db.common.connector_delete import (
     VIRTUAL_RECORD_IDS,
     Emptied,
 )
-from app.services.graph_db.common.containment import attachment_param, containment_param, walk_containment
+from app.services.graph_db.common.containment import (
+    attachment_param,
+    containment_param,
+    walk_containment,
+)
 from app.services.graph_db.common.grant_locks import log_reaped, work
 from app.services.graph_db.common.name_match import (
     aql_file_name,
