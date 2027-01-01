@@ -265,3 +265,30 @@ async def test_the_end_line_says_how_late_the_message_was(
     assert ("late_seconds" in end) is late
     if late:
         assert WAITED <= end["late_seconds"] < WAITED + 60
+
+
+@pytest.mark.parametrize("broker", ["redis", "kafka"])
+class TestARefusedConnectorCleanup:
+    """The late-write sweep sends a deleted connector's cleanup again, so a stale one is no lost work; any other refusal is."""
+
+    @pytest.mark.parametrize(("event_type", "level"), [
+        ("deleteConnectorEntities", logging.WARNING), ("deleteConnectorEmbeddings", logging.WARNING),
+        ("deleteRecord", logging.ERROR), ("deindexRecord", logging.ERROR),
+    ])
+    async def test_a_stale_one_is_a_warning(
+        self, key: bytes, caplog: pytest.LogCaptureFixture, broker: str, event_type: str, level: int,
+    ) -> None:
+        assert await _read(broker, _signed(key, event_type, WAITED), WAITED - 1) is None
+
+        [line] = [r for r in caplog.records if r.getMessage().startswith("Envelope rejected")]
+        assert line.levelno == level and line.filename == "indexing_consumer.py"
+        assert f"reason=stale event_type={event_type}" in line.getMessage()
+        assert ("sends this cleanup again" in line.getMessage()) is (level == logging.WARNING)
+
+    async def test_one_with_a_bad_signature_is_an_error(self, caplog: pytest.LogCaptureFixture, broker: str) -> None:
+        forged = _signed(envelope.derive_key("another secret"), "deleteConnectorEntities", WAITED)
+
+        assert await _read(broker, forged, WAITED - 1) is None
+
+        [line] = [r for r in caplog.records if r.getMessage().startswith("Envelope rejected")]
+        assert line.levelno == logging.ERROR and "reason=bad_signature" in line.getMessage()

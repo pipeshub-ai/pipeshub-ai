@@ -40,6 +40,7 @@ from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging import dead_letters, record_budget
 from app.services.messaging.backpressure import BackpressureEpisode
+from app.services.messaging.cleanup_lane import log_envelope_rejected
 from app.services.messaging.config import (
     IndexingEvent,
     IndexingMessageHandler,
@@ -3128,7 +3129,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         message.topic, parsed, StreamMessage, accepted_at=broker_time(message),
                     )
                 except EnvelopeRejected as e:
-                    self.logger.error(f"Envelope rejected for {message_id}: {e.describe()}")
+                    log_envelope_rejected(self.logger, message_id, e)
                     warn_if_producer_time(self.logger, message, e)
                     # The caller settles what this answers None for. A failure to keep it raises: it is read again.
                     await dead_letters.keep_value(

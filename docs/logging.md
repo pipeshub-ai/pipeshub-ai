@@ -642,6 +642,8 @@ Levels and outcome:
   (`dead_letter`, `reason=backstop`, ERROR), with no later retry. A terminal failure there keeps the
   specific reason `_process` found (`envelope_rejected` with `code`, `unparseable`, `no_handler`) instead of `terminal`, at ERROR
   like the other non-content dead-letters.
+- A message whose envelope the indexing consumer refuses on Redis or Kafka has no `index.end`: its line is `Envelope rejected for ...`,
+  ERROR, or WARNING for a stale `deleteConnectorEntities` or `deleteConnectorEmbeddings`, which the late-write sweep sends again.
 - `shutdown` and `cancelled` are INFO, and so is a record deleted while it was being indexed. A delivery cancelled before a
   broker call confirmed its settlement is `disposition=retry` (it is redelivered), `success` when the record was already
   indexed; one cancelled after a confirmed ack keeps `ack`. A source that refused the item

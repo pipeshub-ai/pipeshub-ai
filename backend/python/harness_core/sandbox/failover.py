@@ -180,7 +180,11 @@ class FailoverSandboxBroker:
                         answers[tasks[task]] = task.result()
                     except Exception as exc:  # any failure (an outage, a body this worker cannot read) is that provider down
                         name = self._providers[tasks[task]].name
-                        _LOG.warning("sandbox.health_unavailable", provider=name, errorType=type(exc).__name__)
+                        # The cause tells a refused connection from a timeout; the type of a body the broker answered is its own.
+                        cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else None
+                        _LOG.warning(
+                            "sandbox.health_unavailable", provider=name, errorType=type(exc).__name__, causeType=cause
+                        )
         finally:
             for task in pending:
                 task.cancel()

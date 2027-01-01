@@ -53,6 +53,7 @@ from app.services.vector_db.scope_backfill import (
     RUNNING,
     ConnectorBusy,
     ScopeBackfill,
+    UnknownConnector,
 )
 from app.services.vector_db.scope_rewrite import ScopeRewriteJob
 from app.services.vector_db.scope_steps import NO_STEPS, ScopeSteps
@@ -98,7 +99,7 @@ def read_state(raw: object) -> SweepState:
 class SweepRow:
     connector_id: str
     #: "idle", "done" (rewritten), "recovered", "busy", "changed", "full_pass" (a pass ran and finished), "full_pass_running" (it resumes next time),
-    #: "deleting" (left to the delete), "open_write" (a write that opened the connector is still inside its lease), "open_write_unleased", "writes_unreadable" (the operator
+    #: "deleting" (left to the delete), "gone" (its document was deleted during the pass), "open_write" (a write that opened the connector is still inside its lease), "open_write_unleased", "writes_unreadable" (the operator
     #: has to act), "documents" (record index documents were stamped), "waiting" (backing off after a failure), "failed"
     action: str
     detail: str = ""
@@ -153,7 +154,18 @@ class ScopeSweep:
                 await self._record(connector_id, None)      # whatever failed is no longer there: stop showing it
             return row
         except Exception as exc:      # one connector's failure never stops the others
+            if isinstance(exc, UnknownConnector) and await self._is_gone(connector_id):
+                self._log.info("scope sweep of %s ended: the connector was deleted meanwhile", connector_id)
+                return SweepRow(connector_id, "gone")
             return await self._failed(connector_id, exc)
+
+    async def _is_gone(self, connector_id: str) -> bool:
+        """Whether the connector's document no longer exists. A read that fails is not an answer: the sweep then counts as failed."""
+        try:
+            return not await self._app(connector_id)
+        except Exception:
+            self._log.debug("could not read %s again", connector_id, exc_info=True)
+            return False
 
     async def _note_current(self, connector_id: str) -> None:
         """Read again: a pass that ended while the structure moved leaves the connector not current. A failure here is not the work's."""

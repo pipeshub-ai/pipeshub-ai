@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from typing import TYPE_CHECKING
 
 import pytest
@@ -28,6 +29,7 @@ from harness_core.testing.sandbox import (
     FakeSandboxBroker,
     SandboxBrokerContract,
 )
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from harness_core.sandbox.types import SandboxSpec
@@ -191,6 +193,23 @@ async def test_ch16_health_detail_skips_a_primary_that_is_down(clock: ManualCloc
     primary, fallback = _Flaky(clock), _Tagged(clock, "fallback", turns=5)
     primary.healthy = False
     assert (await _failover(primary, fallback, slept=[]).health()).detail == {"provider": "fallback"}
+
+
+@pytest.mark.parametrize(
+    ("cause", "said"),
+    [(ConnectionRefusedError("host"), " causeType=ConnectionRefusedError "), (TimeoutError(), " causeType=TimeoutError ")],
+)
+async def test_ch16_a_provider_whose_health_fails_is_logged_with_what_it_failed_from(
+    clock: ManualClock, caplog: pytest.LogCaptureFixture, cause: Exception, said: str
+) -> None:
+    primary = _Flaky(clock)
+
+    async def unreachable() -> BrokerHealth:
+        raise BrokerUnavailable("broker unreachable") from cause
+
+    primary.health = unreachable  # type: ignore[method-assign]
+    assert (await _failover(primary, _Flaky(clock), slept=[]).health()).ok
+    logged_line(caplog.records, logging.WARNING, "sandbox.health_unavailable", said, "errorType=BrokerUnavailable")
 
 
 class TestFailoverSandboxBroker(SandboxBrokerContract):

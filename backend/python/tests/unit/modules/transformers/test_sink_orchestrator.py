@@ -11,6 +11,7 @@ from app.exceptions.indexing_exceptions import RecordDeletedError
 from app.models.entities import EntityRecord, EntityType
 from app.modules.transformers.entity_vectorstore import EntityWriteOutcome
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
+from tests.support.log_capture import logged_line
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -193,6 +194,26 @@ class TestApply:
         assert orch.blob_storage.save_reconciliation_metadata.await_args.kwargs["require_mapping"] is True
         orch.graph_provider.create_node_if_absent.assert_not_awaited()
         orch.graph_provider.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.parametrize(("again", "level"), [
+        (None, logging.INFO),
+        ({"isDeleted": True}, logging.INFO),
+        ({"indexingStatus": "IN_PROGRESS"}, logging.WARNING),
+        (ConnectionError("graph down"), logging.WARNING),
+    ], ids=["deleted", "in_trash", "saved_meanwhile", "unreadable"])
+    async def test_a_completion_not_recorded_is_a_warning_unless_the_record_is_gone(
+        self, caplog: pytest.LogCaptureFixture, again: object, level: int,
+    ) -> None:
+        orch = _make_orchestrator()
+        orch.logger = logging.getLogger("test-sink-orc")
+        orch.graph_provider.update_node_fields_if.return_value = False
+        orch.graph_provider.get_document = AsyncMock(side_effect=[again])
+
+        with caplog.at_level(logging.INFO, logger="test-sink-orc"):
+            assert await orch._update_indexing_status(_make_ctx("rec-7")) is False
+
+        logged_line(caplog.records, level, "Record rec-7", "COMPLETED not recorded")
+        assert len(caplog.records) == 1
 
 
 class TestSkipBlob:
