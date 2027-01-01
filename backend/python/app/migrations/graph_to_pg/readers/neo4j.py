@@ -187,7 +187,8 @@ class Neo4jReader:
         if unknown:
             raise UnknownShape(f"labels or relationship types with no mapping to the PostgreSQL graph: {unknown}")
         if DELETION_LOG_LABEL in labels:
-            refuse_rows_not_copied({DELETION_LOG_LABEL: await self._one("MATCH (n:`DeletionLog`) RETURN count(n)")})
+            refuse_rows_not_copied({DELETION_LOG_LABEL: await self._one("MATCH (n:`DeletionLog`) RETURN count(n)")},
+                                   deletion_log=DELETION_LOG_LABEL)
         return sorted([Stream(NODE, self._labels[x]) for x in labels if x in self._labels]
                       + [Stream(EDGE, self._types[t]) for t in types if t in self._types], key=lambda s: (s.kind, s.coll))
 
@@ -344,7 +345,7 @@ class Neo4jReader:
                 problems.append(Problem("sync_point", f"syncPoints: {got['ids']} share an id with another, {got['keys']} share a syncPointKey, "
                                         f"{got['tied']} have relationships and no id"))
         held = sum([await self.count(Stream(NODE, c)) for c in nodes]
-                   + [await self._one(f"MATCH (n:`{x}`) RETURN count(n)") for x in NOT_GRAPH if not x.isupper()])      # relationship types are upper case
+                   + [await self._one(f"MATCH (n:`{x}`) RETURN count(n)") for x in (*NOT_GRAPH, DELETION_LOG_LABEL) if not x.isupper()])      # relationship types are upper case
         if (total := await self._one("MATCH (n) RETURN count(n)")) != held:
             problems.append(Problem("node_labels", f"{total} nodes, {held} in exactly one known label: some have none or two"))
         starts, candidates, edges = await self.starts(), [], [s.coll for s in streams if s.kind == EDGE]

@@ -273,6 +273,14 @@ and field-list read, like Jira Cloud's.
 onto the graph node (`rv`). It ships off (`RECORD_INDEX_V2_WRITE`, and only after `attr_rev.ATTR_REV_WRITE`). Every
 indexing replica runs it; there is no leader lease, so each rule below holds with two projectors on the same connector.
 
+`attr_rev.ATTR_REV_WRITE` is on: every store bumps `attrRev` and `changedAt` on each record write and logs each delete, and
+nothing reads them until a connector is on `SOURCE_ATTRIBUTE_WRITERS` or the projector is on. Turned off again, Neo4j and
+PostgreSQL stop bumping and logging; ArangoDB keeps the computed values it was given and goes on bumping, with no deletion
+log rows. The counter never goes back on any store. A write or delete made while the switch was off never reaches the
+feed, so once the projector has run, the switch is not turned off again unless the projector's watermarks are cleared too
+(a full pass). The copy to PostgreSQL
+(`app/migrations/graph_to_pg/`) leaves the deletion log out while the projector is off and refuses it once it is on.
+
 - **Coverage is an overlay.** The coverage document (`attributes/coverage.py`) keeps the values pass's states in `keys`
   and the projector's marks beside them: `stale: {key: key_epoch}` and `first_pass`. `CoverageStore.load` answers the
   effective state (a marked key is `stale`; while `first_pass` holds, an `indexed` key reads `building`), and the values
