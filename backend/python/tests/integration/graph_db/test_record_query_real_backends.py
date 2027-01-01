@@ -667,10 +667,10 @@ def _normal(row: dict[str, Any]) -> dict[str, Any]:
         return tuple(f"{k}={item[k]}" for k in sorted(item))
 
     # What first use needs to queue classification, what tells whether search can read the record, a file's own
-    # facts and a chat record's channel and message parts: checked in tests of their own.
+    # facts, and a chat record's channel, message part and attached-file mark: checked in tests of their own.
     kept = {k: v for k, v in row.items()
             if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "file", "sizeInBytes",
-                         "channel", "message")}
+                         "channel", "message", "attachedFile")}
     return {**kept, **{k: sorted(row[k], key=key) for k in ("people", "organizations", "links", "entities")}}
 
 
@@ -825,7 +825,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
-                            "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message"}
+                            "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message", "attachedFile"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     # A file's own facts come from the record and its file node, and read as the fields name them.
     assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}
