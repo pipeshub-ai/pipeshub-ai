@@ -939,7 +939,9 @@ async def test_outlook_mail_fields_with_text(org: Org, monkeypatch: pytest.Monke
     from azure.core.credentials import AccessToken
 
     import app.sources.client.microsoft.microsoft as microsoft_client
-    from app.connectors.sources.microsoft.common.outlook_folders import IMMUTABLE_ID_TYPE
+    from app.connectors.sources.microsoft.common.outlook_folders import (
+        IMMUTABLE_ID_TYPE,
+    )
     from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 
     class Credential:
