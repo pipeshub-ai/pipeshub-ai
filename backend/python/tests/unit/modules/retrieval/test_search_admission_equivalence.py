@@ -1196,7 +1196,8 @@ async def test_the_deeper_read_keeps_the_admission_the_review_bound_is_only_what
             groups["entityFilters"] = {"ids": ["e1"]}
         sink: list[Any] = []
         narrowing = VectorNarrowing(key="metadata.blockType", values=["record_summary"])
-        with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)), \
+        hook = AsyncMock(return_value=narrowing)
+        with patch("app.edition_services.extra_vector_narrowing", hook), \
                 patch.object(mod, "active_source_diversity", lambda **_: diversity), \
                 patch.object(mod, "_vary_sources", lambda _d, hits, records, _p: (hits, records, None)):
             result = await service.search_with_filters(
@@ -1205,6 +1206,7 @@ async def test_the_deeper_read_keeps_the_admission_the_review_bound_is_only_what
                 time_range=req.time_range, admission_sink=sink, knowledge_search=True,
             )
         hits = {r["metadata"]["virtualRecordId"] for r in result.get("searchResults", [])}
+        assert hook.await_count == 1, f"seed={seed}: the search did not ask for the narrowing"
         assert deeper, f"seed={seed}: the deeper read did not run"
         assert deeper[0].unchecked_narrowing and deeper[0].narrowed_vrids is None, f"seed={seed}"
         assert len(sink) == 1 and sink[0].narrowed_vrids == frozenset(hits), f"seed={seed}"
