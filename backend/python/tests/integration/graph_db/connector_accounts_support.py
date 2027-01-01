@@ -38,7 +38,8 @@ class World:
 
 
 def _edge(f: tuple[str, str], t: tuple[str, str], **doc: Any) -> dict[str, Any]:  # noqa: ANN401
-    return {"from_collection": f[0], "from_id": f[1], "to_collection": t[0], "to_id": t[1], **doc}
+    return {"from_collection": f[0], "from_id": f[1], "to_collection": t[0], "to_id": t[1], "syncState": "NOT_STARTED",
+            "lastSyncUpdate": 1, **doc}
 
 
 async def seed(p: Any, w: World, *, org: str | None = None) -> None:  # noqa: ANN401
