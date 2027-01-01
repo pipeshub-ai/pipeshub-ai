@@ -4214,3 +4214,59 @@ class TestPageLabels:
         await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
         assert [q.get("cursor") for q in search.queries if "order by created" in q.get("cql", "")] == ["c1"]
         assert checkpoints.nodes["webpages"][db.records["20"].id]["labels"] == ["ops"]
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_failed_read_of_the_stored_pages_keeps_the_backfill_cursor(self, api, db, checkpoints, search) -> None:
+        """An outage of the stored-record read is not "none of these pages are stored": nothing moves on."""
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        search.by_created = {None: search_page([])}
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        key = next(k for k in checkpoints.sync_points if "labels_backfill" in k and "CONFLUENCE_PAGE" in k)
+        checkpoints.sync_points[key] = {"cursor": "c1", "done": ""}
+        search.by_created = {"c1": search_page([labelled(v1_page("20"), "ops")])}
+
+        async def outage(*_: object, **__: object) -> dict:
+            raise RuntimeError("graph unavailable")
+        db.get_records_by_external_ids = outage  # type: ignore[method-assign]
+        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
+
+        assert checkpoints.sync_points[key]["cursor"] == "c1" and not checkpoints.sync_points[key]["done"]
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_refused_label_write_keeps_the_backfill_cursor(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        search.by_created = {None: search_page([])}
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        key = next(k for k in checkpoints.sync_points if "labels_backfill" in k and "CONFLUENCE_PAGE" in k)
+        checkpoints.sync_points[key] = {"cursor": "c1", "done": ""}
+        search.by_created = {"c1": search_page([labelled(v1_page("20"), "ops")])}
+
+        async def refused(nodes: list, collection: str) -> bool:
+            return False
+        checkpoints.batch_upsert_nodes = refused  # type: ignore[method-assign]
+        with pytest.raises(Exception, match="did not save"):
+            await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
+        assert checkpoints.sync_points[key]["cursor"] == "c1" and not checkpoints.sync_points[key]["done"]
+
+    @pytest.mark.usefixtures("writing")
+    async def test_an_offset_next_link_is_followed_as_an_offset(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        page = search_page([labelled(v1_page("20"), "ops")])
+        page["_links"]["next"] = "/rest/api/content/search?next=true&start=50&limit=50"
+        search.by_created = {None: page}
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        backfill = [q for q in search.queries if "order by created" in q.get("cql", "")]
+        assert [(q.get("start"), q.get("cursor")) for q in backfill][:2] == [(None, None), ("50", None)]

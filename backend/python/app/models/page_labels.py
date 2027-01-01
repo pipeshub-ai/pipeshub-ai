@@ -39,8 +39,8 @@ class PageLabelsRead:
 
 def read_page_labels(item: object) -> PageLabelsRead:
     """The labels of a v1 content item expanded with ``PAGE_LABELS_EXPAND``: ``metadata.labels`` is a page of labels
-    (``results``, ``size``, ``limit``, ``_links.next``). A page that says more follow, or that is full, may be cut, and a
-    cut list is never stored."""
+    (``results``, ``size``, ``limit``, ``_links.next``). A page that says more follow, that is full, or whose ``size`` is
+    not the number of labels it lists may be cut, and a cut list is never stored."""
     metadata = item.get("metadata") if isinstance(item, dict) else None
     block = metadata.get("labels") if isinstance(metadata, dict) else None
     if block is None:
@@ -48,7 +48,10 @@ def read_page_labels(item: object) -> PageLabelsRead:
     results = block.get("results") if isinstance(block, dict) else None
     if not isinstance(results, list):
         return PageLabelsRead(asked=True, labels=None)
-    links, limit = block.get("_links"), block.get("limit")
+    links, limit, size = block.get("_links"), block.get("limit"), block.get("size")
+    if not isinstance(size, int) or isinstance(size, bool) or size != len(results):
+        # ``size`` is required on a LabelArray: a page that does not say it holds every label it lists is not whole.
+        return PageLabelsRead(asked=True, labels=None)
     if (isinstance(links, dict) and links.get("next")) or (
             isinstance(limit, int) and not isinstance(limit, bool) and 0 < limit <= len(results)):
         return PageLabelsRead(asked=True, labels=None)

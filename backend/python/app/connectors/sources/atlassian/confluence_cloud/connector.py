@@ -74,6 +74,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.data_store.graph_data_store import ensure_written
 from app.connectors.core.base.error.stream_errors import (
     connection_failure,
     connector_not_ready,
@@ -3313,8 +3314,11 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         list_content = datasource.get_pages_v1 if record_type == RecordType.CONFLUENCE_PAGE else datasource.get_blogposts_v1
         written = 0
         for _ in range(PAGE_LABELS_BACKFILL_PAGES_PER_SYNC):
-            response = await list_content(space_key=space_key, cursor=cursor, limit=PAGE_LABELS_BACKFILL_LIMIT,
-                                          order_by="created", sort_order="asc", expand=page_labels.PAGE_LABELS_EXPAND)
+            # A next link names an offset or a cursor, and the listing sends a cursor in preference to an offset.
+            start, cursor_token = self._split_pagination_token(cursor)
+            response = await list_content(space_key=space_key, start=start, cursor=cursor_token,
+                                          limit=PAGE_LABELS_BACKFILL_LIMIT, order_by="created", sort_order="asc",
+                                          expand=page_labels.PAGE_LABELS_EXPAND)
             data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
             listed = read_page(data, listed_item_id) if data is not None else None
             if listed is None:
@@ -3322,6 +3326,12 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                                    unread=False)
                 break
             stored = await self._stored_records_of(listed.results, with_attachments=False)
+            if not stored and any(isinstance(item, dict) and item.get("id") for item in listed.results):
+                # The batch read answers every id it was asked for (None for one not stored); nothing back is an outage,
+                # not "none of these pages are stored", so the cursor stays.
+                self._note_problem(f"Space {space_key}: couldn't read which pages are stored for the labels backfill; "
+                                   "the next sync goes on", unread=False)
+                break
             nodes, unread = [], []
             for item in listed.results:
                 record = stored.get(str(item.get("id"))) if isinstance(item, dict) else None
@@ -3336,7 +3346,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             if nodes or unread:
                 async with self.data_store_provider.transaction() as tx_store:
                     if nodes:
-                        await tx_store.batch_upsert_nodes(nodes, CollectionNames.WEBPAGES.value)
+                        # A store answers a refused write with False: raised, so the cursor does not move past it.
+                        ensure_written(await tx_store.batch_upsert_nodes(nodes, CollectionNames.WEBPAGES.value),
+                                       "the labels of a space's pages")
                     await tx_store.forget_page_labels(self.data_entities_processor.org_id, unread)
             written += len(nodes)
             next_url = (data.get("_links") or {}).get("next")
