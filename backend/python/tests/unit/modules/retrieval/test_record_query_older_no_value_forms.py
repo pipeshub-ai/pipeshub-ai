@@ -12,6 +12,7 @@ from app.modules.retrieval.record_fields import (
     OLDER_NO_VALUE_FORMS,
     older_no_value_form,
 )
+from app.modules.retrieval.record_query.engine import row_view
 from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
     VALUE_UNKNOWN,
@@ -115,3 +116,11 @@ def test_grouping_by_priority_puts_the_older_tickets_under_not_known() -> None:
     assert [r["_key"] for r in told[NO_VALUE]] == ["new"]
     assert may_be_in_another_group(query, rows[0]) is True
     assert may_be_in_another_group(query, rows[1]) is False
+
+
+def test_a_listed_row_never_shows_the_older_form() -> None:
+    """A row and its citation say what the query read: no priority for the older form, the value everywhere else."""
+    assert "priority" not in row_view(_ticket("z-old", "UNKNOWN"))
+    assert "priority" not in row_view({**_ticket("z-old-p", "UNKNOWN"), "project": {"priority": "HIGH"}})
+    assert row_view(_ticket("z-low", "LOW"))["priority"] == "LOW"
+    assert row_view(_ticket("j-1", "UNKNOWN", connector="JIRA"))["priority"] == "UNKNOWN"

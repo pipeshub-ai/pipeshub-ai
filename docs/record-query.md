@@ -490,6 +490,8 @@ or when every ticket is re-read (the re-read that starts with the ticket
 values). Until then a Zendesk ticket holding `UNKNOWN` is unknown for
 `priority`: `missing` either way, `in` any values, and a grouping by priority
 (`unknown (priority not stored)`), never `UNKNOWN` and never "no priority".
+A `find_records` row (and so its citation) shows no priority for it, not
+`UNKNOWN` and not its project's.
 The connector wrote `UNKNOWN` only for a null priority (the mapper keeps any
 other unmapped word as written), so every `UNKNOWN` on a Zendesk ticket is that
 older form. The table of such forms, by field and connector, is
