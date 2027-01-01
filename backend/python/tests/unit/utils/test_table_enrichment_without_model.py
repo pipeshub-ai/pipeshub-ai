@@ -27,7 +27,7 @@ from app.modules.parsers.html_parser.docling_html_parser import DoclingHtmlParse
 from app.modules.parsers.html_parser.html_to_blocks import HtmlToBlocksConverter
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
 from app.utils import table_enrichment
-from app.utils.llm import LLMNotConfiguredError, get_llm_for_role
+from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError, get_llm_for_role
 from app.utils.table_enrichment import enhance_tables_with_llm
 
 _TABLE_HTML = (
@@ -170,8 +170,9 @@ async def test_a_model_that_cannot_be_built_still_raises() -> None:
     broken = AsyncMock(side_effect=ValueError("No LLM found"))
 
     with patch("app.utils.llm.get_llm_for_role", broken):
-        with pytest.raises(ValueError, match="No LLM found"):
+        with pytest.raises(LLMUnavailableError) as raised:  # an outage of the model, never the file's fault
             await enhance_tables_with_llm(container, _unconfigured_config_service(), MagicMock())
+    assert str(raised.value.__cause__) == "No LLM found"
 
 
 @pytest.mark.asyncio

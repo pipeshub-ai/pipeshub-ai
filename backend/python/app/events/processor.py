@@ -183,6 +183,7 @@ from app.utils.libreoffice_convert import (
     convert_with_libreoffice,
 )
 from app.utils.llm import (
+    MODEL_NOT_STARTED,
     LLMNotConfiguredError,
     LLMUnavailableError,
     ModelNotAllowedError,
@@ -342,6 +343,10 @@ class Processor:
         except LLMNotConfiguredError:
             self.logger.info("No AI model is set up: the spreadsheet is indexed with plain row text")
             return None
+        except (IndexingError, LLMUnavailableError):
+            raise
+        except Exception as exc:
+            raise LLMUnavailableError(MODEL_NOT_STARTED) from exc
         return llm
 
     def _pipeline(self) -> IndexingPipeline:

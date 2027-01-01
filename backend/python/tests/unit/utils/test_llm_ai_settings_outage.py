@@ -241,6 +241,28 @@ class TestParsing:
             await indexing_llm_or_none(_down(), log)
         _assert_outage(raised.value)
 
+    @pytest.mark.parametrize("saved", [
+        {"llm": [DEFAULT]}, {"slm": [ROLE], "modelRoles": {"indexing": {"modelKey": "m-role", "modelType": "slm"}}},
+    ])
+    async def test_a_model_that_cannot_be_built_is_retried_and_never_called_a_damaged_file(
+        self, saved: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("app.utils.llm.get_generator_model", MagicMock(side_effect=ValueError("bad deployment")))
+        in_process = await _csv_in_process(_saved(saved))
+        assert classify_error(in_process) == MessageErrorType.TRANSIENT, f"{type(in_process).__name__}: {in_process}"
+        assert to_user_reason(in_process) == TEMPORARY_PROBLEM
+
+        parser = MagicMock()
+
+        async def parse(*_args: object, **_kwargs: object) -> None:
+            await indexing_llm_or_none(_saved(saved), log)
+
+        parser.parse = parse
+        statuses: list[int] = []
+        _, raised = await _indexer_parses(parser, _indexer_client(parser, statuses))
+        assert statuses == [424], f"route answered {statuses}"
+        assert classify_error(raised) == MessageErrorType.TRANSIENT
+
     async def test_table_enrichment_with_no_model_still_keeps_plain_rows(self) -> None:
         assert await indexing_llm_or_none(_nothing_saved(), log) is None
 

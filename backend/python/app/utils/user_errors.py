@@ -1089,6 +1089,14 @@ def _llm_not_configured(exc: BaseException) -> bool:
     return isinstance(exc, LLMNotConfiguredError)
 
 
+def _llm_unavailable(exc: BaseException) -> bool:
+    try:
+        from app.utils.llm import LLMUnavailableError
+    except ImportError:  # pragma: no cover - llm.py always ships with the indexer
+        return False
+    return isinstance(exc, LLMUnavailableError)
+
+
 def _store_outage(chain: list[BaseException]) -> bool:
     return any(
         _from(e, _STORE_MODULES) or isinstance(e, (ServiceCallError, ConnectionError))
@@ -1246,6 +1254,8 @@ def _reason(exc: BaseException | None) -> str:
             return TEMPORARY_PROBLEM
         if http:
             return _ai_message(model, _provider_code(chain[http[0]:]))
+        if any(_llm_unavailable(e) for e in chain):  # the model's fault, never the file's
+            return TEMPORARY_PROBLEM
         file_problem = _file_problem(chain)
         if file_problem:
             return file_problem

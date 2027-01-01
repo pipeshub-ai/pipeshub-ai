@@ -167,6 +167,8 @@ async def load_ai_models(config_service: ConfigurationService, *, raise_on_error
     return cast(dict[str, Any], config) if isinstance(config, dict) else {}
 
 
+# A model that is set up but cannot be built. Left as it is, that error reads as the file's fault, and the record fails for good.
+MODEL_NOT_STARTED = "The AI model for indexing could not be started"
 AI_SETTINGS_UNREADABLE = (
     "The workspace's AI settings could not be read just now, so nothing was sent to the AI model. "
     "Try again in a moment."
@@ -491,10 +493,11 @@ async def get_llm_for_role(
     try:
         return await get_llm(config_service, reasoning_effort=reasoning_effort or "low", sdk_retries=sdk_retries)
     except LLMNotConfiguredError:
-        # The assigned model could not be built and there is no other: a failure to try again, not "no model is set up".
-        if role_error is not None:
-            raise role_error from None
-        raise
+        if role_error is None:
+            raise
+    # The assigned model could not be built and there is no other: a failure to try again, not "no model is set up".
+    # Raised out here: inside the handler that error would stay attached, and the record's reason is read from it.
+    raise role_error
 
 
 def pick_vision_model_config(llm_configs: object) -> dict[str, Any] | None:

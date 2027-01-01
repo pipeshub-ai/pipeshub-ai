@@ -36,11 +36,11 @@ describe('checkUploadReady', () => {
   });
 
   it('knows the same picture endings as the server, which refuses a whole request over one it was not told about', () => {
-    const endingsIn = (file: string, name: string) =>
-      new RegExp(`const ${name} =\\s*(/.+/i);`).exec(readFileSync(resolve(process.cwd(), file), 'utf8'))?.[1];
-    const server = endingsIn('../backend/nodejs/apps/src/modules/enterprise_search/utils/default-chat-model.ts', 'NEEDS_MODEL');
+    const endingsIn = (file: string) =>
+      /const (?:NEEDS_MODEL|PICTURE) =\s*(\/.+\/i);/.exec(readFileSync(resolve(process.cwd(), file), 'utf8'))?.[1];
+    const server = endingsIn('../backend/nodejs/apps/src/modules/enterprise_search/utils/default-chat-model.ts');
     expect(server).toBeTruthy();
-    expect(endingsIn('lib/api/upload-readiness.ts', 'PICTURE')).toBe(server);
+    expect(endingsIn('lib/api/upload-readiness.ts')).toBe(server);
   });
 
   it('takes out only the pictures, and asks nothing when there are none', async () => {
@@ -53,6 +53,10 @@ describe('checkUploadReady', () => {
     expect(await refusedPictures([sheet, photo])).toEqual([photo]);
     // The person's own file name stays out of the address.
     expect(get.mock.calls[0][1].params).toEqual({ kind: 'files', name: 'file.png' });
+
+    // Connecting a model would not help: the server refuses every file and names all that is missing.
+    get.mockRejectedValueOnce({ code: 'SETUP_REQUIRED', details: { missing: ['embedding', 'llm'] } });
+    expect(await refusedPictures([sheet, photo])).toEqual([]);
 
     get.mockResolvedValueOnce({});
     expect(await refusedPictures([sheet, photo])).toEqual([]);
