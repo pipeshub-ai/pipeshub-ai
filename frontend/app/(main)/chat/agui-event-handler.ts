@@ -171,7 +171,6 @@ export const HIDDEN_STREAM_FRAMES: Readonly<Record<string, string>> = Object.fre
   REASONING_START: 'The reasoning row opens on REASONING_MESSAGE_START.',
   'CUSTOM:tool_unavailable':
     "The search step's own result names each tool, live and saved alike; its Connect rows are drawn from that (UX-06).",
-  'CUSTOM:dashboard_proposed': 'A dashboard the run suggests: no card shows one yet, and the tools that suggest it are off.',
   'CUSTOM:retrieval_context': 'A measurement frame for evaluation clients, not for people.',
   'CUSTOM:run_usage': 'A measurement frame for evaluation clients, not for people.',
   'STATE_SNAPSHOT:running': "A sub-agent's progress shows on its own card.",
@@ -409,6 +408,20 @@ class LivePartsBuilder {
         userMessagesKept: value.userMessagesKept === true,
         ...(typeof value.focus === 'string' ? { focus: value.focus } : {}),
       },
+      ...(typeof data.runId === 'string' ? { runId: data.runId } : {}),
+    });
+  }
+
+  /** A dashboard the run suggests to its person (`dashboard_proposed` frame), once. Kept as it came: a save sends it back. */
+  handleDashboardProposed(data: AGUIEventEnvelope): void {
+    const { proposalId, definition } = (data.value ?? {}) as { proposalId?: unknown; definition?: unknown };
+    if (typeof proposalId !== 'string' || !proposalId || !definition || typeof definition !== 'object') return;
+    if (this.seenIds.has(`dashboard_proposal ${proposalId}`)) return;
+    this.seenIds.add(`dashboard_proposal ${proposalId}`);
+    this.parts.push({
+      type: 'dashboard_proposal',
+      proposalId,
+      definition: definition as Record<string, unknown>,
       ...(typeof data.runId === 'string' ? { runId: data.runId } : {}),
     });
   }
@@ -1185,6 +1198,12 @@ export function createAGUIEventHandler(
         } else if (name === 'notice' && data) {
           partsBuilder.handleNotice(data);
           emitParts();
+        } else if (name === 'dashboard_proposed' && data) {
+          // One that comes late has no place under an answer that was taken back.
+          if (!isTakenBack) {
+            partsBuilder.handleDashboardProposed(data);
+            emitParts();
+          }
         } else if (name === 'context_compacted' && data) {
           if (partsBuilder.isRootRun(data.runId as string | undefined)) {
             partsBuilder.handleContextCompacted(data);

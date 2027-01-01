@@ -160,6 +160,7 @@ import { ViewActivityButton } from '../activity-panel/activity-panel-host';
 import { RunCommandActions } from './run-command-actions';
 import { sentRunLine } from '../../sandbox-commands';
 import { ContextCompactedRow } from './context-compacted-row';
+import { DashboardCards } from './dashboard-card';
 import { useMessageRun } from '../activity-panel/use-activity-run';
 import { useRunAgentVersion } from '../../hooks/use-run-agent-version';
 import { RunVersionLabel } from './run-version-label';
@@ -670,6 +671,7 @@ export const ChatResponse = React.memo(function ChatResponse({
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );
   const paused = isStreaming && interactionWaiting?.paused === true;
+  const dashboardChatId = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.convId ?? undefined : undefined));
   const stopping = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.stopping === true : false));
   const queuedSteers = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.queuedSteers : undefined));
   const isOwner = useChatStore((s) => (rowSlotId ? s.slots[rowSlotId]?.isOwner : undefined));
@@ -1713,6 +1715,8 @@ export const ChatResponse = React.memo(function ChatResponse({
             {downloadTasks.length > 0 && !questionPending && (
               <DownloadTasks tasks={downloadTasks} />
             )}
+
+            <DashboardCards parts={effectiveParts} own={runIsViewers} latest={isLastMessage} writing={isStreaming === true} conversationId={dashboardChatId} messageId={messageId} />
 
             <MemoryChip parts={effectiveParts} turn={turnMemories} />
 

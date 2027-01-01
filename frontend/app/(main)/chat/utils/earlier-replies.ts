@@ -4,9 +4,10 @@ import { buildCitationMapsFromStreaming } from '../components/message-area/respo
 import { citedAnswer, type CitedAnswer } from './cited-answer';
 import { stripAnswerMarkers } from './parse-download-markers';
 
-/** Parts that paint no row among the steps: the answer shows them above its steps. */
+/** Parts that paint no row among the steps: the answer shows them above its steps, a suggested dashboard under its text. */
 export const isRowless = (part: MessagePart) =>
-  part.type === 'plan' || part.type === 'notice' || part.type === 'context_compacted';
+  part.type === 'plan' || part.type === 'notice' || part.type === 'context_compacted' ||
+  part.type === 'dashboard_proposal';
 
 /**
  * The answers a run gave before its last one, each followed by the message that asked for more, in order. A run takes
