@@ -617,6 +617,11 @@ class MSGraphClient:
                 if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                     response['delta_link'] = result.odata_delta_link
 
+                if not (response['next_link'] or response['delta_link']):
+                    # The last page always names a delta link: without either the listing was cut short and must not
+                    # pass for complete. A broken connection is what the caller reads again after.
+                    raise httpx.RemoteProtocolError("Microsoft Graph cut the drive listing short: the page has no next link and no delta link")
+
                 self.logger.debug(f"Retrieved delta response with {len(response['drive_items'])} items")
                 return response
 
@@ -668,6 +673,11 @@ class MSGraphClient:
                 # Extract the delta link if available
                 if hasattr(result, 'odata_delta_link') and result.odata_delta_link:
                     response['delta_link'] = result.odata_delta_link
+
+                if not (response['next_link'] or response['delta_link']):
+                    # The last page always names a delta link: without either the listing was cut short and must not
+                    # pass for complete. A broken connection is what the caller reads again after.
+                    raise httpx.RemoteProtocolError("Microsoft Graph cut the group listing short: the page has no next link and no delta link")
 
             self.logger.debug(f"Retrieved groups delta response with {len(response['groups'])} groups")
             return response

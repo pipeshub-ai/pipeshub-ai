@@ -767,10 +767,8 @@ class TestGetDeltaResponse:
         result.odata_delta_link = None
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        resp = await client.get_delta_response("https://graph/delta")
-        assert resp["drive_items"] == []
-        assert resp["next_link"] is None
-        assert resp["delta_link"] is None
+        with pytest.raises(httpx.RemoteProtocolError, match="cut the drive listing short"):
+            await client.get_delta_response("https://graph/delta")
 
     @pytest.mark.asyncio
     async def test_only_next_link(self):
@@ -815,8 +813,8 @@ class TestGetDeltaResponse:
         result.odata_delta_link = None
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        resp = await client.get_delta_response("https://graph/delta")
-        assert resp["drive_items"] == []
+        with pytest.raises(httpx.RemoteProtocolError, match="cut the drive listing short"):
+            await client.get_delta_response("https://graph/delta")
 
 
 # ===========================================================================
@@ -848,10 +846,8 @@ class TestGetGroupsDeltaResponse:
         result.odata_delta_link = None
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        resp = await client.get_groups_delta_response("https://graph/delta")
-        assert resp["groups"] == []
-        assert resp["next_link"] is None
-        assert resp["delta_link"] is None
+        with pytest.raises(httpx.RemoteProtocolError, match="cut the group listing short"):
+            await client.get_groups_delta_response("https://graph/delta")
 
     @pytest.mark.asyncio
     async def test_exception_raised(self):
@@ -870,8 +866,8 @@ class TestGetGroupsDeltaResponse:
         result.odata_delta_link = None
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        resp = await client.get_groups_delta_response("https://graph/delta")
-        assert resp["groups"] == []
+        with pytest.raises(httpx.RemoteProtocolError, match="cut the group listing short"):
+            await client.get_groups_delta_response("https://graph/delta")
 
     @pytest.mark.asyncio
     async def test_only_next_link(self):
