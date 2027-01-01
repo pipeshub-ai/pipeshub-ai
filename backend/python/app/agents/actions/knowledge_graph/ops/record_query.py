@@ -57,6 +57,7 @@ from app.agents.agent_loop.server_lists import (
     server_lists_in,
 )
 from app.exceptions.fastapi_responses import Status
+from app.models.entities import ItemType, RecordType
 from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import (
     TALLIED_STATE_KEY,
@@ -108,6 +109,7 @@ from app.modules.retrieval.record_query.evaluate import (
 from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.judge import Candidate, JudgeOutcome, Verdict
 from app.modules.retrieval.record_query.model import (
+    MAX_GROUPS,
     Aggregate,
     AllOf,
     Condition,
@@ -133,6 +135,7 @@ from app.modules.retrieval.record_query.policy import (
     CONTAINER_NOT_A_RECORD,
     CONTAINER_TAKES_IDS,
     HIERARCHY_GUIDE,
+    ISSUES_LEFT_OUT,
     NO_LOWER_BOUND,
     OPEN_LEFT_OUT,
     RECORDS_TAKE_IDS,
@@ -181,7 +184,7 @@ from app.utils.record_access import knowledge_user_id_of
 from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -551,9 +554,13 @@ async def _find_records(
                                             rows_in_order=MAX_ROWS_OF_LIST if _may_offer_list(state, query) else 0)
             caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
                                              people_and_companies=policy.people_and_companies)
-            left_out, open_ids = await _open_left_out(state, context, query, result, apps=apps or None, correlation_id=qid,
-                                            people_and_companies=policy.people_and_companies, attributes=binding,
-                                            anchor=anchor, deadline=deadline)
+            left_out, left_out_ids = [], frozenset()
+            for count_left_out in (_open_left_out, _issues_left_out):
+                line, ids = await count_left_out(state, context, query, result, apps=apps or None, correlation_id=qid,
+                                                 people_and_companies=policy.people_and_companies, attributes=binding,
+                                                 anchor=anchor, deadline=deadline)
+                left_out += [line] if line else []
+                left_out_ids = None if ids is None or left_out_ids is None else left_out_ids | ids
             if catalog is not None:
                 attribute_lines += await _attribute_lines(state, context, catalog, binding, query, result,
                                                           apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
@@ -599,7 +606,7 @@ async def _find_records(
         classify_on_first_use_later(
             {"records": result.not_classified}, context.org_id, state["config_service"], logger,
         )
-    told = _told_ids(state, query, result, people, recall, open_ids) if not (caller_note or attribute_lines) else None
+    told = _told_ids(state, query, result, people, recall, left_out_ids) if not (caller_note or attribute_lines) else None
     reply.unnamed = told is None
     if told is not None:
         remember_tallied(state, told)
@@ -669,13 +676,13 @@ def _list_offer(
 
 def _told_ids(
     state: ChatState, query: RecordQuery, result: RecordQueryResult, people: Mapping[str, str],
-    recall: RecallCheck | None, open_ids: frozenset[str] | None,
+    recall: RecallCheck | None, left_out_ids: frozenset[str] | None,
 ) -> frozenset[str] | None:
     """Every record the reply rests on, its figures' and its possible matches', shown or not. None where a line may rest on
     one that is not named, or where the answer's list can't hold them all."""
-    if result.told_ids is None or open_ids is None or not _people_on_matches(query, result, people):
+    if result.told_ids is None or left_out_ids is None or not _people_on_matches(query, result, people):
         return None
-    told = result.told_ids | open_ids | {str(row["_key"]) for row in (recall.possible if recall is not None else ())}
+    told = result.told_ids | left_out_ids | {str(row["_key"]) for row in (recall.possible if recall is not None else ())}
     return told if len(told.union(state.get(TALLIED_STATE_KEY) or ())) <= MAX_SOURCES_READ else None
 
 
@@ -963,37 +970,76 @@ def _states_left_out(cond: Condition) -> list[str]:
     return [s for s in _NOT_DONE if s not in named] if len(named) == 2 or named == [StateCategory.OPEN.value] else []
 
 
-async def _open_left_out(
+async def _count_with(
     state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, *,
-    apps: list[str] | None, correlation_id: str, people_and_companies: bool, attributes: attr.AttributeBinding | None,
-    anchor: TimeAnchor, deadline: float,
-) -> tuple[str, frozenset[str] | None]:
-    """How many records meet the question's other conditions in a state of work not done that it leaves out
-    (``_states_left_out``): counted by the engine, so through the same access check. With them, those records: None where
-    the count may rest on more."""
-    asked = next((c for c in query.where if _states_left_out(c)), None)
-    if asked is None or query.cursor or result.approximate or clock.monotonic() >= deadline:
-        return "", frozenset()
+    instead_of: Condition, condition: dict[str, Any], by: str, top: int, apps: list[str] | None, correlation_id: str,
+    people_and_companies: bool, attributes: attr.AttributeBinding | None, anchor: TimeAnchor, deadline: float,
+) -> RecordQueryResult | None:
+    """A second count of ``query`` with ``condition`` in the place of ``instead_of``, grouped by the field ``by``: by the
+    engine, so through the same access check. None on a later page, beside a count that stopped, and where it did not run."""
+    if query.cursor or result.approximate or clock.monotonic() >= deadline:
+        return None
     others = query.model_copy(update={
-        "where": [FieldCondition.model_validate({"field": STATE_CATEGORY, "in": _states_left_out(c)}) if c is asked else c
-                  for c in query.where],
-        "group_by": GroupBy(field=STATE_CATEGORY), "top": len(_NOT_DONE), "aggregate": Aggregate(), "limit": 0, "text": None,
+        "where": [FieldCondition.model_validate(condition) if c is instead_of else c for c in query.where],
+        "group_by": GroupBy(field=by), "top": top, "aggregate": Aggregate(), "limit": 0, "text": None,
         # Archived records are counted when the question counts them, wherever it names the field.
         "describe": [] if leaves_out_archived(query) else [CONTENT_STATE],
     })
     try:
-        found = await run_record_query(
+        return await run_record_query(
             state["graph_provider"], context, others, apps=apps, correlation_id=correlation_id,
             user_id=knowledge_user_id_of(state), people_and_companies=people_and_companies, attributes=attributes,
             anchor=anchor, deadline_seconds=deadline - clock.monotonic(), pointers=False,
         )
     except (EntityAccessError, QueryNotRunnable):  # advice: it never turns a finished count into a failed lookup
-        logger.warning("record query %s states left out: did not run", correlation_id)
+        logger.warning("record query %s count by %s of what is left out: did not run", correlation_id, by)
+        return None
+
+
+async def _open_left_out(
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, **run: Any,  # noqa: ANN401
+) -> tuple[str, frozenset[str] | None]:
+    """How many records meet the question's other conditions in a state of work not done that it leaves out
+    (``_states_left_out``). With them, those records: None where the count may rest on more."""
+    asked = next((c for c in query.where if _states_left_out(c)), None)
+    if asked is None:
+        return "", frozenset()
+    found = await _count_with(state, context, query, result, instead_of=asked, by=STATE_CATEGORY, top=len(_NOT_DONE),
+                              condition={"field": STATE_CATEGORY, "in": _states_left_out(asked)}, **run)
+    if found is None or not found.groups:
         return "", frozenset()
     counts = [f"{count_text(g.count, complete=not found.approximate)} {g.key}" for g in found.groups]
-    if not counts:
-        return "", frozenset()
     return OPEN_LEFT_OUT.format(counts=", ".join(counts)), None if found.told_ids is None else found.matched_ids
+
+
+def _asks_for_all_issues(cond: Condition) -> bool:
+    """Whether ``cond`` names the type ISSUE, alone or with the sub-issues, as a question for all issues does."""
+    if not isinstance(cond, FieldCondition) or cond.field != "item_type":
+        return False
+    named = {re.sub(r"[\s-]+", "_", value.strip()).upper() for value in cond.in_ or ()}
+    return ItemType.ISSUE.value in named and named <= {ItemType.ISSUE.value, ItemType.SUB_ISSUE.value}
+
+
+async def _issues_left_out(
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, **run: Any,  # noqa: ANN401
+) -> tuple[str, frozenset[str] | None]:
+    """How many tickets of other types meet the other conditions of a question that reads as asking for all issues
+    (``_asks_for_all_issues``): every ticket, less those it matched. With them, those records, as ``_open_left_out``."""
+    asked = next((c for c in query.where if _asks_for_all_issues(c)), None)
+    if asked is None:
+        return "", frozenset()
+    found = await _count_with(state, context, query, result, instead_of=asked, by="item_type", top=MAX_GROUPS,
+                              condition={"field": "record_type", "in": [RecordType.TICKET.value]}, **run)
+    left = 0 if found is None else found.total - result.total
+    if found is None or left <= 0:
+        return "", frozenset()
+    matched = {value.strip().upper() for value in asked.in_ or ()}
+    others = [g for g in found.groups if g.key.upper() not in matched][:_KINDS_NAMED]
+    counts = [f"{g.count} {g.key}" for g in others]
+    if rest := left - sum(g.count for g in others):
+        counts.append(f"{rest} of {'another or ' if others else ''}no type")
+    return (ISSUES_LEFT_OUT.format(n=count_text(left, complete=not found.approximate), counts=", ".join(counts)),
+            None if found.told_ids is None else found.matched_ids)
 
 
 def _names_by_id(conditions: list[Any]) -> bool:
@@ -1371,7 +1417,7 @@ def render(
     query: RecordQuery, result: RecordQueryResult, *, shortener: Any = None,  # noqa: ANN401
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "", people: Mapping[str, str] | None = None,
     recall: RecallCheck | None = None, possible: list[dict[str, Any]] | None = None,
-    judged: JudgeOutcome | None = None, caller_note: str = "", left_out: str = "", attribute_lines: list[str] | None = None,
+    judged: JudgeOutcome | None = None, caller_note: str = "", left_out: Sequence[str] = (), attribute_lines: list[str] | None = None,
     attributes: attr.AttributeBinding | None = None, anchor: TimeAnchor | None = None, list_offer: str = "",
 ) -> str:
     """Totals first, then what was computed, then a page of rows to cite. ``list_offer`` stands last: a reply cut to size
@@ -1385,8 +1431,7 @@ def render(
     else:
         lines = [NO_MATCHES_MSG] if not result.total and not result.approximate and not result.not_exact else []
         lines += [f"Total: {total} matching records you can open" + _total_note(result, exact)]
-    if left_out:
-        lines.append(left_out)
+    lines += left_out
     if kinds := _of_kinds(query, result, "total"):
         lines.append(f"By type{kinds}.")
     unsearchable = result.no_searchable_text

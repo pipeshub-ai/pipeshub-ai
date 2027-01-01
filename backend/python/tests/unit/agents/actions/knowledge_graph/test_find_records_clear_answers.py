@@ -220,6 +220,70 @@ class TestOpenIsMoreThanTheStateOpen:
         assert 'everyday "open" (not done) is not_started, in_progress, open together' in op.work_guide()
 
 
+class TestIssuesAreMoreThanTheTypeIssue:
+    """People call every ticket an issue; a tracker stores ISSUE only for those without a type of their own."""
+
+    @staticmethod
+    def tracker(**types: int) -> Graph:
+        g = Graph()
+        for kind, n in (types or {"ISSUE": 2, "SUB_ISSUE": 4, "BUG": 1}).items():
+            for i in range(n):
+                g.add(Node(f"{kind}-{i}", f"{kind} {i}", item_type=kind, people=[(ASSIGNED, "ann" if i else "bob")]))
+        g.add(Node("doc", "a page", record_type="CONFLUENCE_PAGE", state=None))
+        g.add(Node("hidden", "not for the asker", item_type="BUG", people=[(ASSIGNED, "bob")]), readable=False)
+        return g
+
+    async def test_the_type_issue_alone_says_how_many_other_tickets_there_are(self, ask: Asker) -> None:
+        lines = (await ask(self.tracker(), field("item_type", "ISSUE"), limit=0)).splitlines()
+        assert lines[:2] == ["Total: 2 matching records you can open (exact)",
+                             policy.ISSUES_LEFT_OUT.format(n=5, counts="4 SUB_ISSUE, 1 BUG")]
+
+    @pytest.mark.parametrize(("named", "left", "counts"), [
+        (("ISSUE", "SUB_ISSUE"), 1, "1 BUG"), (("issue", "sub_issue"), 1, "1 BUG"),
+        (("ISSUE", "sub-issue"), 5, "4 SUB_ISSUE, 1 BUG"),  # a value no ticket holds as written: it matched no sub-issue
+    ])
+    async def test_naming_the_sub_issues_too_still_says_what_is_left_out(
+        self, ask: Asker, named: tuple[str, ...], left: int, counts: str,
+    ) -> None:
+        text = await ask(self.tracker(), field("item_type", *named))
+        assert policy.ISSUES_LEFT_OUT.format(n=left, counts=counts) in text.splitlines()
+
+    async def test_the_count_keeps_to_the_other_conditions(self, ask: Asker) -> None:
+        text = await ask(self.tracker(), field("item_type", "ISSUE"), {"person": {"role": "assignee", "ids": ["bob"]}})
+        assert policy.ISSUES_LEFT_OUT.format(n=2, counts="1 BUG, 1 SUB_ISSUE") in text.splitlines()
+
+    async def test_a_zero_says_it_too_and_counts_the_tickets_without_a_type(self, ask: Asker) -> None:
+        g = self.tracker(TASK=2)
+        g.add(Node("plain", "no type"))
+        lines = (await ask(g, field("item_type", "ISSUE"), limit=0)).splitlines()
+        assert lines[1:3] == ["Total: 0 matching records you can open (exact)",
+                              policy.ISSUES_LEFT_OUT.format(n=3, counts="2 TASK, 1 of another or no type")]
+
+    async def test_more_types_than_the_line_names_are_added_up(self, ask: Asker) -> None:
+        g = self.tracker(ISSUE=1, SUB_ISSUE=6, FEATURE=5, BUG=4, TEST=3, TASK=2, STORY=1)
+        text = await ask(g, field("item_type", "ISSUE"))
+        counts = "6 SUB_ISSUE, 5 FEATURE, 4 BUG, 3 TEST, 3 of another or no type"
+        assert policy.ISSUES_LEFT_OUT.format(n=21, counts=counts) in text.splitlines()
+
+    async def test_it_stands_beside_the_states_left_out(self, ask: Asker) -> None:
+        g = self.tracker()
+        g.add(Node("new", "not started", item_type="ISSUE", state="not_started"))
+        text = await ask(g, field("item_type", "ISSUE"), field("state_category", "open"))
+        assert text.splitlines()[1:3] == [policy.OPEN_LEFT_OUT.format(counts="1 not_started"),
+                                          policy.ISSUES_LEFT_OUT.format(n=5, counts="4 SUB_ISSUE, 1 BUG")]
+
+    @pytest.mark.parametrize("types", [("BUG",), ("SUB_ISSUE",), ("ISSUE", "BUG"), ("STORY", "TASK")])
+    async def test_a_question_about_certain_types_reads_the_store_once_and_says_nothing(
+        self, ask: Asker, types: tuple[str, ...],
+    ) -> None:
+        g = self.tracker()
+        _, text = await ask.once(g, where=[field("item_type", *types)])
+        assert "Left out" not in text and g.calls.count("scan") == 1
+
+    async def test_a_tracker_with_no_other_type_says_nothing(self, ask: Asker) -> None:
+        assert "Left out" not in await ask(self.tracker(ISSUE=3), field("item_type", "ISSUE"))
+
+
 def uid(name: str) -> str:
     """The id of the record or container ``name``, as every writer gives one."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))

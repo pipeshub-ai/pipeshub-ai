@@ -68,6 +68,13 @@ PERSON_NOT_MEMBER_ZERO = ("Person {person_id} is not a member's id, and this que
 # started. Said when a question names some of those states and reads as asking for all; counts of records the asker can open.
 OPEN_LEFT_OUT = 'Left out: {counts} (not done either: for everyday "open" ask for not_started, in_progress and open together).'
 
+# --- types of tickets -------------------------------------------------------------------------------------------------
+
+# People call every ticket of a tracker an issue; the stored type ISSUE holds only those their source gave no other type.
+# Said when a question names that type and reads as asking for all; counts of records the asker can open.
+ISSUES_LEFT_OUT = ('Left out: {n} more tickets of other types ({counts}). The type ISSUE holds only tickets whose source gives '
+                   'them no other type: for everyday "issues" ask without item_type.')
+
 # --- links ------------------------------------------------------------------------------------------------------------
 
 # The row read and the scan match a link of a relation in either direction, so the number counts both sides: the
@@ -195,6 +202,7 @@ __all__ = [
     "HIERARCHY_GUIDE",
     "INSIDE_NOT_OFFERED_MSG",
     "INSIDE_ZERO_GUARD",
+    "ISSUES_LEFT_OUT",
     "LINKED_ZERO_GUARD",
     "MAX_GROUP_KEYS",
     "MAX_ZERO_GUARD_ROOTS",
