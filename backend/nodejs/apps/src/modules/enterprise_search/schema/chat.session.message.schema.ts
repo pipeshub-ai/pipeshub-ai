@@ -285,7 +285,7 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     // A durable run's answer (P2.5a): the turn's confidentiality label. It names
     // records and live items, so it is never read unless asked for by name.
     label: { type: Schema.Types.Mixed, select: false },
-    // Memory v2: this answer drew on nothing and may be served as the assistant's words (`markAnswerServable`).
+    // Memory v2: this answer rested on its person's own words alone and may be served as the assistant's words (`markAnswerServable`).
     memoryServable: { type: Schema.Types.Mixed, select: false },
     citations: [messageCitationSchema],
     confidence: { type: String, enum: CONFIDENCE_LEVELS },

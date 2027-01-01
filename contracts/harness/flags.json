@@ -1167,9 +1167,10 @@
       "default": false,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start under PIPESHUB_HARDENED (InvalidEnvFlagError, naming the flag) and otherwise reads as the default, off, with a warning",
       "changedBy": "operator (the Node API's environment)",
-      "gates": "the person's earlier answers as memory (memory v2, answer passages), with HARNESS_MEMORY_PACKET on: Node marks each run's answer that drew on nothing (a complete, first-party label with no record and no memory, no unnamed read in the conversation, no memory anywhere in it, a conversation its person's alone) at the run's end, the packet's gate serves recall_memories such a marked answer as the assistant's words, and Node names memory_packet_answers on its claims, under which a worker's recall_memories searches both speakers. The pushed packet never carries an answer. Off, or with HARNESS_MEMORY_PACKET off, no answer is marked or served and the worker searches the person's words only",
+      "gates": "the person's earlier answers as memory (memory v2, answer passages), with HARNESS_MEMORY_PACKET on: Node marks each run's answer that rests on the person's own words alone (a complete, first-party label with no record and only `passage:` references, no unnamed read in the conversation, a conversation its person's alone) at the run's end, pinned to every row ahead of it in its conversation (admission keeps the question's on the run), the packet's gate serves recall_memories such a marked answer as the assistant's words while every reference still passes for the reader and no row ahead of it has changed, and Node names memory_packet_answers on its claims, under which a worker's recall_memories searches both speakers. The pushed packet never carries an answer. Off, or with HARNESS_MEMORY_PACKET off, no answer is marked or served and the worker searches the person's words only",
       "readers": {
         "node": [
+          "backend/nodejs/apps/src/libs/repositories/agent-harness/run-admission-store/answer-history.ts",
           "backend/nodejs/apps/src/modules/agent-harness/binders/execution.ts",
           "backend/nodejs/apps/src/modules/agent-harness/transport/internal-routes.ts"
         ]

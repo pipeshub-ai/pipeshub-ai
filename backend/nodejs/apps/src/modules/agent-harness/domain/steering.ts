@@ -350,6 +350,8 @@ export function workerRun(run: HarnessRun): HarnessRun {
     withheldKey: _withheldKey,
     // Node's conversation writers store it on the turn's rows.
     sourcesGiven: _sourcesGiven,
+    // Node's answer marker compares it at the run's end; the worker never reads it.
+    answerHistory: _answerHistory,
     ...rest
   } = run;
   // The fields an edition records are the model gateway's; the worker folds its own.

@@ -465,6 +465,39 @@ for (const bin of pgBins()) {
             ).rows[0]?.n ?? 0,
           );
 
+        it("memory v2 answer marks: admission keeps the question's rows ahead on the run it stores, only while answers are served", async () => {
+          const seeded = async () => {
+            const t = h.newTenant();
+            const opened = await inOrg(t.orgId, () =>
+              getConversationRepository().openSession(
+                { orgId: t.orgId, userId: t.actorId, initiator: t.actorId, title: 'c', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', harnessVersion: 'durable-v1' },
+                { messageType: 'user_query', content: 'my flight is AI-101', createdAt: new Date(), updatedAt: new Date() },
+              ),
+            );
+            await inOrg(t.orgId, () =>
+              getConversationRepository().appendMessages(opened._id, t.orgId, [
+                { messageType: 'bot_response', content: 'Noted.', createdAt: new Date(), updatedAt: new Date() } as never,
+              ]),
+            );
+            return { ...t, sessionId: opened._id };
+          };
+          const off = await seeded();
+          const unkept = await h.admit(off);
+          expect(await runRow(off.orgId, unkept.run.runId)).to.not.have.property('answerHistory');
+          const on = await seeded();
+          process.env.HARNESS_MEMORY_PACKET_ANSWERS = 'true';
+          try {
+            const { run } = await h.admit(on);
+            const [now] = await inOrg(on.orgId, () => getConversationRepository().historyRevisions(on.orgId, [run.userMessageKey]));
+            expect(now).to.deep.include({ rows: 2, live: 2 });
+            // In the run's own document from the unit that stored the question, so a claim reads it.
+            expect((await runRow(on.orgId, run.runId))?.['answerHistory']).to.deep.equal({ rows: now!.rows, live: now!.live, revs: now!.revs });
+            expect((await h.claim(run)).answerHistory).to.deep.equal({ rows: now!.rows, live: now!.live, revs: now!.revs });
+          } finally {
+            delete process.env.HARNESS_MEMORY_PACKET_ANSWERS;
+          }
+        });
+
         it('of claimers racing for one queued run exactly one wins; the others are refused', async () => {
           const { run } = await h.admit();
           const outcomes = await Promise.allSettled(

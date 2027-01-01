@@ -16,6 +16,7 @@ import { describeMemoryServeGateContract } from './contract/memory-serve-gate.co
 import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
+import { describeAnswerOwnWordsContract } from './contract/memory-answers-own-words.contract';
 import { PgPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/pg';
 import { PgMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/pg';
 import { BrokerTopic } from '../../src/libs/types/messaging.types';
@@ -345,6 +346,7 @@ const shareAsEdition = (orgId: string, sessionId: string, share: { userId: strin
           }),
       };
       describeMemoryPartsContract(partsFixture);
+      describeAnswerOwnWordsContract(partsFixture);
       describePartRegistryContract(partsFixture);
     });
 

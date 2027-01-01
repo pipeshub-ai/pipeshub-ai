@@ -143,6 +143,9 @@ class Passage:
     said_at_ms: int
     # ``typed`` or ``unknown`` (the entry point sends no paste marks).
     origin: str
+    # An answer's: the ``passage:`` references its label names. A run given the answer names them too, so its own
+    # answer rests on them flat (ADR-MEM-06 E4: the gate never walks from answer to answer).
+    rests_on: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

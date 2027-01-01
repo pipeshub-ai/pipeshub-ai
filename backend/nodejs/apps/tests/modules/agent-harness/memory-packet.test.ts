@@ -114,7 +114,8 @@ describe('MemoryPacketService: the pre-run packet is served only what the reader
     run: { agentKey?: string; owner?: string; ownerPublished?: boolean; requires?: { features: string[] } } = {},
   ): MemoryPacketService => {
     const gate = new MemoryServeGate({
-      conversations,
+      // Answers are not served here: the rows-ahead read is never made.
+      conversations: { ...conversations, historyRevisions: async () => { throw new Error('not read without answers'); } },
       settings: { read: async () => policy },
       personal: { memoryOff: async () => false },
       // The real rule, with no opt-in recorded: only the agent's owner reads the person's memory.

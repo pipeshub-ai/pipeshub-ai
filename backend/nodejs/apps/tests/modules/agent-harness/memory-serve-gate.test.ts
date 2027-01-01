@@ -34,6 +34,11 @@ class Store {
   reads = 0;
   failing = false;
 
+  // No item here is an answer the call may serve: the gate never asks for the rows ahead.
+  async historyRevisions(): Promise<never[]> {
+    throw new Error('not read for kept memories');
+  }
+
   chat(c: Chat): this {
     this.chats.set(c.sessionId, c);
     return this;

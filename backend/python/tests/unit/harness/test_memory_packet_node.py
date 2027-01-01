@@ -382,3 +382,39 @@ async def test_np11_a_permitted_answer_reaches_the_model_through_recall_memories
     assert ANSWER_RULE in result
     # The answer's reference joins the run's label: an answer made of it is never served again.
     assert [entry["skill"] for entry in labels] == [f"memory:passage:{KEY}:0-{len(said)}"]
+
+
+async def test_np12_an_answer_brings_the_passages_it_rested_on_into_the_run_s_label_flat() -> None:
+    """AS2, no recursion: a run given an answer names the answer's reference and every ``passage:`` reference its label
+    named (``restsOn``), so its own answer rests on them directly and erasing any withdraws it too."""
+    from harness_core.memories.passage_recall import PassageRecall
+    from harness_core.memories.recall_tool import RecallMemoriesTool
+
+    said = "Your sister is called Mira."
+    rested = [f"passage:{'c' * 64}:0-24", f"passage:{'d' * 64}:3-9"]
+    search = _Search(SearchAnswer(SearchOutcome.RESULTS, (), _found((0, len(said)))))
+
+    async def factory() -> Any:  # noqa: ANN401
+        return search
+
+    def tool_for(*answers: object) -> tuple[RecallMemoriesTool, list[dict[str, Any]]]:
+        recall = PassageRecall(
+            NodePacketHost(Route(*answers), via="tool"),  # type: ignore[arg-type]
+            IndexPacketSearch(factory, org_id="org-1", actor_id="alice", logger=LOG._logger,  # type: ignore[attr-defined]
+                              speakers=("user", "assistant")),
+            log=LOG,
+        )
+        labels: list[dict[str, Any]] = []
+        return RecallMemoriesTool(None, labels, passages=recall, given=set()), labels
+
+    probe = {"outcome": "checked", "seq": 3, "parts": []}
+    tool, labels = tool_for(probe, {"outcome": "checked", "seq": 3,
+                                    "parts": [_part(said, speaker="assistant", restsOn=[*rested, rested[0]])]})
+    assert (await tool.execute(query="sister")).success
+    assert [entry["skill"] for entry in labels] == [f"memory:passage:{KEY}:0-{len(said)}", *(f"memory:{r}" for r in rested)]
+    assert all(entry["label"] == {"complete": True, "sources": []} for entry in labels)
+    # A malformed list is an invalid answer, never a part served with nothing it rests on.
+    for bad in (["mem-1"], "passage:x:0-1", [7]):
+        with pytest.raises(PacketUnavailable):
+            await NodePacketHost(Route({"outcome": "checked", "seq": 1, "parts": [_part("hi", restsOn=bad)]})).serve(  # type: ignore[arg-type]
+                [PacketCandidate(KEY, 0, 2)])

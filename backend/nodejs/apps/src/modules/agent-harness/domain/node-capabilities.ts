@@ -203,7 +203,7 @@ export const MEMORY_PACKET_FEATURE = 'memory_packet';
 
 /**
  * Named beside `MEMORY_PACKET_FEATURE` only while `HARNESS_MEMORY_PACKET_ANSWERS` is on: the gate then also serves
- * `recall_memories` the person's answers that drew on nothing, so the worker's tool searches both speakers. Without it
+ * `recall_memories` the person's answers that rest on their own words alone, so the worker's tool searches both speakers. Without it
  * the worker searches the person's words only, and no answer the gate would refuse takes a candidate's place.
  */
 export const MEMORY_PACKET_ANSWERS_FEATURE = 'memory_packet_answers';

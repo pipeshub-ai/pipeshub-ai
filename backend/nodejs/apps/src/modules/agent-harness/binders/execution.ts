@@ -386,6 +386,8 @@ function bindMemories(
                 orgId,
                 messageIds,
               ),
+            historyRevisions: (orgId, messageIds) =>
+              getConversationRepository().historyRevisions(orgId, messageIds),
           },
           settings,
           personal: choices,
@@ -441,12 +443,21 @@ function bindMemories(
               ),
             threadTextReached: (orgId, sessionId) =>
               getConversationRepository().threadTextReached(orgId, sessionId),
-            markAnswerServable: (orgId, sessionId, runId, question) =>
+            findAnswers: (sessionId, orgId, questionIds) =>
+              getConversationRepository().findAnswers(
+                sessionId,
+                orgId,
+                questionIds,
+              ),
+            historyRevisions: (orgId, messageIds) =>
+              getConversationRepository().historyRevisions(orgId, messageIds),
+            markAnswerServable: (orgId, sessionId, runId, question, answer) =>
               getConversationRepository().markAnswerServable(
                 orgId,
                 sessionId,
                 runId,
                 question,
+                answer,
               ),
           },
           ...(logger !== undefined ? { logger } : {}),

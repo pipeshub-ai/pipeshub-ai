@@ -107,15 +107,18 @@ class NodePacketHost:
             part = parts.get(candidate.content_key)
             if part is None:
                 continue
-            text, said_at = part.get("text"), part.get("saidAt")
-            if not isinstance(text, str) or type(said_at) is not int:
+            text, said_at, rests_on = part.get("text"), part.get("saidAt"), part.get("restsOn", [])
+            if (
+                not isinstance(text, str) or type(said_at) is not int or not isinstance(rests_on, list)
+                or not all(isinstance(ref, str) and PacketCandidate.of_ref(ref) is not None for ref in rests_on)
+            ):
                 raise PacketUnavailable("invalid packet answer from Node")
             # Only a passage the index would write for these words: a stale or forged span is never cut.
             if (candidate.start, candidate.end) not in _spans(text):
                 continue
             served.append(Passage(
                 candidate, text[candidate.start:candidate.end], str(part.get("speaker") or ""), said_at,
-                str(part.get("origin") or "unknown"),
+                str(part.get("origin") or "unknown"), tuple(cast("list[str]", rests_on)),
             ))
         return served
 

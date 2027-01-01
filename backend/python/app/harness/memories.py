@@ -46,7 +46,7 @@ MEMORY_UNAVAILABLE_NOTICE = "memory_unavailable_notice"
 # A Node that serves the pre-run memory packet's gate names this on its claims (memory v2 B1); a worker pushes none
 # under any other.
 MEMORY_PACKET = "memory_packet"
-# Named with it when the gate also serves the person's answers that drew on nothing: the packet then searches both.
+# Named with it when the gate also serves the person's answers that rest on their own words alone: the packet then searches both.
 MEMORY_PACKET_ANSWERS = "memory_packet_answers"
 # A Node whose deployment turned the standing layer's rule on names this (memory v2 F): the worker keeps nothing from
 # quoted text, no directive the person did not type, and shows the after-turn pass only the typed text.

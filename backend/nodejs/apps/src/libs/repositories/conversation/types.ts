@@ -1083,6 +1083,22 @@ export interface AnswerQuestionRef {
   contentRev: number;
 }
 
+/**
+ * A fingerprint of the rows of a message's conversation ahead of it (`seq` below its own): how many there are, how many
+ * are not removed, and the sum of their content revisions. It moves when and only when a row ahead is rewritten
+ * (`contentRev` only rises), retired or deleted, never for a later row, feedback or a mark (memory v2, answer marks).
+ */
+export interface HistoryRevisions {
+  rows: number;
+  live: number;
+  revs: number;
+}
+
+/** A message's `HistoryRevisions`, as `historyRevisions` reads it. */
+export interface MessageHistoryRevisions extends HistoryRevisions {
+  messageId: string;
+}
+
 /** A message's current version and the state of its conversation, as one batched read gives them. */
 export interface PartVersionDto {
   messageId: string;
@@ -2001,16 +2017,30 @@ export interface ConversationRepository {
    */
   threadTextReached(orgId: string, sessionId: string): Promise<boolean>;
   /**
-   * Memory v2, answer passages: marks the live answer of `runId` in `sessionId` as one memory may serve as the
-   * assistant's words, pinned to its content revision now (a later rewrite leaves the mark naming an older text) and
-   * to the question it answers. False when no live answer of that run exists.
+   * Memory v2, answer passages: marks the live answer `answer.messageId` of `runId` in `sessionId` as one memory may
+   * serve as the assistant's words, pinned to its content revision now (a later rewrite leaves the mark naming an
+   * older text), to the question it answers, and to `answer.history` as the caller read it (never recomputed here: a
+   * change between that read and this write must make the mark differ from the present). False when no live answer of
+   * that run has that id.
    */
   markAnswerServable(
     orgId: string,
     sessionId: string,
     runId: string,
     question: AnswerQuestionRef,
+    answer: { messageId: string; history: HistoryRevisions },
   ): Promise<boolean>;
+  /**
+   * Each message's `HistoryRevisions`, in one batched read from the primary (counts only, never text). A message the
+   * org does not hold, a malformed id, one with no `seq`, or one whose conversation holds a row with no `seq` (its place
+   * in the order is unknown) is left out: the caller reads it as unknown. `tx`: inside
+   * the caller's unit, which sees its own writes (admission reads the question it just stored).
+   */
+  historyRevisions(
+    orgId: string,
+    messageIds: readonly string[],
+    tx?: Tx,
+  ): Promise<MessageHistoryRevisions[]>;
   /**
    * The state `currentPartVersions` gives with each message, for conversations by id: so a conversation with no live
    * message still says who can read it. A conversation the org does not hold is left out. Read from the primary.

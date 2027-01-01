@@ -109683,6 +109683,11 @@ paths:
                         speaker: { type: string, enum: [user, assistant] }
                         saidAt: { type: integer, description: "When it was said, epoch milliseconds" }
                         origin: { type: string, enum: [typed, unknown] }
+                        restsOn:
+                          type: array
+                          maxItems: 500
+                          description: "An answer's (via tool only): the `passage:` references its label names, each checked by the gate in this call. The run it is served into names them too."
+                          items: { type: string }
         '400': { description: Invalid request }
         '401': { description: Missing or invalid attempt token }
         '404': { description: "Run not found, or this Node does not serve the memory packet (no route)" }

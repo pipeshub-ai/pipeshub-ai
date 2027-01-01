@@ -38,6 +38,7 @@ import { describeMemoryServeGateContract } from './contract/memory-serve-gate.co
 import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
+import { describeAnswerOwnWordsContract } from './contract/memory-answers-own-words.contract';
 import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
 import { MongoMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/mongo';
 import { MongoOutboxRepository } from '../../src/libs/repositories/outbox/mongo';
@@ -290,6 +291,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     },
   };
   describeMemoryPartsContract(partsFixture);
+  describeAnswerOwnWordsContract(partsFixture);
   describePartRegistryContract(partsFixture);
 
   it('an edit says who wrote the new text on a row whose stored metadata is null', async () => {
@@ -1636,6 +1638,43 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     });
   }
 
+  it('memory v2: historyRevisions leaves out a row with no seq and every anchor of its conversation, and reads 50 anchors in one aggregate', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const asOrg = <T>(fn: () => Promise<T>): Promise<T> =>
+      runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn);
+    const chat = (first: string) =>
+      repo.openSession(
+        { orgId: org, userId: user, initiator: user, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' },
+        { messageType: 'user_query', content: first, createdAt: new Date(), updatedAt: new Date() },
+      );
+    const { ids, unplacedChat, placed } = await asOrg(async () => {
+      const full = await chat('start');
+      const rows = await repo.appendMessages(
+        full._id,
+        org,
+        Array.from({ length: 49 }, (_, i) => ({ messageType: 'user_query', content: `m${i}`, createdAt: new Date(), updatedAt: new Date() })) as never,
+      );
+      const other = await chat('elsewhere');
+      const [later] = await repo.appendMessages(other._id, org, [{ messageType: 'user_query', content: 'later', createdAt: new Date(), updatedAt: new Date() }] as never);
+      return { ids: rows.map((r) => r._id), unplacedChat: other._id, placed: later!._id };
+    });
+    const unseq = new mongoose.Types.ObjectId();
+    // row-writer-exempt: a row no writer can store any more (no seq), to pin that the read leaves it out
+    await ChatSessionMessage.collection.insertOne({ _id: unseq, sessionId: new mongoose.Types.ObjectId(unplacedChat), orgId: new mongoose.Types.ObjectId(org), messageType: 'user_query', content: 'old' });
+    const aggregate = sinon.spy(ChatSessionMessage, 'aggregate');
+    try {
+      const read = await repo.historyRevisions(org, [...ids, unseq.toHexString(), placed]);
+      expect(aggregate.callCount).to.equal(1);
+      // Its place in the order is unknown, so a numbered row of its conversation is unknown too: never counted around it.
+      expect(read.map((r) => r.messageId)).to.have.members(ids);
+      expect(read.find((r) => r.messageId === ids[48])?.rows).to.equal(49);
+    } finally {
+      aggregate.restore();
+    }
+  });
+
   it("memory v2: an answer another run rewrote with the same words while it was being marked is not marked (review of #9236)", async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
@@ -1665,7 +1704,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       return query;
     }) as never);
     try {
-      expect(await asOrg(() => repo.markAnswerServable(org, session, 'run-a', { messageId: answer, contentRev: 0 }))).to.equal(false);
+      expect(await asOrg(() => repo.markAnswerServable(org, session, 'run-a', { messageId: answer, contentRev: 0 }, { messageId: answer, history: { rows: 0, live: 0, revs: 0 } }))).to.equal(false);
     } finally {
       findOne.restore();
     }

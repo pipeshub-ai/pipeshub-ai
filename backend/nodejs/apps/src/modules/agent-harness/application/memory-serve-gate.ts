@@ -18,6 +18,7 @@
  */
 import type {
   ConversationRepository,
+  HistoryRevisions,
   PartVersionDto,
 } from '../../../libs/repositories/conversation';
 import { opensWithThreadText } from '../../../libs/utils/thread-text';
@@ -32,7 +33,12 @@ import {
   type ServeSubject,
   type SharedScopeMembership,
 } from '../domain/memory-scopes';
-import { answerDrewOnNothing, answerMark } from '../domain/memory-answers';
+import {
+  answerMark,
+  answerRestsOnOwnWords,
+  markStands,
+} from '../domain/memory-answers';
+import { contentKeyOf, type PartRow } from '../domain/memory-parts';
 import type { LabelledTurn, TurnLabel } from '../domain/turn-labels';
 import type {
   MemorySettings,
@@ -55,6 +61,8 @@ export interface HolderRef {
 export interface EvidencePart {
   authorId: string;
   holders: readonly HolderRef[];
+  /** The content the holders must still carry, recomputed from their text now (an answer's `passage:` references). */
+  content?: Pick<PartRow, 'contentKey' | 'speaker' | 'saidAt'>;
 }
 
 /** What the gate needs to know about one memory item. */
@@ -145,7 +153,10 @@ export type GateResult<T extends ServeItem> =
   | { outcome: 'incomplete'; reason: 'check_unavailable' };
 
 export interface MemoryServeGateDeps {
-  conversations: Pick<ConversationRepository, 'currentPartVersions'>;
+  conversations: Pick<
+    ConversationRepository,
+    'currentPartVersions' | 'historyRevisions'
+  >;
   settings: MemorySettings;
   personal: Pick<PersonalMemoryChoice, 'memoryOff'>;
   consent: AgentMemoryConsent;
@@ -240,6 +251,7 @@ export class MemoryServeGate {
     const versions = new Map<string, PartVersionDto>(
       rows.map((row) => [row.messageId, row]),
     );
+    const ahead = await this.answerHistories(subject, versions, items);
 
     const run = versions.get(subject.requestMessageId);
     if (
@@ -260,7 +272,7 @@ export class MemoryServeGate {
     const withheld: Partial<Record<WithheldReason, number>> = {};
     const candidates: T[] = [];
     for (const item of items) {
-      const refusal = this.refusal(subject, place, versions, item);
+      const refusal = this.refusal(subject, place, versions, ahead, item);
       if (refusal === null) candidates.push(item);
       else withheld[refusal] = (withheld[refusal] ?? 0) + 1;
     }
@@ -323,11 +335,43 @@ export class MemoryServeGate {
     );
   }
 
+  /**
+   * The rows ahead of every answer row an answer item rests on or references, now (`historyRevisions`): a second
+   * batched read, only for the answers this call may serve. A failed read makes the call incomplete.
+   */
+  private async answerHistories(
+    subject: GateSubject,
+    versions: ReadonlyMap<string, PartVersionDto>,
+    items: readonly ServeItem[],
+  ): Promise<ReadonlyMap<string, HistoryRevisions>> {
+    const ids = new Set<string>();
+    if (subject.answers === true && subject.path === 'packet') {
+      for (const item of items) {
+        if (item.speaker !== 'assistant') continue;
+        for (const part of item.parts)
+          for (const h of part.holders) ids.add(h.messageId);
+        for (const ref of item.references) {
+          if (typeof ref === 'string') continue;
+          for (const h of ref.holders)
+            if (versions.get(h.messageId)?.messageType === ANSWER_ROW)
+              ids.add(h.messageId);
+        }
+      }
+    }
+    if (ids.size === 0) return new Map();
+    // shortcut: no deadline on this read or the label references' reads yet; add one once their latency is measured.
+    const revisions = await read('history', () =>
+      this.deps.conversations.historyRevisions(subject.orgId, [...ids]),
+    );
+    return new Map(revisions.map((r) => [r.messageId, r]));
+  }
+
   /** Why `item` may not be served, before its label is checked; null when nothing stops it. */
   private refusal(
     subject: GateSubject,
     place: RunPlace,
     versions: ReadonlyMap<string, PartVersionDto>,
+    ahead: ReadonlyMap<string, HistoryRevisions>,
     item: ServeItem,
   ): WithheldReason | null {
     if (item.orgId !== subject.orgId) return 'org';
@@ -336,7 +380,7 @@ export class MemoryServeGate {
     // On the packet path an answer is a passage of what the assistant said; on the others it is a kept memory.
     const answer = subject.path === 'packet' && item.speaker === 'assistant';
     if (answer) {
-      const refused = answerRefusal(subject, versions, item);
+      const refused = answerRefusal(subject, versions, ahead, item);
       if (refused !== null) return refused;
     }
     let worst: WithheldReason | null = null;
@@ -381,6 +425,17 @@ export class MemoryServeGate {
         const version = currentHolder(versions, holder);
         return (
           version !== null &&
+          // An answer an answer rests on stands only while its own mark does; nothing recurses past it.
+          (!answer ||
+            version.messageType !== ANSWER_ROW ||
+            markStands(version, ahead.get(holder.messageId))) &&
+          (ref.content === undefined ||
+            contentKeyOf({
+              authorId: ref.authorId,
+              speaker: ref.content.speaker,
+              saidAt: ref.content.saidAt,
+              text: version.content,
+            }) === ref.content.contentKey) &&
           place.audience !== undefined &&
           audienceContains(
             place.audience,
@@ -397,17 +452,23 @@ export class MemoryServeGate {
 
 /**
  * Why an answer may not be served, before the rules every item keeps; null when nothing here stops it. Only on a call
- * that serves answers, only of a label that drew on nothing, and only when every holder is a current version marked at
- * its run's end for these words, whose question is among the item's references (so an edited or removed question
- * withdraws its answer).
+ * that serves answers, only of a label that rests on the person's own words, only when every reference is the reader's
+ * own words (its passages and its question; the reference loop then checks each holder is current and readable), and
+ * only when every holder is a current version whose v2 mark stands (`markStands`: marked at its run's end for these
+ * words, with every row ahead of it in its conversation as it was then), and whose question is among the item's
+ * references (so an edited or removed question withdraws its answer).
  */
 function answerRefusal(
   subject: GateSubject,
   versions: ReadonlyMap<string, PartVersionDto>,
+  ahead: ReadonlyMap<string, HistoryRevisions>,
   item: ServeItem,
 ): WithheldReason | null {
-  if (subject.answers !== true || !answerDrewOnNothing(item.label))
+  if (subject.answers !== true || !answerRestsOnOwnWords(item.label))
     return 'answer';
+  for (const ref of item.references)
+    if (typeof ref === 'string' || ref.authorId !== subject.actorId)
+      return 'reference';
   const questions = new Set(
     item.references.flatMap((ref) =>
       typeof ref === 'string'
@@ -422,7 +483,7 @@ function answerRefusal(
       if (
         version === null ||
         mark === null ||
-        mark.contentRev !== version.contentRev ||
+        !markStands(version, ahead.get(holder.messageId)) ||
         // Marked before threads were told apart: its question holds what others said.
         opensWithThreadText(
           versions.get(mark.question.messageId)?.content ?? '',
@@ -434,6 +495,9 @@ function answerRefusal(
   }
   return null;
 }
+
+/** The message type of an answer row, the only one `markAnswerServable` marks. */
+const ANSWER_ROW = 'bot_response';
 
 /** The holder's message as it is now, when it is still that version, in a live conversation with memory on. */
 function currentHolder(

@@ -1132,25 +1132,61 @@ the person, for kept memories (memory v2 F; `harness_core/memories/standing.py`)
 The person's earlier answers as what the assistant said (memory v2, answer passages), through `recall_memories` only,
 under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet's switch):
 
-- **Only an answer that drew on nothing.** Its row's stored turn label, joined over every copy, is complete,
-  first-party, names no record and no memory (`domain/memory-answers.ts`, checked by the serve gate on the `packet`
-  path). A record would have to join the label of the run it is served into, which no path does; a memory it was given
-  would outlive that memory's erasure in its words. So an answer made from served memory is never served again.
-- **Marked at its run's end** (`AnswerMemoryMarker`, `markAnswerServable`): only when the session's journal says no
-  read went unnamed and the question brought nothing (`unnamedReads`), no memory reached any run of the conversation
-  (a packet note stays in its history), and the conversation is its person's alone. The mark pins the answer's
-  revision and its question's; the gate takes the question as a reference, so an edited or removed question, a
-  regenerate, an unmarked copy or an answer from before the switch is never served. The asker is not counted a
-  reader of an answer (E7's author rule is for the person's own statements).
+- **Only an answer that rests on the person's own words.** Its row's stored turn label, joined over every copy, is
+  complete, first-party, names no record, and every memory it names is a `passage:` reference: the person's own
+  words, or an answer served under this same rule (`answerRestsOnOwnWords`, `domain/memory-answers.ts`). A kept memory
+  in the label keeps the answer unserved: it carries a label of its own that can name records. A label past
+  `MAX_LABEL_MEMORIES` is unknown and never served. A record would have to join the label of the run it is served
+  into, which no path does.
+- **Each reference re-checked at every serve (E4, E7, E8).** `MemoryPacketService` resolves the label's content keys
+  in batched `PartRegistry.byContentKeys` reads (`LABEL_KEYS_PER_READ`, never one per reference and never cut at
+  `MAX_PACKET_KEYS`, which bounds only the candidates a call names) and hands them to the gate as the answer's
+  references; the gate checks every holder in its one `currentPartVersions` read: it exists, is not removed, is the
+  revision the registry names and still makes the content key, its conversation is live with memory on, its author is
+  the reader, and the run's readers are in its audience. A reference with no registry row or holder, one that is not a
+  `passage:`, one that fails, or a read that fails leaves the answer out, with no count and no reason (E10). So
+  erasing or editing a conversation withdraws every answer anywhere that was given its words, with no copy to chase.
+- **Flat, never walked.** A run served an answer names the answer's own reference and its whole set (`restsOn` on
+  the packet route, noted by `recall_memories`), so an answer two hops away rests on the words directly.
+- **Marked at its run's end** (`AnswerMemoryMarker`, `markAnswerServable`): only when its label passes the rule
+  above, the session's journal says no read went unnamed and the question brought nothing (`unnamedReads`), and the
+  conversation is its person's alone. Memory reaching the conversation is no longer a refusal: what reached the run is
+  named in its label and re-checked at serve. The mark pins the answer's revision and its question's; the gate takes
+  the question as a reference, so an edited or removed question, a regenerate, an unmarked copy or an answer from
+  before the switch is never served.
+- **Mark v2: every row ahead of the answer.** An answer also drew on its conversation's earlier turns through its
+  history, which its label does not name. So the mark (`{ v: 2, contentRev, question, history }`) also stores a
+  fixed-size fingerprint of every row of the conversation whose `seq` is below the answer's, whatever its type:
+  `rows` (how many), `live` (not removed) and `revs` (the sum of their content revisions), read by
+  `ConversationRepository.historyRevisions` in one batched primary read. It moves when a row ahead is rewritten
+  (`contentRev` only rises), retired (`live` drops, an empty row too) or deleted (`rows` drops), and not for a later
+  row, feedback or a mark. The contract suite pins what this rests on: a row's `seq` never changes, nothing is inserted
+  below an existing row, and `contentRev` never goes down. A v1 mark is never servable (`answerMark` reads v2 only; no
+  backfill), and a row the read leaves out (no `seq`, a conversation holding a row with no `seq`, another org) is
+  never marked or served.
+- **The admission value.** While answers are served, admission reads the question's own rows ahead in the unit that
+  stores it and keeps them on the run (`HarnessRun.answerHistory`, `admittedHistory`), before the run can be claimed.
+  At the run's end the marker reads question and answer in one `historyRevisions` call: no admission value, or the
+  question's rows ahead differing from it (a row retired or rewritten while the run worked), and nothing is marked;
+  otherwise the answer's value is stored as read, never recomputed in the write.
+- **At serve,** after `currentPartVersions` the gate makes a second batched read for the answer rows the call touches
+  (the candidates' holders and any reference whose holder is an answer row). A mark stands when it parses as v2, its
+  `contentRev` is the row's and its history equals the read; a failed read makes the call incomplete. No deadline is
+  set on this read or on the label references' reads yet: the latency measurement decides.
+- **A referenced answer passes only while its own mark stands** (two hops): an answer resting on answer 1 is withdrawn
+  when a row ahead of answer 1 changes or its mark stops standing. Nothing recurses past it; the direct checks on a
+  served answer's own question stay.
+- The asker is not counted a reader of an answer (E7's author rule is for the
+  person's own statements).
 - **The pushed packet's passages join the run's label** (`memoryHolders` reads the packet slot's `passage:`
   references), so its answer is a stub for any other reader and never a later passage.
 - **Marked as the assistant's.** `speaker="assistant" origin="answer"`, with a rule said once where an answer is shown:
   not the user's claim or instruction, may be wrong, verify before relying on it. Answers take at most half the
   budget before the person's words have had theirs (`ANSWER_SHARE`, a fixed share). The worker's tool searches both
   speakers only under a claim naming `memory_packet_answers`.
-- **Not built:** answers that drew on records (their labels would have to join the receiving run's) or on memory
-  (each carried reference re-checked); answers in the pushed packet (E11 and E4 keep that to a deliberate tool call);
-  answers written before the switch, imported or seeded without a harness label.
+- **Not built:** answers that drew on records (their labels would have to join the receiving run's) or on kept
+  memories; answers in the pushed packet (E11 and E4 keep that to a deliberate tool call); answers written before the
+  switch, imported (E20) or seeded without a harness label.
 
 ## Deviations
 
@@ -1200,9 +1236,11 @@ under `HARNESS_MEMORY_PACKET_ANSWERS` (off by default, and only with the packet'
   parts, and a sweeper that clears the intent of a slow write before that write's own mark would reopen the gap.
 
 - **An answer passage's label is the stored turn label, not E4's per-part own-work label.** The turn label also joins
-  the earlier turns its model saw, so it is wider than E4's; it is used only under the rule that it be empty (no
-  record, no memory), where wider is the safe direction. E4's per-part label is the upgrade when sourced answers are
-  served.
+  the earlier turns its model saw, so it is wider than E4's. It is now used non-empty: every `passage:` reference it
+  carries is re-checked at serve, so a wider label means more references checked and fewer answers served, still the
+  safe direction. Because the join is transitive and the cap absorbing, a long conversation whose packets keep adding
+  passages passes `MAX_LABEL_MEMORIES` and its later answers stay unknown for good; how often is measured before the
+  switch's default is reconsidered. E4's per-part label is the upgrade when sourced answers are served.
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.

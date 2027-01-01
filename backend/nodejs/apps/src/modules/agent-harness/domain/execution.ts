@@ -3,6 +3,7 @@ import type { KeywordSearchBudget } from '../../../libs/validators/keyword-searc
 import type { Followup } from './followups';
 import type { RunTriggerContext } from './schedules';
 import type { TurnRole } from './session-roles';
+import type { HistoryRevisions } from '../../../libs/repositories/conversation';
 import type { SourcesGiven } from './sources-given';
 import type { JobBrief } from '../contracts/generated/ext/pipeshub/api/job-brief';
 import type { RunGates } from './run-gates';
@@ -160,6 +161,12 @@ export interface HarnessRun {
    * that used tools): the answer it writes is marked so (`earlierResults`). Absent otherwise.
    */
   earlierResults?: true;
+  /**
+   * Memory v2, answer marks: the rows ahead of the run's question as admission read them, in the unit that stored the
+   * question (`historyRevisions`). The run's end marks its answer only while the question's still read the same. Absent
+   * while answers are not served: such a run's answer is never marked.
+   */
+  answerHistory?: HistoryRevisions;
   /**
    * A run whose host pinned its earlier turns: the fields the host stores on the answer it writes (or the failure in
    * its place), and what the host's own answer fields are made from. Absent otherwise.

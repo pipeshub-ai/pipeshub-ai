@@ -107,6 +107,8 @@ import type {
   ConversationChange,
   ConversationChangeKind,
   AnswerQuestionRef,
+  HistoryRevisions,
+  MessageHistoryRevisions,
   PartVersionDto,
   SessionStateDto,
   ConversationStateDto,
@@ -4583,9 +4585,11 @@ export class PgConversationRepository
     sessionId: string,
     runId: string,
     question: AnswerQuestionRef,
+    answer: { messageId: string; history: HistoryRevisions },
   ): Promise<boolean> {
     const sid = oidOf(sessionId);
-    if (!sid || !oidOf(orgId)) return false;
+    const aid = oidOf(answer.messageId);
+    if (!sid || !aid || !oidOf(orgId)) return false;
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const changeRev = await takeChangeRevs(k, sid, 1);
@@ -4593,9 +4597,9 @@ export class PgConversationRepository
       const r = await k.query(
         SQL(`/* pipeshub:conversation.mark_answer_servable */ UPDATE conversation.chat_messages m SET
             harness = COALESCE(m.harness, '{}'::jsonb) || jsonb_build_object('memoryServable', jsonb_build_object(
-              'v', 1, 'contentRev', COALESCE(m.content_rev, 0), 'question', $4::jsonb)),
+              'v', 2, 'contentRev', COALESCE(m.content_rev, 0), 'question', $4::jsonb, 'history', $6::jsonb)),
             change_rev = $5
-          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.harness->>'runId' = $3::text
+          WHERE m.org_id = $1 AND m.session_id = $2::text AND m.harness->>'runId' = $3::text AND m.id = $7
             AND m.message_type = 'bot_response' AND @{LIVE}`),
         [
           k.orgId,
@@ -4606,9 +4610,48 @@ export class PgConversationRepository
             contentRev: question.contentRev,
           }),
           changeRev,
+          JSON.stringify({
+            rows: answer.history.rows,
+            live: answer.history.live,
+            revs: answer.history.revs,
+          }),
+          aid,
         ],
       );
       return (r.rowCount ?? 0) === 1;
+    });
+  }
+
+  async historyRevisions(
+    orgId: string,
+    messageIds: readonly string[],
+    tx?: Tx,
+  ): Promise<MessageHistoryRevisions[]> {
+    const ids = oidsOf([...new Set(messageIds)]);
+    if (!oidOf(orgId) || ids.length === 0) return [];
+    return inUnit(tx, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      // The primary key (org_id, session_id, seq) serves the range of each anchor's earlier rows.
+      const { rows } = await k.query<{
+        id: string;
+        rows: number;
+        live: number;
+        revs: string | number;
+      }>(
+        `/* pipeshub:conversation.history_revisions */ SELECT a.id, count(h.seq)::int AS rows,
+            count(h.seq) FILTER (WHERE h.removed_at IS NULL)::int AS live, COALESCE(sum(COALESCE(h.content_rev, 0)), 0) AS revs
+          FROM conversation.chat_messages a
+          LEFT JOIN conversation.chat_messages h ON h.org_id = a.org_id AND h.session_id = a.session_id AND h.seq < a.seq
+          WHERE a.org_id = $1 AND a.id = ANY($2::text[])
+          GROUP BY a.id`,
+        [k.orgId, ids],
+      );
+      return rows.map((r) => ({
+        messageId: r.id,
+        rows: r.rows,
+        live: r.live,
+        revs: Number(r.revs),
+      }));
     });
   }
 

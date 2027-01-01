@@ -6,7 +6,10 @@
  * - Only the run person's own partition (`person:<actor>`): their own words, and, for `recall_memories` alone and only
  *   while the deployment serves them (`HARNESS_MEMORY_PACKET_ANSWERS`), the answers they were given that the gate's
  *   rule for answers allows (`domain/memory-answers.ts`). An answer's label is the one stored on its row, joined over
- *   its copies: one unknown makes it unknown, never empty. The pushed packet never carries an answer (ADR-MEM-06 E11).
+ *   its copies: one unknown makes it unknown, never empty. The `passage:` references it names are resolved here, in
+ *   batched registry reads, and handed to the gate as the answer's references, every one checked in the gate's one
+ *   conversation read: erasing or editing the words an answer was given withdraws it. The pushed packet never carries
+ *   an answer (ADR-MEM-06 E11).
  * - The words come from the conversation store, re-checked against the content key, never from the index.
  * - The answer names only what is served: a key denied, erased or unknown is left out alike, with no count (E10).
  * - Anything that cannot be read is `incomplete`, never "nothing served".
@@ -23,10 +26,11 @@ import {
 } from '../domain/memory-parts';
 import { indexLive } from '../domain/memory-index';
 import { pinsHistory } from '../domain/admission';
-import { answerMark } from '../domain/memory-answers';
+import { answerMark, passageContentKey } from '../domain/memory-answers';
 import { HarnessNotFoundError } from '../domain/errors';
 import {
   joinLabels,
+  MAX_LABEL_MEMORIES,
   parseTurnLabel,
   type TurnLabel,
 } from '../domain/turn-labels';
@@ -41,13 +45,20 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import type {
+  EvidencePart,
   GateSubject,
   MemoryServeGate,
   ServeItem,
 } from './memory-serve-gate';
 
-/** Content keys one call may name: the worker's search asks for at most this many passages. */
+/**
+ * Content keys one call may name: the worker's search asks for at most this many passages. It bounds the candidates
+ * only, never the references an answer's label names (up to `MAX_LABEL_MEMORIES` each, all checked).
+ */
 export const MAX_PACKET_KEYS = 50;
+
+/** Label content keys one registry read names; a read that fails leaves out only the answers whose keys it held. */
+export const LABEL_KEYS_PER_READ = MAX_LABEL_MEMORIES;
 
 /** Who asks for passages: the pre-run packet, or the run's `recall_memories` tool (memory v2 B2). The same gate. */
 export const PACKET_VIA = ['push', 'tool'] as const;
@@ -61,6 +72,11 @@ export interface PacketPart {
   saidAt: number;
   /** `typed`, or `unknown` where the entry point sends no paste marks: the packet marks the second. */
   origin: MemoryItemOrigin;
+  /**
+   * An answer's: the `passage:` references its label names. The run it is served into names them with the answer's
+   * own, so its answer rests on them flat and never on the answer alone (ADR-MEM-06 E4, no recursion).
+   */
+  restsOn?: string[];
 }
 
 export type PacketAnswer =
@@ -345,9 +361,92 @@ export class MemoryPacketService {
           speaker: row.speaker,
           saidAt: row.saidAt,
           origin,
+          ...(answer &&
+            (label.memories?.length ?? 0) > 0 && {
+              restsOn: [...(label.memories ?? [])],
+            }),
         },
       });
     }
-    return out;
+    return this.withLabelReferences(orgId, out);
+  }
+
+  /**
+   * Each answer with the passages its label names added to its references, resolved by content key in batched reads
+   * (never one per reference, never cut short). A key the registry has no row or no holder for is `erased`; an answer
+   * with a key in a read that failed is left out, unnamed (E7: fail closed, E10: no count).
+   */
+  private async withLabelReferences(
+    orgId: string,
+    candidates: { item: ServeItem; part: PacketPart }[],
+  ): Promise<{ item: ServeItem; part: PacketPart }[]> {
+    const keysOf = (item: ServeItem): string[] =>
+      (item.label?.memories ?? []).flatMap(
+        (ref) => passageContentKey(ref) ?? [],
+      );
+    const wanted = [
+      ...new Set(
+        candidates.flatMap(({ item }) =>
+          item.speaker === 'assistant' ? keysOf(item) : [],
+        ),
+      ),
+    ];
+    if (wanted.length === 0) return candidates;
+    const chunks: string[][] = [];
+    for (let at = 0; at < wanted.length; at += LABEL_KEYS_PER_READ)
+      chunks.push(wanted.slice(at, at + LABEL_KEYS_PER_READ));
+    const reads = await Promise.allSettled(
+      chunks.map((chunk) => this.deps.registry.byContentKeys(orgId, chunk)),
+    );
+    const rows = new Map<string, PartRow>();
+    const unread = new Set<string>();
+    reads.forEach((outcome, at) => {
+      if (outcome.status === 'fulfilled')
+        for (const row of outcome.value) rows.set(row.contentKey, row);
+      else for (const key of chunks[at] ?? []) unread.add(key);
+    });
+    if (unread.size > 0)
+      this.logger.warn(
+        'memory.packet_label_refs_unread',
+        harnessLogMeta('memory.packet_label_refs_unread', {
+          orgId,
+          reads: chunks.length,
+          failed: reads.filter((r) => r.status === 'rejected').length,
+          choice: 'answers_left_out',
+        }),
+      );
+    const reference = (key: string): EvidencePart | 'erased' | 'suspended' => {
+      const row = rows.get(key);
+      if (row === undefined || row.holders.length === 0) return 'erased';
+      const holders = row.holders.filter((h) => !h.suspended);
+      if (holders.length === 0) return 'suspended';
+      return {
+        authorId: row.authorId,
+        holders: holders.map((h) => ({
+          messageId: h.messageId,
+          contentRev: h.contentRev,
+        })),
+        content: {
+          contentKey: row.contentKey,
+          speaker: row.speaker,
+          saidAt: row.saidAt,
+        },
+      };
+    };
+    return candidates.flatMap((candidate) => {
+      const { item } = candidate;
+      if (item.speaker !== 'assistant') return [candidate];
+      const keys = [...new Set(keysOf(item))];
+      if (keys.some((key) => unread.has(key))) return [];
+      return [
+        {
+          ...candidate,
+          item: {
+            ...item,
+            references: [...item.references, ...keys.map(reference)],
+          },
+        },
+      ];
+    });
   }
 }
