@@ -3193,7 +3193,8 @@ class EventProcessor:
                     **_parsed_like(twin),
                     "processingStartedAt": None,
                     "lastIndexTimestamp": indexed_at,
-                    **(indexed_revision_fields(str(target_key)) if same else {}),
+                    # As the write that ends a run without a twin: else every later event of this revision would run again.
+                    **indexed_revision_fields(str(target_key)),
                     # The copy was read the way its twin was.
                     "isVLMOcrProcessed": twin.get("isVLMOcrProcessed") is True,
                     **_parse_note_like(twin, doc),

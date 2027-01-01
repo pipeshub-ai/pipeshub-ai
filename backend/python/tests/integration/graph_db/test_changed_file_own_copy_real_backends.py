@@ -906,6 +906,22 @@ async def test_an_edit_saved_while_the_file_is_being_indexed_is_indexed_after_it
     await world.assert_serves("a", "secondversion")
 
 
+@pytest.mark.parametrize("how", ["on_new_records", "on_record_content_update"])
+async def test_an_edit_that_makes_the_file_equal_to_another_names_its_revision(make_world, how: str) -> None:
+    """It takes the other file's copy. Without its own revision on it, each later event of that revision would run again."""
+    world = make_world()
+    await world.add("a", OLD)
+    await world.add("b", NEW)
+    world.change("a", NEW)
+    await world.save("a", how)
+    await world.drain()
+    assert await world.vrid("a") == await world.vrid("b")
+    await world.assert_serves("a", "secondversion")
+    node = await world.node("a")
+    assert node["indexingStatus"] == ProgressStatus.COMPLETED.value
+    assert node["indexedRevisionId"] == node["externalRevisionId"] == world.rev["a"]
+
+
 async def test_an_attach_that_read_its_twin_first_is_counted(make_world, monkeypatch: pytest.MonkeyPatch) -> None:
     """A file reads its twin under the copy's guard and writes its id later: the changed twin waits for that guard."""
     world = make_world()
