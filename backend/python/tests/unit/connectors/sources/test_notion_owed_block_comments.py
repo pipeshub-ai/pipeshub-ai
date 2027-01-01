@@ -120,3 +120,16 @@ async def test_a_page_read_in_full_leaves_the_pending_count() -> None:
     await connector._read_owed_block_comments(live, stored)
     connector._report_incomplete_reasons()
     assert connector.last_sync_summary == {"blockCommentsPending": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_page_whose_comments_were_refused_is_not_counted_read() -> None:
+    connector = _bare()
+    live, stored = _world(("a", "2026-01-01T00:00:00.000Z", True))
+
+    async def read(obj: dict, _type: str, *, recheck_comments: bool = False) -> None:
+        connector._comments_refused.add(obj["id"])  # what a read with a refused comments request does
+
+    connector._records_for_search_object = read
+    await connector._read_owed_block_comments(live, stored)
+    assert "a" not in connector._comments_saved

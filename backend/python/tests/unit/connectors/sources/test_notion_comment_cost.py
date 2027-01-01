@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 
+from app.connectors.sources.notion.connector import _owes_block_comments
 from app.models.entities import RecordType
 from tests.unit.connectors.sources.test_notion_row_properties import _connector
 
@@ -184,69 +185,141 @@ class _Records:
         return True
 
 
-def _reindexing(connector: NotionConnector, stored: SimpleNamespace) -> tuple[list, list]:
-    """The reindex's stand-ins: what it saves, and what it queues."""
-    saved: list = []
+class _Store:
+    """Stored revisions, as ``compare_and_set_record_revisions`` writes them inside a transaction."""
+
+    def __init__(self, revisions: dict[str, str | None], fails: bool = False) -> None:
+        self.revisions = revisions
+        self.fails = fails
+
+    async def compare_and_set_record_revisions(self, rows: list) -> list[str]:
+        if self.fails:
+            raise RuntimeError("store down")
+        written = [key for key, expected, _ in rows if key in self.revisions and self.revisions[key] == expected]
+        self.revisions.update({key: new for key, _, new in rows if key in written})
+        return written
+
+
+
+def _reindexing(connector: NotionConnector, stored: SimpleNamespace, store: _Store) -> list:
+    """The reindex's stand-ins; returns what it queues."""
     queued: list = []
     connector._load_access_mode = _returning(False)
     connector._ensure_workspace_from_bot = _returning(None)
     connector._bot_ids_complete = True
     connector._write_unchanged_row_values = _returning(None)
     connector.data_entities_processor.get_record_by_external_id.return_value = stored
-
-    async def save(rows: list) -> bool:
-        saved.extend(rows)
-        return True
-
-    connector._save_content_records = save
+    connector.data_store_provider = store
     connector.data_entities_processor.reindex_existing_records = lambda records: _append(queued, records)
-    return saved, queued
+    return queued
+
+
+async def _retrieve_fails(*_a: object, **_k: object) -> None:
+    raise RuntimeError("Notion is down")
 
 
 @pytest.mark.asyncio
-async def test_a_reindex_reads_a_pages_comments_again_and_indexes_what_changed() -> None:
-    """A comment added since the sync reaches the index, and every later stream of the page (a retry, an open of it,
-    one after a restart) reads it, since the revision the reindex saved says the page has comments."""
+@pytest.mark.parametrize("path", ["unchanged", "retrieve_failed", "per_user"])
+async def test_a_reindex_makes_every_later_stream_read_the_comments(path: str) -> None:
+    """A comment added since the sync reaches the index whichever way the reindex queued the page: every stream of it
+    (the reindex's, a retry, one after a restart) reads the comments, until a sync reads them all again."""
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
     revision = await _sync_edited(connector)
     assert revision == f"{_EDITED}|comments:none"
     notion.comments = {"b2": [_comment("c-new", "b2", "added since the sync")]}
     stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
-    saved, queued = _reindexing(connector, stored)
+    store = _Store({"r-1": revision})
+    queued = _reindexing(connector, stored, store)
+    if path == "retrieve_failed":
+        connector._check_and_fetch_updated_record = _retrieve_fails
+    if path == "per_user":
+        connector._load_access_mode = _returning(True)
     await connector.reindex_records([stored])
-    (page, _), = [row for row in saved if row[0].external_record_id == _PAGE]
-    assert page.external_revision_id.startswith(f"{_EDITED}|comments:") and page.external_revision_id != revision
-    assert queued == []  # saved, so indexed once, not queued as well
+    assert queued == [[stored]]
+    assert store.revisions == {"r-1": _EDITED}
     for _ in range(2):
         connector._sync_comments.clear()
-        assert "added since the sync" in await _stream(connector, page.external_revision_id)
+        notion.requests.clear()
+        assert "added since the sync" in await _stream(connector, store.revisions["r-1"])
+        assert notion.requests["comments"] == 5
 
 
 @pytest.mark.asyncio
-async def test_a_reindex_queues_a_page_whose_comments_did_not_change() -> None:
+async def test_a_reindex_keeps_a_revision_a_sync_stored_meanwhile() -> None:
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
     revision = await _sync_edited(connector)
     stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
-    saved, queued = _reindexing(connector, stored)
+    store = _Store({"r-1": "2026-03-01T00:00:00.000Z|comments:none"})  # a sync's newer, complete read
+    _reindexing(connector, stored, store)
     await connector.reindex_records([stored])
-    assert saved == [] and queued == [[stored]]
+    assert store.revisions == {"r-1": "2026-03-01T00:00:00.000Z|comments:none"}
 
 
 @pytest.mark.asyncio
-async def test_a_reindex_that_cannot_read_the_comments_again_says_so() -> None:
+async def test_a_reindex_that_cannot_mark_the_comments_says_so_after_queuing() -> None:
     from app.connectors.sources.notion.connector import ReindexIncomplete
 
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
     revision = await _sync_edited(connector)
-    _failing_comments(notion, connector, status=500)
     stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
-    _, queued = _reindexing(connector, stored)
+    queued = _reindexing(connector, stored, _Store({"r-1": revision}, fails=True))
     with pytest.raises(ReindexIncomplete):
         await connector.reindex_records([stored])
     assert queued == [[stored]]  # the rest of the reindex still happens
+
+
+@pytest.mark.asyncio
+async def test_a_refused_read_stays_unknown_while_another_read_of_the_page_runs() -> None:
+    """A reindex or another person's pass reading the same page clears the connector's refusal set at its start: the
+    sync's own read must still store its comments as unknown."""
+    notion = _Notion(blocks=4, comments={"b1": ["behind the refusal"]})
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    read = connector._fetch_comments_for_blocks
+
+    async def read_then_another_starts(*args: object, **kwargs: object) -> object:
+        out = await read(*args, **kwargs)
+        connector._comments_refused.clear()
+        return out
+
+    connector._fetch_comments_for_blocks = read_then_another_starts
+    assert await _sync_edited(connector) == _EDITED
+
+
+@pytest.mark.asyncio
+async def test_a_re_check_with_a_refused_read_does_not_count_the_page_read() -> None:
+    """Else the rotation moves past it, and its comments stay unknown until the whole rotation comes round."""
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    stored = SimpleNamespace(**{**vars(_stored(f"{_EDITED}|comments:none")), "parent_external_record_id": None})
+    connector.data_entities_processor.get_record_by_external_id.return_value = stored
+    await connector._records_for_search_object(_page(), "page", recheck_comments=True)
+    assert _PAGE in connector._comments_refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recheck", [False, True])
+async def test_a_refused_comments_read_removes_no_stored_file(recheck: bool) -> None:
+    """The attachments of comments a refused read did not see are not gone."""
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    pruned: list = []
+    connector._prune_removed_files = lambda page, current: _append(pruned, page)
+    # The re-check reads a page as stored; a sync reads one edited since.
+    stored = SimpleNamespace(**{**vars(_stored(_EDITED if recheck else "2025-12-01T00:00:00.000Z")),
+                                "parent_external_record_id": None})
+    connector.data_entities_processor.get_record_by_external_id.return_value = stored
+    await connector._records_for_search_object(_page(), "page", recheck_comments=recheck)
+    assert notion.requests["comments"] == 5
+    assert pruned == []
+    notion.comment_status.clear()
+    await connector._records_for_search_object(_page(), "page", recheck_comments=recheck)
+    assert pruned == [_PAGE]
 
 
 def _failing_comments(notion: _Notion, _connector: NotionConnector, status: int, block: str = "b1") -> None:
@@ -470,3 +543,49 @@ async def test_a_block_comment_the_re_check_cannot_read_keeps_the_page_owed() ->
     connector = _workspace(notion)
     connector.data_entities_processor.get_record_by_external_id.return_value = _known(f"{_EDITED}|comments:none|bc:owed")
     assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [f"{_EDITED}|comments:none|bc:owed", f"{_EDITED}|bc:owed"])
+async def test_a_re_check_with_a_refused_read_keeps_the_owed_mark(stored: str) -> None:
+    """The re-check did not read every block's comments: the page still owes them, and is not counted read."""
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    notion.comment_status["b1"] = 403
+    records = _Records()
+    connector.data_entities_processor.batch_update_nodes = records.batch_update_nodes
+    page = SimpleNamespace(**{**vars(_stored(stored)), "parent_external_record_id": None})
+    connector.data_entities_processor.get_record_by_external_id.return_value = page
+    rows = await connector._records_for_search_object(_page(), "page", recheck_comments=True)
+    assert records.revisions == {}  # never the revision-only write
+    assert rows is None or all(_owes_block_comments(r.external_revision_id) for r, _ in rows
+                               if r.external_record_id == _PAGE)
+    assert _PAGE in connector._comments_refused
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_marks_the_comments_unknown_through_the_real_data_store() -> None:
+    """The stand-in above supplies the write itself: this one goes through ``GraphDataStore`` to the provider."""
+    from unittest.mock import MagicMock
+
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+
+    class _Provider:
+        def __init__(self, revisions: dict[str, str | None]) -> None:
+            self.revisions = revisions
+
+        async def compare_and_set_nodes(self, collection: str, field: str, rows: list) -> list[str]:
+            assert (collection, field) == ("records", "externalRevisionId")
+            written = [key for key, _, expected in rows if self.revisions.get(key) == expected]
+            self.revisions.update({key: updates[field] for key, updates, _ in rows if key in written})
+            return written
+
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    revision = await _sync_edited(connector)
+    stored = SimpleNamespace(**{**vars(_stored(revision)), "parent_external_record_id": None})
+    provider = _Provider({"r-1": revision})
+    _reindexing(connector, stored, _Store({}))
+    connector.data_store_provider = GraphDataStore(MagicMock(), provider)  # type: ignore[arg-type]
+    await connector.reindex_records([stored])
+    assert provider.revisions == {"r-1": _EDITED}
