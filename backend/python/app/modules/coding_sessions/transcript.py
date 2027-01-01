@@ -37,7 +37,8 @@ _HARNESS_TAGS = (
     "system-reminder", "local-command-stdout", "local-command-stderr", "local-command-caveat", "command-message", "task-notification",
 )
 _ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+")
-_PR_PATH = re.compile(r"/(?:pull|merge_requests)/\d+$")
+_WHOLE_TAG = re.compile(r"""<(?:"[^"]*"|'[^']*'|[^'">]+)*+>""")
+_PR_PATH =re.compile(r"/(?:pull|merge_requests)/\d+$")
 _EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 _PUBLISH = re.compile(r"(?:^Artifact$|artifacts?__(?:publish_version|publish_files|create_from_type)$|Claude_Docs__(?:create|batch)$)")
 
@@ -155,15 +156,32 @@ class _Text(HTMLParser):
             self.out.append(data)
 
 
+def _without_cut_secret(text: str) -> str:
+    """The text of a cut page without what may go on past the cut: half of a secret would pass the redaction that follows.
+
+    Done on the text, not the markup: a word can run across inline tags."""
+    if text and not text[-1].isspace():
+        text = text[:-len(text.rsplit(None, 1)[-1])]
+    # A key block has several lines, and is only recognized whole: two dashed marks in its first line, two in its last.
+    block = text.rfind("-----BEGIN ")
+    return text[:block] if block >= 0 and text.count("-----", block) < 4 else text
+
+
 def html_text(html: str) -> str:
-    if len(html) > MAX_MARKUP:
-        # Not through a word: half of a secret would pass the redaction that follows.
+    cut = len(html) > MAX_MARKUP
+    if cut:
         html = html[:MAX_MARKUP]
-        html = html[:max(html.rfind(mark) for mark in "< \n")]
+        tag = html.rfind("<")
+        if tag >= 0 and not _WHOLE_TAG.match(html, tag):
+            html = html[:tag]
     parser = _Text()
     parser.feed(html)
-    parser.close()
-    lines = (" ".join(line.split()) for line in "".join(parser.out).splitlines())
+    if not cut:
+        parser.close()  # not on a cut page: it would turn markup the cut went through into text
+    text = "".join(parser.out)
+    if cut:
+        text = _without_cut_secret(text)
+    lines = (" ".join(line.split()) for line in text.splitlines())
     return "\n".join(line for line in lines if line)
 
 

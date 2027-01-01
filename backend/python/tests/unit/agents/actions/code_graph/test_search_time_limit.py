@@ -61,6 +61,18 @@ async def test_a_cut_short_search_without_a_path_is_not_complete(monkeypatch: py
     assert out["complete"] is False and out["truncated"] is True and "took too long" in out["note"]
 
 
+@pytest.mark.parametrize("path", ["src/b.py", None])
+@pytest.mark.parametrize(("text", "cut_short"), [("slow", True), ("other", False)])
+async def test_a_name_whose_text_search_was_cut_short_is_not_reported_as_absent(
+    monkeypatch: pytest.MonkeyPatch, path: str | None, text: str, cut_short: bool,
+) -> None:
+    monkeypatch.setattr(search, "_line_matcher", lambda _pattern: SlowPattern())
+    out = with_completeness(await _search(text, "hit", mode="identifier", path=path, retrieval_service=FakeLexical()))
+    assert out["mode"] == "identifier" and out["matches"] == [] and "No definition" in out["hint"]
+    assert out["complete"] is not cut_short and out["truncated"] is cut_short
+    assert ("took too long" in out.get("note", "")) is cut_short
+
+
 def test_the_scan_stops_after_a_few_slow_lines_and_searches_them_without_the_gil() -> None:
     pattern = SlowPattern()
     loaded = [("a", _lines("hit", "slow", "hit")), ("b", _lines(*["slow"] * 50)), ("c", _lines("hit"))]

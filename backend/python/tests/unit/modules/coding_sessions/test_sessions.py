@@ -207,6 +207,27 @@ def test_a_page_too_long_to_parse_is_cut_between_words() -> None:
     assert transcript.html_text(page) == "Start"
 
 
+def test_a_private_key_the_cut_goes_through_is_left_out() -> None:
+    body = "\n".join(["q7Zk" * 16] * 20)
+    start, block = "<p>Start</p><pre>", f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+    for kept in (block.index(body) + 200, len(block) - 3):
+        page = start + " " * (transcript.MAX_MARKUP - len(start) - kept) + block + "</pre>"
+        assert transcript.html_text(page) == "Start"
+
+
+@pytest.mark.parametrize("after_cut", [0, 3, 17, 25])
+def test_a_secret_split_across_inline_tags_at_the_cut_never_reaches_a_record(after_cut: int) -> None:
+    """The cut falls right after the first half, inside the tag, inside its attribute, or in the second half."""
+    first, second = GITHUB[:24], GITHUB[24:]
+    start = "<p>Start</p>"
+    filler = " " * (transcript.MAX_MARKUP - len(start) - len(first) - after_cut)
+    page = f'{start}{filler}{first}<span title="a > b">{second}</span> end'
+    assert page.index(first) + len(first) + after_cut == transcript.MAX_MARKUP < len(page)
+    assert transcript.html_text(page) == "Start"
+    stored = json.dumps(documents(Log().user("Publish"), ("/w/shop/report.html", page)))
+    assert "Start" in stored and first not in stored
+
+
 def test_a_plan_changed_and_changed_back_is_the_last_one_written() -> None:
     log = Log().user("Plan it")
     for plan in ("# First", "# Second", "# First"):

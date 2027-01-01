@@ -186,6 +186,10 @@ async def _search_code(
             text = await _by_index(graph_provider, retrieval_service, blob_store, org_id, user_id, connector_id,
                                    matcher, "text", repo, limit, include_tests=include_tests, access=access)
         if not text.get("matches"):
+            if text.get("truncated") and "error" not in text:
+                # The text search stopped short (time, or a file cap), so its finding nothing is no proof.
+                out["truncated"] = True
+                out["note"] = " ".join(filter(None, (out.get("note"), text.get("note"))))
             return out
         text["note"] = " ".join(filter(None, (
             "No definition has that name; these are text matches for the pattern.", text.get("note"))))
