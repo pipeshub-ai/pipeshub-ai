@@ -57,6 +57,7 @@ from app.connectors.core.sync.run_context import (
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
+    GoneAtSource,
 )
 from app.connectors.sources.atlassian.confluence_cloud.declaration import (
     CONFLUENCE_CONTENT_STATE_SINCE,
@@ -4168,3 +4169,60 @@ def test_the_declaration_names_content_state_from_the_version_that_first_writes_
         field = declaration.record_type(record_type.value).field("content_state")
         assert field is not None and field.since == CONFLUENCE_CONTENT_STATE_SINCE
         assert [s.id for s in field.derived_from] == ["status"]
+
+
+def by_status(content_id: str, status: str, body: dict[str, Any]) -> Callable[[httpx.Request], httpx.Response]:
+    """A v2 read by id that answers, as Confluence does, only when it is asked for the content's status: an archived
+    page is not found unless ``status=archived`` is named. A read naming no status is answered as if every status were
+    accepted, so a caller that leans on the unstated default is caught returning a trashed page."""
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked = request.url.params.get_list("status")
+        if asked and status not in asked:
+            return json_response({"errors": [{"status": 404, "title": "Not Found"}]}, status=404)
+        return json_response({"id": content_id, "status": status, **body})
+    return answer
+
+
+class TestContentReadByIdNamesItsStatuses:
+    """GET /pages/{id} and GET /blogposts/{id} filter by ``status`` and document no default: every read names the
+    statuses it accepts, one ``status`` key per value."""
+
+    async def test_streaming_an_archived_page_asks_for_it_and_indexes_it(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V2}/pages/10", by_status("10", "archived", {
+            "title": "Page 10", "body": {"atlas_doc_format": {"value": '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"kept"}]}]}'}}}))
+        api.on("GET", f"{V2}/pages/10/attachments", {"results": [], "_links": {"base": WIKI}})
+        connector, _ = await ready_connector(db, checkpoints)
+        page = WebpageRecord(
+            org_id="org-1", record_name="Page 10", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="10",
+            connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, origin=OriginTypes.CONNECTOR, version=0,
+            weburl=f"{WIKI}/pages/10",
+        )
+
+        await connector.stream_record(page)
+
+        reads = api.calls("GET", f"{V2}/pages/10")
+        assert reads and all(r.url.params.get_list("status") == ["current", "archived"] for r in reads)
+
+    async def test_a_trashed_page_is_still_gone(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V2}/pages/10", by_status("10", "trashed", {"title": "Page 10", "version": {"number": 2}}))
+        connector, _ = await ready_connector(db, checkpoints)
+        page = WebpageRecord(
+            org_id="org-1", record_name="Page 10", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="10",
+            connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, origin=OriginTypes.CONNECTOR, version=0,
+            external_revision_id="1",
+        )
+
+        with pytest.raises(GoneAtSource):
+            await connector._check_and_fetch_updated_page("org-1", page)
+
+    async def test_a_trashed_blog_post_is_still_gone(self, api, db, checkpoints) -> None:
+        api.on("GET", f"{V2}/blogposts/20", by_status("20", "trashed", {"title": "Post 20", "version": {"number": 2}}))
+        connector, _ = await ready_connector(db, checkpoints)
+        post = WebpageRecord(
+            org_id="org-1", record_name="Post 20", record_type=RecordType.CONFLUENCE_BLOGPOST, external_record_id="20",
+            connector_name=Connectors.CONFLUENCE, connector_id=CONNECTOR_ID, origin=OriginTypes.CONNECTOR, version=0,
+            external_revision_id="1",
+        )
+
+        with pytest.raises(GoneAtSource):
+            await connector._check_and_fetch_updated_blogpost("org-1", post)
