@@ -91,7 +91,14 @@ class Stop(Exception):
 
 
 class Refused(Exception):
-    """This session will not be taken as it is; the others may be."""
+    """This session will not be taken as it is; the others may be.
+
+    ``judged``: the sessions service itself said so, which it does only with the scope there and the feature on.
+    """
+
+    def __init__(self, why: str, *, judged: bool = False) -> None:
+        super().__init__(why)
+        self.judged = judged
 
 
 # ---- local state --------------------------------------------------------------------------------
@@ -405,10 +412,13 @@ def put(url: str, token: str, body: bytes) -> dict:
                 raise Stop(reasons[e.code], final=problem is not None and not problem.get("reasonCode")) from None
             if 400 <= e.code < 500 and e.code not in PASSING:
                 reason = (problem_of(e) or {}).get("reasonCode")
+                judged = bool(reason) and reason != "body_too_large"  # that one is the gateway's, before it looks at the token
                 if e.code == 413:
-                    raise Refused(TOO_LARGE if reason == "SESSION_TOO_LARGE" else TOO_LARGE_ELSEWHERE) from None
+                    raise Refused(TOO_LARGE if reason == "SESSION_TOO_LARGE" else TOO_LARGE_ELSEWHERE, judged=judged) from None
                 if reason != "CLIENT_DISCONNECTED":
-                    raise Refused(f"not accepted by this PipesHub (answer {e.code}). An update of the plugin or of PipesHub may help.") from None
+                    raise Refused(
+                        f"not accepted by this PipesHub (answer {e.code}). An update of the plugin or of PipesHub may help.", judged=judged,
+                    ) from None
             if e.code not in (408, 429, 500, 502, 503, 504) or attempt == ATTEMPTS - 1:
                 raise ValueError(f"PipesHub answered {e.code}") from None
             wait = e.headers.get("Retry-After") or ""
@@ -438,7 +448,7 @@ def size_to_send(data: Path, note: dict, to: str) -> int:
 
 
 def upload_session(data: Path, note: dict, server: str, token: str) -> bool:
-    """Send what is new of a session. Whether the server took anything."""
+    """Send what is new of a session. Whether the server took or judged anything."""
     path = Path(note["transcript"])
     took = False
     if not path.is_file():
@@ -474,6 +484,7 @@ def upload_session(data: Path, note: dict, server: str, token: str) -> bool:
                     keep_refusals(data, note, {})
                     return took  # deleted in PipesHub: its subagents are not sent either
         except Refused as e:
+            took = took or e.judged
             entry = {**refusal(str(e), to), "size": size}
             if agent is None:  # its subagents alone would look like the whole session
                 keep_refusals(data, note, {part.name: entry})

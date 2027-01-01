@@ -311,6 +311,21 @@ def test_the_smallest_waiting_session_asks_whether_the_feature_is_on(laptop: Lap
     assert laptop.waiting == 0 and "Last problem" not in laptop.run("status")
 
 
+@pytest.mark.parametrize("answer,still_off", [
+    (TOO_LARGE, False), ((400, {"reasonCode": "UPLOAD_INVALID"}), False),
+    (413, True), ((413, {"reasonCode": "body_too_large"}), True),  # a proxy's and the gateway's, before the feature is looked at
+])
+def test_a_refusal_by_the_sessions_service_shows_that_the_feature_is_on(laptop: Laptop, hub: PipesHub, answer: object, still_off: bool) -> None:
+    hub.answers = [OFF, answer]
+    laptop.queue()
+    laptop.run("upload")
+    days_pass(laptop, 1.1)
+    later_starts(laptop, 2)
+    status = laptop.run("status")
+    assert len(hub.got) == 2 and laptop.waiting == 0 and "Not uploaded" in status
+    assert ("not turned on" in status) == still_off
+
+
 def test_a_refused_session_does_not_hold_up_the_others(laptop: Laptop, hub: PipesHub) -> None:
     other = laptop.session.with_name("0ther-session.jsonl")
     other.write_text(laptop.session.read_text())
