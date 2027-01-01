@@ -22,12 +22,12 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.base.data_processor import chat_author_backfill as runner
 from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_COPIED_VERSION,
     CHAT_AUTHORS_VERSION,
 )
 from app.connectors.core.base.data_processor.record_people import link_record_people
-from app.connectors.core.base.data_processor import chat_author_backfill as runner
 from app.models.entities import FileRecord, MessageRecord, RecordType, SourcePerson
 from app.modules.retrieval.entity_permissions import AdmittedIds
 from app.modules.retrieval.record_query.pushdown import Pushdown
@@ -303,3 +303,48 @@ async def test_a_chat_record_unmarked_after_the_stamp_is_still_found_by_the_prob
     found = await w.graph.get_record_query_candidates(w.org, connector_ids=[w.app],
                                                       pushdown=Pushdown(partial_mark="authorsPartial", record_types=["MESSAGE"]))
     assert [k.id for k in found.keys] == [late]
+
+
+async def test_a_connector_settled_before_a_late_claim_is_not_paged_again(world: World) -> None:
+    """A process that read the stamp before another settled it claims a connector already at ``CHAT_AUTHORS_VERSION``: it
+    pages nothing and the settled stamp stays."""
+    w = world
+    old = await w.old_message("old", "ann")
+    await w.graph.batch_upsert_nodes([{**w._app_doc(), "chatAuthorsVersion": CHAT_AUTHORS_VERSION}], collection=C.APPS.value)
+    assert await w.graph.backfill_chat_authors(w.org, w.app) is True
+    assert await w.authors(old) == set()
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+
+
+async def test_a_chat_record_the_writer_settled_gets_no_author_copied(world: World) -> None:
+    """An app's burst the writer settled (``authorsPartial`` false, no author edge) whose poster the source still lists as
+    involved keeps no author: the copy pass only fills records no write has settled."""
+    w = world
+    apps = await _saved(w, "apps", [SourcePerson(source_id="B1", is_service_account=True)])
+    await w.graph.batch_create_entity_relations([
+        {"_from": f"{C.USERS.value}/{w.id('ann')}", "_to": f"{C.RECORDS.value}/{apps}", "edgeType": "INVOLVED_IN",
+         "createdAtTimestamp": 1, "updatedAtTimestamp": 1, "sourceTimestamp": CREATED}])
+    old = await w.old_message("old", "ben")
+    await w.backfill()
+    assert await w.authors(apps) == set()
+    assert await _mark(w, apps) is False
+    assert {a[0] for a in await w.authors(old)} == {w.id("ben")}
+
+
+async def test_a_replace_says_which_person_it_saved_the_record_without(world: World) -> None:
+    """A person removed after the writer looked it up: the record is saved without that link, and the replace returns it, so
+    the writer's mark is settled from the edges written."""
+    w = world
+    rid = await w.old_message("r")
+    gone_to = f"{C.PEOPLE.value}/{w.id('gone')}"
+    edges = [{"_from": f"{C.RECORDS.value}/{rid}", "_to": to, "edgeType": "AUTHORED_BY", "origin": "INFERRED", "source": w.app,
+              "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for to in (f"{C.USERS.value}/{w.id('ann')}", gone_to)]
+    for attempt in range(2):
+        try:
+            gone = await w.graph.replace_record_entity_relations(rid, [C.USERS.value, C.PEOPLE.value], "INFERRED", edges)
+            break
+        except Exception as exc:  # a store that runs its caller again from the look-up first: once per record and person
+            if attempt or type(exc).__name__ not in ("SerializationConflict", "LinkedPersonGone"):
+                raise
+    assert set(gone) == {gone_to}
+    assert {a[0] for a in await w.authors(rid)} == {w.id("ann")}

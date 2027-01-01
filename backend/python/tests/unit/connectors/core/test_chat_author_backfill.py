@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -119,14 +119,14 @@ async def test_a_stamped_connector_reads_nothing_more() -> None:
     graph.chat_records_unmarked.assert_not_awaited()
 
 
-async def test_a_failed_settle_read_is_said_once_and_leaves_the_copied_stamp() -> None:
-    graph = _graph(stamp=runner.CHAT_AUTHORS_COPIED_VERSION, unmarked=RuntimeError("store down"))
-    with patch.object(runner.error_class, "log_failure") as said:
-        await _run(graph, logging.getLogger("t"))
+async def test_a_failed_settle_read_is_said_once_and_leaves_the_copied_stamp(caplog: pytest.LogCaptureFixture) -> None:
+    graph = _graph(stamp=runner.CHAT_AUTHORS_COPIED_VERSION, unmarked=RuntimeError("SECRET-store-text"))
+    with caplog.at_level(logging.DEBUG, logger="chat-authors-t"):
+        await _run(graph, logging.getLogger("chat-authors-t"))
     graph.batch_update_nodes.assert_not_awaited()
-    said.assert_called_once()
-    assert said.call_args.args[1] == "chat_authors.settle_failed"
-    assert said.call_args.kwargs["include_error_text"] is False
+    fields = failure_line(caplog.records, "chat_authors.settle_failed", "internal", level_for("internal"), "SECRET-store-text",
+                          handler="_settle")
+    assert fields.get("app_id") == "app-1"
 
 
 def test_the_record_query_asks_for_more_than_the_copy() -> None:

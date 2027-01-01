@@ -49,8 +49,9 @@ def _store(events: list[str] | None = None) -> MagicMock:
     store.upsert_person_by_source_key = AsyncMock(return_value="p-new")
     store.upsert_person_by_email = AsyncMock(return_value="p-mail")
 
-    async def replace(*args: object, **kwargs: object) -> None:
+    async def replace(*args: object, **kwargs: object) -> frozenset[str]:
         log.append("edges")
+        return frozenset()
 
     async def update(nodes: list[dict], collection: str) -> bool:
         log.append(f"mark:{nodes[0].get(AUTHORS_PARTIAL_FIELD)}" if AUTHORS_PARTIAL_FIELD in nodes[0] else "update")
@@ -133,6 +134,45 @@ async def test_a_writer_whose_person_node_failed_leaves_it_partial() -> None:
     assert _marks(store) == [True, True]
 
 
+async def test_a_writer_whose_person_went_before_the_edges_were_written_leaves_it_partial() -> None:
+    """The store saves the record without a link to a person removed since the look-up and says so: the mark is settled
+    from the edges written, not the ones asked for."""
+    store = _store()
+    store.replace_record_entity_relations = AsyncMock(return_value=frozenset({"person/p-new"}))
+    await link_record_people(_burst([_writer("U1"), _writer("U-outsider")]), store, LOG)
+    assert "person/p-new" in _author_edges(store)
+    assert _marks(store) == [True, True]
+
+
+async def test_a_store_that_does_not_say_what_it_wrote_leaves_it_partial() -> None:
+    store = _store()
+    store.replace_record_entity_relations = AsyncMock(return_value=None)
+    await link_record_people(_burst([_writer("U1")]), store, LOG)
+    assert _marks(store) == [True, True]
+
+
+async def test_a_held_write_is_sent_before_the_mark_and_a_person_it_missed_leaves_it_partial() -> None:
+    """Where the store holds entity-relation writes back to send a slice's together (``defers_writes``), the writer sends
+    this record's before it settles the mark, and reads what the store could not link."""
+    from app.connectors.core.base.data_processor.data_source_entities_processor import _BatchLookups
+
+    events: list[str] = []
+    inner = _store(events)
+    inner.graph_provider = SimpleNamespace(defers_writes=True)
+
+    async def replace_many(held: dict[str, list[dict]], *_: object, **__: object) -> dict[str, frozenset[str]]:
+        events.append("edges")
+        return {"rec-1": frozenset({"person/p-new"})}
+
+    inner.replace_records_entity_relations = AsyncMock(side_effect=replace_many)
+    held = _BatchLookups(inner)
+    await link_record_people(_burst([_writer("U1"), _writer("U-outsider")]), held, LOG)
+    inner.replace_record_entity_relations.assert_not_awaited()
+    assert events == ["mark:True", "edges", "mark:True"]
+    await link_record_people(_burst([_writer("U1")], id="rec-2"), held, LOG)
+    assert events[-2:] == ["edges", "mark:False"]
+
+
 async def test_a_burst_past_the_cap_leaves_it_partial() -> None:
     store = _store()
     writers = [_writer(f"U{i}") for i in range(record_people.MAX_LINKED_PEOPLE + 5)]
@@ -145,10 +185,11 @@ async def test_an_author_edge_the_store_refuses_leaves_it_partial() -> None:
     store = _store()
     calls = {"n": 0}
 
-    async def replace(record_id: str, collections: list[str], origin: str, edges: list[dict], **_: object) -> None:
+    async def replace(record_id: str, collections: list[str], origin: str, edges: list[dict], **_: object) -> frozenset[str]:
         calls["n"] += 1
         if calls["n"] == 1 and any(e["edgeType"] == EntityRelations.AUTHORED_BY.value for e in edges):
             raise SchemaValidationError("entityRelations", "edge type not in schema")
+        return frozenset()
 
     store.replace_record_entity_relations = AsyncMock(side_effect=replace)
     record = _burst([_writer("U1")], involved_user_source_ids=["U1"])
