@@ -80,8 +80,10 @@ PARSER_VERSION = "2026.12.13"
 # same-named parameter); `x := F()` / `x := pkg.F()` give `=F()` / `=pkg.F()`, which the builder types from F's
 # declared first result, recorded in the type table as `F()`; a local bound with no usable type is `=` (never the
 # imported package of that name).
+# rust 2027.01.09: a name typed `a::T` and `b::T` in one file has no type-table entry (it took whichever path the
+# process's hash seed put first); `T` and `a::T` still read as `a::T`.
 LANGUAGE_PARSER_VERSIONS: dict[str, str] = {"java": "2026.12.24", "kotlin": "2026.12.29", "ruby": "2026.12.29",
-                                            "go": "2026.12.31"}
+                                            "go": "2026.12.31", "rust": "2027.01.09"}
 
 
 def parse_version(value: str) -> tuple[int, int, int]:
