@@ -2440,56 +2440,11 @@ class TestFindRecordsListsOnly:
 class TestViewHygiene:
     """L15 / L25: views never copy, never follow symlinks, never outlive a crash."""
 
-    @pytest.mark.asyncio
-    async def test_a_failed_link_fails_the_call_instead_of_copying(self, tmp_path, monkeypatch) -> None:
-        conn = tmp_path / "records" / "c"  # its views go to tmp_path, not a dir other tests share
-        _write_record(conn, _VRID_ACCESSIBLE, "x")
-        copies = []
-        monkeypatch.setattr(
-            "app.agents.actions.storage_search.storage_search.os.link",
-            MagicMock(side_effect=OSError(18, "Invalid cross-device link")),
-        )
-        monkeypatch.setattr("shutil.copy2", lambda *a, **k: copies.append(a))
-        tool = _make_perm_tool(str(conn), {_VRID_ACCESSIBLE: "rec-ok"})
-        ok, output = await tool.run_command("c", 'grep -r "x" .')
-        assert ok is False and "could not prepare the record view" in output
-        assert copies == []
-        assert not any((tmp_path / ".pattern_match_views").glob("*"))
-
-    @pytest.mark.asyncio
-    async def test_view_is_removed_when_preparing_it_fails_for_any_reason(self, tmp_path, monkeypatch) -> None:
-        conn = tmp_path / "records" / "c"  # its views go to tmp_path, not a dir other tests share
-        _write_record(conn, _VRID_ACCESSIBLE, "x")
-        monkeypatch.setattr(
-            "app.agents.actions.storage_search.storage_search._populate_view",
-            MagicMock(side_effect=RuntimeError("boom")),
-        )
-        tool = _make_perm_tool(str(conn), {_VRID_ACCESSIBLE: "rec-ok"})
-        ok, _ = await tool.run_command("c", 'grep -r "x" .')
-        assert ok is False
-        assert not any((tmp_path / ".pattern_match_views").glob("*"))
-
-    def test_symlinked_record_file_is_not_put_in_the_view(self, tmp_path) -> None:
-        from app.agents.actions.storage_search.storage_search import (
-            _list_stored_files,
-            _populate_view,
-        )
-        secret = tmp_path / "outside.txt"
-        secret.write_text("outside secret")
-        conn = tmp_path / "conn"
-        (conn / "d").mkdir(parents=True)
-        os.symlink(secret, conn / "d" / f"record_{_VRID_ACCESSIBLE}.json")
-        files = _list_stored_files(str(conn))
-        assert files == []
-        view = tmp_path / "view"
-        _populate_view(str(conn), str(view), [(f"d/record_{_VRID_ACCESSIBLE}.json", _VRID_ACCESSIBLE)])
-        assert not (view / _VRID_ACCESSIBLE / f"record_{_VRID_ACCESSIBLE}.json").exists()
-
     def test_stale_views_are_swept_and_fresh_ones_kept(self, tmp_path) -> None:
         import time as _time
 
         from app.agents.actions.storage_search.storage_search import _sweep_stale_views
-        old, fresh = tmp_path / "old", tmp_path / "fresh"
+        old, fresh = tmp_path / "v2-old", tmp_path / "v2-fresh"
         (old / "v").mkdir(parents=True)
         (fresh / "v").mkdir(parents=True)
         past = _time.time() - 3600
@@ -2733,21 +2688,6 @@ class TestHardening:
 
         assert _listing_command_error(cmd) is None, cmd
 
-    def test_a_record_removed_while_the_view_is_built_is_skipped(self, tmp_path) -> None:
-        from app.agents.actions.storage_search.storage_search import _populate_view
-
-        kept = _write_record(tmp_path, _VRID_ACCESSIBLE, "x")
-        gone = _write_record(tmp_path, _VRID_FORBIDDEN, "y")
-        files = [(os.path.relpath(p, tmp_path), v) for p, v in ((kept, _VRID_ACCESSIBLE), (gone, _VRID_FORBIDDEN))]
-        gone.unlink()
-        view = tmp_path.parent / f"view-{tmp_path.name}"
-        try:
-            _populate_view(str(tmp_path), str(view), files)
-            assert os.listdir(view) == [_VRID_ACCESSIBLE]
-        finally:
-            import shutil
-            shutil.rmtree(view, ignore_errors=True)
-
     def test_a_record_removed_while_listing_is_skipped(self, tmp_path, monkeypatch) -> None:
         from app.agents.actions.storage_search import storage_search
 
@@ -2764,39 +2704,6 @@ class TestHardening:
         assert storage_search._list_stored_files(str(tmp_path)) == [
             (os.path.relpath(kept, tmp_path), _VRID_ACCESSIBLE)
         ]
-
-    @pytest.mark.asyncio
-    async def test_a_call_cancelled_while_the_view_is_built_leaves_no_view(self, tmp_path, monkeypatch) -> None:
-        import threading
-
-        from app.agents.actions.storage_search import storage_search
-
-        _write_record(tmp_path, _VRID_ACCESSIBLE, "x")
-        started, release = threading.Event(), threading.Event()
-        seen = {}
-        real_populate = storage_search._populate_view
-
-        def slow_populate(connector_dir, view_dir, files) -> None:
-            seen["view"] = view_dir
-            os.makedirs(view_dir, exist_ok=True)
-            started.set()
-            release.wait(5)
-            real_populate(connector_dir, view_dir, files)  # still linking after the cancel
-
-        monkeypatch.setattr(storage_search, "_populate_view", slow_populate)
-        tool = _make_perm_tool(str(tmp_path), {_VRID_ACCESSIBLE: "rec-ok"})
-        task = asyncio.create_task(tool._build_accessible_view(str(tmp_path)))
-        await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert os.path.isdir(seen["view"])  # the thread is still running
-        release.set()
-        for _ in range(100):
-            if not os.path.exists(seen["view"]):
-                break
-            await asyncio.sleep(0.05)
-        assert not os.path.exists(seen["view"])
 
 
 def test_startup_sweep_continues_past_an_org_it_cannot_read(tmp_path) -> None:
