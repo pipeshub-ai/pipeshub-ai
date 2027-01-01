@@ -160,6 +160,19 @@ describe('the card', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('whose words go while it is on the page keeps none of them, asks nothing more, and cannot be saved', async () => {
+    const card = (part: MessagePart) => <Theme><DashboardCards parts={[part]} own latest writing={false} conversationId="c-1" messageId="m-1" /></Theme>;
+    const view = render(card(PART));
+    await settle();
+    expect(screen.getByText('4,321')).toBeTruthy();
+    view.rerender(card({ ...PART, definition: {} } as MessagePart));
+    await settle();
+    expect(screen.getByText('This suggestion was removed because something it named was deleted. Ask for it again.')).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/4,321|past due|Pay twice|can be saved/i);
+    expect([api.preview, api.previewResults].map((mock) => mock.mock.calls.length)).toEqual([1, 1]);
+  });
+
   it('that cannot be counted now can be asked again, and not be saved meanwhile', async () => {
     api.preview.mockRejectedValueOnce(failure(503));
     await show([PART]);
@@ -173,6 +186,43 @@ describe('the card', () => {
     await show([PART]);
     expect(screen.getByText("This suggestion can't be used any more. Ask for it again.")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Save dashboard' })).toBeNull();
+  });
+});
+
+describe('saving needs the server\u2019s words for what each tile counts', () => {
+  const WHY = 'This can be saved once every tile says what it counts.';
+  const SWITCHED_OFF = { ...DESCRIPTION, tiles: [0, 1, 2].map((tile) => ({ tile, status: 'unsupported', reason: 'switched_off' })) };
+  const withTile = (tile: number, over: object) => ({ ...DESCRIPTION, tiles: DESCRIPTION.tiles.map((one) => (one.tile === tile ? { ...one, ...over } : one)) });
+
+  it('so with counting switched off it is not offered, and the card says why until it can be read', async () => {
+    api.preview.mockResolvedValueOnce(SWITCHED_OFF);
+    await show([PART]);
+    expect(screen.getByText(WHY)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save dashboard' })).toBeNull();
+    // Asked again, as the line invites to: the words are there now.
+    await press('Refresh');
+    expect(screen.getByText('The number of records past due')).toBeTruthy();
+    expect(screen.queryByText(WHY)).toBeNull();
+    await press('Save dashboard');
+    expect(api.create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['one tile came without them', withTile(2, { sentence: undefined })],
+    ['they are empty', withTile(0, { sentence: [] })],
+    ['a tile was not described at all', { ...DESCRIPTION, tiles: DESCRIPTION.tiles.slice(0, 2) }],
+  ])('not when %s', async (_, description) => {
+    api.preview.mockResolvedValue(description);
+    await show([PART]);
+    expect(screen.getByText(WHY)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save dashboard' })).toBeNull();
+  });
+
+  it('a text counts nothing and needs none', async () => {
+    api.preview.mockResolvedValue({ ...DESCRIPTION, tiles: DESCRIPTION.tiles.filter((one) => one.tile !== 1) });
+    await show([PART]);
+    expect(screen.queryByText(WHY)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save dashboard' })).toBeTruthy();
   });
 });
 

@@ -52,10 +52,11 @@ function useTiles(draft: Draft): RefresherState | null {
 const allAnswered = (state: RefresherState | null): boolean =>
   state !== null && [...state.tiles.values()].every(({ result, failure }) => result !== null || failure === 'too_slow');
 
-function Numbers({ draft, state }: { draft: Extract<Draft, { phase: 'open' }>; state: RefresherState }) {
+function Numbers({ draft, state, again }: { draft: Extract<Draft, { phase: 'open' }>; state: RefresherState; again: () => void }) {
   const { t } = useTranslation();
-  const { refresher, definition, description } = draft;
-  const refresh = () => refresher.refresh(true);
+  const { refresher, definition, description, described } = draft;
+  // What a tile counts is said when the definition is read, not with its numbers.
+  const refresh = () => (described ? refresher.refresh(true) : again());
   return (
     <>
       <Flex align="center" gap="2" wrap="wrap">
@@ -122,12 +123,13 @@ function DashboardCard({ suggestion, latest, writing, conversationId, messageId 
     }
   };
 
+  const savable = !changes && draft.phase === 'open' && !writing && !(saving.phase === 'refused' && saving.forGood);
   const line = (text: string) => <Text as="p" size="2" style={{ margin: 0, color: 'var(--text-primary)' }}>{text}</Text>;
   let body;
   if (definition === null) body = line(t('dashboards.card.gone'));
   else if (!wanted) {
     body = <Button variant="soft" color="gray" size="1" className="touch-size" onClick={() => setAsked(true)} style={{ alignSelf: 'flex-start' }}>{t('dashboards.card.show')}</Button>;
-  } else if (draft.phase === 'open' && tiles) body = <Numbers draft={draft} state={tiles} />;
+  } else if (draft.phase === 'open' && tiles) body = <Numbers draft={draft} state={tiles} again={again} />;
   else if (draft.phase === 'refused') body = line(t('dashboards.card.changed'));
   else if (draft.phase === 'failed') {
     body = (
@@ -156,7 +158,7 @@ function DashboardCard({ suggestion, latest, writing, conversationId, messageId 
       {changes && definition && wanted ? (
         <DashboardChange
           {...changes} definition={definition} suggestedIn={suggestedIn} ready={allAnswered(tiles) && !writing}
-          onGone={() => setAsNew(true)}
+          described={draft.phase === 'open' && draft.described} onGone={() => setAsNew(true)}
         />
       ) : null}
       {saving.phase === 'refused' ? <Text as="p" role="alert" size="2" style={{ margin: 0, color: 'var(--red-11)' }}>{saving.words}</Text> : null}
@@ -167,14 +169,14 @@ function DashboardCard({ suggestion, latest, writing, conversationId, messageId 
             <Link href={dashboardHref(saving.dashboard.id)}>{t('dashboards.card.open')}</Link>
           </Button>
         </Flex>
-      ) : !changes && draft.phase === 'open' && !writing && !(saving.phase === 'refused' && saving.forGood) ? (
+      ) : savable && draft.described ? (
         <LoadingButton
           size="2" className="touch-size" loading={saving.phase === 'sending'} loadingLabel={t('action.saving')} onClick={() => void save()}
           style={{ alignSelf: 'flex-start' }}
         >
           {t('dashboards.card.save')}
         </LoadingButton>
-      ) : null}
+      ) : savable ? line(t('dashboards.tile.notDescribed')) : null}
     </section>
   );
 }

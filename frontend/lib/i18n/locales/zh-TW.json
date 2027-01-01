@@ -12872,6 +12872,7 @@
       "options": "{{title}} 的選項",
       "counts": "統計內容",
       "hideCounts": "隱藏統計內容",
+      "notDescribed": "每個圖塊都說明統計內容後才能儲存。",
       "asTable": "以表格檢視",
       "asChart": "以圖表檢視",
       "asNumber": "以數字檢視",

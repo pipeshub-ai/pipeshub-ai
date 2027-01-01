@@ -11665,6 +11665,8 @@ class IGraphDBProvider(ABC):
           ``commenterEdges``, the number of the record's ``COMMENTED_BY``
           edges to a person of the org, counted in the store (``people`` is
           capped, so it is never counted from there);
+          ``authorsPartial`` as stored (None when the record has none: read
+          as true, a chat record's authors may be a lower bound);
           ``assigneeStated``, whether the Ticket or pull request node names an
           assignee (a name, an email or a source id), linked by an edge or not;
           None for a record with neither node: nothing says it names nobody;
@@ -11770,6 +11772,13 @@ class IGraphDBProvider(ABC):
         remain, and None when another process holds the backfill (a claim with an owner and a time limit on the
         connector node): ask again later. A failed page raises and leaves the cursor where it was.
         """
+        pass
+
+    @abstractmethod
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """Whether a ``MESSAGE`` record of the connector has no ``authorsPartial`` (stored before a write marked it):
+        stops at the first one. The chat-author backfill stamps ``CHAT_AUTHORS_VERSION`` only when none is left. Raises on
+        a failed read."""
         pass
 
     @abstractmethod
@@ -12024,12 +12033,17 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """Replace the record's ``entityRelations`` edges of ``origin`` to nodes of
         ``to_collections`` with *edges*. A failed write must leave the old edges,
         even with no transaction, or a caller that logs the failure and commits.
         Old edges whose ``edgeType`` is in *keep_edge_types* are not deleted;
         new edges of those types are still written.
+
+        Returns the ``_to`` of each edge to a ``person`` node that was removed
+        after the caller looked it up and that the record is saved without
+        (empty when every one was linked): a caller that counts or marks what it
+        linked counts only the rest.
         """
 
     #: True where a failed write fails its whole transaction, so a caller never retries one record's write alone and may
@@ -12044,13 +12058,17 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> dict[str, frozenset[str]]:
         """``replace_record_entity_relations`` for each record of *edges_by_record*, with the same collections, origin
-        and kept types. One call per record here; a store may write them together."""
+        and kept types; by record, the people each is saved without (records with none left out). One call per
+        record here; a store may write them together."""
+        gone: dict[str, frozenset[str]] = {}
         for record_id, edges in edges_by_record.items():
-            await self.replace_record_entity_relations(
+            if missing := await self.replace_record_entity_relations(
                 record_id, to_collections, origin, edges, transaction, keep_edge_types=keep_edge_types,
-            )
+            ):
+                gone[record_id] = frozenset(missing)
+        return gone
 
     @abstractmethod
     async def get_organization_record_reach(

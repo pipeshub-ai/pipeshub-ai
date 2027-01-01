@@ -129,10 +129,10 @@ generate_hex() {
   if command -v openssl >/dev/null 2>&1; then
     hex="$(openssl rand -hex "$((length / 2))")" || hex=""
   else
-    # tr never ends: head stops it, and under pipefail its SIGPIPE status would end this set -e script.
-    hex="$( set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c "${length}" )" || hex=""
+    # A fixed number of bytes: only SIGPIPE ends a tr that filters /dev/urandom, and a caller can have that ignored.
+    hex="$(head -c "$((length / 2))" /dev/urandom | od -An -v -tx1 | tr -d ' \n')" || hex=""
   fi
-  # Without pipefail a tr that failed part-way looks like success, and Helm would store the short credential for good.
+  # A credential that came out short must not pass: Helm would store the short credential for good.
   if [[ "${#hex}" -ne "${length}" || "${hex}" == *[!0-9a-f]* ]]; then
     echo "Error: could not generate a ${length}-character random credential (got ${#hex} characters)." >&2
     return 1

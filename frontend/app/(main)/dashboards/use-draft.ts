@@ -4,12 +4,19 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { DashboardsApi } from './api';
 import { TileRefresher } from './refresh';
+import { allDescribed } from './tile-words';
 import type { DashboardDefinition, DashboardDescription, DraftDescription, DraftTile, TileDefinition } from './types';
 import { viewerTimezone } from './use-open-dashboard';
 
 export type Draft =
   | { phase: 'loading' | 'failed' | 'refused' }
-  | { phase: 'open'; definition: DashboardDefinition; description: DashboardDescription; refresher: TileRefresher };
+  | {
+      phase: 'open'; definition: DashboardDefinition; description: DashboardDescription; refresher: TileRefresher;
+      /** Every tile says what it counts: only then may it be saved. */
+      described: boolean;
+    };
+
+const LOADING: Draft = { phase: 'loading' };
 
 /** A new tile has no id. Its place in the list stands for it with the server, and here as text. */
 function named(raw: unknown): { definition: DashboardDefinition; refOf: (id: string) => DraftTile } | null {
@@ -30,17 +37,22 @@ const describedBy = (said: DraftDescription): DashboardDescription => ({
   requests: said.requests.map((r) => ({ ...r, tiles: r.tiles.map(String) })),
 });
 
-/** What a definition nobody has saved shows to the person looking, held here only. Nothing is asked before `wanted`. */
+/**
+ * What a definition nobody has saved shows to the person looking, held here only. Nothing is asked before `wanted`, and nothing is
+ * left once it is not wanted any more or its words are others: whatever is open can be saved.
+ */
 export function useDraft(raw: unknown, wanted: boolean): { draft: Draft; again: () => void } {
-  const [draft, setDraft] = useState<Draft>({ phase: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const again = useCallback(() => setAttempt((n) => n + 1), []);
   // The saved answer takes the place of the streamed one with the same words in another object: nothing to ask anew.
   const words = JSON.stringify(raw);
+  const [held, setHeld] = useState<{ draft: Draft; of: string | undefined }>({ draft: LOADING, of: words });
   const latest = useRef(raw);
   latest.current = raw;
 
   useEffect(() => {
+    const setDraft = (draft: Draft) => setHeld({ draft, of: words });
+    setDraft(LOADING);
     if (!wanted) return undefined;
     const raw = latest.current;
     const aborter = new AbortController();
@@ -54,7 +66,6 @@ export function useDraft(raw: unknown, wanted: boolean): { draft: Draft; again: 
       close();
       setDraft({ phase });
     };
-    setDraft({ phase: 'loading' });
     const own = named(raw);
     if (!own) end('refused');
     else {
@@ -80,7 +91,7 @@ export function useDraft(raw: unknown, wanted: boolean): { draft: Draft; again: 
             if (made.state.phase !== 'live') end('failed');
           });
           refresher = made;
-          setDraft({ phase: 'open', definition: own.definition, description, refresher: made });
+          setDraft({ phase: 'open', definition: own.definition, description, refresher: made, described: allDescribed(own.definition.tiles, description.tiles) });
           made.start();
         },
         (error: { statusCode?: number } | undefined) => {
@@ -98,5 +109,5 @@ export function useDraft(raw: unknown, wanted: boolean): { draft: Draft; again: 
     };
   }, [words, wanted, attempt]);
 
-  return { draft, again };
+  return { draft: wanted && held.of === words ? held.draft : LOADING, again };
 }

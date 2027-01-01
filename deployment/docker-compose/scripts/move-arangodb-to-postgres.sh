@@ -190,7 +190,7 @@ for key in $PG_LOGINS; do
   [ -z "$(env_get "PG_${key}_PASSWORD")" ] || continue
   ! docker volume inspect "${NAME}_postgres_data" >/dev/null 2>&1 \
     || [ "$key" = MONITOR ] || die "PostgreSQL's volume ${NAME}_postgres_data exists, but PG_${key}_PASSWORD is not in $ENV_FILE. Put the password back. Nothing was changed."
-  env_set "PG_${key}_PASSWORD" "$(set +o pipefail; LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 48)"
+  env_set "PG_${key}_PASSWORD" "$(head -c 24 /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
 done
 databases
 if [ "$BACK" = 1 ]; then

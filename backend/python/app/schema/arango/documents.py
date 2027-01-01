@@ -454,6 +454,9 @@ app_schema = {
             # The commenter backfill's version once it has passed every record of the connector
             # (data_processor/commenters.py, COMMENTERS_BACKFILL_VERSION).
             "commentersBackfilled": {"type": ["integer", "null"], "minimum": 1},
+            # True once a sync ran with app messages left out (Slack's bot-message filter off): records posted only by
+            # apps are then missing, so an answer on who posted is not exact. A full sync with the filter on clears it.
+            "appMessagesSkipped": {"type": ["boolean", "null"]},
         },
         "required": [
             "name",
@@ -469,9 +472,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled; 23: + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion; 24: + permissionWarnings; 25: + scopeCurrentAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (an earlier build's rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + syncRunPod, syncStopRequestedFor; 13: + versionTimeMarkAfterKey, versionTimeMarkDone, versionTimeBackfilled; 14: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt, handedOffSeq; 15: + connectorDeclaration; 16: + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp; 17: + switchOffNoticePendingAt; 18: + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom; 19: + accessLimitKept; 20: + accessLimitHeldBy; 21: + accessLimit NONE and the custom source's fields; 22: + commentersBackfilled; 23: + chatAuthorsCursor, chatAuthorsClaim, chatAuthorsClaimUntil, chatAuthorsVersion; 24: + permissionWarnings; 25: + scopeCurrentAt; 26: + appMessagesSkipped); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 25
+APP_SCHEMA_GENERATION = 26
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -1153,6 +1156,9 @@ meeting_record_schema = {
     "message": "Document does not match the meeting record schema.",
 }
 
+# The most apps one chat record names in appIds and appNames; a record with more stores neither (unknown).
+MESSAGE_APPS_STORED_MAX = 20
+
 message_record_schema = {
     "rule": {
         "type": "object",
@@ -1170,6 +1176,14 @@ message_record_schema = {
             "hasLinks": {"type": "boolean"},
             "hasEdits": {"type": "boolean"},
             "inThread": {"type": "boolean"},
+            # Who posted the record's messages: people only, apps only, or both; absent is unknown. appIds holds each
+            # posting app's key (its app id, else its bot id) and appNames its name at the same index ("" for none),
+            # [] for a record people wrote; both are left out when there are more apps than the bound.
+            "writerKind": {"type": "string", "enum": ["HUMAN", "APP", "MIXED"]},
+            "appIds": {
+                "type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": MESSAGE_APPS_STORED_MAX,
+            },
+            "appNames": {"type": "array", "items": {"type": "string"}, "maxItems": MESSAGE_APPS_STORED_MAX},
             "authorId": {"type": ["string", "null"]},
             "authorEmail": {"type": ["string", "null"]},
             # Burst / thread range timestamps (Slack ts strings)
@@ -1184,8 +1198,9 @@ message_record_schema = {
 }
 
 # Raised by one with every change to ``message_record_schema``'s rule (1: + hasAttachments, hasLinks, hasEdits,
-# inThread); applied as ``RECORD_SCHEMA_GENERATION`` is. tests/unit/schema/test_record_schema_generation.py pins its hash.
-MESSAGE_SCHEMA_GENERATION = 1
+# inThread; 2: + writerKind, appIds, appNames); applied as ``RECORD_SCHEMA_GENERATION`` is.
+# tests/unit/schema/test_record_schema_generation.py pins its hash.
+MESSAGE_SCHEMA_GENERATION = 2
 message_record_schema["rule"]["$comment"] = f"pipeshub-message-schema gen={MESSAGE_SCHEMA_GENERATION}"
 
 pull_request_record_schema = {
