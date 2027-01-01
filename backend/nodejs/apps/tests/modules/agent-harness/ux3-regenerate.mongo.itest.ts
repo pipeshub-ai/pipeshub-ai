@@ -21,6 +21,7 @@ import { admittedHistory, contractClock, ContractHarness, createContractHarness 
 import { connectHarnessMongo, disconnectHarnessMongo, mongoBackend, resetHarnessMongo } from './support/harness-mongo';
 import { mongoCollaboratorBackend } from './support/collaborator-mongo';
 import { describeRegenerateAddedMessages, describeRegenerateInSharedChat } from './support/regenerate-added-messages-contract';
+import { describeCardReplyDecision } from './support/card-reply-decision-contract';
 import { HARNESS_ENABLED } from './support/rollout';
 import { workerEvent } from './support/journal-fixtures';
 import { describeRegenerateActionContract } from './support/regenerate-action-contract';
@@ -319,6 +320,11 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
 });
 
 describeRegenerateAddedMessages('mongo', (clock, options) => mongoBackend({ clock, ...options }), {
+  before: connectHarnessMongo,
+  after: disconnectHarnessMongo,
+});
+
+describeCardReplyDecision('mongo', (clock, options) => mongoBackend({ clock, ...options }), {
   before: connectHarnessMongo,
   after: disconnectHarnessMongo,
 });

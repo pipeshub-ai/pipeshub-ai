@@ -251,6 +251,8 @@ def claim(
     locale: str | None = None,
     keyword_search_budget: str | None = None,
     dates: dict[str, Any] | None = None,
+    open_card_reply: bool | None = None,
+    card_answers: list[dict[str, Any]] | None = None,
 ) -> NodeClaim:
     run = HarnessRun.model_validate(
         {
@@ -286,6 +288,8 @@ def claim(
                 **({"currentTime": current_time} if current_time is not None else {}),
                 **({"locale": locale} if locale is not None else {}),
                 **({"keywordSearchBudget": keyword_search_budget} if keyword_search_budget is not None else {}),
+                **({"openCardReply": open_card_reply} if open_card_reply is not None else {}),
+                **({"cardAnswers": card_answers} if card_answers is not None else {}),
                 **(dates or {}),
             },
             "createdAt": created_at,
