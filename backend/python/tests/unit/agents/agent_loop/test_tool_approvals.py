@@ -324,6 +324,12 @@ class TestSqlStatements:
         # Other tools keep their own kind, whatever their arguments say.
         assert approvals.call_kind(target, "/tools/jira/create_issue", {"query": "DROP TABLE t"}) == "write"
 
+    def test_one_of_several_instances_is_checked_by_the_path_its_tool_was_declared_with(self) -> None:
+        target = SimpleNamespace(kind="write", tool=SimpleNamespace(declared_path="/tools/mariadb/execute_query"))
+        path = "/tools/mariadb_a1b2/execute_query"
+        assert approvals.call_kind(target, path, {"query": "SELECT 1"}) == "write"
+        assert approvals.call_kind(target, path, {"query": "DELETE FROM t"}) == "destructive"
+
 
 class TestDocsBatchUpdate:
     """A Docs batch update keeps its kind only when every request adds or restyles content."""

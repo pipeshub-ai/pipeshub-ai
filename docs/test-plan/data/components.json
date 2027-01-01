@@ -2220,6 +2220,7 @@
         "backend/python/tests/unit/harness/test_sec*_flow*.py",
         "backend/python/tests/unit/harness/test_ux1_*.py",
         "backend/python/tests/unit/harness/test_qa6fix_rule_reasons.py",
+        "backend/python/tests/unit/harness/test_tool_rules_per_call.py",
         "backend/python/tests/unit/harness/test_wp97_approval_explain.py",
         "backend/python/tests/unit/harness/test_qa6fix_explained_skew.py",
         "backend/python/tests/unit/harness/test_turn_labels.py",

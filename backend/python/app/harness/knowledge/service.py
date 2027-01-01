@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.config.constants.service import OAuthScopes
 from app.core.org_context import org_of
 from app.harness.knowledge.directory import (
     GraphPublicationDirectory,
@@ -77,11 +78,13 @@ def container_id(kind: ContainerKind, key: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Caller:
-    """Who asks, from the credential only: the token's user and org, and the live admin role from Node."""
+    """Who asks, from the credential only: the token's user and org, the live admin role from Node, and the OAuth scopes
+    of a scoped token (``None``: a session, which scopes do not restrict)."""
 
     user_id: str
     org_id: str
     is_admin: bool
+    scopes: frozenset[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,19 +180,41 @@ class KnowledgePublications:
         found = doc(edge)
         return found is not None and found.get("role") == _OWNER
 
-    async def _authorized_container(self, caller: Caller, qualified: str) -> Container:
+    async def _in_collection(self, org_id: str, container: Container) -> bool:
+        """Whether the container is a collection or lies in one; anything else is a connector's."""
+        try:
+            app = doc(await self._graph.get_document(
+                container.connector_id, CollectionNames.APPS.value, raise_on_error=True,
+            ))
+        except Exception as error:
+            raise PublicationStoreError("the container's source was not read") from error
+        return (
+            app is not None
+            and org_of(app) in (org_id, None)
+            and app.get("type") == Connectors.KNOWLEDGE_BASE.value
+        )
+
+    async def _authorized_container(self, caller: Caller, qualified: str, connector_scope: OAuthScopes) -> Container:
+        """The container, when the caller may act on it. The routes ask every scoped token for a ``kb:`` scope, which
+        covers collections only: for a connector's container the token must also hold ``connector_scope``."""
         found = await self.container(caller.org_id, qualified)
         if found is None:
             raise PublicationNotFound("no such container in this org")
         if not (caller.is_admin or await self._is_owner(caller, found)):
             raise PublicationForbidden("only an owner of the container or an org admin may do this")
+        if (
+            caller.scopes is not None
+            and connector_scope.value not in caller.scopes
+            and not await self._in_collection(caller.org_id, found)
+        ):
+            raise PublicationForbidden(f"Insufficient scope. Required for a connector: {connector_scope.value}")
         return found
 
     # ---- admin
 
     async def create(self, caller: Caller, draft: PublicationDraft) -> Publication:
         await self.require_enabled()
-        await self._authorized_container(caller, draft.container_id)
+        await self._authorized_container(caller, draft.container_id, OAuthScopes.CONNECTOR_WRITE)
         now = self._now()
         validate_draft(draft, now)
         publication = await self.directory.create(draft, publication_id=self._new_id(), now_ms=now)
@@ -202,7 +227,7 @@ class KnowledgePublications:
 
     async def list_for_container(self, caller: Caller, qualified: str) -> list[Publication]:
         await self.require_enabled()
-        await self._authorized_container(caller, qualified)
+        await self._authorized_container(caller, qualified, OAuthScopes.CONNECTOR_READ)
         return await self.directory.list_for_container(caller.org_id, qualified)
 
     async def revoke(self, caller: Caller, publication_id: str) -> Publication:
@@ -210,7 +235,7 @@ class KnowledgePublications:
         found = await self.directory.get(caller.org_id, publication_id)
         if found is None:
             raise PublicationNotFound("no such publication in this org")
-        await self._authorized_container(caller, found.container_id)
+        await self._authorized_container(caller, found.container_id, OAuthScopes.CONNECTOR_WRITE)
         revoked = await self.directory.revoke(caller.org_id, publication_id, by=caller.user_id, now_ms=self._now())
         if revoked is None:
             raise PublicationNotFound("no such publication in this org")

@@ -250,7 +250,10 @@ its egress). Changing the engine ceiling while an engine run is in flight is not
 **Defaults** (they follow main #4313, `backend/python/harness_core/effects/risk.py`):
 
 - A toolset write runs without asking
-  (`backend/python/tests/unit/harness/assembly/test_sync3_tool_rules.py::test_a_toolset_write_runs_without_asking_by_default`).
+  (`backend/python/tests/unit/harness/assembly/test_sync3_tool_rules.py::test_a_toolset_write_runs_without_asking_by_default`),
+  except a call that can delete data: a MariaDB or Redshift statement that is not one plain read, or a Google Docs
+  batch that does more than add or restyle content, asks first. An API action's write asks and its delete is refused,
+  as an MCP tool's are (`backend/python/tests/unit/harness/test_tool_rules_per_call.py`).
 - A tool whose rule is "ask" waits for a person
   (`backend/python/tests/unit/harness/assembly/test_sync3_tool_rules.py::test_an_ask_tool_asks_through_the_kernel_and_runs_once_approved`),
   and so does an MCP tool that declares no hints

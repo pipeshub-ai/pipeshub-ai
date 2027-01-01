@@ -183,6 +183,7 @@ class _RulesContext:
         self.tool_state: dict[str, Any] = {}
         self.config_service = _Config(rules)
         self.is_service_account = False
+        self.project_tools_selected = False
         self.user_id = "user-1"
 
 

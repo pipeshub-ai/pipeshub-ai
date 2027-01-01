@@ -183,6 +183,115 @@ def test_a_failed_read_of_the_list_is_503_not_an_empty_list(client: TestClient) 
     assert "graph unavailable" not in answer.text
 
 
+# A scoped token acts on a connector's containers only with the connector scope; kb scopes cover collections.
+COLLECTION, COLLECTION_GROUP = ("kb", "kb-hr"), ("recordGroup", "rg-kb")
+CONNECTOR, CONNECTOR_GROUP = ("kb", "app-in"), ("recordGroup", "rg-1")
+KB_SCOPES = ("kb:read", "kb:write")
+APPS = {
+    "kb-hr": {"id": "kb-hr", "orgId": "org-1", "type": "KB"},
+    "app-in": {"id": "app-in", "orgId": "org-1", "type": "Drive"},
+}
+
+
+class _SourcedPublications(_Publications):
+    """Containers whose app is read from ``APPS``: rg-kb lies in the collection kb-hr, rg-1 in the connector app-in."""
+
+    async def container(self, org_id: str, qualified: str) -> Container | None:
+        collection, key = qualified.split("/", 1)
+        source = {"kb-hr": "kb-hr", "rg-kb": "kb-hr", "app-in": "app-in", "rg-1": "app-in"}.get(key)
+        return Container(qualified, collection, key, source) if org_id == "org-1" and source else None
+
+
+@pytest.fixture
+def app_reads(client: TestClient, directory: InMemoryPublicationDirectory) -> Iterator[AsyncMock]:
+    """The routes over ``_SourcedPublications``; the mock is its read of the app."""
+    reads = AsyncMock(side_effect=lambda key, _collection, **_: APPS.get(key))
+
+    def service(*_: object) -> _SourcedPublications:
+        made = _SourcedPublications(directory)
+        made._graph = SimpleNamespace(get_document=reads)  # type: ignore[assignment]
+        return made
+
+    with patch.object(routes, "KnowledgePublications", service):
+        yield reads
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, *scopes: str, who: str = "admin") -> str:
+    monkeypatch.setitem(USERS, "scoped", {**USERS[who], "isOAuth": True, "oauthScopes": list(scopes)})
+    return "scoped"
+
+
+def _all_three(client: TestClient, who: str, container: tuple[str, str]) -> list[Any]:
+    """Publish, list and revoke as ``who``; what is revoked was published by an admin's session."""
+    body = {**BODY, "containerKind": container[0], "containerId": container[1], "audience": {"org": True}, "mode": "full"}
+    made = _post(client, "admin", body)
+    assert made.status_code == 201, made.text
+    params = {k: body[k] for k in ("containerKind", "containerId")}
+    return [
+        client.get("/api/v1/knowledge/publications", params=params, headers={"x-test-user": who}),
+        client.delete(f"/api/v1/knowledge/publications/{made.json()['id']}", headers={"x-test-user": who}),
+        _post(client, who, body),
+    ]
+
+
+@pytest.mark.parametrize("container", [CONNECTOR, CONNECTOR_GROUP], ids=["connector", "its record group"])
+def test_a_token_with_only_kb_scopes_is_refused_a_connectors_container(
+    client: TestClient, app_reads: AsyncMock, monkeypatch: pytest.MonkeyPatch, container: tuple[str, str],
+) -> None:
+    answers = _all_three(client, _scoped(monkeypatch, *KB_SCOPES), container)
+    assert [(a.status_code, a.json()["detail"]["code"]) for a in answers] == [(403, "publication_forbidden")] * 3
+    needed = [a.json()["detail"]["message"].rsplit(" ", 1)[-1] for a in answers]
+    assert needed == ["connector:read", "connector:write", "connector:write"]
+    params = {"containerKind": container[0], "containerId": container[1]}
+    (kept,) = client.get(
+        "/api/v1/knowledge/publications", params=params, headers={"x-test-user": "admin"},
+    ).json()["publications"]
+    assert kept["revokedAt"] is None
+
+
+@pytest.mark.parametrize(("scopes", "container"), [
+    (KB_SCOPES, COLLECTION),
+    (KB_SCOPES, COLLECTION_GROUP),
+    ((*KB_SCOPES, "connector:read", "connector:write"), CONNECTOR),
+    ((*KB_SCOPES, "connector:read", "connector:write"), CONNECTOR_GROUP),
+], ids=["collection", "record group of a collection", "connector", "record group of a connector"])
+def test_a_token_with_the_scopes_of_the_source_publishes_lists_and_revokes(
+    client: TestClient, app_reads: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+    scopes: tuple[str, ...], container: tuple[str, str],
+) -> None:
+    answers = _all_three(client, _scoped(monkeypatch, *scopes), container)
+    assert [a.status_code for a in answers] == [200, 200, 201]
+
+
+def test_reading_a_connectors_publications_does_not_allow_changing_them(
+    client: TestClient, app_reads: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers = _all_three(client, _scoped(monkeypatch, *KB_SCOPES, "connector:read"), CONNECTOR)
+    assert [a.status_code for a in answers] == [200, 403, 403]
+
+
+def test_someone_who_may_not_publish_learns_nothing_of_the_source(
+    client: TestClient, app_reads: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = _scoped(monkeypatch, *KB_SCOPES, who="member")
+    connector, collection = (_all_three(client, token, c) for c in (CONNECTOR, COLLECTION))
+    assert [a.json() for a in connector] == [a.json() for a in collection]
+    app_reads.assert_not_awaited()
+
+
+def test_a_source_that_cannot_be_read_is_503_and_nothing_is_published(
+    client: TestClient, directory: InMemoryPublicationDirectory, app_reads: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app_reads.side_effect = ConnectionError("graph unavailable")
+    answer = _post(client, _scoped(monkeypatch, *KB_SCOPES), {**BODY, "containerId": "app-in"})
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "publications_unavailable")
+    listed = client.get(
+        "/api/v1/knowledge/publications", params={"containerKind": "kb", "containerId": "app-in"},
+        headers={"x-test-user": "admin"},
+    )
+    assert listed.json()["publications"] == []
+
+
 # A token limited to some knowledge publishes, lists and revokes only for what its limit covers.
 GROUP_BODY = {**BODY, "containerKind": "recordGroup", "containerId": "rg-1"}
 
