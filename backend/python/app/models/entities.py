@@ -610,7 +610,8 @@ SOURCE_ATTRIBUTES_WRITE = False
 #: upsert records only the source version, and the claim writer merges the values after it commits. Any other connector's upsert
 #: keeps writing the map itself, so turning the switch on loses none of its values.
 CLAIM_WRITING_CONNECTORS = frozenset({
-    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.ZENDESK, Connectors.GITHUB,
+    Connectors.JIRA, Connectors.LINEAR, Connectors.NOTION, Connectors.NOTION_PERSONAL, Connectors.ZENDESK,
+    Connectors.GITHUB,
 })
 
 
