@@ -30,6 +30,7 @@ from app.modules.retrieval.record_query.evaluate import (
     NO_VALUE,
     NOT_KEPT,
     VALUE_UNKNOWN,
+    aggregate_value,
     tally,
     unassigned,
     without_group,
@@ -170,6 +171,25 @@ def test_grouped_by_a_jira_key_a_file_or_comment_is_apart_from_those_without_a_v
     by_why = {why: sorted(r["_key"] for r in lacking) for why, lacking in
               without_group(query, [attr.resolve_row(dict(r), unread) for r in rows]).items()}
     assert by_why == {VALUE_UNKNOWN: ["j1", "j2"], NOT_KEPT: ["j3", "j4"]}
+
+
+POINTS_KEY = "jira-app/customfield_10016"
+POINTS_DEF = AttributeDefinition(key=POINTS_KEY, label="Points", type=AttributeType.NUMBER, connector_name="JIRA",
+                                 connector_id="jira-app")
+
+
+def test_an_aggregate_of_a_jira_key_neither_sums_nor_misses_a_file_or_comment() -> None:
+    rows = [_jira(1, {POINTS_KEY: 3}), _jira(2, None), _jira(3, None, record_type="FILE"),
+            _jira(4, None, record_type="COMMENT")]
+    binding = attr.AttributeBinding({POINTS_KEY: POINTS_DEF}, frozenset({POINTS_KEY}))
+    resolved = [attr.resolve_row(dict(r), binding) for r in rows]
+    query = RecordQuery.model_validate({"aggregate": {"op": "sum", "field": POINTS_KEY}})
+    assert aggregate_value(query, resolved) == (3.0, 1, 0)
+    unread = attr.AttributeBinding({POINTS_KEY: POINTS_DEF}, frozenset())
+    assert aggregate_value(query, [attr.resolve_row(dict(r), unread) for r in rows]) == (None, 0, 2)
+    # Grouped, the bucket of records outside the key sums nothing and lacks nothing.
+    outside = [r for r in resolved if r["_key"] in ("j3", "j4")]
+    assert aggregate_value(query, outside) == (None, 0, 0)
 
 
 # -- Salesforce: one object's field
