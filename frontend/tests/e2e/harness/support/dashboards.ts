@@ -4,6 +4,8 @@ import { expect, request as playwrightRequest, type APIRequestContext, type Page
 import { apiBaseURL } from '../../fixtures/api-context.fixture';
 import { test } from '../../fixtures/base.fixture';
 import { loginViaUI, SIGN_IN_RETRIES } from '../../helpers/login.helper';
+import { deleteUserByEmail, knownInGraph } from '../../helpers/members.helper';
+import { closeTourWhenShown } from '../../helpers/tour.helper';
 
 export interface Expected {
   all: number;
@@ -41,6 +43,26 @@ export interface Person {
 // Read when asked, not as a file loads: on a stack without dashboards their tests fail, and no other file with them.
 export const lanesSeed = (): Seed => fromLane('E2E_DASHBOARDS_SEED');
 export const lanesMember = (): Person => fromLane('E2E_DASHBOARDS_MEMBER');
+/**
+ * A person of this journey's own, for the seed's two have used up part of their minute by the time a later journey begins (see
+ * COUNTED), and a report says so instead of waiting for it. `admin` makes them, and takes them away with `removePerson`.
+ */
+export async function newPerson(admin: APIRequestContext, fullName: string, role: 'admin' | 'member' = 'member'): Promise<Person> {
+  // The one domain whose accounts take a starting password, as the seed's member has one.
+  const email = `report-${randomBytes(4).toString('hex')}@${lanesMember().email.split('@')[1]}`;
+  const password = `E2e-${randomBytes(6).toString('hex')}!Aa1`;
+  const made = await admin.post('/api/v1/users', { data: { fullName, email, role, password } });
+  expect(made.ok(), `the account: ${made.status()} ${await made.text()}`).toBe(true);
+  return { id: await knownInGraph(admin, email), email, password };
+}
+
+export async function removePerson(admin: APIRequestContext, { id, email }: Person): Promise<void> {
+  // An administrator is not deleted before they are none.
+  const demoted = await admin.put(`/api/v1/users/${id}`, { data: { role: 'member' } });
+  expect(demoted.ok(), `no administrator any more: ${demoted.status()} ${await demoted.text()}`).toBe(true);
+  await deleteUserByEmail(admin, email);
+}
+
 export const ADMIN: Person = { email: process.env.TEST_USER_EMAIL ?? '', password: process.env.TEST_USER_PASSWORD ?? '' };
 export const ROUTES = '/api/v1/dashboards';
 /**
@@ -55,8 +77,7 @@ const SIGN_IN = SIGN_IN_RETRIES + 60_000;
 
 /** The person's own session, for what the page has no button for yet. */
 export async function signedIn(page: Page, who: Person): Promise<APIRequestContext> {
-  // A new workspace shows its administrator a tour over the page: closed as a person would close it.
-  await page.addLocatorHandler(page.getByRole('button', { name: 'Look around first' }), (button) => button.click());
+  await closeTourWhenShown(page);
   // A journey keeps its own time for what it does once signed in. 0 is no limit, as under the debugger.
   const { timeout } = test.info();
   if (timeout) test.info().setTimeout(timeout + SIGN_IN);

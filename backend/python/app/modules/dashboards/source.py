@@ -184,7 +184,7 @@ class RecordsRead:
     ids: set[str] = field(default_factory=set[str])
     # One of the records that each query counted, the same one each time.
     one_of: dict[str, str] = field(default_factory=dict[str, str])
-    # The tiles whose run named the records it counted, and those whose run named none. Both are kept, as runs end in any order.
+    # The tiles whose run named every record it counted, and those whose run did not. Both are kept, as runs end in any order.
     told: set[TileRef] = field(default_factory=set["TileRef"])
     untold: set[TileRef] = field(default_factory=set["TileRef"])
 
@@ -205,7 +205,7 @@ class _Noting:
         outcome = await self.inner.run(viewer, run, deadline)
         if outcome.result is not None:
             counted = outcome.result.matched_ids
-            (self.read.told if counted else self.read.untold).update(run.tiles)
+            (self.read.told if len(counted) >= outcome.result.total else self.read.untold).update(run.tiles)
             if counted:
                 self.read.ids |= counted
                 self.read.one_of[run.query] = min(counted)

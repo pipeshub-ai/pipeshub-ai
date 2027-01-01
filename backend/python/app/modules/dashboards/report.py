@@ -4,7 +4,7 @@
 in it. Who may read it later is not decided here: the artifact registry gives a version only to people who can open all it
 was made from (``artifact_registry/source_access``). What this module owes that rule is the list. So a part of an answer that
 speaks of a record which is not on the list is left out (``_KEPT``), and a report that says something no record on the list
-stands for (nothing was found, not everything was counted, or a number came without the records it was counted from) is stored
+stands for (nothing was found, not everything was counted, or a number came without all the records it was counted from) is stored
 as one whose sources are not known: its maker's alone.
 
 A report holds no name and no email of a person that this module wrote: it holds their ids, and whoever opens it is shown the

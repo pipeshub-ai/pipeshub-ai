@@ -46,13 +46,16 @@ export function useTogglePin(): (item: Pinnable) => Promise<void> {
 export const isPinned = (items: PinnedItem[] | null, item: Pick<PinnedItem, 'kind' | 'id'>): boolean =>
   items?.some((other) => other.kind === item.kind && other.id === item.id) ?? false;
 
-/** The entry of an item's "…" menu; false, which a menu leaves out, while pins are off or not known yet. */
+/**
+ * The entry of an item's "…" menu; false, which a menu leaves out, while pins are off. Until they are known it keeps its place and
+ * can't be pressed: if it came into a menu that is open, the entries below would move, and a press would meet another than was meant.
+ */
 export function usePinAction(item: Pinnable): MenuAction | false {
   const { t } = useTranslation();
   const enabled = usePinsEnabled();
   const items = usePinsStore((s) => s.items);
   const toggle = useTogglePin();
-  if (!enabled || items === null) return false;
+  if (!enabled) return false;
   const pinned = isPinned(items, item);
-  return { icon: pinned ? 'keep_off' : 'keep', label: pinned ? t('pins.unpin') : t('pins.pin'), onClick: () => void toggle(item) };
+  return { icon: pinned ? 'keep_off' : 'keep', label: pinned ? t('pins.unpin') : t('pins.pin'), disabled: items === null, onClick: () => void toggle(item) };
 }

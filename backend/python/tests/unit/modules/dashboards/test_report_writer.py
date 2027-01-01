@@ -130,9 +130,11 @@ async def test_a_number_that_names_no_record_is_the_maker_s_alone_whenever_it_en
     assert made_from.source_record_ids is None and place.sources(report) == {r.id for r in tickets("a", 2)}
 
 
-async def test_a_report_of_one_number_that_names_no_record_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    place = Place(tickets("a", 2))
-    with served.serving(monkeypatch), naming_no_record(["t1"]):
+@pytest.mark.parametrize("named", [0, 1, 2], ids=["none", "one", "all but one"])
+async def test_a_report_of_one_number_that_does_not_name_all_its_records_says_so(monkeypatch: pytest.MonkeyPatch, named: int) -> None:
+    """Somebody who can open the records it names would read a number made of others too."""
+    place = Place(tickets("a", 3))
+    with served.serving(monkeypatch), naming_no_record(["t1"], but=named):
         report = await place.make(_of(NUMBER), ME)
     assert report.only_for_maker == ({"tile": "t1", "reason": "sources_unknown"},)
     assert place.made_from(report).source_record_ids is None
@@ -147,20 +149,23 @@ async def test_one_such_number_among_others_is_the_only_cause(monkeypatch: pytes
     assert report.only_for_maker == ({"tile": "t2", "reason": "sources_unknown"}, {"tile": "t4", "reason": "zero"})
 
 
-@pytest.mark.parametrize("silent", [0, 1], ids=["first", "last"])
-async def test_a_tile_counted_twice_is_known_only_if_both_runs_named_their_records(silent: int) -> None:
+@pytest.mark.parametrize(("runs", "known"), [
+    ([(2, "ab")], True), ([(2, "a")], False), ([(2, "")], False), ([(0, "")], True),
+    ([(2, "ab"), (2, "ab")], True), ([(2, "ab"), (2, "b")], False), ([(2, "b"), (2, "ab")], False), ([(2, "ab"), (2, "")], False),
+    ([(2, ""), (2, "ab")], False),
+])
+async def test_a_tile_is_known_only_if_every_run_of_it_named_all_it_counted(runs: list[tuple[int, str]], *, known: bool) -> None:
     class Counts:
-        def __init__(self) -> None:
-            self.answers = [frozenset({"r-1"}), frozenset({"r-1"})]
-            self.answers[silent] = frozenset()
-
         async def run(self, *_: object) -> RunOutcome:
-            return RunOutcome("finished", RecordQueryResult(total=1, matched_ids=self.answers.pop(0)))
+            total, named = left.pop(0)
+            return RunOutcome("finished", RecordQueryResult(total=total, matched_ids=frozenset(named)))
 
-    read, counts = RecordsRead(), Counts()
-    for _ in range(2):
-        await _Noting(counts, read).run(None, QueryRun("q", ("t1",)), 0.0)  # type: ignore[arg-type]
-    assert read.ids == {"r-1"} and not read.says_of("t1")
+    left, read = [*runs], RecordsRead()
+    for _ in runs:
+        await _Noting(Counts(), read).run(None, QueryRun("q", ("t1",)), 0.0)  # type: ignore[arg-type]
+    assert read.says_of("t1") is known
+    # What was named stays, for a deletion to find.
+    assert read.ids == set("".join(named for _, named in runs))
 
 
 async def test_a_source_that_notes_nothing_is_never_taken_as_known(monkeypatch: pytest.MonkeyPatch) -> None:

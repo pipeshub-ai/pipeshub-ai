@@ -28,9 +28,9 @@ export async function findUserId(apiContext: APIRequestContext, email: string): 
   return id;
 }
 
-/** Lets the person with this email open the collection, once the graph knows them (it learns of a new member a moment later). */
-export async function shareKbWith(apiContext: APIRequestContext, kbId: string, email: string): Promise<void> {
-  // `userId` is the account's id, which sharing takes; the list's `id` is the person's key in the graph.
+/** The account's id, which sharing takes, once the graph knows the person (it learns of a new member a moment later). */
+export async function knownInGraph(apiContext: APIRequestContext, email: string): Promise<string> {
+  // The list's `id` is the person's key in the graph.
   let userId: string | undefined;
   await expect
     .poll(async () => {
@@ -41,6 +41,12 @@ export async function shareKbWith(apiContext: APIRequestContext, kbId: string, e
       return userId ? 'known' : 'not known yet';
     }, { message: `${email} in the graph`, timeout: 60_000 })
     .toBe('known');
+  return userId!;
+}
+
+/** Lets the person with this email open the collection. */
+export async function shareKbWith(apiContext: APIRequestContext, kbId: string, email: string): Promise<void> {
+  const userId = await knownInGraph(apiContext, email);
   const response = await apiContext.post(`/api/v1/knowledgeBase/${kbId}/permissions`, { data: { userIds: [userId], role: 'READER' } });
   const body = await response.text();
   if (!response.ok()) throw new Error(`sharing ${kbId} with ${email} failed [${response.status()}]: ${body}`);

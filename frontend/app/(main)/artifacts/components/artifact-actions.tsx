@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import type { TFunction } from 'i18next';
 import { ItemActionMenu } from '@/knowledge-base/components/item-action-menu';
 import { usePinAction } from '@/app/components/pins';
@@ -27,15 +28,19 @@ export function ArtifactActionMenu({
 }) {
   const isMobile = useIsMobile();
   const pin = usePinAction({ kind: 'artifact', id: item.artifactId, title: item.name, mimeType: item.mimeType ?? undefined });
+  // Whether there are pins at all may be known only after the menu was opened: what is under the pointer then stays there.
+  const [menu, setMenu] = useState({ open: false, withPin: false });
   return (
     <ItemActionMenu
+      open={menu.open}
+      onOpenChange={(open) => setMenu(({ withPin }) => ({ open, withPin: open ? pin !== false : withPin }))}
       triggerSize={isMobile ? '4' : '1'}
       triggerLabel={t('artifacts.moreActionsFor', { name: item.name })}
       actions={[
         { icon: 'visibility', label: t('artifacts.preview'), onClick: () => handlers.onPreview(item) },
         // The stored file of a report holds ids in place of names: its page is where it is read and printed.
         !isReport(item) && { icon: 'download', label: t('action.download'), onClick: () => handlers.onDownload(item) },
-        pin,
+        menu.withPin && pin,
         // A title means the caller can open that chat; without one the link would 404.
         !!item.conversationTitle && {
           icon: 'chat',

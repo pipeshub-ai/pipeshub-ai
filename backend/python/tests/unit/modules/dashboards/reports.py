@@ -37,8 +37,8 @@ TILE = {"title": "Open work", "width": "half", "query": "q"}
 
 
 @contextlib.contextmanager
-def naming_no_record(tiles: Collection[TileRef], *, ends: str | None = None) -> Iterator[list[tuple[QueryRun, RunOutcome]]]:
-    """The runs that serve any of ``tiles`` give their numbers and do not say of which records. They end ``first`` or ``last``
+def naming_no_record(tiles: Collection[TileRef], *, ends: str | None = None, but: int = 0) -> Iterator[list[tuple[QueryRun, RunOutcome]]]:
+    """The runs that serve any of ``tiles`` give their numbers and do not say of which records, ``but`` for so many. They end ``first`` or ``last``
     of all, or as they come. Gives every run and its outcome, in the order they ended."""
     run_it = source.RecordsSource.run
     ended: list[tuple[QueryRun, RunOutcome]] = []
@@ -50,7 +50,7 @@ def naming_no_record(tiles: Collection[TileRef], *, ends: str | None = None) -> 
         if ends is not None and silent is (ends == "last"):
             await over[not silent].wait()
         if silent and outcome.result is not None:
-            outcome.result.matched_ids = frozenset()
+            outcome.result.matched_ids = frozenset(sorted(outcome.result.matched_ids)[:but])
         ended.append((run, outcome))
         over[silent].set()
         return outcome

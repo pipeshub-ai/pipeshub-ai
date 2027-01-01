@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { usePinsStore } from '@/app/components/pins';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { answer, dashboard, failure, result, tile } from './fixtures';
@@ -50,6 +50,22 @@ describe('pinning a dashboard', () => {
     expect(pinsApi.pin).toHaveBeenCalledWith('dashboard', 'd-1');
     await choose(OPEN, 'Unpin');
     expect(pinsApi.unpin).toHaveBeenCalledWith('dashboard', 'd-1');
+  });
+
+  it('has its place from the start, so that nothing in an open menu moves when the pins come', async () => {
+    let arrive: (pins: { items: object[]; incomplete: boolean }) => void = () => undefined;
+    pinsApi.list.mockReturnValue(new Promise((resolve) => { arrive = resolve; }));
+    go('dashboardId=d-1');
+    renderPage();
+    fireEvent.keyDown(await screen.findByRole('button', { name: OPEN }), { key: 'Enter' });
+    await screen.findByRole('menu');
+    const entries = () => screen.getAllByRole('menuitem').map((entry) => [entry.textContent!.replace(/^[a-z_]+/, ''), entry.getAttribute('aria-disabled') === 'true']);
+    const before = entries();
+    expect(before).toContainEqual(['Pin', true]);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
+    expect(pinsApi.pin, 'nobody knows yet whether it is pinned').not.toHaveBeenCalled();
+    await act(async () => arrive({ items: [PINNED], incomplete: false }));
+    expect(entries()).toEqual(before.map(([name, off]) => (name === 'Pin' ? ['Unpin', false] : [name, off])));
   });
 
   it('is offered to somebody who only reads it, with a button', async () => {

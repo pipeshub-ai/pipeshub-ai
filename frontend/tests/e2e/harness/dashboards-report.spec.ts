@@ -1,16 +1,24 @@
 /**
  * A report of a dashboard on the real stack: its maker keeps what they see, shares it, and the other person reads the maker's
- * numbers from then and not their own. One made from a project the other cannot open is given to nobody, and tells them nothing.
+ * numbers from then and not their own. One made from tickets the other cannot open is not given to them, though they are an
+ * administrator, and tells them nothing. Who makes them is new on the stack: what ran before has counted nothing for them.
  */
 import type { APIRequestContext, Browser, Page } from '@playwright/test';
 import { expect, test } from '../fixtures/base.fixture';
+import { adminApi } from '../helpers/labs-flag.helper';
+import { shareKbWith } from '../helpers/members.helper';
 import { answersOf } from './support/answers';
 import {
-  ADMIN, COUNTED, lanesMember, lanesSeed, make, ownTitle, signedIn, takeAway, tile, type Person, type Seed,
+  COUNTED, lanesMember, lanesSeed, make, newPerson, ownTitle, removePerson, signedIn, takeAway, tile, type Person, type Seed,
 } from './support/dashboards';
 
 let seed: Seed;
 let member: Person;
+/** Makes the reports. They open the shared collection, as the administrator does. */
+let maker: Person;
+/** An administrator who was given nothing. */
+let other: Person;
+const people: Person[] = [];
 
 test.use({ storageState: { cookies: [], origins: [] }, timezoneId: 'UTC', locale: 'en-US' });
 
@@ -19,9 +27,15 @@ const closed = ownTitle('Kept for one');
 /** What each made, taken away also after a failure. */
 const made: { api: APIRequestContext; title: string; reports: string[] }[] = [];
 
-test.beforeAll(() => {
+test.beforeAll(async () => {
+  test.setTimeout(240_000);
   seed = lanesSeed();
   member = lanesMember();
+  const admin = await adminApi();
+  people.push((maker = await newPerson(admin, 'Robin Report')));
+  people.push((other = await newPerson(admin, 'Odette Other', 'admin')));
+  await shareKbWith(admin, seed.shared, maker.email);
+  await admin.dispose();
 });
 test.afterAll(async () => {
   for (const { api, title, reports } of made) {
@@ -29,6 +43,9 @@ test.afterAll(async () => {
     await takeAway(api, title);
     await api.dispose();
   }
+  const admin = await adminApi();
+  for (const person of people) await removePerson(admin, person);
+  await admin.dispose();
 });
 
 /** Somebody at their own screen, with a dashboard of two tiles under `title`. */
@@ -67,18 +84,18 @@ test('kept, opened, printed and shared: the other person reads the numbers of it
   test.setTimeout(240_000);
   const { admin: theirs, member: own } = seed.expected;
   expect(theirs.all, 'the seed gives the two different numbers').not.toBe(own.all);
-  const maker = await atWork(browser, ADMIN, shared);
-  const id = await keep(maker, theirs.all);
+  const work = await atWork(browser, maker, shared);
+  const id = await keep(work, theirs.all);
 
-  await maker.page.emulateMedia({ media: 'print' });
-  await expect(figure(maker.page)).toBeVisible();
-  await expect(maker.page.getByRole('button', { name: 'Print' })).toBeHidden();
-  await maker.page.emulateMedia({ media: null });
+  await work.page.emulateMedia({ media: 'print' });
+  await expect(figure(work.page)).toBeVisible();
+  await expect(work.page.getByRole('button', { name: 'Print' })).toBeHidden();
+  await work.page.emulateMedia({ media: null });
 
   const reader = await signedIn(page, member);
   const address = `/api/v1/artifacts/${id}/report`;
   expect((await reader.get(address)).status(), 'nobody opens it before it is shared').toBe(404);
-  const given = await maker.api.post(`/api/v1/artifacts/${id}/share`, { data: { userIds: [member.id] } });
+  const given = await work.api.post(`/api/v1/artifacts/${id}/share`, { data: { userIds: [member.id] } });
   expect(given.ok(), `sharing: ${given.status()} ${await given.text()}`).toBe(true);
   await page.goto(`/artifacts/report/?artifactId=${id}`);
   await expect(page.getByRole('heading', { name: shared })).toBeVisible(COUNTED);
@@ -88,19 +105,14 @@ test('kept, opened, printed and shared: the other person reads the numbers of it
   await reader.dispose();
 });
 
-test('made from a project the other cannot open: shared with nobody, and nothing of it is told', async ({ page, browser }) => {
+test('made from tickets the other cannot open: not shared with them, and nothing of it is told', async ({ page, browser }) => {
   test.setTimeout(240_000);
-  const maker = await atWork(browser, member, closed);
-  const id = await keep(maker, seed.expected.member.all);
+  const work = await atWork(browser, maker, closed);
+  const id = await keep(work, seed.expected.admin.all);
 
   const answers = answersOf(page);
-  const other = await signedIn(page, ADMIN);
-  const listed = await other.get('/api/v1/users/graph/list', { params: { search: ADMIN.email.split('@')[0], limit: 50 } });
-  const { users } = (await listed.json()) as { users: { userId?: string; email?: string }[] };
-  // The id of the account, which sharing takes.
-  const them = users.find((u) => u.email?.toLowerCase() === ADMIN.email.toLowerCase())?.userId;
-  expect(them, 'the administrator is known').toBeTruthy();
-  const refused = await maker.api.post(`/api/v1/artifacts/${id}/share`, { data: { userIds: [them] } });
+  const others = await signedIn(page, other);
+  const refused = await work.api.post(`/api/v1/artifacts/${id}/share`, { data: { userIds: [other.id] } });
   expect(refused.status(), await refused.text()).toBe(400);
   await page.goto(`/artifacts/report/?artifactId=${id}`);
   await expect(page.getByText('This report is not available.')).toBeVisible(COUNTED);
@@ -110,6 +122,6 @@ test('made from a project the other cannot open: shared with nobody, and nothing
   for (const asked of [`/artifacts/${id}/report`, '/artifacts?']) {
     await expect.poll(async () => (await answers.all()).some((a) => a.url.includes(asked)), { message: `${asked} was answered`, ...COUNTED }).toBe(true);
   }
-  for (const { url, body } of await answers.all()) for (const word of [closed, seed.hidden]) expect(body, url).not.toContain(word);
-  await other.dispose();
+  for (const { url, body } of await answers.all()) for (const word of [closed, ...seed.expected.admin.myTitles]) expect(body, url).not.toContain(word);
+  await others.dispose();
 });

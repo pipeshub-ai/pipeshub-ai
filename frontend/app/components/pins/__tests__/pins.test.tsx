@@ -82,8 +82,9 @@ describe('the pin of a page', () => {
     let made: (value: unknown) => void = () => undefined;
     api.put.mockReturnValue(new Promise((resolve) => { made = resolve; }));
     show(<PinButton item={{ kind: 'dashboard', id: 'd 1', title: 'Overdue' }} />);
-    expect(screen.queryByRole('button'), 'not before it is known').toBeNull();
-    const button = await screen.findByRole('button', { name: 'Pin Overdue' });
+    const button = screen.getByRole('button', { name: 'Pin Overdue' }) as HTMLButtonElement;
+    expect(button.disabled, 'in its place, but not to be pressed before it is known').toBe(true);
+    await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
     expect(screen.getByRole('button', { name: 'Unpin Overdue' })).toBe(button);
     expect(api.put).toHaveBeenCalledWith('/api/v1/pins/dashboard/d%201');
@@ -375,23 +376,36 @@ describe("a file's menu", () => {
       trigger.focus();
       trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
-    return within(screen.getByRole('menu')).getAllByRole('menuitem').map((el) => el.textContent?.trim());
+    return entries();
   };
+  const entries = () => within(screen.getByRole('menu')).getAllByRole('menuitem').map((el) => el.textContent?.trim());
   const menu = () => show(<ArtifactActionMenu item={file} handlers={handlers} t={getI18n().t as never} />);
 
   it('pins the file, or unpins it, once the pins are known', async () => {
     menu();
-    expect((await open()).join()).not.toContain('Pin');
-    cleanup();
-    usePinsStore.setState({ items: [] });
-    menu();
-    expect((await open()).some((text) => text?.endsWith('Pin'))).toBe(true);
+    const before = await open();
+    expect(before.some((text) => text?.endsWith('Pin'))).toBe(true);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Pin$/ }));
+    expect(api.put, 'nobody knows yet whether it is pinned').not.toHaveBeenCalled();
+    act(() => usePinsStore.setState({ items: [] }));
+    expect(entries(), 'every entry where it was').toEqual(before);
     fireEvent.click(screen.getByRole('menuitem', { name: /Pin$/ }));
     await settle();
     expect(api.put).toHaveBeenCalledWith('/api/v1/pins/artifact/f1');
     cleanup();
     menu();
     expect((await open()).some((text) => text?.endsWith('Unpin'))).toBe(true);
+  });
+
+  it('does not move what is under the pointer when dashboards turn out to be on', async () => {
+    useFeatureFlagsStore.setState({ flags: null });
+    menu();
+    const before = await open();
+    expect(before.join()).not.toContain('Pin');
+    act(() => flag(true));
+    expect(entries()).toEqual(before);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    expect((await open()).some((text) => text?.endsWith('Pin')), 'there the next time').toBe(true);
   });
 });
 
