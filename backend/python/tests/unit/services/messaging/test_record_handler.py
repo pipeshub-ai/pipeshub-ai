@@ -2227,7 +2227,8 @@ class TestAlreadyIndexed:
         if runs:
             assert IndexingEvent.START_DOWNLOAD in await self._until_it_starts_work(handler, EventTypes.NEW_RECORD.value, payload)
         else:
-            assert [e.event for e in await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)] == self._ACK
+            # Every event, also the start of a download, which `_collect_events` leaves out.
+            assert [e.event async for e in handler.process_event(EventTypes.NEW_RECORD.value, payload)] == self._ACK
 
     @pytest.mark.asyncio
     async def test_a_lost_hand_off_runs_the_record_path_again(self) -> None:
