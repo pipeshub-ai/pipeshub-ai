@@ -243,7 +243,10 @@
         "thread",
         "channel_type",
         "shared_channel",
-        "in_thread"
+        "in_thread",
+        "has_file",
+        "has_link",
+        "edited"
       ]
     },
     "Alias": {

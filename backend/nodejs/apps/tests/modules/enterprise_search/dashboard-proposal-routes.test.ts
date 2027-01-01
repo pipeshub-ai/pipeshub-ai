@@ -5,13 +5,14 @@
  * What a turn, a copy or a search needs of a real store is asked of one in dashboard-proposal.mongo.itest.ts.
  */
 import 'reflect-metadata'
+import { inspect } from 'node:util'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { registerUpstreams } from '../../../src/libs/http/upstream-call'
-import { Logger } from '../../../src/libs/services/logger.service'
 import { labelContentHash } from '../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, resetVisibility } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config'
+import { captureLogRecords, inRequestContext, type LogRecord, newRequestId, recordsOf } from '../../helpers/log-capture'
 import { oid, settle } from './controller/chat-test-harness'
 import { AGENT_KEY, CONVERSATION_ROUTES, urlOf } from './helpers/conversation-routes'
 import { ACTORS, type ActorName, buildRouters, seed, type Seed } from './helpers/conversation-world'
@@ -95,16 +96,9 @@ const inside = (value: unknown): string[] => {
 
 describe('a dashboard suggested in a shared chat, by every conversation route', function () {
   this.timeout(120_000)
-  const logged: unknown[] = []
-  const LEVELS = ['debug', 'info', 'warn', 'error'] as const
-  const log = Logger.prototype as unknown as Record<string, unknown>
-  const whole = LEVELS.map((level) => log[level])
+  /** Every line written since the world of a request was made, the error middleware's and those of work it left running. */
+  let logged: LogRecord[] = []
 
-  // By hand and on the prototype: the route helper stubs the one logger there is, and a stub cannot be stubbed.
-  before(() => LEVELS.forEach((level) => {
-    log[level] = (...line: unknown[]) => { logged.push(line.map((x) => (x instanceof Error ? String(x.stack) : x))) }
-  }))
-  after(() => LEVELS.forEach((level, n) => { log[level] = whole[n] }))
   beforeEach(() => registerAppUpstreams({ aiBackend: 'http://ai.test', jwtSecret: 'j', scopedJwtSecret: 's', iamBackend: 'http://iam.test' } as never))
   afterEach(() => {
     registerUpstreams({})
@@ -132,7 +126,8 @@ describe('a dashboard suggested in a shared chat, by every conversation route', 
       labelRule: async () => kind.labels,
       readable: async (_who: never, ids: Iterable<string>) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
     } as never)
-    logged.length = 0
+    // Anew in each world: making one takes every stub away.
+    logged = captureLogRecords()
     return made
   }
 
@@ -145,10 +140,11 @@ describe('a dashboard suggested in a shared chat, by every conversation route', 
     const question = store.messagesOf(made.ids[route.kind]).find((m) => m.messageType === 'user_query')
     const body = route.path.endsWith('/branch') ? { userMessageId: String(question!._id) } : route.path.endsWith('/choose') ? { choice: 'primary' } : route.body
     const url = urlOf({ path: route.path } as never, { conversationId: made.ids[route.kind], messageId: made.messageIds[route.kind], agentKey: AGENT_KEY })
-    const pending = invokeRoute(buildRouters({ stop: false })[route.kind], {
-      method: route.method, url, body, user,
+    const requestId = newRequestId('quokka-route')
+    const pending = inRequestContext(requestId, () => invokeRoute(buildRouters({ stop: false })[route.kind], {
+      method: route.method, url, body, user, keepErrorLines: true,
       request: { params: {}, ...(route.internal && { tokenPayload: { userId: String(userId), orgId: String(orgId), email: user.email } }) },
-    })
+    }))
     const out = await Promise.race([pending, new Promise<undefined>((ok) => { setTimeout(() => ok(undefined), 5000) })])
     await settle(20)
     return {
@@ -157,7 +153,10 @@ describe('a dashboard suggested in a shared chat, by every conversation route', 
       model: ai.calls.filter(({ url: asked }) => !/records\/access/.test(asked)).map((c) => c.body),
       rows: store.messages.filter((m) => !rows.has(m)).map((m) => m.toObject()),
       chats: store.sessions.filter((s) => !chats.has(s)).map((s) => s.toObject()),
-      notices: store.notifications, changes: store.changeRows, log: [...logged],
+      notices: store.notifications, changes: store.changeRows,
+      // Rendered whole: JSON leaves out what an error says.
+      log: recordsOf(logged, requestId).map((line) => inspect(line, { depth: null, maxArrayLength: null, maxStringLength: null })),
+      errorLines: recordsOf(logged, requestId).filter(({ message }) => message === 'http.request.error').length,
     }
   }
 
@@ -176,7 +175,9 @@ describe('a dashboard suggested in a shared chat, by every conversation route', 
     it(`nobody else is given a word of it: ${JSON.stringify(kind)}`, async () => {
       const told: string[] = []
       const open: string[] = []
+      const unsaid: string[] = []
       let answered = 0
+      let failed = 0
       for (const asker of ['A', 'B'] as const) {
         for (const route of ROUTES) {
           for (const who of Object.keys(ACTORS) as ActorName[]) {
@@ -184,6 +185,8 @@ describe('a dashboard suggested in a shared chat, by every conversation route', 
             const got = await ask(world(asker, true, kind), route, who)
             answered += Number(got.answered)
             if (got.open) open.push(`${route.id} as ${who}`)
+            failed += Number(got.refused !== undefined)
+            if (got.errorLines !== Number(got.refused !== undefined)) unsaid.push(`${route.id} as ${who}: ${got.errorLines} lines, ${got.refused}`)
             for (const [where, what] of Object.entries(got)) {
               const words = inside(what)
               if (words.length > 0) told.push(`${route.id} ${route.method} ${route.path}: ${who} is told what ${asker} was, in ${where}: ${words.join(', ')}`)
@@ -194,6 +197,9 @@ describe('a dashboard suggested in a shared chat, by every conversation route', 
       expect(told).to.deep.equal([])
       expect(open, 'requests that were never answered').to.deep.equal([])
       expect(answered, 'requests that were answered').to.be.greaterThan(40)
+      // So the lines of a failure are among those that were read.
+      expect(unsaid, 'failures without their one line').to.deep.equal([])
+      expect(failed, 'requests that failed').to.be.greaterThan(20)
     })
   }
 

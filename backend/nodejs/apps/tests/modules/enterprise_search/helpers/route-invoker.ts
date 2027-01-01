@@ -14,6 +14,11 @@ export interface InvokeRouteOptions {
   headers?: Record<string, string>
   /** Extra request fields, for example a `tokenPayload` on internal routes. */
   request?: Record<string, unknown>
+  /**
+   * Leaves the error middleware its log lines, for a test that captures them (`captureLogRecords`). A request the
+   * middleware can log has `params`.
+   */
+  keepErrorLines?: true
 }
 
 export interface RouteOutcome {
@@ -74,7 +79,7 @@ export function invokeRoute(router: Router, options: InvokeRouteOptions): Promis
       }
       // Restoring by assignment would leave own properties on the shared logger that shadow later prototype stubs.
       const logger = Logger.getInstance()
-      const quiet = [sinon.stub(logger, 'error'), sinon.stub(logger, 'warn')]
+      const quiet = options.keepErrorLines === true ? [] : [sinon.stub(logger, 'error'), sinon.stub(logger, 'warn')]
       try {
         ErrorMiddleware.handleError()(err as Error, request as never, res as never, () => undefined)
       } finally {
