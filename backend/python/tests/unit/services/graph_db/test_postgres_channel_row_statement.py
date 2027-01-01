@@ -13,6 +13,7 @@ def _rows_statements() -> list[str]:
 
 def test_every_row_read_takes_the_channel_of_the_record_by_its_root_group_key() -> None:
     for sql in _rows_statements():
-        assert ("sn.org_id = $1 AND sn.coll = (SELECT 'recordGroups'::text) AND sn.id = r.doc->>'rootRecordGroupId'" in sql), sql
+        assert "(SELECT r.doc->>'rootRecordGroupId' AS id OFFSET 0) k" in sql, sql
+        assert "sn.org_id = $1 AND sn.coll = (SELECT 'recordGroups'::text) AND sn.id = k.id" in sql, sql
         assert "'channelType', g.doc->'channelType'" in sql and "'channelSharing', g.doc->'channelSharing'" in sql
         assert ") AS channel" in sql
