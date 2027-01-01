@@ -116,7 +116,7 @@ from app.connectors.sources.localKB.handlers.delete_lease import (
     hold_delete_lease,
 )
 from app.containers.connector import ConnectorAppContainer
-from app.core.org_context import org_of, peek, spawn_detached
+from app.core.org_context import for_org, org_of, peek, spawn_detached
 from app.edition_services import (
     get_data_entities_processor_cls,
     sync_executor_enabled,
@@ -361,6 +361,22 @@ async def _dispose_after(
         logger.error(f"Error cleaning up connector {connector_id}: {cleanup_err}")
 
 
+def _spawn_dispose(connector: object, disposal: Coroutine[Any, Any, None], *, name: str) -> None:
+    """Run ``disposal`` of a dropped connector in a task of its own, bound to the connector's organisation: its cleanup
+    reads and writes that organisation's settings. Never in the caller's context, which can be another organisation's."""
+    org_id = getattr(getattr(connector, "data_entities_processor", None), "org_id", None)
+
+    async def _run() -> None:
+        # A connector with no organisation of its own is closed all the same, with none bound.
+        bound = for_org(org_id, job="connector_dispose") if isinstance(org_id, str) and org_id else contextlib.nullcontext()
+        with bound:
+            await disposal
+
+    task = spawn_detached(_run(), name=name)
+    _evict_tasks.add(task)
+    task.add_done_callback(_evict_tasks.discard)
+
+
 async def evict_cached_connector(
     container: ConnectorAppContainer,
     connector_id: str,
@@ -381,12 +397,11 @@ async def evict_cached_connector(
         await _dispose_after(runs, connector_id, existing_connector, logger)
         return
     logger.info(f"Disposing connector {connector_id} once its running sync/reindex ends")
-    task = spawn_detached(
+    _spawn_dispose(
+        existing_connector,
         _dispose_after(runs, connector_id, existing_connector, logger),
         name=f"dispose_connector_{connector_id}",
     )
-    _evict_tasks.add(task)
-    task.add_done_callback(_evict_tasks.discard)
 
 
 def connector_cache_max() -> int:
@@ -653,7 +668,7 @@ class EventService:
     def _release_connector(self, connector_id: str, connector: BaseConnector) -> None:
         """Close an evicted connector rather than leaking its sessions instead."""
         try:
-            loop = asyncio.get_running_loop()
+            asyncio.get_running_loop()
         except RuntimeError:
             return  # no loop: nothing safe to do, and the process is going away
 
@@ -665,9 +680,7 @@ class EventService:
                     "Cleanup failed for evicted connector %s: %s", connector_id, e
                 )
 
-        task = loop.create_task(_close(), name=f"evict_connector_{connector_id}")
-        _evict_tasks.add(task)
-        task.add_done_callback(_evict_tasks.discard)
+        _spawn_dispose(connector, _close(), name=f"evict_connector_{connector_id}")
         self.logger.info(
             "Evicted cached connector %s (cache limit %d)",
             connector_id, connector_cache_max(),

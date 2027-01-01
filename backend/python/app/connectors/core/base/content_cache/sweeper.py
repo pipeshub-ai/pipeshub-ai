@@ -51,7 +51,7 @@ from app.connectors.core.base.content_cache.owner import (
     owner_gone_here,
     read_owner,
 )
-from app.connectors.core.base.content_cache.source_choice import ledger_root
+from app.connectors.core.base.content_cache.source_choice import ledger_root, path_below
 from app.connectors.core.base.content_cache.tombstone import Tombstones
 
 if TYPE_CHECKING:
@@ -394,9 +394,10 @@ class Sweeper:
             return
         verdict: dict[tuple[str, str], bool] = {}
         for full in keys:
-            if not full.startswith(self.owed_root + "/"):
+            below = path_below(self.owed_root + "/", full)
+            if below is None:
                 continue
-            parts = full[len(self.owed_root) + 1 :].split("/")
+            parts = below.split("/")
             if len(parts) != 4 or not all(parts):
                 continue
             org, connector = unquote(parts[1]), unquote(parts[2])

@@ -501,6 +501,20 @@ async def test_owed_keys_of_gone_connectors_go_and_live_ones_never(tmp_path: Pat
     assert _owed("b", "o1", "live", "r1") in kv.keys and _owed("acct", "o1", "unknown", "r1") in kv.keys
 
 
+async def test_owed_keys_listed_under_a_scope_go_by_their_full_key(tmp_path: Path) -> None:
+    """A store may list its keys under a scope of its own: the scope is no part of the ledger's path, but it is of the key."""
+
+    class Scoped(_KV):
+        async def list_keys_in_directory(self, directory: str) -> list[str]:
+            return sorted(k for k in self.keys if k.startswith(f"o1{directory}"))
+
+    gone, live = (f"o1{_owed('acct', 'o1', connector, 'r1')}" for connector in ("gone", "live"))
+    kv = Scoped([gone, live])
+    report = await Sweeper(tmp_path, owed=kv).run_once(NOW, _status({("o1", "live"): "ACTIVE"}))
+    assert report.owed_keys_removed == 1
+    assert kv.deleted == [gone] and kv.keys == {live}
+
+
 async def test_owed_sweep_with_an_unreadable_store_deletes_nothing(tmp_path: Path) -> None:
     class Broken(_KV):
         async def list_keys_in_directory(self, directory: str) -> list[str]:
