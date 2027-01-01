@@ -99,6 +99,13 @@ interface Notice {
   end: (id: string) => void;
 }
 const noticeFailures = new Map<string, Notice>();
+/** The newest failed call each notice on show is about, for a listener that reports what was shown. */
+const noticeErrors = new Map<string, unknown>();
+
+/** The error behind a notice that is still on show, if it was raised for one. */
+export function errorOfNotice(id: string): unknown {
+  return noticeErrors.get(id);
+}
 
 function keepOpen(notice: Notice): void {
   notice.stays = true;
@@ -106,6 +113,7 @@ function keepOpen(notice: Notice): void {
 }
 
 export function noteFailureNotice(id: string, error: unknown, end: (id: string) => void): void {
+  noticeErrors.set(id, error);
   noteFailure(id, failureOf(error), end);
 }
 
@@ -131,15 +139,18 @@ export function noteFailure(id: string, failure: Failure, end: (id: string) => v
 /** The notice is gone, however it ended. */
 export function forgetFailureNotice(id: string): void {
   noticeFailures.delete(id);
+  noticeErrors.delete(id);
 }
 
 export function forgetFailureNotices(): void {
   noticeFailures.clear();
+  noticeErrors.clear();
 }
 
 // A notice can outlast a sign-out; nothing of the requests it was about does, and no later success answers it.
 onSessionEnd(() => {
   noticeFailures.forEach(keepOpen);
+  noticeErrors.clear();
   lastSuccessOfFailed.clear();
 });
 

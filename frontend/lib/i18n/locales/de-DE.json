@@ -1002,7 +1002,48 @@
     "replaceFileWrongType": "Wählen Sie eine .{{extension}}-Datei, um diese zu ersetzen.",
     "authorFilterEmptyHint": "Nichts von den gewählten Autoren passt zu diesen Filtern. Wählen Sie andere Autoren oder setzen Sie die Filter zurück.",
     "modifierFilterEmptyHint": "Nichts, was zuletzt von den gewählten Personen geändert wurde, passt zu diesen Filtern. Wählen Sie andere Personen oder setzen Sie die Filter zurück.",
-    "peopleFilterEmptyHint": "Nichts passt zu diesen Autoren und Bearbeitern zusammen. Ändern Sie die Auswahl oder setzen Sie die Filter zurück."
+    "peopleFilterEmptyHint": "Nichts passt zu diesen Autoren und Bearbeitern zusammen. Ändern Sie die Auswahl oder setzen Sie die Filter zurück.",
+    "toasts": {
+      "collectionsLoadError": "Sammlungen konnten nicht geladen werden",
+      "collectionsLoadErrorDescription": "Bitte laden Sie die Seite neu.",
+      "sidebarLoadError": "Seitenleiste konnte nicht geladen werden",
+      "sidebarLoadErrorDescription": "Die App-Bereiche konnten nicht geladen werden. Bitte laden Sie die Seite neu.",
+      "loadMoreConnectorsError": "Weitere Konnektoren konnten nicht geladen werden",
+      "loadMoreItemsError": "Weitere Elemente konnten nicht geladen werden",
+      "loadMoreErrorDescription": "Bitte versuchen Sie es erneut oder laden Sie die Seite neu.",
+      "collectionsTruncated": "Die Liste der Sammlungen wurde gekürzt",
+      "collectionsTruncatedDescription": "{{loaded}} Elemente geladen. Wenden Sie sich an den Support, falls dies weiterhin auftritt.",
+      "accessLost": "Sie haben keinen Zugriff mehr auf diese Sammlung",
+      "createFolderError": "Ordner konnte nicht erstellt werden",
+      "createFolderErrorDescription": "Prüfen Sie den Namen und versuchen Sie es erneut.",
+      "createFolderNoCollection": "Die Sammlung, zu der „{{name}}“ gehört, wurde nicht gefunden.",
+      "createFolderNotHere": "In „{{name}}“ ({{type}}) kann kein Ordner erstellt werden.",
+      "renameError": "Umbenennen fehlgeschlagen",
+      "renameErrorDescription": "Das Element konnte nicht umbenannt werden. Bitte versuchen Sie es gleich noch einmal.",
+      "moveError": "Element konnte nicht verschoben werden",
+      "moveErrorDescription": "Bitte versuchen Sie es gleich noch einmal.",
+      "replaceError": "Datei konnte nicht ersetzt werden",
+      "replaceErrorDescription": "Bitte versuchen Sie es gleich noch einmal.",
+      "downloadError": "Herunterladen fehlgeschlagen",
+      "downloadErrorDescription": "Die Datei konnte nicht heruntergeladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
+      "reindexError": "Neuindizierung konnte nicht gestartet werden",
+      "reindexErrorDescription": "Bitte versuchen Sie es gleich noch einmal.",
+      "retry": "Erneut versuchen",
+      "deleteFileError": "Datei konnte nicht gelöscht werden",
+      "deleteFolderError": "Ordner konnte nicht gelöscht werden",
+      "deleteCollectionError": "Sammlung konnte nicht gelöscht werden",
+      "deleteError": "Löschen fehlgeschlagen",
+      "deleteErrorDescription": "Das Element konnte nicht gelöscht werden. Bitte versuchen Sie es erneut.",
+      "bulkReindexError": "Neuindizierung mehrerer Elemente fehlgeschlagen",
+      "bulkDeleteError": "Löschen mehrerer Elemente fehlgeschlagen",
+      "bulkDeleteNone_one": "{{count}} Element konnte nicht gelöscht werden",
+      "bulkDeleteNone_other": "{{count}} Elemente konnten nicht gelöscht werden",
+      "bulkDeletePartial": "{{deleted}} Elemente gelöscht, {{failed}} fehlgeschlagen",
+      "bulkDeleteRefused": "Sie haben keine Berechtigung zum Löschen von: {{names}}",
+      "bulkDeleteKept": "Nicht gelöscht: {{names}}",
+      "bulkDeleteNames_one": "{{names}} und {{count}} weiteres",
+      "bulkDeleteNames_other": "{{names}} und {{count}} weitere"
+    }
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2831,7 +2872,8 @@
         "cancel": "Abbrechen",
         "successTitle": "Gruppe erstellt!",
         "successDescription": "\"{{name}}\" wurde erfolgreich erstellt",
-        "errorGeneric": "Gruppe konnte nicht erstellt werden"
+        "errorGeneric": "Gruppe konnte nicht erstellt werden",
+        "addUsersError": "Gruppe erstellt, aber die Benutzer konnten nicht hinzugefügt werden"
       },
       "detail": {
         "nameLabel": "Gruppenname",
@@ -4585,7 +4627,10 @@
         "fullSyncError": "Vollständige Synchronisierung konnte nicht gestartet werden",
         "stopSyncError": "Synchronisierung konnte nicht gestoppt werden",
         "reindexFailedError": "Fehlgeschlagene Datensätze konnten nicht neu indexiert werden",
-        "manualIndexError": "Manuelle Indexierung konnte nicht gestartet werden"
+        "manualIndexError": "Manuelle Indexierung konnte nicht gestartet werden",
+        "filterRequired": "Wählen Sie vor dem Speichern einen Wert für „{{filter}}“ aus. Jede Konnektorinstanz synchronisiert genau einen Wert.",
+        "filterTooMany": "Für „{{name}}“ sind {{selected}} Werte ausgewählt. Beschränken Sie die Auswahl auf einen, da jede Konnektorinstanz genau einen Wert für „{{filter}}“ synchronisiert.",
+        "filterUnsupportedRule": "Wählen Sie „{{filter}}“ erneut aus, um fortzufahren. Die gespeicherte Konfiguration verwendet die nicht unterstützte Regel „{{rule}}“."
       },
       "tabs": {
         "authenticate": "Instanz authentifizieren",

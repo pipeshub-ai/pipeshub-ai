@@ -10,10 +10,10 @@ export function hasPathSeparator(name: string): boolean {
 export class NameRefusedError extends Error {}
 
 /** What a failed rename tells the reader when the server gave no reason. */
-export function renameFailureText(error: unknown): string {
+export function renameFailureText(error: unknown, t: TFunction): string {
   return error instanceof NameRefusedError
     ? error.message
-    : "We couldn't rename it. Please try again in a moment.";
+    : t('kb.toasts.renameErrorDescription');
 }
 
 const normalise = (name: string) => name.trim().toLocaleLowerCase();

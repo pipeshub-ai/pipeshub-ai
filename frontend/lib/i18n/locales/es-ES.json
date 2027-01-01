@@ -1019,7 +1019,50 @@
     "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este.",
     "authorFilterEmptyHint": "Nada de los autores elegidos coincide con estos filtros. Elige otros autores o quita los filtros.",
     "modifierFilterEmptyHint": "Nada modificado por última vez por las personas elegidas coincide con estos filtros. Elige otras personas o quita los filtros.",
-    "peopleFilterEmptyHint": "Nada coincide con estos autores y editores a la vez. Cambia la selección o quita los filtros."
+    "peopleFilterEmptyHint": "Nada coincide con estos autores y editores a la vez. Cambia la selección o quita los filtros.",
+    "toasts": {
+      "collectionsLoadError": "No se pudieron cargar las colecciones",
+      "collectionsLoadErrorDescription": "Actualice la página.",
+      "sidebarLoadError": "No se pudo cargar la barra lateral",
+      "sidebarLoadErrorDescription": "No se pudieron cargar las secciones de aplicaciones. Actualice la página.",
+      "loadMoreConnectorsError": "No se pudieron cargar más conectores",
+      "loadMoreItemsError": "No se pudieron cargar más elementos",
+      "loadMoreErrorDescription": "Inténtelo de nuevo o actualice la página.",
+      "collectionsTruncated": "La lista de colecciones está incompleta",
+      "collectionsTruncatedDescription": "Se cargaron {{loaded}} elementos; póngase en contacto con soporte si el problema continúa.",
+      "accessLost": "Ya no tiene acceso a esta colección",
+      "createFolderError": "No se pudo crear la carpeta",
+      "createFolderErrorDescription": "Compruebe el nombre e inténtelo de nuevo.",
+      "createFolderNoCollection": "No se encontró la colección a la que pertenece «{{name}}».",
+      "createFolderNotHere": "No se puede crear una carpeta dentro de «{{name}}» ({{type}}).",
+      "renameError": "No se pudo cambiar el nombre",
+      "renameErrorDescription": "Inténtelo de nuevo en un momento.",
+      "moveError": "No se pudo mover el elemento",
+      "moveErrorDescription": "Inténtelo de nuevo en un momento.",
+      "replaceError": "No se pudo reemplazar el archivo",
+      "replaceErrorDescription": "Inténtelo de nuevo en un momento.",
+      "downloadError": "No se pudo descargar",
+      "downloadErrorDescription": "No se pudo descargar el archivo. Compruebe su conexión e inténtelo de nuevo.",
+      "reindexError": "No se pudo iniciar la reindexación",
+      "reindexErrorDescription": "Inténtelo de nuevo en un momento.",
+      "retry": "Intentar de nuevo",
+      "deleteFileError": "No se pudo eliminar el archivo",
+      "deleteFolderError": "No se pudo eliminar la carpeta",
+      "deleteCollectionError": "No se pudo eliminar la colección",
+      "deleteError": "Error al eliminar",
+      "deleteErrorDescription": "No se pudo eliminar. Inténtelo de nuevo.",
+      "bulkReindexError": "Error en la reindexación múltiple",
+      "bulkDeleteError": "Error en la eliminación múltiple",
+      "bulkDeleteNone_one": "No se pudo eliminar {{count}} elemento",
+      "bulkDeleteNone_many": "No se pudieron eliminar {{count}} de elementos",
+      "bulkDeleteNone_other": "No se pudieron eliminar {{count}} elementos",
+      "bulkDeletePartial": "Elementos eliminados: {{deleted}}; con error: {{failed}}",
+      "bulkDeleteRefused": "No tiene permiso para eliminar: {{names}}",
+      "bulkDeleteKept": "No eliminados: {{names}}",
+      "bulkDeleteNames_one": "{{names}} y {{count}} más",
+      "bulkDeleteNames_many": "{{names}} y {{count}} más",
+      "bulkDeleteNames_other": "{{names}} y {{count}} más"
+    }
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2894,7 +2937,8 @@
         "submit": "Crear grupo",
         "successDescription": "\"{{name}}\" se ha creado exitosamente",
         "successTitle": "¡Grupo creado!",
-        "title": "Crear grupo"
+        "title": "Crear grupo",
+        "addUsersError": "Se creó el grupo, pero no se pudieron agregar los usuarios"
       },
       "detail": {
         "accessComingSoon": "Permisos de acceso próximamente",
@@ -4641,7 +4685,10 @@
         "fullSyncError": "No se ha podido iniciar la sincronización completa",
         "stopSyncError": "No se ha podido detener la sincronización",
         "reindexFailedError": "No se han podido reindexar los registros fallidos",
-        "manualIndexError": "No se ha podido iniciar la indexación manual"
+        "manualIndexError": "No se ha podido iniciar la indexación manual",
+        "filterRequired": "Seleccione un valor para «{{filter}}» antes de guardar. Cada instancia del conector sincroniza exactamente uno.",
+        "filterTooMany": "«{{name}}» tiene {{selected}} selecciones. Deje solo una para continuar, ya que cada instancia del conector sincroniza exactamente un valor de «{{filter}}».",
+        "filterUnsupportedRule": "Vuelva a seleccionar «{{filter}}» para continuar. La configuración guardada usa una regla no admitida: «{{rule}}»."
       },
       "tabs": {
         "authenticate": "Autenticar",

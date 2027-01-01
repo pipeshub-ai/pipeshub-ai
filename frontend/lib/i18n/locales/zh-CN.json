@@ -1020,7 +1020,46 @@
     "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。",
     "authorFilterEmptyHint": "所选作者的内容中没有符合这些筛选条件的。请选择其他作者或清除筛选条件。",
     "modifierFilterEmptyHint": "所选人员最后修改的内容中没有符合这些筛选条件的。请选择其他人员或清除筛选条件。",
-    "peopleFilterEmptyHint": "没有同时符合所选作者和最后修改者的内容。请更改选择或清除筛选条件。"
+    "peopleFilterEmptyHint": "没有同时符合所选作者和最后修改者的内容。请更改选择或清除筛选条件。",
+    "toasts": {
+      "collectionsLoadError": "无法加载合集",
+      "collectionsLoadErrorDescription": "请刷新页面。",
+      "sidebarLoadError": "无法加载侧边栏",
+      "sidebarLoadErrorDescription": "无法加载应用部分。请刷新页面。",
+      "loadMoreConnectorsError": "无法加载更多连接器",
+      "loadMoreItemsError": "无法加载更多项目",
+      "loadMoreErrorDescription": "请重试或刷新页面。",
+      "collectionsTruncated": "合集列表不完整",
+      "collectionsTruncatedDescription": "已加载 {{loaded}} 个项目；如果问题持续存在，请联系支持人员。",
+      "accessLost": "您已无权访问此合集",
+      "createFolderError": "创建文件夹失败",
+      "createFolderErrorDescription": "请检查名称后重试。",
+      "createFolderNoCollection": "找不到“{{name}}”所属的合集。",
+      "createFolderNotHere": "无法在“{{name}}”({{type}}) 中创建文件夹。",
+      "renameError": "重命名失败",
+      "renameErrorDescription": "请稍后重试。",
+      "moveError": "移动项目失败",
+      "moveErrorDescription": "请稍后重试。",
+      "replaceError": "替换文件失败",
+      "replaceErrorDescription": "请稍后重试。",
+      "downloadError": "下载失败",
+      "downloadErrorDescription": "无法下载文件。请检查网络连接后重试。",
+      "reindexError": "无法开始重新索引",
+      "reindexErrorDescription": "请稍后重试。",
+      "retry": "重试",
+      "deleteFileError": "删除文件失败",
+      "deleteFolderError": "删除文件夹失败",
+      "deleteCollectionError": "删除合集失败",
+      "deleteError": "删除失败",
+      "deleteErrorDescription": "无法删除。请重试。",
+      "bulkReindexError": "批量重新索引失败",
+      "bulkDeleteError": "批量删除失败",
+      "bulkDeleteNone_other": "无法删除 {{count}} 个项目",
+      "bulkDeletePartial": "已删除 {{deleted}} 个项目，{{failed}} 个失败",
+      "bulkDeleteRefused": "您无权删除：{{names}}",
+      "bulkDeleteKept": "未删除：{{names}}",
+      "bulkDeleteNames_other": "{{names}} 及另外 {{count}} 项"
+    }
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2817,7 +2856,8 @@
         "cancel": "取消",
         "successTitle": "用户组已创建！",
         "successDescription": "“{{name}}”已成功创建",
-        "errorGeneric": "创建用户组失败"
+        "errorGeneric": "创建用户组失败",
+        "addUsersError": "用户组已创建，但无法添加用户"
       },
       "detail": {
         "nameLabel": "用户组名称",
@@ -4659,7 +4699,10 @@
         "fullSyncError": "启动完整同步失败",
         "stopSyncError": "停止同步失败",
         "reindexFailedError": "重新索引失败的记录时出错",
-        "manualIndexError": "启动手动索引失败"
+        "manualIndexError": "启动手动索引失败",
+        "filterRequired": "请先为“{{filter}}”选择一个值再保存。每个连接器实例只同步一个。",
+        "filterTooMany": "“{{name}}”已选择 {{selected}} 项。请只保留一项再继续，因为每个连接器实例只同步一个“{{filter}}”。",
+        "filterUnsupportedRule": "请重新选择“{{filter}}”以继续。已保存的配置使用了不受支持的规则“{{rule}}”。"
       },
       "tabs": {
         "authenticate": "认证实例",

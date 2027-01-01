@@ -1002,7 +1002,48 @@
     "replaceFileWrongType": "Pick a .{{extension}} file to replace this one.",
     "authorFilterEmptyHint": "Nothing by the chosen authors matches these filters. Choose other authors or clear the filters.",
     "modifierFilterEmptyHint": "Nothing last modified by the chosen people matches these filters. Choose other people or clear the filters.",
-    "peopleFilterEmptyHint": "Nothing matches these author and last modified by choices together. Change them or clear the filters."
+    "peopleFilterEmptyHint": "Nothing matches these author and last modified by choices together. Change them or clear the filters.",
+    "toasts": {
+      "collectionsLoadError": "Failed to load Collections",
+      "collectionsLoadErrorDescription": "Could not load collections. Please refresh the page.",
+      "sidebarLoadError": "Failed to load sidebar",
+      "sidebarLoadErrorDescription": "Could not load app sections. Please refresh the page.",
+      "loadMoreConnectorsError": "Could not load more connectors",
+      "loadMoreItemsError": "Could not load more items",
+      "loadMoreErrorDescription": "Please try again or refresh the page.",
+      "collectionsTruncated": "Collections list was truncated",
+      "collectionsTruncatedDescription": "Loaded {{loaded}} items; contact support if this persists.",
+      "accessLost": "You no longer have access to this collection",
+      "createFolderError": "Failed to create folder",
+      "createFolderErrorDescription": "We couldn't create it. Check the name and try again.",
+      "createFolderNoCollection": "Could not find the collection \"{{name}}\" belongs to.",
+      "createFolderNotHere": "A folder cannot be created inside \"{{name}}\" ({{type}}).",
+      "renameError": "Failed to rename",
+      "renameErrorDescription": "We couldn't rename it. Please try again in a moment.",
+      "moveError": "Failed to move item",
+      "moveErrorDescription": "We couldn't move it. Please try again in a moment.",
+      "replaceError": "Failed to replace file",
+      "replaceErrorDescription": "We couldn't replace the file. Please try again in a moment.",
+      "downloadError": "Failed to download",
+      "downloadErrorDescription": "We couldn't download the file. Check your connection and try again.",
+      "reindexError": "Failed to start reindexing",
+      "reindexErrorDescription": "Please try again in a moment.",
+      "retry": "Try Again",
+      "deleteFileError": "Failed to delete file",
+      "deleteFolderError": "Failed to delete folder",
+      "deleteCollectionError": "Failed to delete collection",
+      "deleteError": "Delete failed",
+      "deleteErrorDescription": "Failed to delete. Please try again.",
+      "bulkReindexError": "Bulk reindex failed",
+      "bulkDeleteError": "Bulk delete failed",
+      "bulkDeleteNone_one": "Could not delete {{count}} item",
+      "bulkDeleteNone_other": "Could not delete {{count}} items",
+      "bulkDeletePartial": "Deleted {{deleted}} items, {{failed}} failed",
+      "bulkDeleteRefused": "You don't have permission to delete: {{names}}",
+      "bulkDeleteKept": "Not deleted: {{names}}",
+      "bulkDeleteNames_one": "{{names}} and {{count}} more",
+      "bulkDeleteNames_other": "{{names}} and {{count}} more"
+    }
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2831,7 +2872,8 @@
         "submit": "Create group",
         "successDescription": "\"{{name}}\" has been created successfully",
         "successTitle": "Group created!",
-        "title": "Create group"
+        "title": "Create group",
+        "addUsersError": "Group created, but the users could not be added"
       },
       "detail": {
         "accessComingSoon": "Access permissions coming soon",
@@ -4571,7 +4613,10 @@
         "fullSyncError": "Failed to start full sync",
         "stopSyncError": "Failed to stop sync",
         "reindexFailedError": "Failed to reindex failed records",
-        "manualIndexError": "Failed to start manual indexing"
+        "manualIndexError": "Failed to start manual indexing",
+        "filterRequired": "Select a {{filter}} before saving. Each connector instance syncs exactly one {{filter}}.",
+        "filterTooMany": "{{name}} has {{selected}} selections. Narrow it down to one to continue, as each connector instance syncs exactly one {{filter}}.",
+        "filterUnsupportedRule": "Re-select the {{filter}} to continue. The saved configuration uses an unsupported '{{rule}}' rule."
       },
       "tabs": {
         "authenticate": "Authenticate",

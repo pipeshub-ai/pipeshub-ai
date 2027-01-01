@@ -14,6 +14,7 @@ import {
 import { loadNextChildrenPage, showFolderChildren } from './folder-children';
 import { kbSessionToken } from './kb-session';
 import { toastApiFailure } from '@/lib/api/error-toast';
+import { i18n } from '@/lib/i18n';
 import type { KnowledgeHubNode } from '../types';
 
 function mergeNodesById(existing: KnowledgeHubNode[], incoming: KnowledgeHubNode[]): KnowledgeHubNode[] {
@@ -64,7 +65,7 @@ export async function loadMoreRootAppList(): Promise<void> {
     }
   } catch (error) {
     console.error('loadMoreRootAppList failed:', error);
-    toastApiFailure(error, 'Could not load more connectors', 'Please try again or refresh the page.');
+    toastApiFailure(error, i18n.t('kb.toasts.loadMoreConnectorsError'), i18n.t('kb.toasts.loadMoreErrorDescription'));
   } finally {
     setLoadingRootAppListMore(false);
   }
@@ -121,7 +122,7 @@ export async function loadMoreAppChildPage(appId: string): Promise<void> {
   } catch (error) {
     if (!stillSignedIn()) return;
     console.error('loadMoreAppChildPage failed:', { appId, error });
-    toastApiFailure(error, 'Could not load more items', 'Please try again or refresh the page.');
+    toastApiFailure(error, i18n.t('kb.toasts.loadMoreItemsError'), i18n.t('kb.toasts.loadMoreErrorDescription'));
   } finally {
     setAppLoading(appId, false);
   }
@@ -146,7 +147,7 @@ export async function loadMoreNodeChildrenPage(parentId: string): Promise<void> 
     }
   } catch (error) {
     console.error('loadMoreNodeChildrenPage failed:', { parentId, error });
-    toastApiFailure(error, 'Could not load more items', 'Please try again or refresh the page.');
+    toastApiFailure(error, i18n.t('kb.toasts.loadMoreItemsError'), i18n.t('kb.toasts.loadMoreErrorDescription'));
   } finally {
     setLoadingNodeChildrenMore(parentId, false);
   }

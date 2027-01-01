@@ -2,6 +2,7 @@
  * Legacy parity (see legacy connector-config-form): when saving filters/sync settings,
  * prompt before API save if manual indexing is on or no meaningful sync filters are set.
  */
+import { i18n } from '@/lib/i18n';
 import type { FilterSchemaField } from '../types';
 
 type FilterRow = { operator?: string; value?: unknown };
@@ -79,10 +80,11 @@ export function hasAnySyncFiltersSelected(
 /**
  * Save-time rule mirrored from the backend registry (`sync_filter_selection_problems`):
  * a required sync filter needs a value and a `select` filter takes exactly one.
- * Wording matches the API's 400 detail so the user sees one message either way.
+ * The en-US wording matches the API's 400 detail so the user sees one message either way.
  */
 export function syncFilterRowError(field: FilterSchemaField, raw: unknown): string | null {
   const ft = String(field.filterType ?? '').toLowerCase();
+  const filter = field.displayName.toLowerCase();
   const rawValue = isFilterRow(raw) ? raw.value : undefined;
   const items: unknown[] = Array.isArray(rawValue) ? rawValue : typeof rawValue === 'string' ? [rawValue] : [];
   const values = items
@@ -90,24 +92,19 @@ export function syncFilterRowError(field: FilterSchemaField, raw: unknown): stri
     .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
   // `values` only reads list and string rows, so non-list required fields cannot be judged here.
   if (field.required && isListLikeFilterField(field) && values.length === 0) {
-    return (
-      `Select a ${field.displayName.toLowerCase()} before saving. ` +
-      `Each connector instance syncs exactly one ${field.displayName.toLowerCase()}.`
-    );
+    return i18n.t('workspace.connectors.toasts.filterRequired', { filter });
   }
   if (ft === 'select' && values.length > 1) {
-    return (
-      `${field.displayName} has ${values.length} selections. Narrow it down to one to ` +
-      `continue, as each connector instance syncs exactly one ${field.displayName.toLowerCase()}.`
-    );
+    return i18n.t('workspace.connectors.toasts.filterTooMany', {
+      name: field.displayName,
+      selected: values.length,
+      filter,
+    });
   }
   if (ft === 'select' && values.length === 1) {
     const operator = isFilterRow(raw) ? String(raw.operator ?? '').trim().toLowerCase() : '';
     if (operator !== 'in') {
-      return (
-        `Re-select the ${field.displayName.toLowerCase()} to continue. The saved ` +
-        `configuration uses an unsupported '${operator}' rule.`
-      );
+      return i18n.t('workspace.connectors.toasts.filterUnsupportedRule', { filter, rule: operator });
     }
   }
   return null;

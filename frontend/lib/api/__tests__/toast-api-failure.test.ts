@@ -18,6 +18,7 @@ const { useAuthStore } = await import('@/lib/store/auth-store');
 const { fakeApi } = await import('./fake-api');
 const { apiClient } = await import('../axios-instance');
 const { toastApiFailure } = await import('../error-toast');
+const { errorOfNotice } = await import('../error-description');
 const { withToast } = await import('../with-toast');
 const { toast, useToastStore, getToastRenderDescription } = await import('@/lib/store/toast-store');
 
@@ -288,5 +289,17 @@ describe('a setup refusal', () => {
   it('gets no toast of the component\'s own: the setup card says it', () => {
     const error = { code: 'SETUP_REQUIRED', details: { missing: ['embedding'] } };
     expect(toastApiFailure(error, 'Failed to replace file')).toBeUndefined();
+  });
+});
+
+describe('errorOfNotice', () => {
+  it('knows which failed call a toast is about, for as long as it shows', async () => {
+    const err = await failedCall({ suppressErrorToast: true });
+    const id = toastApiFailure(err, "Couldn't rename the project")!;
+    expect(errorOfNotice(id)).toBe(err);
+
+    toast.dismiss(id);
+    expect(errorOfNotice(id)).toBeUndefined();
+    expect(errorOfNotice(toast.error('Something else'))).toBeUndefined();
   });
 });

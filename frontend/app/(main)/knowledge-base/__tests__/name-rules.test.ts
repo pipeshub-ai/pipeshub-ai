@@ -35,11 +35,11 @@ describe('folder names', () => {
 
 describe('a refused rename', () => {
   it('says why the name was refused, and nothing of our own errors', () => {
-    expect(renameFailureText(new NameRefusedError(folderNameError('a/b', t)!))).toBe(
+    expect(renameFailureText(new NameRefusedError(folderNameError('a/b', t)!), t)).toBe(
       'Folder names cannot contain "/" or "\\".',
     );
-    expect(renameFailureText(new Error('No collection context for rename'))).toBe(
-      "We couldn't rename it. Please try again in a moment.",
+    expect(renameFailureText(new Error('No collection context for rename'), t)).toBe(
+      'kb.toasts.renameErrorDescription',
     );
   });
 });

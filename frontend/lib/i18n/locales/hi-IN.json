@@ -1002,7 +1002,48 @@
     "replaceFileWrongType": "इस फ़ाइल को बदलने के लिए कोई .{{extension}} फ़ाइल चुनें।",
     "authorFilterEmptyHint": "चुने गए लेखकों का कुछ भी इन फ़िल्टरों से मेल नहीं खाता। दूसरे लेखक चुनें या फ़िल्टर हटाएँ।",
     "modifierFilterEmptyHint": "चुने गए लोगों द्वारा आख़िरी बार बदला गया कुछ भी इन फ़िल्टरों से मेल नहीं खाता। दूसरे लोग चुनें या फ़िल्टर हटाएँ।",
-    "peopleFilterEmptyHint": "चुने गए लेखकों और संपादकों का कुछ भी एक साथ इन फ़िल्टरों से मेल नहीं खाता। चयन बदलें या फ़िल्टर हटाएँ।"
+    "peopleFilterEmptyHint": "चुने गए लेखकों और संपादकों का कुछ भी एक साथ इन फ़िल्टरों से मेल नहीं खाता। चयन बदलें या फ़िल्टर हटाएँ।",
+    "toasts": {
+      "collectionsLoadError": "संग्रह लोड नहीं हो सके",
+      "collectionsLoadErrorDescription": "कृपया पेज रीफ़्रेश करें।",
+      "sidebarLoadError": "साइडबार लोड नहीं हो सका",
+      "sidebarLoadErrorDescription": "ऐप अनुभाग लोड नहीं हो सके। कृपया पेज रीफ़्रेश करें।",
+      "loadMoreConnectorsError": "और कनेक्टर लोड नहीं हो सके",
+      "loadMoreItemsError": "और आइटम लोड नहीं हो सके",
+      "loadMoreErrorDescription": "कृपया फिर से कोशिश करें या पेज रीफ़्रेश करें।",
+      "collectionsTruncated": "संग्रहों की सूची अधूरी है",
+      "collectionsTruncatedDescription": "{{loaded}} आइटम लोड हुए; यदि समस्या बनी रहे तो सहायता टीम से संपर्क करें।",
+      "accessLost": "अब आपके पास इस संग्रह का एक्सेस नहीं है",
+      "createFolderError": "फ़ोल्डर बनाया नहीं जा सका",
+      "createFolderErrorDescription": "नाम जाँचें और फिर से कोशिश करें।",
+      "createFolderNoCollection": "वह संग्रह नहीं मिला जिसमें \"{{name}}\" है।",
+      "createFolderNotHere": "\"{{name}}\" ({{type}}) के अंदर फ़ोल्डर नहीं बनाया जा सकता।",
+      "renameError": "नाम बदला नहीं जा सका",
+      "renameErrorDescription": "कृपया थोड़ी देर में फिर से कोशिश करें।",
+      "moveError": "आइटम ले जाया नहीं जा सका",
+      "moveErrorDescription": "कृपया थोड़ी देर में फिर से कोशिश करें।",
+      "replaceError": "फ़ाइल बदली नहीं जा सकी",
+      "replaceErrorDescription": "कृपया थोड़ी देर में फिर से कोशिश करें।",
+      "downloadError": "डाउनलोड नहीं हो सका",
+      "downloadErrorDescription": "फ़ाइल डाउनलोड नहीं हो सकी। अपना कनेक्शन जाँचें और फिर से कोशिश करें।",
+      "reindexError": "फिर से इंडेक्स करना शुरू नहीं हो सका",
+      "reindexErrorDescription": "कृपया थोड़ी देर में फिर से कोशिश करें।",
+      "retry": "फिर से कोशिश करें",
+      "deleteFileError": "फ़ाइल हटाई नहीं जा सकी",
+      "deleteFolderError": "फ़ोल्डर हटाया नहीं जा सका",
+      "deleteCollectionError": "संग्रह हटाया नहीं जा सका",
+      "deleteError": "हटाना विफल रहा",
+      "deleteErrorDescription": "हटाया नहीं जा सका। कृपया फिर से कोशिश करें।",
+      "bulkReindexError": "एक साथ कई आइटम फिर से इंडेक्स नहीं हो सके",
+      "bulkDeleteError": "एक साथ कई आइटम हटाए नहीं जा सके",
+      "bulkDeleteNone_one": "{{count}} आइटम हटाया नहीं जा सका",
+      "bulkDeleteNone_other": "{{count}} आइटम हटाए नहीं जा सके",
+      "bulkDeletePartial": "{{deleted}} आइटम हटाए गए, {{failed}} विफल रहे",
+      "bulkDeleteRefused": "आपके पास इन्हें हटाने की अनुमति नहीं है: {{names}}",
+      "bulkDeleteKept": "नहीं हटाए गए: {{names}}",
+      "bulkDeleteNames_one": "{{names}} और {{count}} अन्य",
+      "bulkDeleteNames_other": "{{names}} और {{count}} अन्य"
+    }
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2831,7 +2872,8 @@
         "submit": "समूह बनाएं",
         "successDescription": "\"{{name}}\" सफलतापूर्वक बनाया गया है",
         "successTitle": "समूह बनाया गया!",
-        "title": "समूह बनाएं"
+        "title": "समूह बनाएं",
+        "addUsersError": "समूह बन गया, लेकिन उपयोगकर्ता जोड़े नहीं जा सके"
       },
       "detail": {
         "accessComingSoon": "पहुंच अनुमतियां जल्द आ रही हैं",
@@ -4575,7 +4617,10 @@
         "fullSyncError": "पूरा सिंक शुरू नहीं हो सका",
         "stopSyncError": "सिंक रोका नहीं जा सका",
         "reindexFailedError": "विफल रिकॉर्ड पुनः इंडेक्स नहीं हो सके",
-        "manualIndexError": "मैन्युअल इंडेक्सिंग शुरू नहीं हो सकी"
+        "manualIndexError": "मैन्युअल इंडेक्सिंग शुरू नहीं हो सकी",
+        "filterRequired": "सहेजने से पहले \"{{filter}}\" के लिए एक मान चुनें। हर कनेक्टर इंस्टेंस ठीक एक ही मान सिंक करता है।",
+        "filterTooMany": "\"{{name}}\" में {{selected}} चयन हैं। जारी रखने के लिए केवल एक रखें, क्योंकि हर कनेक्टर इंस्टेंस \"{{filter}}\" का ठीक एक ही मान सिंक करता है।",
+        "filterUnsupportedRule": "जारी रखने के लिए \"{{filter}}\" फिर से चुनें। सहेजा गया कॉन्फ़िगरेशन असमर्थित नियम \"{{rule}}\" का उपयोग करता है।"
       },
       "tabs": {
         "authenticate": "प्रमाणित करें",

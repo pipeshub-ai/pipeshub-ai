@@ -1020,7 +1020,46 @@
     "replaceFileWrongType": "請選擇一個 .{{extension}} 檔案來取代此檔案。",
     "authorFilterEmptyHint": "所選作者的內容中沒有符合這些篩選條件的。請選擇其他作者或清除篩選條件。",
     "modifierFilterEmptyHint": "所選人員最後修改的內容中沒有符合這些篩選條件的。請選擇其他人員或清除篩選條件。",
-    "peopleFilterEmptyHint": "沒有同時符合所選作者和最後修改者的內容。請變更選擇或清除篩選條件。"
+    "peopleFilterEmptyHint": "沒有同時符合所選作者和最後修改者的內容。請變更選擇或清除篩選條件。",
+    "toasts": {
+      "collectionsLoadError": "無法載入集合",
+      "collectionsLoadErrorDescription": "請重新整理頁面。",
+      "sidebarLoadError": "無法載入側邊欄",
+      "sidebarLoadErrorDescription": "無法載入應用程式區段。請重新整理頁面。",
+      "loadMoreConnectorsError": "無法載入更多連接器",
+      "loadMoreItemsError": "無法載入更多項目",
+      "loadMoreErrorDescription": "請重試或重新整理頁面。",
+      "collectionsTruncated": "集合清單不完整",
+      "collectionsTruncatedDescription": "已載入 {{loaded}} 個項目；如果問題持續發生，請聯絡支援人員。",
+      "accessLost": "您已無法存取此集合",
+      "createFolderError": "建立資料夾失敗",
+      "createFolderErrorDescription": "請檢查名稱後重試。",
+      "createFolderNoCollection": "找不到「{{name}}」所屬的集合。",
+      "createFolderNotHere": "無法在「{{name}}」({{type}}) 中建立資料夾。",
+      "renameError": "重新命名失敗",
+      "renameErrorDescription": "請稍後重試。",
+      "moveError": "移動項目失敗",
+      "moveErrorDescription": "請稍後重試。",
+      "replaceError": "取代檔案失敗",
+      "replaceErrorDescription": "請稍後重試。",
+      "downloadError": "下載失敗",
+      "downloadErrorDescription": "無法下載檔案。請檢查網路連線後重試。",
+      "reindexError": "無法開始重新建立索引",
+      "reindexErrorDescription": "請稍後重試。",
+      "retry": "重試",
+      "deleteFileError": "刪除檔案失敗",
+      "deleteFolderError": "刪除資料夾失敗",
+      "deleteCollectionError": "刪除集合失敗",
+      "deleteError": "刪除失敗",
+      "deleteErrorDescription": "無法刪除。請重試。",
+      "bulkReindexError": "批次重新建立索引失敗",
+      "bulkDeleteError": "批次刪除失敗",
+      "bulkDeleteNone_other": "無法刪除 {{count}} 個項目",
+      "bulkDeletePartial": "已刪除 {{deleted}} 個項目，{{failed}} 個失敗",
+      "bulkDeleteRefused": "您沒有刪除權限：{{names}}",
+      "bulkDeleteKept": "未刪除：{{names}}",
+      "bulkDeleteNames_other": "{{names}} 及另外 {{count}} 項"
+    }
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2817,7 +2856,8 @@
         "cancel": "取消",
         "successTitle": "群組已建立！",
         "successDescription": "「{{name}}」已成功建立",
-        "errorGeneric": "建立群組失敗"
+        "errorGeneric": "建立群組失敗",
+        "addUsersError": "群組已建立，但無法新增使用者"
       },
       "detail": {
         "nameLabel": "群組名稱",
@@ -4659,7 +4699,10 @@
         "fullSyncError": "無法啟動完整同步",
         "stopSyncError": "無法停止同步",
         "reindexFailedError": "重新索引失敗的記錄時發生錯誤",
-        "manualIndexError": "啟動手動索引失敗"
+        "manualIndexError": "啟動手動索引失敗",
+        "filterRequired": "請先為「{{filter}}」選取一個值再儲存。每個連接器執行個體只會同步一個。",
+        "filterTooMany": "「{{name}}」已選取 {{selected}} 項。請只保留一項再繼續，因為每個連接器執行個體只會同步一個「{{filter}}」。",
+        "filterUnsupportedRule": "請重新選取「{{filter}}」以繼續。已儲存的設定使用了不支援的規則「{{rule}}」。"
       },
       "tabs": {
         "authenticate": "驗證執行個體",

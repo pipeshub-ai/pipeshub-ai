@@ -1859,7 +1859,7 @@ describe('Knowledge base page — working with files', () => {
     await chooseRowAction('notes.txt', 'Retry indexing');
 
     await waitFor(() =>
-      expect(toastTexts()).toContain("We couldn't start reindexing. Please try again in a moment."),
+      expect(toastTexts()).toContain('Failed to start reindexing — Please try again in a moment.'),
     );
     const failed = useToastStore.getState().toasts.find((t) => t.variant === 'error');
     act(() => failed?.action?.onClick());

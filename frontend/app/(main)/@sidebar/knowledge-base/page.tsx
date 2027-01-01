@@ -232,7 +232,7 @@ function KnowledgeBaseSidebarSlotContent() {
       });
     } catch (error: unknown) {
       // The server's reason (a ProcessedError's `message`) goes under the title, whether or not the call toasted.
-      toastApiFailure(error, 'Failed to rename');
+      toastApiFailure(error, t('kb.toasts.renameError'));
       throw error;
     }
     toast.success(kind === 'folder' ? 'Folder renamed successfully' : 'Collection renamed successfully');
