@@ -466,7 +466,8 @@ class Priority(str, Enum):
     BLOCKER = "BLOCKER"
     # The source holds a priority that maps to none of the above. An item whose source sets no priority stores no value,
     # so the record query counts it as missing; but the shared mapper still maps a "none" / "no priority" / "0" / "p0"
-    # value to UNKNOWN (GitHub's "No priority" option, Zendesk's ticket without one).
+    # value to UNKNOWN (GitHub's "No priority" option). Zendesk stored it for a ticket without a priority before it stored
+    # no value; the record query reads that older form as not known (``record_fields.OLDER_NO_VALUE_FORMS``).
     UNKNOWN = "UNKNOWN"
 
 

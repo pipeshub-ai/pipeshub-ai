@@ -55,6 +55,7 @@ from app.modules.retrieval.record_fields import (
     MAIL_EXACT_FIELDS,
     MAIL_RECIPIENT_PROPERTIES,
     MAIL_TYPES,
+    OLDER_NO_VALUE_FORMS,
     POSTING_APP_NAMES_ROW_KEY,
     ROLE_EDGES,
     ROLE_OF_EDGE,
@@ -64,6 +65,7 @@ from app.modules.retrieval.record_fields import (
     Store,
     answers_mail_fields,
     holds_one_person_in_role,
+    older_no_value_form,
     recipients_may_be_missing,
     subject_or_none,
     thread_key,
@@ -257,7 +259,7 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         # One form per value, so a group never splits pdf, PDF and .pdf.
         value = value.strip().lower()
         value = value.removeprefix(".") if name == "extension" else value
-    if _told_unknown(spec, value):
+    if _told_unknown(spec, value) or _older_form(spec, row):
         return None
     if spec.multi:
         return None if value is None else [str(v) for v in value if v not in (None, "")]
@@ -324,6 +326,12 @@ _LOWER_CASED = frozenset({"extension", "mime_type"})
 def _told_unknown(spec: RecordField, value: object) -> bool:
     """Whether ``value`` is a placeholder a writer stores for "the source did not tell"."""
     return bool(spec.unknown_values) and isinstance(value, str) and value.strip().lower() in _lowered(spec.unknown_values)
+
+
+def _older_form(spec: RecordField, row: Row) -> bool:
+    """Whether ``row`` holds, for ``spec``, a form an older build of its connector stored for no value: not known."""
+    return spec.name in OLDER_NO_VALUE_FORMS and _of_types(spec, row) and older_no_value_form(
+        spec.name, stored_value(row, FIELDS["source"]), stored_value(row, spec))
 
 
 def _lowered(values: tuple[str, ...]) -> frozenset[str]:
@@ -546,6 +554,8 @@ def _value_not_known(row: Row, name: str, value: Any = None) -> bool:  # noqa: A
     spec = field_spec(name)
     if _may_be_unknown(spec) and _of_types(spec, row) and _not_written(spec, row):
         return True
+    if _older_form(spec, row):
+        return True
     return _pull_request_may_hold(row, spec)
 
 
@@ -561,6 +571,8 @@ def _not_written(spec: RecordField, row: Row) -> bool:
     if spec.store is Store.MAIL and _of_types(spec, row) and not answers_mail_fields(stored_value(row, FIELDS["source"])):
         return True
     if spec.unknown_values and _of_types(spec, row) and _told_unknown(spec, stored_value(row, spec)):
+        return True
+    if _older_form(spec, row):
         return True
     if (carried := carries(spec.name, row)) is not None:
         return carried is not Carries.NEVER

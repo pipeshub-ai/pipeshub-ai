@@ -488,9 +488,25 @@ holds where the source leaves the priority empty. It does not yet hold where
 "no priority" is a value the source sends and the connector passes it through
 the shared priority mapper (`app/connectors/utils/value_mapper.py`), which
 maps `none`, `no priority`, `0` and `p0` to `UNKNOWN`: a GitHub issue whose
-Priority field is set to a "No priority" option, and a Zendesk ticket without
-one, store `UNKNOWN`. So for those sources a ticket with no priority may be
-under `in [UNKNOWN]` rather than `missing: true`.
+Priority field is set to a "No priority" option stores `UNKNOWN`. So for that
+source a ticket with no priority may be under `in [UNKNOWN]` rather than
+`missing: true`.
+
+**A Zendesk ticket without a priority holds no value.** Zendesk's priority is
+optional (urgent, high, normal or low, null when unset), and the connector now
+stores null as no value. It stored `UNKNOWN` for it before, and a ticket keeps
+what was stored until the connector reads it again: when the ticket changes,
+or when every ticket is re-read (the re-read that starts with the ticket
+values). Until then a Zendesk ticket holding `UNKNOWN` is unknown for
+`priority`: `missing` either way, `in` any values, and a grouping by priority
+(`unknown (priority not stored)`), never `UNKNOWN` and never "no priority".
+A `find_records` row (and so its citation) shows no priority for it, not
+`UNKNOWN` and not its project's.
+The connector wrote `UNKNOWN` only for a null priority (the mapper keeps any
+other unmapped word as written), so every `UNKNOWN` on a Zendesk ticket is that
+older form. The table of such forms, by field and connector, is
+`record_fields.OLDER_NO_VALUE_FORMS`; on any other connector `UNKNOWN` stays a
+value.
 
 **Linear's "No priority" (priority 0) holds no value.** The Linear connector
 maps Linear's numbers itself, not through the shared mapper: 0 is no value,
