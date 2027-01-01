@@ -23538,9 +23538,9 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         self, org_id: str, connector_id: str, *, node_ids: list[str] | None = None,
         source_ids: list[str] | None = None, source_keys: list[str] | None = None,
     ) -> list[dict[str, str]]:
-        """See :meth:`IGraphDBProvider.get_connector_accounts`: members by the user's id (an index seek each) or by the
-        account id over the app's user links, as ``get_user_by_source_id`` reads one; outsiders by id or by the
-        ``(orgId, sourceKey)`` index."""
+        """See :meth:`IGraphDBProvider.get_connector_accounts`: memberships by the user's or person's id (an index seek
+        each) or by the account id over the app's links, as ``get_user_by_source_id`` reads one; outsiders' keys by id
+        or by the ``(orgId, sourceKey)`` index."""
         ids = sorted({str(i) for i in node_ids or () if i})
         accounts = sorted({str(i) for i in source_ids or () if i})
         keys = sorted({str(k) for k in source_keys or () if k})
@@ -23558,10 +23558,16 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
               WHERE u.orgId = $org_id AND r.sourceUserId IS NOT NULL
               RETURN $users AS collection, u.id AS id, r.sourceUserId AS sourceUserId, null AS sourceKey
               UNION
+              UNWIND $ids AS pid
+              MATCH (u:{person} {{id: pid}})-[r:{link}]->(:{app} {{id: $connector_id}})
+              WHERE u.orgId = $org_id AND r.sourceUserId IS NOT NULL
+              RETURN $people AS collection, u.id AS id, r.sourceUserId AS sourceUserId, null AS sourceKey
+              UNION
               UNWIND CASE WHEN size($accounts) > 0 THEN [1] ELSE [] END AS asked
-              MATCH (u:{user})-[r:{link}]->(:{app} {{id: $connector_id}})
-              WHERE r.sourceUserId IN $accounts AND u.orgId = $org_id
-              RETURN $users AS collection, u.id AS id, r.sourceUserId AS sourceUserId, null AS sourceKey
+              MATCH (u)-[r:{link}]->(:{app} {{id: $connector_id}})
+              WHERE r.sourceUserId IN $accounts AND u.orgId = $org_id AND (u:{user} OR u:{person})
+              RETURN CASE WHEN u:{user} THEN $users ELSE $people END AS collection, u.id AS id,
+                     r.sourceUserId AS sourceUserId, null AS sourceKey
               UNION
               UNWIND $ids AS pid
               MATCH (p:{person} {{id: pid}}) WHERE p.orgId = $org_id AND p.sourceKey IS NOT NULL

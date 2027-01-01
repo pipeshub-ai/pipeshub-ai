@@ -5714,12 +5714,13 @@ class IGraphDBProvider(ABC):
     ) -> list[dict[str, str]]:
         """The accounts of ``connector_id`` that people of ``org_id`` hold, matched by the person or by the account:
 
-        - a member's: each ``userAppRelation`` from a user of the org to the connector's app that carries a
-          ``sourceUserId``, as :meth:`get_user_by_source_id` reads one, for a user in ``node_ids`` or a
-          ``sourceUserId`` in ``source_ids``: ``{"collection": "users", "id", "sourceUserId"}``;
-        - an outsider's: each person of the org in ``node_ids``, or stored under one of ``source_keys`` (exact keys),
-          with its ``sourceKey``: ``{"collection": "person", "id", "sourceKey"}``. Which keys are this connector's is
-          the caller's to say (``connectors.core.interfaces.connector.identity``).
+        - a membership: each ``userAppRelation`` to the connector's app that carries a ``sourceUserId``, from a user of
+          the org (as :meth:`get_user_by_source_id` reads one) or from a person of the org (an external collaborator,
+          as :meth:`ensure_app_membership` writes one), for a node in ``node_ids`` or a ``sourceUserId`` in
+          ``source_ids``: ``{"collection": "users" or "person", "id", "sourceUserId"}``;
+        - an outsider's key: each person of the org in ``node_ids``, or stored under one of ``source_keys`` (exact
+          keys), with its ``sourceKey``: ``{"collection": "person", "id", "sourceKey"}``. Which keys are this
+          connector's is the caller's to say (``connectors.core.interfaces.connector.identity``).
 
         Bounded by what is asked: one read of each side, never one per id. Nothing asked reads nothing. A failed read
         raises: an account read as "nobody" would turn a record that names the person into a miss.
