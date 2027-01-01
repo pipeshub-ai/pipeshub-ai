@@ -220,6 +220,7 @@
     "uploadFailedDefault": "अपलोड असफल",
     "uploadIncomplete": "अपलोड अधूरा",
     "serverError": "सर्वर पर अपलोड असफल",
+    "pictureNeedsModel": "चित्रों को पढ़ने के लिए AI मॉडल चाहिए। मॉडल कनेक्ट होने के बाद यह चित्र फिर से अपलोड करें।",
     "skippedFolderFailed": "छोड़ा गया: फ़ोल्डर निर्माण असफल",
     "genericFailureHint": "अपलोड असफल। फिर से कोशिश करें या समर्थित फ़ाइल प्रकार उपयोग करें।",
     "ariaFailed": "{{name}}, अपलोड असफल",

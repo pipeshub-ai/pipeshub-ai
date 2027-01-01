@@ -3,7 +3,11 @@ import { isRequestCancelledError } from '@/lib/api/api-error';
 import { onSessionEnd } from '@/lib/api/session-cache';
 import { missingSetupOf } from '@/lib/api/setup-required';
 
-export type UploadKind = 'files' | 'attachment';
+/** `pictures` are files only an AI model can read; the other files need none. */
+export type UploadKind = 'files' | 'pictures' | 'attachment';
+
+// The same endings as `NEEDS_MODEL` in the server's `default-chat-model.ts`.
+const PICTURE = /\.(png|jpe?g|webp|gif|bmp|tiff?|svg|heic|heif)$/i;
 
 // Ready stays ready for a while: the picker must open inside the click that asked for it.
 const READY_FOR_MS = 60_000;
@@ -22,8 +26,9 @@ export const uploadKnownReady = (kind: UploadKind): boolean => Date.now() - (rea
 export async function checkUploadReady(kind: UploadKind): Promise<boolean> {
   if (uploadKnownReady(kind)) return true;
   try {
-    // No file names: asked before a file is picked, so the server asks for whatever any file could need.
-    await apiClient.get('/api/v1/knowledgebase/upload-readiness', { params: { kind }, suppressErrorToast: true });
+    // A made-up name stands for any picture, so no real file name ends up in an address.
+    const params = kind === 'pictures' ? { kind: 'files', name: 'file.png' } : { kind };
+    await apiClient.get('/api/v1/knowledgebase/upload-readiness', { params, suppressErrorToast: true });
     readyAt.set(kind, Date.now());
     return true;
   } catch (error) {
@@ -34,4 +39,13 @@ export async function checkUploadReady(kind: UploadKind): Promise<boolean> {
     if (ready) readyAt.set(kind, Date.now());
     return ready;
   }
+}
+
+/**
+ * The chosen files that cannot go yet: pictures, while no AI model is set up. The server refuses a whole request
+ * over one of them, so they are taken out before sending and the other files still go.
+ */
+export async function refusedPictures<T extends { file: File }>(entries: readonly T[]): Promise<T[]> {
+  const pictures = entries.filter((entry) => PICTURE.test(entry.file.name));
+  return pictures.length === 0 || (await checkUploadReady('pictures')) ? [] : pictures;
 }

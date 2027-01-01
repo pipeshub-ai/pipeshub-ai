@@ -220,6 +220,7 @@
     "uploadFailedDefault": "Upload fehlgeschlagen",
     "uploadIncomplete": "Upload unvollständig",
     "serverError": "Upload auf dem Server fehlgeschlagen",
+    "pictureNeedsModel": "Bilder können nur mit einem KI-Modell gelesen werden. Laden Sie dieses Bild erneut hoch, sobald eines verbunden ist.",
     "skippedFolderFailed": "Übersprungen: Ordnererstellung fehlgeschlagen",
     "genericFailureHint": "Upload fehlgeschlagen. Versuchen Sie es erneut oder verwenden Sie einen unterstützten Dateityp.",
     "ariaFailed": "{{name}}, Upload fehlgeschlagen",

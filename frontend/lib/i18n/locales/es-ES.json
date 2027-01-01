@@ -222,6 +222,7 @@
     "uploadFailedDefault": "Error al subir",
     "uploadIncomplete": "Subida incompleta",
     "serverError": "Error al subir en el servidor",
+    "pictureNeedsModel": "Las imágenes necesitan un modelo de IA para poder leerse. Cuando haya uno conectado, vuelve a subir esta imagen.",
     "skippedFolderFailed": "Omitido: error al crear la carpeta",
     "genericFailureHint": "Error al subir. Inténtelo de nuevo o use un tipo de archivo admitido.",
     "ariaFailed": "{{name}}, error al subir",

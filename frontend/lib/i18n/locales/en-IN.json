@@ -220,6 +220,7 @@
     "uploadFailedDefault": "Upload failed",
     "uploadIncomplete": "Upload incomplete",
     "serverError": "Upload failed on the server",
+    "pictureNeedsModel": "Pictures need an AI model to be read. Once one is connected, upload this picture again.",
     "skippedFolderFailed": "Skipped: folder creation failed",
     "genericFailureHint": "Upload failed. Try again or use a supported file type.",
     "ariaFailed": "{{name}}, upload failed",

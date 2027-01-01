@@ -241,6 +241,7 @@
     "uploadFailedDefault": "Nahrávání se nezdařilo",
     "uploadIncomplete": "Nahrávání nebylo dokončeno",
     "serverError": "Nahrávání se nezdařilo na straně serveru",
+    "pictureNeedsModel": "Obrázky lze číst jen pomocí modelu AI. Až bude připojen, nahrajte tento obrázek znovu.",
     "skippedFolderFailed": "Přeskočeno: vytvoření složky se nezdařilo",
     "genericFailureHint": "Nahrávání se nezdařilo. Zkuste to znovu nebo použijte podporovaný typ souboru.",
     "ariaFailed": "{{name}}, nahrávání se nezdařilo",

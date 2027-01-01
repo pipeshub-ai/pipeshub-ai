@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('@/lib/api/upload-readiness');
@@ -7,7 +9,7 @@ vi.mock('@/lib/api', () => ({ apiClient: { get: (...args: unknown[]) => get(...a
 const ends = vi.hoisted((): Array<() => void> => []);
 vi.mock('@/lib/api/session-cache', () => ({ onSessionEnd: (reset: () => void) => ends.push(reset) }));
 
-import { checkUploadReady, uploadKnownReady } from '../upload-readiness';
+import { checkUploadReady, refusedPictures, uploadKnownReady } from '../upload-readiness';
 
 const refusal = { code: 'SETUP_REQUIRED', details: { missing: ['storage'] } };
 
@@ -31,5 +33,28 @@ describe('checkUploadReady', () => {
     expect(uploadKnownReady('attachment')).toBe(false);
     get.mockRejectedValueOnce({ type: 'REQUEST_CANCELLED', message: 'cancelled' });
     expect(await checkUploadReady('attachment')).toBe(false);
+  });
+
+  it('knows the same picture endings as the server, which refuses a whole request over one it was not told about', () => {
+    const endingsIn = (file: string, name: string) =>
+      new RegExp(`const ${name} =\\s*(/.+/i);`).exec(readFileSync(resolve(process.cwd(), file), 'utf8'))?.[1];
+    const server = endingsIn('../backend/nodejs/apps/src/modules/enterprise_search/utils/default-chat-model.ts', 'NEEDS_MODEL');
+    expect(server).toBeTruthy();
+    expect(endingsIn('lib/api/upload-readiness.ts', 'PICTURE')).toBe(server);
+  });
+
+  it('takes out only the pictures, and asks nothing when there are none', async () => {
+    const entry = (name: string) => ({ file: new File(['x'], name) });
+    const [sheet, photo] = [entry('costs.xlsx'), entry('My Photo.JPG')];
+    expect(await refusedPictures([sheet])).toEqual([]);
+    expect(get).not.toHaveBeenCalled();
+
+    get.mockRejectedValueOnce({ code: 'SETUP_REQUIRED', details: { missing: ['llm'] } });
+    expect(await refusedPictures([sheet, photo])).toEqual([photo]);
+    // The person's own file name stays out of the address.
+    expect(get.mock.calls[0][1].params).toEqual({ kind: 'files', name: 'file.png' });
+
+    get.mockResolvedValueOnce({});
+    expect(await refusedPictures([sheet, photo])).toEqual([]);
   });
 });

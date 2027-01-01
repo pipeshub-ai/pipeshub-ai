@@ -477,7 +477,7 @@ describe('Knowledge Base Routes', () => {
       expect([...((error as SetupRequiredError).publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm', 'storage']);
     });
 
-    it('asks for the model too when the button is pressed before any file is picked', async () => {
+    it('leaves the model out when the button is pressed before any file is picked, and asks for it for a picture', async () => {
       sinon.stub(configurationUtil, 'readStoredAiModelsConfig').resolves(null);
       mockKeyValueStore.get.callsFake(async (key: string) =>
         key === configPaths.storageService ? SAVED : null,
@@ -485,7 +485,11 @@ describe('Knowledge Base Routes', () => {
       const { next } = await ask({ kind: 'files' });
       const error: unknown = next.firstCall.args[0];
       expect(error).to.be.instanceOf(SetupRequiredError);
-      expect([...((error as SetupRequiredError).publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm']);
+      expect([...((error as SetupRequiredError).publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding']);
+
+      const picture = await ask({ kind: 'files', name: 'file.png' });
+      const refusal: unknown = picture.next.firstCall.args[0];
+      expect([...((refusal as SetupRequiredError).publicDetails?.missing as string[])].sort()).to.deep.equal(['embedding', 'llm']);
     });
 
     it('asks a chat attachment for its storage alone, and lets it go once that is chosen', async () => {
