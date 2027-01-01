@@ -94,7 +94,8 @@ async def test_the_switch_changes_no_answer_and_rolls_back_safely(backend: str, 
 
                 answers = await _answers(provider, org, keys)
                 first = first or answers
-                assert answers == first, f"{backend} {phase}: the record API answer moved"
+                moved = sorted({f for k in keys for f in {*answers[k], *first[k]} if answers[k].get(f) != first[k].get(f)})
+                assert not moved, f"{backend} {phase}: the record API answer moved in {moved}"
                 stored = await _revs(provider, org)
                 assert sorted(stored) == sorted(keys)
                 assert all(not n.get("sourceAttributes") and not n.get("valuesAsOf") for n in stored.values()), phase
