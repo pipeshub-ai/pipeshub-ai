@@ -477,13 +477,16 @@ one for an id that exists nowhere, and the records linking to it cannot tell it
 exists.
 
 **No value is a miss; not written yet is unknown.** A field the sync writes
-(a ticket's due date, priority or status, a deal's amount) that holds no
-value means the record has none: a miss for any value or range, counted in
-`lacking` and named ("N lack due"), and a match for `missing` and under
-`not`. So a ticket with no due date is never a possible match for "past
-due", and a negated condition that admits it says so ("3 with no due"),
-counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project,
+(a ticket's priority or status, a deal's amount, and a ticket's due date where
+its connector is in `CORE_FIELD_WRITERS["due"]`) that holds no value means
+the record has none: a miss for any value or range, counted in `lacking` and
+named ("N lack due"), and a match for `missing` and under `not`. So a Jira
+ticket with no due date is never a possible match for "past due", and a
+negated condition that admits it says so ("3 with no due"), counted in
+`included_without_value`. A record is unknown for the field only while its
+value cannot be known yet: its connector is not known to store the field
+(Core fields a connector writes, above; a Zendesk ticket with no due date is
+a possible match for "past due"), its type node (ticket, deal, project,
 mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
