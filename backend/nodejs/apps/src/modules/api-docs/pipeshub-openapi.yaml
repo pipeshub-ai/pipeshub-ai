@@ -91137,7 +91137,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/PinnedItem'
         '400':
-          description: The request has a body. It takes none (`VALIDATION_ERROR`).
+          description: The body has a field. It takes none (`VALIDATION_ERROR`).
           content:
             application/json:
               schema:

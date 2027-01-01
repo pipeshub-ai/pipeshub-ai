@@ -1,4 +1,5 @@
 /** MongoDB implementation of the item pin repository: one document for each pin. */
+import type { Types } from 'mongoose';
 import {
   ItemPin,
   type IItemPinDocument,
@@ -38,19 +39,31 @@ export class MongoItemPinRepository implements ItemPinRepository {
     for (let left = PIN_TRIES; left > 0; left -= 1) {
       const pins = await ItemPin.find(mine)
         .sort(LATEST_FIRST)
-        .lean<IItemPinDocument[]>();
+        .lean<(IItemPinDocument & { _id: Types.ObjectId })[]>();
       const there = pins.find((p) => p.kind === kind && p.itemId === id);
       if (there) return dto(there);
       const room = roomFor(
-        pins.map((p) => ({ ...dto(p), place: p.place })),
+        pins.map((p) => ({ ...dto(p), place: p.place, _id: p._id })),
         seen,
       );
       if (typeof room === 'string') return room;
-      if ('giveUp' in room) {
-        await this.unpin(mine, [room.giveUp]);
-        continue;
-      }
       try {
+        if ('giveUp' in room) {
+          // One write, so the old pin goes only when the new one is there, and only the pin that was looked at.
+          const pinnedAt = new Date();
+          const { matchedCount } = await ItemPin.updateOne(
+            {
+              ...mine,
+              _id: room.giveUp._id,
+              kind: room.giveUp.kind,
+              itemId: room.giveUp.id,
+            },
+            { $set: { kind, itemId: id, pinnedAt } },
+            { runValidators: true },
+          );
+          if (matchedCount === 1) return { kind, id, pinnedAt };
+          continue;
+        }
         const made = await ItemPin.create({
           ...mine,
           kind,
