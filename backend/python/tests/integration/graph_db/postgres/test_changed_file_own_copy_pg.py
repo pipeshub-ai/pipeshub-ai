@@ -25,6 +25,7 @@ from tests.integration.graph_db.test_changed_file_own_copy_real_backends import 
     test_a_saved_change_leaves_the_other_files_copy,
     test_a_stranded_record_is_sent_again,
     test_an_attach_that_read_its_twin_first_is_counted,
+    test_an_edit_saved_while_the_file_is_being_indexed_is_indexed_after_it,
     test_both_files_change_at_once,
     test_forced_runs_over_a_mixed_copy_give_each_file_its_own_text,
     test_forced_runs_over_a_mixed_copy_with_no_indexed_copy_mark,

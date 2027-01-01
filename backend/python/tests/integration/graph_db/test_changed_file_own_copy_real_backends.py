@@ -869,6 +869,42 @@ async def test_a_file_that_joins_after_the_holders_were_counted(make_world) -> N
     assert await world.vrid("b") != alone
 
 
+@pytest.mark.parametrize("how", ["on_new_records", "on_record_content_update"])
+async def test_an_edit_saved_while_the_file_is_being_indexed_is_indexed_after_it(make_world, how: str) -> None:
+    """The edit's event waits for the run it came into, and then finds the record marked COMPLETED by that run."""
+    world = make_world()
+    await world.add("a", b"shared words of the file\n\nthe text before both edits")
+    world.change("a", OLD)
+    await world.save("a")
+    run, world.queue = world.queue, []
+
+    async def edit() -> None:
+        world.change("a")
+        await asyncio.create_task(world.save("a", how))
+
+    world.before_write = edit
+    for event in run:
+        await world.deliver(event)
+    assert world.before_write is None, "the edit came while the run was writing"
+    overtaken = await world.node("a")
+    assert overtaken["indexingStatus"] == ProgressStatus.COMPLETED.value
+    assert overtaken["indexedRevisionId"] != overtaken["externalRevisionId"] == world.rev["a"]
+
+    edits = list(world.queue)
+    assert len(edits) == 1
+    await world.drain()
+    await world.assert_serves("a", "secondversion")
+    assert (await world.node("a"))["indexedRevisionId"] == world.rev["a"]
+
+    async def again() -> None:
+        pytest.fail("the same event, sent again, indexes nothing")
+
+    world.before_write = again
+    world.publish(edits[0]["type"], edits[0]["payload"])
+    await world.drain()
+    await world.assert_serves("a", "secondversion")
+
+
 async def test_an_attach_that_read_its_twin_first_is_counted(make_world, monkeypatch: pytest.MonkeyPatch) -> None:
     """A file reads its twin under the copy's guard and writes its id later: the changed twin waits for that guard."""
     world = make_world()
