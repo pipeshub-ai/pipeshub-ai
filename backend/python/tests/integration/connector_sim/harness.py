@@ -85,13 +85,19 @@ class Router:
         original_async = httpx.AsyncHTTPTransport.handle_async_request
         original_sync = httpx.HTTPTransport.handle_request
 
+        def named(req: httpx.Request) -> str:
+            # A connector's address guard may pin the resolved address and keep the name in the Host header.
+            if router.routes(req.url.host):
+                return req.url.host
+            return req.headers.get("host", "").split(":")[0] or req.url.host
+
         def forwarded(req: httpx.Request) -> httpx.Request:
-            headers = [(k, v) for k, v in req.headers.raw if k.lower() != b"host"] + [(b"Host", req.url.host.encode())]
+            headers = [(k, v) for k, v in req.headers.raw if k.lower() != b"host"] + [(b"Host", named(req).encode())]
             url = req.url.copy_with(scheme="http", host=router.host, port=router.port)
             return httpx.Request(req.method, url, headers=headers, stream=req.stream, extensions=req.extensions)
 
         async def handle_async(transport: httpx.AsyncHTTPTransport, req: httpx.Request) -> httpx.Response:
-            if router.routes(req.url.host):
+            if router.routes(named(req)):
                 response = await original_async(transport, forwarded(req))
                 response.request = req
                 return response
@@ -100,7 +106,7 @@ class Router:
             return await original_async(transport, req)
 
         def handle_sync(transport: httpx.HTTPTransport, req: httpx.Request) -> httpx.Response:
-            if router.routes(req.url.host):
+            if router.routes(named(req)):
                 response = original_sync(transport, forwarded(req))
                 response.request = req
                 return response
