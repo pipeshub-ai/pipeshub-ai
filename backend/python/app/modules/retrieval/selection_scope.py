@@ -32,7 +32,6 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
-    ROOT_RECORD_GROUP_IDS_FIELD,
 )
 from app.utils.user_lookup import get_caller_user
 
@@ -164,24 +163,27 @@ class VectorNarrowing:
     alternatives: list[VectorNarrowing] = field(default_factory=list)
 
 
+#: The vector fields an access-check row holds as the vector producer writes them (``vector_db/membership.py``): the
+#: record's connector, and the record groups it belongs to directly (``groupIds``). A root group, or any other field,
+#: is not on the row, so no row can be shown to satisfy it.
+ROW_NARROWING_FIELDS = frozenset({CONNECTOR_IDS_FIELD, RECORD_GROUP_IDS_FIELD})
+
+
 @dataclass(frozen=True)
 class NarrowingScope:
-    """A vector narrowing on a field other than the virtual record id, as an access-check row scope: the cited copy itself
+    """A vector narrowing on a field of ``ROW_NARROWING_FIELDS``, as an access-check row scope: the cited copy itself
     lies in one of ``values``. Stricter than the vector condition, which holds when any copy of the virtual record does, so
-    what it admits the search could also have matched. A field it cannot read on a row admits nothing."""
+    what it admits the search could also have matched. Matched as the vector field is: the row's own connector, its
+    direct groups (never a group above them)."""
 
     key: str
     values: frozenset[str]
 
-    @property
-    def needs_ancestors(self) -> bool:
-        return self.key in (RECORD_GROUP_IDS_FIELD, ROOT_RECORD_GROUP_IDS_FIELD)
-
     def admits(self, row: Mapping[str, Any]) -> bool:
         if self.key == CONNECTOR_IDS_FIELD:
             return row.get("connectorId") in self.values
-        if self.needs_ancestors:
-            return any(i in self.values for i in (*(row.get("groupIds") or ()), *(row.get("ancestorIds") or ())))
+        if self.key == RECORD_GROUP_IDS_FIELD:
+            return any(i in self.values for i in row.get("groupIds") or ())
         return False
 
 

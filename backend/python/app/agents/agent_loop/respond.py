@@ -421,7 +421,8 @@ class AnswerFinalizer:
 
         if not agent_output or not agent_output.strip():
             log.warning("AnswerFinalizer: empty response, using fallback")
-            answer_text = _EMPTY_ANSWER_FALLBACK
+            # A strict request whose review failed says so here too: the model wrote nothing to carry it.
+            answer_text = with_review_notice(_EMPTY_ANSWER_FALLBACK, state)
             fallback_response = {
                 "answer": answer_text,
                 "citations": [],

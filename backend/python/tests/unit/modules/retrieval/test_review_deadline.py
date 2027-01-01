@@ -446,3 +446,67 @@ class TestTheSecondSearchHasADeadlineOfItsOwn:
         again = await requery_chosen({}, "c", review, fetch, narrowing=None)
         assert again.called and again.hits == []
         assert clock.now - start == pytest.approx(0.1 + BUDGET)
+
+
+class TestAnIntegerPastAFloatsRangeIsAFailedReviewNotAnError:
+    @pytest.mark.asyncio
+    async def test_a_stamp_past_a_floats_range_is_late(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        ReviewClock().install(monkeypatch)
+
+        async def review(*_a: Any) -> Any:  # noqa: ANN401
+            return RetrievalReview(), 10**1000
+
+        install(monkeypatch, review)
+        assert is_plain(await call({}))
+        assert rr.review_failures() == {"late": 1}
+
+    @pytest.mark.asyncio
+    async def test_a_budget_past_a_floats_range_is_a_failed_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        ReviewClock().install(monkeypatch)
+        install(monkeypatch, AsyncMockReview(), budget=10**1000)  # type: ignore[arg-type]
+        assert rr.review_deadline({}).failure == "budget"
+        assert is_plain(await call({}))
+        assert rr.review_failures() == {"budget": 1}
+
+
+class AsyncMockReview:
+    async def __call__(self, *_a: Any) -> None:  # noqa: ANN401
+        raise AssertionError("not started")
+
+
+class TestACancelledCallReadsWhatItsReviewRaised:
+    @pytest.mark.asyncio
+    async def test_a_review_that_raises_as_it_is_cancelled_is_not_reported_as_never_retrieved(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import gc
+
+        running, raised = asyncio.Event(), asyncio.Event()
+        reported: list[str] = []
+        loop = asyncio.get_running_loop()
+        previous = loop.get_exception_handler()
+        loop.set_exception_handler(lambda _loop, ctx: reported.append(str(ctx.get("message"))))
+
+        async def review(*_a: Any) -> None:  # noqa: ANN401
+            running.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                raised.set()
+                raise RuntimeError("cleanup failed") from None
+
+        try:
+            install(monkeypatch, review, budget=30.0)
+            task = asyncio.ensure_future(call({}))
+            await settle(running.wait())
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await settle(raised.wait())
+            for _ in range(5):
+                await asyncio.sleep(0)
+            del task
+            gc.collect()
+            assert not [m for m in reported if "never retrieved" in m], reported
+        finally:
+            loop.set_exception_handler(previous)

@@ -998,10 +998,8 @@ def test_the_admission_reads_a_vector_narrowing_as_the_query_applies_it(
         ({"key": "connectorIds", "values": ["c1"]}, {"connectorId": "c1"}, True),
         ({"key": "connectorIds", "values": ["c1"]}, {"connectorId": "c2"}, False),
         ({"key": "recordGroupIds", "values": ["g1"]}, {"groupIds": ["g1"]}, True),
-        ({"key": "rootRecordGroupIds", "values": ["g0"]}, {"groupIds": ["g1"], "ancestorIds": ["g0"]}, True),
-        ({"key": "rootRecordGroupIds", "values": ["g0"]}, {"groupIds": ["g1"]}, False),
-        # A field the access check's rows do not carry admits nothing.
-        ({"key": "departments", "values": ["hr"]}, {"connectorId": "c1", "departments": ["hr"]}, False),
+        # The vector field holds a record's own groups: a group above them is no match.
+        ({"key": "recordGroupIds", "values": ["parent"]}, {"groupIds": ["child"], "ancestorIds": ["parent"]}, False),
         ({"key": "connectorIds", "values": ["c1"], "incomplete": True}, {"connectorId": "c2"}, False),
     ],
 )
@@ -1013,6 +1011,58 @@ def test_a_narrowing_on_another_field_holds_each_cited_copy_to_it(
 
     (scope,) = _narrowing_scopes(VectorNarrowing(**narrowing))
     assert scope.admits(row) is admitted
+
+
+@pytest.mark.parametrize("key", ["rootRecordGroupIds", "metadata.blockType", "departments"])
+def test_a_narrowing_on_a_field_no_row_holds_rejects_no_row_and_bounds_the_handed_admission(key: str) -> None:
+    """A root group or a block type is not on an access-check row: a scope on it would refuse every hit the query
+    matched. The search's own hits stand; what it hands a review admits those hits only."""
+    from app.modules.retrieval.retrieval_service import (
+        _narrowing_scopes,
+        _narrowing_unchecked,
+    )
+    from app.modules.retrieval.search_admission import SearchAdmission
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    narrowing = VectorNarrowing(key=key, values=["x"])
+    assert _narrowing_scopes(narrowing) == ()
+    assert _narrowing_unchecked(narrowing) is True
+    admission = SearchAdmission(org_id=ORG, user_id="u", user_key="k", unchecked_narrowing=True)
+    handed = admission.handed_over(["v1", "v2"])
+    assert handed.narrowed_vrids == frozenset({"v1", "v2"})
+    assert handed._asked(["v1", "v3"]) == ["v1"]
+    assert SearchAdmission(org_id=ORG, user_id="u", user_key="k").handed_over(["v1"]).narrowed_vrids is None
+
+
+@pytest.mark.parametrize("key", ["connectorIds", "recordGroupIds", "virtualRecordId"])
+def test_a_narrowing_a_row_holds_is_not_unchecked(key: str) -> None:
+    from app.modules.retrieval.retrieval_service import _narrowing_unchecked
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    assert _narrowing_unchecked(VectorNarrowing(key=key, values=["x"])) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seed", [s for s in FIXED if _has_hits(s)][:10])
+async def test_a_narrowing_on_a_field_no_row_holds_keeps_the_searchs_hits(service: Any, seed: int) -> None:  # noqa: ANN401
+    """The store applies the condition (this one returns every point, as if all matched): the hits are what the
+    search admits without it, and the admission a review is handed admits nothing but them."""
+    from app.modules.retrieval.selection_scope import VectorNarrowing
+
+    world, req = _world(seed)
+    _install(service, world, req, [])
+    try:
+        expected = reference(world, req)
+        narrowing = VectorNarrowing(key="metadata.blockType", values=["record_summary"])
+        sink: list[Any] = []
+        with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=narrowing)):
+            hits = await _search(service, req, sink=sink)
+        assert hits == expected, f"seed={seed}"
+        assert len(sink) == 1, f"seed={seed}"
+        assert set((await sink[0].admit(VRIDS)).records) <= hits, f"seed={seed}"
+    finally:
+        for patcher in service._patches:
+            patcher.stop()
 
 
 @pytest.mark.parametrize(

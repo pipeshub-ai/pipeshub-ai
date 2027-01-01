@@ -186,8 +186,16 @@ class ReviewUnusedError(Exception):
         self.reason = reason
 
 
+def _is_number(value: object) -> bool:
+    """A real number of seconds: an int of any size (``math.isfinite`` would raise ``OverflowError`` on one past a
+    float's range), or a finite float. Never a bool."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return isinstance(value, int) or math.isfinite(value)
+
+
 def _is_stamp(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return _is_number(value)
 
 
 def _forget(task: asyncio.Future[Any]) -> None:
@@ -217,6 +225,8 @@ async def stamped_answer(task: asyncio.Future[Any], deadline: float) -> Any:  # 
         await _sleep(0)
     except asyncio.CancelledError:
         task.cancel()
+        # A review that raises while it is cancelled is not waited for, but what it raised is read once it ends.
+        task.add_done_callback(_forget)
         raise
     if not task.done():
         task.cancel()
@@ -447,10 +457,7 @@ def reviewing(context: Mapping[str, Any]) -> bool:
 
 def _is_budget(value: object) -> bool:
     """Whether ``value`` is a number of seconds a review can be given and padded to."""
-    return (
-        isinstance(value, (int, float)) and not isinstance(value, bool)
-        and math.isfinite(value) and 0 <= value <= MAX_REVIEW_BUDGET_SECONDS
-    )
+    return _is_number(value) and 0 <= value <= MAX_REVIEW_BUDGET_SECONDS
 
 
 def _count(reason: str, call_id: str) -> None:
@@ -607,7 +614,31 @@ async def _read_records(context: Mapping[str, Any], wanted: Mapping[str, str]) -
     from app.utils.chat_helpers import attach_connector_instance_names
 
     await attach_connector_instance_names(graph_provider, docs.values(), _sources(context))
-    return docs
+    return await _with_viewer_links(context, graph_provider, org_id, docs)
+
+
+async def _with_viewer_links(
+    context: Mapping[str, Any], graph_provider: Any, org_id: str, docs: dict[str, dict[str, Any]],  # noqa: ANN401
+) -> dict[str, dict[str, Any]]:
+    """``docs`` with a shared mailbox's link holding the viewer's own address, as the search fills it for its hits: the
+    graph stores a placeholder there. A viewer that cannot be read leaves the placeholder, which no link shows."""
+    from app.models.entities import substitute_user_email
+    from app.utils.pattern_match import _viewer_email_for
+    from app.utils.record_access import knowledge_user_id_of
+
+    user_id = knowledge_user_id_of(context)
+    if not user_id:
+        return docs
+    email = await _viewer_email_for(docs.values(), graph_provider, user_id, org_id, logger)
+    if not email:
+        return docs
+    return {
+        record_id: (
+            {**doc, "webUrl": substitute_user_email(doc["webUrl"], email, doc.get("connectorName"))}
+            if doc.get("webUrl") else doc
+        )
+        for record_id, doc in docs.items()
+    }
 
 
 def _sources(context: Mapping[str, Any]) -> Mapping[str, Iterable[str]] | None:

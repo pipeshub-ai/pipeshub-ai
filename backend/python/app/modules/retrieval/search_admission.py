@@ -9,7 +9,8 @@ the same checks the search's hits go through:
   (applied where the scope is read: an app left out always takes the record-id path, whose enumerated scope
   omits it);
 - the caller's own narrowing (``caller_vrids``: ``virtual_record_ids_from_tool``, narrowed by ``entityFilters``), and
-  the vector narrowing to record ids (``narrowed_vrids``);
+  the vector narrowing to record ids (``narrowed_vrids``); a vector narrowing on a field the access check's rows do not
+  hold bounds the admission a review is handed to the search's own hits (``handed_over``);
   a cache pin (``cache_pin``) is kept apart and never narrows what ``admit`` answers;
 - the selection and allow-list scopes and the requested connectors, which bound the copy that is cited;
 - on the record-id path, the enumerated scope (own access, or own access joined with publications and, for a
@@ -79,6 +80,9 @@ class SearchAdmission:
     #: The vector query is narrowed to these virtual record ids: nothing outside can be a hit, so
     #: nothing outside is admitted. None does not narrow.
     narrowed_vrids: frozenset[str] | None = None
+    #: A vector narrowing on a field no access-check row holds (``retrieval_service._narrowing_unchecked``): the search's
+    #: own hits satisfy it, the query was held to it; ``handed_over`` bounds the admission to them.
+    unchecked_narrowing: bool = False
     #: A cache's pin on the hits. Kept apart: it never narrows what ``admit`` answers.
     cache_pin: frozenset[str] | None = None
     #: The request's entityFilters, as given (their match is already in ``caller_vrids``).
@@ -113,6 +117,17 @@ class SearchAdmission:
         return dataclasses.replace(
             self, enumerated=None, published_via={}, container_connector_ids=connector_ids,
         )
+
+    def handed_over(self, hits: Iterable[str]) -> SearchAdmission:
+        """This admission as the search hands it to a review, once ``hits`` (the virtual record ids it admitted) are
+        known. Under an unchecked narrowing only those hits are known to satisfy the vector condition, so it admits
+        nothing else; otherwise it is unchanged."""
+        if not self.unchecked_narrowing:
+            return self
+        bound = frozenset(hits)
+        if self.narrowed_vrids is not None:
+            bound &= self.narrowed_vrids
+        return dataclasses.replace(self, narrowed_vrids=bound, unchecked_narrowing=False)
 
     def _asked(self, vrids: Iterable[str]) -> list[str]:
         asked = list(dict.fromkeys(v for v in vrids if isinstance(v, str) and v))
