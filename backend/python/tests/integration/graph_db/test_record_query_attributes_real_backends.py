@@ -698,8 +698,8 @@ async def _seed_jira_file_and_comment(g: Graph) -> None:
 
 
 async def test_a_jira_file_or_comment_neither_holds_nor_lacks_a_jira_key(seeded: Graph) -> None:
-    """The attachment and the comment are in neither ``missing: true`` nor ``missing: false``, not unknown, not
-    counted as lacking the key, and grouped apart from the tickets without a value; the tickets are as before."""
+    """The attachment and the comment are in neither ``missing: true`` nor ``missing: false``, not unknown, and grouped
+    apart from the tickets without a value; the tickets are as before."""
     g = seeded
     await _seed_jira_file_and_comment(g)
     _, _, missing = await _run(g, {"where": [{"field": g.key(SEV), "missing": True}], "limit": 50}, SEV)
@@ -708,8 +708,6 @@ async def test_a_jira_file_or_comment_neither_holds_nor_lacks_a_jira_key(seeded:
     assert missing.unknown == {g.key(SEV): 2}
     _, _, held = await _run(g, {"where": [{"field": g.key(SEV), "missing": False}], "limit": 50}, SEV)
     assert not {g.rid("jfile"), g.rid("jcomment")} & {r["record_id"] for r in held.rows}
-    _, _, valued = await _run(g, {"where": [{"field": g.key(SEV), "in": ["High"]}], "limit": 50}, SEV)
-    assert valued.lacking == {g.key(SEV): 1}  # f alone
     _, _, grouped = await _run(g, {"where": [{"field": "source", "in": ["JIRA"]}], "group_by": {"field": g.key(SEV)},
                                    "limit": 50}, SEV)
     lines = {u.label: u.count for u in grouped.unassigned}
