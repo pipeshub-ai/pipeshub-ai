@@ -53,7 +53,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres import record_query as postgres
 from app.utils import clock
 from app.utils.logger import log_record_fields
-from tests.support.log_capture import assert_not_logged
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.modules.retrieval.record_query_reference import world as w
 from tests.unit.modules.retrieval.record_query_reference.memory_store import (
     GrantsProvider,
@@ -471,7 +471,7 @@ async def test_the_store_has_the_time_that_is_left_to_count(monkeypatch: pytest.
 async def test_the_closing_line_says_how_many_records_there_were(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level("INFO"):
         await counted(Many(1300))
-    assert "admitted=1300 total=1300" in caplog.text
+    logged_line(caplog.records, logging.INFO, "admitted=1300 total=1300")
 
 
 async def test_the_result_says_that_it_names_no_record() -> None:
