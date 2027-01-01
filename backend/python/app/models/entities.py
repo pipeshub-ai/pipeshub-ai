@@ -32,7 +32,7 @@ from app.models.blocks import (
 from app.models.citation_source import is_live_record_id
 from app.models.mail_fields import MAIL_FIELD_PROPERTIES, writes_mail_fields
 from app.models.mail_state import MAIL_STATE_PROPERTIES
-from app.models.page_labels import PAGE_LABELS_PROPERTY
+from app.models.page_labels import PAGE_LABEL_MAX_LENGTH, PAGE_LABELS_PROPERTY, PAGE_LABELS_STORED_MAX
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     SOURCE_VERSION_FIELDS,
@@ -1733,6 +1733,18 @@ class WebpageRecord(Record):
     # None: not read on this save, so the stored list is kept; [] is a known "no labels" (app.models.page_labels).
     labels: list[str] | None = Field(default=None, description="The page's global labels; None keeps the stored ones")
 
+    @field_validator("labels")
+    @classmethod
+    def _labels_within_the_rule(cls, labels: list[str] | None) -> list[str] | None:
+        """The webpages rule refuses a repeated, empty or over-long label and a list over its bound; a list that breaks
+        it is refused here, where it is built, rather than by the store on save."""
+        if labels is None:
+            return None
+        kept = list(dict.fromkeys(labels))
+        if len(kept) > PAGE_LABELS_STORED_MAX or any(not 1 <= len(name) <= PAGE_LABEL_MAX_LENGTH for name in kept):
+            raise ValueError("page labels outside the webpages rule")
+        return kept
+
     def to_kafka_record(self) -> dict:
         return {
             "recordId": self.id,
@@ -1754,7 +1766,8 @@ class WebpageRecord(Record):
         return {
             "_key": self.id,
             "orgId": self.org_id,
-            **({PAGE_LABELS_PROPERTY: list(self.labels)} if self.labels is not None else {}),
+            # The literal key lets the schema audit read it (tests/unit/schema/test_writer_payload_audit.py).
+            **({"labels": list(self.labels)} if self.labels is not None else {}),
         }
 
     @staticmethod
