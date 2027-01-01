@@ -52,6 +52,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 CLOSED_USES, EVERY, _find = unit.CLOSED_USES, unit.EVERY, unit._find
 #: The unit suite's world: its fake graph, readable records and access context.
 world = unit.world
+#: Its Jira connector is on the writers list, so its keys answer from their coverage.
+_jira_writes_values = unit._jira_writes_values
 
 LOGGER = logging.getLogger("catalog-confirm-it")
 SECRET = "0cc027328ec9b923d445ea7c80a544943a3ceef09e18ecd9636978ad88bc4771"

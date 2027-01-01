@@ -17,6 +17,8 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.config.constants.arangodb import Connectors
+from app.models import entities
 from app.modules.attributes.coverage import INDEXED
 from app.modules.attributes.definition import (
     AttributeType,
@@ -42,6 +44,13 @@ from tests.unit.modules.retrieval.test_record_query_attributes import (
     _definition,
     _row,
 )
+
+
+@pytest.fixture(autouse=True)
+def _jira_writes_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These questions ask about a Jira connector whose values are written: its keys answer only while it is listed."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.JIRA}))
+
 
 BUG, FEATURE, CHORE = "6f1c2a90-0b7e-4d0e-9c55-3e1f7a2b9d01", "9a2e4b11-5c3d-4f6a-8b7c-1d2e3f4a5b6c", "c3d4e5f6-0718-4293-a4b5-c6d7e8f9a0b1"
 #: Options the source removed after records took them: the definition no longer lists them.

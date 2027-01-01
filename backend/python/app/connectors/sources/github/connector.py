@@ -236,7 +236,7 @@ async def load_labels_once(c: GithubConnector, logger: Logger) -> None:
     labels = c.label_attributes
     if labels.attempted:
         return
-    if not entities.SOURCE_ATTRIBUTES_WRITE:
+    if not entities.writes_values(c.connector_name):
         labels.attempted = True  # nothing reads the pass yet: it spends no call of the account
         return
     repos, complete = getattr(c.projects, "last_scope", None) or ([], False)

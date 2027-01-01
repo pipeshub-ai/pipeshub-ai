@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.core.attributes.kit import source_field_id
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
 from app.connectors.sources.salesforce import custom_fields
@@ -230,7 +231,7 @@ def _connector(describes: _Describes) -> Any:  # noqa: ANN401
 
 @pytest.fixture
 def values_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.SALESFORCE}))
 
 
 class TestDefinitionsPass:
@@ -261,6 +262,14 @@ class TestDefinitionsPass:
         assert len(await GenerationalCatalogStore(connector.config_service).load(ORG)) == len(
             salesforce_world.ATTRIBUTE_IDS)
         assert connector._with_attribute_fields("Opportunity", OPPORTUNITY_SOQL) == OPPORTUNITY_SOQL
+
+    async def test_every_other_connector_on_the_writers_list_leaves_salesforce_fields_unasked(
+            self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset(Connectors) - {Connectors.SALESFORCE})
+        connector = _connector(_Describes())
+        await connector._load_attribute_fields("59.0")
+        assert connector._with_attribute_fields("Opportunity", OPPORTUNITY_SOQL) == OPPORTUNITY_SOQL
+        assert not connector._values_owed("Opportunity")
 
     @staticmethod
     def _unmappable(monkeypatch: pytest.MonkeyPatch) -> None:

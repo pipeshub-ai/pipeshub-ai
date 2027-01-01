@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.core.attributes.kit import AttributeKit, source_field_id
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     SavedRecords,
@@ -82,7 +83,7 @@ def _key(field_id: str) -> str:
 
 @pytest.fixture
 def values_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
 
 
 @pytest.fixture
@@ -246,7 +247,7 @@ class TestConnector:
     def test_the_page_sideloads_are_asked_only_while_values_are_written(
             self, zendesk_connector, monkeypatch: pytest.MonkeyPatch) -> None:
         assert zendesk_connector._ticket_includes("users,groups,organizations") == "users,groups,organizations"
-        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+        monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
         assert zendesk_connector._ticket_includes("users").split(",") == [
             "users", "organizations", "brands", "ticket_forms", "metric_sets"]
         assert "slas" not in zendesk_connector._ticket_includes("users")
@@ -569,7 +570,7 @@ def test_the_due_date_is_declared_only_while_it_is_written(zendesk_connector,
     off.validate()
     assert off.record_types[0].field("due") is None and off.version == 1
     assert custom_fields.SOURCE.declaration() is off
-    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTE_WRITERS", frozenset({Connectors.ZENDESK}))
     on = zendesk_connector.connector_declaration()
     on.validate()
     field = on.record_types[0].field("due")
