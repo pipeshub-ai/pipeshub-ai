@@ -133,6 +133,7 @@ from app.modules.retrieval.retrieved_review import (
     review_deadline,
     reviewing,
     vrids_of,
+    withheld_by,
 )
 from app.modules.retrieval.source_diversity import plain_ranking
 from app.modules.retrieval.turn_filters import (
@@ -636,13 +637,13 @@ async def _review_timeline(
     span: dict[str, int],
     narrowing: list[str] | None,
     requery: Callable[[list[str]], Awaitable[tuple[list[dict[str, Any]], dict[str, Any]]]],
-) -> tuple[_Collected, list[Any], str | None, str | None]:
+) -> tuple[_Collected, list[Any], str | None, str | None, frozenset[str]]:
     """``collected`` and the matches outside the dates (``picked``) after the review, before anything of them is
     rendered or remembered: the records it keeps in every period and in the list, the copy it chose to cite and
     the hits of the narrowed second search it asked for, filed by their record's date as the whole-span search's
     are; a match outside the dates whose chosen copy is dated inside ``span`` moves into the timeline with its hits.
-    Returns them with the notice to show, and the notice standing for the whole call when a strict request's review
-    failed."""
+    Returns them with the notice to show, the notice standing for the whole call when a strict request's review
+    failed, and the virtual record ids the review left out (``withheld_by``), which no kept record's header names."""
     buckets = collected.hits
     records: dict[str, Any] = {}
     for bucket in buckets:
@@ -660,10 +661,14 @@ async def _review_timeline(
         records=records,
     )
     if review.dropped:
-        return collected, picked, None, dropped_result(review)
+        return collected, picked, None, dropped_result(review), frozenset()
     if review.keep is None and not review.cite_docs and not review.requery_vrids:
-        return collected, picked, None, None
+        return collected, picked, None, None, frozenset()
     again = await requery_chosen(state, call_id, review, requery, narrowing=narrowing)
+    withheld = withheld_by(
+        review, (*vrids_of(hit for bucket in buckets for hit in bucket.results), *vrids_of(picked, key=lambda o: o.virtual_record_id)),
+        again,
+    )
     # The copy either review chose is cited in every period that holds the record, not only where it was found.
     chosen = {**review.cite_docs, **again.cited}
     kept = [
@@ -714,7 +719,7 @@ async def _review_timeline(
             bucket.weight += weights.get(id(bucket), 0)
         if not had_undated and undated.results:
             kept.append(undated)
-    return dataclasses.replace(collected, hits=kept), picked, again.notice, None
+    return dataclasses.replace(collected, hits=kept), picked, again.notice, None, withheld
 
 
 async def execute_timeline_search(
@@ -829,6 +834,7 @@ async def execute_timeline_search(
                 shown_virtual_ids=shown_virtual_ids, shown_record_ids=shown_record_ids,
             )
         review_notice_text: str | None = None
+        review_withheld: frozenset[str] = frozenset()
         if review_admissions is not None:
             # Everything the call found is known now: the review answers by this moment plus its budget.
             deadline = review_deadline(state)
@@ -842,14 +848,16 @@ async def execute_timeline_search(
                     raise RuntimeError("the narrowed search failed")
                 return list(again.get("searchResults") or []), dict(again.get("virtual_to_record_map") or {})
 
-            collected, picked, review_notice_text, dropped = await _review_timeline(
+            collected, picked, review_notice_text, dropped, review_withheld = await _review_timeline(
                 state, review_call_id, review_admissions, collected, picked, deadline,
                 date_field=date_field, span=span, narrowing=scope.virtual_record_ids, requery=_requery,
             )
             if dropped is not None:
                 return dropped
-            if review_notice_text and not any(h.results for h in collected.hits):
+            if review_notice_text and not any(h.results for h in collected.hits) and not picked:
                 return dropped_result(CallReview(notice=review_notice_text))
+            if review_notice_text:
+                notes.append(review_notice_text)
         # After the review: what the review kept, re-searched or chose to cite passes the choice like any match.
         choice = await _choose(state, collected.hits)
         if outside_task is not None and bounds:
@@ -870,8 +878,6 @@ async def execute_timeline_search(
                 "date filters: a record's source date may fall outside this span."
             )
             return _json("success", " ".join([message, *notes]) + outside_text + choice_note(choice))
-        if review_notice_text:
-            notes.append(review_notice_text)
         if start_ms is None:
             notes.append(
                 f"No start was given, so this covers {_day(collected.start_ms)} on: a year before the "
@@ -881,7 +887,7 @@ async def execute_timeline_search(
             notes.append(outside_dates_pointer(outside_count).strip())
         return await _render_timeline(
             state, query, date_field, "".join(f"{n}\n" for n in notes), collected,
-            tail=outside_text + choice_note(choice), choice=choice,
+            tail=outside_text + choice_note(choice), choice=choice, withheld=review_withheld,
         )
     except STORE_FAILURES as exc:
         raise RunAborted("The settings the search needs can't be read") from exc
@@ -1201,7 +1207,7 @@ def _status_line(period_hits: _PeriodHits, has_matches: bool) -> str:  # noqa: F
 
 async def _render_timeline(
     state: ChatState, query: str, date_field: str, notes: str, collected: _Collected,
-    *, tail: str = "", choice: HitChoice | None = None,
+    *, tail: str = "", choice: HitChoice | None = None, withheld: frozenset[str] = frozenset(),
 ) -> str | list[Part]:
     """The periods' best blocks within one search result's size; ``tail``,
     sized in, closes it."""
@@ -1214,7 +1220,7 @@ async def _render_timeline(
     from app.utils.image_admission import admission_from_state
 
     hits = collected.hits
-    contexts = await _build_contexts(state, hits, choice)
+    contexts = await _build_contexts(state, hits, choice, withheld)
     for period_hits, context in zip(hits, contexts):
         if context is not None and context.storage_incomplete and not period_hits.incomplete:
             # Found by the search, but not readable for the answer: the period is neither empty nor whole.
@@ -1302,8 +1308,11 @@ async def _choose(state: ChatState, hits: list[_PeriodHits]) -> HitChoice | None
     return choice
 
 
-async def _build_contexts(state: ChatState, hits: list[_PeriodHits], choice: HitChoice | None = None) -> list[Any]:
-    """Each period's hits as the units the model can be shown (None: no hits)."""
+async def _build_contexts(
+    state: ChatState, hits: list[_PeriodHits], choice: HitChoice | None = None, withheld: frozenset[str] = frozenset(),
+) -> list[Any]:
+    """Each period's hits as the units the model can be shown (None: no hits); no header names a record in
+    ``withheld`` (what a review of the call left out)."""
     from app.modules.retrieval.context.builder import KnowledgeContextBuilder
     from app.modules.retrieval.selection_scope import connection_sources_of
     from app.modules.transformers.blob_storage import BlobStorage
@@ -1326,7 +1335,7 @@ async def _build_contexts(state: ChatState, hits: list[_PeriodHits], choice: Hit
     is_multimodal_llm = bool(state.get("is_multimodal_llm", False))
     return await asyncio.gather(*(
         builder.build(h.results, h.records, is_multimodal_llm=is_multimodal_llm,
-                      max_units=min(MAX_UNITS_PER_PERIOD + h.weight, SPAN_SEARCH_LIMIT))
+                      max_units=min(MAX_UNITS_PER_PERIOD + h.weight, SPAN_SEARCH_LIMIT), withheld=withheld)
         if h.results else _nothing()
         for h in hits
     ))

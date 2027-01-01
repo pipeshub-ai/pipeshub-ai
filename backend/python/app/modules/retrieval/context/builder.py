@@ -56,6 +56,26 @@ class KnowledgeContext:
     and whoever shows it to the model must say so."""
 
 
+def withholding(
+    admit_ids: AdmitIds | None, withheld: Collection[str], graph_provider: IGraphDBProvider | None,
+) -> AdmitIds:
+    """``admit_ids`` that also leaves out every record whose virtual record id is in ``withheld``. A record with none
+    (a folder, a group) is not one a review can name, and stays. Raises when the ids cannot be resolved, so the
+    enrichment asking names nothing."""
+
+    async def _admit(ids: set[str]) -> set[str] | None:
+        held = await admit_ids(ids) if admit_ids is not None else None
+        kept = set(ids if held is None else held)
+        if not kept:
+            return kept
+        if graph_provider is None:
+            raise RuntimeError("no graph to resolve the withheld records")
+        vrid_of = await graph_provider.get_virtual_record_ids_for_record_ids(sorted(kept), raise_on_error=True)
+        return {rid for rid in kept if (vrid_of or {}).get(rid) not in withheld}
+
+    return _admit
+
+
 class KnowledgeContextBuilder:
     def __init__(
         self,
@@ -99,8 +119,9 @@ class KnowledgeContextBuilder:
         get only the slots the hits left, as they always did.
 
         ``include_fk_children`` adds the DDL of tables related by foreign key
-        to any SQL table that was kept; never one in ``withheld`` (virtual record
-        ids a review of the search left out).
+        to any SQL table that was kept. ``withheld``: virtual record ids a review
+        of the search left out; no enrichment names one (a related table, a
+        parent, a relation or an address link).
         """
         records: dict[str, Any] = {}
         with degraded_notice.collect() as noted:
@@ -140,6 +161,11 @@ class KnowledgeContextBuilder:
 
         kept = {unit.get("virtual_record_id") for unit in ranked}
         records = {vrid: record for vrid, record in records.items() if vrid in kept}
+        admit_ids, admit_links = self._admit_ids, self._admit_links
+        if withheld:
+            # A record the review left out is not named inside a kept one either: not as its parent, relation or link.
+            admit_ids = withholding(admit_ids, withheld, self._graph_provider)
+            admit_links = withholding(admit_links, withheld, self._graph_provider)
         if include_fk_children:
             await enrich_virtual_record_id_to_result_with_fk_children(
                 records, self._blob_store, self._org_id, self._graph_provider, ranked,
@@ -157,15 +183,15 @@ class KnowledgeContextBuilder:
                 config_service=self._config_service,
                 user_id=self._user_id,
                 connection_sources=self._connection_sources,
-                admit_ids=self._admit_ids,
+                admit_ids=admit_ids,
             )
             await enrich_records_with_address_links(
                 records, self._graph_provider, self._org_id, user_id=self._user_id,
-                connection_sources=self._connection_sources, admit_ids=self._admit_links,
+                connection_sources=self._connection_sources, admit_ids=admit_links,
             )
         await keep_record_text_inside_connection(
             records.values(), self._graph_provider, self._user_id, self._org_id, self._connection_sources,
-            admit_ids=self._admit_ids,
+            admit_ids=admit_ids,
         )
         await keep_shown_locations(self._choice, records.values())
         if selection is not None and evidence is not None and evidence.evidence_tokens is not None:

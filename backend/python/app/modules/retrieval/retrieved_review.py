@@ -619,13 +619,15 @@ def _sources(context: Mapping[str, Any]) -> Mapping[str, Iterable[str]] | None:
 @dataclass(frozen=True)
 class Requeried:
     """A second search's hits, reviewed. ``called`` is false when there was nothing to search. ``cited``: the copies
-    its own review chose to cite, by virtual record id (also in ``records``)."""
+    its own review chose to cite, by virtual record id (also in ``records``). ``withheld``: the virtual record ids of
+    its hits that its review left out (all of them when that review failed a strict request)."""
 
     hits: list[dict[str, Any]] = field(default_factory=list)
     records: dict[str, Any] = field(default_factory=dict)
     notice: str | None = None
     called: bool = False
     cited: dict[str, Any] = field(default_factory=dict)
+    withheld: frozenset[str] = frozenset()
 
 
 async def requery_chosen(
@@ -676,13 +678,23 @@ async def requery_chosen(
         deadline,
         records=records,
     )
+    found = vrids_of(hits)
     if second.dropped:
-        return Requeried(notice=second.notice, called=True)
+        return Requeried(notice=second.notice, called=True, withheld=frozenset(found))
     kept = with_cited_docs(second, records)
     return Requeried(
         hits=keep_items(second, hits), records=kept, called=True,
         cited={vrid: doc for vrid, doc in second.cite_docs.items() if vrid in kept},
+        withheld=frozenset(v for v in found if not second.keeps(v)),
     )
+
+
+def withheld_by(review: CallReview, found: Iterable[str], again: Requeried) -> frozenset[str]:
+    """What the call must not name anywhere, not even inside a kept record's header (a parent, a relation, a link, a
+    related table): the records of ``found`` the review left out, but for those its second search's review accepted,
+    and the second search's hits that review left out."""
+    accepted = set(vrids_of(again.hits))
+    return frozenset({v for v in found if not review.keeps(v) and v not in accepted} | again.withheld)
 
 
 def merge_requeried(
@@ -737,4 +749,5 @@ __all__ = [
     "wait_until",
     "with_cited_docs",
     "with_review_notice",
+    "withheld_by",
 ]

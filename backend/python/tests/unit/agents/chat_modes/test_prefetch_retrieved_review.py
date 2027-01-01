@@ -476,3 +476,44 @@ class TestTheTurnsStateReachesTheReview:
         result = await self._started(make_world(), {"org_id": "o1", "review_strict": True})
         assert result is not None and not result.final_results and not result.virtual_record_id_to_result
         assert result.review_notice == DEFAULT_REVIEW_NOTICE
+
+
+class TestTheSecondSearchKeepsTheTurnsBoundsAndItsReviewsVerdict:
+    @pytest.mark.asyncio
+    async def test_the_second_search_keeps_the_turns_dates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from tests.support.retrieved_review_world import ms
+
+        world = World({"v0": Rec("v0", ("r-v0",), score=0.9), "vb": Rec("vb", ("r-b",), score=0.8)})
+        install(monkeypatch, TestASecondSearch._dropped_then_chosen(None))
+        dates = {"source_created_after_ms": ms("2026-01-01"), "source_created_before_ms": ms("2026-01-31")}
+        await prefetch(world, search_state(world), time_range=dates)
+        assert [c.get("virtual_record_ids_from_tool") for c in world.calls] == [None, ["vb"]]
+        assert [c.get("time_range") for c in world.calls] == [dates, dates]
+
+    @pytest.mark.asyncio
+    async def test_a_record_only_the_second_review_rejected_is_withheld_from_the_enrichment(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        world = World({"v0": Rec("v0", ("r-v0",), score=0.9), "vc": Rec("vc", ("r-c",), score=0.1)})
+        world.cap = 1
+
+        async def review(results: RetrievedResults) -> RetrievalReview:
+            if results.allow_requery:
+                await results.admission.admit(["vc"])
+                return RetrievalReview(requery_record_ids=["r-c"])
+            return RetrievalReview(keep_vrids=frozenset())
+
+        install(monkeypatch, review)
+        from app.modules.retrieval.context.builder import KnowledgeContextBuilder
+
+        build, handed = KnowledgeContextBuilder.build, []
+
+        async def build_seen(self: Any, *args: Any, withheld: Any = (), **kw: Any) -> Any:  # noqa: ANN401
+            handed.append(set(withheld))
+            return await build(self, *args, withheld=withheld, **kw)
+
+        with patch.object(KnowledgeContextBuilder, "build", build_seen):
+            result = await prefetch(world, search_state(world))
+        assert world.calls[-1]["virtual_record_ids_from_tool"] == ["vc"]
+        assert set(result.virtual_record_id_to_result) == {"v0"}
+        assert handed == [{"vc"}]
