@@ -3116,6 +3116,27 @@ async def test_a_condition_leaves_out_the_types_that_never_have_the_field_on_eve
     assert await told(labelled, files) == (0, {}, 0, {"labels": 5})
 
 
+@every_start
+async def test_a_zendesk_ticket_with_no_due_date_is_unknown_and_one_with_a_due_date_is_decided_on_every_backend(
+        seeded: Graph) -> None:
+    """Zendesk is not in ``CORE_FIELD_WRITERS["due"]``: t4 and t5 hold no due date and are unknown, never "no due date";
+    t1's stored one decides. Jira is a writer: t3 holds none and has none."""
+    g = seeded
+    tickets = {"field": "record_type", "in": ["TICKET"]}
+
+    async def told(*where: dict[str, Any], **asked: Any) -> tuple[list[str], dict[str, int]]:  # noqa: ANN401
+        r = await _told(g, tickets, *where, **asked)
+        return _names(g, r), r.unknown
+
+    assert await told({"field": "due", "missing": True}) == (["t3"], {"due": 2})
+    assert await told({"field": "due", "missing": False}) == (["t1"], {"due": 2})
+    assert await told({"field": "due", "from": "1970-01-01", "to": "1970-01-01"}) == (["t1"], {"due": 2})
+    grouped = await _told(g, tickets, group_by={"month": "due"})
+    assert [(grp.key, grp.count) for grp in grouped.groups] == [("1970-01", 1)]
+    assert sorted((grp.label, grp.count) for grp in grouped.unassigned) == [
+        ("(no due)", 1), ("unknown (due not stored)", 2)]
+
+
 # ---------------------------------------------------------------- commenters
 
 

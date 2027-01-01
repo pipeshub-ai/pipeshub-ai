@@ -42,7 +42,7 @@ graph providers, or the `find_records` agent tool.
 | `source_status` | text | ticket | `Ticket.sourceStatus` |
 | `priority` | value (`Priority`) | ticket | `Ticket.priority` |
 | `resolved` | date | ticket, pull request | `Ticket.resolvedAtTimestamp`; a pull request's `closedAtTimestamp`, else its `mergedAtTimestamp`, once it is done or cancelled (none while open; unknown when closed without either date) |
-| `due` | date | ticket | `Ticket.dueDateTimestamp` |
+| `due` | date | ticket | `Ticket.dueDateTimestamp`; a ticket with none is unknown, never "no due date", unless its connector is in `CORE_FIELD_WRITERS["due"]` (`carried_fields.py`; Core fields a connector writes, below) |
 | `amount` | number | deal | `Deal.amount` |
 | `close_date` | date | deal | `Deal.closeDate` |
 | `deal_outcome` | value: WON, LOST, OPEN | deal | derived from `Deal.isClosed`, `Deal.isWon` |
@@ -229,6 +229,27 @@ whose node is not written yet. A `missing` condition on these
 is unknown too, a grouping puts them under `unknown (<field> not stored)`, not
 under `(no <field>)`, and a `min`, `max` or `avg` of `resolved` counts them as not
 known. An open pull request has no resolved date.
+
+**Core fields a connector writes.** `CORE_FIELD_WRITERS` in `carried_fields.py`
+maps a core field to the connectors that store it for every record of the
+field's types, so that a record of theirs holding none has none. A record of
+the field's types that holds no value and whose `connectorName` is not in the
+field's set may have one at its source: it is unknown for a value, a range,
+`missing: true` and `missing: false` alike, and a grouping by the field puts it
+under `unknown (<field> not stored)`, not under `(no <field>)`, so a total over a
+scope that holds such a connector tells those records as not counted. A stored
+value always decides, whatever the connector. A record of a listed connector,
+and every field the table does not name, is judged by the field alone. No
+store prunes on such a field or on a core field's `missing` before the
+evaluator (`Pushdown` has no key for either), so every store returns these
+records. The first entry is `due`: Jira (Cloud and Data Center, team and
+personal), GitLab (team and personal) and Linear store the source's due date on
+every ticket they write. Zendesk is not in it: its tickets stored before it
+wrote due dates are not known to be written again, so a Zendesk ticket with no
+due date is unknown until a pass that read every stored ticket says otherwise.
+Salesforce is not in it: it stores none on a case. A connector joins a set in
+its own change, once every record it stored before is known to hold the field.
+The record query names no connector; it reads the table.
 
 A record with both a ticket and a pull request node reads the ticket's values, and
 the candidate scan prunes on the ticket's labels too: a pull request's labels are
