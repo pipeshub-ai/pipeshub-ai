@@ -227,9 +227,9 @@ async def test_an_option_the_schema_no_longer_lists_is_neither_a_match_nor_empty
     n = notion
     stage = n.key(world.DS_TASKS, STAGE)
     result = await _ask(n, [{"field": stage, "missing": True}])
-    # "retired" holds an option removed from the schema: a value, so not missing; "empty" holds none; "deal"'s
-    # Stage is another key.
-    assert n.names(result.rows) == {"empty"}
+    # "retired" holds an option removed from the schema: a value, so not missing; "empty" holds none. "deal" is a
+    # row of another data source, which has no such property: it holds no value of the key either.
+    assert n.names(result.rows) == {"empty", "deal"}
 
 
 async def test_a_number_range_and_missing_count_an_unlisted_value_as_unknown_never_as_empty(notion: Notion) -> None:
@@ -239,7 +239,7 @@ async def test_a_number_range_and_missing_count_an_unlisted_value_as_unknown_nev
     assert n.names(ranged.rows) == {"shipped"}
     assert (ranged.total, ranged.unknown) == (1, {estimate: 1})
     missing = await _ask(n, [{"field": estimate, "missing": True}])
-    assert n.names(missing.rows) == {"retired", "empty"}
+    assert n.names(missing.rows) == {"retired", "empty", "deal"}
     assert missing.unknown == {estimate: 1}, "the row whose page did not list the property is unknown"
 
 
@@ -259,7 +259,8 @@ async def test_a_checkbox_is_true_or_false_and_never_empty(notion: Notion) -> No
     assert n.names(checked.rows) == {"shipped", "unlisted"}
     unchecked = await _ask(n, [{"field": done, "in": ["false"]}])
     assert n.names(unchecked.rows) == {"retired", "empty"}
-    assert (await _ask(n, [{"field": done, "missing": True}])).total == 0
+    # Only the row of the other data source holds no value: an unchecked box is false, never empty.
+    assert n.names((await _ask(n, [{"field": done, "missing": True}])).rows) == {"deal"}
 
 
 async def test_a_name_shared_by_two_data_sources_is_two_keys(notion: Notion) -> None:
