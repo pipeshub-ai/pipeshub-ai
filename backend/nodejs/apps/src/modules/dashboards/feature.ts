@@ -78,7 +78,12 @@ export const whenDashboardsAreOn = (
 export const noStoreForRefusedBodies = (
   available: boolean = DASHBOARDS_AVAILABLE,
 ): ErrorRequestHandler =>
-  servesNoRoute<ErrorRequestHandler>((error, req, res, next) => {
+  servesNoRoute<ErrorRequestHandler>(function noStoreForRefusedBody(
+    error,
+    req,
+    res,
+    next,
+  ) {
     if (!available) {
       next(error);
       return;

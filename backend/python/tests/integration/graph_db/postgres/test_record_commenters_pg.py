@@ -11,6 +11,7 @@ import pytest
 
 from tests.integration.graph_db.record_commenters_support import (
     check_commenters_only_write,
+    check_commenters_partial_marks,
     users,
 )
 
@@ -36,3 +37,10 @@ async def test_a_commenters_only_write_replaces_commenters_and_keeps_every_other
         return [(r["to_id"], r["t"]) for r in rows]
 
     await check_commenters_only_write(w.p, w.org, edges, monkeypatch)
+
+
+async def test_the_commenters_partial_mark_is_set_kept_and_settled(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    for user in users(w.org):
+        await w.nodes("users", user)
+        await w.edge("belongsTo", ("users", user["_key"]), ("organizations", w.org), entityType="ORGANIZATION")
+    await check_commenters_partial_marks(w.p, w.org, monkeypatch)

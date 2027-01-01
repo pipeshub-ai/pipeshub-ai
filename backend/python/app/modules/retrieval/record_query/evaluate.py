@@ -245,6 +245,8 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
         # OneDrive stores an extension for a folder whose name has a dot (``Plans.pdf``); a folder has none.
         return None
     value = _pull_request_value(row, spec) if _reads_pull_request(row, spec) else stored_value(row, spec)
+    if spec.flag:
+        return {True: "TRUE", False: "FALSE"}.get(value) if isinstance(value, bool) else None
     if name in _LOWER_CASED and isinstance(value, str):
         # One form per value, so a group never splits pdf, PDF and .pdf.
         value = value.strip().lower()
