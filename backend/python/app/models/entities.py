@@ -32,7 +32,11 @@ from app.models.blocks import (
 from app.models.citation_source import is_live_record_id
 from app.models.mail_fields import MAIL_FIELD_PROPERTIES, writes_mail_fields
 from app.models.mail_state import MAIL_STATE_PROPERTIES
-from app.models.page_labels import PAGE_LABEL_MAX_LENGTH, PAGE_LABELS_PROPERTY, PAGE_LABELS_STORED_MAX
+from app.models.page_labels import (
+    PAGE_LABEL_MAX_LENGTH,
+    PAGE_LABELS_PROPERTY,
+    PAGE_LABELS_STORED_MAX,
+)
 from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     SOURCE_VERSION_FIELDS,
