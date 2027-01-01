@@ -725,24 +725,29 @@ class ExcelParser:
         """Blocks with no model call, for an org whose AI mode turns table summaries off: each sheet one table,
         every row as plain text with its headers, and a table summary written without the model. In a Private mode
         (``private``) a sheet past ``table_row_cap()`` rows is indexed up to it and says so in its summary; a cloud
-        org that turned table summaries off keeps every row."""
+        org, with table summaries off or no model set up, keeps every row with a value."""
         return with_plain_table_summaries(
-            await self.create_blocks_lightweight(max_table_rows=table_row_cap() if private else None, private=private)
+            await self.create_blocks_lightweight(
+                max_table_rows=table_row_cap() if private else None, private=private, skip_empty_rows=True,
+            )
         )
 
     async def create_blocks_lightweight(
         self, max_rows: int | None = None, *, max_table_rows: int | None = None, private: bool = False,
+        skip_empty_rows: bool = False,
     ) -> BlocksContainer:
         """Create blocks from a loaded workbook without LLM enrichment.
 
         Must call ``load_workbook_from_binary()`` first. Used by chat attachment
         upload where latency matters and the chat LLM will see the raw blocks.
         ``private`` (a Private AI mode) reads each sheet by its layout and its cells as shown
-        (``_process_sheet``); without it the output is the cloud's, unchanged.
+        (``_process_sheet``); without it the output is the cloud's, unchanged, but for ``skip_empty_rows``.
         """
         self.logger.debug("Starting lightweight (no-LLM) block creation from workbook")
         try:
-            return await asyncio.to_thread(self._build_basic_block_container, max_rows, max_table_rows, private)
+            return await asyncio.to_thread(
+                self._build_basic_block_container, max_rows, max_table_rows, private, skip_empty_rows,
+            )
         finally:
             if self.workbook:
                 self.logger.debug("Closing workbook")
@@ -750,6 +755,7 @@ class ExcelParser:
 
     def _build_basic_block_container(
         self, max_rows: int | None = None, max_table_rows: int | None = None, private: bool = False,  # noqa: FBT001, FBT002 - passed positionally to a thread or worker
+        skip_empty_rows: bool = False,  # noqa: FBT001, FBT002 - as above
     ) -> BlocksContainer:
         """Build a BlocksContainer from the loaded workbook without LLM calls.
 
@@ -771,6 +777,7 @@ class ExcelParser:
             remaining = None if max_rows is None else max_rows - rows_emitted
             sheet_data = self._process_sheet(
                 self.workbook[sheet_name], max_data_rows=remaining, table_cap=max_table_rows, private=private,
+                skip_empty_rows=skip_empty_rows,
             )
             headers: list = sheet_data.get("headers") or []
             rows: list = sheet_data.get("data") or []
@@ -893,7 +900,7 @@ class ExcelParser:
 
     def _process_sheet(
         self, sheet: Worksheet, max_data_rows: int | None = None, table_cap: int | None = None, *,
-        private: bool = False,
+        private: bool = False, skip_empty_rows: bool = False,
     ) -> dict[str, Any]:
         """Process individual sheet and extract cell data.
 
@@ -940,7 +947,7 @@ class ExcelParser:
                      else cell.value) is not None and value != ""
                     for cell in row
                 )
-                if private and not filled:
+                if (private or skip_empty_rows) and not filled:
                     # A styled but empty cell or merge far down keeps the sheet's extent: its empty rows are no rows
                     # of the table, and become no cells or blocks.
                     continue

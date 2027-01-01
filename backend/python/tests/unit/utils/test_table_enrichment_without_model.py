@@ -264,6 +264,20 @@ async def test_a_runaway_reply_raised_from_its_parse_error_is_a_bad_answer() -> 
     assert stats.attempted == stats.failed == 1
 
 
+async def test_a_workbook_formatted_far_below_its_data_is_indexed_without_its_empty_rows() -> None:
+    book, out = openpyxl.Workbook(), io.BytesIO()
+    for row in (["Name", "Role"], ["Priya", "Lead"]):
+        book.active.append(row)
+    book.active["A5000"].font = openpyxl.styles.Font(bold=True)
+    book.save(out)
+
+    container = (
+        await ExcelParser(logging.getLogger("t"), _unconfigured_config_service()).parse(out.getvalue(), "team.xlsx")
+    ).block_container
+
+    assert len(_row_texts(container)) == 1
+
+
 @pytest.mark.parametrize("extension", ["csv", "xlsx"])
 async def test_a_spreadsheet_keeps_every_row_and_its_headers(extension: str) -> None:
     config_service = _unconfigured_config_service()

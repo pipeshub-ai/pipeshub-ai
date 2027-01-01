@@ -398,7 +398,7 @@ export function createKnowledgeBaseRouter(
           .filter((n): n is string => typeof n === 'string')
           .slice(0, KB_UPLOAD_LIMITS.maxFilesPerRequest);
         // The gates read the files from the body, as an upload's parser leaves them.
-        // No names means the button was pressed before a file was picked: it may be an image or a sheet, so ask for the model now.
+        // No names means the button was pressed before a file was picked: it may be an image, so ask for the model now.
         const asked =
           names.length > 0 || kind === 'attachment' ? names : ['file.png'];
         req.body = {

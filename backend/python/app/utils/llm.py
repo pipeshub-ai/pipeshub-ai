@@ -478,16 +478,23 @@ async def get_llm_for_role(
     Raises ``AISettingsUnavailableError`` when the AI settings cannot be read.
     """
     ai_models = await _read_ai_models(config_service)
+    role_error: Exception | None = None
     try:
         resolved = await _try_resolve_role_llm(
             config_service, ai_models, role, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries
         )
         if resolved:
             return resolved
-    except Exception:
-        pass
+    except Exception as exc:
+        role_error = exc
 
-    return await get_llm(config_service, reasoning_effort=reasoning_effort or "low", sdk_retries=sdk_retries)
+    try:
+        return await get_llm(config_service, reasoning_effort=reasoning_effort or "low", sdk_retries=sdk_retries)
+    except LLMNotConfiguredError:
+        # The assigned model could not be built and there is no other: a failure to try again, not "no model is set up".
+        if role_error is not None:
+            raise role_error from None
+        raise
 
 
 def pick_vision_model_config(llm_configs: object) -> dict[str, Any] | None:
