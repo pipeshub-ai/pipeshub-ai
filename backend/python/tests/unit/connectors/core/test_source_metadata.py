@@ -8,7 +8,7 @@ SMD-1..SMD-8.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -31,6 +31,9 @@ from app.models.entities import (
 from app.schema.arango.documents import record_schema
 from app.schema.node_schema_registry import JSON_ENCODED_FIELDS
 from tests.support.harness_edition import default_harness_edition  # noqa: F401 - the fixture, used by name
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 
 def _record(**fields: object) -> Record:
