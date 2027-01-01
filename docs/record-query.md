@@ -1546,7 +1546,7 @@ record never read (no `commenterCount`).
 
 - **Writers.** Only a connector in `COMMENTER_WRITERS`
   (`connectors/core/base/data_processor/commenters.py`) writes the edges and
-  the count: Jira Cloud and Confluence Cloud. They joined in the release
+  the count: Jira Cloud, Confluence Cloud and Linear. They joined in the release
   after the one whose stores first keep the edges, so no process of an
   earlier release meets an edge it would drop; below that release a sync
   drops commenter edges, so it is the floor a rollback may go to. Each connector has one function
@@ -1570,6 +1570,20 @@ record never read (no `commenterCount`).
   indexes the text again with the commenters it wrote. An issue stored with
   `updated` alone keeps that revision until `updated` moves, so turning the
   writer on indexes no unchanged issue again.
+- **Linear** reads an issue's commenters at sync, from the comments the sync
+  already reads (the issue listing carries the first 20 with their author,
+  `issueComments` pages the rest), taken through `comments_the_text_shows`
+  (`connectors/sources/linear/commenters.py`), the list the issue's text is
+  built from; an answer with no comment list leaves them as stored. Every
+  comment on an issue is seen by everyone who can open the issue, so each
+  one counts. The author is the comment's `user`, linked by its Linear id and
+  email; a comment with no `user` is an app's when `botActor` is set (nobody,
+  never counted), and otherwise an integration's external user or a deleted
+  account, which is counted and never linked, so the record is marked. The
+  issue's revision already carries which comments its text was made from, so a
+  comment deleted in Linear is read again with the commenters. A project's
+  text shows comments too, but its commenters are not written: a project has
+  no count, and a commenter question on one is unknown.
 - **Confluence Cloud** reads them where comments are already read: when a
   page or blog post is streamed for indexing, and only when "Index page/blog
   post comments" is on (off, nothing is read and the count stays absent).
@@ -1591,8 +1605,11 @@ record never read (no `commenterCount`).
   5 minutes per run, resuming from a cursor in the connector's sync point. The
   time is checked before each read chunk and the cursor saved after it, so a
   run can pass 5 minutes by one chunk and always keeps what it finished: Jira
-  reads a page's owed issues in one bulk fetch (one chunk per page), Confluence
-  one page or blog post per chunk.
+  reads a page's owed issues in one bulk fetch (one chunk per page), Linear
+  50 issues a chunk (one issue listing by id, which stays under Linear's
+  10,000-point query cap), Confluence one page or blog post per chunk. Linear
+  leaves an issue whose `updatedAt` moved, or that its answer leaves out, to
+  the sync.
   It writes edges, the count and the mark only; no record is indexed again.
   `COMMENTERS_BACKFILL_VERSION` is 2: the pass also settles every record's
   mark, so a connector stamped at 1 is passed again. A record that stores a

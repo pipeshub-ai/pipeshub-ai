@@ -84,6 +84,8 @@ class Comment:
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     created_at: int = 0
     updated_at: int = 0
+    # With no user: an app wrote it (Linear names it in ``botActor``); False: its author's account was deleted.
+    by_app: bool = True
 
 
 @dataclass(eq=False)
@@ -603,7 +605,8 @@ class LinearWorkspace:
         return {"id": comment.id, "body": comment.body,
                 "url": f"https://linear.app/{self.url_key}/{page}#comment-{comment.id[:8]}",
                 "createdAt": _iso(comment.created_at), "updatedAt": _iso(comment.updated_at),
-                "parent": None, "user": self._user(comment.user)}
+                "parent": None, "user": self._user(comment.user),
+                "botActor": {"type": "integration"} if comment.user is None and comment.by_app else None}
 
     @staticmethod
     def _label(label: Label) -> dict[str, Any]:

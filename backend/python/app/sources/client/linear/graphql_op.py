@@ -234,6 +234,8 @@ class LinearGraphQLOperations:
                         url
                         createdAt
                         updatedAt
+                        user { id name displayName email }
+                        botActor { type }
                     }
                     pageInfo {
                         hasNextPage
@@ -323,6 +325,9 @@ class LinearGraphQLOperations:
                 }
                 user {
                     ...UserFields
+                }
+                botActor {
+                    type
                 }
             }
         """,
