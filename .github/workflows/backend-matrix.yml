@@ -71,9 +71,11 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
-      # test_file_connector_fields_real_backends.py stores Box records and reads back Drive people
+      # test_file_connector_fields_real_backends.py syncs through the Box, Dropbox and Drive team connectors; these are the
+      # other in-tree modules they import (Drive's people, fields and mime/extension helpers among them)
       - 'backend/python/app/connectors/sources/box/**'
-      - 'backend/python/app/connectors/sources/google/common/drive_people.py'
+      - 'backend/python/app/connectors/sources/google/common/**'
+      - 'backend/python/app/connectors/sources/google/drive/utils/**'
       # The re-index saves that are refused once a sync has run (tests/integration/graph_db/*reindex_after_sync*).
       - 'backend/python/app/connectors/sources/atlassian/confluence_cloud/**'
       - 'backend/python/app/ee/permission_sync/google_drive_workspace.py'
