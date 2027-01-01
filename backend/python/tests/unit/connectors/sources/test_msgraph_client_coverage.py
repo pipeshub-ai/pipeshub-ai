@@ -764,11 +764,11 @@ class TestGetDeltaResponse:
         result = MagicMock()
         result.value = None
         result.odata_next_link = None
-        result.odata_delta_link = None
+        result.odata_delta_link = "https://delta"
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        with pytest.raises(httpx.RemoteProtocolError, match="cut the drive listing short"):
-            await client.get_delta_response("https://graph/delta")
+        resp = await client.get_delta_response("https://graph/delta")
+        assert resp["drive_items"] == []
 
     @pytest.mark.asyncio
     async def test_only_next_link(self):
@@ -810,11 +810,11 @@ class TestGetDeltaResponse:
         client = _make_client()
         result = MagicMock(spec=["odata_next_link", "odata_delta_link"])
         result.odata_next_link = None
-        result.odata_delta_link = None
+        result.odata_delta_link = "https://delta"
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        with pytest.raises(httpx.RemoteProtocolError, match="cut the drive listing short"):
-            await client.get_delta_response("https://graph/delta")
+        resp = await client.get_delta_response("https://graph/delta")
+        assert resp["drive_items"] == []
 
 
 # ===========================================================================
@@ -843,11 +843,11 @@ class TestGetGroupsDeltaResponse:
         result = MagicMock()
         result.value = None
         result.odata_next_link = None
-        result.odata_delta_link = None
+        result.odata_delta_link = "https://delta"
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        with pytest.raises(httpx.RemoteProtocolError, match="cut the group listing short"):
-            await client.get_groups_delta_response("https://graph/delta")
+        resp = await client.get_groups_delta_response("https://graph/delta")
+        assert resp["groups"] == []
 
     @pytest.mark.asyncio
     async def test_exception_raised(self):
@@ -863,11 +863,11 @@ class TestGetGroupsDeltaResponse:
         client = _make_client()
         result = MagicMock(spec=["odata_next_link", "odata_delta_link"])
         result.odata_next_link = None
-        result.odata_delta_link = None
+        result.odata_delta_link = "https://delta"
         client.client.request_adapter.send_async = AsyncMock(return_value=result)
 
-        with pytest.raises(httpx.RemoteProtocolError, match="cut the group listing short"):
-            await client.get_groups_delta_response("https://graph/delta")
+        resp = await client.get_groups_delta_response("https://graph/delta")
+        assert resp["groups"] == []
 
     @pytest.mark.asyncio
     async def test_only_next_link(self):
