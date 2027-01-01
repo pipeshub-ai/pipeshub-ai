@@ -135,7 +135,12 @@ from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.messaging.rebuild_handback import RecordSavedMeanwhile
 from app.services.parsing.wait_reason import clearing_fields
 from app.utils.error_class import error_text
-from app.utils.image_utils import INDEX_RECORD_IMAGE_BYTES, fit_image_for_index
+from app.utils.image_utils import (
+    INDEX_IMAGE_LONG_EDGE_PX,
+    INDEX_RECORD_IMAGE_BYTES,
+    fit_image_for_index,
+    to_llm_image_format,
+)
 from app.utils.indexing_timing import note, stage
 from app.utils.llm import LLMUnavailableError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -151,12 +156,15 @@ if TYPE_CHECKING:
 
 
 def _fit_images(images: "list[Block]") -> int:
-    """Shrink every inline image to what indexing keeps, in block order. Once
-    the record's images reach ``INDEX_RECORD_IMAGE_BYTES`` the rest lose their
-    pixels and keep their text. Returns how many lost them.
+    """Put every inline image in a format models read and shrink it to what
+    indexing keeps, in block order. Once the record's images reach
+    ``INDEX_RECORD_IMAGE_BYTES`` the rest lose their pixels and keep their
+    text. Returns how many lost them.
 
     Here as well as where images are fetched: an image inlined by a connector
-    or a document parser never passed through the fetch.
+    or a document parser never passed through the fetch. An SVG, BMP or TIFF
+    left as it is would be refused by the model that describes it and skipped
+    by classification. One that cannot be converted is kept as it came.
     """
     kept = dropped = 0
     for block in images:
@@ -168,7 +176,8 @@ def _fit_images(images: "list[Block]") -> int:
             block.data = {key: value for key, value in data.items() if key != "uri"}
             dropped += 1
             continue
-        data["uri"] = fit_image_for_index(uri)
+        readable = to_llm_image_format(uri, max_long_edge_px=INDEX_IMAGE_LONG_EDGE_PX)
+        data["uri"] = fit_image_for_index(readable or uri)
         kept += len(data["uri"])
     return dropped
 

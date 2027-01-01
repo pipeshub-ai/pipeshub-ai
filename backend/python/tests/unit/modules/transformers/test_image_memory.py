@@ -64,6 +64,11 @@ def _jpeg(width: int, height: int) -> str:
     return f"data:image/jpeg;base64,{base64.b64encode(out.getvalue()).decode()}"
 
 
+def _svg() -> str:
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150"><rect width="300" height="150"/></svg>'
+    return f"data:image/svg+xml;base64,{base64.b64encode(svg).decode()}"
+
+
 def _image_block(index: int, uri: str, **extra: str) -> Block:
     return Block(index=index, type=BlockType.IMAGE, format=DataFormat.BASE64, data={"uri": uri, **extra})
 
@@ -166,6 +171,25 @@ class TestImagesInTheSink:
         _fit_images([block])
 
         assert block.data == {"uri": "https://example.com/photo.jpg"}
+
+    def test_an_inline_bmp_is_stored_as_a_png_within_the_limits(self) -> None:
+        out = io.BytesIO()
+        Image.new("RGB", (2400, 1200), (120, 30, 200)).save(out, format="BMP")
+        block = _image_block(0, f"data:image/bmp;base64,{base64.b64encode(out.getvalue()).decode()}")
+
+        assert _fit_images([block]) == 0
+
+        assert block.data["uri"].startswith("data:image/png;base64,")
+        assert read_image_dimensions(block.data["uri"]) == (2000, 1000)
+
+    def test_an_image_that_cannot_be_converted_is_kept_and_the_next_one_still_converted(self) -> None:
+        svg = _svg()
+        blocks = [_image_block(0, svg), _image_block(1, svg)]
+
+        with patch.object(ImageParser, "svg_base64_to_png_base64", side_effect=[RuntimeError("bad svg"), "UE5H"]):
+            assert _fit_images(blocks) == 0
+
+        assert [b.data["uri"] for b in blocks] == [svg, "data:image/png;base64,UE5H"]
 
     async def test_the_previous_version_is_not_held_through_the_descriptions(self) -> None:
         class _Stored(dict):
