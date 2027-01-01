@@ -1,3 +1,4 @@
+import { idOperator } from '../../id-filter-guard/mongo';
 import type { ClientSession, QueryFilter } from 'mongoose';
 import { isDuplicateKeyError } from '../../../utils/mongo.utils';
 import {
@@ -139,7 +140,11 @@ export class MongoInstallationStore implements InstallationStore {
   }
 
   async children(orgId: string, parent: string): Promise<Installation[]> {
-    return this.find({ orgId, installedVia: parent });
+    // A string: the partial filter of the `installedVia` index.
+    return this.find({
+      orgId,
+      installedVia: idOperator({ $eq: parent, $type: 'string' as const }),
+    });
   }
 
   private async find(
