@@ -129,6 +129,15 @@ describe('mail/utils/emailTemplates', () => {
       expect(result.length).to.be.greaterThan(0)
     })
 
+    it('resetPassword says reset by default and set when the person has no password yet', () => {
+      const reset = emailTemplates.resetPassword({ name: 'John', link: 'http://example.com/reset' })
+      expect(reset).to.include('reset the password').and.to.include('Reset password</a>')
+      expect(reset).to.not.include('Set password</a>')
+      const setup = emailTemplates.resetPassword({ name: 'John', link: 'http://example.com/reset', setup: true })
+      expect(setup).to.include('set a password').and.to.include('Set password</a>')
+      expect(setup).to.not.include('Reset password</a>')
+    })
+
     it('resetEmail should compile and return HTML', () => {
       const result = emailTemplates.resetEmail({ name: 'John', link: 'http://example.com' })
       expect(result).to.be.a('string')
