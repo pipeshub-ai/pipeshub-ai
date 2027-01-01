@@ -43,12 +43,12 @@ _SERIES = (
 AskDaemon = "Callable[[str], Awaitable[tuple[int, Any]]]"
 
 
-def memory_in_use(stats: dict[str, Any]) -> int | None:
+def memory_in_use(stats: dict[str, Any]) -> int:
     """What ``docker stats`` shows: the usage less the inactive page cache (cgroup v2's name for it, then v1's)."""
     memory = stats.get("memory_stats") or {}
     used, detail = memory.get("usage"), memory.get("stats") or {}
     if not isinstance(used, int):
-        return None  # the container ended between the list and this call
+        return 0  # no process: it waits for its next try
     cache = detail.get("inactive_file", detail.get("total_inactive_file", 0))
     return used - cache if isinstance(cache, int) and cache < used else used
 
@@ -57,17 +57,16 @@ def _label(value: object) -> str:
     return str(value).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-Row = "tuple[dict[str, object], tuple[int | None, int | None, int | None]]"
+Row = tuple[dict[str, object], tuple[int, int, int]]
 
 
-def as_text(rows: list[Row]) -> str:  # type: ignore[valid-type]
+def as_text(rows: list[Row]) -> str:
     lines: list[str] = []
     for at, (name, kind, explained) in enumerate(_SERIES):
         lines += [f"# HELP {name} {explained}", f"# TYPE {name} {kind}"]
         for labels, figures in rows:
-            if figures[at] is not None:
-                named = ",".join(f'{key}="{_label(value)}"' for key, value in labels.items())
-                lines.append(f"{name}{{{named}}} {figures[at]}")
+            named = ",".join(f'{key}="{_label(value)}"' for key, value in labels.items())
+            lines.append(f"{name}{{{named}}} {figures[at]}")
     return "\n".join(lines) + "\n"
 
 
@@ -90,27 +89,33 @@ class ContainerFigures:
             raise RuntimeError(f"the daemon answered {status}")
         return answer
 
-    async def _read(self) -> list[Row]:  # type: ignore[valid-type]
-        filters = json.dumps({"label": [f"{PROJECT_LABEL}={self._project}"], "status": ["running"]})
+    async def _read(self) -> list[Row]:
+        """The containers docker_stats reports: those Docker calls running and that are not paused. One in a crash loop is among
+        them while it waits for its next try: without it its restarts would stop counting, and it would read as one that is gone.
+        It uses no memory then and its limit is not known, so both are 0."""
+        filters = json.dumps({"label": [f"{PROJECT_LABEL}={self._project}"], "status": ["running", "restarting"]})
         listed = await self._get(f"/containers/json?filters={quote(filters, safe='')}")
         gate = asyncio.Semaphore(AT_ONCE)
 
-        async def one(item: dict[str, Any]) -> Row:  # type: ignore[valid-type]
+        async def one(item: dict[str, Any]) -> Row | None:
             path = f"/containers/{quote(str(item['Id']), safe='')}"
             async with gate:
                 stats = await self._get(f"{path}/stats?stream=false&one-shot=true")
                 info = await self._get(f"{path}/json")
-            limit = (stats.get("memory_stats") or {}).get("limit")
+            state = info.get("State") or {}
+            if not state.get("Running") or state.get("Paused"):
+                return None  # it ended, or was paused, after the list was made
+            limit = (stats.get("memory_stats") or {}).get("limit") or 0
             name = str(info.get("Name") or "").lstrip("/")
             config = info.get("Config") or {}
             labels = {
                 "compose_project": self._project, "compose_service": (item.get("Labels") or {}).get(SERVICE_LABEL) or name, "container_name": name,
                 "container_id": item["Id"], "container_image_name": config.get("Image") or "", "container_hostname": config.get("Hostname") or "",
             }
-            return labels, (memory_in_use(stats), limit, info.get("RestartCount"))
+            return labels, (memory_in_use(stats), limit, info.get("RestartCount") or 0)
 
         found = await asyncio.gather(*(one(item) for item in listed[:MAX_CONTAINERS]), return_exceptions=True)
-        return sorted((row for row in found if not isinstance(row, BaseException)), key=lambda row: str(row[0]["container_name"]))
+        return sorted((row for row in found if row is not None and not isinstance(row, BaseException)), key=lambda row: str(row[0]["container_name"]))
 
 
 async def _answer(figures: ContainerFigures, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

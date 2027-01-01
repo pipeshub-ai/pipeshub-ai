@@ -34,6 +34,9 @@ class FakeDocker:
         self.asked: list[str] = []
         self.gone: set[str] = set()
         self.down = False
+        # Docker's own words for it: a container that waits for its next try is Running and Restarting.
+        self.state: dict[str, dict[str, bool]] = {}
+        self.no_process: set[str] = set()
 
     async def ask(self, path: str) -> tuple[int, Any]:
         self.asked.append(path)
@@ -45,7 +48,9 @@ class FakeDocker:
         if ident in self.gone:
             return 404, {"message": "no such container"}
         if path.endswith("/json"):
-            return 200, {"Name": f"/shop-redis-{ident}", "RestartCount": 3, "Config": {"Env": ["REDIS_PASSWORD=env-secret"], "Cmd": ["redis", "--requirepass", "cmd-secret"], "Image": "redis:7", "Hostname": ident}}
+            return 200, {"Name": f"/shop-redis-{ident}", "RestartCount": 3, "State": self.state.get(ident, {"Running": True}), "Config": {"Env": ["REDIS_PASSWORD=env-secret"], "Cmd": ["redis", "--requirepass", "cmd-secret"], "Image": "redis:7", "Hostname": ident}}
+        if ident in self.no_process:
+            return 200, {"id": ident, "memory_stats": {}}
         return 200, {"memory_stats": {"usage": 900, "limit": 1000, "stats": {"inactive_file": 100}}}
 
 
@@ -72,6 +77,31 @@ async def test_a_container_that_ended_meanwhile_is_left_out_and_the_rest_is_serv
     assert "shop-redis-a1" not in text and "shop-redis-b2" in text
 
 
+async def test_a_container_in_a_crash_loop_keeps_its_restarts_while_it_waits_for_the_next_try() -> None:
+    """Docker says "restarting" for up to a minute between two tries: left out, the restarts would never add up to an alert, and
+    the container would read as gone."""
+    docker = FakeDocker()
+    docker.state["a1"] = {"Running": True, "Restarting": True}
+    docker.no_process.add("a1")
+    lines = [line for line in (await ContainerFigures(docker.ask, "shop").text()).splitlines() if 'container_id="a1"' in line]
+    assert [(line.split("{")[0], line.rsplit(" ", 1)[1]) for line in lines] == [
+        ("container_memory_usage_total_bytes", "0"), ("container_memory_usage_limit_bytes", "0"), ("container_restarts_total", "3"),
+    ]
+    assert "%22status%22%3A%20%5B%22running%22%2C%20%22restarting%22%5D" in docker.asked[0]
+
+
+@pytest.mark.parametrize("state", [
+    {"Running": False, "Status": "exited"}, {"Running": False, "Status": "created"}, {"Running": False, "Dead": True},
+    {"Running": True, "Paused": True},
+])
+async def test_a_container_that_was_stopped_paused_or_never_started_is_left_out(state: dict[str, Any]) -> None:
+    """As docker_stats leaves it out, so that "container down" sees it the same way."""
+    docker = FakeDocker()
+    docker.state["a1"] = state
+    text = await ContainerFigures(docker.ask, "shop").text()
+    assert "shop-redis-a1" not in text and "shop-redis-b2" in text
+
+
 async def test_docker_is_asked_once_however_often_the_listener_is() -> None:
     docker, now = FakeDocker(), [0.0]
     figures = ContainerFigures(docker.ask, "shop", lambda: now[0])
@@ -85,7 +115,7 @@ async def test_docker_is_asked_once_however_often_the_listener_is() -> None:
 def test_memory_in_use_is_what_docker_stats_shows() -> None:
     assert memory_in_use({"memory_stats": {"usage": 100, "stats": {"total_inactive_file": 30}}}) == 70
     assert memory_in_use({"memory_stats": {"usage": 100, "stats": {"inactive_file": 300}}}) == 100
-    assert memory_in_use({"memory_stats": {}}) is None
+    assert memory_in_use({"memory_stats": {}}) == 0
 
 
 @pytest.mark.parametrize(("asked", "on"), [(None, False), ("", False), ("false", False), ("Off", False), ("0", False), ("true", True), ("unix:///x", True)])
