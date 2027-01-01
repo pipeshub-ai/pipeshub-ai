@@ -1,0 +1,63 @@
+"""Reading a Confluence page's labels from a v1 ``metadata.labels`` expansion, and the WebpageRecord that carries them."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.config.constants.arangodb import Connectors, OriginTypes
+from app.models.entities import RecordType, WebpageRecord
+from app.models.page_labels import (
+    PAGE_LABEL_MAX_LENGTH,
+    PAGE_LABELS_STORED_MAX,
+    PageLabelsRead,
+    read_page_labels,
+)
+
+
+def _item(*labels: tuple[str, str], limit: Any = 200, more: bool = False, **block: Any) -> dict[str, Any]:  # noqa: ANN401
+    page: dict[str, Any] = {"results": [{"id": n, "name": n, "prefix": p, "label": n} for p, n in labels],
+                            "start": 0, "limit": limit, "size": len(labels), "_links": {"next": "/x?start=2"} if more else {}}
+    return {"id": "1", "metadata": {"labels": {**page, **block}}}
+
+
+def g(*names: str) -> tuple[tuple[str, str], ...]:
+    return tuple(("global", n) for n in names)
+
+
+@pytest.mark.parametrize(("item", "read"), [
+    pytest.param({"id": "1"}, PageLabelsRead(asked=False, labels=None), id="not-asked"),
+    pytest.param({"id": "1", "metadata": {}}, PageLabelsRead(asked=False, labels=None), id="no-label-block"),
+    pytest.param(_item(), PageLabelsRead(asked=True, labels=[]), id="none"),
+    pytest.param(_item(*g("ops", "ops", "Release-Notes")), PageLabelsRead(asked=True, labels=["ops", "Release-Notes"]), id="deduped"),
+    pytest.param(_item(("my", "todo"), ("team", "ours"), *g("ops")), PageLabelsRead(asked=True, labels=["ops"]), id="global-only"),
+    pytest.param(_item(*g("a", "b"), more=True), PageLabelsRead(asked=True, labels=None), id="more-follow"),
+    pytest.param(_item(*g("a", "b"), limit=2), PageLabelsRead(asked=True, labels=None), id="full-page"),
+    pytest.param(_item(*g("a")) | {"metadata": {"labels": {"results": "x"}}}, PageLabelsRead(asked=True, labels=None), id="not-a-list"),
+    pytest.param(_item(*g("a" * (PAGE_LABEL_MAX_LENGTH + 1))), PageLabelsRead(asked=True, labels=None), id="too-long"),
+    pytest.param(_item(*g("")), PageLabelsRead(asked=True, labels=None), id="empty-name"),
+    pytest.param(_item(*g(*(f"l{i}" for i in range(PAGE_LABELS_STORED_MAX + 1))), limit=500),
+                 PageLabelsRead(asked=True, labels=None), id="more-than-stored"),
+])
+def test_read_page_labels(item: dict[str, Any], read: PageLabelsRead) -> None:
+    assert read_page_labels(item) == read
+
+
+def _page(labels: list[str] | None) -> WebpageRecord:
+    return WebpageRecord(org_id="o", record_name="p", record_type=RecordType.CONFLUENCE_PAGE, external_record_id="1",
+                         version=1, origin=OriginTypes.CONNECTOR, connector_name=Connectors.CONFLUENCE, connector_id="c",
+                         labels=labels)
+
+
+def test_a_page_writes_labels_only_when_they_were_read() -> None:
+    assert "labels" not in _page(None).to_arango_record()
+    assert _page([]).to_arango_record()["labels"] == []
+    assert _page(["ops"]).to_arango_record()["labels"] == ["ops"]
+
+
+def test_a_stored_page_reads_its_labels_back_and_none_stored_stays_unknown() -> None:
+    record_doc = {**_page(None).to_arango_base_record(), "id": "r1"}
+    assert WebpageRecord.from_arango_record({"labels": ["ops"]}, record_doc).labels == ["ops"]
+    assert WebpageRecord.from_arango_record({}, record_doc).labels is None
+    assert WebpageRecord.from_arango_record({"labels": "ops"}, record_doc).labels is None

@@ -53,6 +53,9 @@ from app.connectors.core.sync.run_context import (
     bind_run_stats,
     unread_parts,
 )
+from app.connectors.sources.atlassian.confluence_cloud import (
+    connector as connector_module,
+)
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
@@ -67,7 +70,7 @@ from app.connectors.sources.atlassian.core.quota import (
     QuotaAwarePolicy,
 )
 from app.ee.permission_sync.confluence_cloud import read_restriction_fingerprint
-from app.models import content_state
+from app.models import content_state, page_labels
 from app.models.entities import (
     AppUser,
     CommentRecord,
@@ -191,11 +194,16 @@ class ContentSearch:
         self.comments: list[dict[str, Any]] | httpx.Response | None = None
         self.attachments: list[dict[str, Any]] = []
         self.indexed: dict[str, dict[str, Any]] | httpx.Response | None = None
+        # The page listing by creation (the labels backfill), by cursor; None answers it as any other page search.
+        self.by_created: dict[str | None, Any] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         q = AtlassianApiStub.query(request)
         self.queries.append(q)
         cql = q.get("cql", "")
+        if self.by_created is not None and cql.startswith("type=page") and "order by created" in cql:
+            answer = self.by_created.get(q.get("cursor"), search_page([]))
+            return answer if isinstance(answer, httpx.Response) else json_response(answer)
         if self.folders is not None and cql.startswith("type=folder"):
             return json_response(search_page(self.folders))
         if self.blogposts is not None and cql.startswith("type=blogpost"):
@@ -4080,3 +4088,129 @@ def test_the_declaration_names_content_state_from_the_version_that_first_writes_
         field = declaration.record_type(record_type.value).field("content_state")
         assert field is not None and field.since == CONFLUENCE_CONTENT_STATE_SINCE
         assert [s.id for s in field.derived_from] == ["status"]
+
+
+def labelled(page: dict[str, Any], *names: str, prefix: str = "global", more: bool = False, limit: int = 200) -> dict[str, Any]:
+    """``page`` with its ``metadata.labels`` page: ``more`` says more labels follow."""
+    block: dict[str, Any] = {"results": [{"id": f"l-{n}", "name": n, "prefix": prefix, "label": n} for n in names],
+                             "start": 0, "limit": limit, "size": len(names), "_links": {}}
+    if more:
+        block["_links"]["next"] = f"/rest/api/content/{page['id']}/label?next=true&start={len(names)}"
+    return {**page, "metadata": {"labels": block}}
+
+
+class TestPageLabels:
+    """A page's labels are asked for, written and backfilled only while ``PAGE_LABELS_WRITE`` is on; a read that cannot be
+    kept whole leaves them unknown, never the list of an earlier read."""
+
+    @pytest.fixture
+    def writing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", True)
+
+    @staticmethod
+    def _listing(search: ContentSearch, *pages: dict[str, Any]) -> None:
+        search.folders, search.blogposts = [], []
+        search.by_cursor = {None: search_page(list(pages))}
+
+    @staticmethod
+    def _expands(search: ContentSearch) -> list[str]:
+        return [q.get("expand", "") for q in search.queries if q.get("cql", "").startswith(("type=page", "type=blogpost"))]
+
+    async def test_with_the_switch_off_no_label_is_asked_for_written_or_backfilled(self, api, db, checkpoints, search) -> None:
+        self._listing(search, labelled(v1_page("10"), "ops"))
+        search.by_created = {None: search_page([labelled(v1_page("10"), "ops")])}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        connector, _ = await ready_connector(db, checkpoints)
+
+        await connector._sync_spaces_content([ENG])
+
+        assert db.records["10"].labels is None and "labels" not in db.records["10"].to_arango_record()
+        assert not [e for e in self._expands(search) if "metadata.labels" in e]
+        assert not [q for q in search.queries if "order by created" in q.get("cql", "")], "no backfill"
+        assert checkpoints.node_writes == []
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_listed_pages_global_labels_are_stored_and_a_cut_read_unsets_the_stored_ones_first(
+        self, api, db, checkpoints, search,
+    ) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, labelled(v1_page("10"), "ops"), labelled(v1_page("11"), "old"))
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        assert db.records["11"].labels == ["old"]
+
+        self._listing(search, labelled(v1_page("10", version=2), "ops", "ops", "mine", "Release-Notes"),
+                      labelled(v1_page("11", version=2), "a", "b", more=True))
+        search.by_created = {None: search_page([])}
+        checkpoints.node_writes.clear()
+        await connector._sync_spaces_content([ENG])
+
+        assert all("metadata.labels" in e for e in self._expands(search))
+        assert db.records["10"].labels == ["ops", "mine", "Release-Notes"]
+        assert db.records["10"].to_arango_record()["labels"] == ["ops", "mine", "Release-Notes"]
+        # The cut list is never stored, and the one an earlier read stored is taken off before the save.
+        assert db.records["11"].labels is None and "labels" not in db.records["11"].to_arango_record()
+        assert checkpoints.node_writes[0] == ("forget", [db.records["11"].id])
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_personal_label_is_not_the_pages_and_a_full_label_page_is_read_as_cut(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, labelled(v1_page("10"), "todo", prefix="my"), labelled(v1_page("11"), "a", "b", limit=2))
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        assert db.records["10"].labels == []
+        assert db.records["11"].labels is None
+
+    async def test_the_backfill_reads_stored_pages_by_creation_from_its_cursor_until_the_listing_ends(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20", "21"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"), v1_page("21"))
+        monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", False)
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        monkeypatch.setattr(page_labels, "PAGE_LABELS_WRITE", True)
+        monkeypatch.setattr(connector_module, "PAGE_LABELS_BACKFILL_PAGES_PER_SYNC", 1)
+        search.by_created = {
+            None: search_page([labelled(v1_page("20"), "ops"), labelled(v1_page("99"), "not-stored")], cursor="c1"),
+            "c1": search_page([labelled(v1_page("21"), "x", more=True), labelled(v1_page("20"), "ops")]),
+        }
+        ids = {name: db.records[name].id for name in ("20", "21")}
+
+        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
+        assert checkpoints.nodes["webpages"] == {ids["20"]: {"id": ids["20"], "orgId": db.org_id, "labels": ["ops"]}}
+        backfill = [q for q in search.queries if "order by created" in q.get("cql", "")]
+        assert [q.get("expand") for q in backfill] == ["metadata.labels"]
+        assert [q.get("limit") for q in backfill] == ["50"]
+
+        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
+        assert [q.get("cursor") for q in search.queries if "order by created" in q.get("cql", "")] == [None, "c1"]
+        assert ("forget", [ids["21"]]) in checkpoints.node_writes
+
+        search.queries.clear()
+        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
+        assert not [q for q in search.queries if "order by created" in q.get("cql", "")], "the listing ended: done"
+
+    @pytest.mark.usefixtures("writing")
+    async def test_a_backfill_page_not_read_keeps_the_cursor(self, api, db, checkpoints, search) -> None:
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("20"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        serve_bodies(api)
+        self._listing(search, v1_page("20"))
+        search.by_created = {None: search_page([labelled(v1_page("20"), "ops")], cursor="c1"),
+                             "c1": json_response({"message": "busy"}, status=503)}
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+
+        search.queries.clear()
+        await connector._backfill_page_labels("ENG", RecordType.CONFLUENCE_PAGE)
+        assert [q.get("cursor") for q in search.queries if "order by created" in q.get("cql", "")] == ["c1"]
+        assert checkpoints.nodes["webpages"][db.records["20"].id]["labels"] == ["ops"]

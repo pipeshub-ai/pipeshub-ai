@@ -488,6 +488,20 @@ class FakeCheckpointStore:
 
     def __init__(self) -> None:
         self.sync_points: dict[str, dict[str, Any]] = {}
+        # Type nodes written by id, per collection (merged, as every store merges them), and each write in order.
+        self.nodes: dict[str, dict[str, dict[str, Any]]] = {}
+        self.node_writes: list[tuple[str, list[str]]] = []
+
+    async def batch_upsert_nodes(self, nodes: list[dict[str, Any]], collection: str) -> bool:
+        for node in nodes:
+            self.nodes.setdefault(collection, {}).setdefault(node["id"], {}).update(node)
+        self.node_writes.append(("upsert", [n["id"] for n in nodes]))
+        return True
+
+    async def forget_page_labels(self, org_id: str, record_ids: list[str]) -> None:
+        for record_id in record_ids:
+            self.nodes.get("webpages", {}).get(record_id, {}).pop("labels", None)
+        self.node_writes.append(("forget", list(record_ids)))
 
     async def get_sync_point(self, key: str, raise_on_error: bool = False) -> Optional[dict[str, Any]]:
         return self.sync_points.get(key)
