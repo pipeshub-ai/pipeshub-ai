@@ -69,6 +69,7 @@ class Store(str, Enum):
     DERIVED = "derived"  # computed from other fields, never stored
     # The record's root record group (a chat record's channel), found by the record's rootRecordGroupId.
     CHANNEL = "channel"
+    MESSAGE = "message"  # the Message node the record IS_OF_TYPE
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,8 @@ class RecordField:
     unknown_values: tuple[str, ...] = ()
     # Every record of the field's types has a value at its source, so one stored with none is not known, not "none".
     missing_is_unknown: bool = False
+    # A boolean stored on the node, offered as TRUE or FALSE (``FLAG_VALUES``); anything else stored is no value.
+    flag: bool = False
     # The field that holds the same in the source's own words (by record type where there are two), named when one of those
     # words is asked of this field.
     own_words_in: str | None = None
@@ -124,6 +127,7 @@ TICKET_OR_PULL_REQUEST_TYPES = TICKET_TYPES | PULL_REQUEST_TYPES
 CHAT_TYPES = frozenset({"MESSAGE"})
 CHANNEL_TYPES = ("PUBLIC", "PRIVATE", "DM", "GROUP_DM")
 CHANNEL_SHARINGS = ("EXTERNAL", "ORG", "NONE")
+FLAG_VALUES = ("TRUE", "FALSE")
 
 def by_name(fields: tuple[RecordField, ...]) -> dict[str, RecordField]:
     """The registry, keyed by name. A taken name raises: a dict built from the tuple would keep the later field and
@@ -262,6 +266,11 @@ FIELDS: dict[str, RecordField] = by_name((
                 description="whether a message's chat conversation is shared: EXTERNAL (with another organisation), "
                             "ORG (across workspaces of one organisation) or NONE; not known for a channel stored before "
                             "it was read"),
+    # Every chat record is in a thread or not at its source: a message node saved before inThread was written is not known.
+    RecordField("in_thread", FieldKind.VALUE, Store.MESSAGE, "inThread", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record that is part of a thread (its replies, and the thread's copy of "
+                            "the message that started it), FALSE for one posted in the channel itself"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -324,9 +333,9 @@ THREAD_KEY_SEPARATOR = ":"
 
 # The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
 ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal", Store.FILE: "file", Store.MAIL: "mail",
-                                  Store.CHANNEL: "channel"}
-# A chat record's channel fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
-CHANNEL_FIELDS: frozenset[str] = frozenset({"channel_type", "shared_channel"})
+                                  Store.CHANNEL: "channel", Store.MESSAGE: "message"}
+# A chat record's own fields: a question on one is about chat messages, so it scans MESSAGE records only (``pushdown``).
+CHAT_FIELDS: frozenset[str] = frozenset(f.name for f in FIELDS.values() if f.store in (Store.CHANNEL, Store.MESSAGE))
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
@@ -516,6 +525,7 @@ __all__ = [
     "DEAL_OUTCOMES",
     "EDGES_FROM_PERSON",
     "FIELDS",
+    "FLAG_VALUES",
     "FIELD_ALIASES",
     "FILE_FIELDS",
     "HIERARCHY_WORDS",
@@ -547,7 +557,7 @@ __all__ = [
     "ROLE_OF_EDGE",
     "ROW_SECTIONS",
     "TICKET_OR_PULL_REQUEST_TYPES",
-    "CHANNEL_FIELDS",
+    "CHAT_FIELDS",
     "CHAT_TYPES",
     "VALUE_ALIASES",
     "FieldKind",

@@ -27,7 +27,10 @@ from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.jira.write_outcome import (
     CREATE_UNCONFIRMED,
     TRANSITION_UNCONFIRMED,
+    UPDATE_UNCONFIRMED,
     failure_text,
+    refused_transition,
+    refused_write,
     unfinished_update,
     write_unconfirmed,
 )
@@ -1340,7 +1343,9 @@ class JiraDataCenter:
                         })
                 except Exception:
                     pass
-            return self._handle_response(response, "Issue created successfully", include_guidance=True)
+            return refused_write(
+                self._handle_response(response, "Issue created successfully", include_guidance=True), response, CREATE_UNCONFIRMED,
+            )
         except Exception as e:
             logger.error(f"Error creating issue: {_error_text(e)}")
             return False, json.dumps({"error": CREATE_UNCONFIRMED if write_unconfirmed(e) else failure_text("creating issue", e)})
@@ -1570,7 +1575,10 @@ class JiraDataCenter:
                 if "issuetype" in fields and len(fields) > 1:
                     type_resp = await self.client.edit_issue_v2(issueIdOrKey=issue_key, fields={"issuetype": fields.pop("issuetype")})
                     if type_resp.status not in (HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value):
-                        return self._handle_response(type_resp, "Issue updated successfully", include_guidance=True)
+                        return refused_write(
+                            self._handle_response(type_resp, "Issue updated successfully", include_guidance=True),
+                            type_resp, UPDATE_UNCONFIRMED,
+                        )
                     type_changed = True
                 if fields:
                     response = await self.client.edit_issue_v2(issueIdOrKey=issue_key, fields=fields)
@@ -1589,7 +1597,7 @@ class JiraDataCenter:
                             if field_errors:
                                 field_schema = await self._fetch_and_cache_field_schema()
                                 readable = {f"{field_schema.get(fid, {}).get('name', fid)} ({fid})": emsg for fid, emsg in field_errors.items()}
-                                return False, json.dumps({
+                                return refused_write((False, json.dumps({
                                     "error": "Issue update failed — required fields are missing or invalid",
                                     "field_errors": readable,
                                     "guidance": (
@@ -1598,11 +1606,14 @@ class JiraDataCenter:
                                         if issue_type_name and project_key
                                         else "Check field_errors and correct the values."
                                     ),
-                                })
+                                })), response, UPDATE_UNCONFIRMED, type_changed=type_changed)
                         except Exception:
                             pass
                     if response.status not in (HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value):
-                        return self._handle_response(response, "Issue updated successfully", include_guidance=True)
+                        return refused_write(
+                            self._handle_response(response, "Issue updated successfully", include_guidance=True),
+                            response, UPDATE_UNCONFIRMED, type_changed=type_changed,
+                        )
 
             transition_success = True
             transition_error = None
@@ -1612,24 +1623,17 @@ class JiraDataCenter:
                     tr = await self.client.do_transition_v2(issueIdOrKey=issue_key, transition=transition)
                     if tr.status not in (HttpStatusCode.SUCCESS.value, HttpStatusCode.NO_CONTENT.value):
                         transition_success = False
-                        transition_error = f"HTTP {tr.status}"
-                        try:
-                            err = tr.json()
-                            if isinstance(err, dict) and "errorMessages" in err:
-                                transition_error = "; ".join(err.get("errorMessages", []))
-                        except Exception:
-                            pass
+                        transition_error = refused_transition(tr)
                 except Exception as e:
                     transition_success = False
                     if write_unconfirmed(e):
-                        if not fields:
-                            raise
                         transition_error = TRANSITION_UNCONFIRMED
                     else:
                         transition_error = failure_text("changing the status", e)
             if transition and not transition_success and not fields:
                 return False, json.dumps({
-                    "error": f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}",
+                    "error": UPDATE_UNCONFIRMED if transition_error == TRANSITION_UNCONFIRMED
+                    else f"Nothing was changed: {issue_key} could not move to '{status}': {transition_error}",
                 })
 
             try:

@@ -36,6 +36,7 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILLED_FIELD,
 )
+from app.connectors.core.base.data_processor.partial_marks import partial_mark
 from app.core.org_context import current_org_id
 from app.models.entities import EntityType, RecordType
 from app.models.source_dates import (
@@ -137,6 +138,14 @@ _hierarchy = hierarchy_fragments_for(Dialect.SQL)
 _PEOPLE = f"('{CollectionNames.USERS.value}', '{CollectionNames.PEOPLE.value}')"
 # As the predicate of the index graph_0059 builds spells it, so that the planner reads the index.
 _UNDECIDED = "coalesce(r.doc->>'extractionStatus', 'NOT_STARTED') IN (" + ", ".join(f"'{s}'" for s in CLASSIFICATION_UNDECIDED) + ")"
+
+
+def _partially_marked(field: str) -> str:
+    """The record's mark is not false: true, or absent, which reads as true (an older build's write, or a path that
+    missed it). A filter on the question's own scan, which bounds it; no index of the mark could find an absent one."""
+    return f"r.doc->'{partial_mark(field)}' IS DISTINCT FROM 'false'::jsonb"
+
+
 # The type nodes that store a state category.
 _CATEGORISED = f"('{CollectionNames.TICKETS.value}', '{CollectionNames.PROJECTS.value}', '{CollectionNames.PULLREQUESTS.value}')"
 
@@ -343,6 +352,8 @@ def _conditions(pushed: Pushdown, p: Params, connector_ids: list[str], within: l
     where += [_has_person(p, person["ids"], person["edges"]) for person in pushed.get("people", [])]
     if role_types := sorted({t for types in pushed.get("role_missing", []) for t in types}):
         where.append(_sql.role_missing("r", p.add(role_types), "$1"))
+    if pushed.get("partial_mark"):
+        where.append(_partially_marked(pushed["partial_mark"]))
     where += [f"({_UNDECIDED} OR {_has_organization(p, ids, ORGANIZATION_EDGES)})" for ids in pushed.get("organizations", [])]
     where += [_has_link(p, link["ids"], link.get("relation")) for link in pushed.get("links", [])]
     for entity in pushed.get("entities", []):
@@ -390,7 +401,8 @@ _TYPED = {"ticket": (CollectionNames.TICKETS.value, _TICKET), "project": (Collec
           "file": (CollectionNames.FILES.value, {"extension": "extension", "isFile": "isFile", "sizeInBytes": "sizeInBytes"}),
           "mail": (CollectionNames.MAILS.value, {name: name for name in (
               "subject", "fromAddress", "fromDomain", "toAddresses", "ccAddresses", "recipientDomains", "hasAttachments",
-              "isDraft", "mailboxId", "threadId", "recipientsPartial")})}
+              "isDraft", "mailboxId", "threadId", "recipientsPartial")}),
+          "message": (CollectionNames.MESSAGES.value, {"inThread": "inThread"})}
 _TYPED_COLLECTIONS = "(" + ", ".join(f"'{collection}'" for collection, _ in _TYPED.values()) + ")"
 _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "recordType": "recordType", "connectorName": "connectorName", "connectorId": "connectorId",
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
