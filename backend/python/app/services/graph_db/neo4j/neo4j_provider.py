@@ -144,13 +144,16 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
-    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_COPIED_VERSION,
     CHAT_AUTHORS_VERSION_FIELD,
 )
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import partial_mark
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
+)
 from app.core.org_context import (
     MissingOrgContext,
     current_org_id,
@@ -31679,6 +31682,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         return done and bool(written[0]["forward"])
 
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`."""
+        rows = await self.client.execute_query(
+            f"MATCH (r:Record) WHERE r.orgId = $org_id AND r.connectorId = $app_id AND r.recordType = $message "
+            f"AND r.{AUTHORS_PARTIAL_FIELD} IS NULL RETURN r.id AS id LIMIT 1",
+            parameters={"org_id": org_id, "app_id": app_id, "message": RecordType.MESSAGE.value},
+        )
+        return bool(rows)
+
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
         if not app_ids:
@@ -31695,7 +31707,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         statement, so it is one transaction whatever the client's transaction setting."""
         limit = max(1, int(limit))
         params = {"app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
-                  "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
+                  "version": CHAT_AUTHORS_COPIED_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
         # The node's write lock first, so two processes claiming at once cannot both read the claim as free.
         claim = f"""
             MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
@@ -31919,7 +31931,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
                   sizeInBytes: rec.sizeInBytes,
-                  commenterCount: rec.commenterCount,
+                  commenterCount: rec.commenterCount, authorsPartial: rec.authorsPartial,
                   assigneeStated: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(at:Ticket|Prs)
                     RETURN CASE WHEN at:Prs

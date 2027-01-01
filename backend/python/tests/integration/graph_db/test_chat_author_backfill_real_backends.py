@@ -22,9 +22,15 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
-from app.connectors.core.base.data_processor.chat_authors import CHAT_AUTHORS_VERSION
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_VERSION,
+)
 from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.connectors.core.base.data_processor import chat_author_backfill as runner
 from app.models.entities import FileRecord, MessageRecord, RecordType, SourcePerson
+from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.pushdown import Pushdown
 from tests.integration.graph_db.postgres.pg_support import OrgBound
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -158,7 +164,7 @@ async def test_older_chat_records_get_their_members_as_authors_and_the_connector
         pages += 1
         assert (await w.graph.get_chat_author_stamps(w.org, [w.app]))[w.app] is None
     assert pages >= 3
-    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_COPIED_VERSION}
 
     expected = {(w.id(m), "INFERRED", w.app, CREATED) for m in ("ann", "ben")}
     assert await w.authors(both) == expected
@@ -231,3 +237,69 @@ async def test_a_service_account_involved_in_an_older_record_is_never_copied_as_
     await w.backfill()
     assert await w.authors(mixed) == {(w.id("ann"), "INFERRED", w.app, CREATED)}
     assert await w.authors(machines) == set()
+
+
+async def _mark(w: World, record_id: str) -> object:
+    (row,) = await w.graph.get_record_query_rows(w.org, admitted=AdmittedIds.for_system_job(w.org, [record_id]), pushdown=Pushdown())
+    return row.get("authorsPartial")
+
+
+async def _saved(w: World, name: str, authors: list[SourcePerson] | None) -> str:
+    record = w.message(name, authors=authors)
+    await w.graph.batch_upsert_records([record])
+    w.made.setdefault(C.RECORDS.value, set()).add(record.id)
+    await link_record_people(record, w.graph, logger)
+    return record.id
+
+
+async def test_the_writer_marks_each_chat_record_and_the_row_carries_it(world: World) -> None:
+    w = world
+    linked = await _saved(w, "linked", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    apps = await _saved(w, "apps", [SourcePerson(source_id="B1", is_service_account=True)])
+    nameless = await _saved(w, "nameless", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test"), SourcePerson()])
+    unread = await _saved(w, "unread", None)
+    old = await w.old_message("old", "ann")
+    assert [await _mark(w, r) for r in (linked, apps, nameless, unread, old)] == [False, False, True, None, None]
+    # An update that did not read the authors leaves the mark alone.
+    await link_record_people(w.message("nameless", authors=None).model_copy(update={"id": nameless}), w.graph, logger)
+    assert await _mark(w, nameless) is True
+
+
+async def test_the_probe_scan_keeps_only_the_marked_chat_records(world: World) -> None:
+    w = world
+    await _saved(w, "whole", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    marked = await _saved(w, "partial", [SourcePerson()])
+    old = await w.old_message("old", "ann")
+    found = await w.graph.get_record_query_candidates(w.org, connector_ids=[w.app],
+                                                      pushdown=Pushdown(partial_mark="authorsPartial", record_types=["MESSAGE"]))
+    # A mark that is not false: true, or absent (stored before the mark), never a record settled whole.
+    assert sorted(k.id for k in found.keys) == sorted([marked, old])
+
+
+async def test_the_connector_is_stamped_for_the_record_query_only_when_every_chat_record_is_marked(world: World) -> None:
+    w = world
+    await _saved(w, "fresh", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    old = await w.old_message("old", "ann")
+    assert await w.graph.chat_records_unmarked(w.org, w.app) is True
+    await runner._run(w.graph, w.org, w.app, logger)
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_COPIED_VERSION}
+    # A sync rewrites the old record with its authors: nothing is left unmarked, and the next start stamps it.
+    await link_record_people(w.message("old", authors=[SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+                             .model_copy(update={"id": old}), w.graph, logger)
+    assert await w.graph.chat_records_unmarked(w.org, w.app) is False
+    await runner._run(w.graph, w.org, w.app, logger)
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+
+
+async def test_a_chat_record_unmarked_after_the_stamp_is_still_found_by_the_probe(world: World) -> None:
+    """A record written without the mark after the stamp (an older pod during a rolling deploy) is not read as whole: the
+    probe takes a mark that is not false, absent included, so a named author over it keeps the line."""
+    w = world
+    await _saved(w, "whole", [SourcePerson(source_id="U-ann", email=f"{w.id('ann')}@example.test")])
+    await runner._run(w.graph, w.org, w.app, logger)
+    await runner._run(w.graph, w.org, w.app, logger)
+    assert await w.graph.get_chat_author_stamps(w.org, [w.app]) == {w.app: CHAT_AUTHORS_VERSION}
+    late = await w.old_message("late", "ann")
+    found = await w.graph.get_record_query_candidates(w.org, connector_ids=[w.app],
+                                                      pushdown=Pushdown(partial_mark="authorsPartial", record_types=["MESSAGE"]))
+    assert [k.id for k in found.keys] == [late]

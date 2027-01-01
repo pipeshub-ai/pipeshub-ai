@@ -11649,6 +11649,8 @@ class IGraphDBProvider(ABC):
           ``commenterEdges``, the number of the record's ``COMMENTED_BY``
           edges to a person of the org, counted in the store (``people`` is
           capped, so it is never counted from there);
+          ``authorsPartial`` as stored (None when the record has none: read
+          as true, a chat record's authors may be a lower bound);
           ``assigneeStated``, whether the Ticket or pull request node names an
           assignee (a name, an email or a source id), linked by an edge or not;
           None for a record with neither node: nothing says it names nobody;
@@ -11754,6 +11756,13 @@ class IGraphDBProvider(ABC):
         remain, and None when another process holds the backfill (a claim with an owner and a time limit on the
         connector node): ask again later. A failed page raises and leaves the cursor where it was.
         """
+        pass
+
+    @abstractmethod
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """Whether a ``MESSAGE`` record of the connector has no ``authorsPartial`` (stored before a write marked it):
+        stops at the first one. The chat-author backfill stamps ``CHAT_AUTHORS_VERSION`` only when none is left. Raises on
+        a failed read."""
         pass
 
     @abstractmethod

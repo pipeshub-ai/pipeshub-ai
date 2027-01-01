@@ -29,6 +29,7 @@ from app.config.constants.arangodb import (
     EntityOrigin,
     EntityRelations,
 )
+from app.connectors.core.base.data_processor.chat_authors import writes_chat_authors
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     MAX_COMMENTERS_PER_RECORD,
@@ -320,7 +321,7 @@ def commenters_read(record: Record) -> list[Commenter] | None:
     return list(seen.values())
 
 
-def _identity_of(person: Commenter) -> tuple[str, str]:
+def _identity_of(person: Commenter | SourcePerson) -> tuple[str, str]:
     return _PersonResolver.identity(PersonLink(EntityRelations.COMMENTED_BY, person.email, person.source_id))
 
 
@@ -555,8 +556,15 @@ async def link_record_people(
         *([EntityRelations.COMMENTED_BY.value] if commenters is None else []),
         *([EntityRelations.AUTHORED_BY.value] if _authors_unread(record) else []),
     ]))
+    # A chat record's authors: whether this write reads them, so their edges and the record's authorsPartial are settled.
+    chat_authors = _holds_writers(record) and EntityRelations.AUTHORED_BY.value not in keep
+    if _holds_writers(record) and (chat_authors and may_have_edges or not chat_authors and not may_have_edges):
+        # Before the edges change, as for the commenters. A record created without its authors has none of their edges;
+        # one created with them reads its absent mark as true until the write below settles it.
+        await _mark_partial(record, EntityRelations.AUTHORED_BY, store, logger, propagate)
     links = [link for link in person_links(record) if link.edge_type.value not in keep]
-    if not links and not may_have_edges and not isinstance(record, LINKED_RECORD_TYPES) and commenters is None:
+    if (not links and not may_have_edges and not isinstance(record, LINKED_RECORD_TYPES) and commenters is None
+            and not chat_authors):
         return 0
     resolver = _PersonResolver(record, store, propagate)
     if links:
@@ -564,6 +572,8 @@ async def link_record_people(
     seen: set[tuple[str, str, str]] = set()
     # Each commenter identity that reached a COMMENTED_BY edge, its own or (two accounts of one person) another's.
     commenter_targets: dict[tuple[str, str], tuple[str, str]] = {}
+    # The same for each author identity, so a chat record's mark says whether every writer reached an edge.
+    author_targets: dict[tuple[str, str], tuple[str, str]] = {}
     held: set[EntityRelations] = set()
     second_in_one_person_role = 0
     edges: list[dict] = []
@@ -580,6 +590,8 @@ async def link_record_people(
         target = await resolver.resolve(link)
         if target is not None and link.edge_type is EntityRelations.COMMENTED_BY:
             commenter_targets[resolver.identity(link)] = target
+        if target is not None and link.edge_type is EntityRelations.AUTHORED_BY:
+            author_targets[resolver.identity(link)] = target
         if target is None or (*target, link.edge_type.value) in seen:
             continue
         if holds_one_person(link.edge_type, record.record_type, record.connector_name):
@@ -633,10 +645,18 @@ async def link_record_people(
         if commenters is not None:
             await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets,
                                          written=established, elsewhere=resolver.elsewhere)
+        if chat_authors:
+            await _mark_partial(record, EntityRelations.AUTHORED_BY, store, logger, propagate,
+                                value=authors_partial(record, _linked(author_targets, established, EntityRelations.AUTHORED_BY),
+                                                      elsewhere=resolver.elsewhere))
         return len(established)
     if commenters is not None:
         await _write_commenter_count(record, store, logger, propagate, commenters, commenter_targets, written=edges,
                                      elsewhere=resolver.elsewhere)
+    if chat_authors:
+        await _mark_partial(record, EntityRelations.AUTHORED_BY, store, logger, propagate,
+                            value=authors_partial(record, _linked(author_targets, edges, EntityRelations.AUTHORED_BY),
+                                                  elsewhere=resolver.elsewhere))
     return len(edges)
 
 
@@ -708,13 +728,47 @@ def _bears_comments(record: Record) -> bool:
     return kind in (comment_record_types(getattr(record.connector_name, "value", record.connector_name)) or ())
 
 
+def _holds_writers(record: Record) -> bool:
+    """A chat record of a connector that links its writers as authors (``chat_authors``): the one kind that carries
+    ``authorsPartial``. Another connector's chat records never had author edges, and the record query never asks."""
+    return ((_value(record.connector_name), _value(record.record_type)) in MULTI_AUTHOR_SOURCES
+            and writes_chat_authors(record.connector_name))
+
+
+def _linked(
+    targets: dict[tuple[str, str], tuple[str, str]], written: list[dict], role: EntityRelations,
+) -> set[tuple[str, str]]:
+    """The identities of ``targets`` whose person an edge of ``role`` among ``written`` reaches."""
+    kept = {tuple(str(e["_to"]).split("/", 1)) for e in written if e["edgeType"] == role.value}
+    return {identity for identity, target in targets.items() if target in kept}
+
+
+def authors_partial(record: Record, linked: Collection[tuple[str, str]], *, elsewhere: Collection[tuple[str, str]] = ()) -> bool:
+    """``authorsPartial``: whether a human writer the record names has no ``AUTHORED_BY`` edge (shown with neither an
+    id nor an email, past the per-record limits, a person that could not be written, an edge the store refused). An
+    app and another org's member are nobody here and leave nothing out, as for the commenters."""
+    writers = record.authors if isinstance(record, MessageRecord) and record.authors is not None else [
+        p for p in (record.authored_by,) if p is not None]
+    for person in writers:
+        if person.is_service_account:
+            continue
+        if not person.identifiable:
+            return True
+        identity = _identity_of(person)
+        if identity not in linked and identity not in elsewhere:
+            return True
+    return False
+
+
 async def _mark_partial(
     record: Record, role: EntityRelations, store: PeopleStore, logger: Logger, propagate: Callable[[Exception], bool],
+    *, value: bool = True,
 ) -> None:
-    """Mark the record's ``role`` edges a lower bound (``PARTIAL_MARK_OF``) until a write settles them. A store that
-    refuses the field (an older pod's schema during a rolling deploy) leaves the record as it was, as for the count."""
+    """Write the record's mark of ``role`` (``PARTIAL_MARK_OF``): true until a write settles it, then whether that write
+    left someone in the role without an edge. A store that refuses the field (an older pod's schema during a rolling
+    deploy) leaves the record as it was, as for the count; a mark written true before the edges then stays."""
     try:
-        await store.batch_update_nodes([{"id": record.id, PARTIAL_MARK_OF[role.value]: True}], CollectionNames.RECORDS.value)
+        await store.batch_update_nodes([{"id": record.id, PARTIAL_MARK_OF[role.value]: value}], CollectionNames.RECORDS.value)
     except Exception as exc:
         if propagate(exc) or is_programming_error(exc) or store.is_transient_error(exc) is True or not _rejects_edge_type(exc):
             raise

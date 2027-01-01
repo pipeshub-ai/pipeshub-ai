@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
     comment_record_types,
 )
+from app.connectors.core.base.data_processor.partial_marks import AUTHORS_PARTIAL_FIELD
 from app.connectors.core.base.data_processor.record_people import PARTIAL_ROLE_WRITERS
 from app.connectors.core.base.data_processor.stated_assignees import states_assignees
 from app.models.content_state import ContentState
@@ -617,6 +618,7 @@ ROLES_HELD = "rolesHeld"
 
 
 COMMENTED_BY = EntityRelations.COMMENTED_BY.value
+AUTHORED_BY = EntityRelations.AUTHORED_BY.value
 # The unknown reason of a record whose commenters were not all read: the role's own name, as for any role not written.
 COMMENTER = "commenter"
 
@@ -979,8 +981,8 @@ def other_group(query: RecordQuery, rows: list[Row], shown: list[Group]) -> Grou
 
 def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
     """Whether ``row`` may belong to a group nothing says yet: its value is not known, as a condition on it would be
-    unknown (nobody in a role too, unless that is known; a chat record's authors, whose edges may not be every writer,
-    always), its assignee is named and not linked, classification, which links
+    unknown (nobody in a role too, unless that is known; a chat record's authors unless its ``authorsPartial`` is false),
+    its assignee is named and not linked, classification, which links
     records to organisations, has not succeeded, or the request may not see people and companies. A parent the user
     cannot open is not said here: it reads as none."""
     by = query.group_by
@@ -992,10 +994,18 @@ def may_be_in_another_group(query: RecordQuery, row: Row) -> bool:
         edges = _role_edges(by.person_role)
         if edges == {COMMENTED_BY}:
             return "people" not in row or not _commenters_all_linked(row)
-        # A chat record's writers are linked only where each resolves to a person, and nothing stored counts them: one
-        # author's edge does not say the record is in no other author's group, though it does say someone wrote it.
-        return ("people" not in row or writers_may_lack_edges(edges, row.get("recordType"), row.get("connectorName")) or _assignee_not_linked(row, edges)
-                or _role_held(row, edges, "person", missing=False).value is None)
+        if "people" not in row or _assignee_not_linked(row, edges):
+            return True
+        if writers_may_lack_edges(edges, row.get("recordType"), row.get("connectorName")):
+            # A chat record's writers are linked only where each resolves to a person: its own mark says whether one of
+            # this org's was left without an edge (absent, stored before the mark, reads as true). The row is already
+            # the asker's, so no probe. A false mark puts the record in exactly its authors' groups, none for an app's;
+            # by person in no role, another role's edges still decide as on any record.
+            if row.get(AUTHORS_PARTIAL_FIELD) is not False:
+                return True
+            if edges == {AUTHORED_BY}:
+                return False
+        return _role_held(row, edges, "person", missing=False).value is None
     name = by.field or by.month
     if name is None:
         return False

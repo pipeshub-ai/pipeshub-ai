@@ -65,14 +65,17 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_COPIED_VERSION,
     CHAT_AUTHORS_CURSOR_FIELD,
-    CHAT_AUTHORS_VERSION,
     CHAT_AUTHORS_VERSION_FIELD,
 )
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import partial_mark
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
+)
 from app.connectors.sources.localKB.handlers.kh_merge import key_for, sort_order
 from app.core.db import writes_refused
 from app.core.org_context import (
@@ -28470,7 +28473,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
                         "sizeInBytes": r.sizeInBytes,
-                        "commenterCount": r.commenterCount, "commenterEdges": commenterEdges,
+                        "commenterCount": r.commenterCount, "commenterEdges": commenterEdges, "authorsPartial": r.authorsPartial,
                         "assigneeStated": t != null
                             ? ((t.assignee || "") != "" OR (t.assigneeEmail || "") != "" OR LENGTH(t.assignee_source_id || []) > 0)
                             : (pull != null ? (LENGTH(pull.assignee || []) > 0 OR LENGTH(pull.assigneeEmail || []) > 0) : null),
@@ -29199,6 +29202,20 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
             return None
         return bool(rows[0]["done"] and rows[0]["forward"])
 
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`."""
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR r IN @@records
+                FILTER r.orgId == @org_id AND r.connectorId == @app_id AND r.recordType == @message
+                    AND r.{AUTHORS_PARTIAL_FIELD} == null
+                LIMIT 1
+                RETURN r._key
+            """,
+            {"@records": CollectionNames.RECORDS.value, "org_id": org_id, "app_id": app_id, "message": RecordType.MESSAGE.value},
+        )
+        return bool(rows)
+
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
         if not app_ids:
@@ -29235,12 +29252,12 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
         claimed = await self.http_client.execute_aql(
             self._CLAIM_CHAT_AUTHORS,
             {"@apps": apps, "app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
-             "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS},
+             "version": CHAT_AUTHORS_COPIED_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS},
         )
         if not claimed:
             # No such app, a stamped one (both: nothing to do), or another process holds it.
             state = await self.http_client.execute_aql(
-                self._CHAT_AUTHORS_STATE, {"@apps": apps, "app_id": app_id, "org_id": org_id, "version": CHAT_AUTHORS_VERSION},
+                self._CHAT_AUTHORS_STATE, {"@apps": apps, "app_id": app_id, "org_id": org_id, "version": CHAT_AUTHORS_COPIED_VERSION},
             )
             return None if state and not state[0]["done"] else True
         after = claimed[0]["after"]
@@ -29301,7 +29318,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                 "@records": CollectionNames.RECORDS.value, "@relations": CollectionNames.ENTITY_RELATIONS.value,
                 "@apps": apps, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
                 "org_id": org_id, "app_id": app_id, "limit": limit, "owner": self._role_carrier_owner,
-                "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS, "message": RecordType.MESSAGE.value,
+                "version": CHAT_AUTHORS_COPIED_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS, "message": RecordType.MESSAGE.value,
                 "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
                 "inferred": EntityOrigin.INFERRED.value, "pair": pair, **({"after": after} if after else {}),
             },

@@ -573,8 +573,8 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         # Every seeded record is written at version 1, without a source's own fields or claims read from its text.
         "version": 1, "sourceAttributes": None, "extractedAttributes": None, "valuesAsOf": None, "sourceVersion": None,
         "contentState": None,
-        # No seeded record has commenters read.
-        "commenterCount": None, "commenterEdges": 0, "assigneeStated": False if spec.kind == "ticket" else None,
+        # No seeded record has commenters read, nor an author mark.
+        "commenterCount": None, "commenterEdges": 0, "authorsPartial": None, "assigneeStated": False if spec.kind == "ticket" else None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -825,7 +825,7 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "mail", "people", "organizations", "links",
                             "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
                             "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities",
-                            "commenterCount", "commenterEdges", "assigneeStated", "file", "sizeInBytes", "channel", "message"}
+                            "commenterCount", "commenterEdges", "authorsPartial", "assigneeStated", "file", "sizeInBytes", "channel", "message"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     # A file's own facts come from the record and its file node, and read as the fields name them.
     assert by_key["f1"]["file"] == {"extension": "pdf", "isFile": True, "sizeInBytes": None}

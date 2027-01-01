@@ -6,7 +6,7 @@ import re
 from tests.unit.services.graph_db.record_query_statements import sent_statements
 
 _CHAT = ("graph.claim_chat_authors", "graph.lock_chat_records", "graph.bare_chat_records", "graph.copy_chat_authors",
-         "graph.advance_chat_authors", "graph.get_chat_author_stamps")
+         "graph.advance_chat_authors", "graph.get_chat_author_stamps", "graph.unmarked_chat_records")
 
 
 def _sent(tag: str) -> str:
@@ -58,6 +58,15 @@ def test_only_people_are_found_bare_and_copied() -> None:
         sql = _sent(tag)
         assert "coalesce(u.doc->>'kind', '') <> 'service'" in sql, tag
         assert "<> '@service.pipeshub.internal'" in sql, tag
+
+
+def test_the_unmarked_check_reads_one_page_by_primary_key_and_stops_at_the_first() -> None:
+    """The settle step's check: a page of ids the vetted read gave, by primary key (row-level security keeps a condition
+    on the document from any other index), stopping at the first chat record that lacks the mark."""
+    sql = _sent("graph.unmarked_chat_records")
+    assert "n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])" in sql
+    assert "n.doc->>'recordType' = $3 AND NOT (n.doc ? 'authorsPartial')" in sql
+    assert sql.endswith("LIMIT 1") and "ORDER BY" not in sql and "count(" not in sql
 
 
 async def test_the_page_reads_its_edges_under_the_by_key_settings() -> None:

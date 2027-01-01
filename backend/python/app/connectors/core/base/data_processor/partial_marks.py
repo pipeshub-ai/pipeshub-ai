@@ -20,7 +20,7 @@ from app.connectors.core.base.data_processor.commenters import COMMENTERS_PARTIA
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-# A chat record's authors (``record_people.MULTI_AUTHOR_RECORD_TYPES``): true while a human writer of this org may have
+# A chat record's authors (``record_people.MULTI_AUTHOR_SOURCES``): true while a human writer of this org may have
 # no ``AUTHORED_BY`` edge. Absent (a record stored before the field) reads as true.
 AUTHORS_PARTIAL_FIELD = "authorsPartial"
 

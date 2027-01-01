@@ -27,8 +27,8 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_COPIED_VERSION,
     CHAT_AUTHORS_CURSOR_FIELD,
-    CHAT_AUTHORS_VERSION,
     CHAT_AUTHORS_VERSION_FIELD,
 )
 from app.connectors.core.base.data_processor.commenters import (
@@ -36,7 +36,10 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import partial_mark
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
+)
 from app.core.org_context import current_org_id
 from app.models.entities import EntityType, RecordType
 from app.models.source_dates import (
@@ -408,7 +411,8 @@ _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
            "sourceAttributes": "sourceAttributes", "extractedAttributes": "extractedAttributes", "valuesAsOf": "valuesAsOf", "sourceVersion": "sourceVersion",
            "contentState": "contentState", "extractionStatus": "extractionStatus", "indexingStatus": "indexingStatus", "hasIndexedCopy": "hasIndexedCopy",
-           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", "sizeInBytes": "sizeInBytes", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD}
+           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", "sizeInBytes": "sizeInBytes", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD,
+           AUTHORS_PARTIAL_FIELD: AUTHORS_PARTIAL_FIELD}
 
 
 def _whole_and_capped(select: str, decides: str | None, cap: str) -> str:
@@ -556,6 +560,10 @@ _CLAIM_CHAT_AUTHORS = f"""/* pipeshub:graph.claim_chat_authors */ WITH a AS (SEL
     SELECT s.done, s.free, s.after FROM s"""
 # The page's chat records, locked in id order in a statement of their own (as the connector's writer locks a record before its edges), so the next
 # statement reads the author edges a save that waited for them committed.
+# Of a page of the connector's records (by the vetted read of them, ``records_after``), the first chat record no write has marked: by primary key, so
+# row-level security never keeps the condition on the document from the index.
+_UNMARKED_CHAT_RECORDS = f"""/* pipeshub:graph.unmarked_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
+    AND n.doc->>'recordType' = $3 AND NOT (n.doc ? '{AUTHORS_PARTIAL_FIELD}') LIMIT 1"""
 _LOCK_CHAT_RECORDS = """/* pipeshub:graph.lock_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
     AND n.doc->>'recordType' = $3 ORDER BY n.id FOR NO KEY UPDATE"""
 
@@ -881,6 +889,21 @@ class RecordQueryMixin(PgBase):
                                                   sorted({r["pair"] for r in probed})), None, write=True)
         return True if written is not None and written["mine"] else None
 
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`. Page by page of the connector's records, each page a read of its own, so no statement reads more
+        than one page whatever the connector's size; it stops at the first page that holds one."""
+        org, after = _bound(org_id), ""
+        while True:
+            async def page(tx: Tx, after: str = after) -> tuple[list[str], bool]:
+                ids = await records_after(tx, org, app_id, after, PAGE)
+                return ids, bool(ids) and bool(await _read(tx, _UNMARKED_CHAT_RECORDS, org, ids, RecordType.MESSAGE.value))
+            ids, found = await self._q(page, None, settings=_BY_KEY)
+            if found:
+                return True
+            if len(ids) < PAGE:
+                return False
+            after = ids[-1]
+
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
         org = _bound(org_id)
@@ -895,7 +918,7 @@ class RecordQueryMixin(PgBase):
         org, owner = _bound(org_id), self._role_carrier_owner
         size = min(max(1, int(limit)), PAGE)
         message, authored, involved = RecordType.MESSAGE.value, EntityRelations.AUTHORED_BY.value, EntityRelations.INVOLVED_IN.value
-        claimed = await self._q(lambda tx: _first(tx, _CLAIM_CHAT_AUTHORS, org, app_id, owner, str(CHAT_AUTHORS_VERSION), CHAT_AUTHORS_CLAIM_TTL_MS),
+        claimed = await self._q(lambda tx: _first(tx, _CLAIM_CHAT_AUTHORS, org, app_id, owner, str(CHAT_AUTHORS_COPIED_VERSION), CHAT_AUTHORS_CLAIM_TTL_MS),
                                 None, write=True)
         if claimed is None or claimed["done"]:
             return True
@@ -910,7 +933,7 @@ class RecordQueryMixin(PgBase):
                 await _note_role_carriers(tx, org, [{"rid": rid, "edge": authored} for rid in bare])
                 await _read(tx, _COPY_CHAT_AUTHORS, org, bare, message, authored, involved, EntityOrigin.INFERRED.value)
             done = len(ids) < size
-            moved = await _first(tx, _ADVANCE_CHAT_AUTHORS, org, app_id, owner, CHAT_AUTHORS_VERSION, CHAT_AUTHORS_CLAIM_TTL_MS, done,
+            moved = await _first(tx, _ADVANCE_CHAT_AUTHORS, org, app_id, owner, CHAT_AUTHORS_COPIED_VERSION, CHAT_AUTHORS_CLAIM_TTL_MS, done,
                                  ids[-1] if ids else None)
             if moved is None or not moved["mine"]:
                 raise _ClaimLost
