@@ -68,6 +68,21 @@ describe('UserAccountController: a sign-in mail the mail route could not take', 
     expect(lost(CODE_LOST)).to.have.length(0);
   });
 
+  it('does not send an older code again once a newer one was mailed', async () => {
+    sendMail.onFirstCall().rejects(mailRouteError(503));
+    sendMail.onSecondCall().resolves({ statusCode: 200, data: 'sent' });
+
+    await generate();
+    await settle();
+    await generate();
+    await clock.tickAsync(60_000);
+
+    expect(sendMail.callCount).to.equal(2);
+    const [older, newer] = sendMail.args.map(([mail]) => mail.templateData.otp);
+    expect(newer).to.not.equal(older);
+    expect(lost(CODE_LOST)).to.have.length(0);
+  });
+
   it('gives up after three attempts and logs the lost email once', async () => {
     sendMail.callsFake(async () => {
       throw mailRouteError(503);

@@ -13,10 +13,14 @@ const isTemporaryMailFailure = (error: unknown): boolean =>
  * For a sign-in mail sent after the request was answered: nobody is told that it failed, so a temporary failure is tried
  * again here. Any other failure, and the last temporary one, is thrown for the caller to log. A 504 is not tried again:
  * the mail server may still deliver that message.
+ *
+ * `stillWanted` is asked before every further attempt: a mail whose content was replaced meanwhile (a newer sign-in code)
+ * is not sent, since it would arrive last with a code that no longer works. The result is then undefined.
  */
 export async function sendMailInBackground<T>(
   send: () => Promise<T>,
-): Promise<T> {
+  stillWanted: () => Promise<boolean> = async () => true,
+): Promise<T | undefined> {
   for (const delayMs of BACKGROUND_MAIL_RETRY_DELAYS_MS) {
     try {
       return await send();
@@ -24,6 +28,7 @@ export async function sendMailInBackground<T>(
       if (!isTemporaryMailFailure(error)) throw error;
     }
     await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (!(await stillWanted())) return undefined;
   }
   return send();
 }

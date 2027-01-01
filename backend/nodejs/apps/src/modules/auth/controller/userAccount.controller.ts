@@ -1611,9 +1611,13 @@ export class UserAccountController {
           otp: otp,
         },
       }),
+      // A newer request replaced the code, or it was used.
+      async () =>
+        (await getCredentialRepository().find(userId, orgId))?.hashedOTP ===
+        hashedOTP,
     )
       .then((result) => {
-        if (result.statusCode !== 200) {
+        if (result && result.statusCode !== 200) {
           this.logger.warn("The sign-in code email couldn't be sent", {
             user_id: userId,
             status: result.statusCode,
