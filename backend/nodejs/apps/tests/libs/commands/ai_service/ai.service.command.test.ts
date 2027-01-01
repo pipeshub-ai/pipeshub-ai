@@ -627,6 +627,37 @@ describe('AIServiceCommand', () => {
         expect(callLines(logs.info).map((m) => m.error_class)).to.deep.equal(['cancelled'])
       })
 
+      it('a stream its caller aborts and destroys at once is one INFO cancelled line, and no ERROR', async () => {
+        fetchStub.resolves(streamResponse().response)
+        const logs = level()
+        const caller = new AbortController()
+
+        const readable = await command().executeStream(caller.signal)
+        readable.resume()
+        const closed = new Promise<void>((resolve) => readable.once('close', resolve))
+        caller.abort()
+        readable.destroy()
+        await closed
+
+        expect(callLines(logs.info).map((m) => [m.status, m.error_class, m.outcome])).to.deep.equal([
+          [200, 'cancelled', 'failure'],
+        ])
+        expect(callLines(logs.error)).to.deep.equal([])
+      })
+
+      it('a stream destroyed with no abort from its caller stays an ERROR internal line', async () => {
+        fetchStub.resolves(streamResponse().response)
+        const logs = level()
+
+        const readable = await command().executeStream(new AbortController().signal)
+        const closed = new Promise<void>((resolve) => readable.once('close', resolve))
+        readable.destroy()
+        await closed
+
+        expect(callLines(logs.error).map((m) => [m.status, m.error_class])).to.deep.equal([[200, 'internal']])
+        expect(callLines(logs.info)).to.deep.equal([])
+      })
+
       it('a 500 at the open is one WARN upstream_5xx line, and the error is left to the caller', async () => {
         fetchStub.resolves(makeFetchResponse(500, { detail: 'boom for alice@example.com' }, 'Internal Server Error'))
         const logs = level()

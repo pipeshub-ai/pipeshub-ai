@@ -289,7 +289,11 @@ export class AIServiceCommand<T> extends BaseCommand<AIServiceResponse<T>> {
           callback(error);
           return;
         }
-        end({ status: response.status, error: error ?? new Error('Stream closed before it ended') });
+        // A caller that aborts also destroys the stream, before the pending read can reject with the abort's reason.
+        const closedBy: unknown = callerSignal.aborted
+          ? callerSignal.reason
+          : new Error('Stream closed before it ended');
+        end({ status: response.status, error: error ?? closedBy });
         abortController.abort();
         void reader.cancel().then(
           () => { release(); callback(error); },
