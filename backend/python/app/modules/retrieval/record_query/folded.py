@@ -19,6 +19,7 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_COUNT_FIELD,
     COMMENTER_EDGES_ROW_KEY,
 )
+from app.connectors.core.base.data_processor.partial_marks import AUTHORS_PARTIAL_FIELD
 from app.modules.retrieval.record_fields import (
     FIELDS,
     FILE_FIELDS,
@@ -35,6 +36,8 @@ from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
     ASSIGNED_TO,
     ASSIGNEE_STATED_ROW_KEY,
+    ATTACHED_FILE_ROW_KEY,
+    AUTHORED_BY,
     COMMENTER,
     CONTENT_STATE,
     ROLE_CARRIERS,
@@ -129,7 +132,8 @@ class RowFields:
     """The values a query decides on, as (name in the row, property on the node), in one fixed order so that equal
     questions are one text to a store. A section with no name asks only whether the record has that node.
     ``commenter_edges``: also how many of its commenter edges reach a person of the organization, which no property holds.
-    ``assignee_stated``: also whether its own node names an assignee, linked or not (``assigneeStated`` of a row): never whom."""
+    ``assignee_stated``: also whether its own node names an assignee, linked or not (``assigneeStated`` of a row): never whom.
+    ``attached_file``: also whether a file of its own is stored with a chat record (``attachedFile`` of a row): never which."""
 
     record: tuple[tuple[str, str], ...]
     sections: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
@@ -138,6 +142,7 @@ class RowFields:
     people_known: bool = True
     commenter_edges: bool = False
     assignee_stated: bool = False
+    attached_file: bool = False
 
     @property
     def record_properties(self) -> list[str]:
@@ -148,7 +153,7 @@ class RowFields:
 
     def named(self, held: Sequence[Any]) -> dict[str, Any]:
         """The row of one combination as a store sends it: the values alone, the record's own first, then a list for each section
-        (None: the record has no such node), then the number of commenter edges, whether an assignee is named, and the people."""
+        (None: the record has no such node), then the number of commenter edges, whether an assignee is named, whether a file is attached, and the people."""
         own, *rest = held
         row: dict[str, Any] = dict(zip((name for name, _ in self.record), own, strict=True))
         for section, names in self.sections.items():
@@ -158,6 +163,8 @@ class RowFields:
             row[COMMENTER_EDGES_ROW_KEY] = rest.pop(0)
         if self.assignee_stated:
             row[ASSIGNEE_STATED_ROW_KEY] = rest.pop(0)
+        if self.attached_file:
+            row[ATTACHED_FILE_ROW_KEY] = rest.pop(0)
         if self.person:
             row["people"] = [dict(zip(self.person, person, strict=True)) for person in rest.pop(0)]
         return row
@@ -172,6 +179,8 @@ class RowFields:
             held[COMMENTER_EDGES_ROW_KEY] = row[COMMENTER_EDGES_ROW_KEY]
         if self.assignee_stated:
             held[ASSIGNEE_STATED_ROW_KEY] = row[ASSIGNEE_STATED_ROW_KEY]
+        if self.attached_file:
+            held[ATTACHED_FILE_ROW_KEY] = row[ATTACHED_FILE_ROW_KEY]
         absent = _SET_BY_THE_ENGINE
         if self.person:
             held["people"] = [AskedRow({name: p[name] for name in self.person}) for p in row["people"]]
@@ -189,6 +198,8 @@ class RowFields:
             out[COMMENTER_EDGES_ROW_KEY] = row.get(COMMENTER_EDGES_ROW_KEY)
         if self.assignee_stated:
             out[ASSIGNEE_STATED_ROW_KEY] = row.get(ASSIGNEE_STATED_ROW_KEY)
+        if self.attached_file:
+            out[ATTACHED_FILE_ROW_KEY] = row.get(ATTACHED_FILE_ROW_KEY)
         if self.person:
             people = [{name: p.get(name) for name in self.person} for p in row.get("people") or []]
             out["people"] = sorted(people, key=lambda p: [str(p[name]) for name in self.person])
@@ -196,7 +207,17 @@ class RowFields:
 
 
 def _foldable_field(name: str | None) -> bool:
-    return name is not None and not is_attribute_key(name) and name in FIELDS and FIELDS[name].store not in (Store.EDGE, Store.PARENT)
+    """Whether ``row_fields`` knows where the values that tell the field are kept: on a node it has no entry for, they are read record by record."""
+    if name is None or is_attribute_key(name) or name not in FIELDS:
+        return False
+    spec = FIELDS[name]
+    if spec.pull_requests and name not in _OF_A_PULL_REQUEST:
+        return False
+    if spec.store is Store.DERIVED:
+        return name in _DERIVED
+    if spec.store in (Store.RECORD, Store.WORK):
+        return True
+    return spec.row_name in ROW_NODES.get(ROW_SECTIONS.get(spec.store, ""), {})
 
 
 def _foldable_condition(cond: object) -> bool:
@@ -278,13 +299,18 @@ def row_fields(query: RecordQuery, *, people_known: bool = True) -> RowFields:
         record.add(_SOURCE)
     # Grouped by who holds a role that an assignee is in: one the record names and nothing links is told apart from nobody.
     named = grouped_by_person and ASSIGNED_TO in role_edges(by.person_role)
+    # Grouped by who wrote it: a chat record says itself whether one of its authors may have no edge.
+    if grouped_by_person and AUTHORED_BY in role_edges(by.person_role):
+        record.add((AUTHORS_PARTIAL_FIELD, AUTHORS_PARTIAL_FIELD))
+    # A chat record saved before its flag was has a file all the same when one is stored with it.
+    attached = "has_file" in names
     person: tuple[str, ...] = ()
     if people_known and grouped_by_person:
         person = _BY_NAME
         record.add(("connectorId", "connectorId"))  # the apps that tell namesakes apart
     elif people_known and in_a_role:
         person = _IN_A_ROLE
-    return RowFields(tuple(sorted(record)), {s: tuple(sorted(sections[s])) for s in sorted(sections)}, person, people_known, commenters, named)
+    return RowFields(tuple(sorted(record)), {s: tuple(sorted(sections[s])) for s in sorted(sections)}, person, people_known, commenters, named, attached)
 
 
 def _typed(value: Any) -> Any:  # noqa: ANN401 - as the store returned it

@@ -230,7 +230,8 @@ FIELDS: dict[str, RecordField] = by_name((
     RecordField("has_attachment", FieldKind.VALUE, Store.MAIL, "hasAttachments", MAIL_TYPES, ("TRUE", "FALSE"),
                 missing_is_unknown=True, lazy=True,
                 description="whether a mail has a real attachment (inline pictures are not); TRUE can hold with no "
-                            "file record (an attached mail or link) and FALSE with one (a logo)"),
+                            "file record (an attached mail or link) and FALSE with one (a logo); a chat record's file is "
+                            "has_file"),
     # Composed at read from the mailbox and the source's thread id, so the key never mixes two mailboxes' threads.
     RecordField("thread", FieldKind.VALUE, Store.MAIL, "threadId", MAIL_TYPES, missing_is_unknown=True, lazy=True,
                 description="a mail's thread, as the key a result shows (pass it back as it is); name a thread to a "
@@ -271,6 +272,19 @@ FIELDS: dict[str, RecordField] = by_name((
                 missing_is_unknown=True,
                 description="TRUE for a chat record that is part of a thread (its replies, and the thread's copy of "
                             "the message that started it), FALSE for one posted in the channel itself"),
+    RecordField("has_file", FieldKind.VALUE, Store.MESSAGE, "hasAttachments", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record any of whose messages carries a file, FALSE for one none of whose "
+                            "messages does; not known for most records saved before it was read; a mail's attachment is "
+                            "has_attachment"),
+    RecordField("has_link", FieldKind.VALUE, Store.MESSAGE, "hasLinks", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record any of whose messages links a web address (not a mention, a "
+                            "channel or a mail address); not known for records saved before it was read"),
+    RecordField("edited", FieldKind.VALUE, Store.MESSAGE, "hasEdits", CHAT_TYPES, FLAG_VALUES, flag=True,
+                missing_is_unknown=True,
+                description="TRUE for a chat record any of whose messages was edited after it was posted; not known "
+                            "for records saved before it was read"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
     RecordField("organization", FieldKind.ORGANIZATION, Store.EDGE, None, None,
@@ -363,7 +377,7 @@ ROW_NODES: dict[str, dict[str, str]] = {
         "ccAddresses": "ccAddresses", "recipientDomains": "recipientDomains", "hasAttachments": "hasAttachments", "isDraft": "isDraft",
         "mailboxId": "mailboxId", "threadId": "threadId", "recipientsPartial": "recipientsPartial",
     },
-    "message": {"inThread": "inThread"},
+    "message": {"inThread": "inThread", "hasAttachments": "hasAttachments", "hasLinks": "hasLinks", "hasEdits": "hasEdits"},
     # Not a node of the record's own type: its root record group (``Store.CHANNEL``).
     "channel": {"channelType": "channelType", "channelSharing": "channelSharing"},
 }

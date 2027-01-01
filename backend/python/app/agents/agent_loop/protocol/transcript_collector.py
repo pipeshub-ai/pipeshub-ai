@@ -163,7 +163,11 @@ def serialize_tool_args(args: object) -> str:
 
 
 class MessagePart(TypedDict, total=False):
-    type: Literal["text", "reasoning", "tool_call", "sub_agent", "mcp_sign_in", "context_compacted", "notice"]
+    type: Literal["text", "reasoning", "tool_call", "sub_agent", "mcp_sign_in", "context_compacted", "notice", "dashboard_proposal"]
+    # On a `dashboard_proposal` part (`actions/dashboards/tools.py`): a dashboard suggested to the person who asked. Theirs
+    # alone: no other reader of the answer is given it, nor a later model.
+    proposalId: str
+    definition: dict[str, Any]
     # On a `notice` part: what the run went without (`item`, an MCP server's name), why, and where to fix it.
     code: str
     item: str

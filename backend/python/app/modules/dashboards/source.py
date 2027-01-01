@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from app.modules.dashboards.contract import query_keys
@@ -193,4 +194,36 @@ def _cell(name: str, value: Any) -> Any:  # noqa: ANN401 - a field is text, a nu
     return dt.datetime.fromtimestamp(value / 1000, tz=dt.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-__all__ = ["RecordsSource", "TileSource", "row_shown"]
+@dataclass
+class RecordsRead:
+    """Which records the numbers of an answer come from: they are here once the evaluator was given ``source`` to ask."""
+
+    ids: set[str] = field(default_factory=set[str])
+    # One of the records that each query counted, the same one each time.
+    one_of: dict[str, str] = field(default_factory=dict[str, str])
+
+    def source(self, definition: Definition, anchor: TimeAnchor) -> TileSource:
+        return _Noting(RecordsSource(definition, anchor), self)
+
+
+@dataclass(frozen=True)
+class _Noting:
+    inner: RecordsSource
+    read: RecordsRead
+
+    async def run(self, viewer: Viewer, run: QueryRun, deadline: float) -> RunOutcome:
+        outcome = await self.inner.run(viewer, run, deadline)
+        if outcome.result is not None:
+            counted = outcome.result.matched_ids
+            if counted is None:  # counted by combinations: who may open the report would be decided without these records
+                raise RuntimeError("which records a report's number was counted from must be known")
+            if counted:
+                self.read.ids |= counted
+                self.read.one_of[run.query] = min(counted)
+        return outcome
+
+    async def holds_role(self, viewer: Viewer, deadline: float) -> HoldsRole:
+        return await self.inner.holds_role(viewer, deadline)
+
+
+__all__ = ["RecordsRead", "RecordsSource", "TileSource", "row_shown"]

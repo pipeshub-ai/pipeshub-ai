@@ -27,8 +27,9 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
+    CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_COPIED_VERSIONS,
     CHAT_AUTHORS_CURSOR_FIELD,
-    CHAT_AUTHORS_VERSION,
     CHAT_AUTHORS_VERSION_FIELD,
 )
 from app.connectors.core.base.data_processor.commenters import (
@@ -36,7 +37,10 @@ from app.connectors.core.base.data_processor.commenters import (
     COMMENTER_EDGES_ROW_KEY,
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import partial_mark
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
+)
 from app.core.org_context import current_org_id
 from app.models.entities import EntityType, RecordType
 from app.models.source_dates import (
@@ -44,6 +48,7 @@ from app.models.source_dates import (
     upload_times_undated,
 )
 from app.modules.retrieval.record_fields import (
+    CHAT_TYPES,
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
     ORGANIZATION_EDGES,
@@ -399,7 +404,8 @@ _RECORD = {"externalRecordId": "externalRecordId", "recordName": "recordName", "
            "recordGroupId": "recordGroupId", "webUrl": "webUrl", "createdAt": "sourceCreatedAtTimestamp", "updatedAt": "sourceLastModifiedTimestamp", "version": "version",
            "sourceAttributes": "sourceAttributes", "extractedAttributes": "extractedAttributes", "valuesAsOf": "valuesAsOf", "sourceVersion": "sourceVersion",
            "contentState": "contentState", "extractionStatus": "extractionStatus", "indexingStatus": "indexingStatus", "hasIndexedCopy": "hasIndexedCopy",
-           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", "sizeInBytes": "sizeInBytes", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD}
+           "virtualRecordId": "virtualRecordId", "contentRev": "contentRev", "mimeType": "mimeType", "sizeInBytes": "sizeInBytes", COMMENTER_COUNT_FIELD: COMMENTER_COUNT_FIELD,
+           AUTHORS_PARTIAL_FIELD: AUTHORS_PARTIAL_FIELD}
 
 
 def _whole_and_capped(select: str, decides: str | None, cap: str) -> str:
@@ -460,13 +466,11 @@ def _commenter_edges_of_row(p: Params) -> str:
     return f"(SELECT count(*) FROM (SELECT 1 {edges}) c)"
 
 
-# The kind and sharing of the record's root record group (a chat record's channel), by its key in the org.
+# The kind and sharing of the record's root record group (a chat record's channel), by its key in the org. The key is taken first: row
+# security keeps a condition on ``->>`` (not leakproof) out of the index, and every record group of the org would be read for each record.
 _GROUPS = f"(SELECT '{CollectionNames.RECORD_GROUPS.value}'::text)"
-_CHANNEL_OF_ROW = (f"(SELECT jsonb_build_object({', '.join(f"'{key}', g.doc->'{prop}'" for key, prop in ROW_NODES['channel'].items())}) "
-                   f"FROM {sql_node('g', _GROUPS, "r.doc->>'rootRecordGroupId'")})")
-# The same for the count, which takes the key first: row security keeps a condition on ``->>`` (not leakproof) out of the index, and every
-# record group of the org would be read for each record.
 _FROM_ITS_CHANNEL = f"FROM (SELECT r.doc->>'rootRecordGroupId' AS id OFFSET 0) k CROSS JOIN {sql_node('g', _GROUPS, 'k.id')}"
+_CHANNEL_OF_ROW = f"(SELECT jsonb_build_object({', '.join(f"'{key}', g.doc->'{prop}'" for key, prop in ROW_NODES['channel'].items())}) {_FROM_ITS_CHANNEL})"
 
 
 # What names an assignee on a ticket or a pull request, and the json values that name nobody.
@@ -500,11 +504,22 @@ def _combination(p: Params, facts: PushedFacts, fields: RowFields) -> tuple[str,
         held.append(_commenter_edges_of_row(p))
     if fields.assignee_stated:
         held.append(_assignee_stated_of_row())
+    if fields.attached_file:
+        held.append(_ATTACHED_FILE_OF_ROW)
     if fields.person:
         decides = f"y.id = ANY({p.add(list(facts.get('people') or ()))}::text[]) OR y.role = ANY({p.add(list(facts.get('person_edges') or ()))}::text[])"
         person = ", ".join(f"y.{name}" for name in fields.person)
         held.append(f"(SELECT coalesce(jsonb_agg(jsonb_build_array({person}) ORDER BY y.role, y.id), '[]') FROM ({_person_edges_of_row(p)}) y WHERE {decides})")
     return f"jsonb_build_array({', '.join(held)})", joined
+
+
+# Whether a chat record has a live file record stored as its attachment; false for any other type (a mail's attached
+# file is no chat file). The types are a code constant, so they are spelled into the statement. A CASE, not AND:
+# PostgreSQL does not promise to test the type before it runs the subquery.
+_ATTACHED_FILE_OF_ROW = ("(CASE WHEN r.doc->>'recordType' IN (" + ", ".join(f"'{t}'" for t in sorted(CHAT_TYPES)) + ") THEN EXISTS (SELECT 1 " + sql_edges_at(
+    "x", "from", "r.id",
+    f"x.coll = 'nodeRelations' AND x.ekey = '' AND x.to_coll = 'records' AND x.doc->>'relationshipType' = 'ATTACHMENT' AND {sql_live_record('f')}",
+    joined=f" CROSS JOIN {sql_node('f', 'x.to_coll', 'x.to_id')}") + ") ELSE false END)")
 
 
 def _row(record_id: str, doc: dict[str, Any], typed: dict[str, Any]) -> dict[str, Any]:
@@ -586,17 +601,22 @@ _CHAT_STAMPS = f"""/* pipeshub:graph.get_chat_author_stamps */ SELECT a.id, a.do
 # The app's row is locked before its claim is read, so two processes that claim at once do not both read it as free.
 _CLAIM_CHAT_AUTHORS = f"""/* pipeshub:graph.claim_chat_authors */ WITH a AS (SELECT n.id, n.doc FROM graph.nodes n
       WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = $2 AND {app_of_org('n', '$1')} FOR UPDATE),
-    s AS (SELECT a.id, coalesce(a.doc->>'{CHAT_AUTHORS_VERSION_FIELD}' = $4::text, false) AS done,
+    s AS (SELECT a.id, coalesce(a.doc->>'{CHAT_AUTHORS_VERSION_FIELD}' = ANY($4::text[]), false) AS done,
         (a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' IS NULL OR a.doc->>'{CHAT_AUTHORS_CLAIM_FIELD}' = $3
           OR coalesce((a.doc->>'{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}')::numeric, 0) <= {_NOW_MS}) AS free,
         a.doc->>'{CHAT_AUTHORS_CURSOR_FIELD}' AS after FROM a),
     w AS (UPDATE graph.nodes n SET doc = n.doc || jsonb_build_object('{CHAT_AUTHORS_CLAIM_FIELD}', $3::text, '{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}', {_NOW_MS} + $5::bigint)
       FROM s WHERE n.org_id = $1 AND n.coll = 'apps' AND n.id = s.id AND s.free AND NOT s.done RETURNING 1)
     SELECT s.done, s.free, s.after FROM s"""
+# Both read a page of ids by primary key. The collection is a subselect, as in ``sql_node``: a constant lets the planner, on the statistics of a first
+# sync, take a partial index of the records led by the org alone and read every record of the org for each page.
 # The page's chat records, locked in id order in a statement of their own (as the connector's writer locks a record before its edges), so the next
 # statement reads the author edges a save that waited for them committed.
-_LOCK_CHAT_RECORDS = """/* pipeshub:graph.lock_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = ANY($2::text[])
+_LOCK_CHAT_RECORDS = f"""/* pipeshub:graph.lock_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = {SQL_RECORDS} AND n.id = ANY($2::text[])
     AND n.doc->>'recordType' = $3 ORDER BY n.id FOR NO KEY UPDATE"""
+# Of a page of the connector's records (by the vetted read of them, ``records_after``), the first chat record no write has marked.
+_UNMARKED_CHAT_RECORDS = f"""/* pipeshub:graph.unmarked_chat_records */ SELECT n.id FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = {SQL_RECORDS} AND n.id = ANY($2::text[])
+    AND n.doc->>'recordType' = $3 AND NOT (n.doc ? '{AUTHORS_PARTIAL_FIELD}') LIMIT 1"""
 
 
 def _a_person(edge: str) -> str:
@@ -605,10 +625,11 @@ def _a_person(edge: str) -> str:
             f"AND {sql_not_a_service_account('u.doc')})")
 
 
-# Of those, the ones with no author edge to a user or person and at least one member involved in them.
+# Of those, the ones with no author edge to a user or person and at least one member involved in them, except one the writer settled
+# (``authorsPartial`` false): it has every author edge it can have, and an app's burst has none.
 _BARE_CHAT_RECORDS = f"""/* pipeshub:graph.bare_chat_records */ SELECT r.id FROM unnest($2::text[]) AS q(id)
     CROSS JOIN {sql_node('r', SQL_RECORDS, 'q.id')}
-    WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3
+    WHERE r.doc->>'orgId' = $1 AND r.doc->>'recordType' = $3 AND coalesce(r.doc->>'{AUTHORS_PARTIAL_FIELD}', '') <> 'false'
       AND NOT EXISTS (SELECT 1 {sql_edges_at('x', 'from', 'r.id', f"x.coll = 'entityRelations' AND x.to_coll IN {_PEOPLE} AND x.ekey = $4")})
       AND EXISTS (SELECT 1 {sql_edges_at('i', 'to', 'r.id', f"i.coll = 'entityRelations' AND i.from_coll = '{CollectionNames.USERS.value}' AND i.ekey = $5 AND {_a_person('i')}")})
     ORDER BY r.id"""
@@ -837,6 +858,7 @@ class RecordQueryMixin(PgBase):
         named = [(entity, held) for entity in classified_entities(pushdown) if (held := _has_entity(p, str(entity["type"]), str(entity["id"]))) is not None]
         columns = [f"{_people_of_row(p, facts)} AS people", f"{_organizations_of_row(p, facts)} AS organizations", f"{_links_of_row(p, facts)} AS links",
                    f"{_commenter_edges_of_row(p)} AS commenter_edges", f"{_CHANNEL_OF_ROW} AS channel",
+                   f"{_ATTACHED_FILE_OF_ROW} AS attached_file",
                    *(f"{held} AS entity_{i}" for i, (_, held) in enumerate(named))]
         if facts.get("parents"):
             parents = _hierarchy.parent_ids("r", p.add(_j(family_type_sets())), p.add(containment_param()), p.add(sorted(CONTENT_TYPES)), admitted=admitted)
@@ -852,6 +874,7 @@ class RecordQueryMixin(PgBase):
             row |= {key: _items(r[key]) for key in ("people", "organizations", "links")}
             row[COMMENTER_EDGES_ROW_KEY] = int(r["commenter_edges"])
             row["channel"] = _doc(r["channel"]) if r.get("channel") else None
+            row["attachedFile"] = bool(r.get("attached_file"))
             row["entities"] = [{"type": e["type"], "id": e["id"]} for i, (e, _) in enumerate(named) if r[f"entity_{i}"]]
             if facts.get("parents"):
                 row["parentIds"] = list(r["parents"])
@@ -936,6 +959,21 @@ class RecordQueryMixin(PgBase):
                                                   sorted({r["pair"] for r in probed})), None, write=True)
         return True if written is not None and written["mine"] else None
 
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`. Page by page of the connector's records, each page a read of its own, so no statement reads more
+        than one page whatever the connector's size; it stops at the first page that holds one."""
+        org, after = _bound(org_id), ""
+        while True:
+            async def page(tx: Tx, after: str = after) -> tuple[list[str], bool]:
+                ids = await records_after(tx, org, app_id, after, PAGE)
+                return ids, bool(ids) and bool(await _read(tx, _UNMARKED_CHAT_RECORDS, org, ids, RecordType.MESSAGE.value))
+            ids, found = await self._q(page, None, settings=_BY_KEY)
+            if found:
+                return True
+            if len(ids) < PAGE:
+                return False
+            after = ids[-1]
+
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
         org = _bound(org_id)
@@ -950,7 +988,8 @@ class RecordQueryMixin(PgBase):
         org, owner = _bound(org_id), self._role_carrier_owner
         size = min(max(1, int(limit)), PAGE)
         message, authored, involved = RecordType.MESSAGE.value, EntityRelations.AUTHORED_BY.value, EntityRelations.INVOLVED_IN.value
-        claimed = await self._q(lambda tx: _first(tx, _CLAIM_CHAT_AUTHORS, org, app_id, owner, str(CHAT_AUTHORS_VERSION), CHAT_AUTHORS_CLAIM_TTL_MS),
+        claimed = await self._q(lambda tx: _first(tx, _CLAIM_CHAT_AUTHORS, org, app_id, owner, [str(v) for v in CHAT_AUTHORS_COPIED_VERSIONS],
+                                                     CHAT_AUTHORS_CLAIM_TTL_MS),
                                 None, write=True)
         if claimed is None or claimed["done"]:
             return True
@@ -965,7 +1004,7 @@ class RecordQueryMixin(PgBase):
                 await _note_role_carriers(tx, org, [{"rid": rid, "edge": authored} for rid in bare])
                 await _read(tx, _COPY_CHAT_AUTHORS, org, bare, message, authored, involved, EntityOrigin.INFERRED.value)
             done = len(ids) < size
-            moved = await _first(tx, _ADVANCE_CHAT_AUTHORS, org, app_id, owner, CHAT_AUTHORS_VERSION, CHAT_AUTHORS_CLAIM_TTL_MS, done,
+            moved = await _first(tx, _ADVANCE_CHAT_AUTHORS, org, app_id, owner, CHAT_AUTHORS_COPIED_VERSION, CHAT_AUTHORS_CLAIM_TTL_MS, done,
                                  ids[-1] if ids else None)
             if moved is None or not moved["mine"]:
                 raise _ClaimLost

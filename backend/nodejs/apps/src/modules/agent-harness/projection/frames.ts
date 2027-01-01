@@ -49,6 +49,8 @@ export const AGUI_CUSTOM = {
   NOTICE: 'notice',
   SLASH_COMMAND: 'slash_command',
   CONTEXT_COMPACTED: 'context_compacted',
+  /** A dashboard the run suggests to its person, who may save it. The asker's alone: no other audience admits the name. */
+  DASHBOARD_PROPOSED: 'dashboard_proposed',
   MESSAGE_DISCARDED: 'message_discarded',
   RETRIEVAL_CONTEXT: 'retrieval_context',
   RUN_USAGE: 'run_usage',

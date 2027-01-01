@@ -23,9 +23,17 @@ import types
 import uuid
 from functools import partial
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.agents.actions.dashboards import tools as dashboard_tools
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+    decide_knowledge_graph_policy,
+)
 from app.config.constants.arangodb import CollectionNames as C
 from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
 from app.models.entities import (
@@ -44,6 +52,7 @@ from app.modules.dashboards.limits import Limits
 from app.modules.dashboards.source import RecordsSource
 from app.modules.dashboards.viewer import Viewer
 from app.modules.demo_data import access as demo
+from app.modules.demo_data.chat import EXCLUDED_APP_IDS_STATE_KEY
 from app.modules.retrieval import entity_permissions
 from app.modules.retrieval.record_query.role_carriers import (
     PAGE_SIZE,
@@ -63,8 +72,9 @@ from tests.integration.real_graph import (
     connect_neo4j,
     connect_postgres,
 )
+from tests.support.bound_org import another_request
 from tests.support.eventually import until
-from tests.unit.modules.dashboards import served
+from tests.unit.modules.dashboards import in_run, run_limits, served
 from tests.unit.modules.dashboards.test_tiles_against_reference import (
     said_by_a_dashboard,
 )
@@ -83,6 +93,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(3000)]
 ARANGO_DB = "dashboard_tiles_it"
 WORLDS = int(os.environ.get("DASHBOARD_WORLDS", "50"))
 SEED = int(os.environ.get("DASHBOARD_SEED", "50100"))
+# Of these each is counted again under five limits of a run, by three people.
+RUN_WORLDS = min(max(1, WORLDS // 6), 40)
 AT_ONCE = 5
 PATIENCE = 600.0
 logger = logging.getLogger("dashboard-tiles-it")
@@ -318,6 +330,32 @@ async def test_every_person_is_shown_what_the_reference_says(store: IGraphDBProv
     assert "record_query.counted_one_by_one" not in {r.getMessage() for r in caplog.records}
 
 
+@pytest.mark.parametrize("kind", ["a collection", "a folder", "a file", "one file alone", "a strict scope with nothing in it"])
+async def test_a_run_counts_inside_its_own_limit(store: IGraphDBProvider, kind: str) -> None:
+    """What the store finds below the folders and files a chat is limited to, against the reference asked of those alone."""
+    cases = [c for c in said_by_a_dashboard(SEED + 5000, 2 * RUN_WORLDS) if roles_are_known(c[0])][:RUN_WORLDS]
+    wrong, changed = [], 0
+    for n, (case, definition) in enumerate(cases):
+        limit = run_limits.limit(kind, case.records, n)
+        async with written(store, case.records) as world:
+            chosen = {key: [world.id(i) for i in said] if isinstance(said, list) else said for key, said in limit.filters.items()}
+            for asker in w.ASKERS:
+                user = world.id(asker)
+                state = {
+                    "org_id": world.org, "user_id": user, "graph_provider": world.graph, "config_service": served.config(), "timezone": "UTC",
+                    "current_time": w.NOW.isoformat(), "has_knowledge": True, "filters": chosen, EXCLUDED_APP_IDS_STATE_KEY: [world.id(w.DEMO_APP)],
+                    KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(mode=KnowledgeGraphMode.FULL, record_query=True)}
+                with another_request(world.org, user):
+                    got = await answer(Asked(world.asked(definition), ("t1",)), lambda state=state: Viewer.of_run(state), Limits(served.Leases()),
+                                       org_id=world.org, user_id=user, started=clock.monotonic())
+                want = limit.expected(case, asker)
+                changed += t.expected(case.records, case.tile, t.Request(asker)).value != want.value
+                if run_limits.differs(got.body["tiles"][0], want, case.tile):
+                    wrong.append((case.seed, asker, got.body["tiles"][0], want))
+    assert not wrong, f"{len(wrong)} wrong; the first: {wrong[0]}"
+    assert changed, "worlds the limit changes nothing in prove nothing"
+
+
 async def test_a_container_that_is_not_shown_adds_nothing_beside_one_that_is(store: IGraphDBProvider) -> None:
     """The person's own records lie below it, by a grant on each and by one on a container inside it."""
     hidden = f"c-{w.SENTINEL}"
@@ -428,3 +466,25 @@ async def test_names_are_those_the_person_may_see(store: IGraphDBProvider) -> No
     nothing = {"person": None, "container": None, "parent": None}
     assert names == {"open": {"person": "Colleague", "container": "Container c-team-sub", "parent": "An open one"},
                      "hidden": nothing, "nothing": nothing}
+
+
+async def test_a_chat_is_offered_the_tools_and_counts_with_them(store: IGraphDBProvider, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On every graph store: the turn decides its own policy from the store and the settings, both tools are offered, the preview
+    counts what the person can open and the proposal reaches their page."""
+    leases = served.Leases()
+    monkeypatch.setattr(dashboard_tools, "TOOLS_OFFERED", True)
+    monkeypatch.setattr(dashboard_tools.MessagingFactory, "create_lease_manager", lambda *_: leases)
+    monkeypatch.setattr(dashboard_tools.MessagingUtils, "_get_redis_config", AsyncMock())
+    everybody, one = tickets("open", 5), tickets("theirs", 2, direct=frozenset({w.RESTRICTED}), container="c-break")
+    async with written(store, [*everybody, *one]) as world:
+        for asker, opens in ((w.ADMIN, 5), (w.RESTRICTED, 7)):
+            user = world.id(asker)
+            context = in_run.chat(world.graph, user, org_id=world.org, policy=None)
+            context.tool_state[EXCLUDED_APP_IDS_STATE_KEY] = [world.id(w.DEMO_APP)]
+            del context.tool_state[KNOWLEDGE_GRAPH_POLICY_STATE_KEY]
+            with another_request(world.org, user):
+                await decide_knowledge_graph_policy(context.tool_state)
+                seen, shown = await in_run.preview(context, in_run.dashboard()), await in_run.propose(context, in_run.dashboard())
+            assert (seen.success, [tile["value"] for tile in seen.data["tiles"]]) == (True, [opens]), seen
+            assert shown.success and len(context.event_sink.proposed) == 1, shown
+    assert leases.places("answers") == 0

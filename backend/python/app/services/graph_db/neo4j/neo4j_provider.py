@@ -145,13 +145,17 @@ from app.connectors.core.base.data_processor.chat_authors import (
     CHAT_AUTHORS_CLAIM_FIELD,
     CHAT_AUTHORS_CLAIM_TTL_MS,
     CHAT_AUTHORS_CLAIM_UNTIL_FIELD,
-    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_COPIED_VERSION,
+    CHAT_AUTHORS_COPIED_VERSIONS,
     CHAT_AUTHORS_VERSION_FIELD,
 )
 from app.connectors.core.base.data_processor.commenters import (
     COMMENTERS_BACKFILLED_FIELD,
 )
-from app.connectors.core.base.data_processor.partial_marks import partial_mark
+from app.connectors.core.base.data_processor.partial_marks import (
+    AUTHORS_PARTIAL_FIELD,
+    partial_mark,
+)
 from app.core.org_context import (
     MissingOrgContext,
     current_org_id,
@@ -234,6 +238,7 @@ from app.modules.named_entities.graph_ops import (
 )
 from app.modules.pipeline import parser_identity
 from app.modules.retrieval.record_fields import (
+    CHAT_TYPES,
     MAIL_FIELDS_NOT_ANSWERED,
     MAIL_LIST_CUT_AT,
     recipients_partial_stored,
@@ -267,7 +272,11 @@ from app.services.graph_db.common.cascade_retry import (
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.common.connector_delete import Emptied
-from app.services.graph_db.common.containment import containment_param, walk_containment
+from app.services.graph_db.common.containment import (
+    attachment_param,
+    containment_param,
+    walk_containment,
+)
 from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
@@ -31681,6 +31690,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         return done and bool(written[0]["forward"])
 
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.chat_records_unmarked`."""
+        rows = await self.client.execute_query(
+            f"MATCH (r:Record) WHERE r.orgId = $org_id AND r.connectorId = $app_id AND r.recordType = $message "
+            f"AND r.{AUTHORS_PARTIAL_FIELD} IS NULL RETURN r.id AS id LIMIT 1",
+            parameters={"org_id": org_id, "app_id": app_id, "message": RecordType.MESSAGE.value},
+        )
+        return bool(rows)
+
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
         """See :meth:`IGraphDBProvider.get_chat_author_stamps`."""
         if not app_ids:
@@ -31697,14 +31715,15 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         statement, so it is one transaction whatever the client's transaction setting."""
         limit = max(1, int(limit))
         params = {"app_id": app_id, "org_id": org_id, "owner": self._role_carrier_owner,
-                  "version": CHAT_AUTHORS_VERSION, "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
+                  "version": CHAT_AUTHORS_COPIED_VERSION, "copied": list(CHAT_AUTHORS_COPIED_VERSIONS),
+                  "ttl": CHAT_AUTHORS_CLAIM_TTL_MS}
         # The node's write lock first, so two processes claiming at once cannot both read the claim as free.
         claim = f"""
             MATCH (a:App {{id: $app_id}}) WHERE {self._APP_OF_ORG}
             SET a._LOCK_ = true
             REMOVE a._LOCK_
             WITH a, timestamp() AS now
-            WITH a, now, coalesce(a.{CHAT_AUTHORS_VERSION_FIELD} = $version, false) AS done,
+            WITH a, now, coalesce(a.{CHAT_AUTHORS_VERSION_FIELD} IN $copied, false) AS done,
                  (a.{CHAT_AUTHORS_CLAIM_FIELD} IS NULL OR a.{CHAT_AUTHORS_CLAIM_FIELD} = $owner
                   OR coalesce(a.{CHAT_AUTHORS_CLAIM_UNTIL_FIELD}, 0) <= now) AS free
             FOREACH (_ IN CASE WHEN free AND NOT done THEN [1] ELSE [] END |
@@ -31731,7 +31750,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             }}
             FOREACH (r IN [x IN page WHERE x.recordType = $message] | SET r.orgId = r.orgId)
             WITH a, mine, page,
-                 [r IN page WHERE r.recordType = $message
+                 [r IN page WHERE r.recordType = $message AND coalesce(r.{mark}, true) <> false
                     AND NOT EXISTS {{ MATCH (r)-[x:{rel}]->(:User|Person) WHERE x.edgeType = $authored }}
                     AND EXISTS {{ MATCH (m:User)-[i:{rel}]->(r) WHERE i.edgeType = $involved AND {person_m} }}] AS bare
             SET a._LOCK_ = true
@@ -31764,7 +31783,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             return None
         rel = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
         rows = await self.client.execute_query(
-            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier, hint=_CONNECTOR_KEY_HINT,
+            page.format(rel=rel, app_of_org=self._APP_OF_ORG, carrier=carrier, hint=_CONNECTOR_KEY_HINT, mark=AUTHORS_PARTIAL_FIELD,
                         person_m=cypher_not_a_service_account("m"), person_u=cypher_not_a_service_account("u")),
             parameters={**params, "limit": limit, "message": RecordType.MESSAGE.value,
                         "authored": EntityRelations.AUTHORED_BY.value, "involved": EntityRelations.INVOLVED_IN.value,
@@ -31826,6 +31845,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
 
     def _record_query_row(self, facts: PushedFacts, params: dict[str, Any]) -> str:
         """The map read for row ``rec``; the edges in ``facts`` are read whole, so the cap never hides one a condition or a group decides on."""
+        params["attached_relations"] = attachment_param()
+        params["attached_file_types"] = sorted(CHAT_TYPES)
         people_decide = []
         if facts.get("people"):
             params["fact_people"] = list(facts["people"])
@@ -31897,6 +31918,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                     MATCH (rec)-[:IS_OF_TYPE]->(mg:Message)
                     RETURN {{{self._RECORD_QUERY_VALUES["message"]}}} LIMIT 1
                   }}),
+                  attachedFile: {self._RECORD_QUERY_ATTACHED_FILE},
                   channel: head(COLLECT {{
                     MATCH (cg:RecordGroup {{id: rec.rootRecordGroupId}}) WHERE cg.orgId = $org_id
                     RETURN {{{self._RECORD_QUERY_VALUES["channel"]}}} LIMIT 1
@@ -31908,7 +31930,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                   hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType,
                   sizeInBytes: rec.sizeInBytes,
-                  commenterCount: rec.commenterCount,
+                  commenterCount: rec.commenterCount, authorsPartial: rec.authorsPartial,
                   assigneeStated: {self._RECORD_QUERY_ASSIGNEE_STATED},
                   commenterEdges: COUNT {{
                     MATCH (rec)-[ce:ENTITYRELATIONS]->(cp:User|Person)
@@ -32390,6 +32412,12 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                         ELSE coalesce(at.assignee, '') <> '' OR coalesce(at.assigneeEmail, '') <> ''
                              OR size(coalesce(at.assignee_source_id, [])) > 0 END LIMIT 1
                   })"""
+    # Whether a live file is stored as the attachment of a chat record; false for any other type.
+    _RECORD_QUERY_ATTACHED_FILE: ClassVar[str] = f"""CASE WHEN rec.recordType IN $attached_file_types THEN EXISTS {{
+                    MATCH (rec)-[af:NODE_RELATION]->(f:Record)
+                    WHERE af.relationshipType IN $attached_relations AND f.orgId = $org_id
+                      AND {cypher_live_record("f")}
+                  }} ELSE false END"""
 
     def _count_record_query_cypher(self, fields: RowFields, *, hinted: bool = True) -> str:
         """Each combination of ``fields`` with its count. The names of the properties are parameters, so that the text, and with it the
@@ -32405,6 +32433,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
                 WHERE ce.edgeType = '{EntityRelations.COMMENTED_BY.value}' AND cp.orgId = $org_id }}""")
         if fields.assignee_stated:
             held.append(self._RECORD_QUERY_ASSIGNEE_STATED)
+        if fields.attached_file:
+            held.append(self._RECORD_QUERY_ATTACHED_FILE)
         if fields.person:
             person = {"role": "pr.edgeType", "id": "p.id", "collection": "CASE WHEN p:Person THEN 'person' ELSE 'users' END",
                       "name": "p.fullName", "email": "p.email"}
@@ -32417,7 +32447,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             UNWIND $record_ids AS rid
             MATCH (rec:Record {{id: rid}}) {_RECORD_ID_SEEK_HINT if hinted else ""}
             WHERE rec.orgId = $org_id AND coalesce(rec.isDeleted, false) = false
-            WITH [{', '.join(held)  # vocabulary: closed (the texts above: one for each set of nodes, with or without people, commenters and the assignee)
+            WITH [{', '.join(held)  # vocabulary: closed (the texts above: one for each set of nodes, with or without people, commenters, the assignee and the attached file)
                    }] AS held, count(*) AS n
             RETURN collect([held, n]) AS found
             """
@@ -32439,6 +32469,8 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         if fields.person:
             parameters |= {"person_edges": list(PERSON_EDGES), "fact_people": list(facts.get("people") or ()),
                            "fact_person_edges": list(facts.get("person_edges") or ())}
+        if fields.attached_file:
+            parameters |= {"attached_relations": attachment_param(), "attached_file_types": sorted(CHAT_TYPES)}
         query = self._count_record_query_cypher(fields)
         rows = await self._execute_hinted(
             query, self._count_record_query_cypher(fields, hinted=False), parameters, None, index=_RECORD_ID_INDEX, plan_behind=True, plain=True,
@@ -32842,7 +32874,7 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
         transaction: str | None = None,
         *,
         keep_edge_types: Collection[str] = (),
-    ) -> None:
+    ) -> frozenset[str]:
         """See :meth:`IGraphDBProvider.replace_record_entity_relations`."""
         if not record_id or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
@@ -32894,11 +32926,13 @@ class Neo4jProvider(Neo4jEmptiesConnectors, Neo4jExplorerMixin, NamedEntityGraph
             parameters=parameters,
             txn_id=transaction,
         )
-        if people and (gone := people - set(result[0]["people"])):
+        gone = people - set(result[0]["people"]) if people else set()
+        if gone:
             # Where each statement commits alone, the callers do not run again.
             if transaction and self.client.opens_explicit_transaction(None) and look_up_again({(record_id, p) for p in gone}):
                 raise LinkedPersonGone("a person to link was removed meanwhile")
             self.logger.warning("%d people to link are missing; the record is saved without them", len(gone))
+        return frozenset(f"{CollectionNames.PEOPLE.value}/{p}" for p in gone)
 
     async def get_organization_record_reach(
         self,

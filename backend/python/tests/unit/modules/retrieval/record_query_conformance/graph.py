@@ -143,7 +143,10 @@ class WorkGraph:
         return True
 
     async def get_chat_author_stamps(self, org_id: str, app_ids: list[str]) -> dict[str, int | None]:
-        return dict.fromkeys(app_ids, 1)
+        return dict.fromkeys(app_ids, 2)
+
+    async def chat_records_unmarked(self, org_id: str, app_id: str) -> bool:
+        return False
 
     # --- the row read ---------------------------------------------------------------------------------------------
 

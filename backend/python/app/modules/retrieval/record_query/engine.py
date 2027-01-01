@@ -40,6 +40,7 @@ from app.connectors.core.base.data_processor.commenters import (
 )
 from app.connectors.core.base.data_processor.partial_marks import PARTIAL_MARK_OF
 from app.connectors.core.base.data_processor.record_people import (
+    MULTI_AUTHOR_SOURCES,
     PARTIAL_ROLE_NOTES,
     PARTIAL_ROLE_WRITERS,
 )
@@ -380,7 +381,7 @@ async def run_record_query(
     # Read before the scan: like the role check, out of the query's own time.
     chat_authors_note = await _chat_authors_not_all_read(
         graph_provider, context, query, connector_ids,
-        wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4))
+        wait_seconds=min(ROLE_CHECK_WAIT_SECONDS, (deadline - clock.monotonic()) / 4), deadline=deadline, query_id=qid)
     logger.debug("record query %s: scan start org=%s connectors=%d keys=%s", qid, context.org_id,
                  len(connector_ids), sorted(pushed))
     by_combination = folded and not rows_in_order and attributes is None and folds(query)
@@ -1007,9 +1008,9 @@ async def _marked_readable(
 
 
 def _author_bounds(conditions: list[Condition], *, negated: bool = False) -> set[bool]:
-    """For each author condition in ``conditions``: whether an author edge added later can only make it match more
-    (True: a named author, or "has an author"), or can make it stop matching (False: "nobody wrote it", or either
-    under a ``not``)."""
+    """For each condition in ``conditions`` that an author edge can decide: whether an author edge added later can only
+    make it match more (True: a named author, "has an author", or a person named in no role, whom an author edge matches
+    as any other), or can make it stop matching (False: "nobody wrote it", or any of them under a ``not``)."""
     authored = EntityRelations.AUTHORED_BY.value
     out: set[bool] = set()
     for cond in conditions:
@@ -1021,22 +1022,31 @@ def _author_bounds(conditions: list[Condition], *, negated: bool = False) -> set
             out |= _author_bounds([cond.not_], negated=not negated)
         elif isinstance(cond, PersonCondition) and cond.person.role is not None and authored in role_edges(cond.person.role):
             out.add((cond.person.missing is not True) != negated)
+        elif isinstance(cond, PersonCondition) and cond.person.role is None and not cond.asks_missing:
+            out.add(not negated)
+        elif isinstance(cond, EntityCondition) and cond.entity.type == "person":
+            out.add(not negated)
     return out
 
 
 async def _chat_authors_not_all_read(
     graph_provider: IGraphDBProvider, context: EntityAccessContext, query: RecordQuery, connector_ids: list[str],
-    *, wait_seconds: float,
+    *, wait_seconds: float, deadline: float | None = None, query_id: str = "",
 ) -> list[str]:
-    """The one fixed line that withholds "exact" from an author question over a chat connector whose older records are not
-    all linked to their authors yet (``chat_authors``), until its backfill stamps it. A total over it is a lower bound
-    while every author condition can only match more once the authors are copied, and a grouping by author likewise;
-    a condition the copy can make false ("nobody wrote it", one under ``not``) leaves no bound. A connector the
-    question's own sources or record types leave out (top-level conditions, as ``_partly_written_roles`` reads them)
-    does not count. A failed read of the stamps, or one not done in ``wait_seconds``, reads as not stamped."""
+    """The one fixed line that withholds "exact" from an author question over a chat connector (``chat_authors``) whose
+    records may not all name their authors. It is said while the connector's backfill is not stamped at this version
+    (older records not all copied, or not all marked ``authorsPartial``), and, for an author condition, when a chat
+    record the asker can open in the question's scope is marked: the scan reads only the edges, so a record without the
+    person's edge never reaches the evaluator. A grouping reads each row's own mark instead
+    (``evaluate.may_be_in_another_group``). A total is a lower bound while every author condition can only match more
+    once an author edge is added, and a grouping by author likewise; a condition such an edge can make false ("nobody
+    wrote it", one under ``not``) leaves no bound. A connector the question's own sources or record types leave out
+    (top-level conditions, as ``_partly_written_roles`` reads them) does not count. A failed read of the stamps, or
+    one not done in ``wait_seconds``, or a probe that failed or did not finish, says the line."""
     authored = EntityRelations.AUTHORED_BY.value
     by = query.group_by
-    bounds = _author_bounds(query.where)
+    asked = _author_bounds(query.where)
+    bounds = set(asked)
     if by is not None and by.person_role is not None and authored in role_edges(by.person_role):
         bounds.add(True)
     if not bounds:
@@ -1058,7 +1068,20 @@ async def _chat_authors_not_all_read(
         return [line]
     if any(stamps.get(app) != CHAT_AUTHORS_VERSION for app in writers):
         return [line]
-    return []
+    if not asked:
+        return []
+    named = {app: getattr(t := context.app_types.get(app), "value", t) for app in writers}
+    kinds = {app: frozenset(kind for source, kind in MULTI_AUTHOR_SOURCES if source == named[app]) for app in writers}
+    try:
+        marked = await marked_readable(graph_provider, context, query, kinds, EntityRelations.AUTHORED_BY,
+                                       deadline=probe_deadline(deadline))
+    except Exception as exc:  # an outage is not an absence: a probe that did not answer keeps the line
+        log_failure(logger, "record_query.partial_mark_probe_failed", exc, level=logging.INFO,
+                    include_error_text=False, query_id=query_id, role=EntityRelations.AUTHORED_BY.value)
+        return [line]
+    log_event(logger, "record_query.partial_mark_probe", level=logging.DEBUG, query_id=query_id,
+              role=EntityRelations.AUTHORED_BY.value, writers=len(writers), marked=marked)
+    return [line] if marked else []
 
 
 def _qualifiers(query: RecordQuery, walk: HierarchyWalk | None) -> list[str]:

@@ -33,6 +33,8 @@ from app.modules.retrieval.record_fields import (
 from app.modules.retrieval.record_query import engine, policy
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.folded import (
+    _DERIVED,
+    _OF_A_PULL_REQUEST,
     AskedRow,
     NotAsked,
     RowFields,
@@ -74,7 +76,7 @@ NODES = {
     "mail": {"subject": "Report", "fromAddress": "ada@example.com", "fromDomain": "example.com", "toAddresses": ["bob@example.org", "ada@example.com"],
              "ccAddresses": [], "recipientDomains": ["example.org", "example.com"], "hasAttachments": True, "isDraft": True, "mailboxId": "m1", "threadId": "t1",
              "recipientsPartial": False},
-    "message": {"inThread": True},
+    "message": {"inThread": True, "hasAttachments": True, "hasLinks": False, "hasEdits": True},
     "channel": {"channelType": "PUBLIC", "channelSharing": "EXTERNAL"},
 }
 PEOPLE = [{"role": "ASSIGNED_TO", "id": "u1", "collection": "users", "name": "Ada", "email": "ada@example.com"},
@@ -86,7 +88,8 @@ SOURCES = {"pullRequest": (Connectors.GITHUB, Connectors.GITLAB), "mail": (Conne
 WANTED = {FieldKind.DATE: {"from": "1970-01-05"}, FieldKind.NUMBER: {"from": 1}}
 # Of a field that takes a value of one form only.
 OF_ITS_FORM = {"sender_address": ["ada@example.com"], "sender_domain": ["example.com"], "recipient_address": ["ada@example.com"],
-               "recipient_domain": ["example.com"], "thread": ["m1:t1"], "channel_type": ["PUBLIC"], "shared_channel": ["EXTERNAL"], "in_thread": ["TRUE"]}
+               "recipient_domain": ["example.com"], "thread": ["m1:t1"], "channel_type": ["PUBLIC"], "shared_channel": ["EXTERNAL"], "in_thread": ["TRUE"],
+               "has_file": ["TRUE"], "has_link": ["TRUE"], "edited": ["TRUE"]}
 STORED = [name for name, spec in FIELDS.items() if spec.store not in (Store.EDGE, Store.PARENT)]
 
 
@@ -106,6 +109,8 @@ def records() -> list[Row]:
             "connectorId": "app", "mimeType": "application/pdf" if held == "full" else None, "sizeInBytes": 900 if held == "full" and n % 2 else 0,
             "commenterCount": (None, 1, 2)[n % 3] if node == "ticket" else None, "commenterEdges": n % 2,
             "assigneeStated": n % 4 != 0 if node in ("ticket", "pullRequest") and held != "none" else None,
+            "attachedFile": of_type[node] == "MESSAGE" and n % 2 == 0,
+            "authorsPartial": (None, True, False)[n % 3] if of_type[node] == "MESSAGE" else None,
             "recordGroupId": "c", "createdAt": 2 * DAY if held == "full" else None, "updatedAt": 3 * DAY, "contentState": state[2],
             "indexingStatus": state[0], "hasIndexedCopy": state[1], "extractionStatus": "COMPLETED", **nodes,
             "people": PEOPLE if n % 2 else [], "organizations": [], "links": []})
@@ -120,10 +125,11 @@ def records() -> list[Row]:
     mails = [{**mail, "_key": k, "mail": {**NODES["mail"], **said}} for k, said in held.items()] + [{**mail, "_key": "both", "mail": dict.fromkeys(NODES["mail"]), "file": NODES["file"]}]
     # Chat: one outside a thread in a channel that is not shared, one with a file and nothing known of it, and a file sent in a channel,
     # whose channel says nothing of the file.
-    chats = [{**bare, "_key": "top", "message": {"inThread": False}, "channel": {"channelType": "DM", "channelSharing": "NONE"}, "people": []},
-             {**bare, "_key": "with a file", "file": NODES["file"], "people": []}, {**folder, "_key": "sent file", "channel": NODES["channel"]}]
+    chats = [{**bare, "_key": "top", "message": {**dict.fromkeys(NODES["message"]), "inThread": False}, "channel": {"channelType": "DM", "channelSharing": "NONE"}, "people": []},
+             {**bare, "_key": "with a file", "file": NODES["file"], "people": []}, {**folder, "_key": "sent file", "attachedFile": False, "channel": NODES["channel"]}]
     return [*out, *mails, *chats, {**folder, "_key": "folder", "mimeType": None, "sizeInBytes": 5, "file": {**NODES["file"], "isFile": False}},
-            {**bare, "_key": "written", "people": [{**PEOPLE[0], "role": "AUTHORED_BY"}]}, {**bare, "_key": "unwritten", "people": []}]
+            *({**bare, "_key": f"{key} {mark}", "people": people, "authorsPartial": mark} for mark in (None, True, False)
+              for key, people in (("written", [{**PEOPLE[0], "role": "AUTHORED_BY"}]), ("unwritten", [])))]
 
 
 def queries(name: str) -> list[RecordQuery]:
@@ -252,6 +258,21 @@ def test_a_commenter_is_judged_by_the_number_of_edges_and_not_by_the_people_list
                 answered(query, combined(without, read), named=False)
 
 
+@pytest.mark.parametrize("by", [{"person_role": "author"}, {"by_person": True}])
+def test_a_chat_record_says_itself_whether_an_author_of_it_may_be_missing(by: dict[str, Any]) -> None:
+    query = RecordQuery.model_validate({"group_by": by, "limit": 0})
+    fields = row_fields(query)
+    written = {row["authorsPartial"]: row for row in records() if row["_key"].startswith("written")}
+    for mark, at_least in ((None, True), (True, True), (False, False)):
+        rows = [written[mark]] * 2
+        said = answered(query, combined(fields, rows), named=False)
+        assert said == answered(query, rows, named=True)
+        assert said["other_groups_at_least"] is at_least, mark
+    with pytest.raises(NotAsked):
+        answered(query, combined(replace(fields, record=tuple(p for p in fields.record if p[0] != "authorsPartial")), [written[True]]), named=False)
+    assert "authorsPartial" not in dict(row_fields(RecordQuery.model_validate({"group_by": {"person_role": "assignee"}, "limit": 0})).record)
+
+
 @pytest.mark.parametrize("by", [{"person_role": "assignee"}, {"by_person": True}])
 def test_an_assignee_that_is_named_and_not_linked_is_told_apart_from_nobody(by: dict[str, Any]) -> None:
     rows = records()
@@ -270,6 +291,32 @@ def test_whether_an_assignee_is_named_is_asked_only_where_it_is_told() -> None:
     for asked in ({"group_by": {"person_role": "author"}}, {"group_by": {"field": "priority"}},
                   {"where": [{"person": {"role": "assignee", "ids": ["u1"]}}]}):
         assert not row_fields(RecordQuery.model_validate({**asked, "limit": 0})).assignee_stated
+
+
+def test_a_chat_record_saved_before_its_flag_has_the_file_that_is_stored_with_it() -> None:
+    rows = records()
+    for query in queries("has_file"):
+        fields = row_fields(query)
+        assert fields.attached_file
+        with pytest.raises(NotAsked):
+            answered(query, combined(replace(fields, attached_file=False), rows), named=False)
+    for name in ("has_link", "edited", "in_thread", "has_attachment"):
+        assert not any(row_fields(query).attached_file for query in queries(name))
+
+
+@pytest.mark.parametrize(("table", "key", "name"), [
+    (ROW_SECTIONS, Store.MESSAGE, "edited"), (ROW_NODES, "message", "edited"), (ROW_NODES["message"], "hasEdits", "edited"),
+    (_DERIVED, "resolution_days", "resolution_days"), (_OF_A_PULL_REQUEST, "labels", "labels")])
+async def test_a_field_whose_place_nobody_entered_is_read_record_by_record(table: dict[Any, Any], key: Any, name: str, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    """A new field, or one of a new kind of node, costs time and no answer until its place is in the tables."""
+    asked = [query for query in queries(name) if not query.aggregate.field]
+    assert all(folds(query) for query in asked)
+    monkeypatch.delitem(table, key)
+    for query in asked:
+        assert not folds(query)
+        said = [await run_record_query(Many(3), context(w.ADMIN), query, folded=folded) for folded in (True, False)]
+        assert said[0].matched_ids is not None
+        assert said[0].model_dump(mode="json") == said[1].model_dump(mode="json")
 
 
 async def test_a_store_without_a_statement_reads_the_rows_and_says_the_same() -> None:
@@ -291,7 +338,8 @@ def test_questions_about_the_same_nodes_are_one_text_to_a_store() -> None:
     provider = object.__new__(Neo4jProvider)
     asked = [row_fields(q) for name in STORED for q in queries(name)]
     texts = {provider._count_record_query_cypher(fields) for fields in asked}
-    assert len(texts) == len({tuple(fields.sections) for fields in asked}) <= 11  # the record alone, and one for each set of nodes that a field is told by
+    # The record alone, one for each set of nodes that a field is told by, and one for whether a chat record has a file.
+    assert len(texts) == len({(*fields.sections, fields.attached_file) for fields in asked}) <= 12
 
 
 def test_values_that_python_calls_equal_stay_apart() -> None:

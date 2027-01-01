@@ -14,8 +14,17 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.config.constants.arangodb import CollectionNames as C
-from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
+from app.config.constants.arangodb import (
+    Connectors,
+    OriginTypes,
+    ProgressStatus,
+    RecordRelations,
+)
 from app.connectors.core.base.data_processor import commenters
+from app.connectors.core.base.data_processor.chat_authors import (
+    CHAT_AUTHORS_VERSION,
+    CHAT_AUTHORS_VERSION_FIELD,
+)
 from app.models.entities import (
     FileRecord,
     MessageRecord,
@@ -106,6 +115,12 @@ CHANNELS: dict[str, dict[str, str]] = {"partners": {"channel_type": "PUBLIC", "c
                                        "older": {}, "theirs": {"channel_type": "PRIVATE", "channel_sharing": "ORG"}}
 CHATS: dict[str, tuple[str | None, bool | None]] = {
     "c-reply": ("partners", True), "c-top": ("partners", False), "c-two": ("two", False), "c-older": ("older", None), "c-theirs": ("theirs", True), "c-none": (None, None)}
+# What is stored of their files, links and edits (None: not stored), and the file stored with each: one that is there, one that was deleted, or none.
+FLAGS: dict[str, dict[str, bool | None]] = {
+    "c-reply": {"hasAttachments": True, "hasLinks": False, "hasEdits": True}, "c-top": {"hasAttachments": False, "hasLinks": True, "hasEdits": None},
+    "c-two": {"hasAttachments": None, "hasLinks": True, "hasEdits": False}, "c-older": {"hasAttachments": None, "hasLinks": None, "hasEdits": None},
+    "c-theirs": {"hasAttachments": None, "hasLinks": False, "hasEdits": None}, "c-none": {"hasAttachments": None, "hasLinks": None, "hasEdits": None}}
+ATTACHED = {"c-top": "live", "c-two": "live", "c-older": "deleted"}
 
 
 async def _seed_chats(g: Graph) -> list[str]:
@@ -122,8 +137,17 @@ async def _seed_chats(g: Graph) -> list[str]:
 
     await g.graph.batch_upsert_record_groups([channel(name, g.org) for name in CHANNELS if name != "theirs"])
     await g.of(g.other).batch_upsert_record_groups([channel("theirs", g.other)])
-    chats = [MessageRecord(**base(name, RecordType.MESSAGE, root), **({} if in_thread is None else {"in_thread": in_thread})) for name, (root, in_thread) in CHATS.items()]
+    def flags(name: str) -> dict[str, bool]:
+        held = {"in_thread": CHATS[name][1], **{field: FLAGS[name][prop] for field, prop in (("has_attachments", "hasAttachments"), ("has_links", "hasLinks"), ("has_edits", "hasEdits"))}}
+        return {field: value for field, value in held.items() if value is not None}
+
+    chats = [MessageRecord(**base(name, RecordType.MESSAGE, root), **flags(name)) for name, (root, _) in CHATS.items()]
     await _add_to_jira(g, [*chats, FileRecord(**base("c-file", RecordType.FILE, "partners"), is_file=True, extension="pdf")], {*CHATS, "c-file"})
+    await g.graph.batch_upsert_records([FileRecord(**base(f"{name}-sent", RecordType.FILE, None), is_file=True, extension="pdf") for name in ATTACHED])
+    for name, state in ATTACHED.items():
+        await g.graph.create_record_relation(g.rid(name), g.rid(f"{name}-sent"), RecordRelations.ATTACHMENT.value)
+        if state == "deleted":
+            await g.graph.batch_update_nodes([{"id": g.rid(f"{name}-sent"), "isDeleted": True}], C.RECORDS.value)
     return [*CHATS, "c-file"]
 
 
@@ -145,7 +169,8 @@ async def test_the_counts_say_what_the_rows_say_for_every_field(seeded: Graph) -
         kind = CHANNELS[root] if root and root != "theirs" else {}
         held = by_id[name]["channel"] or {}
         assert (held.get("channelType"), held.get("channelSharing")) == (kind.get("channel_type"), kind.get("channel_sharing")), name
-        assert (by_id[name]["message"] or {}).get("inThread") is in_thread, name
+        assert by_id[name]["message"] == {"inThread": in_thread, **FLAGS[name]}, name
+        assert by_id[name]["attachedFile"] is (ATTACHED.get(name) == "live"), name
     for name in STORED:
         for query in queries(name):
             fields = row_fields(query)
@@ -181,14 +206,19 @@ async def test_a_whole_question_gets_one_answer_folded_and_not(seeded: Graph, as
 
 @every_store
 @pytest.mark.parametrize(("name", "groups", "not_known"), [
-    ("channel_type", {"PUBLIC": 2, "DM": 1}, 3), ("shared_channel", {"EXTERNAL": 2, "NONE": 1}, 3), ("in_thread", {"TRUE": 2, "FALSE": 2}, 2)])
+    ("channel_type", {"PUBLIC": 2, "DM": 1}, 3), ("shared_channel", {"EXTERNAL": 2, "NONE": 1}, 3), ("in_thread", {"TRUE": 2, "FALSE": 2}, 2),
+    ("has_file", {"TRUE": 2, "FALSE": 1}, 3), ("has_link", {"TRUE": 2, "FALSE": 2}, 2), ("edited", {"TRUE": 1, "FALSE": 1}, 4)])
 async def test_a_question_about_chat_gets_one_answer_folded_and_not(seeded: Graph, name: str, groups: dict[str, int], not_known: int) -> None:  # noqa: F811
-    """A channel of another organization is not known, as one is that was stored before its kind was; the file sent in a channel is in no group."""
+    """A channel of another organization is not known, as one is that was stored before its kind was; the file sent in a channel is in no group.
+    A record that says nothing of its files has one when a file that is not deleted is stored with it; one that says it has none has none."""
     g = seeded
     await _seed_chats(g)
     first, *_ = groups
     for asked in ({"group_by": {"field": name}}, {"where": [{"field": name, "in": [first]}]}, {"where": [{"not": {"field": name, "in": [first]}}]},
-                  {"where": [{"field": name, "missing": True}]}):
+                  {"where": [{"field": name, "missing": True}]},
+                  # With what else no property of the record holds, so that one read in the place of the other is seen.
+                  {"where": [{"field": name, "in": [first]}], "group_by": {"person_role": "assignee"}},
+                  {"where": [{"field": name, "in": [first]}], "group_by": {"person_role": "commenter"}}):
         query = RecordQuery.model_validate({**asked, "limit": 0})
         said = []
         for folded in (True, False):
@@ -196,7 +226,7 @@ async def test_a_question_about_chat_gets_one_answer_folded_and_not(seeded: Grap
             assert (result.matched_ids is None, result.checked_all) == (folded, True)
             said.append(ordered(result.model_dump(exclude={"not_classified"})))
         assert said[0] == said[1], asked
-        if "group_by" in asked:
+        if "where" not in asked:
             assert {group["label"]: group["count"] for group in said[0]["groups"]} == groups
             assert sum(line["count"] for line in said[0]["unassigned"]) == not_known
         elif "in" in asked["where"][0]:
@@ -271,7 +301,8 @@ async def test_the_counts_say_as_the_rows_whether_an_assignee_is_named(seeded: G
 
 @every_store
 async def test_a_question_about_authors_says_the_same_folded_before_and_after_the_older_chats_are_read(seeded: Graph) -> None:  # noqa: F811
-    """Until the authors of a source's older chats are copied, both ways of counting say so; after it, neither does, and both count the authors."""
+    """Until the authors of a source's older chats are copied and every chat says whether one is missing, both ways of counting say so; after it,
+    neither does, and both count the authors. A chat that says one is missing brings it back, or leaves the groups open."""
     g = seeded
     app, ann = g.rid("app-chat"), g.nid("ann")
     await g.graph.batch_upsert_nodes([{"id": app, "orgId": g.org, "name": "Chat", "type": Connectors.SLACK_WORKSPACE.value, "appGroup": "Slack", "scope": "team", "isActive": True,
@@ -291,7 +322,7 @@ async def test_a_question_about_authors_says_the_same_folded_before_and_after_th
     by_ann = {"person": {"role": "author", "ids": ["me"]}}
     at_least, no_bound = [policy.CHAT_AUTHORS_NOT_ALL_READ], [policy.CHAT_AUTHORS_NOT_ALL_READ_NO_BOUND]
 
-    async def told(asked: dict[str, Any]) -> tuple[int, list[str]]:
+    async def told(asked: dict[str, Any]) -> tuple[int, list[str], bool]:
         query = RecordQuery.model_validate({**asked, "limit": 0})
         assert folds(query)
         each = [await run_record_query(g.graph, context, query, people_and_companies=True, folded=folded, window=2) for folded in (True, False)]
@@ -299,13 +330,22 @@ async def test_a_question_about_authors_says_the_same_folded_before_and_after_th
         assert each[1].matched_ids is not None
         folded, whole = (ordered(r.model_dump(exclude={"not_classified"})) for r in each)
         assert folded == whole
-        return each[0].total, each[0].not_exact
+        return each[0].total, each[0].not_exact, each[0].other_groups_at_least
+
+    async def marked(**marks: bool) -> None:
+        await g.graph.batch_update_nodes([{"id": g.rid(f"chat-{name}"), "authorsPartial": mark} for name, mark in marks.items()], C.RECORDS.value)
 
     asked = ({"where": [by_ann]}, {"where": [{"not": by_ann}]}, {"group_by": {"person_role": "author"}}, {"where": [{"person": {"role": "involved", "ids": ["me"]}}]})
-    assert [await told(a) for a in asked] == [(1, at_least), (2, no_bound), (3, at_least), (1, [])]
+    assert [await told(a) for a in asked] == [(1, at_least, False), (2, no_bound, False), (3, at_least, True), (1, [], False)]
     while not await g.graph.backfill_chat_authors(g.org, app):
         pass
-    assert [await told(a) for a in asked] == [(2, []), (1, []), (3, []), (1, [])]
+    assert [await told(a) for a in asked] == [(2, at_least, False), (1, no_bound, False), (3, at_least, True), (1, [], False)]
+    await marked(old=False, new=False, nobody=False)
+    assert not await g.graph.chat_records_unmarked(g.org, app)
+    await g.graph.batch_update_nodes([{"id": app, CHAT_AUTHORS_VERSION_FIELD: CHAT_AUTHORS_VERSION}], C.APPS.value)
+    assert [await told(a) for a in asked] == [(2, [], False), (1, [], False), (3, [], False), (1, [], False)]
+    await marked(new=True)
+    assert [await told(a) for a in asked] == [(2, at_least, False), (1, no_bound, False), (3, [], True), (1, [], False)]
 
 
 # What a source can hold, two by two: letter case, blanks, composed and decomposed letters, a ligature, characters nobody sees.
@@ -349,7 +389,7 @@ async def _set_on_ticket(g: Graph, record: str, prop: str, value: Any) -> None: 
 # On PostgreSQL the plan is held by postgres/test_record_query_plans_pg.py.
 @pytest.mark.parametrize("seeded", ["neo4j"], indirect=True)
 @pytest.mark.parametrize("asked", [{"group_by": {"field": "priority"}}, {"group_by": {"person_role": "assignee"}}, {"group_by": {"field": "state_category"}},
-                                   {"group_by": {"field": "channel_type"}}])
+                                   {"group_by": {"field": "channel_type"}}, {"group_by": {"field": "has_file"}}])
 async def test_the_plan_seeks_each_record_by_its_id(seeded: Graph, asked: dict[str, Any]) -> None:  # noqa: F811
     g = seeded
     query = RecordQuery.model_validate({**asked, "limit": 0})
@@ -358,6 +398,8 @@ async def test_the_plan_seeks_each_record_by_its_id(seeded: Graph, asked: dict[s
              **{f"fields_of_{s}": fields.section_properties(s) for s in fields.sections}}
     if fields.person:
         names |= {"person_edges": [], "fact_people": [], "fact_person_edges": []}
+    if fields.attached_file:
+        names |= {"attached_relations": ["ATTACHMENT"], "attached_file_types": ["MESSAGE"]}
     for statement in g.graph._generate_performance_indexes():
         if "Record" in statement:
             await g.graph.client.execute_query(statement)
