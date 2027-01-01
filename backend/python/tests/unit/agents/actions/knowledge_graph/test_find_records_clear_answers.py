@@ -686,10 +686,11 @@ class TestACountNamesTheRecordTypesBehindIt:
         assert "By type" in await ask(self.tracker(), field("record_type", "TICKET", "FILE"))
 
     async def test_the_records_without_a_value_do(self, ask: Asker) -> None:
-        text = await ask(self.tracker(), {"field": "due", "to": "2026-03-31"})
-        assert "Not matched, because the record holds no value for the field: 3 lack due: 2 TICKET, 1 FILE" in text.splitlines()
-        text = await ask(self.tracker(), {"not": {"field": "due", "to": "2026-03-31"}})
-        assert "a record with no value: 3 with no due: 2 TICKET, 1 FILE." in text
+        # Priority, not due: a ticket of a connector not known to store due dates has one that is not known.
+        text = await ask(self.tracker(), field("priority", "HIGH"))
+        assert "Not matched, because the record holds no value for the field: 3 lack priority: 2 TICKET, 1 FILE" in text.splitlines()
+        text = await ask(self.tracker(), {"not": field("priority", "HIGH")})
+        assert "a record with no value: 3 with no priority: 2 TICKET, 1 FILE." in text
 
     async def test_the_group_of_records_without_the_value_does(self, ask: Asker) -> None:
         lines = (await ask(self.tracker(), field("source", "TRACKER"), group_by={"field": "priority"}, limit=0)).splitlines()

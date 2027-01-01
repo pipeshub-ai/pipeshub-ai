@@ -42,7 +42,7 @@ graph providers, or the `find_records` agent tool.
 | `source_status` | text | ticket | `Ticket.sourceStatus` |
 | `priority` | value (`Priority`) | ticket | `Ticket.priority` |
 | `resolved` | date | ticket, pull request | `Ticket.resolvedAtTimestamp`; a pull request's `closedAtTimestamp`, else its `mergedAtTimestamp`, once it is done or cancelled (none while open; unknown when closed without either date) |
-| `due` | date | ticket | `Ticket.dueDateTimestamp` |
+| `due` | date | ticket | `Ticket.dueDateTimestamp`; a ticket with none is unknown, never "no due date", unless its connector is in `CORE_FIELD_WRITERS["due"]` (`carried_fields.py`; Core fields a connector writes, below) |
 | `amount` | number | deal | `Deal.amount` |
 | `close_date` | date | deal | `Deal.closeDate` |
 | `deal_outcome` | value: WON, LOST, OPEN | deal | derived from `Deal.isClosed`, `Deal.isWon` |
@@ -231,6 +231,31 @@ whose node is not written yet. A `missing` condition on these
 is unknown too, a grouping puts them under `unknown (<field> not stored)`, not
 under `(no <field>)`, and a `min`, `max` or `avg` of `resolved` counts them as not
 known. An open pull request has no resolved date.
+
+**Core fields a connector writes.** `CORE_FIELD_WRITERS` in `carried_fields.py`
+maps a core field to the connectors that store it for every record of the
+field's types, so that a record of theirs holding none has none. A record of
+the field's types that holds no value and whose `connectorName` is not in the
+field's set may have one at its source: it is unknown for a value, a range,
+`missing: true` and `missing: false` alike, and a grouping by the field puts it
+under `unknown (<field> not stored)`, not under `(no <field>)`, so a total over a
+scope that holds such a connector tells those records as not counted. A stored
+value always decides, whatever the connector. A record of a listed connector,
+and every field the table does not name, is judged by the field alone. No
+store prunes on such a field or on a core field's `missing` before the
+evaluator (`Pushdown` has no key for either), so every store returns these
+records. The first entry is `due`: Jira (Cloud and Data Center, team and
+personal, and `JIRA PERSONAL`, the name Jira Cloud personal tickets synced
+before its rename still carry), GitLab (team and personal) and Linear store the source's due date on
+every ticket they write. Zendesk is not in it: its tickets stored before it
+wrote due dates are not known to be written again, so a Zendesk ticket with no
+due date is unknown until a pass that read every stored ticket says otherwise.
+Salesforce is not in it: it stores none on a case. Nor is the custom source:
+a pushed item's fields are what its pusher sent, and one left out says
+nothing. A test keeps every connector whose code passes a due date to a record
+either in the set or in a named not-yet set. A connector joins a set in
+its own change, once every record it stored before is known to hold the field.
+The record query names no connector; it reads the table.
 
 A record with both a ticket and a pull request node reads the ticket's values, and
 the candidate scan prunes on the ticket's labels too: a pull request's labels are
@@ -465,13 +490,16 @@ one for an id that exists nowhere, and the records linking to it cannot tell it
 exists.
 
 **No value is a miss; not written yet is unknown.** A field the sync writes
-(a ticket's due date, priority or status, a deal's amount) that holds no
-value means the record has none: a miss for any value or range, counted in
-`lacking` and named ("N lack due"), and a match for `missing` and under
-`not`. So a ticket with no due date is never a possible match for "past
-due", and a negated condition that admits it says so ("3 with no due"),
-counted in `included_without_value`. A record is unknown for the field only
-while its value cannot be known yet: its type node (ticket, deal, project,
+(a ticket's priority or status, a deal's amount, and a ticket's due date where
+its connector is in `CORE_FIELD_WRITERS["due"]`) that holds no value means
+the record has none: a miss for any value or range, counted in `lacking` and
+named ("N lack due"), and a match for `missing` and under `not`. So a Jira
+ticket with no due date is never a possible match for "past due", and a
+negated condition that admits it says so ("3 with no due"), counted in
+`included_without_value`. A record is unknown for the field only while its
+value cannot be known yet: its connector is not known to store the field
+(Core fields a connector writes, above; a Zendesk ticket with no due date is
+a possible match for "past due"), its type node (ticket, deal, project,
 mail) is not in the row, a derived field's input node is not written
 (`resolution_days` reads the ticket, `deal_outcome` the deal;
 `DERIVED_INPUT_NODE`), a list field was stored before the property existed,
