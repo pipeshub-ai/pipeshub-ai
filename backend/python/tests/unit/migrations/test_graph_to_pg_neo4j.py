@@ -20,6 +20,7 @@ from app.migrations.graph_to_pg.readers.neo4j import (
     label_map,
     type_map,
 )
+from app.modules.record_index import projector
 from app.schema.node_schema_registry import JSON_ENCODED_FIELDS
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
@@ -114,6 +115,7 @@ async def test_an_unknown_label_stops_the_copy_and_a_store_private_one_is_left_o
 
 
 async def test_an_empty_deletion_log_is_left_out_and_one_with_rows_stops_the_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projector, "RECORD_INDEX_V2_WRITE", True)
     r, held, types = _reader(), {"n": 0}, []
 
     async def read(query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
@@ -131,6 +133,21 @@ async def test_an_empty_deletion_log_is_left_out_and_one_with_rows_stops_the_cop
     types.append({"t": "DeletionLog"})          # the exception is for the label, not for a relationship of that name
     with pytest.raises(UnknownShape, match="relationship types"):
         await r.streams()
+
+
+async def test_deletion_log_rows_are_left_out_while_the_record_index_projector_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store-clock switch writes a row on every delete; the projector, the log's only reader, has read none of them."""
+    monkeypatch.setattr(projector, "RECORD_INDEX_V2_WRITE", False)
+    r = _reader()
+
+    async def read(query: str, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        if "db.labels" in query:
+            return [{"label": "Record"}, {"label": "DeletionLog"}]
+        if "db.relationshipTypes" in query:
+            return []
+        return [{"count(n)": 3}] if "`DeletionLog`" in query else []
+    monkeypatch.setattr(r, "_read", read)
+    assert await r.streams() == [Stream(NODE, "records")]
 
 
 # Start nodes and their PERMISSION relationships: 'b' holds more than a page.
