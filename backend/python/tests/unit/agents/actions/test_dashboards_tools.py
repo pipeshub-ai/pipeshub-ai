@@ -25,7 +25,10 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphPolicy,
     decide_knowledge_graph_policy,
 )
-from app.agents.agent_loop.loops.orchestrator import domain_spec_factory
+from app.agents.agent_loop.loops.orchestrator import (
+    _domain_overview,
+    domain_spec_factory,
+)
 from app.agents.agent_loop.node_features import chat_features
 from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 from app.harness.citations import CitationJournal, restore_known
@@ -36,7 +39,10 @@ from app.modules.agents.privacy.ledger import (
     remember_tallied,
 )
 from app.modules.agents.privacy.sources_read import sources_read_of_state
-from app.modules.agents.qna.chat_state import build_initial_state
+from app.modules.agents.qna.chat_state import (
+    build_initial_state,
+    remember_record_ids,
+)
 from app.modules.dashboards import availability
 from app.modules.dashboards.contract import DefinitionRefused, check_draft
 from app.modules.dashboards.evaluator import DATES_NOTE, IN_RUN_NOTE, Asked
@@ -44,9 +50,12 @@ from app.modules.dashboards.generated.enums import REFUSAL_CODES
 from app.modules.dashboards.limits import ANSWERS_AT_ONCE, KEYED_AT_ONCE
 from app.modules.dashboards.result import Reason, Unsupported
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+from app.schedules.arguments import SCHEDULE_TOOL_NAMES
+from app.schedules.toolset import SCHEDULES_TOOLSET, register_schedules_toolset
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.utils.chat_helpers import RecordIdShortener
 from tests.support.log_capture import assert_text_free
+from tests.unit.agents.adapter.test_domain_agents import FakeTool
 from tests.unit.agents.agent_loop.test_tool_approvals import _result_of, run_request
 from tests.unit.modules.dashboards import in_run, served
 from tests.unit.modules.dashboards.in_run import (
@@ -121,9 +130,37 @@ def test_a_chat_turn_knows_what_its_node_shows(sent: dict[str, str], read: froze
     assert AgentContext.from_chat_state(state).node_features == read
 
 
-def test_a_part_of_the_work_handed_to_a_sub_agent_never_holds_them() -> None:
-    spawn = domain_spec_factory(provider="openai", model_name="m", default_tool_names=["search", *tools.TOOL_IDS])
-    assert spawn("research").tool_names == spawn("research", tool_names=["search", tools.PROPOSE_TOOL]).tool_names == ["search"]
+@pytest.mark.parametrize("named", [
+    None, [], ["search", tools.PROPOSE_TOOL], ["search", tools.TOOLSET], ["search", SCHEDULES_TOOLSET],
+    # Nothing is left of these, and a list of none would mean every tool there is.
+    [tools.TOOLSET], [tools.PREVIEW_TOOL, tools.PROPOSE_TOOL], [SCHEDULES_TOOLSET, tools.TOOLSET],
+], ids=str)
+@pytest.mark.parametrize("grant", [None, lambda names: [*names, tools.TOOLSET]], ids=["", "granted more"])
+def test_a_part_of_the_work_handed_to_a_sub_agent_never_holds_them(named: list[str] | None, grant: Any) -> None:  # noqa: ANN401
+    """Nor the schedules, which are a person's own chat's too: asked as the loop asks, by what the model is shown in the end."""
+    registry = _spawning()
+    spawn = domain_spec_factory(provider="openai", model_name="m", default_tool_names=registry.names(), grant=grant)
+    spec = spawn("research") if named is None else spawn("research", tool_names=named)
+    shown = registry.schemas(spec.tool_names or None)
+    assert [schema.name for schema in shown] == ["search"]
+
+
+def test_nor_is_a_plan_offered_them_for_a_part_of_the_work() -> None:
+    agent = type("Agent", (), {"runtime": type("Runtime", (), {"tool_registry": _spawning()})})
+    overview = _domain_overview(agent)  # type: ignore[arg-type]
+    assert "`search`" in overview
+    assert not [word for word in ("dashboard", "schedule") if word in overview]
+
+
+def _spawning() -> ToolRegistry:
+    """What a chat that hands out work may have registered: a search, the dashboard tools and the schedules."""
+    registry = ToolRegistry()
+    registry.register_tool(FakeTool("search"))
+    tools.add_to(registry, chat(served.Store(RECORDS)))
+    for name in sorted(SCHEDULE_TOOL_NAMES):
+        registry.register_tool(FakeTool(name))
+    register_schedules_toolset(registry, sorted(SCHEDULE_TOOL_NAMES))
+    return registry
 
 
 async def test_not_offered_while_dashboards_are_off_or_the_store_cannot_count(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -526,6 +563,20 @@ async def test_each_name_in_the_words_is_kept_by_its_own_id(monkeypatch: pytest.
     assert "Checkout rewrite" in got.data["tiles"][0]["counts"]
     assert context.tool_state["known_record_names"] == {epics[0].id: "Checkout rewrite", epics[1].id: "Billing move"}
     assert sources_read_of_state(context.tool_state)["recordIds"] == sorted(e.id for e in epics)
+
+
+@pytest.mark.parametrize("before", [[], ["read-before"]], ids=["nothing read before", "a record read before"])
+async def test_a_card_says_what_was_read_by_then_the_record_it_names_included(monkeypatch: pytest.MonkeyPatch, before: list[str]) -> None:
+    """Node shows the card once the person may open all of it. The call's own result, which says it too, comes after the card."""
+    epic, child = tickets("epic", 1)[0], tickets("child", 1)[0]
+    child.parent = epic.id
+    with in_run.offering(monkeypatch):
+        context = chat(served.Store([epic, child]))
+        remember_record_ids(context.tool_state, before)
+        assert (await propose(context, dashboard(where=[{"parent": {"ids": [epic.id]}}]))).success
+    (card,) = [frame["data"] for frame in context.event_sink.frames]
+    assert card["sourcesRead"]["recordIds"] == sorted([*before, epic.id])
+    assert set(card["value"]) == {"proposalId", "definition"}
 
 
 async def test_a_container_named_in_the_words_is_on_the_label_and_not_on_the_list_a_deletion_reads(monkeypatch: pytest.MonkeyPatch) -> None:
