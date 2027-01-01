@@ -35,7 +35,7 @@ export function describeEditInChat(world: RoutesWorld): void {
       world.as(person, () => new Promise((resolve) => {
         const res = { locals: {} };
         const req = { user: { ...person, tokenClass: 'session' }, headers: {}, body: { dashboardId: id } };
-        attachDashboard({ describe: () => Promise.reject(new Error('not asked')) }, true)(req as never, res as never, (error?: unknown) => {
+        void attachDashboard({ describe: () => Promise.reject(new Error('not asked')) }, true)(req as never, res as never, (error?: unknown) => {
           const { statusCode = 500, metadata } = (error ?? {}) as { statusCode?: number; metadata?: { reasonCode?: string } };
           resolve(error === undefined ? attachedDashboardPayload(res as never).dashboard : { status: statusCode, reason: metadata?.reasonCode });
         });
