@@ -98,6 +98,13 @@ async def _sync(connector: NotionConnector) -> str:
     return rows[0][0].external_revision_id
 
 
+async def _sync_edited(connector: NotionConnector) -> str:
+    """The sync of a page read in full before and edited since."""
+    connector.data_entities_processor.get_record_by_external_id.return_value = SimpleNamespace(
+        **{**vars(_stored("2025-12-01T00:00:00.000Z")), "parent_external_record_id": None})
+    return await _sync(connector)
+
+
 async def _stream(connector: NotionConnector, revision: str | None) -> str:
     """The streamed page as text: its blocks and block groups, comments included."""
     response = await connector._stream_record_once(_stored(revision))
@@ -157,26 +164,80 @@ async def test_a_page_not_read_in_full_streams_its_comments_live(revision: str |
     assert notion.requests["comments"] == 5
 
 
+class _Records:
+    """Stored revisions, as ``batch_update_nodes`` writes them."""
+
+    def __init__(self, fails: bool = False) -> None:
+        self.revisions: dict[str, str] = {}
+        self.fails = fails
+
+    async def batch_update_nodes(self, nodes: list[dict], collection: str) -> bool:
+        if self.fails:
+            raise RuntimeError("store down")
+        assert collection == "records"
+        self.revisions.update({n["_key"]: n["externalRevisionId"] for n in nodes})
+        return True
+
+
 @pytest.mark.asyncio
-async def test_a_reindexed_page_reads_its_comments_live_once() -> None:
+@pytest.mark.parametrize("per_user", [False, True])
+async def test_a_reindexed_page_streams_its_comments_live_every_time(per_user: bool) -> None:
+    """A reindex, its retry, an open of the page, and a stream after a restart all read the comments."""
     notion = _Notion(blocks=4)
     connector = _workspace(notion)
-    revision = await _sync(connector)
+    revision = await _sync_edited(connector)
+    assert revision == f"{_EDITED}|comments:none"
     notion.comments = {"b2": [_comment("c-new", "b2", "added since the sync")]}
-    connector._live_comment_pages.add(_PAGE)  # what reindex_records notes
-    notion.requests.clear()
-    assert "added since the sync" in await _stream(connector, revision)
-    assert notion.requests["comments"] == 5
-    assert connector._live_comment_pages == set()
+    records = _Records()
+    connector.data_entities_processor.batch_update_nodes = records.batch_update_nodes
+    connector.data_entities_processor.reindex_existing_records = _returning(None)
+    connector._load_access_mode = _returning(per_user)
+    connector._check_and_fetch_updated_record = _returning(None)
+    stored = _stored(revision)
+    await connector.reindex_records([stored])
+    assert records.revisions == {"r-1": _EDITED} and stored.external_revision_id == _EDITED
+    for _ in range(2):
+        connector._sync_comments.clear()
+        notion.requests.clear()
+        assert "added since the sync" in await _stream(connector, _EDITED)
+        assert notion.requests["comments"] == 5
 
 
 @pytest.mark.asyncio
-async def test_reindex_has_each_page_read_its_comments_live() -> None:
-    connector = _workspace(_Notion())
+async def test_a_reindex_that_cannot_write_the_revision_still_reindexes() -> None:
+    connector = _workspace(_Notion(blocks=2))
+    connector.data_entities_processor.batch_update_nodes = _Records(fails=True).batch_update_nodes
+    queued: list = []
+    connector.data_entities_processor.reindex_existing_records = lambda records: _append(queued, records)
     connector._load_access_mode = _returning(True)
-    connector.data_entities_processor.reindex_existing_records = _returning(None)
-    await connector.reindex_records([_stored(_EDITED)])
-    assert connector._live_comment_pages == {_PAGE}
+    await connector.reindex_records([_stored(f"{_EDITED}|comments:none")])
+    assert len(queued) == 1
+
+
+async def _append(into: list, value: object) -> None:
+    into.append(value)
+
+
+@pytest.mark.asyncio
+async def test_a_promoted_placeholder_streams_its_comments_live() -> None:
+    """A placeholder promoted by the sweep is saved with its edit time and no comment read."""
+    notion = _Notion(blocks=4, comments={"b1": ["kept on the page"]})
+    connector = _workspace(notion)
+    assert "kept on the page" in await _stream(connector, _EDITED)
+    assert notion.requests["comments"] == 5
+
+
+@pytest.mark.asyncio
+async def test_the_re_check_writes_that_a_page_has_none_without_indexing_it_again() -> None:
+    notion = _Notion(blocks=4)
+    connector = _workspace(notion)
+    records = _Records()
+    processor = connector.data_entities_processor
+    processor.batch_update_nodes = records.batch_update_nodes
+    stored = SimpleNamespace(**{**vars(_stored(_EDITED)), "parent_external_record_id": None})
+    processor.get_record_by_external_id.return_value = stored
+    assert await connector._records_for_search_object(_page(), "page", recheck_comments=True) is None
+    assert records.revisions == {"r-1": f"{_EDITED}|comments:none"}
 
 
 @pytest.mark.asyncio
