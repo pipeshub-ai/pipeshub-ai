@@ -34,7 +34,7 @@ from app.modules.attributes.canonical import Case, keyword_set
 from app.modules.attributes.claims import UNREADABLE_NEEDLE
 from app.modules.attributes.definition import ClaimMethod
 from app.modules.retrieval.record_fields import (
-    CHANNEL_FIELDS,
+    CHAT_FIELDS,
     CHAT_TYPES,
     FILE_FIELDS,
     MAIL_RECIPIENT_PROPERTIES,
@@ -213,7 +213,7 @@ def pushdown(query: RecordQuery, attributes: AttributeBinding | None = None, *, 
         # No other record can match, lack or be grouped by a file's own facts; without this, mail would use up the scan.
         out["record_types"] = sorted(FILE_TYPES)
     elif "record_types" not in out and _about_chat(query):
-        # No other record can match, lack or be grouped by a channel's kind or sharing; without this, files and mail
+        # No other record can match, lack or be grouped by a chat record's own fields; without this, files and mail
         # would use up the scan.
         out["record_types"] = sorted(CHAT_TYPES)
     elif "record_types" not in out and _about_mail(query):
@@ -244,8 +244,8 @@ def _about_files(query: RecordQuery) -> bool:
 
 
 def _about_chat(query: RecordQuery) -> bool:
-    """Whether the fields that narrow ``query`` read a chat record's channel."""
-    return bool(_fields_that_narrow(query) & CHANNEL_FIELDS)
+    """Whether the fields that narrow ``query`` read a chat record's own field."""
+    return bool(_fields_that_narrow(query) & CHAT_FIELDS)
 
 
 def _about_mail(query: RecordQuery) -> bool:

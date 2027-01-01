@@ -242,7 +242,8 @@
         "has_attachment",
         "thread",
         "channel_type",
-        "shared_channel"
+        "shared_channel",
+        "in_thread"
       ]
     },
     "Alias": {

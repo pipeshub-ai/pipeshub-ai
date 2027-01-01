@@ -28409,6 +28409,8 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                         FILTER IS_SAME_COLLECTION("{CollectionNames.MAILS.value}", v) LIMIT 1 RETURN v)
                     LET fl = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.FILES.value}", v) LIMIT 1 RETURN v)
+                    LET mg = FIRST(FOR v IN 1..1 OUTBOUND r {CollectionNames.IS_OF_TYPE.value}
+                        FILTER IS_SAME_COLLECTION("{CollectionNames.MESSAGES.value}", v) LIMIT 1 RETURN v)
                     LET cg = r.rootRecordGroupId == null ? null
                         : FIRST(FOR g IN {CollectionNames.RECORD_GROUPS.value} FILTER g._key == r.rootRecordGroupId AND g.orgId == @org_id
                                 LIMIT 1 RETURN g)
@@ -28460,6 +28462,7 @@ class ArangoHTTPProvider(ArangoEmptiesConnectors, ArangoExplorerMixin, NamedEnti
                             recipientsPartial: ml.recipientsPartial,
                         }},
                         "file": fl == null ? null : {{extension: fl.extension, isFile: fl.isFile, sizeInBytes: fl.sizeInBytes}},
+                        "message": mg == null ? null : {{inThread: mg.inThread}},
                         "channel": cg == null ? null : {{channelType: cg.channelType, channelSharing: cg.channelSharing}},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,

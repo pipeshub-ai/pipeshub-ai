@@ -1,0 +1,17 @@
+{{- if or .Values.mongodb.enabled .Values.mongodb.builtin.enabled }}
+# mongosh reports usage to its vendor unless this global file forces it off. It skips that on its own only
+# for scripted runs where it detects a container, and it does not detect one in a pod on a cgroup v2 node,
+# so the probes, the initiate job and an operator's shell would report. Mounted at /etc/mongosh.conf;
+# mongodb.mongoshTelemetry=true writes false here and turns reporting back on.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-mongosh-config
+  labels:
+    {{- include "pipeshub-ai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: mongodb
+data:
+  mongosh.conf: |
+    mongosh:
+      forceDisableTelemetry: {{ not .Values.mongodb.mongoshTelemetry }}
+{{- end }}
